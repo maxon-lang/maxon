@@ -388,13 +388,6 @@
 		return __Raw.syscall0(linuxSysGetpid)
 	end 'osProcessId'
 
-	// linuxPrioProcess is PRIO_PROCESS, and a who of 0 names the calling thread, which the kernel scopes a nice value to; the
-	// threads and processes it starts afterwards inherit it.
-	let linuxPrioProcess = 0 as Count
-
-	// niceBias is what getpriority adds to the negated nice value so that its answer is positive.
-	let niceBias = 20 as Count
-
 	// The answers of osSetPriority: done, refused for want of privilege (EPERM, EACCES: a nice below the thread's own needs
 	// RLIMIT_NICE or CAP_SYS_NICE), refused otherwise, and threads that kept starting while each was set.
 	let prioritySet = 0 as Count
@@ -457,7 +450,7 @@
 					let tid = taskId(__Raw.wrappingAdd(record, right: linuxDirentNameOffset))
 					if tid != 0 'task'
 						let read = __Raw.syscall2(linuxSysGetpriority, arg1: linuxPrioProcess, arg2: tid)
-						if not failed(read) and __Raw.wrappingSub(niceBias, right: read) != nice 'other'
+						if not failed(read) and __Raw.wrappingSub(linuxNiceBias, right: read) != nice 'other'
 							let set = __Raw.syscall3(linuxSysSetpriority, arg1: linuxPrioProcess, arg2: tid, arg3: nice)
 							if failed(set) 'refused'
 								if not noSuchProcess(set) then answer = priorityFailure(errnoOf(set))
@@ -485,7 +478,7 @@
 
 	// osPriority is the nice value of the calling thread, which osSetPriority makes every thread's.
 	function osPriority() returns Count
-		return __Raw.wrappingSub(niceBias, right: __Raw.syscall2(linuxSysGetpriority, arg1: linuxPrioProcess, arg2: 0))
+		return __Raw.wrappingSub(linuxNiceBias, right: __Raw.syscall2(linuxSysGetpriority, arg1: linuxPrioProcess, arg2: 0))
 	end 'osPriority'
 
 	// openPathBytes is the fd of the file that the bytes of a path name, opened with flags, or -errno.
@@ -884,7 +877,7 @@
 	// futexWait sleeps while the 32-bit word at an address holds a value, until a wake of the word. It may return early,
 	// which a caller that rereads its word after it loses nothing by.
 	function futexWait(address Count, value Count)
-		_ = __Raw.syscall4(linuxSysFutex, arg1: address, arg2: linuxFutexWaitPrivate, arg3: value, arg4: noTimeout)
+		_ = __Raw.syscall4(linuxSysFutex, arg1: address, arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: value, arg4: noTimeout)
 	end 'futexWait'
 
 	// futexWaitFor is futexWait for at most a number of nanoseconds, a relative timeout written in the timespec at time (Go's
@@ -892,16 +885,16 @@
 	function futexWaitFor(address Count, value Count, nanos Count, time Count)
 		__Raw.storeWord(time, offset: 0, value: nanos / nanosPerSecond)
 		__Raw.storeWord(time, offset: wordBytes, value: nanos mod nanosPerSecond)
-		_ = __Raw.syscall4(linuxSysFutex, arg1: address, arg2: linuxFutexWaitPrivate, arg3: value, arg4: time)
+		_ = __Raw.syscall4(linuxSysFutex, arg1: address, arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: value, arg4: time)
 	end 'futexWaitFor'
 
 	// futexWakeOne wakes one thread that sleeps on the 32-bit word at an address.
 	function futexWakeOne(address Count)
-		_ = __Raw.syscall3(linuxSysFutex, arg1: address, arg2: linuxFutexWakePrivate, arg3: wakeOneSleeper)
+		_ = __Raw.syscall3(linuxSysFutex, arg1: address, arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: wakeOneSleeper)
 	end 'futexWakeOne'
 
 	function futexWakeAll(address Count)
-		_ = __Raw.syscall3(linuxSysFutex, arg1: address, arg2: linuxFutexWakePrivate, arg3: wakeEverySleeper)
+		_ = __Raw.syscall3(linuxSysFutex, arg1: address, arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: wakeEverySleeper)
 	end 'futexWakeAll'
 
 	// wakeEverySleeper is INT_MAX, the count of a futex wake that wakes every thread that sleeps on the word.

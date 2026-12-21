@@ -1207,13 +1207,14 @@ end 'lowerFunction'
 // callOwnEntries makes each call that f, a function of the runtime's tier, and the bodies it holds make of an entry whose
 // tier is the runtime's own source (RtUnit.rtUnitSource) a call of the function that defines the entry, the call that the
 // runtime's source makes of any function of its own, so that the inliner, which copies only calls, sees it. A call of an entry of
-// any other tier, one that stores a routine, and one whose function does not pass and give only words stays a runtime call,
-// and so does every call outside the runtime's tier. module is the runtime's source (ast.runtimeSourceModule), which defines the entries.
+// any other tier, one that stores a routine, one whose function does not pass and give only words, and one that passes or gives
+// a String where the function takes a word (a reply or an await that the backend boxes) stays a runtime call, and so does every
+// call outside the runtime's tier. module is the runtime's source (ast.runtimeSourceModule), which defines the entries.
 function callOwnEntries(p ast.Project, ms ast.ModuleState, module diag.ModuleID, mutates f IrFunction)
 	for k in 0 upto f.instrs.count() 'instrs'
 		if f.instrAt(k).op != Opcode.opCallRuntime then continue 'instrs'
 		let callee = ownEntryFunction(p, ms: ms, module: module, x: f.instrAt(k))
-		if callee == ast.noFunc then continue 'instrs'
+		if callee == ast.noFunc or movesString(f, x: f.instrAt(k)) then continue 'instrs'
 		var x = f.instrAt(k).clone()
 		x.op = Opcode.opCall
 		x.c = indexOf(f.callees.count())
@@ -1228,6 +1229,15 @@ function callOwnEntries(p ast.Project, ms ast.ModuleState, module diag.ModuleID,
 		f.bodies.set(i, value: body)
 	end 'bodies'
 end 'callOwnEntries'
+
+// movesString is whether the runtime call x passes a String or gives one.
+function movesString(f IrFunction, x Instr) returns bool
+	if x.dst != noReg and f.kindAt(x.dst) == IrKind.kindString then return true
+	for i in 0 upto callRuntimeArgsCount(x) 'args'
+		if f.kindAt(f.argAt(try callRuntimeArgsStart(x) + i otherwise panic("ir: an argument past the pool"))) == IrKind.kindString then return true
+	end 'args'
+	return false
+end 'movesString'
 
 // ownEntryFunction is the function of the runtime's module that defines the entry that the runtime call x calls, when a call of it
 // may replace x, and noFunc otherwise.

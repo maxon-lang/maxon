@@ -1,0 +1,72 @@
+// A green thread whose processor is in a blocking call is asked to stop through the processor's thread word, which its call keeps,
+// with no signal, which would only end the call (preemptOne), and takes the ask as the call ends (exitBlocking's honourAsk), as Go's
+// exitsyscall leaves gp.preempt for the next prologue: a green thread whose loop is nearly all bracketed calls is otherwise asked only
+// where the monitor's round finds it between two. In each round a green thread enters a call and sleeps there on the holds' wake,
+// main asks its processor as the monitor does, and the green thread, let go, finds the ask taken. The retake hold (testHoldRetake),
+// whose mark main never clears before the end, keeps the monitor from taking the processor from the call (retake) in every round.
+// A second processor is what lets main ask while the green thread's thread is in its call.
+// with: runtime/rounds
+//> 4 green threads asked in a blocking call took the ask as the call ended
+
+let testAskedRounds = 4 as Count
+
+// The record of a round: the processor of the caller's thread, whether the caller is in its call, whether main has let it go, and
+// whether the caller was still asked once its call had ended.
+let testProcOffset = 0 as Count
+
+let testInCallOffset = 8 as Count
+
+let testReleasedOffset = 16 as Count
+
+let testStillAskedOffset = 24 as Count
+
+let testRoundBytes = 32 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	if procCount(scheduler) >= 2 'asking'
+		let round = alloc(testRoundBytes)
+		testHoldsChange(scheduler, clear: 0, add: testHoldRetake)
+		for _ in 0 upto testAskedRounds 'rounds'
+			testRound(scheduler, round: round)
+		end 'rounds'
+		testHoldsChange(scheduler, clear: testHoldRetake or testRetakeHeld, add: 0)
+		free(round)
+	end 'asking'
+	write(standardOutputStream, text: "{testAskedRounds} green threads asked in a blocking call took the ask as the call ended\n")
+	return 0
+end 'main'
+
+// testRound runs one round, in which main asks the caller's processor while it is in its call.
+function testRound(scheduler Count, round Count)
+	__Raw.storeRelease(round, offset: testInCallOffset, value: unset)
+	__Raw.storeRelease(round, offset: testReleasedOffset, value: unset)
+	__Raw.storeRelease(round, offset: testStillAskedOffset, value: unset)
+	let caller = greenSpawn(__Raw.codeAddress("testCaller"))
+	greenSetArgument(caller, index: 0, value: round)
+	greenReady(caller)
+	sleepUntil(scheduler, record: round, offset: testInCallOffset, bits: set, value: set)
+	let proc = __Raw.loadAcquire(round, offset: testProcOffset)
+	let before = __Raw.loadAcquire(proc, offset: procStatusOffset)
+	let answered = preemptOne(scheduler, proc: proc, again: true)
+	let after = __Raw.loadAcquire(proc, offset: procStatusOffset)
+	setAndWake(scheduler, round: round, offset: testReleasedOffset)
+	_ = greenAwait(caller)
+	if before != procSyscall or after != procSyscall then panic("a processor held in a blocking call read as {before}, then {after}")
+	if not answered then panic("a processor in a blocking call had no green thread to ask")
+	if __Raw.loadAcquire(round, offset: testStillAskedOffset) == set then panic("a green thread asked in a blocking call had not taken the ask as the call ended")
+end 'testRound'
+
+// testCaller enters a call that lasts until main lets it go, and says whether it is still asked once the call has ended.
+function testCaller(g Count) returns Count
+	let round = greenArgument(g, index: 0)
+	let context = __Raw.threadContext()
+	let scheduler = schedulerOf(context)
+	__Raw.storeRelease(round, offset: testProcOffset, value: __Raw.loadWord(context, offset: contextProcOffset))
+	enterBlocking()
+	setAndWake(scheduler, round: round, offset: testInCallOffset)
+	sleepUntil(scheduler, record: round, offset: testReleasedOffset, bits: set, value: set)
+	exitBlocking()
+	__Raw.storeRelease(round, offset: testStillAskedOffset, value: __Raw.loadAcquire(g, offset: greenPreemptOffset))
+	return 0
+end 'testCaller'

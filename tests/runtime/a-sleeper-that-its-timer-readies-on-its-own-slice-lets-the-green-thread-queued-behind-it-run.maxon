@@ -1,0 +1,45 @@
+// A green thread that sleeps in a loop, each wake readied by its timer through runnext and so on the slice it inherits (runqGet),
+// lets the green thread it readied before its first sleep run within a few slices. Its loop is almost wholly the runtime's code,
+// where no stop lands, and reads no clock, whose bracket's return would take an ask: the monitor's ask, made again at each of its
+// rounds while it finds the processor's thread between two of the sleeper's runs, is taken as the sleeper comes back from its
+// park (honourAsk). On a processor slower than the sleep, its timer is due again by the time it has parked, so it is readied
+// ahead of the queued one each time, and without both it would hold the processor for good.
+//> the green thread queued behind the sleeper ran
+
+// testSleepNanos is how long each sleep of the sleeper is: shorter than its park takes on a slow processor.
+let testSleepNanos = 200000 as Count
+
+// testMostSleeps is how many sleeps the sleeper makes before the test fails: at least two seconds of them, many slices
+// (preemptNanos).
+let testMostSleeps = 10000 as Count
+
+let testFlagOffset = 0 as Count
+
+let testRecordBytes = 8 as Count
+
+function main() returns ExitCode
+	let shared = alloc(testRecordBytes)
+	__Raw.storeRelease(shared, offset: testFlagOffset, value: unset)
+	let queued = greenSpawn(__Raw.codeAddress("testQueued"))
+	greenSetArgument(queued, index: 0, value: shared)
+	greenReady(queued)
+	var sleeps = 0 as Count
+	while __Raw.loadAcquire(shared, offset: testFlagOffset) == unset 'sleeps'
+		if sleeps == testMostSleeps then panic("the green thread queued behind a sleeper did not run in {testMostSleeps} sleeps")
+		greenSleep(testSleepNanos)
+		sleeps = __Raw.wrappingAdd(sleeps, right: 1)
+	end 'sleeps'
+	_ = greenAwait(queued)
+	free(shared)
+	testWrite("the green thread queued behind the sleeper ran\n")
+	return 0
+end 'main'
+
+function testQueued(g Count) returns Count
+	__Raw.storeRelease(greenArgument(g, index: 0), offset: testFlagOffset, value: set)
+	return 0
+end 'testQueued'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'

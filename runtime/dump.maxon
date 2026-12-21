@@ -164,7 +164,8 @@ end 'freezeWorld'
 
 // preemptAll is Go's preemptall: the green thread of each processor that runs one, but writer's, is asked to stop, and it says whether
 // there was one. On Windows the monitor writes the dump, and asks as it does each round (preemptOne); on Linux and macOS SIGQUIT's
-// handler does, which signals the thread without the counts that only the monitor writes (claimPreemptSignal).
+// handler does, which signals the thread without the counts that only the monitor writes (claimPreemptSignal). Both ask through
+// askHolder, so that one decision says whom a processor's ask reaches.
 function preemptAll(scheduler Count, writer Count) returns bool
 	var asked = false
 	for i in 0 upto madeProcs(scheduler) 'procs'
@@ -173,11 +174,9 @@ function preemptAll(scheduler Count, writer Count) returns bool
 		#if os(Windows)
 			if preemptOne(scheduler, proc: proc, again: true) then asked = true
 		#else
-			let thread = __Raw.loadAcquire(proc, offset: procThreadOffset)
-			if thread == noThread then continue 'procs'
-			let g = __Raw.loadAcquire(thread, offset: contextGreenOffset)
-			if g == noGreen then continue 'procs'
-			__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+			var thread = noThread
+			var g = noGreen
+			if not askHolder(proc, thread: thread, g: g) then continue 'procs'
 			if claimPreemptSignal(thread) then signalThread(__Raw.loadWord(thread, offset: contextThreadOffset))
 			asked = true
 		#endif

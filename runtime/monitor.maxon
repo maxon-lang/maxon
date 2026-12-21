@@ -234,6 +234,8 @@ function retake(scheduler Count, now Count, mutates nap Count) returns bool
 			let helpers = __Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedSpinningOffset), right: __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset))
 			let young = __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procSeenSyscallWhenOffset), right: syscallRetakeNanos) > now
 			if runqEmpty(proc) and helpers > 0 and young then continue 'procs'
+			// Held before the compare-exchange and under no lock, so that a call that ends meanwhile claims its processor back.
+			_ = holdAt(scheduler, hold: testHoldRetake, mark: testRetakeHeld, bits: testRetakeHeld, value: 0, blocking: false)
 			// The processor is in no thread's hand between the compare-exchange and its hand-off: the thread that leaves its call
 			// meanwhile, finds none and stops must not be taken for the last one running, so the monitor counts as a running thread
 			// meanwhile and asks the scheduler again when it is done (Go's incidlelocked round retake).
@@ -298,22 +300,42 @@ function askAgain(scheduler Count, proc Count, now Count, mutates nap Count) ret
 end 'askAgain'
 
 // preemptOne is Go's preemptone: the green thread of the thread that holds the processor is asked to stop, and the thread
-// is stopped where it may be. A thread in a blocking call holds no processor's thread word, so it is never asked: retake
-// takes its processor instead. It says whether there was one to ask, and counts in the scheduler's record each ask that is
-// not an ask again, one a slice: a tick that green threads inherit from one another (runqGet) holds more than one, and the
-// ask is the slice's, which a green thread that inherits the slice inherits too (execute), so asking the one that runs then
-// is asking again.
+// is stopped where it may be. A green thread in a blocking call is asked with no signal, which would only end its call: the call's
+// end takes the ask (exitBlocking), as Go's exitsyscall leaves gp.preempt for the next prologue, and retake takes its processor
+// meanwhile. The ask reaches it through the thread word, which Go's reentersyscall clears and this runtime keeps, so that a thread
+// whose loop keeps it in calls is asked wherever in its loop the monitor's rounds find it. The status is read before the thread
+// word: a holder writes the word before it marks the processor running (acquireProc, exitBlocking) and keeps it through a
+// blocking call (enterBlocking), so the word read after a running or blocking status names the thread whose green thread runs or
+// is in its call there, or none where the processor is between holders (releaseProc) and no green thread runs. The status can
+// move between the two loads: a thread that claims the processor back from another's call after the status read as a call
+// makes the word its own and the processor running, and is asked with no signal. askAgain asks it again with a signal
+// reaskFirstNanos later, as Go's preemptone has the same race between retake's read of the status and its read of the M. It says
+// whether there was one to ask, and counts in the scheduler's record each ask that is not an ask again, one a slice: a tick that
+// green threads inherit from one another (runqGet) holds more than one, and the ask is the slice's, which a green thread that
+// inherits the slice inherits too (execute), so asking the one that runs then is asking again.
 function preemptOne(scheduler Count, proc Count, again bool) returns bool
-	let thread = __Raw.loadAcquire(proc, offset: procThreadOffset)
-	if thread == noThread then return false
-	let g = __Raw.loadAcquire(thread, offset: contextGreenOffset)
-	if g == noGreen then return false
-	__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+	let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
+	if status != procRunning and status != procSyscall then return false
+	var thread = noThread
+	var g = noGreen
+	if not askHolder(proc, thread: thread, g: g) then return false
 	countPreempt(scheduler, offset: preemptCountAsksOffset, value: 1)
-	preemptThread(scheduler, context: thread, g: g)
+	if status == procRunning then preemptThread(scheduler, context: thread, g: g)
 	if not again then stepCount(scheduler, offset: schedPreemptAsksOffset)
 	return true
 end 'preemptOne'
+
+// askHolder is the part of Go's preemptone that both of its callers here share (preemptOne and preemptAll): it asks the green
+// thread of the thread that holds proc to stop, and says whether there was one, thread and g being the holder and the green
+// thread asked. The caller has read the status of proc, which decides whether to signal the holder, and counts or does not.
+function askHolder(proc Count, mutates thread Count, mutates g Count) returns bool
+	thread = __Raw.loadAcquire(proc, offset: procThreadOffset)
+	if thread == noThread then return false
+	g = __Raw.loadAcquire(thread, offset: contextGreenOffset)
+	if g == noGreen then return false
+	__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+	return true
+end 'askHolder'
 
 // The exit claim, Go's suspendLock of os_windows.go: a thread the monitor has suspended may hold a lock of the system's that
 // ExitProcess takes, so the monitor suspends a thread only while it holds the claim, a runtime lock, and a thread that ends

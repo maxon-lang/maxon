@@ -27,6 +27,9 @@ let tallyWords = 14 as Count
 
 let defaultGeneratedPrograms = 300 as Count
 
+// defaultSchedulerSeeds is how many seeds a --scheduler run takes unless --count says: each runs every harness once.
+let defaultSchedulerSeeds = 20 as Count
+
 // generatedStepLimit is how many instructions a generated program may outcome under the interpreter before it counts as a timeout.
 let generatedStepLimit = 20000000 as Count
 
@@ -117,7 +120,8 @@ function generatedProgram(options FuzzOptions, seed Count, library String) retur
 		concurrent gives fuzz.generateConcurrent(seed, library: library)
 		waits gives waitsGenerated(seed, library: library)
 		ownership gives ownershipGenerated(seed, library: library)
-		services panic("fuzz: the services lane writes no program of a seed")
+		services or
+		scheduler panic("fuzz: the services and scheduler lanes write no program of a seed")
 	end 'lane'
 end 'generatedProgram'
 
@@ -139,6 +143,9 @@ enum FuzzLane
 	// ownership is the ownership generator's programs (--ownership), whose cases are judged against the checker's ownership
 	// errors and the interpreter's violations by their truth (fuzzownership.maxon).
 	ownership
+	// scheduler is the tests of the runtime that exercise the scheduler (--scheduler), run on the machine model under the
+	// search of each seed and judged as the corpus judges them (fuzzscheduler.maxon).
+	scheduler
 
 	// flag is the flag that chooses the lane, or none for the lane a run has with no flag.
 	function flag() returns Option with String
@@ -149,6 +156,7 @@ enum FuzzLane
 			concurrent gives Option.some(commandline.fuzzConcurrentFlag.clone())
 			waits gives Option.some(commandline.fuzzWaitsFlag.clone())
 			ownership gives Option.some(commandline.fuzzOwnershipFlag.clone())
+			scheduler gives Option.some(commandline.fuzzSchedulerFlag.clone())
 		end 'lane'
 	end 'flag'
 
@@ -162,6 +170,7 @@ enum FuzzLane
 			concurrent gives concurrentLibraryFileName.clone()
 			waits gives waitsLibraryFileName.clone()
 			ownership gives ownershipLibraryFileName.clone()
+			scheduler panic("fuzz: the scheduler lane runs the tests of the runtime, which have no library of a generator")
 		end 'lane'
 	end 'libraryFile'
 
@@ -174,6 +183,7 @@ enum FuzzLane
 			ownership gives Option.none
 			services gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzServicesFlag}, whose send graphs run under the interpreter's oracles of backpressure, which no executable has")
 			waits gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzWaitsFlag}, whose verdicts are the checker's and the interpreter's held wait oracle, which no executable has")
+			scheduler gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzSchedulerFlag}, whose runs are the machine model's, which no executable has: run it without {commandline.fuzzNativeFlag}")
 		end 'lane'
 	end 'nativeRefusal'
 end 'FuzzLane'
@@ -222,8 +232,10 @@ type FuzzOptions
 	function refusal() returns Option with String
 		let nativeless = lane.nativeRefusal()
 		if native and nativeless.isSome() then return nativeless
+		if sanitizes and lane == FuzzLane.scheduler then return Option.some("{commandline.sanitizeFlag} does not apply to {commandline.fuzzSchedulerFlag}, whose runs are the machine model's, which build no executable: run it without {commandline.sanitizeFlag}")
 		if sanitizes and not native then return Option.some("{commandline.sanitizeFlag} builds the executables of {commandline.fuzzNativeFlag}: give it too")
 		if dump and lane == FuzzLane.services then return Option.some("{commandline.fuzzDumpFlag} does not apply to {commandline.fuzzServicesFlag}, whose send graphs are not written by a seed")
+		if dump and lane == FuzzLane.scheduler then return Option.some("{commandline.fuzzDumpFlag} does not apply to {commandline.fuzzSchedulerFlag}, whose programs are the tests of the runtime, not written by a seed")
 		return Option.none
 	end 'refusal'
 end 'FuzzOptions'
@@ -280,13 +292,14 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 		return Option.none
 	end 'refused'
 	if options.lane == FuzzLane.services and not counted then options.count = everyGraph
+	if options.lane == FuzzLane.scheduler and not counted then options.count = defaultSchedulerSeeds
 	if options.lane == FuzzLane.concurrent and not scheduled then options.schedules = concurrentScheduleSeeds
 	if options.lane == FuzzLane.services and not scheduled then options.schedules = laneScheduleSeeds
 	if options.lane == FuzzLane.proofs and options.keep == "" then options.keep = try ast.temporaryPath(proofsKeepDirName)
 	return Option.some(options)
 end 'readFuzzOptions'
 
-// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--dump]`: it runs
+// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--scheduler] [--dump]`: it runs
 // the programs of the seeds from --seed up, --count of them, and with --dump only prints the program of --seed; with --services
 // it runs the services lane instead.
 function fuzzCommand(args StringArray, given Options) returns ExitCode throws ast.OutputRefusal
@@ -296,6 +309,7 @@ function fuzzCommand(args StringArray, given Options) returns ExitCode throws as
 		return commandline.refusedExitCodeOf(commandline.fuzzCommandName)
 	end 'invalid'
 	let options = read.unwrap()
+	if options.lane == FuzzLane.scheduler then return schedulerLane(options)
 	let libraryFile = options.lane.libraryFile()
 	let found = libraryText(options.base.home, name: libraryFile)
 	if not found.isSome() 'noLibrary'
@@ -702,7 +716,8 @@ function refusalFault(outcome GeneratedRun, options FuzzOptions) returns Option 
 		standard gives aimedRefusalFault(outcome)
 		services or
 		waits or
-		ownership panic("fuzz: the programs of the services, waits and ownership lanes are judged by their own lanes")
+		ownership or
+		scheduler panic("fuzz: the programs of the services, waits, ownership and scheduler lanes are judged by their own lanes")
 	end 'lane'
 end 'refusalFault'
 
@@ -776,7 +791,8 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 			standard or
 			proofs or
 			concurrent then try judgeGeneratedProgram(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: tally)
-			services then panic("fuzz: the services lane runs no worker")
+			services or
+			scheduler then panic("fuzz: the services and scheduler lanes run no worker")
 		end 'lane'
 		seed = seed + 1
 	end 'seeds'
@@ -945,7 +961,8 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 		waits then waitsSummary(tally, options: options)
 		ownership then print(ownershipSummary(tally, options: options))
 		standard then print("{tally.concurrent} of the accepted programs scheduled behaviours ({tally.behaviours} in all), each under {options.schedules} schedules\n")
-		services then panic("fuzz: the services lane prints its own summary")
+		services or
+		scheduler then panic("fuzz: the services and scheduler lanes print their own summaries")
 	end 'lane'
 	var failed = tally.failures > 0
 	let reached = try tally.accepted + tally.failures otherwise panic("fuzz: more programs than memory")

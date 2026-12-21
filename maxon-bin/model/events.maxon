@@ -1,0 +1,241 @@
+// The files of the process's fds that something happens to: the counter of an eventfd, the timer of a timerfd and the event queue
+// of an epoll. Each is the state of one fd (FdTable); the calls that change it and the waits that end by it are in fds.maxon.
+
+// mostEventCount is the most an eventfd's counter holds: 2^64 - 2.
+let mostEventCount = 18446744073709551614 as Count
+
+// reportableEvents are the events an event queue reports, the others of an item's mask being how it reports them.
+function reportableEvents() returns Count
+	return linuxEpollIn or linuxEpollOut or linuxEpollErr or linuxEpollHup or linuxEpollRdhup
+end 'reportableEvents'
+
+// manneredEvents are the bits of an item's mask that say how it reports, which turning the item off leaves.
+function manneredEvents() returns Count
+	return linuxEpollEt or linuxEpollOneshot
+end 'manneredEvents'
+
+// EventCounter is an eventfd's counter: readable while it is above 0, writable while a write of 1 fits.
+type EventCounter
+	var count as Count
+
+	static function make(count Count) returns EventCounter
+		return EventCounter{count: count}
+	end 'make'
+
+	function fits(value Count) returns bool
+		return count <= ir.wrapSub(mostEventCount, b: value)
+	end 'fits'
+
+	function poll() returns Count
+		var events = 0 as Count
+		if count > 0 then events = events or linuxEpollIn
+		if count < mostEventCount then events = events or linuxEpollOut
+		return events
+	end 'poll'
+end 'EventCounter'
+
+typealias EventCounters = Array with EventCounter
+
+// TimerFd is a timerfd's timer on the model's monotonic clock: armed to expire at a model time (MachineClock.elapsed), then
+// every interval of nanoseconds after it where there is one. Its expirations count up unread until a read takes them.
+type TimerFd
+	var fd as Count
+	var armed as bool
+	var expiry as Count
+	var interval as Count
+	var ticks as Count
+
+	static function make(fd Count) returns TimerFd
+		return TimerFd{fd: fd, armed: false, expiry: 0, interval: 0, ticks: 0}
+	end 'make'
+
+	// accrue counts the expirations that the model time now has reached, and says whether it counted any: an expiry is an event
+	// of the fd, however many there were.
+	function accrue(mutates self, now Count) returns bool
+		if not armed or now < expiry then return false
+		var passed = 1 as Count
+		if interval == 0 'once'
+			armed = false
+		end 'once' else 'periodic'
+			let late = ir.wrapSub(now, b: expiry) / interval
+			passed = try late + 1 otherwise panic("model: more expirations than a word counts")
+			let span = try passed * interval otherwise mostElapsedNanos
+			expiry = try expiry + span otherwise mostElapsedNanos
+		end 'periodic'
+		ticks = ir.wrapAdd(ticks, b: passed)
+		return true
+	end 'accrue'
+
+	// arm has the timer expire at a model time, with a period, taking back the expirations nobody has read.
+	function arm(mutates self, at Count, period Count)
+		self.disarm()
+		armed = true
+		expiry = at
+		interval = period
+	end 'arm'
+
+	function disarm(mutates self)
+		armed = false
+		expiry = 0
+		interval = 0
+		ticks = 0
+	end 'disarm'
+
+	// deadline is the model time of the next expiry, none for a timer that is off.
+	function deadline() returns Deadline
+		if not armed then return Option.none
+		return Option.some(expiry)
+	end 'deadline'
+
+	function poll() returns Count
+		return linuxEpollIn if ticks > 0 else 0
+	end 'poll'
+end 'TimerFd'
+
+typealias TimerFds = Array with TimerFd
+
+// EventItem is an fd that an event queue watches, with the mask of events and the word it reports it with, and whether it is on
+// the queue's ready list.
+type EventItem
+	var fd as Count
+	var events as Count
+	var data as Count
+	var queued as bool
+
+	static function make(fd Count, events Count, data Count, queued bool) returns EventItem
+		return EventItem{fd: fd, events: events, data: data, queued: queued}
+	end 'make'
+
+	// listensFor are the events the item reports now, none for an item that a oneshot report turned off.
+	function listensFor() returns Count
+		return events and reportableEvents()
+	end 'listensFor'
+
+	function edgeTriggered() returns bool
+		return (events and linuxEpollEt) != 0
+	end 'edgeTriggered'
+
+	function oneshot() returns bool
+		return (events and linuxEpollOneshot) != 0
+	end 'oneshot'
+end 'EventItem'
+
+typealias EventItems = Array with EventItem
+
+// EventReport is an event the queue reports: the events the fd is ready for, with the word it was registered with.
+type EventReport
+	var events as Count
+	var data as Count
+
+	static function make(events Count, data Count) returns EventReport
+		return EventReport{events: events, data: data}
+	end 'make'
+end 'EventReport'
+
+typealias EventReports = Array with EventReport
+
+// EventQueue is an epoll's items, and its ready list: the fds, in the order they were made ready, that the next wait looks at. An
+// object makes an item ready each time something happens to it (woke), even while the fd is ready already, as Linux's
+// ep_poll_callback does; a report takes it off the list, and only a level-triggered item that is still ready goes on again.
+type EventQueue
+	var items as EventItems
+	var ready as Words
+
+	static function new() returns EventQueue
+		return EventQueue{items: EventItems.create(0), ready: Words.create(0)}
+	end 'new'
+
+	function indexOf(fd Count) returns Option with Count
+		for at in 0 upto items.count() 'items'
+			if table.itemAt(items, at: at).fd == fd then return Option.some(at)
+		end 'items'
+		return Option.none
+	end 'indexOf'
+
+	// add makes an item of fd, on the ready list where it is ready now.
+	function add(mutates self, fd Count, events Count, data Count, isReady bool)
+		items.push(EventItem.make(fd, events: events, data: data, queued: isReady))
+		if isReady then ready.push(fd)
+	end 'add'
+
+	// modified makes the item at a place report new events with a new word, and be ready if it is now.
+	function modified(mutates self, at Count, events Count, data Count, isReady bool)
+		if at >= items.count() then panic("model: an event queue has no item at {at}")
+		items.get(at).events = events
+		items.get(at).data = data
+		if isReady then self.queue(at)
+	end 'modified'
+
+	// queue puts the item at a place on the ready list, unless it is there.
+	function queue(mutates self, at Count)
+		if at >= items.count() then panic("model: an event queue has no item at {at}")
+		if table.itemAt(items, at: at).queued then return
+		items.get(at).queued = true
+		ready.push(table.itemAt(items, at: at).fd)
+	end 'queue'
+
+	// woke is what something that happened to fd, which the events say, does: the item is ready, if it reports one of them.
+	function woke(mutates self, fd Count, events Count)
+		let found = self.indexOf(fd)
+		if not found.isSome() then return
+		let at = found.unwrap()
+		if (events and table.itemAt(items, at: at).listensFor()) == 0 then return
+		self.queue(at)
+	end 'woke'
+
+	// remove takes the item of fd off the queue, and off its ready list.
+	function remove(mutates self, fd Count)
+		let found = self.indexOf(fd)
+		if not found.isSome() then return
+		let at = found.unwrap()
+		let last = try items.pop() otherwise panic("model: an event queue with no item to take off")
+		if at < items.count() then _ = exchange(items.get(at), value: last)
+		var kept = Words.create(0)
+		for waiting in ready 'ready'
+			if waiting != fd then kept.push(waiting)
+		end 'ready'
+		ready = kept
+	end 'remove'
+
+	function clear(mutates self)
+		items = EventItems.create(0)
+		ready = Words.create(0)
+	end 'clear'
+
+	// reported takes the events of the ready list, at most most, of the fds in it that are ready for what they listen for, as
+	// Linux's ep_send_events does: masks are the events each fd of the list is ready for now, in its order. A level-triggered
+	// item goes back on the list after the items that were not looked at; an edge-triggered one is off it until something happens
+	// to its fd; a oneshot is turned off.
+	function reported(mutates self, masks Words, most Count) returns EventReports
+		var reports = EventReports.create(0)
+		let pending = exchange(ready, value: Words.create(0))
+		var kept = Words.create(0)
+		var again = Words.create(0)
+		for place in 0 upto pending.count() 'pending'
+			let fd = table.itemAt(pending, at: place)
+			if reports.count() >= most 'full'
+				kept.push(fd)
+				continue 'pending'
+			end 'full'
+			let found = self.indexOf(fd)
+			if not found.isSome() then panic("model: the ready list of an event queue names the fd {fd}, which it does not watch")
+			let at = found.unwrap()
+			if at >= items.count() then panic("model: an event queue has no item at {at}")
+			items.get(at).queued = false
+			let events = table.itemAt(masks, at: place) and table.itemAt(items, at: at).listensFor()
+			if events == 0 then continue 'pending'
+			reports.push(EventReport.make(events, data: table.itemAt(items, at: at).data))
+			if table.itemAt(items, at: at).oneshot() 'oneshot'
+				items.get(at).events = items.get(at).events and manneredEvents()
+			end 'oneshot' else if not table.itemAt(items, at: at).edgeTriggered() 'level'
+				items.get(at).queued = true
+				again.push(fd)
+			end 'level'
+		end 'pending'
+		kept.append(again)
+		ready = kept
+		return reports
+	end 'reported'
+end 'EventQueue'
+
+typealias EventQueues = Array with EventQueue

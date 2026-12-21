@@ -1,0 +1,68 @@
+// What the runtime was in a run on the machine model, said wherever the run is reported. `interp --model`, the corpus's jobs
+// and the scheduler lane compile runtime/ from the working tree as they run, so a run over a runtime/ that is not HEAD's cannot
+// be repeated from HEAD: the lines that report a run (a seed's failure line, the end of an `interp --model` run) name the
+// runtime/ that was compiled when it differs (runtimeNoteSuffix), and say nothing when it is HEAD's.
+
+// runtimeDigestShown is how many hexadecimal digits of the digest of the runtime's sources a note names.
+let runtimeDigestShown = 16 as Count
+
+// gitStatusArguments are the arguments of the git command whose output is empty where the files below the directory it runs in
+// are HEAD's: it takes no lock, since another git command of the checkout may hold one, and it names the untracked files, which
+// a compile of the directory reads as it reads the tracked ones.
+let gitStatusArguments = ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--", "."] as StringArray
+
+// RuntimeVersusHead is how the files of runtime/ stand against HEAD, as git says: they are HEAD's, they differ, or git cannot
+// say, which says why.
+union RuntimeVersusHead
+	same
+	differs
+	unknown(why String)
+end 'RuntimeVersusHead'
+
+function runtimeVersusHead(runtimeDir String) returns RuntimeVersusHead
+	var arguments = ["-C", runtimeDir.clone()] as StringArray
+	arguments.append(gitStatusArguments.clone())
+	let status = try table.runTool("git", arguments: arguments) otherwise return RuntimeVersusHead.unknown("git cannot be run")
+	if status.exitCode() != 0 then return RuntimeVersusHead.unknown("git status exits with {status.exitCode()}")
+	if status.stdout.isEmpty() then return RuntimeVersusHead.same
+	return RuntimeVersusHead.differs
+end 'runtimeVersusHead'
+
+// runtimeSourcesDigest is the digest of the files a compile of the directory reads (project.runtimeReadings), each by its name
+// and its text in the order of their names, and none where one of them cannot be read.
+function runtimeSourcesDigest(runtimeDir String) returns Option with String
+	var walk = project.Walk.new()
+	var files = project.filesEndingIn(runtimeDir, suffix: project.sourceExtension, walk: walk)
+	files.sort()
+	var hasher = table.Hasher.new()
+	for file in files 'files'
+		let text = try File.readText(FilePath.init(file)) otherwise return Option.none
+		hasher.addText(ast.lastComponent(file))
+		hasher.addText(text)
+	end 'files'
+	let shown = hasher.digest().hex()
+	return Option.some(shown.sliceBytes(0 as Count, endPos: runtimeDigestShown).clone())
+end 'runtimeSourcesDigest'
+
+// runtimeDigestPhrase names the sources of the directory by their digest, or says that they cannot be read.
+function runtimeDigestPhrase(runtimeDir String) returns String
+	return match consumes runtimeSourcesDigest(runtimeDir) 'digest'
+		some(shown) gives "runtime digest {shown}"
+		none gives "a file of runtime/ cannot be read for its digest"
+	end 'digest'
+end 'runtimeDigestPhrase'
+
+// runtimeNoteSuffix is what a line that reports a run on the machine model adds at its end to name the runtime/ that the run
+// compiled, from home: "" where its files are HEAD's, "; runtime/ differs from HEAD (runtime digest ...)" where they are not,
+// and where git cannot say, that and why.
+function runtimeNoteSuffix(home ast.Home) returns String
+	let runtimeDir = match consumes home.runtime.clone() 'found'
+		some(dir) gives dir
+		none panic("driver: a run on the machine model compiled a runtime that the home does not have")
+	end 'found'
+	return match consumes runtimeVersusHead(runtimeDir) 'head'
+		same gives ""
+		differs gives "; runtime/ differs from HEAD ({runtimeDigestPhrase(runtimeDir)})"
+		unknown(why) gives "; runtime/ cannot be compared with HEAD ({why}; {runtimeDigestPhrase(runtimeDir)})"
+	end 'head'
+end 'runtimeNoteSuffix'

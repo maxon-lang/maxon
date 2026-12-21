@@ -1532,6 +1532,22 @@ x64-windows reads fan-in 1.10 → 1.50 and 0.40 → 2.82, shared-counter 1.08 �
 shared-counter 1.41 → 1.47 and 1.04 → 8.05, worker-pool 1.00 → 1.00 and 1.03 → 1.11, spawn-many 2.97 → 2.94 and 4.57
 → 4.62. The peak-memory figures repeat to 0.1 MiB.
 
+**2026-12-19 — `fuzz --scheduler`: WHAT A SEED OF THE SCHEDULER LANE COSTS.** Host arm64-macos (8 processors), the compiler built from
+the sources as they were, no control compiler: the lane is new. Each harness is built for the machine model and calibrated once
+for the run; a seed is then one run of the harness under the search of that seed. The figures are `--seed=0 --count=20`, whose
+steps do not depend on the host.
+
+| harness | steps per run | ms per run alone | ms per run, 8 at once |
+|---|---:|---:|---:|
+| `green-timers` | 222,840 | 18.8 | 33.1 |
+| `scheduler` | 381,236,011 | 22,862 | 39,823 |
+| `green-events` | 68,150 | 7.6 | 16.2 |
+
+"Alone" is the lane run one seed at a time (the first version of it, 484 s for the 20 seeds); "8 at once" is the lane as it is,
+which runs a batch of 16 seeds of a harness on the processors and prints their lines in the order of the seeds (149 s for the
+20, with the steps of every run the same as alone). `scheduler`, whose two waves make millions of behaviours, is the lane's
+cost: 2,000 seeds of it are about 13 hours one at a time and about 3 hours as it is.
+
 ## Bugs this uncovered
 
 Removing the dummy exposed a leak it had been half-hiding, and the leak in turn exposed a hole in the

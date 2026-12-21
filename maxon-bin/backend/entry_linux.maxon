@@ -21,8 +21,20 @@ export let noOffset = 0
 
 let noTid = 0
 
+// The arguments of clone, by their places among a system call's: the flags, the child's stack, the two words of thread ids
+// that the worker's flags leave unwritten, and the child's thread pointer.
+export let cloneFlagsArg = 0 as Count
+
+export let cloneStackArg = 1 as Count
+
+let cloneParentTidArg = 2 as Count
+
+let cloneChildTidArg = 3 as Count
+
+export let cloneTlsArg = 4 as Count
+
 // workerExitCode is what a thread the runtime made ends with when its worker returns, which it does not.
-let workerExitCode = 0
+export let workerExitCode = 0
 
 let tlsUnpublished = "the runtime could not make fs point at the main thread's context (arch_prctl(ARCH_SET_FS) failed)"
 
@@ -142,11 +154,11 @@ end 'emitMainStack'
 // clone with that stack and that fs, and calls the runtime's workerMain with its context.
 function emitLinuxThreadStart(mutates u CodeUnit)
 	let child = u.asm.newLabel()
-	u.asm.mov(rsi, src: argWord())
-	u.asm.mov(r8, src: argWord())
-	u.asm.movImm(rdi, imm: linuxCloneWorkerFlags)
-	u.asm.movImm(rdx, imm: noTid)
-	u.asm.movImm(r10, imm: noTid)
+	u.asm.mov(x64LinuxSyscallArg(cloneStackArg), src: argWord())
+	u.asm.mov(x64LinuxSyscallArg(cloneTlsArg), src: argWord())
+	u.asm.movImm(x64LinuxSyscallArg(cloneFlagsArg), imm: linuxCloneWorkerFlags)
+	u.asm.movImm(x64LinuxSyscallArg(cloneParentTidArg), imm: noTid)
+	u.asm.movImm(x64LinuxSyscallArg(cloneChildTidArg), imm: noTid)
 	stubSyscall(u, number: linuxSysClone)
 	u.asm.jumpIfZero(rax, label: child)
 	u.asm.mov(resultWord(), src: rax)
@@ -163,12 +175,6 @@ function emitLinuxThreadStart(mutates u CodeUnit)
 end 'emitLinuxThreadStart'
 
 export let noOldStack = 0
-
-// The siginfo the handler gets holds si_code at siginfoCodeOffset, 32 bits, and the faulting address at
-// siginfoAddressOffset; the context, a ucontext_t, holds the faulting rsp and rip among its registers.
-let siginfoCodeOffset = 8
-
-let siginfoAddressOffset = 16
 
 // emitSignalStack gives the running thread a stack of faultStackGuarantee bytes that its signals run on, so the handler
 // runs after the thread's stack is spent, above a guard page of its own, so a handler that overruns it faults there
@@ -240,7 +246,7 @@ function emitLinuxFaultHandler(mutates u CodeUnit)
 	emitThrownArms(u, report: report)
 	u.asm.cmpImm(rdi, imm: target.linuxSigfpe)
 	u.asm.jcc(MCond.notEqual, label: memory)
-	u.asm.loadWord32(rax, base: rsi, disp: siginfoCodeOffset)
+	u.asm.loadWord32(rax, base: rsi, disp: linuxSiginfoCodeOffset)
 	u.asm.cmpImm(rax, imm: linuxFpeIntegerOverflow)
 	u.asm.jcc(MCond.equal, label: overflowed)
 	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.divideByZero)))
@@ -249,7 +255,7 @@ function emitLinuxFaultHandler(mutates u CodeUnit)
 	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.integerOverflow)))
 	u.asm.jmp(report)
 	u.asm.bind(memory)
-	u.asm.load(rax, base: rsi, disp: siginfoAddressOffset)
+	u.asm.load(rax, base: rsi, disp: linuxSiginfoAddressOffset)
 	u.asm.load(rcx, base: rdx, disp: linuxUcontextSpOffset)
 	emitReachTest(u, value: rax, less: rcx, within: false, to: wild)
 	emitLoadContext(u, system: ast.TargetSystem.linux, dst: r8)

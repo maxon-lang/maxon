@@ -6,7 +6,7 @@
 // switchedStackRegisters are the general registers a switch record holds, in the order of its slots from
 // switchRbxOffset: those the internal convention keeps, which the code that calls the switch expects back as from any
 // call, and the frame pointer.
-function switchedStackRegister(slot Count) returns target.X64Register
+export function switchedStackRegister(slot Count) returns target.X64Register
 	if slot == 0 then return target.X64Register.rbx
 	if slot == 1 then return target.X64Register.rbp
 	if slot == 2 then return target.X64Register.r12
@@ -17,7 +17,7 @@ function switchedStackRegister(slot Count) returns target.X64Register
 end 'switchedStackRegister'
 
 // switchSlotOffset is where a switch record holds the general register of a slot.
-function switchSlotOffset(slot Count) returns Imm32
+export function switchSlotOffset(slot Count) returns Imm32
 	return imm32Of(try switchRbxOffset + slot * wordBytes otherwise panic("backend: a switch record past 2 GiB"))
 end 'switchSlotOffset'
 
@@ -56,7 +56,7 @@ let tebScratch = target.X64Register.r10
 let tebBase = target.X64Register.rdx
 
 // xmmSlotBytes is the room of an xmm register in a switch record and in rt.asyncPreempt's frame.
-let xmmSlotBytes = 16
+export let xmmSlotBytes = 16
 
 // emitStackSwitch writes rt.stackSwitch: given the address of a pair of switch records, it saves the registers of the
 // running stack into the first, goes on the stack of the second with its registers, and returns there, on that stack,
@@ -87,21 +87,31 @@ function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
 	u.setSectionStack(wordBytes)
 end 'emitStackSwitch'
 
+// switchedVectors are the xmm registers a switch record holds, by their numbers among the vector registers, in the order of
+// its slots from switchXmmOffset (switchVectorOffset): those the internal convention keeps.
+export function switchedVectors() returns project.CountList
+	let kept = x64InternalCalleeSaved()
+	var vectors = project.CountList.create(0)
+	for r in target.x64FirstVector upto target.x64RegisterFileSize 'vectors'
+		if maskHas(kept, number: regNumOfCount(r)) then vectors.push(r - target.x64FirstVector)
+	end 'vectors'
+	return vectors
+end 'switchedVectors'
+
+// switchVectorOffset is where a switch record holds the nth of switchedVectors, all 128 bits of it.
+export function switchVectorOffset(nth Count) returns Imm32
+	return imm32Of(try switchXmmOffset + nth * xmmSlotBytes otherwise panic("backend: a switch record past 2 GiB"))
+end 'switchVectorOffset'
+
 // emitSwitchVectors saves the xmm registers the internal convention keeps into a switch record, or loads them from it.
 function emitSwitchVectors(mutates u CodeUnit, record target.X64Register, saves bool)
-	let kept = x64InternalCalleeSaved()
-	var nth = 0 as Count
-	for r in target.x64FirstVector upto target.x64RegisterFileSize 'vectors'
-		if maskHas(kept, number: regNumOfCount(r)) 'kept'
-			let disp = imm32Of(try switchXmmOffset + nth * xmmSlotBytes otherwise panic("backend: a switch record past 2 GiB"))
-			let n = r - target.x64FirstVector
-			if saves 'save'
-				u.asm.storeVector(record, disp: disp, n: n)
-			end 'save' else 'load'
-				u.asm.loadVector(n, base: record, disp: disp)
-			end 'load'
-			nth = table.successor(nth)
-		end 'kept'
+	for (nth, n) in switchedVectors().enumerated() 'vectors'
+		let disp = switchVectorOffset(nth as Count)
+		if saves 'save'
+			u.asm.storeVector(record, disp: disp, n: n)
+		end 'save' else 'load'
+			u.asm.loadVector(n, base: record, disp: disp)
+		end 'load'
 	end 'vectors'
 end 'emitSwitchVectors'
 
@@ -138,10 +148,16 @@ end 'emitSwitchStackBound'
 function emitGreenStart(mutates u CodeUnit)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtGreenStart))
-	u.asm.mov(argWord(), src: target.X64Register.rbx)
-	u.asm.callRegister(target.X64Register.r12)
+	u.asm.mov(argWord(), src: greenStartWord)
+	u.asm.callRegister(greenStartCode)
 	u.asm.ud2()
 end 'emitGreenStart'
+
+// greenStartWord and greenStartCode are the registers of a switch record that rt.greenStart passes and calls: the slots
+// switchRbxOffset and switchR12Offset, which the runtime seeds.
+export let greenStartWord = target.X64Register.rbx
+
+export let greenStartCode = target.X64Register.r12
 
 // The registers of rt.stackWipe, which the internal convention lets a call change apart from its arguments: its return
 // address, the lowest address it zeroes, the one it zeroes next, and 0.
@@ -225,7 +241,7 @@ function emitVectorRegistersStore(mutates u CodeUnit)
 end 'emitVectorRegistersStore'
 
 // vectorRegisters is how many xmm registers there are, all of which rt.asyncPreempt saves.
-let vectorRegisters = 16
+export let vectorRegisters = 16
 
 // emitAsyncPreempt writes rt.asyncPreempt, which a green thread the monitor stops resumes in. The stop wrote the address it
 // stopped the code at into the word below the stack pointer the code had (runtime's resumeAt), which is the top word of this
@@ -300,7 +316,7 @@ end 'emitX64CallCodeAt'
 
 // isFrameKept is whether rt.asyncPreempt stores a register apart from its frame record: every one but the stack pointer and rbp,
 // which the record holds.
-function isFrameKept(r target.X64Register) returns bool
+export function isFrameKept(r target.X64Register) returns bool
 	return r != target.X64Register.rsp and r != target.X64Register.rbp
 end 'isFrameKept'
 

@@ -3,12 +3,13 @@
 // address its instructions finish at, where the next step starts.
 
 function runStep(mutates m Machine, routine Count, at Count)
-	m.running = Running.routineRunning(routine)
-	m.step = at
-	m.stepped()
+	m.thread.running = Running.routineRunning(routine)
+	m.thread.step = at
 	let op = m.program.routineAt(routine).stepOf(at).op.clone()
+	if op.synchronises() and m.switchesAt(SwitchPoint.syncStep(routine, step: at)) then return
+	m.stepped()
 	let finish = m.program.routineAt(routine).stepOf(at).finish
-	m.pc = finish
+	m.thread.pc = finish
 	runOp(m, op: op, routine: routine, finish: finish)
 end 'runStep'
 
@@ -18,41 +19,41 @@ function runOp(mutates m Machine, consumes op backend.RoutineOp, routine Count, 
 		leaveFrame then leaveRoutineFrame(m)
 		enterStub then enterStub(m)
 		leaveStub then leaveStub(m)
-		load(dst, base, disp) then loadRole(m, dst: dst, address: displaced(m.regs.role(base), disp: disp))
-		store(base, disp, src) then m.storeWord(displaced(m.regs.role(base), disp: disp), value: m.regs.role(src))
-		move(dst, src) then m.regs.setRole(dst, value: m.regs.role(src))
-		moveImm(dst, imm) then m.regs.setRole(dst, value: ir.bitsOfWord(imm as ir.Word))
-		zero(dst) then m.regs.setRole(dst, value: 0)
-		addImm(dst, imm) then m.regs.setRole(dst, value: displaced(m.regs.role(dst), disp: imm))
-		shrImm(dst, shift) then m.regs.setRole(dst, value: m.regs.role(dst) shr shift)
-		add(dst, src) then m.regs.setRole(dst, value: ir.wrapAdd(m.regs.role(dst), b: m.regs.role(src)))
-		sub(dst, src) then m.regs.setRole(dst, value: ir.wrapSub(m.regs.role(dst), b: m.regs.role(src)))
-		mul(dst, src) then m.regs.setRole(dst, value: ir.wrapMul(m.regs.role(dst), b: m.regs.role(src)))
-		branchCompare(cond, left, right, label) then branchIf(m, routine: routine, taken: ConditionFlags.ofCompare(m.regs.role(left), right: m.regs.role(right)).holds(cond), label: label)
-		branchCompareImm(cond, left, imm, label) then branchIf(m, routine: routine, taken: ConditionFlags.ofCompare(m.regs.role(left), right: displaced(0, disp: imm)).holds(cond), label: label)
-		branchTest(cond, left, right, label) then branchIf(m, routine: routine, taken: ConditionFlags.ofTest(m.regs.role(left), right: m.regs.role(right)).holds(cond), label: label)
+		load(dst, base, disp) then loadRole(m, dst: dst, address: displaced(m.thread.regs.role(base), disp: disp))
+		store(base, disp, src) then m.storeWord(displaced(m.thread.regs.role(base), disp: disp), value: m.thread.regs.role(src))
+		move(dst, src) then m.thread.regs.setRole(dst, value: m.thread.regs.role(src))
+		moveImm(dst, imm) then m.thread.regs.setRole(dst, value: ir.bitsOfWord(imm as ir.Word))
+		zero(dst) then m.thread.regs.setRole(dst, value: 0)
+		addImm(dst, imm) then m.thread.regs.setRole(dst, value: displaced(m.thread.regs.role(dst), disp: imm))
+		shrImm(dst, shift) then m.thread.regs.setRole(dst, value: m.thread.regs.role(dst) shr shift)
+		add(dst, src) then m.thread.regs.setRole(dst, value: ir.wrapAdd(m.thread.regs.role(dst), b: m.thread.regs.role(src)))
+		sub(dst, src) then m.thread.regs.setRole(dst, value: ir.wrapSub(m.thread.regs.role(dst), b: m.thread.regs.role(src)))
+		mul(dst, src) then m.thread.regs.setRole(dst, value: ir.wrapMul(m.thread.regs.role(dst), b: m.thread.regs.role(src)))
+		branchCompare(cond, left, right, label) then branchIf(m, routine: routine, taken: ConditionFlags.ofCompare(m.thread.regs.role(left), right: m.thread.regs.role(right)).holds(cond), label: label)
+		branchCompareImm(cond, left, imm, label) then branchIf(m, routine: routine, taken: ConditionFlags.ofCompare(m.thread.regs.role(left), right: displaced(0, disp: imm)).holds(cond), label: label)
+		branchTest(cond, left, right, label) then branchIf(m, routine: routine, taken: ConditionFlags.ofTest(m.thread.regs.role(left), right: m.thread.regs.role(right)).holds(cond), label: label)
 		jump(label) then branchIf(m, routine: routine, taken: true, label: label)
 		bind(_) then return
 		callSymbol(symbol) then callSymbol(m, symbol: symbol, finish: finish)
 		jumpSymbol(symbol) then m.jumpToSymbol(symbol)
-		callRegister(reg) then callAddress(m, target: m.regs.role(reg), finish: finish)
+		callRegister(reg) then callAddress(m, target: m.thread.regs.role(reg), finish: finish)
 		address(dst, symbol) then addressRole(m, dst: dst, symbol: symbol)
 		loadSymbol(dst, symbol) then loadSymbolRole(m, dst: dst, symbol: symbol)
-		storeSymbol(symbol, src) then m.storeAtSymbol(symbol, value: m.regs.role(src))
+		storeSymbol(symbol, src) then m.storeAtSymbol(symbol, value: m.thread.regs.role(src))
 		ret then m.returnFrom()
 		trap then m.trapped()
-		lockAdd(base, disp, src) then lockAdd(m, address: displaced(m.regs.role(base), disp: disp), src: src)
+		lockAdd(base, disp, src) then lockAdd(m, address: displaced(m.thread.regs.role(base), disp: disp), src: src)
 		copyBytes then copyBytes(m)
 		openArgs(_) then return
-		passArg(_, src) then m.push(m.regs.role(src))
-		closeArgs(count) then m.regs.setSp(wordsPast(m.regs.sp(), words: count))
-		loadArgWord(index, base, disp) then loadArg(m, index: index, address: displaced(m.regs.role(base), disp: disp))
-		argFrom(index, from) then m.regs.setWord(argNumber(index), value: m.regs.word(argNumber(from)))
-		argOfRole(index, src) then m.regs.setWord(argNumber(index), value: m.regs.role(src))
-		roleOfArg(dst, index) then m.regs.setRole(dst, value: m.regs.word(argNumber(index)))
-		addImmArg(index, imm) then m.regs.setWord(argNumber(index), value: displaced(m.regs.word(argNumber(index)), disp: imm))
-		loadPlace(place, _, base, disp) then loadPlace(m, place: place, address: displaced(m.regs.role(base), disp: disp))
-		resultFromFloat then m.regs.setWord(resultNumber(false), value: m.regs.lane(resultNumber(true), lane: 0))
+		passArg(_, src) then m.push(m.thread.regs.role(src))
+		closeArgs(count) then m.thread.regs.setSp(wordsPast(m.thread.regs.sp(), words: count))
+		loadArgWord(index, base, disp) then loadArg(m, index: index, address: displaced(m.thread.regs.role(base), disp: disp))
+		argFrom(index, from) then m.thread.regs.setWord(argNumber(index), value: m.thread.regs.word(argNumber(from)))
+		argOfRole(index, src) then m.thread.regs.setWord(argNumber(index), value: m.thread.regs.role(src))
+		roleOfArg(dst, index) then m.thread.regs.setRole(dst, value: m.thread.regs.word(argNumber(index)))
+		addImmArg(index, imm) then m.thread.regs.setWord(argNumber(index), value: displaced(m.thread.regs.word(argNumber(index)), disp: imm))
+		loadPlace(place, _, base, disp) then loadPlace(m, place: place, address: displaced(m.thread.regs.role(base), disp: disp))
+		resultFromFloat then m.thread.regs.setWord(resultNumber(false), value: m.thread.regs.lane(resultNumber(true), lane: 0))
 	end 'op'
 end 'runOp'
 
@@ -62,34 +63,34 @@ end 'argNumber'
 
 function prologue(mutates m Machine, words Count)
 	enterStub(m)
-	m.regs.setSp(ir.wrapSub(m.regs.sp(), b: backend.routineFrameBytes(words)))
-	let argument = m.regs.role(backend.RoutineReg.arg)
-	m.storeWord(displaced(m.regs.fp(), disp: backend.routineArg as backend.Imm32), value: argument)
+	m.thread.regs.setSp(ir.wrapSub(m.thread.regs.sp(), b: backend.routineFrameBytes(words)))
+	let argument = m.thread.regs.role(backend.RoutineReg.arg)
+	m.storeWord(displaced(m.thread.regs.fp(), disp: backend.routineArg as backend.Imm32), value: argument)
 end 'prologue'
 
 function enterStub(mutates m Machine)
-	m.push(m.regs.fp())
-	m.regs.setFp(m.regs.sp())
+	m.push(m.thread.regs.fp())
+	m.thread.regs.setFp(m.thread.regs.sp())
 end 'enterStub'
 
 function leaveStub(mutates m Machine)
 	let caller = m.pop()
-	m.regs.setFp(caller)
+	m.thread.regs.setFp(caller)
 end 'leaveStub'
 
 function leaveRoutineFrame(mutates m Machine)
-	m.regs.setSp(m.regs.fp())
+	m.thread.regs.setSp(m.thread.regs.fp())
 	leaveStub(m)
 end 'leaveRoutineFrame'
 
 function loadRole(mutates m Machine, dst backend.RoutineReg, address Count)
 	let value = m.loadWord(address)
-	m.regs.setRole(dst, value: value)
+	m.thread.regs.setRole(dst, value: value)
 end 'loadRole'
 
 function addressRole(mutates m Machine, dst backend.RoutineReg, symbol String)
 	let address = m.resolve(symbol)
-	m.regs.setRole(dst, value: address)
+	m.thread.regs.setRole(dst, value: address)
 end 'addressRole'
 
 function loadSymbolRole(mutates m Machine, dst backend.RoutineReg, symbol String)
@@ -99,18 +100,18 @@ end 'loadSymbolRole'
 
 function loadArg(mutates m Machine, index Count, address Count)
 	let value = m.loadWord(address)
-	m.regs.setWord(argNumber(index), value: value)
+	m.thread.regs.setWord(argNumber(index), value: value)
 end 'loadArg'
 
 function loadPlace(mutates m Machine, place Count, address Count)
 	let value = m.loadWord(address)
-	m.regs.setWord(place, value: value)
+	m.thread.regs.setWord(place, value: value)
 end 'loadPlace'
 
 function branchIf(mutates m Machine, routine Count, taken bool, label backend.LabelID)
 	if not taken then return
 	let at = m.program.routineAt(routine).labelStep(label)
-	m.pc = m.program.routineAt(routine).stepOf(at).at
+	m.thread.pc = m.program.routineAt(routine).stepOf(at).at
 end 'branchIf'
 
 function callSymbol(mutates m Machine, symbol String, finish Count)
@@ -120,23 +121,23 @@ end 'callSymbol'
 
 function callAddress(mutates m Machine, target Count, finish Count)
 	m.push(finish)
-	m.pc = target
+	m.thread.pc = target
 end 'callAddress'
 
 // lockAdd is lock xadd: the word at an address grows by src, which is left the word it was, as one step.
 function lockAdd(mutates m Machine, address Count, src backend.RoutineReg)
 	let old = m.loadWord(address)
-	m.storeWord(address, value: ir.wrapAdd(old, b: m.regs.role(src)))
-	m.regs.setRole(src, value: old)
+	m.storeWord(address, value: ir.wrapAdd(old, b: m.thread.regs.role(src)))
+	m.thread.regs.setRole(src, value: old)
 end 'lockAdd'
 
 // copyBytes is rep movsb: as many bytes as the second role says from copyFrom to copyTo, the lowest first, both left past
 // what they moved and the count 0. The routines copy only into a box just allocated, so a copy whose two ranges overlap
 // is a gap.
 function copyBytes(mutates m Machine)
-	let count = m.regs.role(backend.RoutineReg.second)
-	let from = m.regs.role(backend.RoutineReg.copyFrom)
-	let to = m.regs.role(backend.RoutineReg.copyTo)
+	let count = m.thread.regs.role(backend.RoutineReg.second)
+	let from = m.thread.regs.role(backend.RoutineReg.copyFrom)
+	let to = m.thread.regs.role(backend.RoutineReg.copyTo)
 	if from < ir.wrapAdd(to, b: count) and to < ir.wrapAdd(from, b: count) 'overlap'
 		m.gap(GapKind.unmodelled, what: "a copy of {count} bytes from {from:x} to {to:x}, which overlap")
 		return
@@ -144,9 +145,9 @@ function copyBytes(mutates m Machine)
 	for k in 0 upto count 'bytes'
 		let byte = m.load(ir.wrapAdd(from, b: k as Count), width: ir.RawWidth.width8)
 		m.store(ir.wrapAdd(to, b: k as Count), value: byte, width: ir.RawWidth.width8)
-		if m.ended() then return
+		if m.halted() then return
 	end 'bytes'
-	m.regs.setRole(backend.RoutineReg.copyFrom, value: ir.wrapAdd(from, b: count))
-	m.regs.setRole(backend.RoutineReg.copyTo, value: ir.wrapAdd(to, b: count))
-	m.regs.setRole(backend.RoutineReg.second, value: 0)
+	m.thread.regs.setRole(backend.RoutineReg.copyFrom, value: ir.wrapAdd(from, b: count))
+	m.thread.regs.setRole(backend.RoutineReg.copyTo, value: ir.wrapAdd(to, b: count))
+	m.thread.regs.setRole(backend.RoutineReg.second, value: 0)
 end 'copyBytes'

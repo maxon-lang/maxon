@@ -1,0 +1,309 @@
+// The delivery of signals to the model's threads, as Linux delivers them: one that a thread's own step raised once the step gives
+// up, by force_sig_fault's rules, and one sent to it at its next point of delivery, the boundary of an instruction of the IR,
+// which is its return from a system call too, through its action: a handler runs on a frame of the kernel's (sigframe.maxon), and
+// rt_sigreturn goes back to the code the signal stopped. Routines and intrinsic code take no sent signal: one waits for the next
+// instruction of the IR.
+
+// Interruption is what becomes of a call whose wait a signal broke off: it is made again, it fails with EINTR, or its wait goes on
+// to its deadline.
+enum Interruption
+	remade
+	failed
+	resumed
+end 'Interruption'
+
+// interruptionOf is the Interruption of a wait whose call has the rule, where a handler runs (handled) whose action says
+// SA_RESTART (restarts) or none does.
+function interruptionOf(rule RestartRule, handled bool, restarts bool) returns Interruption
+	return match rule 'rule'
+		byAction gives Interruption.failed if handled and not restarts else Interruption.remade
+		restartBlock gives Interruption.failed if handled else Interruption.resumed
+		never gives Interruption.failed
+	end 'rule'
+end 'interruptionOf'
+
+// handlerArg is the register by its number that the kernel passes a handler's argument at index in, by the host convention, and
+// handlerResult the one it clears.
+function handlerArg(index Count) returns Count
+	return backend.conventionArg(x64, kind: backend.ConventionKind.host, system: ast.TargetSystem.linux, index: index) as Count
+end 'handlerArg'
+
+function handlerResult() returns Count
+	return backend.conventionResult(x64, kind: backend.ConventionKind.host, system: ast.TargetSystem.linux) as Count
+end 'handlerResult'
+
+// The arguments of a handler: the signal, its siginfo and its ucontext.
+let handlerSignalArg = 0 as Count
+
+let handlerInfoArg = 1 as Count
+
+let handlerContextArg = 2 as Count
+
+extension Machine
+	// signalDue is whether the running thread has a signal to take at its next point of delivery.
+	function signalDue() returns bool
+		return thread.deliverable(sharedPending) != 0
+	end 'signalDue'
+
+	// killCall is kill(pid, signal) of the model's process: a signal to the process, SI_USER, which goes to the thread
+	// processTarget names, or is pending for the process where every thread blocks it. Any other pid is another process.
+	function killCall(mutates self, args Words) returns SyscallOutcome
+		let pid = argumentAt(args, at: 0)
+		let signal = argumentAt(args, at: 1)
+		if pid != modelProcessId then return gapOf(GapKind.processes, what: "kill of the process {ir.wordOfBits(pid)}")
+		if signal == noSignal then return SyscallOutcome.returned(0)
+		if not target.signalNumbered(signal, linuxSystem: true).isSome() then return failure(linuxEinval)
+		let to = processTarget(thread, slots: threads, current: current, signal: signal)
+		return self.sent(to, checked: mainThread, signal: signal, code: linuxSiUser)
+	end 'killCall'
+
+	// sent sends a signal with its si_code to the thread at to, none for the process where every thread blocks it, as Linux's
+	// prepare_signal and complete_signal do: it is dropped where its action drops it and the thread at checked does not block it;
+	// it ends the process at once where its default action ends it and the thread it goes to does not block it; and it is pending
+	// otherwise. A signal pending already is not sent again.
+	function sent(mutates self, consumes to Option with ThreadIndex, checked ThreadIndex, signal Count, code Count) returns SyscallOutcome
+		let bit = pendingBit(signal)
+		let rule = dispositionOf(signal, action: kernel.action(signal)).atSend()
+		let checkedBlocks = (threadAt(thread, slots: threads, current: current, index: checked).sigmask and bit) != 0
+		if rule == SendRule.drops and not checkedBlocks then return SyscallOutcome.returned(0)
+		match consumes to 'to'
+			some(index) then return self.sentTo(index, signal: signal, code: code, rule: rule)
+			none then sharedPending = sharedPending or bit
+		end 'to'
+		return SyscallOutcome.returned(0)
+	end 'sent'
+
+	function sentTo(mutates self, index ThreadIndex, signal Count, code Count, rule SendRule) returns SyscallOutcome
+		let wanted = (threadAt(thread, slots: threads, current: current, index: index).sigmask and pendingBit(signal)) == 0
+		if rule == SendRule.ends and wanted then return SyscallOutcome.signalled(signal)
+		self.pendingFor(index, signal: signal, code: code)
+		return SyscallOutcome.returned(0)
+	end 'sentTo'
+
+	// pendingFor makes a signal pending for the thread at index, which takes it once it has taken the steps the scheduler's delay
+	// asks (none for a signal a thread sends itself, which it takes on its return from the call), and whose wait it breaks off
+	// where it may take it now.
+	function pendingFor(mutates self, index ThreadIndex, signal Count, code Count)
+		let bit = pendingBit(signal)
+		var t = self.takeThread(index)
+		if (t.pending and bit) == 0 'queued'
+			let delay = 0 if index == current else scheduler.signalDelay()
+			let due = try t.steps + delay otherwise panic("model: a signal delayed past a word")
+			if t.pending == 0 or due < t.deliversAt then t.deliversAt = due
+			t.pending = t.pending or bit
+			t.userSent = (t.userSent or bit) if code == linuxSiUser else (t.userSent and not bit)
+			if t.waitsSignalled(sharedPending) then t.breakWait()
+		end 'queued'
+		self.putThread(index, given: t)
+		self.dueMoved()
+	end 'pendingFor'
+
+	// signalWakes breaks off the wait of the thread at index for the signal pending for it (allBlocked), whatever its delay.
+	function signalWakes(mutates self, index ThreadIndex)
+		var t = self.takeThread(index)
+		t.breakWait()
+		self.putThread(index, given: t)
+		self.dueMoved()
+	end 'signalWakes'
+
+	// taken is the signal the running thread takes now, which leaves its pending signals or its process's: its own first, by
+	// nextSignal, with the si_code of the call that sent it; none where it has none to take.
+	function taken(mutates self) returns Option with Taken
+		match nextSignal(thread.deliverable(0)) 'own'
+			some(signal) then return Option.some(self.takenOwn(signal))
+			none then break
+		end 'own'
+		let shared = nextSignal(sharedPending and not thread.sigmask)
+		if not shared.isSome() then return Option.none
+		let signal = shared.unwrap()
+		sharedPending = sharedPending and not pendingBit(signal)
+		return Option.some(Taken.make(signal, cause: SignalCause.sent(linuxSiUser)))
+	end 'taken'
+
+	function takenOwn(mutates self, signal Count) returns Taken
+		let bit = pendingBit(signal)
+		let code = linuxSiUser if (thread.userSent and bit) != 0 else linuxSiTkill
+		thread.pending = thread.pending and not bit
+		thread.userSent = thread.userSent and not bit
+		return Taken.make(signal, cause: SignalCause.sent(code))
+	end 'takenOwn'
+
+	// signalBoundary is the running thread's point of delivery before the instruction of f its frame is at: it takes the signal
+	// it has to take, through the signal's action, and settles the call that a signal broke off the wait of.
+	function signalBoundary(mutates self, f ir.IrFunction)
+		match consumes self.taken() 'taken'
+			some(next) then self.deliverTaken(f, signal: next.signal, cause: next.cause)
+			none then self.settleBroken(f, handled: false, restarts: false)
+		end 'taken'
+	end 'signalBoundary'
+
+	function deliverTaken(mutates self, f ir.IrFunction, signal Count, consumes cause SignalCause)
+		match consumes dispositionOf(signal, action: kernel.action(signal)) 'disposition'
+			handled(action) then self.handledAt(f, signal: signal, action: action, cause: cause)
+			dropped then self.settleBroken(f, handled: false, restarts: false)
+			ends then self.signalled(signal)
+			stops then self.stopped(signal)
+		end 'disposition'
+	end 'deliverTaken'
+
+	function handledAt(mutates self, f ir.IrFunction, signal Count, consumes action SignalAction, consumes cause SignalCause)
+		self.settleBroken(f, handled: true, restarts: action.has(linuxSaRestart))
+		self.enterHandler(signal, action: action, cause: cause)
+	end 'handledAt'
+
+	function stopped(mutates self, signal Count)
+		self.gap(GapKind.unmodelled, what: "the stop of the process by the signal {signal}")
+	end 'stopped'
+
+	// settleBroken decides the answer of the call that a signal broke off the wait of, where one did, before the signal's frame
+	// saves the registers: the call made again holds its number in the result's register, as Linux's restart leaves it.
+	function settleBroken(mutates self, f ir.IrFunction, handled bool, restarts bool)
+		match consumes exchange(thread.broken, value: BrokenWait.none) 'broken'
+			some(wait) then self.interrupted(f, wait: wait, handled: handled, restarts: restarts)
+			none then return
+		end 'broken'
+	end 'settleBroken'
+
+	function interrupted(mutates self, f ir.IrFunction, consumes wait Wait, handled bool, restarts bool)
+		let x = f.instrAt(thread.cur.at)
+		if x.op != ir.Opcode.opSyscall then panic("model: a broken wait whose frame is not at a system call")
+		let slept = self.sleepEnded(wait)
+		if slept.isSome() 'slept'
+			self.syscallDone(x.dst, value: slept.unwrap())
+			return
+		end 'slept'
+		match interruptionOf(wait.restart, handled: handled, restarts: restarts) 'interruption'
+			remade then return
+			failed then self.syscallDone(x.dst, value: errnoWord(linuxEintr))
+			resumed then self.block(wait)
+		end 'interruption'
+	end 'interrupted'
+
+	// sleepEnded is the answer of a sleep that a signal broke off where the signal ends the call whatever its rule: 0 where its
+	// deadline has come, EFAULT where the remaining time cannot be written; nanosleep writes the time it had left otherwise, and
+	// a wait of another kind has none.
+	function sleepEnded(mutates self, wait Wait) returns Option with Count
+		if not wait.on.sleeps() then return Option.none
+		let deadline = wait.deadline.clone().unwrap()
+		let now = kernel.clock.elapsed
+		if deadline <= now then return Option.some(0)
+		let remaining = thread.regs.word(syscallArg(1))
+		if remaining == 0 then return Option.none
+		let left = deadline - now
+		try memory.storeWords(remaining, words: [left / nanosPerSecond, left mod nanosPerSecond] as Words) otherwise return Option.some(errnoWord(linuxEfault))
+		return Option.none
+	end 'sleepEnded'
+
+	// syscallDone ends the system call the frame is at with an answer, past which the frame goes on.
+	function syscallDone(mutates self, dst ir.Reg, value Count)
+		self.syscallAnswered(dst, value: value)
+		thread.cur.at = table.successor(thread.cur.at)
+	end 'syscallDone'
+
+	// enterHandler runs the handler of an action for a signal on the running thread, which stopped where stoppedPc says: the
+	// frame of the kernel's at its place, the handler's arguments in their registers, the action's mask and the signal blocked
+	// unless SA_NODEFER. A frame the kernel cannot write, or an action with no restorer, which x86-64 refuses, is its SIGSEGV
+	// (force_sigsegv).
+	function enterHandler(mutates self, signal Count, action SignalAction, consumes cause SignalCause)
+		let unmodelled = action.flags and not modelledActionFlags
+		if unmodelled != 0 'flags'
+			self.gap(GapKind.unmodelled, what: "the action of the signal {signal} with the flags {unmodelled:x}")
+			return
+		end 'flags'
+		if not action.has(linuxSaRestorer) 'restorer'
+			self.frameRefused(signal)
+			return
+		end 'restorer'
+		let pc = self.stoppedPc()
+		let place = framePlace(thread.regs.sp(), onstack: action.has(linuxSaOnstack), alt: thread.altstack)
+		if not place.fits 'fits'
+			self.frameRefused(signal)
+			return
+		end 'fits'
+		let info = SignalInfo.some(cause) if action.has(linuxSaSiginfo) else SignalInfo.none
+		let contents = FrameContents.make(thread.regs.clone(), pc: pc, mask: thread.sigmask, alt: thread.altstack.clone(), restorer: action.restorer, signal: signal, cause: info)
+		try storeSigframe(memory, place: place, contents: contents) otherwise 'unwritten'
+			self.frameRefused(signal)
+			return
+		end 'unwritten'
+		let deferred = 0 if action.has(linuxSaNodefer) else pendingBit(signal)
+		thread.sigmask = blockable(thread.sigmask or action.mask or deferred)
+		thread.regs.setWord(handlerArg(handlerSignalArg), value: signal)
+		thread.regs.setWord(handlerArg(handlerInfoArg), value: place.siginfo())
+		thread.regs.setWord(handlerArg(handlerContextArg), value: place.ucontext())
+		thread.regs.setWord(handlerResult(), value: 0)
+		thread.regs.setSp(place.frame)
+		thread.pc = action.handler
+		thread.inFrame = false
+	end 'enterHandler'
+
+	// frameRefused is force_sigsegv of a signal whose frame the kernel could not give its handler: SIGSEGV, SI_KERNEL, raised on
+	// the thread, whose action is SIG_DFL first where that signal was SIGSEGV itself.
+	function frameRefused(mutates self, signal Count)
+		let segv = target.linuxSignalNumber("SIGSEGV")
+		if signal == segv then self.defaultAction(segv)
+		self.raise(Raised.make(segv, code: linuxSiKernel, address: 0))
+	end 'frameRefused'
+
+	function defaultAction(mutates self, signal Count)
+		var action = kernel.action(signal)
+		action.handler = linuxSigDefault
+		kernel.setAction(signal, action: action)
+	end 'defaultAction'
+
+	// deliverRaised delivers the signal the running thread's step raised, by force_sig_fault's rules: one the thread blocks or
+	// whose action is SIG_IGN has its action made SIG_DFL, and the thread no longer blocks it.
+	function deliverRaised(mutates self)
+		if self.switchesAt(SwitchPoint.signalEntry) then return
+		let raised = match consumes exchange(thread.raised, value: RaisedSignal.none) 'raised'
+			some(r) gives r
+			none gives panic("model: the delivery of a raised signal on a thread that raised none")
+		end 'raised'
+		let signal = raised.signal
+		let bit = pendingBit(signal)
+		if (thread.sigmask and bit) != 0 or kernel.action(signal).handler == linuxSigIgnore 'forced'
+			self.defaultAction(signal)
+			thread.sigmask = thread.sigmask and not bit
+		end 'forced'
+		match consumes dispositionOf(signal, action: kernel.action(signal)) 'disposition'
+			handled(action) then self.enterHandler(signal, action: action, cause: raised.cause.clone())
+			ends then self.signalled(signal)
+			stops then self.stopped(signal)
+			dropped then panic("model: the signal {signal} that a step raised, whose default action ignores it")
+		end 'disposition'
+	end 'deliverRaised'
+
+	// sigreturnCall is rt_sigreturn(): the running thread goes on with the registers, the mask and the alternate stack of the frame
+	// whose ucontext is at its stack pointer (the alternate stack only where the thread is not on its own), from the address the
+	// frame holds: a function of the IR, which goes on at one of its two points (resumeFrame), or rt.asyncPreempt's start; any
+	// other is a gap. A frame it cannot read is the kernel's SIGSEGV.
+	function sigreturnCall(mutates self) returns SyscallOutcome
+		let restored = try restoredFrom(memory, regs: thread.regs) otherwise 'unread'
+			self.raise(Raised.make(target.linuxSignalNumber("SIGSEGV"), code: linuxSiKernel, address: 0))
+			return SyscallOutcome.restored
+		end 'unread'
+		if not self.resumable(restored.pc) then return gapOf(GapKind.unmodelled, what: "a return from a signal's handler to {restored.pc:x}, where no function of the IR stopped and rt.asyncPreempt does not start")
+		thread.sigmask = blockable(restored.mask)
+		if not thread.altstack.holds(restored.regs.sp()) then thread.altstack = restored.alt.clone()
+		thread.regs = restored.regs.clone()
+		thread.pc = restored.pc
+		return SyscallOutcome.restored
+	end 'sigreturnCall'
+
+	function resumable(pc Count) returns bool
+		match consumes program.partAt(pc) 'part'
+			some(at) then return resumableIn(program.part(at), pc: pc)
+			none then return false
+		end 'part'
+	end 'resumable'
+end 'Machine'
+
+function resumableIn(part CodePart, pc Count) returns bool
+	return match part.kind 'kind'
+		irCode gives true
+		intrinsicCode(symbol) gives symbol == ir.rtSymbol(ir.Rt.rtAsyncPreempt) and pc == part.start
+		routineCode or
+		unloweredCode or
+		dataBytes gives false
+	end 'kind'
+end 'resumableIn'

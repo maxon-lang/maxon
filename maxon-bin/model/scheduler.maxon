@@ -1,0 +1,122 @@
+// The scheduler of the model's threads: the machine runs one thread at a time and asks it, at each switch point, which
+// thread runs on, and asks it whether a wait returns early, how far the clock jumps and how long a signal waits for its
+// thread. Its answers are the run's schedule, so a scheduler whose answers a seed names replays a run exactly.
+
+// SwitchPoint is a point of a thread's run where the scheduler may give the processor to another thread, asked before what is
+// there runs: an operation of the IR that orders the thread's memory against another's (ir.synchronises), a step of a routine
+// that does (backend.RoutineOp.synchronises), a system call by its number, a switch of stacks, the start of a thread, the
+// entry into a signal's handler and its return, and the kernel's tick, at the boundary of an instruction of the IR (ticked).
+union SwitchPoint
+	syncOp(op ir.Opcode)
+	syncStep(routine Count, step Count)
+	syscall(number Count)
+	stackSwitch
+	threadStart
+	signalEntry
+	sigreturn
+	tick
+end 'SwitchPoint'
+
+// tickNanos is the period of Linux's scheduler tick at CONFIG_HZ=250, at which CFS (task_tick_fair, check_preempt_tick) takes
+// the processor from a thread that has run past its share of sched_latency, as any thread with another runnable has at a tick.
+let tickNanos = 4000000 as Count
+
+// isTick is whether a switch point is the kernel's tick, which is fairness and no point of the schedule's own: the search
+// neither counts it among the switch points its change points are drawn over nor steps at it.
+function isTick(point SwitchPoint) returns bool
+	return match point 'point'
+		tick gives true
+		syncOp or
+		syncStep or
+		syscall or
+		stackSwitch or
+		threadStart or
+		signalEntry or
+		sigreturn gives false
+	end 'point'
+end 'isTick'
+
+// SpuriousKind is a wait that Linux may end with no cause: a futex's wait, which returns 0, and an event queue's, which
+// returns EINTR.
+enum SpuriousKind
+	futexWait
+	epollWait
+end 'SpuriousKind'
+
+// ProcessorCount is how many processors the process may run on, the bits of the affinity mask sched_getaffinity gives.
+typealias ProcessorCount = int(1 to 4)
+
+let oneProcessor = 1 as ProcessorCount
+
+interface Scheduler
+	// beforeSwitchPoint is told of each switch point that the running thread, at the place running, reaches, before clockJump
+	// and pick are asked at it.
+	function beforeSwitchPoint(mutates self, point SwitchPoint, running ThreadIndex)
+	// pick is the thread that runs from here: at a switch point, where the running thread blocked, or where it ended. runnable
+	// holds every thread that can run, the running one among them where it can, by their places in order, and is asked only
+	// where it holds two or more: with one there is no choice to make.
+	function pick(mutates self, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
+	// created is told of a thread the run made, which pick may give from then on.
+	function created(mutates self, thread ThreadIndex)
+	// yielded is told of a thread that gave up the processor (a spin pause, sched_yield), which a fair scheduler runs after
+	// the others.
+	function yielded(mutates self, thread ThreadIndex)
+	// ticked is told of a thread the kernel's tick takes the processor from, which owes a turn to each other thread in runnable,
+	// as CHESS's fair scheduling and CFS run the others before a thread that has had its share; its priority stands.
+	function ticked(mutates self, thread ThreadIndex, runnable ThreadIndexes)
+	// spurious is whether a wait of the kind, which nothing has ended yet, returns now as Linux may with no cause.
+	function spurious(mutates self, kind SpuriousKind) returns bool
+	// clockJump is how far the clock moves at the switch point beforeSwitchPoint was last told of, past its step, in nanoseconds.
+	function clockJump(mutates self) returns Count
+	// signalDelay is how many of its own visible steps a thread that a signal is pending for takes before it is delivered.
+	function signalDelay(mutates self) returns Count
+	function processors() returns ProcessorCount
+end 'Scheduler'
+
+// RoundRobin is the schedule with no search: at each switch point the thread after the running one, by their places, that can
+// run, and none of the knobs: no wait ends early, the clock does not jump, a signal is delivered at once and the process has
+// one processor.
+type RoundRobin implements Scheduler
+	static function new() returns RoundRobin
+		return RoundRobin{}
+	end 'new'
+
+	function beforeSwitchPoint(mutates self, point SwitchPoint, running ThreadIndex)
+		return
+	end 'beforeSwitchPoint'
+
+	function pick(mutates self, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
+		for thread in runnable 'after'
+			if thread > running then return thread
+		end 'after'
+		return table.itemAt(runnable, at: 0)
+	end 'pick'
+
+	function created(mutates self, thread ThreadIndex)
+		return
+	end 'created'
+
+	function yielded(mutates self, thread ThreadIndex)
+		return
+	end 'yielded'
+
+	function ticked(mutates self, thread ThreadIndex, runnable ThreadIndexes)
+		return
+	end 'ticked'
+
+	function spurious(mutates self, kind SpuriousKind) returns bool
+		return false
+	end 'spurious'
+
+	function clockJump(mutates self) returns Count
+		return 0
+	end 'clockJump'
+
+	function signalDelay(mutates self) returns Count
+		return 0
+	end 'signalDelay'
+
+	function processors() returns ProcessorCount
+		return oneProcessor
+	end 'processors'
+end 'RoundRobin'

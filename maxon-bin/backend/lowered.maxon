@@ -38,6 +38,8 @@ export union CallArg
 	subject
 	// operandsFrom is the call's own operands from first on, in order, each with its words.
 	operandsFrom(first Count)
+	// operand is the call's own operand at index, with its words.
+	operand(at Count)
 	// firstWord is the first word of the value, a String's bytes and not its word.
 	firstWord
 	// subjectValue is the value the box of the interface value holds, at ifaceValueOffset, a float where the call's first
@@ -128,8 +130,8 @@ export union RuntimeShape
 	boxWord(offset Count)
 	serviceEnding
 	freeze
-	boxReply
-	boxedString
+	boxReply(call LoweredCall)
+	boxedString(call LoweredCall)
 	failing(failure ir.Index)
 	entry
 	writeWord(width Count)
@@ -187,8 +189,8 @@ export function runtimeShape(fn ir.IrFunction, ins ir.Instr, constants RuntimeCo
 	if symbol == ir.Rt.rtFrozenGet then return RuntimeShape.boxWord(frozenValueOffset)
 	if symbol == ir.Rt.rtServiceEnding then return RuntimeShape.serviceEnding
 	if symbol == ir.Rt.rtFrozenFreeze then return RuntimeShape.freeze
-	if (symbol == ir.Rt.rtReplyGive or symbol == ir.Rt.rtReplyAnswer) and isStringReg(fn, r: fn.argAt(table.successor(start))) then return RuntimeShape.boxReply
-	if (symbol == ir.Rt.rtAsyncAwait or symbol == ir.Rt.rtAsyncTake) and isStringReg(fn, r: ins.dst) then return RuntimeShape.boxedString
+	if (symbol == ir.Rt.rtReplyGive or symbol == ir.Rt.rtReplyAnswer) and isStringReg(fn, r: fn.argAt(table.successor(start))) then return RuntimeShape.boxReply(boxReplyCall(symbol))
+	if (symbol == ir.Rt.rtAsyncAwait or symbol == ir.Rt.rtAsyncTake) and isStringReg(fn, r: ins.dst) then return RuntimeShape.boxedString(entryCall(symbol))
 	let reads = symbol == ir.Rt.rtArrayElem or symbol == ir.Rt.rtStrsElem or symbol == ir.Rt.rtRecsElem or symbol == ir.Rt.rtBytesGet or symbol == ir.Rt.rtStrByteAt
 	let opens = symbol == ir.Rt.rtStrsOpen or symbol == ir.Rt.rtRecsOpen
 	// An element of an array of records held in place is written in place where its size is a constant, as lowering gives it.
@@ -211,6 +213,33 @@ export function runtimeShape(fn ir.IrFunction, ins ir.Instr, constants RuntimeCo
 	if entry == InPlaceEntry.appendWord then return RuntimeShape.inPlace(entry, keeps: keeps, size: wordWidth)
 	return RuntimeShape.inPlace(entry, keeps: keeps, size: size)
 end 'runtimeShape'
+
+// entryCall is the call of a runtime entry with the call's operands, each with its words.
+export function entryCall(symbol ir.Rt) returns LoweredCall
+	var args = CallArgs.create(0)
+	args.push(CallArg.operandsFrom(0))
+	return LoweredCall.make(CallCallee.symbol(ir.rtSymbol(symbol)), args: args)
+end 'entryCall'
+
+// boxReplyCall is the call of the entry that gives or answers a reply whose value is a String: the reply's cell, the box of
+// the String's words that the call is made for (CallArg.subject), which the entry takes, and, of a give, the error.
+export function boxReplyCall(symbol ir.Rt) returns LoweredCall
+	var args = CallArgs.create(0)
+	args.push(CallArg.operand(0))
+	args.push(CallArg.subject)
+	if symbol == ir.Rt.rtReplyGive then args.push(CallArg.operand(boxedReplyErrorOperand))
+	return LoweredCall.make(CallCallee.symbol(ir.rtSymbol(symbol)), args: args)
+end 'boxReplyCall'
+
+// boxedReplyErrorOperand is the operand of a give of a reply that holds its error, after the cell and the value.
+let boxedReplyErrorOperand = 2 as Count
+
+// freeBoxCall is the call that frees the box the call is made for (CallArg.subject).
+export function freeBoxCall() returns LoweredCall
+	var args = CallArgs.create(0)
+	args.push(CallArg.subject)
+	return LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtFree)), args: args)
+end 'freeBoxCall'
 
 // recordSize is the size of a record that the constant third operand of an entry of an array of records gives.
 function recordSize(constants RuntimeConstants) returns Count
@@ -301,6 +330,118 @@ export function failureCall() returns LoweredCall
 	args.push(CallArg.failureMessage)
 	return LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtPanicAt)), args: args)
 end 'failureCall'
+
+// WhenLowering is how native code makes the record of a message's behaviour (`when`): the call that gives the record, its
+// bytes, the stores that fill it from values (the service's record, then each capture), and where the message is not posted
+// the call that hands the record to the runtime's acquire. A posted message's record is the runtime's to queue later.
+export type WhenLowering
+	export var record as LoweredCall
+	export var bytes as Count
+	export var serviceRecord as ir.Reg
+	export var values as ir.RegList
+	export var stores as BoxStores
+	export var acquire as Option with LoweredCall
+
+	static function make(consumes record LoweredCall, bytes Count, serviceRecord ir.Reg, consumes values ir.RegList, consumes stores BoxStores, consumes acquire Option with LoweredCall) returns WhenLowering
+		return WhenLowering{record: record, bytes: bytes, serviceRecord: serviceRecord, values: values, stores: stores, acquire: acquire}
+	end 'make'
+
+	// posted is whether the record is the message's result for the runtime to queue later, and not handed to the acquire here.
+	export function posted() returns bool
+		return not acquire.isSome()
+	end 'posted'
+end 'WhenLowering'
+
+// whenLowering is what native code makes of the `when` ins of fn, whose function has the link name symbol: the record is the
+// service's own parked one (rt.service.postedTake with the service and the bytes) where the message is posted, and a new
+// box that the counters leave out (rt.allocUncounted) otherwise, and the record then holds the thunk of the behaviour's body,
+// the service, and the captures, a word each past the service's.
+export function whenLowering(fn ir.IrFunction, ins ir.Instr, symbol String) returns WhenLowering
+	let index = ir.whenBody(fn, x: ins)
+	let first = ir.whenCapturesStart(ins)
+	let captures = ir.whenCapturesCount(ins)
+	if fn.bodyAt(index).paramCount != table.successor(captures) or fn.bodyAt(index).serviceType == ast.noType 'shape'
+		panic("backend: a behaviour's body does not take its service's state and its captures, which its thunk passes it")
+	end 'shape'
+	let serviceReg = ir.whenServiceRecord(fn, x: ins)
+	var values = ir.RegList.create(0)
+	values.push(serviceReg)
+	let start = behaviourWordsOffset()
+	var stores = BoxStores.create(0)
+	stores.push(BoxStore.make(behaviourRunOffset, field: BoxField.address(thunkSymbol(bodySymbol(symbol, index: index)))))
+	stores.push(BoxStore.make(start, field: BoxField.value(0)))
+	var at = try start + wordBytes otherwise panic("backend: a behaviour past memory")
+	for i in 0 upto captures 'captures'
+		let capture = fn.argAt(try first + i otherwise panic("backend: a capture past the pool"))
+		values.push(capture)
+		stores.push(BoxStore.make(at, field: BoxField.value(table.successor(i))))
+		at = try at + valueWordsOf(fn, r: capture) * wordBytes otherwise panic("backend: a behaviour past memory")
+	end 'captures'
+	let bytes = at
+	if ins.dst == ir.noReg 'acquired'
+		var acquire = CallArgs.create(0)
+		acquire.push(CallArg.subject)
+		return WhenLowering.make(allocCall(ir.Rt.rtAllocUncounted, record: Option.none), bytes: bytes, serviceRecord: serviceReg, values: values, stores: stores, acquire: Option.some(LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtServiceAcquire)), args: acquire)))
+	end 'acquired'
+	var take = CallArgs.create(0)
+	take.push(CallArg.subject)
+	take.push(CallArg.boxBytes)
+	return WhenLowering.make(LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtServicePostedTake)), args: take), bytes: bytes, serviceRecord: serviceReg, values: values, stores: stores, acquire: Option.none)
+end 'whenLowering'
+
+// CoroutineImage is the box that holds the argument words of a coroutine that has more than its green thread holds: the call
+// that allocates it, its bytes, and where the green thread holds its address.
+export type CoroutineImage
+	export var alloc as LoweredCall
+	export var bytes as Count
+	export var at as Count
+
+	static function make(consumes alloc LoweredCall, bytes Count, at Count) returns CoroutineImage
+		return CoroutineImage{alloc: alloc, bytes: bytes, at: at}
+	end 'make'
+end 'CoroutineImage'
+
+// AsyncLowering is how native code starts a coroutine (`async`): the call that makes its green thread, the image its argument
+// words are in where the green thread has no room for them, the stores that write the words from values, one place each, at
+// the green thread or the image (CoroutineArgs), and the call that queues the green thread, which is the promise.
+export type AsyncLowering
+	export var create as LoweredCall
+	export var image as Option with CoroutineImage
+	export var values as ir.RegList
+	export var stores as BoxStores
+	export var start as LoweredCall
+
+	static function make(consumes create LoweredCall, consumes image Option with CoroutineImage, consumes values ir.RegList, consumes stores BoxStores, consumes start LoweredCall) returns AsyncLowering
+		return AsyncLowering{create: create, image: image, values: values, stores: stores, start: start}
+	end 'make'
+end 'AsyncLowering'
+
+// asyncLowering is what native code makes of the `async` ins of fn, which starts the function with the link name callee: the
+// runtime makes the green thread with the address of the callee's thunk (rt.async.new), the words of the arguments are written
+// where the coroutine holds them, and the runtime then queues it (rt.async.start), publishing it last as maxon's __gt_ready does.
+// The image is the runtime's scaffolding, as a behaviour's record is (whenLowering), and the thunk frees it through the same
+// door; its address is in the green thread before the start publishes it.
+export function asyncLowering(fn ir.IrFunction, ins ir.Instr, callee String) returns AsyncLowering
+	let first = ir.asyncArgsStart(ins)
+	let count = ir.asyncArgsCount(ins)
+	let args = CoroutineArgs.of(valueWords(fn, first: first, count: count))
+	var create = CallArgs.create(0)
+	create.push(CallArg.address(asyncThunkSymbol(callee, owns: ir.asyncOwnsMask(ins))))
+	var image = Option.none as Option with CoroutineImage
+	if args.imaged then image = Option.some(CoroutineImage.make(allocCall(ir.Rt.rtAllocUncounted, record: Option.none), bytes: args.imageBytes(), at: args.imageAt()))
+	var values = ir.RegList.create(0)
+	var stores = BoxStores.create(0)
+	var at = args.firstAt()
+	for i in 0 upto count 'args'
+		let r = fn.argAt(try first + i otherwise panic("backend: an argument past the pool"))
+		values.push(r)
+		stores.push(BoxStore.make(at, field: BoxField.value(i)))
+		at = try at + valueWordsOf(fn, r: r) * wordBytes otherwise panic("backend: a coroutine past memory")
+	end 'args'
+	var start = CallArgs.create(0)
+	start.push(CallArg.subject)
+	return AsyncLowering.make(LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtAsyncNew)), args: create), image: image, values: values, stores: stores, start: LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtAsyncStart)), args: start))
+end 'asyncLowering'
 
 // BoxField is what native code stores at a place of a box it has just allocated: a word known when the code is made, the
 // address the link gives a symbol, or the value of the IR register the box is made from (a String's two words).

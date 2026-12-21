@@ -1,0 +1,70 @@
+let committedText = "function a() returns Count\n\treturn 1\nend 'a'\n"
+
+let editedText = "function a() returns Count\n\treturn 2\nend 'a'\n"
+
+let editedAgainText = "function a() returns Count\n\treturn 3\nend 'a'\n"
+
+// gitInRoot runs git in the directory root, with an identity of its own for a commit, and is whether it succeeded.
+function gitInRoot(root String, words StringArray) returns bool
+	var arguments = ["-C", root.clone(), "-c", "user.name=note", "-c", "user.email=note@example.invalid", "-c", "commit.gpgsign=false"] as StringArray
+	arguments.append(words.clone())
+	let out = try table.runTool("git", arguments: arguments) otherwise panic("runtime note: git cannot be run")
+	return out.exitCode() == 0
+end 'gitInRoot'
+
+function writtenRuntimeFile(runtimeDir String, name String, text String)
+	try File.writeText(FilePath.init(FilePath.joinedSpelling(runtimeDir, name: name)), content: text) otherwise panic("runtime note: {name} cannot be written")
+end 'writtenRuntimeFile'
+
+function homeOfRuntime(runtimeDir String) returns ast.Home
+	return ast.Home.make(Option.some(runtimeDir.clone()), library: Option.none, scriptlib: Option.none, compiler: Option.none, specs: Option.none, tests: Option.none)
+end 'homeOfRuntime'
+
+// digestOfNote is the digest that a note names after its words up to it, "" for a note that does not begin with them or names none.
+function digestOfNote(note String, after String) returns String
+	let rest = try note.cutPrefix(after) otherwise return ""
+	if rest.byteLength() < runtimeDigestShown then return ""
+	return rest.sliceBytes(0 as Count, endPos: runtimeDigestShown).clone()
+end 'digestOfNote'
+
+let differsWords = "; runtime/ differs from HEAD (runtime digest "
+
+let incomparableWords = "; runtime/ cannot be compared with HEAD (git status exits with "
+
+test 'a run is reported with no note where runtime/ is HEAD and with the digest of the runtime it compiled where it is not'
+	let scratch = try TestScratch.outsideCheckout() otherwise panic("runtime note: the test runs under no maxon test")
+	let root = scratch.join("runtime-note").path.clone()
+	_ = project.removeAfterRun(FilePath.init(root))
+	let runtimeDir = FilePath.joinedSpelling(root, name: "runtime")
+	try project.makeDirectories(runtimeDir) otherwise panic("runtime note: {runtimeDir} cannot be made")
+	writtenRuntimeFile(runtimeDir, name: "a.maxon", text: committedText)
+	writtenRuntimeFile(runtimeDir, name: "b.maxon", text: "let b = 1 as Count\n")
+	if not gitInRoot(root, words: ["init", "--quiet"]) or not gitInRoot(root, words: ["add", "."]) or not gitInRoot(root, words: ["commit", "--quiet", "--message", "the runtime"]) then panic("runtime note: the repository of the test cannot be made")
+	let home = homeOfRuntime(runtimeDir)
+	if runtimeNoteSuffix(home) != "" then panic("runtime note: a runtime that is HEAD's has the note {runtimeNoteSuffix(home)}")
+	writtenRuntimeFile(runtimeDir, name: "a.maxon", text: editedText)
+	let edited = runtimeNoteSuffix(home)
+	let editedDigest = digestOfNote(edited, after: differsWords)
+	if edited != "{differsWords}{editedDigest})" or editedDigest == "" then panic("runtime note: an edited runtime has the note {edited}")
+	if runtimeNoteSuffix(home) != edited then panic("runtime note: the note of one runtime changes between two asks")
+	writtenRuntimeFile(runtimeDir, name: "a.maxon", text: editedAgainText)
+	let again = digestOfNote(runtimeNoteSuffix(home), after: differsWords)
+	if again == "" or again == editedDigest then panic("runtime note: two runtimes that differ from HEAD in different ways have the digests {editedDigest} and {again}")
+	writtenRuntimeFile(runtimeDir, name: "a.maxon", text: committedText)
+	if runtimeNoteSuffix(home) != "" then panic("runtime note: a runtime put back as HEAD's has the note {runtimeNoteSuffix(home)}")
+	writtenRuntimeFile(runtimeDir, name: "c.maxon", text: "let c = 1 as Count\n")
+	let added = runtimeNoteSuffix(home)
+	if digestOfNote(added, after: differsWords) == "" then panic("runtime note: a runtime with a file that HEAD has not has the note {added}")
+	if project.removeAfterRun(FilePath.init(root)).count() != 0 then panic("runtime note: the repository of the test cannot be removed")
+end 'a run is reported with no note where runtime/ is HEAD and with the digest of the runtime it compiled where it is not'
+
+test 'a run is reported with the digest and why where git cannot compare runtime/ with HEAD'
+	let scratch = try TestScratch.outsideCheckout() otherwise panic("runtime note: the test runs under no maxon test")
+	let runtimeDir = FilePath.joinedSpelling(scratch.join("runtime-note-bare").path, name: "runtime")
+	_ = project.removeAfterRun(FilePath.init(project.parentDir(runtimeDir)))
+	try project.makeDirectories(runtimeDir) otherwise panic("runtime note: {runtimeDir} cannot be made")
+	writtenRuntimeFile(runtimeDir, name: "a.maxon", text: committedText)
+	let note = runtimeNoteSuffix(homeOfRuntime(runtimeDir))
+	if not note.startsWith(incomparableWords) or not note.contains("; runtime digest ") then panic("runtime note: a runtime in no repository has the note {note}")
+	if project.removeAfterRun(FilePath.init(project.parentDir(runtimeDir))).count() != 0 then panic("runtime note: the directory of the test cannot be removed")
+end 'a run is reported with the digest and why where git cannot compare runtime/ with HEAD'

@@ -186,7 +186,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   error. A syntax error gets the parser's generic error, not a dedicated diagnostic.
 - **No duplicated logic.** Factor shared code into one helper, including duplication that already exists.
   **The gate's step `duplication ledger` scans the repository** and holds each area's groups to its ledger in
-  `tools/dupes/` (docs/COMPILER.md, "Tests"), and fails naming the area and the fix. A change that takes part in a
+  `tools/dupes/` (docs/COMPILER.md, "Tests"), and fails naming the area and the fix; `gate dupes` runs that step alone, before the focused gate. A change that takes part in a
   group folds it before the commit (the group's listed differences are the parameters of the function that
   replaces its places), or adds the group's row with the reason the copies stay. The scan matches code that looks alike; one decision made in two
   places that do not look alike is still found only by reading.

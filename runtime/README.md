@@ -229,7 +229,9 @@ on Linux and macOS what Go does on Windows:
   1 ms. The clocks a program reads (`osClockNanos`, `osTickMillis`, `osThreadCpuTicks`, `osUnixNanos`) are bracketed
   too, though they never block: a signal that comes during a system call is handled as the call returns, in the runtime's
   code, and the monitor never stops a thread in a DLL's or libSystem's code, so a loop that reads the clock would almost
-  never take an ask; in the bracket the monitor takes its processor once its slice is over. The runtime's own reads,
+  never take an ask; in the bracket the monitor takes its processor once its slice is over, and a green thread in a bracketed
+  call is marked as asked with no signal (`preemptOne`), which would only end the call, and takes the ask as the bracket ends
+  (`exitBlocking`'s `honourAsk`). The runtime's own reads,
   which may hold the thread or sit in a bracket of their own, are `monotonicNanos` and the thread block's clock.
 - **Runtime code is never stopped by the monitor** (the link's table of preemptible code leaves it out), so an allocation,
   a queue operation or a lock's hold always ends on the thread it began on. The monitor allocates nothing and holds no
@@ -303,8 +305,10 @@ goroutine's is. Where it differs from Go, and why:
   stackguard requests: a green thread is stopped from outside (`SuspendThread` and `SetThreadContext` on Windows, SIGURG on
   Linux) in the program's code, never in the runtime's, a drop or copy routine, the stub or a DLL, and never while a test of
   the runtime holds every green thread unstopped (`testHoldNoPreempt`, which the stopped thread reads). Go asks once a round
-  and leaves a missed ask to the next call's prologue; here nothing takes a missed ask later, so the monitor asks again
-  (`askAgain`) 100 µs after an ask that the tick shows was not taken, then after twice as long each time up to 1 ms
+  and leaves a missed ask to the next call's prologue; here three places take a missed ask, as that prologue does
+  (`honourAsk`: a message's start in `serviceStart`, the end of a blocking call in `exitBlocking`, and the return of a park in
+  `parkGreen`), and the monitor asks again (`askAgain`) a green thread that reaches none of them, 100 µs after an ask that the
+  tick shows was not taken, then after twice as long each time up to 1 ms
   (`reaskFirstNanos`, `reaskLongestNanos`), until the tick moves: a green thread that spends nearly all its time in the
   runtime's code gives way within a few slices, one that takes its first ask costs one signal a slice
   (`schedPreemptAsksOffset` counts the asks, `schedPreemptStopsOffset` every signal or suspension), and one in a call that

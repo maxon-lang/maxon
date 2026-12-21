@@ -1,0 +1,213 @@
+// The calls of the fds that something happens to (events.maxon): the event queue, the eventfd and the timerfd, and what the
+// model does for a thread that waits for the state of an fd.
+
+// Registration is the events and the word that an epoll_ctl registers an fd with, or what the call answers where its event is
+// no such thing.
+union Registration
+	asked(events Count, data Count)
+	refused(outcome SyscallOutcome)
+end 'Registration'
+
+// registrationAt reads the struct epoll_event at an address. An event queue reports an error and a hang-up whether it was asked
+// for them; a mask with an event the model has no meaning for is a gap.
+function registrationAt(mutates memory Memory, address Count) returns Registration
+	return match consumes loadedAt(memory, address: address, first: ir.RawWidth.width32, second: ir.RawWidth.width64, secondOffset: linuxEpollEventDataOffset) 'loaded'
+		refused(outcome) gives Registration.refused(outcome)
+		words(events, data) gives registrationOf(events, data: data)
+	end 'loaded'
+end 'registrationAt'
+
+function registrationOf(events Count, data Count) returns Registration
+	let unknown = events and not (reportableEvents() or manneredEvents())
+	if unknown != 0 then return Registration.refused(gapOf(GapKind.unmodelled, what: "epoll_ctl of the events {events:x}"))
+	return Registration.asked(events or linuxEpollErr or linuxEpollHup, data: data)
+end 'registrationOf'
+
+// reportedAt writes the events a wait reports where its call said, and answers with how many.
+function reportedAt(mutates memory Memory, reports EventReports, address Count) returns SyscallOutcome
+	for (at, report) in reports.enumerated() 'reports'
+		let slot = ir.wrapAdd(address, b: ir.wrapMul(at as Count, b: linuxEpollEventBytes))
+		try memory.storeWord(slot, value: report.events, width: ir.RawWidth.width32) otherwise return failure(linuxEfault)
+		try memory.storeWord(ir.wrapAdd(slot, b: linuxEpollEventDataOffset), value: report.data, width: ir.RawWidth.width64) otherwise return failure(linuxEfault)
+	end 'reports'
+	return SyscallOutcome.returned(reports.count())
+end 'reportedAt'
+
+extension Kernel
+	// epollCreateCall is epoll_create1(flags): an event queue with no item.
+	function epollCreateCall(mutates self, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: 0)
+		if (flags and not linuxEpollCloexec) != 0 then return failure(linuxEinval)
+		return self.opening(NewFile.queue, flags: flags)
+	end 'epollCreateCall'
+
+	// eventfdCall is eventfd2(count, flags): a counter that starts at count, whose low 32 bits are all that the call takes.
+	function eventfdCall(mutates self, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: 1)
+		if (flags and not (linuxOpenNonblock or linuxOpenCloseOnExec or linuxEfdSemaphore)) != 0 then return failure(linuxEinval)
+		if (flags and linuxEfdSemaphore) != 0 then return gapOf(GapKind.unmodelled, what: "eventfd2 with EFD_SEMAPHORE")
+		return self.opening(NewFile.counter(argumentAt(args, at: 0) and intArgumentMask), flags: flags)
+	end 'eventfdCall'
+
+	// timerfdCreateCall is timerfd_create(clock, flags) of the monotonic clock: a timer that is off.
+	function timerfdCreateCall(mutates self, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: 1)
+		if (flags and not (linuxOpenNonblock or linuxOpenCloseOnExec)) != 0 then return failure(linuxEinval)
+		if argumentAt(args, at: 0) != linuxClockMonotonic then return gapOf(GapKind.unmodelled, what: "timerfd_create of the clock {argumentAt(args, at: 0)}")
+		return self.opening(NewFile.timer, flags: flags)
+	end 'timerfdCreateCall'
+
+	// timerfdSettimeCall is timerfd_settime(fd, flags, new, old): the timer expires at the time in new (a delay from now, or a
+	// time of the monotonic clock with TFD_TIMER_ABSTIME), then every period of it, or is off for a time of 0; the expirations
+	// nobody read are gone. The old call gives back what the timer had left and its period.
+	function timerfdSettimeCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
+		let fd = argumentAt(args, at: 0)
+		return match consumes files.opened(fd, call: "timerfd_settime") 'fd'
+			refused(outcome) gives outcome
+			file(descriptor) gives self.settimeOf(memory, descriptor: descriptor, args: args)
+		end 'fd'
+	end 'timerfdSettimeCall'
+
+	function settimeOf(mutates self, mutates memory Memory, descriptor Descriptor, args Words) returns SyscallOutcome
+		return match descriptor.file 'file'
+			timer(index) gives self.settimeFlags(memory, index: index, args: args)
+			standardInput or
+			standardOutput or
+			standardError or
+			eventCounter or
+			eventQueue gives failure(linuxEinval)
+		end 'file'
+	end 'settimeOf'
+
+	function settimeFlags(mutates self, mutates memory Memory, index ElementIndex, args Words) returns SyscallOutcome
+		let flags = argumentAt(args, at: 1)
+		if (flags and not (linuxTfdTimerAbstime or linuxTfdTimerCancelOnSet)) != 0 then return failure(linuxEinval)
+		if (flags and linuxTfdTimerCancelOnSet) != 0 then return gapOf(GapKind.unmodelled, what: "timerfd_settime with TFD_TIMER_CANCEL_ON_SET")
+		let spec = argumentAt(args, at: 2)
+		return match consumes timespecAt(memory, address: ir.wrapAdd(spec, b: linuxItimerspecIntervalOffset)) 'interval'
+			refused(outcome) gives outcome
+			nanos(period) gives self.settimeValue(memory, index: index, period: period, args: args)
+		end 'interval'
+	end 'settimeFlags'
+
+	function settimeValue(mutates self, mutates memory Memory, index ElementIndex, period Count, args Words) returns SyscallOutcome
+		let spec = argumentAt(args, at: 2)
+		return match consumes timespecAt(memory, address: ir.wrapAdd(spec, b: linuxItimerspecValueOffset)) 'value'
+			refused(outcome) gives outcome
+			nanos(value) gives self.settimeArmed(memory, index: index, value: value, period: period, args: args)
+		end 'value'
+	end 'settimeValue'
+
+	function settimeArmed(mutates self, mutates memory Memory, index ElementIndex, value Count, period Count, args Words) returns SyscallOutcome
+		let now = clock.elapsed
+		let old = argumentAt(args, at: 3)
+		if old != 0 'old'
+			let timer = files.timer(index)
+			let left = ir.wrapSub(timer.expiry, b: now) if timer.armed and timer.expiry > now else 0
+			let was = timer.interval if timer.armed else 0
+			try memory.storeWords(ir.wrapAdd(old, b: linuxItimerspecIntervalOffset), words: [was / nanosPerSecond, was mod nanosPerSecond] as Words) otherwise return failure(linuxEfault)
+			try memory.storeWords(ir.wrapAdd(old, b: linuxItimerspecValueOffset), words: [left / nanosPerSecond, left mod nanosPerSecond] as Words) otherwise return failure(linuxEfault)
+		end 'old'
+		if value == 0 'off'
+			files.disarmTimer(index)
+		end 'off' else 'on'
+			let absolute = (argumentAt(args, at: 1) and linuxTfdTimerAbstime) != 0
+			let reading = ir.wrapSub(value, b: monotonicStartNanos) if value > monotonicStartNanos else 0
+			let at = reading if absolute else clock.after(value)
+			files.armTimer(index, at: at, period: period)
+		end 'on'
+		return SyscallOutcome.returned(0)
+	end 'settimeArmed'
+
+	// epollCtlCall is epoll_ctl(queue, operation, fd, event): the fd is added to what the queue watches, with its events, or
+	// has them replaced, or is taken off.
+	function epollCtlCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
+		let queue = argumentAt(args, at: 0)
+		return match consumes files.opened(queue, call: "epoll_ctl") 'queue'
+			refused(outcome) gives outcome
+			file(descriptor) gives self.epollCtlOf(memory, queue: descriptor, args: args)
+		end 'queue'
+	end 'epollCtlCall'
+
+	function epollCtlOf(mutates self, mutates memory Memory, queue Descriptor, args Words) returns SyscallOutcome
+		return match queue.file 'file'
+			eventQueue(index) gives self.epollCtlFd(memory, queue: index, args: args)
+			standardInput or
+			standardOutput or
+			standardError or
+			eventCounter or
+			timer gives failure(linuxEinval)
+		end 'file'
+	end 'epollCtlOf'
+
+	function epollCtlFd(mutates self, mutates memory Memory, queue ElementIndex, args Words) returns SyscallOutcome
+		let fd = argumentAt(args, at: 2)
+		if fd == argumentAt(args, at: 0) then return failure(linuxEinval)
+		return match consumes files.opened(fd, call: "epoll_ctl") 'fd'
+			refused(outcome) gives outcome
+			file(descriptor) gives self.epollCtlOperation(memory, queue: queue, fd: fd, watched: descriptor, args: args)
+		end 'fd'
+	end 'epollCtlFd'
+
+	function epollCtlOperation(mutates self, mutates memory Memory, queue ElementIndex, fd Count, watched Descriptor, args Words) returns SyscallOutcome
+		if not watched.file.watchable() then return gapOf(GapKind.unmodelled, what: "epoll_ctl of the fd {fd}, which is neither an eventfd nor a timerfd")
+		let operation = argumentAt(args, at: 1)
+		let found = files.queue(queue).indexOf(fd)
+		if operation == linuxEpollCtlDel 'delete'
+			if not found.isSome() then return failure(linuxEnoent)
+			files.unwatch(queue, fd: fd)
+			return SyscallOutcome.returned(0)
+		end 'delete'
+		if operation != linuxEpollCtlAdd and operation != linuxEpollCtlMod then return gapOf(GapKind.unmodelled, what: "epoll_ctl of the operation {operation}")
+		return match consumes registrationAt(memory, address: argumentAt(args, at: 3)) 'event'
+			refused(outcome) gives outcome
+			asked(events, data) gives self.registered(queue, fd: fd, found: found, adding: operation == linuxEpollCtlAdd, events: events, data: data)
+		end 'event'
+	end 'epollCtlOperation'
+
+	// registered adds an fd to what a queue watches, or replaces what it is watched for, and makes it ready where it is.
+	function registered(mutates self, queue ElementIndex, fd Count, found Option with Count, adding bool, events Count, data Count) returns SyscallOutcome
+		let isReady = (files.pollOf(fd) and events and reportableEvents()) != 0
+		if adding 'add'
+			if found.isSome() then return failure(linuxEexist)
+			files.watch(queue, fd: fd, events: events, data: data, isReady: isReady)
+			return SyscallOutcome.returned(0)
+		end 'add'
+		if not found.isSome() then return failure(linuxEnoent)
+		files.rewatch(queue, at: found.clone().unwrap(), events: events, data: data, isReady: isReady)
+		return SyscallOutcome.returned(0)
+	end 'registered'
+
+	// epollWaitCall is epoll_wait(queue, events, most, timeout): the events that are ready, or a wait for one for as long as
+	// the timeout in milliseconds says (a negative one is no end, 0 is none at all).
+	function epollWaitCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
+		let queue = argumentAt(args, at: 0)
+		return match consumes files.opened(queue, call: "epoll_wait") 'queue'
+			refused(outcome) gives outcome
+			file(descriptor) gives self.epollWaitOf(memory, fd: queue, queue: descriptor, args: args)
+		end 'queue'
+	end 'epollWaitCall'
+
+	function epollWaitOf(mutates self, mutates memory Memory, fd Count, queue Descriptor, args Words) returns SyscallOutcome
+		return match queue.file 'file'
+			eventQueue(index) gives self.epollWaitQueue(memory, fd: fd, queue: index, args: args)
+			standardInput or
+			standardOutput or
+			standardError or
+			eventCounter or
+			timer gives failure(linuxEinval)
+		end 'file'
+	end 'epollWaitOf'
+
+	function epollWaitQueue(mutates self, mutates memory Memory, fd Count, queue ElementIndex, args Words) returns SyscallOutcome
+		let most = argumentAt(args, at: 2) and intArgumentMask
+		if most == 0 or (most and intSignBit) != 0 then return failure(linuxEinval)
+		let reports = files.harvest(queue, most: most)
+		if reports.count() > 0 then return reportedAt(memory, reports: reports, address: argumentAt(args, at: 1))
+		let timeout = argumentAt(args, at: 3) and intArgumentMask
+		if timeout == 0 then return SyscallOutcome.returned(0)
+		var deadline = Deadline.none
+		if (timeout and intSignBit) == 0 then deadline = Option.some(clock.after(timeout * nanosPerMilli))
+		return SyscallOutcome.blocked(Wait.make(WaitOn.epoll(fd), deadline: deadline, restart: RestartRule.never))
+	end 'epollWaitQueue'
+end 'Kernel'

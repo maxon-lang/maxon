@@ -1,0 +1,216 @@
+// The scheduler lane of fuzz (`fuzz --scheduler`): the tests of the runtime that exercise its scheduler, run on the machine model
+// under the search that each seed of the run draws (model/search.maxon), and judged as the corpus judges its job of the model
+// (judgedModelRun, which counts any gap as a gap here). Each harness is built once for the run, and its calibration run, which
+// the search draws its change points over, made once, as `interp --model` makes it; each seed then runs the harness as the
+// ModelPlan that `interp --model --seed=N` makes runs it, under the run's hash pins, which the line of a failing seed
+// (modelReplayCommand) sets, so that line replays the run exactly. A run that is not over after its harness's steps ends as a
+// livelock, a finding of the search (ModelEnd.found) that fails the seed as a hang does.
+
+// livelockMultiple is how many times the steps of the longest run of a harness's baseline its limit allows. The baseline is a few
+// hundred seeds, so a run of another seed may take more than any of theirs: a livelock is a run that takes many times the most a
+// run of the harness takes, never one that takes a little more.
+let livelockMultiple = 4 as Count
+
+// SchedulerHarnessRow is a test of the runtime, below tests/runtime, that the lane runs, with the most steps that one run of it
+// took over its baseline, the seeds from 0 up of `fuzz --scheduler --count=200` (the lane prints it as the largest run of the
+// harness): the limit of its runs follows.
+type SchedulerHarnessRow
+	var name as String
+	var largestSteps as Count
+
+	static function make(name String, largestSteps Count) returns SchedulerHarnessRow
+		return SchedulerHarnessRow{name: name.clone(), largestSteps: largestSteps}
+	end 'make'
+
+	// stepLimit is the steps a run of the harness may take before it ends as a livelock.
+	function stepLimit() returns Count
+		return try largestSteps * livelockMultiple otherwise panic("fuzz: the step limit of a harness passes a word")
+	end 'stepLimit'
+end 'SchedulerHarnessRow'
+
+typealias SchedulerHarnessRows = Array with SchedulerHarnessRow
+
+// schedulerHarnesses are the tests of the runtime that the lane runs: the timers, the scheduler's queues, the event queue of the
+// green threads and the take of a green thread by the thread that idles the last processor.
+function schedulerHarnesses() returns SchedulerHarnessRows
+	return [SchedulerHarnessRow.make("green-timers", largestSteps: 426335), SchedulerHarnessRow.make("scheduler", largestSteps: 480480204), SchedulerHarnessRow.make("green-events", largestSteps: 110825), SchedulerHarnessRow.make("a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one", largestSteps: 76526)] as SchedulerHarnessRows
+end 'schedulerHarnesses'
+
+let harnessFileSuffix = ".maxon"
+
+// harnessStepLimit is the steps that a run of the test of the runtime at file may take before it ends as a livelock: the limit of
+// its harness where it is one of the lane's, which `interp --model` has too, so that the replay of a seed of the lane ends where
+// the seed did; model.stepBound for any other test.
+function harnessStepLimit(file String) returns Count
+	if ast.lastComponent(project.parentDir(file)) == project.runtimeDirName 'runtime'
+		let name = ast.lastComponent(file)
+		for row in schedulerHarnesses() 'rows'
+			if name == "{row.name}{harnessFileSuffix}" then return row.stepLimit()
+		end 'rows'
+	end 'runtime'
+	return model.stepBound
+end 'harnessStepLimit'
+
+// HarnessTally is what the runs of one harness came to.
+type HarnessTally
+	var runs as Count
+	var failures as Count
+	var gaps as Count
+	var totalSteps as Count
+	var largestSteps as Count
+	var totalNanos as Count
+
+	static function new() returns HarnessTally
+		return HarnessTally{runs: 0, failures: 0, gaps: 0, totalSteps: 0, largestSteps: 0, totalNanos: 0}
+	end 'new'
+
+	// add counts a run that took steps steps and nanos nanoseconds, a gap apart from a failure.
+	function add(mutates self, kind ModelVerdictKind, steps Count, nanos Count)
+		runs = table.successor(runs)
+		totalSteps = try totalSteps + steps otherwise panic("fuzz: more steps than a word counts")
+		if steps > largestSteps then largestSteps = steps
+		totalNanos = try totalNanos + nanos otherwise panic("fuzz: more nanoseconds than a word counts")
+		match kind 'kind'
+			passed then return
+			gapped then gaps = table.successor(gaps)
+			failed then failures = table.successor(failures)
+		end 'kind'
+	end 'add'
+
+	function failed() returns bool
+		return failures > 0 or gaps > 0
+	end 'failed'
+
+	// summary is the line of the harness name's counts: its runs, failures and gaps, the mean steps of a run and the most that
+	// one took against the limit of its runs, and the mean milliseconds of a run.
+	function summary(name String, limit Count) returns String
+		if runs == 0 then return "{name}: no runs"
+		return "{name}: {runs} runs, {failures} failures, {gaps} gaps, mean {totalSteps / runs} steps (largest {largestSteps} of the limit {limit}) and {millisText(totalNanos / runs)} ms per run"
+	end 'summary'
+end 'HarnessTally'
+
+// schedulerFailureLine is the one line that a seed of a harness that did not pass prints: how its run ended, the search the seed
+// drew (its strategy, processors and the knobs on), the command that replays it (modelReplayCommand) and runtimeNote, which
+// names the runtime/ it compiled where that is not HEAD's (runtimeNoteSuffix).
+function schedulerFailureLine(seed Count, harness String, kind ModelVerdictKind, ended String, schedule String, replay String, runtimeNote String) returns String
+	let word = match kind 'kind'
+		gapped gives "gap"
+		failed gives "failure"
+		passed panic("fuzz: a run that passed has no failure line")
+	end 'kind'
+	return "seed {seed}: {harness}: {word}: {ended.replace("\n", with: " ")}; {schedule}; replay: {replay}{runtimeNote}"
+end 'schedulerFailureLine'
+
+// harnessPath is the path of the harness name of the lane in the corpus below tests.
+function harnessPath(tests String, name String) returns String
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(tests, name: project.runtimeDirName), name: "{name}{harnessFileSuffix}")
+end 'harnessPath'
+
+// seedsPerBatch is how many seeds of a harness run at once, on as many processors as the process has: their lines and counts
+// are taken in the order of their seeds when the batch ends.
+let seedsPerBatch = 16 as Count
+
+// SeedRun is how the run of one seed of a harness went: its verdict, the steps and nanoseconds it took, and how it ended.
+type SeedRun
+	var kind as ModelVerdictKind
+	var steps as Count
+	var nanos as Count
+	var ended as String
+
+	static function make(kind ModelVerdictKind, steps Count, nanos Count, consumes ended String) returns SeedRun
+		return SeedRun{kind: kind, steps: steps, nanos: nanos, ended: ended}
+	end 'make'
+
+	static function waiting() returns SeedRun
+		return SeedRun{kind: ModelVerdictKind.passed, steps: 0, nanos: 0, ended: ""}
+	end 'waiting'
+end 'SeedRun'
+
+typealias SeedRuns = Array with SeedRun
+
+// SchedulerHarness is a test of the runtime of the lane, built for the machine model once, with what every run of it shares.
+type SchedulerHarness
+	var name as String
+	var test as ModelTest
+	var plan as ModelPlan
+	var pins as HashPins
+
+	// built is the harness at path for the machine model and its calibration run, or none where it cannot be run at all, which
+	// it has said.
+	static function built(name String, path String, options FuzzOptions) returns Option with SchedulerHarness
+		var errs = diag.ErrorList.create(0)
+		let loaded = ModelTest.load(path, given: options.base, errs: errs)
+		if not loaded.isSome() 'unloaded'
+			printError("fuzz: {path} cannot be run on the machine model: {joinErrors(errs)}\n")
+			return Option.none
+		end 'unloaded'
+		let test = loaded.unwrap()
+		let plan = test.planned(options.pins, searched: true)
+		if not plan.isSome() 'unplanned'
+			printError("fuzz: the environment of {path} cannot be read\n")
+			return Option.none
+		end 'unplanned'
+		return Option.some(SchedulerHarness{name: name.clone(), test: test, plan: plan.unwrap(), pins: options.pins.clone()})
+	end 'built'
+
+	// run is the run of the harness under the search of seed, judged: a gap fails it, whatever its directives say.
+	function run(seed Count) returns SeedRun
+		let started = Clock.nowNanos() as Count
+		let outcome = plan.run(test.program, seed: seed)
+		let nanos = try (Clock.nowNanos() as Count) - started otherwise panic("fuzz: the clock went backwards")
+		let verdict = judgedModelRun(outcome, expect: test.expect, file: test.file, excuse: GapExcuse.never)
+		var ended = outcome.ending.text()
+		if verdict.kind == ModelVerdictKind.failed and modelStatusOf(outcome.ending).isSome() then ended = "{ended}, which the directives do not say ({try verdict.detail.split("\n").get(0) otherwise panic("fuzz: a split of a text has a first part")})"
+		return SeedRun.make(verdict.kind, steps: outcome.steps, nanos: nanos, ended: ended)
+	end 'run'
+
+	// failureLine is the line of the seed whose run was run, with runtimeNote at its end.
+	function failureLine(seed Count, run SeedRun, runtimeNote String) returns String
+		return schedulerFailureLine(seed, harness: name, kind: run.kind, ended: run.ended, schedule: plan.schedule.text(interp.seedOf(seed)), replay: modelReplayCommand(test.file, pins: pins, seed: Option.some(seed)), runtimeNote: runtimeNote)
+	end 'failureLine'
+end 'SchedulerHarness'
+
+// searchedHarness runs the harness under the search of each seed from the options' first, count of them, a batch at a time, and
+// prints the line of each seed whose run did not pass, in the order of the seeds, each ending with runtimeNote.
+function searchedHarness(harness SchedulerHarness, options FuzzOptions, runtimeNote String) returns HarnessTally
+	var tally = HarnessTally.new()
+	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
+	var first = options.first
+	while first < last 'batches'
+		var size = seedsPerBatch
+		if last - first < size then size = last - first
+		var runs = SeedRuns.filled(size, value: SeedRun.waiting())
+		parallel (i, out) in runs.enumerated() 'seeds'
+			out = harness.run(try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number"))
+		end 'seeds'
+		var seed = first
+		for run in runs 'runs'
+			tally.add(run.kind, steps: run.steps, nanos: run.nanos)
+			if run.kind != ModelVerdictKind.passed then print("{harness.failureLine(seed, run: run, runtimeNote: runtimeNote)}\n")
+			seed = table.successor(seed)
+		end 'runs'
+		first = try first + size otherwise panic("fuzz: the seeds pass the largest number")
+	end 'batches'
+	return tally
+end 'searchedHarness'
+
+// schedulerLane runs every harness of the lane under the search of each seed and prints each harness's counts. It fails when any
+// run of any harness is a failure or a gap, and with fuzzFailedExitCode where a harness cannot be run at all.
+function schedulerLane(options FuzzOptions) returns ExitCode
+	let tests = options.base.home.tests.clone()
+	if not tests.isSome() 'untested'
+		printError("fuzz: {commandline.fuzzSchedulerFlag} runs the tests of the runtime of a checkout: run the compiler from a checkout that has tests\n")
+		return fuzzFailedExitCode
+	end 'untested'
+	let runtimeNote = runtimeNoteSuffix(options.base.home)
+	var failed = false
+	for row in schedulerHarnesses() 'harnesses'
+		let built = SchedulerHarness.built(row.name, path: harnessPath(tests.clone().unwrap(), name: row.name), options: options)
+		if not built.isSome() then return fuzzFailedExitCode
+		let tally = searchedHarness(built.unwrap(), options: options, runtimeNote: runtimeNote)
+		print("{tally.summary(row.name, limit: row.stepLimit())}\n")
+		if tally.failed() then failed = true
+	end 'harnesses'
+	if failed then return diagnosticsExitCode
+	return 0
+end 'schedulerLane'

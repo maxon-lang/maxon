@@ -1,0 +1,127 @@
+// A thread back from a blocking call that claims its processor back from another thread's call marks the processor running only
+// once the processor names it as its thread, so that the monitor, which reads the status and then the thread word (preemptOne),
+// never asks the thread still in its call while the green thread back from its own runs on unasked. A holder green thread keeps
+// each processor but main's, asleep on the holds' wake, so that one processor is left to the round on any count of them. In each
+// round main readies a first green thread and enters a call; the monitor takes main's processor from the call for the first, which
+// readies a second and enters a call; the monitor takes the processor for the second, which enters a call of its own. The retake
+// hold (testHoldRetake) holds the monitor before each take, and main lets each go until one holds the processor in the second's
+// call, whose thread word names the second's thread: a held monitor takes nothing, so no other take can come between. Main then
+// lets the first's call end, and it claims the processor back from the second's, where the claim-back hold (testHoldClaimBack)
+// holds it while main, in its call on its own thread, reads the processor.
+// with: runtime/rounds
+// with: runtime/lots
+//> 4 processors claimed back from another thread's call read as running only with their own thread
+
+let testRounds = 4 as Count
+
+// The record of the holders: how many hold their processors, whether all do, and whether main lets them go.
+let testHoldingOffset = 0 as Count
+
+let testAllHoldOffset = 8 as Count
+
+let testHoldersGoOffset = 16 as Count
+
+let testHoldersBytes = 24 as Count
+
+// The record of a round: the contexts of the first and the second green threads' threads, whether main lets the first's call end,
+// and whether it has ended, after its claim.
+let testFirstContextOffset = 0 as Count
+
+let testSecondContextOffset = 8 as Count
+
+let testFirstGoOffset = 16 as Count
+
+let testFirstBackOffset = 24 as Count
+
+let testRoundBytes = 32 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldNoPreempt)
+	let others = __Raw.wrappingSub(procCount(scheduler), right: 1)
+	let holders = alloc(testHoldersBytes)
+	let lot = lotStarted(__Raw.codeAddress("testHolder"), argument: holders, count: others)
+	if others > 0 then sleepUntil(scheduler, record: holders, offset: testAllHoldOffset, bits: set, value: set)
+	testHoldsChange(scheduler, clear: 0, add: testHoldRetake or testHoldClaimBack)
+	let round = alloc(testRoundBytes)
+	for _ in 0 upto testRounds 'rounds'
+		testRound(scheduler, round: round)
+	end 'rounds'
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	setAndWake(scheduler, round: holders, offset: testHoldersGoOffset)
+	_ = lotAwaited(lot, count: others)
+	free(round)
+	free(holders)
+	write(standardOutputStream, text: "{testRounds} processors claimed back from another thread's call read as running only with their own thread\n")
+	return 0
+end 'main'
+
+// testHolder holds its processor until main lets the holders go, the last of them to hold one telling main that all do.
+function testHolder(g Count) returns Count
+	let holders = greenArgument(g, index: lotArgument)
+	let scheduler = schedulerOfThread()
+	lock(scheduler, offset: schedHoldLockOffset)
+	let holding = __Raw.wrappingAdd(__Raw.loadWord(holders, offset: testHoldingOffset), right: 1)
+	__Raw.storeWord(holders, offset: testHoldingOffset, value: holding)
+	if holding == __Raw.wrappingSub(procCount(scheduler), right: 1) then __Raw.storeRelease(holders, offset: testAllHoldOffset, value: set)
+	holdsChangeLocked(scheduler, clear: 0, add: 0)
+	sleepUntil(scheduler, record: holders, offset: testHoldersGoOffset, bits: set, value: set)
+	return 0
+end 'testHolder'
+
+// testRound runs one round on main's processor, the one no holder holds.
+function testRound(scheduler Count, round Count)
+	let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
+	for at in [testSecondContextOffset, testFirstGoOffset, testFirstBackOffset] 'words'
+		__Raw.storeRelease(round, offset: at, value: unset)
+	end 'words'
+	let first = greenSpawn(__Raw.codeAddress("testFirst"))
+	greenSetArgument(first, index: 0, value: round)
+	greenReady(first)
+	enterBlocking()
+	while true 'takes'
+		sleepUntil(scheduler, record: scheduler, offset: schedTestHoldsOffset, bits: testRetakeHeld, value: testRetakeHeld)
+		let second = __Raw.loadAcquire(round, offset: testSecondContextOffset)
+		let inCall = __Raw.loadAcquire(proc, offset: procStatusOffset) == procSyscall
+		if inCall and second != unset and __Raw.loadAcquire(proc, offset: procThreadOffset) == second then break 'takes'
+		testHoldsChange(scheduler, clear: testRetakeHeld, add: 0)
+	end 'takes'
+	setAndWake(scheduler, round: round, offset: testFirstGoOffset)
+	sleepUntil(scheduler, record: scheduler, offset: schedTestHoldsOffset, bits: testClaimBackHeld, value: testClaimBackHeld)
+	let context = __Raw.loadAcquire(round, offset: testFirstContextOffset)
+	let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
+	let thread = __Raw.loadAcquire(proc, offset: procThreadOffset)
+	if status == procRunning and thread != context then panic("a processor claimed back from another thread's call read as running with thread {thread}, not {context}")
+	testHoldsChange(scheduler, clear: testClaimBackHeld or testRetakeHeld, add: 0)
+	exitBlocking()
+	_ = greenAwait(first)
+end 'testRound'
+
+// testFirst readies the second green thread and enters a call that lasts until main lets it end.
+function testFirst(g Count) returns Count
+	let round = greenArgument(g, index: 0)
+	let context = __Raw.threadContext()
+	let scheduler = schedulerOf(context)
+	__Raw.storeRelease(round, offset: testFirstContextOffset, value: context)
+	let second = greenSpawn(__Raw.codeAddress("testSecond"))
+	greenSetArgument(second, index: 0, value: round)
+	greenReady(second)
+	enterBlocking()
+	sleepUntil(scheduler, record: round, offset: testFirstGoOffset, bits: set, value: set)
+	exitBlocking()
+	setAndWake(scheduler, round: round, offset: testFirstBackOffset)
+	_ = greenAwait(second)
+	return 0
+end 'testFirst'
+
+// testSecond enters a call that lasts until the first green thread's call has ended.
+function testSecond(g Count) returns Count
+	let round = greenArgument(g, index: 0)
+	let context = __Raw.threadContext()
+	let scheduler = schedulerOf(context)
+	__Raw.storeRelease(round, offset: testSecondContextOffset, value: context)
+	enterBlocking()
+	sleepUntil(scheduler, record: round, offset: testFirstBackOffset, bits: set, value: set)
+	exitBlocking()
+	return 0
+end 'testSecond'

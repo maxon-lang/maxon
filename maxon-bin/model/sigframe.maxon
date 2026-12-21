@@ -1,0 +1,194 @@
+// The signal frame of x86-64 Linux (arch/x86/kernel/signal_64.c): where get_sigframe puts it, what x64_setup_rt_frame writes in
+// it, and what rt_sigreturn reads back from it.
+
+// avxState is the XSAVE feature bit of the AVX state, the upper halves of the ymm registers (XFEATURE_MASK_YMM).
+let avxState = 4 as Count
+
+// xstateBytes is the XSAVE state of a frame: the FXSAVE area, the XSAVE header and the AVX state; FP_XSTATE_MAGIC2's word follows
+// it.
+function xstateBytes() returns Count
+	return linuxX64XstateAvxOffset + backend.vectorRegisters * backend.xmmSlotBytes
+end 'xstateBytes'
+
+// fpstateBytes is the floating-point state a frame holds, with FP_XSTATE_MAGIC2's word (fpu__alloc_mathframe's).
+function fpstateBytes() returns Count
+	return target.sum(xstateBytes(), b: ir.rawWidthBytes(ir.RawWidth.width32))
+end 'fpstateBytes'
+
+// sigframeBytes is the size of struct rt_sigframe: the word of the restorer, the ucontext and the siginfo.
+function sigframeBytes() returns Count
+	return bytesPerWord + linuxX64SigframeUcontextOffset + linuxX64UcontextBytes + linuxSiginfoBytes
+end 'sigframeBytes'
+
+// FramePlace is where a signal's frame goes on the stack: the handler's stack pointer, at the word of its restorer, and the
+// frame's floating-point state above it; fits is false where the frame runs off the alternate stack it is on, which the kernel
+// refuses.
+type FramePlace
+	var frame as Count
+	var fpstate as Count
+	var fits as bool
+
+	static function make(frame Count, fpstate Count, fits bool) returns FramePlace
+		return FramePlace{frame: frame, fpstate: fpstate, fits: fits}
+	end 'make'
+
+	function ucontext() returns Count
+		return wordsPast(ir.wrapAdd(frame, b: linuxX64SigframeUcontextOffset), words: 1)
+	end 'ucontext'
+
+	function siginfo() returns Count
+		return ir.wrapAdd(self.ucontext(), b: linuxX64UcontextBytes)
+	end 'siginfo'
+end 'FramePlace'
+
+// framePlace is get_sigframe's place of a frame for code whose stack pointer is sp: below the red zone, or at the top of the
+// alternate stack where the action asks for it (onstack) and the code is not on it already; the floating-point state aligned below
+// that, and the frame below it, aligned as a call leaves the stack.
+function framePlace(sp Count, onstack bool, alt AltStack) returns FramePlace
+	let nested = alt.holds(sp)
+	var top = ir.wrapSub(sp, b: linuxX64RedZoneBytes)
+	let entering = onstack and alt.flagsAt(top) == 0
+	if entering then top = alt.top()
+	let fpstate = target.alignDown(ir.wrapSub(top, b: fpstateBytes()), alignment: linuxX64FpstateAlignment)
+	let frame = ir.wrapSub(target.alignDown(ir.wrapSub(fpstate, b: sigframeBytes()), alignment: frameAlignment), b: bytesPerWord)
+	return FramePlace.make(frame, fpstate: fpstate, fits: not (nested or entering) or alt.holds(frame))
+end 'framePlace'
+
+// FrameContents is what a frame holds of the code a signal stopped and of the signal: the code's registers, its address, its
+// mask and its alternate stack, the action's restorer, and the signal and its cause, which the siginfo holds where the action
+// asks for it (SA_SIGINFO).
+type FrameContents
+	var regs as Registers
+	var pc as Count
+	var mask as Count
+	var alt as AltStack
+	var restorer as Count
+	var signal as Count
+	var cause as SignalInfo
+
+	static function make(consumes regs Registers, pc Count, mask Count, consumes alt AltStack, restorer Count, signal Count, consumes cause SignalInfo) returns FrameContents
+		return FrameContents{regs: regs, pc: pc, mask: mask, alt: alt, restorer: restorer, signal: signal, cause: cause}
+	end 'make'
+end 'FrameContents'
+
+// storeSigframe writes a frame at its place: every byte of it and of its floating-point state that it does not write is 0.
+function storeSigframe(mutates memory Memory, place FramePlace, contents FrameContents) throws Fault
+	try memory.writeBytes(place.frame, bytes: ByteArray.filled(sigframeBytes(), value: 0 as Byte))
+	try memory.writeBytes(place.fpstate, bytes: ByteArray.filled(fpstateBytes(), value: 0 as Byte))
+	try memory.storeWord(place.frame, value: contents.restorer, width: ir.RawWidth.width64)
+	let uc = place.ucontext()
+	try memory.storeWord(ir.wrapAdd(uc, b: linuxX64UcontextFlagsOffset), value: linuxUcFpXstate, width: ir.RawWidth.width64)
+	try memory.storeWords(ir.wrapAdd(uc, b: linuxX64UcontextStackOffset), words: contents.alt.words(contents.regs.sp()))
+	for number in 0 upto generalCount 'registers'
+		try memory.storeWord(savedRegisterAddress(uc, number: number as Count), value: contents.regs.word(number as Count), width: ir.RawWidth.width64)
+	end 'registers'
+	try memory.storeWord(ir.wrapAdd(uc, b: linuxUcontextPcOffset), value: contents.pc, width: ir.RawWidth.width64)
+	try memory.storeWord(ir.wrapAdd(uc, b: linuxX64UcontextFpstateOffset), value: place.fpstate, width: ir.RawWidth.width64)
+	try memory.storeWord(ir.wrapAdd(uc, b: linuxX64UcontextMaskOffset), value: contents.mask, width: ir.RawWidth.width64)
+	try storeFpstate(memory, at: place.fpstate, regs: contents.regs)
+	match contents.cause 'cause'
+		some(cause) then try storeSiginfo(memory, at: place.siginfo(), signal: contents.signal, cause: cause)
+		none then return
+	end 'cause'
+end 'storeSigframe'
+
+function savedRegisterAddress(uc Count, number Count) returns Count
+	return wordsPast(ir.wrapAdd(uc, b: linuxX64UcontextRegistersOffset), words: target.linuxSavedRegisterIndex(x64, number: number))
+end 'savedRegisterAddress'
+
+// vectorLaneAddress is where the floating-point state at at holds a lane of the vector register nth: the low two in the FXSAVE
+// area, the high two in the AVX state.
+function vectorLaneAddress(at Count, nth Count, lane Count) returns Count
+	let area = linuxX64FpstateVectorsOffset if lane < xmmLanes else linuxX64XstateAvxOffset
+	return wordsPast(ir.wrapAdd(at, b: target.sum(area, b: target.product(nth, b: backend.xmmSlotBytes))), words: lane mod xmmLanes)
+end 'vectorLaneAddress'
+
+// storeFpstate writes the floating-point state of the registers as the kernel's XSAVE does, with the x87 and MXCSR state the
+// program never changes, and the words of the kernel's that say it is an XSAVE state.
+function storeFpstate(mutates memory Memory, at Count, regs Registers) throws Fault
+	try memory.storeWord(ir.wrapAdd(at, b: linuxX64FpstateFcwOffset), value: linuxX64DefaultFcw, width: ir.RawWidth.width16)
+	try memory.storeWord(ir.wrapAdd(at, b: linuxX64FpstateMxcsrOffset), value: linuxX64DefaultMxcsr, width: ir.RawWidth.width32)
+	for nth in 0 upto backend.vectorRegisters 'vectors'
+		for lane in 0 upto vectorLanes 'lanes'
+			try memory.storeWord(vectorLaneAddress(at, nth: nth as Count, lane: lane as Count), value: regs.lane(vectorNumber(nth as Count), lane: lane as Count), width: ir.RawWidth.width64)
+		end 'lanes'
+	end 'vectors'
+	try memory.storeWord(ir.wrapAdd(at, b: linuxX64FpstateMagic1Offset), value: linuxFpXstateMagic1, width: ir.RawWidth.width32)
+	try memory.storeWord(ir.wrapAdd(at, b: linuxX64FpstateExtendedSizeOffset), value: fpstateBytes(), width: ir.RawWidth.width32)
+	try memory.storeWord(ir.wrapAdd(at, b: linuxX64FpstateFeaturesOffset), value: xcr0, width: ir.RawWidth.width64)
+	try memory.storeWord(ir.wrapAdd(at, b: linuxX64FpstateXstateSizeOffset), value: xstateBytes(), width: ir.RawWidth.width32)
+	try memory.storeWord(ir.wrapAdd(at, b: linuxX64XstateHeaderOffset), value: xcr0, width: ir.RawWidth.width64)
+	try memory.storeWord(ir.wrapAdd(at, b: xstateBytes()), value: linuxFpXstateMagic2, width: ir.RawWidth.width32)
+end 'storeFpstate'
+
+// storeSiginfo writes the siginfo of a signal: its number, its si_code, and the address of a fault or the process that sent it.
+function storeSiginfo(mutates memory Memory, at Count, signal Count, cause SignalCause) throws Fault
+	try memory.storeWord(ir.wrapAdd(at, b: linuxSiginfoSignoOffset), value: signal, width: ir.RawWidth.width32)
+	match cause 'cause'
+		sent(code) then try storeSentInfo(memory, at: at, code: code)
+		fault(code, address) then try storeFaultInfo(memory, at: at, code: code, address: address)
+	end 'cause'
+end 'storeSiginfo'
+
+function storeSentInfo(mutates memory Memory, at Count, code Count) throws Fault
+	try memory.storeWord(ir.wrapAdd(at, b: linuxSiginfoCodeOffset), value: code, width: ir.RawWidth.width32)
+	try memory.storeWord(ir.wrapAdd(at, b: linuxSiginfoPidOffset), value: modelProcessId, width: ir.RawWidth.width32)
+end 'storeSentInfo'
+
+function storeFaultInfo(mutates memory Memory, at Count, code Count, address Count) throws Fault
+	try memory.storeWord(ir.wrapAdd(at, b: linuxSiginfoCodeOffset), value: code, width: ir.RawWidth.width32)
+	try memory.storeWord(ir.wrapAdd(at, b: linuxSiginfoAddressOffset), value: address, width: ir.RawWidth.width64)
+end 'storeFaultInfo'
+
+// Restored is what rt_sigreturn reads back from the frame whose ucontext is at the stack pointer: the registers, the address
+// the code goes on from, the mask and the alternate stack.
+type Restored
+	var regs as Registers
+	var pc as Count
+	var mask as Count
+	var alt as AltStack
+
+	static function make(consumes regs Registers, pc Count, mask Count, consumes alt AltStack) returns Restored
+		return Restored{regs: regs, pc: pc, mask: mask, alt: alt}
+	end 'make'
+end 'Restored'
+
+// restoredFrom reads the frame back for a thread whose registers are regs, as restore_sigcontext and fpu__restore_sig do: a
+// floating-point state at 0 is the state a process starts with, and one with no XSAVE words, or whose XSAVE header leaves the AVX
+// state out, has the upper halves of the ymm registers 0.
+function restoredFrom(mutates memory Memory, regs Registers) returns Restored throws Fault
+	let uc = ir.wrapAdd(regs.sp(), b: linuxX64SigframeUcontextOffset)
+	var restored = regs.clone()
+	for number in 0 upto generalCount 'registers'
+		restored.setWord(number as Count, value: try memory.loadWord(savedRegisterAddress(uc, number: number as Count), width: ir.RawWidth.width64))
+	end 'registers'
+	let pc = try memory.loadWord(ir.wrapAdd(uc, b: linuxUcontextPcOffset), width: ir.RawWidth.width64)
+	let mask = try memory.loadWord(ir.wrapAdd(uc, b: linuxX64UcontextMaskOffset), width: ir.RawWidth.width64)
+	let fpstate = try memory.loadWord(ir.wrapAdd(uc, b: linuxX64UcontextFpstateOffset), width: ir.RawWidth.width64)
+	try loadFpstate(memory, at: fpstate, regs: restored)
+	let alt = AltStack.ofWords(try memory.loadWords(ir.wrapAdd(uc, b: linuxX64UcontextStackOffset), count: stackWords))
+	return Restored.make(restored, pc: pc, mask: mask, alt: alt)
+end 'restoredFrom'
+
+function loadFpstate(mutates memory Memory, at Count, mutates regs Registers) throws Fault
+	let features = try xsaveFeatures(memory, at: at)
+	for nth in 0 upto backend.vectorRegisters 'vectors'
+		for lane in 0 upto vectorLanes 'lanes'
+			var value = 0 as Count
+			if at != 0 and (lane < xmmLanes or (features and avxState) != 0) then value = try memory.loadWord(vectorLaneAddress(at, nth: nth as Count, lane: lane as Count), width: ir.RawWidth.width64)
+			regs.setLane(vectorNumber(nth as Count), lane: lane as Count, value: value)
+		end 'lanes'
+	end 'vectors'
+end 'loadFpstate'
+
+// xsaveFeatures is the features of the XSAVE state at at, 0 for none or for an FXSAVE area with no XSAVE words
+// (check_xstate_in_sigframe).
+function xsaveFeatures(mutates memory Memory, at Count) returns Count throws Fault
+	if at == 0 then return 0
+	let magic1 = try memory.loadWord(ir.wrapAdd(at, b: linuxX64FpstateMagic1Offset), width: ir.RawWidth.width32)
+	let extended = try memory.loadWord(ir.wrapAdd(at, b: linuxX64FpstateExtendedSizeOffset), width: ir.RawWidth.width32)
+	if magic1 != linuxFpXstateMagic1 or extended != fpstateBytes() then return 0
+	let magic2 = try memory.loadWord(ir.wrapAdd(at, b: xstateBytes()), width: ir.RawWidth.width32)
+	if magic2 != linuxFpXstateMagic2 then return 0
+	return try memory.loadWord(ir.wrapAdd(at, b: linuxX64XstateHeaderOffset), width: ir.RawWidth.width64)
+end 'xsaveFeatures'

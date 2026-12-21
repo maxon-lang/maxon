@@ -18,9 +18,11 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
    origin/main": main moves, and such a diff reverts what landed meanwhile. **A change to Maxon source is held to the
    duplication ledger** (the step `duplication ledger`, `tools/dupes/`; `maxon-bin/AGENTS.md`, "No duplicated
    logic"): every group the change takes part in is folded, or gets a row with its
-   reason, and the landing report says what was folded. **A change to a test is held to the waits ledger** (the step `waits
-   ledger`, `tools/waits/README.md`): a loop that sleeps or yields to look again for a state with an event waits for that event instead,
-   and any other such loop gets its row. Squash a task's commits into one before you rebase, and keep
+   reason, and the landing report says what was folded. `./tools/gate.sh dupes` (`.\tools\gate.ps1 dupes`) runs that step alone, on
+   the compiler built from your sources, and refuses a row as the step does (an unsorted one, a stale one): run it after editing
+   `tools/dupes/` and before the focused gate, whose run reaches the step late. **A change to a test is held to the waits ledger**
+   (the step `waits ledger`, `tools/waits/README.md`): a loop that sleeps or yields to look again for a state with an event waits
+   for that event instead, and any other such loop gets its row. Squash a task's commits into one before you rebase, and keep
    `git rerere` off in a task's worktree: a replayed resolution from an earlier rebase is stale. A red variant (the
    tree with the fix undone, to show a test fails before it) is built as its own binary under `temp/<task>/`, from a
    tree of its own, never by editing the tree you land.

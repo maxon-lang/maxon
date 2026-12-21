@@ -1,0 +1,283 @@
+// The signals of the process: the actions it sets, which its threads share, each thread's mask and alternate stack, and which
+// thread a signal goes to and what its action does with it. The delivery is the machine's (delivery.maxon), and the frame it
+// writes sigframe.maxon's.
+
+let noSignal = 0 as Count
+
+// A struct sigaction is four words, and the signals are numbered 1 to 64, each with a slot, 0 with one that none uses.
+let signalWords = 4 as Count
+
+let signalSlots = 65 as Count
+
+// A stack_t is a few words: the stack, its flags, its size.
+let stackWords = linuxStackRecordBytes / bytesPerWord
+
+// synchronousSignals are Linux's SYNCHRONOUS_MASK, the signals a thread's own instruction raises, which it takes before any other
+// that is pending.
+let synchronousSignals = ["SIGSEGV", "SIGBUS", "SIGILL", "SIGTRAP", "SIGFPE", "SIGSYS"] as Array with String
+
+// SignalAction is what a program set for a signal with rt_sigaction, as the kernel keeps it.
+type SignalAction
+	var handler as Count
+	var flags as Count
+	var restorer as Count
+	var mask as Count
+
+	static function unset() returns SignalAction
+		return SignalAction{handler: linuxSigDefault, flags: 0, restorer: 0, mask: 0}
+	end 'unset'
+
+	static function ofWords(words Words) returns SignalAction
+		return SignalAction{handler: table.itemAt(words, at: linuxSigactionHandlerOffset / bytesPerWord), flags: table.itemAt(words, at: linuxSigactionFlagsOffset / bytesPerWord), restorer: table.itemAt(words, at: linuxSigactionRestorerOffset / bytesPerWord), mask: table.itemAt(words, at: linuxSigactionMaskOffset / bytesPerWord)}
+	end 'ofWords'
+
+	function words() returns Words
+		var words = Words.filled(signalWords, value: 0)
+		table.setItemAt(words, at: linuxSigactionHandlerOffset / bytesPerWord, value: handler)
+		table.setItemAt(words, at: linuxSigactionFlagsOffset / bytesPerWord, value: flags)
+		table.setItemAt(words, at: linuxSigactionRestorerOffset / bytesPerWord, value: restorer)
+		table.setItemAt(words, at: linuxSigactionMaskOffset / bytesPerWord, value: mask)
+		return words
+	end 'words'
+
+	function has(flag Count) returns bool
+		return (flags and flag) != 0
+	end 'has'
+end 'SignalAction'
+
+typealias SignalActions = Array with SignalAction
+
+// modelledActionFlags are the flags of an action whose meaning the model's delivery has.
+let modelledActionFlags = linuxSaSiginfo or linuxSaOnstack or linuxSaRestart or linuxSaNodefer or linuxSaRestorer
+
+// AltStack is a thread's alternate signal stack as the kernel keeps it: its lowest address and its size, 0 where the thread has
+// none (SS_DISABLE).
+type AltStack
+	var base as Count
+	var size as Count
+
+	static function make(base Count, size Count) returns AltStack
+		return AltStack{base: base, size: size}
+	end 'make'
+
+	static function none() returns AltStack
+		return AltStack.make(0, size: 0)
+	end 'none'
+
+	// ofWords is the stack a stack_t gives, none for one whose flags say SS_DISABLE.
+	static function ofWords(words Words) returns AltStack
+		if table.itemAt(words, at: linuxStackFlagsOffset / bytesPerWord) == linuxStackDisabled then return AltStack.none()
+		return AltStack.make(table.itemAt(words, at: linuxStackSpOffset / bytesPerWord), size: table.itemAt(words, at: linuxStackSizeOffset / bytesPerWord))
+	end 'ofWords'
+
+	// holds is Linux's on_sig_stack of x86, whose stacks grow down: whether sp is above the stack's base and at most its top.
+	function holds(sp Count) returns bool
+		return sp > base and sp - base <= size
+	end 'holds'
+
+	// flagsAt is the ss_flags the kernel gives of the stack for code whose stack pointer is sp (sas_ss_flags).
+	function flagsAt(sp Count) returns Count
+		if size == 0 then return linuxStackDisabled
+		if self.holds(sp) then return linuxSsOnstack
+		return 0
+	end 'flagsAt'
+
+	function top() returns Count
+		return ir.wrapAdd(base, b: size)
+	end 'top'
+
+	// words is the stack_t the kernel gives of the stack for code whose stack pointer is sp.
+	function words(sp Count) returns Words
+		var words = Words.filled(stackWords, value: 0)
+		table.setItemAt(words, at: linuxStackSpOffset / bytesPerWord, value: base)
+		table.setItemAt(words, at: linuxStackFlagsOffset / bytesPerWord, value: self.flagsAt(sp))
+		table.setItemAt(words, at: linuxStackSizeOffset / bytesPerWord, value: size)
+		return words
+	end 'words'
+end 'AltStack'
+
+// SignalCause is what a signal's siginfo says of where it came from: kill or tgkill of the process (si_pid the model's process),
+// by its si_code, or a fault of the thread's own, by its si_code and the address it was at.
+union SignalCause
+	sent(code Count)
+	fault(code Count, address Count)
+end 'SignalCause'
+
+typealias SignalInfo = Option with SignalCause
+
+// Raised is a signal that a thread's own step raised, which is delivered once the step has given up, Linux's force_sig_fault.
+type Raised
+	var signal as Count
+	var cause as SignalCause
+
+	static function make(signal Count, code Count, address Count) returns Raised
+		return Raised{signal: signal, cause: SignalCause.fault(code, address: address)}
+	end 'make'
+end 'Raised'
+
+// Taken is a pending signal that a thread takes, with its cause.
+type Taken
+	var signal as Count
+	var cause as SignalCause
+
+	static function make(signal Count, consumes cause SignalCause) returns Taken
+		return Taken{signal: signal, cause: cause}
+	end 'make'
+end 'Taken'
+
+// Disposition is what a signal's action does with it where a thread takes it: runs its handler, drops it (SIG_IGN, or SIG_DFL of
+// a signal whose default is to ignore it), ends the process (SIG_DFL of one whose default ends it) or stops it.
+union Disposition
+	handled(action SignalAction)
+	dropped
+	ends
+	stops
+
+	// atSend is what the action does with the signal as it is sent, before any thread takes it.
+	function atSend() returns SendRule
+		return match self 'disposition'
+			dropped gives SendRule.drops
+			ends gives SendRule.ends
+			handled or
+			stops gives SendRule.pends
+		end 'disposition'
+	end 'atSend'
+end 'Disposition'
+
+// SendRule is what Linux's prepare_signal and complete_signal do with a signal as it is sent: drop one whose action ignores it, end
+// the process by one whose default action ends it, or make it pending.
+enum SendRule
+	drops
+	ends
+	pends
+end 'SendRule'
+
+// dispositionOf is what action does with signal.
+function dispositionOf(signal Count, action SignalAction) returns Disposition
+	if action.handler == linuxSigIgnore then return Disposition.dropped
+	if action.handler != linuxSigDefault then return Disposition.handled(action.clone())
+	return match kernelDefaultOf(signal) 'default'
+		ends gives Disposition.ends
+		ignored gives Disposition.dropped
+		stops gives Disposition.stops
+		runtimes gives panic("model: the kernel's default action of the signal {signal} is the runtime's")
+	end 'default'
+end 'dispositionOf'
+
+function kernelDefaultOf(signal Count) returns target.SignalDefault
+	return match consumes target.signalNumbered(signal, linuxSystem: true) 'signal'
+		some(s) gives s.kernelDefault()
+		none gives panic("model: the signal {signal}, which Linux has none of")
+	end 'signal'
+end 'kernelDefaultOf'
+
+// blockable is a mask as the kernel keeps it: without the signals that no program may catch, which no thread blocks.
+function blockable(mask Count) returns Count
+	var kept = mask
+	for signal in 1 upto signalSlots 'signals'
+		match consumes target.signalNumbered(signal as Count, linuxSystem: true) 'signal'
+			some(s) then kept = kept if s.catchable() else (kept and not pendingBit(signal as Count))
+			none then continue 'signals'
+		end 'signal'
+	end 'signals'
+	return kept
+end 'blockable'
+
+// nextSignal is the signal of a set that a thread takes first, Linux's next_signal: the lowest of the synchronous ones, and the
+// lowest where it holds none of them; none for an empty set.
+function nextSignal(set Count) returns Option with Count
+	if set == 0 then return Option.none
+	var synchronous = 0 as Count
+	for name in synchronousSignals 'synchronous'
+		synchronous = synchronous or pendingBit(target.linuxSignalNumber(name))
+	end 'synchronous'
+	let from = (set and synchronous) if (set and synchronous) != 0 else set
+	for signal in 1 upto signalSlots 'signals'
+		if (from and pendingBit(signal as Count)) != 0 then return Option.some(signal as Count)
+	end 'signals'
+	panic("model: a set of signals with a bit past the last signal")
+end 'nextSignal'
+
+// processTarget is the thread that a signal sent to the process goes to: the main thread where it does not block the signal,
+// else the first by place, the lowest thread id, that does not; none where every thread that has not ended blocks it.
+function processTarget(running ModelThread, slots ThreadSlots, current ThreadIndex, signal Count) returns Option with ThreadIndex
+	let bit = pendingBit(signal)
+	let main = threadAt(running, slots: slots, current: current, index: mainThread)
+	if main.live() and (main.sigmask and bit) == 0 then return Option.some(mainThread)
+	for at in 0 upto slots.count() 'threads'
+		let index = placeOf(at)
+		let t = threadAt(running, slots: slots, current: current, index: index)
+		if t.live() and (t.sigmask and bit) == 0 then return Option.some(index)
+	end 'threads'
+	return Option.none
+end 'processTarget'
+
+extension Kernel
+	function action(signal Count) returns SignalAction
+		return table.itemAt(actions, at: signal).clone()
+	end 'action'
+
+	function setAction(mutates self, signal Count, consumes action SignalAction)
+		table.setItemAt(actions, at: signal, value: action)
+	end 'setAction'
+
+	// signalCall answers the calls of the signals: the process's actions, and the calling thread's mask and alternate stack.
+	function signalCall(mutates self, mutates memory Memory, mutates thread ModelThread, number Count, args Words) returns Option with SyscallOutcome
+		if number == linuxSysSigaltstack then return Option.some(sigaltstackCall(memory, thread: thread, args: args))
+		if number == linuxSysRtSigaction then return Option.some(self.sigactionCall(memory, args: args))
+		if number == linuxSysRtSigprocmask then return Option.some(sigprocmaskCall(memory, thread: thread, args: args))
+		return Option.none
+	end 'signalCall'
+
+	// sigactionCall is rt_sigaction(signal, new, old, size).
+	function sigactionCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
+		let signal = argumentAt(args, at: 0)
+		let given = argumentAt(args, at: 1)
+		let old = argumentAt(args, at: 2)
+		if argumentAt(args, at: 3) != linuxSignalMaskBytes then return failure(linuxEinval)
+		let found = target.signalNumbered(signal, linuxSystem: true)
+		if not found.isSome() then return failure(linuxEinval)
+		if given != 0 and not found.unwrap().catchable() then return failure(linuxEinval)
+		if signal >= signalSlots then return failure(linuxEinval)
+		if old != 0 then try memory.storeWords(old, words: table.itemAt(actions, at: signal).words()) otherwise return failure(linuxEfault)
+		if given != 0 'set'
+			let words = try memory.loadWords(given, count: signalWords) otherwise return failure(linuxEfault)
+			var action = SignalAction.ofWords(words)
+			action.mask = blockable(action.mask)
+			self.setAction(signal, action: action)
+		end 'set'
+		return SyscallOutcome.returned(0)
+	end 'sigactionCall'
+end 'Kernel'
+
+// sigaltstackCall is sigaltstack(new, old) of the calling thread, as a thread starts with none: the old stack's flags are those
+// the kernel gives for the thread's stack pointer, and a thread on its stack may not change it.
+function sigaltstackCall(mutates memory Memory, mutates thread ModelThread, args Words) returns SyscallOutcome
+	let given = argumentAt(args, at: 0)
+	let old = argumentAt(args, at: 1)
+	let sp = thread.regs.sp()
+	if old != 0 then try memory.storeWords(old, words: thread.altstack.words(sp)) otherwise return failure(linuxEfault)
+	if given != 0 'set'
+		if thread.altstack.holds(sp) then return failure(linuxEperm)
+		let words = try memory.loadWords(given, count: stackWords) otherwise return failure(linuxEfault)
+		thread.altstack = AltStack.ofWords(words)
+	end 'set'
+	return SyscallOutcome.returned(0)
+end 'sigaltstackCall'
+
+// sigprocmaskCall is rt_sigprocmask(how, new, old, size) of the calling thread.
+function sigprocmaskCall(mutates memory Memory, mutates thread ModelThread, args Words) returns SyscallOutcome
+	let how = argumentAt(args, at: 0)
+	let given = argumentAt(args, at: 1)
+	let old = argumentAt(args, at: 2)
+	if argumentAt(args, at: 3) != linuxSignalMaskBytes then return failure(linuxEinval)
+	if given != 0 and how != linuxSigBlock and how != linuxSigUnblock and how != linuxSigSetMask then return failure(linuxEinval)
+	if old != 0 then try memory.storeWord(old, value: thread.sigmask, width: ir.RawWidth.width64) otherwise return failure(linuxEfault)
+	if given != 0 'set'
+		let mask = try memory.loadWord(given, width: ir.RawWidth.width64) otherwise return failure(linuxEfault)
+		if how == linuxSigBlock then thread.sigmask = blockable(thread.sigmask or mask)
+		if how == linuxSigUnblock then thread.sigmask = thread.sigmask and not mask
+		if how == linuxSigSetMask then thread.sigmask = blockable(mask)
+	end 'set'
+	return SyscallOutcome.returned(0)
+end 'sigprocmaskCall'

@@ -78,6 +78,15 @@ export type Linked
 		return addressIn(parts.texts, unit: unit, key: text)
 	end 'textAddress'
 
+	// countedTextAddress is where the image holds a counted text (DataSection.countedTextOffset) that some unit's code points
+	// at, none where no unit keeps it: every unit's copy holds the same bytes.
+	export function countedTextAddress(text String) returns Option with Count
+		parts.requireDescribed()
+		var slot as Count
+		if parts.counted.find(text, slot: slot) then return Option.some(parts.counted.valueAt(slot))
+		return Option.none
+	end 'countedTextAddress'
+
 	// depthWordAddress is where the image holds the word of the stack depth of the function symbol (__Raw.calleeStackDepth)
 	// that the code of the unit at place unit of the layout reads, none where that unit keeps no such word.
 	export function depthWordAddress(unit Count, symbol String) returns Option with Count
@@ -96,7 +105,7 @@ end 'addressIn'
 
 // SectionSource is what a live part of a linked image came from (SectionKind): the code of an IR function, by its link name
 // and the place in the layout of the unit that compiled it, whose literals it points at; a routine, by its symbol and its steps, at their
-// addresses; intrinsic code, by the symbol it defines at its start; or data.
+// addresses; intrinsic code, by the symbol whose address it starts at (addIntrinsicParts); or data.
 export union SectionSource
 	irFunction(linkName String, unit Count)
 	routine(symbol String, steps RoutineSteps)
@@ -158,13 +167,14 @@ export typealias LoadSegments = Array with LoadSegment
 
 // LinkedParts are the parts of a link that describes them: the address of each symbol whose definition the link keeps, as the
 // code's references to it reach it, the live parts of the image in the order of their addresses, with the start of each, and
-// the addresses of each unit's live literals.
+// the addresses of each unit's live literals and of the live counted texts.
 type LinkedParts
 	var described as bool
 	var addresses as table.StringMap with Count
 	var sections as LinkedSections
 	var starts as project.CountList
 	var texts as UnitTexts
+	var counted as TextAddresses
 	var depthWords as UnitDepthWords
 	// drops, copies and types are the symbols the units gave the drop and copy routines of the types their code reaches and
 	// the names of the types it names, by the type.
@@ -173,8 +183,16 @@ type LinkedParts
 	var types as TypeSymbols
 
 	static function none() returns LinkedParts
-		return LinkedParts{described: false, addresses: table.StringMap.new(), sections: LinkedSections.create(0), starts: project.CountList.create(0), texts: UnitTexts.create(0), depthWords: UnitDepthWords.create(0), drops: RoutineSymbols.new(), copies: RoutineSymbols.new(), types: TypeSymbols.new()}
+		return LinkedParts{described: false, addresses: table.StringMap.new(), sections: LinkedSections.create(0), starts: project.CountList.create(0), texts: UnitTexts.create(0), counted: TextAddresses.new(), depthWords: UnitDepthWords.create(0), drops: RoutineSymbols.new(), copies: RoutineSymbols.new(), types: TypeSymbols.new()}
 	end 'none'
+
+	// addCounted adds the addresses of the live counted texts of a unit that no unit before it keeps.
+	function addCounted(mutates self, consumes found TextAddresses)
+		// A unit holds each text once, so the table's order serves.
+		for slot in found.inTableOrder() 'texts'
+			if not counted.has(found.keyAt(slot)) then counted.insert(found.keyAt(slot).clone(), value: found.valueAt(slot))
+		end 'texts'
+	end 'addCounted'
 
 	// addNames adds the symbols the unit u gave the routines and the names of types.
 	function addNames(mutates self, u CodeUnit)
@@ -224,7 +242,8 @@ function describeParts(links LinkUnitList, units LinkUnits, symbols SymbolIds, d
 		let afterCode = addAddresses(parts, links: links, symbols: symbols, defined: defined, image: image, places: places, defs: units.at(u).codeSymbols, first: l.firstID)
 		_ = addAddresses(parts, links: links, symbols: symbols, defined: defined, image: image, places: places, defs: units.at(u).dataSymbols, first: afterCode)
 		addLiveSections(parts, l: l, u: units.at(u), unit: u, image: image)
-		parts.texts.push(liveTexts(l, data: units.at(u).data, image: image))
+		parts.texts.push(liveTexts(l, offsets: units.at(u).data.literals, image: image))
+		parts.addCounted(liveTexts(l, offsets: units.at(u).data.strings, image: image))
 		parts.depthWords.push(liveDepthWords(l, data: units.at(u).data, image: image))
 		parts.addNames(units.at(u))
 	end 'units'
@@ -273,17 +292,18 @@ function liveDepthWords(l LinkUnit, data DataSection, image Image) returns Depth
 	return words
 end 'liveDepthWords'
 
-// liveTexts are the addresses of the literals of a unit's data whose pieces the link keeps; l is the unit's link.
-function liveTexts(l LinkUnit, data DataSection, image Image) returns TextAddresses
+// liveTexts are the addresses of the texts of a unit's data at offsets (its literals or its counted texts) whose pieces the link
+// keeps; l is the unit's link.
+function liveTexts(l LinkUnit, offsets StringOffsets, image Image) returns TextAddresses
 	var texts = TextAddresses.new()
-	// Each literal is read and added under its own key alone, so the table's order serves.
-	for slot in data.literals.inTableOrder() 'literals'
-		let offset = data.literals.valueAt(slot)
+	// Each text is read and added under its own key alone, so the table's order serves.
+	for slot in offsets.inTableOrder() 'texts'
+		let offset = offsets.valueAt(slot)
 		let (after, _) = l.pieces.binarySearch(table.successor(offset))
 		let piece = table.predecessor(after as Count)
-		if not l.liveDataAt(piece) then continue 'literals'
-		texts.insert(data.literals.keyAt(slot).clone(), value: target.sum(image.base, b: pieceRva(l, piece: piece, offset: offset, image: image)))
-	end 'literals'
+		if not l.liveDataAt(piece) then continue 'texts'
+		texts.insert(offsets.keyAt(slot).clone(), value: target.sum(image.base, b: pieceRva(l, piece: piece, offset: offset, image: image)))
+	end 'texts'
 	return texts
 end 'liveTexts'
 
@@ -300,19 +320,41 @@ function addLiveSections(mutates parts LinkedParts, l LinkUnit, u CodeUnit, unit
 		let next = l.sectionAt(table.successor(s))
 		let start = target.sum(image.base, b: target.sum(image.textRva, b: target.sum(l.codeBase, b: l.codeAtAt(s))))
 		let finish = target.sum(start, b: try next.code - section.code otherwise panic("link: a section that ends before it starts"))
-		parts.add(LinkedSection.make(start, finish: finish, source: sourceOf(section, next: next, u: u, unit: unit, symbol: symbol, start: start)))
+		let named = symbolAtStart(u, symbol: symbol, section: section)
+		match section.kind 'kind'
+			compiled then parts.add(LinkedSection.make(start, finish: finish, source: SectionSource.irFunction(named, unit: unit)))
+			routine then parts.add(LinkedSection.make(start, finish: finish, source: SectionSource.routine(named, steps: placedSteps(u, section: section, next: next, start: start))))
+			intrinsic then addIntrinsicParts(parts, u: u, section: section, next: next, symbol: symbol, start: start)
+		end 'kind'
 	end 'sections'
 end 'addLiveSections'
 
-// sourceOf is what the section, which next follows in its unit u at place unit of the layout, which starts it at start, came from;
-// symbol is the first of u's code symbols that is not defined before it.
-function sourceOf(section CodeSection, next CodeSection, u CodeUnit, unit Count, symbol Count, start Count) returns SectionSource
-	return match section.kind 'kind'
-		compiled gives SectionSource.irFunction(symbolAtStart(u, symbol: symbol, section: section), unit: unit)
-		routine gives SectionSource.routine(symbolAtStart(u, symbol: symbol, section: section), steps: placedSteps(u, section: section, next: next, start: start))
-		intrinsic gives SectionSource.intrinsic(symbolAtStart(u, symbol: symbol, section: section))
-	end 'kind'
-end 'sourceOf'
+// addIntrinsicParts adds the section of intrinsic code, which next follows in its unit u and which starts at start, as a part for
+// each symbol it defines, from that symbol's address up to the next's: code that another symbol enters by an address of its
+// own, as rt.sigreturn inside the fault handler's section, is that symbol's. symbol is the first of u's code symbols that is not
+// defined before the section, and of symbols that one address defines the first names its part.
+function addIntrinsicParts(mutates parts LinkedParts, u CodeUnit, section CodeSection, next CodeSection, symbol Count, start Count)
+	var at = symbol
+	while at < u.codeSymbols.count() and u.codeSymbolAt(at).offset < next.code 'symbols'
+		let offset = u.codeSymbolAt(at).offset
+		var after = table.successor(at)
+		while after < u.codeSymbols.count() and u.codeSymbolAt(after).offset == offset 'aliases'
+			after = table.successor(after)
+		end 'aliases'
+		let ends = symbolOffsetBefore(u, at: after, limit: next.code)
+		let from = target.sum(start, b: try offset - section.code otherwise panic("link: a symbol before its section"))
+		let to = target.sum(start, b: try ends - section.code otherwise panic("link: a symbol before its section"))
+		parts.add(LinkedSection.make(from, finish: to, source: SectionSource.intrinsic(u.codeSymbolAt(at).symbol.clone())))
+		at = after
+	end 'symbols'
+end 'addIntrinsicParts'
+
+// symbolOffsetBefore is the offset of u's code symbol at, limit where there is none or it is defined at limit or past it.
+function symbolOffsetBefore(u CodeUnit, at Count, limit Count) returns Count
+	if at >= u.codeSymbols.count() then return limit
+	let offset = u.codeSymbolAt(at).offset
+	return offset if offset < limit else limit
+end 'symbolOffsetBefore'
 
 // symbolAtStart is the symbol u defines at the start of section, which symbol, the first of its code symbols not defined before
 // the section, is.

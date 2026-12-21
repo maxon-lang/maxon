@@ -82,3 +82,15 @@ function countReached(watched Count) returns Count
 	let counted = __Raw.loadAcquire(__Raw.loadWord(watched, offset: watchedAddressOffset), offset: 0)
 	return set if counted == __Raw.loadWord(watched, offset: watchedCountOffset) else unset
 end 'countReached'
+
+// globalPushesOverSleep is how many green threads went on the global run queue while the caller slept for nanos. Every green thread
+// is held unstopped meanwhile (testHoldNoPreempt), since a stop goes there too: the caller, readied from its sleep on a slice it ran
+// out before it slept, would stop as its park returns (honourAsk) and count among them.
+export function globalPushesOverSleep(scheduler Count, nanos Count) returns Count
+	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	let before = __Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset)
+	greenSleep(nanos)
+	let pushes = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedGlobalPushesOffset), right: before)
+	testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
+	return pushes
+end 'globalPushesOverSleep'

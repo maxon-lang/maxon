@@ -21,19 +21,6 @@ export union Fault
 		end 'fault'
 	end 'words'
 
-	// signal is the signal of Linux whose delivery raises the fault: a segmentation violation for a bad access and a stack
-	// overflow, and a floating-point exception for the arithmetic faults, which the divide and the float unit raise alike.
-	export function signal() returns Count
-		return match self 'fault'
-			stackOverflow or
-			accessViolation gives linuxSignalNumber("SIGSEGV")
-			divideByZero or
-			integerOverflow or
-			floatingPoint gives linuxSignalNumber("SIGFPE")
-			thrown(words) gives thrownSignalOf(words)
-		end 'fault'
-	end 'signal'
-
 	// opening is the fault line's first words: a fault that Go's sighandler turns into a panic is a panic line, and a thrown
 	// signal a fatal error, as Go's throw writes one.
 	export function opening() returns String
@@ -107,13 +94,18 @@ export type SystemSignal
 	// not change until a watch takes it: the runtime's own handlers (a throw, a panic, a stack of its own, a notify it keeps) are
 	// theirs, whatever the system's default is.
 	export function defaultAction() returns SignalDefault
-		if has(signalStopFlag) then return SignalDefault.stops
-		if has(signalUncatchableFlag) then return SignalDefault.ends
+		if has(signalStopFlag) or not self.catchable() then return self.kernelDefault()
 		if has(signalThrowFlag) or has(signalPanicFlag) or has(signalSetstackFlag) or has(signalOwnFlag) then return SignalDefault.runtimes
-		if has(signalIgnFlag) then return SignalDefault.ignored
-		if has(signalNotifyFlag) then return SignalDefault.ends
+		if has(signalIgnFlag) or has(signalNotifyFlag) then return self.kernelDefault()
 		panic("target: the signal {name} has no flag that says what its default action is")
 	end 'defaultAction'
+
+	// kernelDefault is what the kernel does with the signal where its action is SIG_DFL: never runtimes.
+	export function kernelDefault() returns SignalDefault
+		if has(signalStopFlag) then return SignalDefault.stops
+		if has(signalIgnFlag) and self.catchable() then return SignalDefault.ignored
+		return SignalDefault.ends
+	end 'kernelDefault'
 end 'SystemSignal'
 
 // SignalDefault is what the system does with a signal that a process has no action for: ends it, ignores it, stops it, or leaves
@@ -273,24 +265,3 @@ export function isStackOverflow(faultAddress Count, stackPointer Count, guards p
 	end 'guards'
 	return false
 end 'isStackOverflow'
-
-// thrownSignalOf is the number on Linux of the signal that the handler throws with words.
-function thrownSignalOf(words String) returns Count
-	for s in caughtSignals(true) 'rows'
-		if s.thrown() and s.words == words then return s.number(true).unwrap()
-	end 'rows'
-	panic("target: no signal is thrown with the words {words}")
-end 'thrownSignalOf'
-
-// faultLineSignal is the signal of Linux that the fault line text opens says ended a program, none for text that opens no fault line.
-export function faultLineSignal(text String) returns Option with Count
-	for fault in [Fault.stackOverflow, Fault.accessViolation, Fault.divideByZero, Fault.integerOverflow, Fault.floatingPoint] as Faults 'faults'
-		if text.startsWith("{fault.opening()}{fault.words()}") then return Option.some(fault.signal())
-	end 'faults'
-	for s in caughtSignals(true) 'rows'
-		if s.thrown() and text.startsWith("{Fault.thrown(s.words.clone()).opening()}{s.words}") then return Option.some(s.number(true).unwrap())
-	end 'rows'
-	return Option.none
-end 'faultLineSignal'
-
-typealias Faults = Array with Fault

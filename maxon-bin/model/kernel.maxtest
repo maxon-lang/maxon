@@ -6,40 +6,67 @@ let noFile = 0xffffffffffffffff as Count
 
 let currentDirectory = 0xffffffffffffff9c as Count
 
-// KernelRig is a kernel and a memory of four zero pages at scratch, which a test makes calls on and reads back.
+// KernelRig is a kernel, the main thread that makes its calls and a memory of four zero pages at scratch, which a test makes
+// calls on and reads back.
 type KernelRig
 	var kernel as Kernel
+	var thread as ModelThread
 	var memory as Memory
 
 	static function start(input ByteArray, seed ir.Word) returns KernelRig
 		var memory = Memory.new()
 		memory.map(scratch, length: 4 * linuxPageBytes, protection: linuxProtReadWrite)
-		return KernelRig{kernel: Kernel.new(input.clone(), seed: seed), memory: memory}
+		return KernelRig{kernel: Kernel.new(input.clone(), seed: seed), thread: ModelThread.make(modelProcessId, pc: 0, running: Running.irRunning), memory: memory}
 	end 'start'
 
 	function outcome(mutates self, number Count, args Words) returns SyscallOutcome
-		return kernel.syscall(memory, number: number, args: args)
+		return kernel.syscall(memory, thread: thread, number: number, args: args)
 	end 'outcome'
 
 	function call(mutates self, number Count, args Words) returns Count
-		return match self.outcome(number, args: args) 'outcome'
-			returned(value) gives value
-			exited(code) gives panic("the call exited with {code}")
-			signalled(signal) gives panic("the call sent the signal {signal}")
-			gap(gap) gives panic("the call is a gap: {gap.what}")
-		end 'outcome'
+		return answerOf(self.outcome(number, args: args))
 	end 'call'
+
+	// waitOf is the wait of a call that waits, which the rig's thread then waits in.
+	function waitOf(mutates self, number Count, args Words) returns Wait
+		let made = self.outcome(number, args: args)
+		let wait = match made 'outcome'
+			blocked(wait) gives wait.clone()
+			returned or
+			exited or
+			threadEnded or
+			signalled or
+			restored or
+			gap gives panic("the call does not wait: it {outcomeText(made)}")
+		end 'outcome'
+		thread.state = ThreadState.blocked(wait.clone())
+		return wait
+	end 'waitOf'
+
+	function futexWaitOf(mutates self, args Words) returns SyscallOutcome
+		return kernel.futexWaitCall(memory, args: args)
+	end 'futexWaitOf'
+
+	// clockOf is what clock_gettime of a clock reads, in nanoseconds.
+	function clockOf(mutates self, clock Count) returns Count
+		if self.call(linuxSysClockGettime, args: [clock, scratch] as Words) != 0 then panic("clock_gettime of the clock {clock} failed")
+		return try self.word(scratch) * nanosPerSecond + self.word(scratch + 8) otherwise panic("a reading past a word")
+	end 'clockOf'
 
 	function errnoOf(mutates self, number Count, args Words) returns Count
 		return ir.wrapSub(0, b: self.call(number, args: args))
 	end 'errnoOf'
 
 	function gapOf(mutates self, number Count, args Words) returns Gap
-		return match self.outcome(number, args: args) 'outcome'
+		let made = self.outcome(number, args: args)
+		return match made 'outcome'
 			gap(gap) gives gap.clone()
-			returned(value) gives panic("the call is no gap: it returned {value}")
-			exited(code) gives panic("the call is no gap: it exited with {code}")
-			signalled(signal) gives panic("the call is no gap: it sent the signal {signal}")
+			returned or
+			blocked or
+			exited or
+			threadEnded or
+			signalled or
+			restored gives panic("the call is no gap: it {outcomeText(made)}")
 		end 'outcome'
 	end 'gapOf'
 
@@ -56,17 +83,17 @@ type KernelRig
 	end 'word'
 end 'KernelRig'
 
-test 'a write to standard output or error is kept, and a write to another fd is refused'
+test 'a write to standard output or error is kept, and a write to an fd the table has not made is a gap'
 	var m = KernelRig.start(ByteArray.create(0), seed: 0)
 	m.put(scratch, text: b"hi\n")
 	let toOutput = m.call(linuxSysWrite, args: [1, scratch, 3] as Words)
 	let toError = m.call(linuxSysWrite, args: [2, scratch, 2] as Words)
 	Expect.equal(toOutput + toError, expected: 5)
-	Expect.equal(m.errnoOf(linuxSysWrite, args: [3, scratch, 2] as Words), expected: linuxEbadf)
+	Expect.isTrue(m.gapOf(linuxSysWrite, args: [3, scratch, 2] as Words).kind == GapKind.files, message: "an fd the table never held is a file the model has no answer for")
 	Expect.equal(m.errnoOf(linuxSysWrite, args: [1, 0x1000, 2] as Words), expected: linuxEfault)
 	Expect.equal(String.from(m.kernel.stdout), expected: "hi\n")
 	Expect.equal(String.from(m.kernel.stderr), expected: "hi")
-end 'a write to standard output or error is kept, and a write to another fd is refused'
+end 'a write to standard output or error is kept, and a write to an fd the table has not made is a gap'
 
 test 'a read of standard input gives the bytes it was given and then nothing'
 	var m = KernelRig.start(b"abc", seed: 0)
@@ -82,16 +109,15 @@ end 'a read of standard input gives the bytes it was given and then nothing'
 test 'a call the kernel has no answer for is a gap that names the call'
 	var m = KernelRig.start(ByteArray.create(0), seed: 0)
 	let none = Words.create(0)
-	let futex = m.gapOf(linuxSysFutex, args: none)
-	Expect.equal(futex.what, expected: "futex")
-	Expect.isTrue(futex.kind == GapKind.unmodelled, message: "a futex is no kind of gap that a directive names")
 	let socket = m.gapOf(linuxSysSocket, args: none)
 	Expect.equal(socket.what, expected: "socket")
 	Expect.isTrue(socket.kind == GapKind.files, message: "a socket is a file")
-	Expect.isTrue(m.gapOf(linuxSysClone, args: none).kind == GapKind.processes, message: "a clone is a process")
-	Expect.isTrue(m.gapOf(linuxSysRtSigreturn, args: none).kind == GapKind.signals, message: "a return from a handler is a signal")
-	Expect.equal(m.gapOf(24, args: none).what, expected: "sched_yield")
-	Expect.equal(m.gapOf(9999, args: none).what, expected: "system call 9999")
+	let execve = m.gapOf(linuxSysExecve, args: none)
+	Expect.equal(execve.what, expected: "execve")
+	Expect.isTrue(execve.kind == GapKind.processes, message: "an execve is a process")
+	let unknown = m.gapOf(9999, args: none)
+	Expect.equal(unknown.what, expected: "system call 9999")
+	Expect.isTrue(unknown.kind == GapKind.unmodelled, message: "a call the model has no meaning for is no kind of gap that a directive names")
 end 'a call the kernel has no answer for is a gap that names the call'
 
 test 'a reserve with no access is mapped read-write in place and its guard faults'
@@ -139,23 +165,26 @@ test 'mprotect of a range with a hole is refused and of a mapped range is taken'
 	expectWriteFault(m.memory, address: scratch, width: ir.RawWidth.width8, what: "a store to a read-only page")
 end 'mprotect of a range with a hole is refused and of a mapped range is taken'
 
-test 'fstat of a standard stream is a FIFO and of another fd is refused'
+test 'fstat of a standard stream is a FIFO and of another fd is refused, and fcntl of an fd the table has not made is a gap'
 	var m = KernelRig.start(ByteArray.create(0), seed: 0)
 	Expect.equal(m.call(linuxSysFstat, args: [1, scratch] as Words), expected: 0)
 	let mode = try m.memory.loadWord(scratch + linuxStatModeOffset, width: ir.RawWidth.width32) otherwise panic("a load of the scratch page faulted")
 	Expect.equal(mode and fileTypeBits, expected: linuxModeFifo)
 	Expect.equal(m.errnoOf(linuxSysFstat, args: [5, scratch] as Words), expected: linuxEbadf)
 	Expect.equal(m.call(linuxSysFcntl, args: [1, linuxFcntlGetDescriptorFlags, 0] as Words), expected: 0)
-	Expect.equal(m.errnoOf(linuxSysFcntl, args: [4, linuxFcntlGetDescriptorFlags, 0] as Words), expected: linuxEbadf)
-end 'fstat of a standard stream is a FIFO and of another fd is refused'
+	Expect.isTrue(m.gapOf(linuxSysFcntl, args: [4, linuxFcntlGetDescriptorFlags, 0] as Words).kind == GapKind.files, message: "an fd the table never held is a file the model has no answer for")
+end 'fstat of a standard stream is a FIFO and of another fd is refused, and fcntl of an fd the table has not made is a gap'
 
 test 'a limit, the processors and the process ids are the model fixed ones'
 	var m = KernelRig.start(ByteArray.create(0), seed: 0)
 	Expect.equal(m.call(linuxSysPrlimit64, args: [0, linuxRlimitNofile, 0, scratch] as Words), expected: 0)
 	Expect.equal(m.word(scratch), expected: fileLimitSoft)
 	Expect.equal(m.word(scratch + 8), expected: fileLimitHard)
-	Expect.equal(m.call(linuxSysSchedGetaffinity, args: [0, 128, scratch] as Words), expected: affinityBytes)
+	Expect.equal(answerOf(affinityCall(m.memory, args: [0, 128, scratch] as Words, processors: 1)), expected: affinityBytes)
 	Expect.equal(m.word(scratch), expected: 1)
+	Expect.equal(answerOf(affinityCall(m.memory, args: [0, 128, scratch] as Words, processors: 3)), expected: affinityBytes)
+	Expect.equal(m.word(scratch), expected: 7)
+	Expect.equal(answerOf(affinityCall(m.memory, args: [0, 4, scratch] as Words, processors: 1)), expected: ir.wrapSub(0, b: linuxEinval))
 	Expect.equal(m.call(linuxSysGetpid, args: Words.create(0)), expected: modelProcessId)
 	Expect.equal(m.call(linuxSysGettid, args: Words.create(0)), expected: modelProcessId)
 end 'a limit, the processors and the process ids are the model fixed ones'
@@ -188,41 +217,93 @@ test 'getrandom gives the bytes that the seed names'
 	Expect.equal(first.errnoOf(linuxSysGetrandom, args: [scratch, 16, 0x80] as Words), expected: linuxEinval)
 end 'getrandom gives the bytes that the seed names'
 
-test 'the clock moves by a step and by a sleep'
+test 'a sleep waits until the clock reaches its end, and the CPU clock of a thread is its own steps'
 	var m = KernelRig.start(ByteArray.create(0), seed: 0)
-	Expect.equal(m.call(linuxSysClockGettime, args: [linuxClockMonotonic, scratch] as Words), expected: 0)
-	let before = m.word(scratch) * nanosPerSecond + m.word(scratch + 8)
 	m.kernel.clock.tick()
 	m.putWords(scratch + 32, words: [2, 500] as Words)
-	Expect.equal(m.call(linuxSysNanosleep, args: [scratch + 32, 0] as Words), expected: 0)
-	Expect.equal(m.call(linuxSysClockGettime, args: [linuxClockMonotonic, scratch] as Words), expected: 0)
-	let after = m.word(scratch) * nanosPerSecond + m.word(scratch + 8)
-	Expect.equal(after - before, expected: 2000000500 + stepNanos)
-	Expect.equal(m.call(linuxSysClockGettime, args: [linuxClockRealtime, scratch] as Words), expected: 0)
-	Expect.equal(m.word(scratch), expected: realtimeEpochNanos / nanosPerSecond + 2)
-end 'the clock moves by a step and by a sleep'
+	let wait = m.waitOf(linuxSysNanosleep, args: [scratch + 32, 0] as Words)
+	let sleepEnd = stepNanos + 2000000500
+	Expect.isTrue(wait.deadline.holds(sleepEnd), message: "the sleep ends {wait.deadline.clone().unwrap()}, not {sleepEnd}")
+	Expect.isTrue(wait.restart == RestartRule.restartBlock, message: "a sleep a signal breaks does not fail with EINTR after a handler and wait on to its end after none")
+	m.thread.timeUp(sleepEnd - 1)
+	Expect.isFalse(m.thread.runnable(), message: "the sleep goes on before its end")
+	m.thread.timeUp(sleepEnd)
+	Expect.isTrue(m.thread.runnable(), message: "the sleep ends at its end")
+	Expect.equal(m.thread.regs.word(syscallResult()), expected: 0)
+	m.putWords(scratch + 32, words: [0, nanosPerSecond] as Words)
+	Expect.equal(m.errnoOf(linuxSysNanosleep, args: [scratch + 32, 0] as Words), expected: linuxEinval)
+	m.thread.steps = 3
+	Expect.equal(m.clockOf(linuxClockThreadCpu), expected: 3 * stepNanos)
+	Expect.equal(m.clockOf(linuxClockMonotonic), expected: monotonicStartNanos + stepNanos)
+end 'a sleep waits until the clock reaches its end, and the CPU clock of a thread is its own steps'
 
-test 'a signal sent to the thread ends the run, and exit_group ends it by the low byte of its code'
+test 'exit_group ends the process by the low byte of its code'
 	var m = KernelRig.start(ByteArray.create(0), seed: 0)
-	match m.outcome(linuxSysTgkill, args: [modelProcessId, modelProcessId, 6] as Words) 'sent'
-		signalled(signal) then Expect.equal(signal, expected: 6)
-		returned(value) then panic("a signal to the thread returned {value}")
-		exited(code) then panic("a signal to the thread ended with {code}")
-		gap(gap) then panic("a signal to the thread is a gap: {gap.what}")
-	end 'sent'
-	Expect.equal(m.errnoOf(linuxSysTgkill, args: [modelProcessId + 1, modelProcessId, 6] as Words), expected: linuxEsrch)
 	match m.outcome(linuxSysExitGroup, args: [0x103] as Words) 'ended'
 		exited(code) then Expect.equal(code, expected: 3)
 		returned(value) then panic("exit_group returned {value}")
+		blocked(wait) then panic("exit_group waits on {wait.on.text()}")
+		threadEnded then panic("exit_group ended the thread alone")
 		signalled(signal) then panic("exit_group sent the signal {signal}")
+		restored then panic("exit_group returned to a signal's frame")
 		gap(gap) then panic("exit_group is a gap: {gap.what}")
 	end 'ended'
-end 'a signal sent to the thread ends the run, and exit_group ends it by the low byte of its code'
+end 'exit_group ends the process by the low byte of its code'
+
+test 'a futex wait whose word holds another value is EAGAIN, and one that holds it waits until its timeout'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	m.putWords(scratch, words: [0x500000007] as Words)
+	Expect.equal(answerOf(m.futexWaitOf([scratch, linuxFutexWait or linuxFutexPrivateFlag, 8, 0] as Words)), expected: ir.wrapSub(0, b: linuxEagain))
+	Expect.equal(answerOf(m.futexWaitOf([scratch + 2, linuxFutexWait, 7, 0] as Words)), expected: ir.wrapSub(0, b: linuxEinval))
+	m.kernel.clock.tick()
+	m.putWords(scratch + 64, words: [1, 5] as Words)
+	let made = m.futexWaitOf([scratch, linuxFutexWait, 0xffffffff00000007, scratch + 64] as Words)
+	match made 'waits'
+		blocked(wait) then m.thread.state = ThreadState.blocked(wait.clone())
+		returned or
+		exited or
+		threadEnded or
+		signalled or
+		restored or
+		gap then panic("the futex wait did not wait: it {outcomeText(made)}")
+	end 'waits'
+	let timeoutAt = stepNanos + nanosPerSecond + 5
+	Expect.isTrue(m.thread.deadline().holds(timeoutAt), message: "the wait ends at its timeout from the call")
+	Expect.isTrue(m.thread.waitsOnFutex(scratch), message: "the thread waits on the word")
+	m.thread.timeUp(timeoutAt)
+	Expect.equal(m.thread.regs.word(syscallResult()), expected: ir.wrapSub(0, b: linuxEtimedout))
+end 'a futex wait whose word holds another value is EAGAIN, and one that holds it waits until its timeout'
+
+// answerOf is what a call that returned answered.
+function answerOf(outcome SyscallOutcome) returns Count
+	return match outcome 'outcome'
+		returned(value) gives value
+		blocked or
+		exited or
+		threadEnded or
+		signalled or
+		restored or
+		gap gives panic("the call did not return: it {outcomeText(outcome)}")
+	end 'outcome'
+end 'answerOf'
+
+// outcomeText says how a call ended.
+function outcomeText(outcome SyscallOutcome) returns String
+	return match outcome 'outcome'
+		returned(value) gives "returned {value}"
+		blocked(wait) gives "waits on {wait.on.text()}"
+		exited(code) gives "exited with {code}"
+		threadEnded gives "ended the thread"
+		signalled(signal) gives "sent the signal {signal}"
+		restored gives "returned to the place of a signal's frame"
+		gap(gap) gives "is a gap: {gap.what}"
+	end 'outcome'
+end 'outcomeText'
 
 test 'the thread pointer and the alternate stack are recorded'
 	var m = KernelRig.start(ByteArray.create(0), seed: 0)
 	Expect.equal(m.call(linuxSysArchPrctl, args: [linuxArchSetFs, 0x7000] as Words), expected: 0)
-	Expect.equal(m.kernel.threadPointer, expected: 0x7000)
+	Expect.equal(m.thread.threadPointer, expected: 0x7000)
 	Expect.equal(m.call(linuxSysSigaltstack, args: [0, scratch] as Words), expected: 0)
 	Expect.equal(m.word(scratch + linuxStackFlagsOffset), expected: linuxStackDisabled)
 	m.putWords(scratch + 64, words: [0x9000, 0, 0x8000] as Words)

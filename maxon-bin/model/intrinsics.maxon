@@ -1,6 +1,8 @@
 // The code the backend writes in x64 outside the routines' vocabulary, each written once here as the model runs it: the
-// Linux entry stub, rt.stackWipe and rt.vectorRegistersStore. A call such code makes returns to an address past its start
-// by the step it goes on from, which the code of the image never holds an instruction at.
+// Linux entry stub, rt.stackWipe, rt.vectorRegistersStore, the switch of stacks, the start of a green thread's stack and the
+// start of a thread. A call such code makes returns to an address past its start by the step it goes on from, which the code
+// of the image never holds an instruction at. Such code keeps nothing in the machine across a call it makes: what it needs
+// after the call is in the model's memory and registers, as the native code keeps it.
 
 // The steps of the entry stub: its start, the return of rt.runMain, and the return of rt.checkLeaks.
 let stubStart = 0 as Count
@@ -10,13 +12,24 @@ let stubMainReturned = 1 as Count
 let stubLeaksChecked = 2 as Count
 
 function runIntrinsic(mutates m Machine, symbol String, start Count)
-	m.running = Running.intrinsicRunning(symbol.clone())
+	m.thread.running = Running.intrinsicRunning(symbol.clone())
+	let step = ir.wrapSub(m.thread.pc, b: start)
+	let point = switchPointOf(symbol, step: step)
+	if point.isSome() and m.switchesAt(point.unwrap()) then return
 	m.stepped()
-	let step = ir.wrapSub(m.pc, b: start)
 	if symbol == ir.rtSymbol(ir.Rt.rtEntry) 'entry'
 		entryStub(m, step: step, start: start)
 		return
 	end 'entry'
+	if symbol == ir.rtSymbol(ir.Rt.rtThreadStart) 'thread'
+		threadStart(m, step: step, start: start)
+		return
+	end 'thread'
+	if symbol == ir.rtSymbol(ir.Rt.rtGreenStart) 'green'
+		greenStart(m, step: step, start: start)
+		return
+	end 'green'
+	if runHandlerCode(m, symbol: symbol, step: step, start: start) then return
 	if step != stubStart 'inside'
 		m.gap(GapKind.unmodelled, what: "a jump into {symbol} past its start")
 		return
@@ -29,8 +42,134 @@ function runIntrinsic(mutates m Machine, symbol String, start Count)
 		vectorRegistersStore(m)
 		return
 	end 'store'
+	if symbol == ir.rtSymbol(ir.Rt.rtStackSwitch) 'switch'
+		stackSwitch(m)
+		return
+	end 'switch'
 	m.gap(GapKind.unmodelled, what: "{symbol}, code the model has no meaning for")
 end 'runIntrinsic'
+
+// switchPointOf is the switch point that a step of intrinsic code is: the start of a switch of stacks, of a thread's start and
+// of the return from a signal's handler.
+function switchPointOf(symbol String, step Count) returns Option with SwitchPoint
+	if step != stubStart then return Option.none
+	if symbol == ir.rtSymbol(ir.Rt.rtStackSwitch) then return Option.some(SwitchPoint.stackSwitch)
+	if symbol == ir.rtSymbol(ir.Rt.rtThreadStart) then return Option.some(SwitchPoint.threadStart)
+	if symbol == ir.rtSymbol(ir.Rt.rtSigreturn) then return Option.some(SwitchPoint.sigreturn)
+	return Option.none
+end 'switchPointOf'
+
+// The steps of rt.threadStart: its start, the new thread's first, and the return of rt.workerMain.
+let threadChildStep = 1 as Count
+
+let threadWorkerReturned = 2 as Count
+
+// threadStart is rt.threadStart: given the top of a stack whose word there is the thread's context, it makes a thread with
+// clone, the worker's flags, that stack and that word as the thread pointer, and returns its id, or -errno. The thread gives
+// itself a signal stack and calls rt.workerMain with its context, and ends when that returns.
+function threadStart(mutates m Machine, step Count, start Count)
+	if step == stubStart 'start'
+		let top = m.thread.regs.word(argNumber(0))
+		var args = Words.filled(backend.cloneTlsArg + 1, value: 0)
+		table.setItemAt(args, at: backend.cloneFlagsArg, value: linuxCloneWorkerFlags)
+		table.setItemAt(args, at: backend.cloneStackArg, value: top)
+		table.setItemAt(args, at: backend.cloneTlsArg, value: top)
+		m.thread.pc = ir.wrapAdd(start, b: threadChildStep)
+		match consumes m.syscall(linuxSysClone, args: args) 'made'
+			some(tid) then m.thread.regs.setWord(resultNumber(false), value: tid)
+			none then return
+		end 'made'
+		m.returnFrom()
+		return
+	end 'start'
+	if step == threadChildStep 'child'
+		m.thread.regs.setFp(deepestFrame)
+		signalStack(m)
+		if m.halted() then return
+		let context = m.loadWord(m.thread.regs.sp())
+		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtWorkerMain), first: context, second: Option.none, start: start, step: threadWorkerReturned)
+		return
+	end 'child'
+	if step == threadWorkerReturned 'exit'
+		_ = m.syscall(linuxSysExit, args: [backend.workerExitCode as Count] as Words)
+		return
+	end 'exit'
+	m.gap(GapKind.unmodelled, what: "a jump into rt.threadStart past its steps")
+end 'threadStart'
+
+// The steps of rt.greenStart: its start, and the return of the code it calls, which is its trap.
+let greenCodeReturned = 1 as Count
+
+// greenStart is rt.greenStart, where a switch to a stack that has not run returns: it calls the code that the switch record's
+// slot of greenStartCode held with the word of its slot of greenStartWord, and traps where that code returns.
+function greenStart(mutates m Machine, step Count, start Count)
+	if step == stubStart 'start'
+		m.thread.regs.setWord(argNumber(0), value: m.thread.regs.of(backend.greenStartWord))
+		m.push(ir.wrapAdd(start, b: greenCodeReturned))
+		m.thread.pc = m.thread.regs.of(backend.greenStartCode)
+		return
+	end 'start'
+	if step == greenCodeReturned 'returned'
+		m.trapped()
+		return
+	end 'returned'
+	m.gap(GapKind.unmodelled, what: "a jump into rt.greenStart past its steps")
+end 'greenStart'
+
+// stackSwitch is rt.stackSwitch: given the address of a pair of switch records, it saves the registers of the running stack
+// into the first, goes on the stack of the second with its registers, and returns there with the first record. The frames of
+// the IR that ran on the stack it leaves are parked at the stack pointer it saved, and those of the stack it goes to are what
+// switchIn finds there.
+function stackSwitch(mutates m Machine)
+	let pair = m.thread.regs.word(argNumber(0))
+	let from = m.loadWord(pair)
+	let to = m.loadWord(ir.wrapAdd(pair, b: bytesPerWord))
+	if m.halted() then return
+	for slot in 0 upto switchKeptGprs 'saveGprs'
+		m.storeWord(switchSlotAddress(from, slot: slot), value: m.thread.regs.of(backend.switchedStackRegister(slot)))
+	end 'saveGprs'
+	for (nth, n) in backend.switchedVectors().enumerated() 'saveVectors'
+		for lane in 0 upto xmmLanes 'lanes'
+			m.storeWord(switchVectorLaneAddress(from, nth: nth as Count, lane: lane), value: m.thread.regs.lane(vectorNumber(n), lane: lane))
+		end 'lanes'
+	end 'saveVectors'
+	let sp = m.thread.regs.sp()
+	m.storeWord(ir.wrapAdd(from, b: switchSpOffset), value: sp)
+	let toSp = m.loadWord(ir.wrapAdd(to, b: switchSpOffset))
+	let firstWord = m.loadWord(toSp)
+	let stack = StackSpan.make(m.loadWord(ir.wrapAdd(to, b: switchStackLowOffset)), high: m.loadWord(ir.wrapAdd(to, b: switchStackBaseOffset)))
+	if m.halted() then return
+	m.parked.park(sp, chain: m.thread.takeChain())
+	let liveSps = m.liveStackPointers()
+	let greenStartAddress = m.linked.resolve(ir.rtSymbol(ir.Rt.rtGreenStart))
+	match consumes switchIn(m.parked, sp: toSp, firstWord: firstWord, greenStart: greenStartAddress, stack: stack, liveSps: liveSps) 'found'
+		resumes(chain) then m.thread.giveChain(chain)
+		starts then m.thread.giveChain(FrameChain.none())
+		runsTwice(what) then m.finish(ModelEnd.found(interp.OracleFailure.make(interp.Oracle.runTwice, found: what)))
+	end 'found'
+	if m.halted() then return
+	m.thread.regs.setSp(toSp)
+	for (nth, n) in backend.switchedVectors().enumerated() 'loadVectors'
+		for lane in 0 upto xmmLanes 'lanes'
+			let value = m.loadWord(switchVectorLaneAddress(to, nth: nth as Count, lane: lane))
+			m.thread.regs.setLane(vectorNumber(n), lane: lane, value: value)
+		end 'lanes'
+	end 'loadVectors'
+	for slot in 0 upto switchKeptGprs 'loadGprs'
+		let value = m.loadWord(switchSlotAddress(to, slot: slot))
+		m.thread.regs.set(backend.switchedStackRegister(slot), value: value)
+	end 'loadGprs'
+	m.thread.regs.setWord(resultNumber(false), value: from)
+	m.returnFrom()
+end 'stackSwitch'
+
+function switchSlotAddress(record Count, slot Count) returns Count
+	return ir.wrapAdd(record, b: ir.bitsOfWord(backend.switchSlotOffset(slot) as ir.Word))
+end 'switchSlotAddress'
+
+function switchVectorLaneAddress(record Count, nth Count, lane Count) returns Count
+	return wordsPast(ir.wrapAdd(record, b: ir.bitsOfWord(backend.switchVectorOffset(nth) as ir.Word)), words: lane)
+end 'switchVectorLaneAddress'
 
 function entryStub(mutates m Machine, step Count, start Count)
 	if step == stubStart 'start'
@@ -38,11 +177,11 @@ function entryStub(mutates m Machine, step Count, start Count)
 		return
 	end 'start'
 	if step == stubMainReturned and m.linked.countsAllocations 'count'
-		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtCheckLeaks), first: m.regs.word(resultNumber(false)), second: Option.none, start: start, step: stubLeaksChecked)
+		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtCheckLeaks), first: m.thread.regs.word(resultNumber(false)), second: Option.none, start: start, step: stubLeaksChecked)
 		return
 	end 'count'
 	if step == stubMainReturned or step == stubLeaksChecked 'exit'
-		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtStubExit), first: m.regs.word(resultNumber(false)), second: Option.some(backend.stubExitReturned as Count), start: start, step: stubExitStep)
+		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtStubExit), first: m.thread.regs.word(resultNumber(false)), second: Option.some(backend.stubExitReturned as Count), start: start, step: stubExitStep)
 		return
 	end 'exit'
 	m.gap(GapKind.unmodelled, what: "rt.stubExit, which returned to the entry stub")
@@ -58,7 +197,7 @@ let stubExitStep = 3 as Count
 // slot, the main thread's stack and its guard, the signal stack, the fault handler's actions, the handlers' addresses in
 // the main context, and the deepest frame's pointer.
 function stubSetUp(mutates m Machine, start Count)
-	let processStart = m.regs.sp()
+	let processStart = m.thread.regs.sp()
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtProcessStart), value: processStart)
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStdin), value: backend.linuxStdinFd as Count)
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStdout), value: backend.linuxStdoutFd as Count)
@@ -71,26 +210,23 @@ function stubSetUp(mutates m Machine, start Count)
 		some(guard) then mainStack(m, context: context, guard: guard)
 		none then return
 	end 'stack'
-	match consumes guardedMap(m, bytes: backend.faultStackGuarantee as Count + linuxPageBytes, reserve: false, refusal: "the signal stack") 'signals'
-		some(guard) then signalStack(m, guard: guard)
-		none then return
-	end 'signals'
-	if m.ended() then return
+	signalStack(m)
+	if m.halted() then return
 	faultActions(m)
-	if m.ended() then return
+	if m.halted() then return
 	let interrupt = m.resolve(backend.interruptSymbol())
 	m.storeWord(ir.wrapAdd(context, b: contextInterruptHandlerOffset), value: interrupt)
 	if backend.hasDumpHandler(ast.TargetSystem.linux) 'dump'
 		let dump = m.resolve(backend.dumpSymbol())
 		m.storeWord(ir.wrapAdd(context, b: contextDumpHandlerOffset), value: dump)
 	end 'dump'
-	m.regs.setFp(deepestFrame)
+	m.thread.regs.setFp(deepestFrame)
 	m.push(ir.wrapAdd(start, b: stubMainReturned))
 	m.jumpToSymbol(backend.runMainSymbol)
 end 'stubSetUp'
 
 function stubCall(mutates m Machine, symbol String, first Count, consumes second Option with Count, start Count, step Count)
-	m.regs.setWord(backend.internalArg(x64, index: 0) as Count, value: first)
+	m.thread.regs.setWord(backend.internalArg(x64, index: 0) as Count, value: first)
 	setSecondArg(m, second: second)
 	m.push(ir.wrapAdd(start, b: step))
 	m.jumpToSymbol(symbol)
@@ -99,7 +235,7 @@ end 'stubCall'
 // setSecondArg sets the second argument of a call of the stub, which one that passes one word leaves as it is.
 function setSecondArg(mutates m Machine, consumes second Option with Count)
 	match consumes second 'second'
-		some(word) then m.regs.setWord(backend.internalArg(x64, index: 1) as Count, value: word)
+		some(word) then m.thread.regs.setWord(backend.internalArg(x64, index: 1) as Count, value: word)
 		none then return
 	end 'second'
 end 'setSecondArg'
@@ -111,7 +247,7 @@ function stubSucceeds(mutates m Machine, number Count, args Words, refusal Strin
 		some(value) then stubAnswered(m, value: value, refusal: refusal)
 		none then return false
 	end 'answer'
-	return not m.ended()
+	return not m.halted()
 end 'stubSucceeds'
 
 function stubAnswered(mutates m Machine, value Count, refusal String)
@@ -125,7 +261,7 @@ function guardedMap(mutates m Machine, bytes Count, reserve bool, refusal String
 		some(value) gives value
 		none gives 0 as Count
 	end 'mapped'
-	if m.ended() then return Option.none
+	if m.halted() then return Option.none
 	if address > ir.wrapSub(0, b: linuxErrnoLimit) 'refused'
 		m.gap(GapKind.unmodelled, what: "the entry stub's panic, as mmap of {refusal} answered {address:x}")
 		return Option.none
@@ -137,23 +273,27 @@ end 'guardedMap'
 function mainStack(mutates m Machine, context Count, guard Count)
 	m.storeWord(ir.wrapAdd(context, b: contextStackGuardOffset), value: guard)
 	let top = ir.wrapAdd(guard, b: stackReserveBytes)
-	m.regs.setSp(top)
+	m.thread.regs.setSp(top)
 	m.storeWord(ir.wrapAdd(context, b: contextStackRootOffset), value: top)
 end 'mainStack'
 
-function signalStack(mutates m Machine, guard Count)
-	let record = ir.wrapSub(m.regs.sp(), b: linuxStackRecordBytes)
-	m.regs.setSp(record)
+// signalStack gives the running thread its signal stack, above a guard page of its own.
+function signalStack(mutates m Machine)
+	let mapped = guardedMap(m, bytes: backend.faultStackGuarantee as Count + linuxPageBytes, reserve: false, refusal: "the signal stack")
+	if not mapped.isSome() then return
+	let guard = mapped.unwrap()
+	let record = ir.wrapSub(m.thread.regs.sp(), b: linuxStackRecordBytes)
+	m.thread.regs.setSp(record)
 	m.storeWord(ir.wrapAdd(record, b: linuxStackSpOffset), value: ir.wrapAdd(guard, b: linuxPageBytes))
 	m.storeWord(ir.wrapAdd(record, b: linuxStackFlagsOffset), value: signalStackFlags)
 	m.storeWord(ir.wrapAdd(record, b: linuxStackSizeOffset), value: backend.faultStackGuarantee as Count)
 	let given = stubSucceeds(m, number: linuxSysSigaltstack, args: [record, backend.noOldStack as Count] as Words, refusal: "sigaltstack")
-	if given then m.regs.setSp(ir.wrapAdd(record, b: linuxStackRecordBytes))
+	if given then m.thread.regs.setSp(ir.wrapAdd(record, b: linuxStackRecordBytes))
 end 'signalStack'
 
 function faultActions(mutates m Machine)
-	let record = ir.wrapSub(m.regs.sp(), b: linuxSigactionBytes)
-	m.regs.setSp(record)
+	let record = ir.wrapSub(m.thread.regs.sp(), b: linuxSigactionBytes)
+	m.thread.regs.setSp(record)
 	let handler = m.resolve(backend.faultSymbol)
 	m.storeWord(ir.wrapAdd(record, b: linuxSigactionHandlerOffset), value: handler)
 	m.storeWord(ir.wrapAdd(record, b: linuxSigactionFlagsOffset), value: linuxFaultActionFlags)
@@ -163,29 +303,29 @@ function faultActions(mutates m Machine)
 	for signal in target.caughtSignals(true) 'signals'
 		let number = ir.bitsOfWord(backend.signalImm(signal, system: ast.TargetSystem.linux) as ir.Word)
 		_ = m.syscall(linuxSysRtSigaction, args: [number, record, backend.noOldRecord as Count, linuxSignalMaskBytes] as Words)
-		if m.ended() then return
+		if m.halted() then return
 	end 'signals'
-	m.regs.setSp(ir.wrapAdd(record, b: linuxSigactionBytes))
+	m.thread.regs.setSp(ir.wrapAdd(record, b: linuxSigactionBytes))
 end 'faultActions'
 
 // stackWipe is rt.stackWipe: given a count of bytes and a floor, it takes its return address off the stack, zeroes the vector
 // registers a call may change, then the words below the stack pointer down to the higher of the floor and the stack pointer
 // less the bytes, a block of wipeBlockBytes at a time from the top and then a word at a time, and returns.
 function stackWipe(mutates m Machine)
-	let bytes = m.regs.word(backend.internalArg(x64, index: 0) as Count)
-	let floor = m.regs.word(backend.internalArg(x64, index: 1) as Count)
+	let bytes = m.thread.regs.word(backend.internalArg(x64, index: 0) as Count)
+	let floor = m.thread.regs.word(backend.internalArg(x64, index: 1) as Count)
 	let returnAddress = m.pop()
 	zeroChangedVectors(m)
-	var cursor = m.regs.sp()
+	var cursor = m.thread.regs.sp()
 	var low = ir.wrapSub(cursor, b: bytes)
 	if low < floor then low = floor
-	while not m.ended() 'blocks'
+	while not m.halted() 'blocks'
 		let next = ir.wrapSub(cursor, b: backend.wipeBlockBytes)
 		if next < low then break 'blocks'
 		cursor = next
 		wipeWords(m, from: cursor, bytes: backend.wipeBlockBytes)
 	end 'blocks'
-	while cursor > low and not m.ended() 'words'
+	while cursor > low and not m.halted() 'words'
 		cursor = ir.wrapSub(cursor, b: bytesPerWord)
 		m.storeWord(cursor, value: 0)
 	end 'words'
@@ -201,9 +341,9 @@ end 'wipeWords'
 
 function zeroChangedVectors(mutates m Machine)
 	for n in backend.changedVectors(x64) 'vectors'
-		let number = vectorNumber(n)
+		let number = vectorNumber(n as Count)
 		for lane in 0 upto xmmLanes 'lanes'
-			m.regs.setLane(number, lane: lane, value: 0)
+			m.thread.regs.setLane(number, lane: lane, value: 0)
 		end 'lanes'
 	end 'vectors'
 end 'zeroChangedVectors'
@@ -218,6 +358,6 @@ end 'vectorRegistersStore'
 // xmmLanes are the lanes of an xmm register, the 128 bits SSE's instructions move.
 let xmmLanes = backend.vectorBytes / bytesPerWord
 
-function vectorNumber(n target.RegNum) returns Count
-	return target.x64FirstVector as Count + n as Count
+function vectorNumber(n Count) returns Count
+	return try target.x64FirstVector as Count + n otherwise panic("model: a vector register past the register file")
 end 'vectorNumber'

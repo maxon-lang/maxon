@@ -414,6 +414,8 @@ function parkGreen(context Count, g Count, reason Count, subject Count)
 	__Raw.storeWord(g, offset: greenParkReasonOffset, value: reason)
 	__Raw.storeWord(g, offset: greenParkSubjectOffset, value: subject)
 	switchToScheduler(context, intent: intentPark)
+	// The green thread may run on after the park on another thread than context's.
+	honourAsk(__Raw.threadContext(), g: g)
 end 'parkGreen'
 
 // switchToScheduler is Go's mcall: the running green thread saves its registers and goes to its thread's scheduler,
@@ -974,15 +976,23 @@ end 'trimStack'
 // end (maxon-bin/backend/start.maxon), since exitBlocking may switch to the scheduler.
 
 // enterBlocking is Go's entersyscall: the processor is marked as in a blocking call, which the monitor may take it from.
+// The status is its last store, and the thread word stays the caller's, so the monitor never reads a running processor with no
+// thread to ask (preemptOne), where Go's reentersyscall clears pp.m before it stores _Psyscall and leaves sysmon a window, and the
+// monitor's ask reaches the green thread through the call.
 function enterBlocking()
 	let context = __Raw.threadContext()
 	if __Raw.loadWord(context, offset: contextGreenOffset) == noGreen then return
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	stepCount(proc, offset: procSyscallsOffset)
 	__Raw.storeWord(context, offset: contextSyscallOffset, value: addWord(proc, offset: procSyscallTickOffset, change: 1))
-	__Raw.storeRelease(proc, offset: procThreadOffset, value: noThread)
+	blockingCallHold(context, hold: testHoldEnterBlocking, held: testEnterBlockingHeld)
 	_ = __Raw.atomicExchange(proc, offset: procStatusOffset, value: procSyscall)
 end 'enterBlocking'
+
+// blockingCallHold marks held and sleeps until the test clears it, where a test sets hold; one load of the word otherwise.
+function blockingCallHold(context Count, hold Count, held Count)
+	_ = holdAt(__Raw.loadWord(context, offset: contextSchedulerOffset), hold: hold, mark: held, bits: held, value: 0, blocking: false)
+end 'blockingCallHold'
 
 // exitBlocking is Go's exitsyscall: the thread takes its processor back when the monitor did not take it, or else an idle
 // one, or else the green thread goes to the global run queue and the thread stops until it is handed a processor. A green
@@ -995,8 +1005,13 @@ function exitBlocking()
 	// Go's exitsyscall leaves for its slow path at a freeze (freezetheworld's stopwait), which stops there.
 	if stopsAtFreeze(__Raw.loadWord(context, offset: contextSchedulerOffset), context: context) then freezeStop(context)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
-	if __Raw.compareExchange(proc, offset: procStatusOffset, expected: procSyscall, desired: procRunning) == procSyscall 'kept'
+	// Go's exitsyscallfast and wirep: the claim leaves the processor idle until its thread word names this thread, which it may not
+	// (the monitor took it and the thread it handed it to is in a call of its own), so that it never reads as running with
+	// another's thread to ask (preemptOne).
+	if __Raw.compareExchange(proc, offset: procStatusOffset, expected: procSyscall, desired: procIdle) == procSyscall 'kept'
+		if __Raw.loadWord(proc, offset: procThreadOffset) != context then blockingCallHold(context, hold: testHoldClaimBack, held: testClaimBackHeld)
 		__Raw.storeRelease(proc, offset: procThreadOffset, value: context)
+		__Raw.storeRelease(proc, offset: procStatusOffset, value: procRunning)
 		__Raw.storeWord(context, offset: contextSyscallOffset, value: unset)
 		if __Raw.loadWord(proc, offset: procSyscallTickOffset) != entered then procTakenBack(context, proc: proc)
 		honourAsk(context, g: __Raw.loadWord(context, offset: contextGreenOffset))
@@ -1048,10 +1063,11 @@ function stopAsked(context Count, g Count)
 	switchToScheduler(context, intent: intentPreempted)
 end 'stopAsked'
 
-// honourAsk is the check of a message's start (serviceStart) and of a blocking call's return (exitBlocking), as Go's function
-// prologue checks g.preempt: a green thread the monitor asked to stop stops there. Messages that ready one another run almost
-// wholly in the runtime's code, where no asynchronous stop lands, and each on a green thread of its own, so without the check
-// their slice would never end.
+// honourAsk is the check of a message's start (serviceStart), of a blocking call's return (exitBlocking) and of a park's return
+// (parkGreen), as Go's function prologue checks g.preempt: a green thread the monitor asked to stop stops there. Messages, and
+// green threads that ready one another through runnext (a sleeper's timer and what it waits for), run almost wholly in the
+// runtime's code, where no asynchronous stop lands, on a slice they inherit (runqGet), so without the check their slice would
+// never end and the processor's queue behind them would never run.
 function honourAsk(context Count, g Count)
 	if __Raw.loadAcquire(g, offset: greenPreemptOffset) != set then return
 	if bitsSet(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedTestHoldsOffset, bits: testHoldNoPreempt) then return

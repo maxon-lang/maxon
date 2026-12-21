@@ -1,7 +1,7 @@
 // The check that the table does not contradict itself: the event entry is whole cache lines and its fields do not overlap,
 // no library function is listed twice in a system, no two import rows are one case of ast.HostImport, an import row is of a
 // system whose programs reach it through its libraries and Windows' has no fixed words, and a row a debugger, the tool child's
-// layout or the sampler's reads is one value on every target.
+// layout or the sampler's reads is one value on every target, and no two bits of a word share a place.
 
 // entryLineBytes is the cache line of x64 and of the arm64 Linux machines, which the size of an event entry is a multiple of.
 let entryLineBytes = 64 as Count
@@ -41,6 +41,9 @@ export union CheckError implements Error
 	noWaitReasonRow
 	waitReasonNone(line Count, name String)
 	waitReasonTwice(line Count, name String, other String, word Count)
+	bitWord(line Count, name String, word String)
+	bitPast(line Count, name String, place Count)
+	bitTwice(line Count, name String, other String, otherLine Count, word String, place Count)
 
 	export function text() returns String
 		return match self 'error'
@@ -69,6 +72,9 @@ export union CheckError implements Error
 			noWaitReasonRow gives "{tablePath} has no plain const row {noWaitReasonName} for the runtime, the park reason of a green thread that has not parked"
 			waitReasonNone(line, name) gives "{at(line)}the wait reason {name} has the word of {noWaitReasonName}, which is no reason: give it another"
 			waitReasonTwice(line, name, other, word) gives "{at(line)}the wait reasons {name} and {other} have the word {word}: each reason has a word of its own"
+			bitWord(line, name, word) gives "{at(line)}the bit {name} is of {word}, which no const row of the runtime declares"
+			bitPast(line, name, place) gives "{at(line)}the bit {name} has the place {place}, past a word's {wordBits} bits"
+			bitTwice(line, name, other, otherLine, word, place) gives "{at(line)}the bits {name} and {other} (line {otherLine}) of {word} are both at place {place}: give each bit of a word a place of its own"
 		end 'error'
 	end 'text'
 end 'CheckError'
@@ -95,6 +101,7 @@ function checkTable(table Table, systems target.OsReaches) throws CheckError
 	try checkVariables(table)
 	try checkKinds(table)
 	try checkWaitReasons(table)
+	try checkBits(table)
 end 'checkTable'
 
 // noWaitReasonName is the const row that holds the word of a green thread that has not parked, which no wait reason has.
@@ -124,6 +131,20 @@ function noWaitReasonWord(table Table) returns Option with Count
 	end 'consts'
 	return Option.none
 end 'noWaitReasonWord'
+
+// checkBits refuses a bit of a word that no const row of the runtime declares, a place past a word's bits, and two bits of a word at
+// one place.
+function checkBits(table Table) throws CheckError
+	for i in 0 upto table.bits.count() 'bits'
+		let b = table.bits.get(i)
+		if not runtimeConstNamed(table, name: b.word) then throw CheckError.bitWord(b.line, name: b.name.clone(), word: b.word.clone())
+		if b.place >= wordBits then throw CheckError.bitPast(b.line, name: b.name.clone(), place: b.place)
+		for j in 0 upto i 'above'
+			let above = table.bits.get(j)
+			if above.word == b.word and above.place == b.place then throw CheckError.bitTwice(b.line, name: b.name.clone(), other: above.name.clone(), otherLine: above.line, word: b.word.clone(), place: b.place)
+		end 'above'
+	end 'bits'
+end 'checkBits'
 
 // checkVariables refuses a variable whose name does not end in variableSuffix, which its refusal prefix is named from, a variable
 // or a word that goes to a file but the runtime's and the IR's, and a word of a variable no row declares.

@@ -1,0 +1,211 @@
+// A thread that waits on a futex word, with a deadline or none, as the futex call will block one.
+function waiting(tid Count, consumes deadline Deadline) returns ModelThread
+	var t = ModelThread.make(tid, pc: 0, running: Running.irRunning)
+	t.state = ThreadState.blocked(Wait.make(WaitOn.futex(0x1000), deadline: deadline, restart: RestartRule.byAction))
+	return t
+end 'waiting'
+
+function runner(tid Count) returns ModelThread
+	return ModelThread.make(tid, pc: 0, running: Running.irRunning)
+end 'runner'
+
+// slotsOf is the slots of a process whose running thread is at place 0 and whose others are those given, in order.
+function slotsOf(consumes others ThreadSlots) returns ThreadSlots
+	var slots = ThreadSlots.create(0)
+	slots.push(ModelThread.vacant())
+	slots.append(others)
+	return slots
+end 'slotsOf'
+
+// blockedStepOf is what a run does where the running thread and those of the slots wait, whose fds hold no timer.
+function blockedStepOf(running ModelThread, slots ThreadSlots) returns BlockedStep
+	return blockedStep(running, slots: slots, current: mainThread, shared: 0, earliest: earliestDeadline(running, slots: slots, current: mainThread, files: FdTable.new()))
+end 'blockedStepOf'
+
+test 'round robin gives the processor to the next thread that can run, after the running one'
+	var s = RoundRobin.new()
+	Expect.equal(s.pick([0, 1, 2] as ThreadIndexes, running: 1), expected: 2)
+	Expect.equal(s.pick([0, 2] as ThreadIndexes, running: 2), expected: 0)
+	Expect.equal(s.pick([1, 3] as ThreadIndexes, running: 0), expected: 1)
+	Expect.isFalse(s.spurious(SpuriousKind.futexWait))
+	Expect.equal(s.clockJump(), expected: 0)
+	Expect.equal(s.signalDelay(), expected: 0)
+	Expect.equal(s.processors(), expected: 1)
+end 'round robin gives the processor to the next thread that can run, after the running one'
+
+test 'the threads that can run are those that do not wait, the running one among them'
+	let slots = slotsOf([waiting(2, deadline: Deadline.none), runner(3)] as ThreadSlots)
+	let runnable = runnableOf(runner(1), slots: slots, current: mainThread)
+	Expect.equal(runnable.count(), expected: 2)
+	Expect.equal(table.itemAt(runnable, at: 0), expected: 0)
+	Expect.equal(table.itemAt(runnable, at: 1), expected: 2)
+end 'the threads that can run are those that do not wait, the running one among them'
+
+test 'with every thread waiting and none with an end, the run hangs'
+	let slots = slotsOf([waiting(2, deadline: Deadline.none)] as ThreadSlots)
+	let running = waiting(1, deadline: Deadline.none)
+	match consumes blockedStepOf(running, slots: slots) 'step'
+		hang(waits) then Expect.isTrue(waits.contains("thread 1 waits on the futex at 1000"))
+		deliver(waiter) then panic("a signal is delivered to thread {waiter}")
+		wake(at) then panic("the clock moves to {at}")
+	end 'step'
+end 'with every thread waiting and none with an end, the run hangs'
+
+test 'with every thread waiting, the clock moves to the earliest deadline, which ends its wait with ETIMEDOUT'
+	let slots = slotsOf([waiting(2, deadline: Deadline.some(300)), waiting(3, deadline: Deadline.none)] as ThreadSlots)
+	let running = waiting(1, deadline: Deadline.some(500))
+	match consumes blockedStepOf(running, slots: slots) 'step'
+		wake(at) then Expect.equal(at, expected: 300)
+		hang(waits) then panic("the run hangs: {waits}")
+		deliver(waiter) then panic("a signal is delivered to thread {waiter}")
+	end 'step'
+	var t = waiting(2, deadline: Deadline.some(300))
+	t.timeUp(299)
+	Expect.isFalse(t.runnable())
+	t.timeUp(300)
+	Expect.isTrue(t.runnable())
+	Expect.isTrue(t.resume == Resume.answered)
+	Expect.equal(t.regs.word(syscallResult()), expected: errnoWord(linuxEtimedout))
+	var later = waiting(1, deadline: Deadline.some(500))
+	later.timeUp(300)
+	Expect.isFalse(later.runnable(), message: "a wait with a later deadline goes on")
+end 'with every thread waiting, the clock moves to the earliest deadline, which ends its wait with ETIMEDOUT'
+
+test 'a signal pending for a waiting thread that does not block it is delivered before the clock moves'
+	var signalled = waiting(2, deadline: Deadline.some(300))
+	signalled.pending = 2
+	var masked = waiting(3, deadline: Deadline.none)
+	masked.pending = 4
+	masked.sigmask = 4
+	let slots = slotsOf([masked, signalled] as ThreadSlots)
+	let running = waiting(1, deadline: Deadline.none)
+	match consumes blockedStepOf(running, slots: slots) 'step'
+		deliver(waiter) then Expect.equal(waiter, expected: 2)
+		wake(at) then panic("the clock moves to {at}")
+		hang(waits) then panic("the run hangs: {waits}")
+	end 'step'
+end 'a signal pending for a waiting thread that does not block it is delivered before the clock moves'
+
+test 'a parked frame chain is taken by its stack pointer once, and a stack made again drops those parked on it'
+	var parked = ParkedTable.new()
+	parked.park(0x7000, chain: FrameChain.none())
+	parked.park(0x9000, chain: FrameChain.none())
+	parked.park(0x9100, chain: FrameChain.none())
+	Expect.isTrue(parked.take(0x7000).isSome())
+	Expect.isFalse(parked.take(0x7000).isSome())
+	parked.discardWithin(0x9000, high: 0x9100)
+	Expect.isFalse(parked.take(0x9000).isSome())
+	Expect.isTrue(parked.take(0x9100).isSome())
+end 'a parked frame chain is taken by its stack pointer once, and a stack made again drops those parked on it'
+
+test 'a futex wake wakes the waiters of the word in the order they began to wait'
+	var first = waiting(2, deadline: Deadline.none)
+	first.waitedSince = 2
+	var second = waiting(3, deadline: Deadline.none)
+	second.waitedSince = 5
+	var other = waiting(4, deadline: Deadline.none)
+	other.state = ThreadState.blocked(Wait.make(WaitOn.futex(0x2000), deadline: Deadline.none, restart: RestartRule.byAction))
+	other.waitedSince = 1
+	var running = waiting(1, deadline: Deadline.none)
+	running.waitedSince = 9
+	let slots = slotsOf([second, other, first] as ThreadSlots)
+	let waiters = futexWaiters(running, slots: slots, current: mainThread, address: 0x1000)
+	Expect.equal(waiters.count(), expected: 3)
+	Expect.equal(table.itemAt(waiters, at: 0), expected: 3)
+	Expect.equal(table.itemAt(waiters, at: 1), expected: 1)
+	Expect.equal(table.itemAt(waiters, at: 2), expected: 0)
+end 'a futex wake wakes the waiters of the word in the order they began to wait'
+
+test 'exit ends the calling thread alone while another lives, and the process with the code of the last'
+	match exitOf(runner(1), slots: slotsOf([waiting(2, deadline: Deadline.none)] as ThreadSlots), current: mainThread, args: [0x105] as Words) 'other'
+		threadEnded then Expect.isTrue(true)
+		returned or
+		blocked or
+		exited or
+		signalled or
+		restored or
+		gap then panic("exit with another thread alive did not end the thread alone")
+	end 'other'
+	var ended = runner(2)
+	ended.state = ThreadState.exited
+	match exitOf(runner(1), slots: slotsOf([ended] as ThreadSlots), current: mainThread, args: [0x105] as Words) 'last'
+		exited(code) then Expect.equal(code, expected: 5)
+		returned or
+		blocked or
+		threadEnded or
+		signalled or
+		restored or
+		gap then panic("exit of the last thread did not end the process")
+	end 'last'
+end 'exit ends the calling thread alone while another lives, and the process with the code of the last'
+
+test 'tgkill sends a signal to the thread it names, the caller among them, and refuses a thread that ended'
+	var ended = runner(4)
+	ended.state = ThreadState.exited
+	let slots = slotsOf([waiting(2, deadline: Deadline.none), ended] as ThreadSlots)
+	let caller = runner(modelProcessId)
+	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, args: [modelProcessId, 2, 23] as Words)), expected: "to 23 at 1")
+	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, args: [modelProcessId, modelProcessId, 6] as Words)), expected: "to 6 at 0")
+	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, args: [modelProcessId, 2, noSignal] as Words)), expected: "probed")
+	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, args: [modelProcessId, 4, 23] as Words)), expected: "refused {linuxEsrch}")
+	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, args: [modelProcessId + 1, 2, 23] as Words)), expected: "refused {linuxEsrch}")
+	Expect.equal(sentText(signalSent(caller, slots: slots, current: mainThread, args: [modelProcessId, 2, 999] as Words)), expected: "refused {linuxEinval}")
+end 'tgkill sends a signal to the thread it names, the caller among them, and refuses a thread that ended'
+
+function sentText(consumes sent SignalSent) returns String
+	return match consumes sent 'sent'
+		refused(errno) gives "refused {errno}"
+		probed gives "probed"
+		to(index, signal) gives "to {signal} at {index}"
+	end 'sent'
+end 'sentText'
+
+// greenStartAt is where a test's rt.greenStart is, and returnIntoCode a return address into code that is not it.
+let greenStartAt = 0x401000 as Count
+
+let returnIntoCode = 0x402345 as Count
+
+// switchTo is what a switch to the stack pointer sp of a record whose stack is span finds, where the word at sp is firstWord,
+// rt.greenStart is at greenStartAt, and the threads that have not ended are at liveSps.
+function switchTo(mutates parked ParkedTable, sp Count, firstWord Count, span StackSpan, liveSps Words) returns String
+	return match consumes switchIn(parked, sp: sp, firstWord: firstWord, greenStart: Option.some(greenStartAt), stack: span, liveSps: liveSps) 'found'
+		resumes(chain) gives "resumes {chain.hasFrame}"
+		starts gives "starts"
+		runsTwice(what) gives "runs twice: {what}"
+	end 'found'
+end 'switchTo'
+
+test 'a switch resumes the frames parked at the stack pointer of its record once, and a second switch onto the record runs it twice'
+	var parked = ParkedTable.new()
+	var chain = FrameChain.none()
+	chain.hasFrame = true
+	parked.park(0x7f00, chain: chain)
+	let span = StackSpan.make(0x7000, high: 0x8000)
+	Expect.equal(switchTo(parked, sp: 0x7f00, firstWord: returnIntoCode, span: span, liveSps: [0x5000] as Words), expected: "resumes true")
+	let second = switchTo(parked, sp: 0x7f00, firstWord: returnIntoCode, span: span, liveSps: [0x5000, 0x7f08] as Words)
+	Expect.isTrue(second.startsWith("runs twice:"), message: "the second switch onto the record {second}")
+end 'a switch resumes the frames parked at the stack pointer of its record once, and a second switch onto the record runs it twice'
+
+test 'a switch to a stack the runtime made starts it and drops the frames parked on it, unless a thread runs on it'
+	var parked = ParkedTable.new()
+	parked.park(0x9100, chain: FrameChain.none())
+	parked.park(0xa100, chain: FrameChain.none())
+	let span = StackSpan.make(0x9000, high: 0xa000)
+	let held = switchTo(parked, sp: 0x9ff0, firstWord: greenStartAt, span: span, liveSps: [0x5000, 0x9800] as Words)
+	Expect.isTrue(held.startsWith("runs twice:"), message: "a start of a stack a thread runs on {held}")
+	Expect.equal(switchTo(parked, sp: 0x9ff0, firstWord: greenStartAt, span: span, liveSps: [0x5000] as Words), expected: "starts")
+	Expect.isFalse(parked.take(0x9100).isSome(), message: "the frames parked on the stack made again are dropped")
+	Expect.isTrue(parked.take(0xa100).isSome(), message: "the frames parked on another stack stay")
+	match consumes switchIn(parked, sp: 0x9ff0, firstWord: greenStartAt, greenStart: Option.none, stack: span, liveSps: Words.create(0)) 'unlinked'
+		runsTwice then Expect.isTrue(true)
+		resumes or
+		starts then panic("a program with no rt.greenStart started a stack")
+	end 'unlinked'
+end 'a switch to a stack the runtime made starts it and drops the frames parked on it, unless a thread runs on it'
+
+test 'a nice value is read as a C int and bounded to the values getpriority answers for'
+	Expect.equal(boundedNice(0xffffffff), expected: -1)
+	Expect.equal(boundedNice(0x100000005), expected: 5)
+	Expect.equal(boundedNice(100), expected: 19)
+	Expect.equal(boundedNice(0xffffff00), expected: -20)
+end 'a nice value is read as a C int and bounded to the values getpriority answers for'

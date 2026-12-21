@@ -1,0 +1,184 @@
+// The kernel's side of a signal's delivery, held to x86-64 Linux's numbers: where the frame goes, what it holds where, what
+// rt_sigreturn reads back, what becomes of a call a signal broke off, and which signal and which thread take a signal.
+
+// interruptedSp is a stack pointer in the middle of the pages the tests map, and altBase an alternate stack below it.
+let interruptedSp = 0x7f0000008000 as Count
+
+let altBase = 0x7f0000001000 as Count
+
+let altBytes = 0x2000 as Count
+
+test 'a signal frame goes below the red zone, its fp state aligned to 64 and its handler entered as a call leaves the stack'
+	let place = framePlace(interruptedSp, onstack: false, alt: AltStack.none())
+	Expect.equal(place.fpstate, expected: 0x7f0000007c00)
+	Expect.equal(place.frame, expected: 0x7f0000007a38)
+	Expect.isTrue(place.fits, message: "a frame off any alternate stack fits")
+	let off = framePlace(interruptedSp, onstack: true, alt: AltStack.none())
+	Expect.equal(off.frame, expected: place.frame)
+end 'a signal frame goes below the red zone, its fp state aligned to 64 and its handler entered as a call leaves the stack'
+
+test 'an action asking for the alternate stack puts the frame at its top, and a frame already on it below the red zone'
+	let alt = AltStack.make(altBase, size: altBytes)
+	let entering = framePlace(interruptedSp, onstack: true, alt: alt.clone())
+	Expect.equal(entering.fpstate, expected: 0x7f0000002c80)
+	Expect.equal(entering.frame, expected: 0x7f0000002ab8)
+	Expect.isTrue(entering.fits, message: "a frame at the top of a stack of 8 KiB fits")
+	let nested = framePlace(0x7f0000002800, onstack: true, alt: alt.clone())
+	Expect.equal(nested.fpstate, expected: 0x7f0000002400)
+	Expect.equal(nested.frame, expected: 0x7f0000002238)
+	let ignored = framePlace(interruptedSp, onstack: false, alt: alt)
+	Expect.equal(ignored.frame, expected: 0x7f0000007a38)
+	let small = framePlace(interruptedSp, onstack: true, alt: AltStack.make(altBase, size: 0x400))
+	Expect.isFalse(small.fits, message: "a frame that runs off the bottom of its alternate stack fits")
+end 'an action asking for the alternate stack puts the frame at its top, and a frame already on it below the red zone'
+
+// framedRegisters are the registers a test's signal stops: each general register its number past 0x1000, each lane of a vector
+// register past 0x2000, and the stack pointer interruptedSp.
+function framedRegisters() returns Registers
+	var regs = Registers.new()
+	for n in 0 upto generalCount 'generals'
+		regs.setWord(n as Count, value: 0x1000 + (n as Count))
+	end 'generals'
+	for nth in 0 upto backend.vectorRegisters 'vectors'
+		for lane in 0 upto vectorLanes 'lanes'
+			regs.setLane(vectorNumber(nth as Count), lane: lane, value: 0x2000 + (nth as Count) * vectorLanes + lane)
+		end 'lanes'
+	end 'vectors'
+	regs.setSp(interruptedSp)
+	return regs
+end 'framedRegisters'
+
+// The x86-64 kernel's order of the general registers in a sigcontext (r8 to r15, rdi, rsi, rbp, rbx, rdx, rax, rcx, rsp), by the
+// register numbers of x64.
+function kernelOrder() returns Words
+	return [8, 9, 10, 11, 12, 13, 14, 15, 7, 6, 5, 3, 2, 0, 1, 4] as Words
+end 'kernelOrder'
+
+// FrameField is a field of a signal frame the tests read back: its offset from the place it is in, its width in bytes and the
+// word it holds.
+type FrameField
+	var offset as Count
+	var bytes as Count
+	var holds as Count
+
+	static function make(offset Count, bytes Count, holds Count) returns FrameField
+		return FrameField{offset: offset, bytes: bytes, holds: holds}
+	end 'make'
+end 'FrameField'
+
+typealias FrameFields = Array with FrameField
+
+// expectFields reads each field at base and panics, naming where, on one that holds another word.
+function expectFields(mutates memory Memory, base Count, fields FrameFields, where String)
+	for field in fields 'fields'
+		let got = load(memory, address: ir.wrapAdd(base, b: field.offset), width: widthOfBytes(field.bytes))
+		if got != field.holds then panic("the {where}'s field at {field.offset} holds {got:x}, not {field.holds:x}")
+	end 'fields'
+end 'expectFields'
+
+// The ucontext's words: uc_flags, the alternate stack, each general register in the kernel's order, rip, fpstate and the mask.
+function ucontextFields(fpstate Count) returns FrameFields
+	var fields = [FrameField.make(0, bytes: 8, holds: linuxUcFpXstate), FrameField.make(16, bytes: 8, holds: altBase), FrameField.make(24, bytes: 8, holds: 0), FrameField.make(32, bytes: 8, holds: altBytes)] as FrameFields
+	for (k, number) in kernelOrder().enumerated() 'registers'
+		let held = interruptedSp if number == 4 else ir.wrapAdd(0x1000, b: number)
+		fields.push(FrameField.make(wordsPast(40, words: k as Count), bytes: 8, holds: held))
+	end 'registers'
+	fields.push(FrameField.make(168, bytes: 8, holds: 0x401234))
+	fields.push(FrameField.make(224, bytes: 8, holds: fpstate))
+	fields.push(FrameField.make(296, bytes: 8, holds: 0x5))
+	return fields
+end 'ucontextFields'
+
+// The FXSAVE area's control word, MXCSR, first and last xmm register and software-reserved bytes, the XSAVE header's features,
+// the first AVX high lane and FP_XSTATE_MAGIC2 at its end.
+function fpstateFields() returns FrameFields
+	return [FrameField.make(0, bytes: 2, holds: 0x37f), FrameField.make(24, bytes: 4, holds: 0x1f80), FrameField.make(160, bytes: 8, holds: 0x2000), FrameField.make(168, bytes: 8, holds: 0x2001), FrameField.make(160 + 15 * 16, bytes: 8, holds: 0x2000 + 15 * vectorLanes), FrameField.make(464, bytes: 4, holds: 0x46505853), FrameField.make(468, bytes: 4, holds: 836), FrameField.make(472, bytes: 8, holds: xcr0), FrameField.make(480, bytes: 4, holds: 832), FrameField.make(512, bytes: 8, holds: xcr0), FrameField.make(576, bytes: 8, holds: 0x2002), FrameField.make(584, bytes: 8, holds: 0x2003), FrameField.make(832, bytes: 4, holds: 0x46505845)] as FrameFields
+end 'fpstateFields'
+
+test 'a signal frame holds the restorer, the stopped registers, mask and alternate stack, the fp state and the siginfo where x86-64 Linux puts them'
+	var memory = mappedMemory(16)
+	let place = framePlace(interruptedSp, onstack: false, alt: AltStack.none())
+	let alt = AltStack.make(altBase, size: altBytes)
+	let contents = FrameContents.make(framedRegisters(), pc: 0x401234, mask: 0x5, alt: alt, restorer: 0x401000, signal: 11, cause: SignalInfo.some(SignalCause.fault(linuxSegvMapErr, address: 0xdead)))
+	try storeSigframe(memory, place: place, contents: contents) otherwise panic("the frame faulted")
+	Expect.equal(load64(memory, address: place.frame), expected: 0x401000)
+	Expect.equal(place.ucontext(), expected: place.frame + 8)
+	Expect.equal(place.siginfo(), expected: place.frame + 8 + 304)
+	expectFields(memory, base: place.ucontext(), fields: ucontextFields(place.fpstate), where: "ucontext")
+	expectFields(memory, base: place.fpstate, fields: fpstateFields(), where: "fp state")
+	let info = [FrameField.make(0, bytes: 4, holds: 11), FrameField.make(8, bytes: 4, holds: linuxSegvMapErr), FrameField.make(16, bytes: 8, holds: 0xdead)] as FrameFields
+	expectFields(memory, base: place.siginfo(), fields: info, where: "siginfo")
+end 'a signal frame holds the restorer, the stopped registers, mask and alternate stack, the fp state and the siginfo where x86-64 Linux puts them'
+
+test 'rt_sigreturn reads back the registers, the address, the mask and the alternate stack of the frame at the stack pointer'
+	var memory = mappedMemory(16)
+	let place = framePlace(interruptedSp, onstack: false, alt: AltStack.none())
+	let contents = FrameContents.make(framedRegisters(), pc: 0x401234, mask: 0x5, alt: AltStack.make(altBase, size: altBytes), restorer: 0x401000, signal: 10, cause: SignalInfo.none)
+	try storeSigframe(memory, place: place, contents: contents) otherwise panic("the frame faulted")
+	Expect.equal(load64(memory, address: place.siginfo()), expected: 0)
+	var handler = Registers.new()
+	handler.setSp(place.ucontext())
+	let restored = try restoredFrom(memory, regs: handler) otherwise panic("the frame faulted")
+	let original = framedRegisters()
+	for n in 0 upto generalCount 'generals'
+		Expect.equal(restored.regs.word(n as Count), expected: original.word(n as Count))
+	end 'generals'
+	for nth in 0 upto backend.vectorRegisters 'vectors'
+		for lane in 0 upto vectorLanes 'lanes'
+			Expect.equal(restored.regs.lane(vectorNumber(nth as Count), lane: lane), expected: original.lane(vectorNumber(nth as Count), lane: lane))
+		end 'lanes'
+	end 'vectors'
+	Expect.equal(restored.pc, expected: 0x401234)
+	Expect.equal(restored.mask, expected: 0x5)
+	Expect.equal(restored.alt.base, expected: altBase)
+	Expect.equal(restored.alt.size, expected: altBytes)
+	store(memory, address: place.fpstate + 512, value: 3, width: ir.RawWidth.width64)
+	let legacy = try restoredFrom(memory, regs: handler) otherwise panic("the frame faulted")
+	Expect.equal(legacy.regs.lane(vectorNumber(0), lane: 1), expected: 0x2001)
+	Expect.equal(legacy.regs.lane(vectorNumber(0), lane: 2), expected: 0)
+end 'rt_sigreturn reads back the registers, the address, the mask and the alternate stack of the frame at the stack pointer'
+
+test 'a call a signal broke off is made again, fails with EINTR or waits on, as its restart rule and the action say'
+	Expect.isTrue(interruptionOf(RestartRule.byAction, handled: true, restarts: true) == Interruption.remade)
+	Expect.isTrue(interruptionOf(RestartRule.byAction, handled: true, restarts: false) == Interruption.failed)
+	Expect.isTrue(interruptionOf(RestartRule.byAction, handled: false, restarts: false) == Interruption.remade)
+	Expect.isTrue(interruptionOf(RestartRule.restartBlock, handled: true, restarts: true) == Interruption.failed)
+	Expect.isTrue(interruptionOf(RestartRule.restartBlock, handled: false, restarts: false) == Interruption.resumed)
+	Expect.isTrue(interruptionOf(RestartRule.never, handled: true, restarts: true) == Interruption.failed)
+	Expect.isTrue(interruptionOf(RestartRule.never, handled: false, restarts: false) == Interruption.failed)
+end 'a call a signal broke off is made again, fails with EINTR or waits on, as its restart rule and the action say'
+
+test 'a thread takes a synchronous signal first and then the lowest, holds one it blocks, and blocks none that no program may catch'
+	let usr1 = pendingBit(target.linuxSignalNumber("SIGUSR1"))
+	let segv = pendingBit(target.linuxSignalNumber("SIGSEGV"))
+	Expect.isTrue(nextSignal(usr1 or segv).holds(target.linuxSignalNumber("SIGSEGV")), message: "SIGSEGV is not taken first")
+	Expect.isTrue(nextSignal(usr1 or pendingBit(2)).holds(2), message: "the lowest signal is not taken first")
+	Expect.isFalse(nextSignal(0).isSome(), message: "an empty set has a signal")
+	var t = runner(1)
+	t.pending = usr1
+	t.sigmask = usr1
+	Expect.equal(t.deliverable(0), expected: 0)
+	Expect.isFalse(t.signalPending(0), message: "a blocked signal is pending to take")
+	t.sigmask = 0
+	t.deliversAt = 3
+	Expect.equal(t.deliverable(0), expected: 0)
+	t.steps = 3
+	Expect.equal(t.deliverable(0), expected: usr1)
+	let all = blockable(ir.wrapSub(0, b: 1))
+	Expect.equal(all and pendingBit(target.linuxSignalNumber("SIGKILL")), expected: 0)
+	Expect.equal(all and pendingBit(target.linuxSignalNumber("SIGSTOP")), expected: 0)
+	Expect.equal(all and usr1, expected: usr1)
+end 'a thread takes a synchronous signal first and then the lowest, holds one it blocks, and blocks none that no program may catch'
+
+test 'a signal kill sends to the process goes to the main thread unless it blocks it, else to the first by place that does not'
+	let usr1 = pendingBit(target.linuxSignalNumber("SIGUSR1"))
+	var other = runner(2)
+	var blocking = runner(3)
+	blocking.sigmask = usr1
+	Expect.isTrue(processTarget(runner(1), slots: slotsOf([blocking.clone(), other.clone()] as ThreadSlots), current: mainThread, signal: target.linuxSignalNumber("SIGUSR1")).holds(mainThread), message: "the main thread does not take it")
+	var main = runner(1)
+	main.sigmask = usr1
+	Expect.isTrue(processTarget(main.clone(), slots: slotsOf([blocking.clone(), other.clone()] as ThreadSlots), current: mainThread, signal: target.linuxSignalNumber("SIGUSR1")).holds(2), message: "the first thread that does not block it does not take it")
+	other.sigmask = usr1
+	Expect.isFalse(processTarget(main, slots: slotsOf([blocking, other] as ThreadSlots), current: mainThread, signal: target.linuxSignalNumber("SIGUSR1")).isSome(), message: "a thread takes a signal every thread blocks")
+end 'a signal kill sends to the process goes to the main thread unless it blocks it, else to the first by place that does not'

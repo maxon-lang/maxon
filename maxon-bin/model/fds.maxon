@@ -1,0 +1,644 @@
+// The process's fds: the table its threads share (CLONE_FILES), and the calls that read, write and ask of them. A program starts
+// with its standard input, output and error open, each a pipe. The model makes the others itself, an event queue, an eventfd or
+// a timerfd (events.maxon), each with the lowest number that no fd has, and an fd that the table has never held is a file the
+// model cannot answer for.
+
+// mostTransferBytes is the most that one read or write moves, as the kernel caps it (MAX_RW_COUNT).
+let mostTransferBytes = 0x7ffff000 as Count
+
+// A standard stream is a pipe: its mode is S_IFIFO with the owner's read and write, and the device and inode name it.
+let ownerReadWriteMode = 0x180 as Count
+
+let standardStreamDevice = 12 as Count
+
+let standardStreamInode = 1000 as Count
+
+let pathBytes = 4096 as Count
+
+// The path that the model's openat answers no such file for: a program asks for its cgroup to find its CPU quota.
+let cgroupName = "cgroup"
+
+// An argument of a call that is an int is its low 32 bits, and negative where the highest of them is set.
+let intArgumentMask = 0xffffffff as Count
+
+let intSignBit = 0x80000000 as Count
+
+let nanosPerMilli = 1000000 as Count
+
+// OpenFile is what an fd of the process names: a standard stream, or the counter, timer or event queue of the fd, by its place
+// among those of its kind.
+union OpenFile
+	standardInput
+	standardOutput
+	standardError
+	eventCounter(index ElementIndex)
+	timer(index ElementIndex)
+	eventQueue(index ElementIndex)
+
+	// accessMode is the access mode of the fd's status flags (F_GETFL).
+	function accessMode() returns Count
+		return match self 'file'
+			standardInput gives linuxAccessReadOnly
+			standardOutput or
+			standardError gives linuxAccessWriteOnly
+			eventCounter or
+			timer or
+			eventQueue gives linuxOpenReadWrite
+		end 'file'
+	end 'accessMode'
+
+	function isStandardStream() returns bool
+		return match self 'file'
+			standardInput or
+			standardOutput or
+			standardError gives true
+			eventCounter or
+			timer or
+			eventQueue gives false
+		end 'file'
+	end 'isStandardStream'
+
+	// watchable is whether an event queue can watch the fd, which the model knows only of the fds that something happens to.
+	function watchable() returns bool
+		return match self 'file'
+			eventCounter or
+			timer gives true
+			standardInput or
+			standardOutput or
+			standardError or
+			eventQueue gives false
+		end 'file'
+	end 'watchable'
+end 'OpenFile'
+
+// Descriptor is an fd: its file, whether an execve closes it, and whether a call on it that would wait fails instead.
+type Descriptor
+	var file as OpenFile
+	var closeOnExec as bool
+	var nonblocking as bool
+
+	static function make(consumes file OpenFile, closeOnExec bool, nonblocking bool) returns Descriptor
+		return Descriptor{file: file, closeOnExec: closeOnExec, nonblocking: nonblocking}
+	end 'make'
+
+	// made is the fd of a file that a call made with the flags it was given, which are the bits of O_CLOEXEC and O_NONBLOCK.
+	static function made(consumes file OpenFile, flags Count) returns Descriptor
+		return Descriptor.make(file, closeOnExec: (flags and linuxOpenCloseOnExec) != 0, nonblocking: (flags and linuxOpenNonblock) != 0)
+	end 'made'
+
+	// status is the fd's status flags (F_GETFL).
+	function status() returns Count
+		return file.accessMode() or (linuxOpenNonblock if nonblocking else 0)
+	end 'status'
+end 'Descriptor'
+
+typealias Slot = Option with Descriptor
+
+typealias Descriptors = Array with Slot
+
+// Opened is the fd that a call names, or what the call answers where there is none.
+union Opened
+	file(descriptor Descriptor)
+	refused(outcome SyscallOutcome)
+end 'Opened'
+
+// Delivery is the word that a read gave to its buffer, or what the call answers where it gave none.
+union Delivery
+	delivered
+	refused(outcome SyscallOutcome)
+end 'Delivery'
+
+// NewFile is what a call makes an fd of.
+union NewFile
+	counter(count Count)
+	timer
+	queue
+end 'NewFile'
+
+// standardStreams is how many fds a program starts with: its standard streams, the first of the numbers.
+let standardStreams = backend.linuxStderrFd + 1
+
+function standardStream(fd Count) returns OpenFile
+	if fd == backend.linuxStdinFd then return OpenFile.standardInput
+	if fd == backend.linuxStdoutFd then return OpenFile.standardOutput
+	if fd == backend.linuxStderrFd then return OpenFile.standardError
+	panic("model: no standard stream has the fd {fd}")
+end 'standardStream'
+
+// FdTable is the process's fds by their numbers, an empty slot a number that no file holds, and the state of the files that
+// something happens to, by their places.
+type FdTable
+	var files as Descriptors
+	var counters as EventCounters
+	var timers as TimerFds
+	var queues as EventQueues
+
+	static function new() returns FdTable
+		var files = Descriptors.create(0)
+		for fd in 0 upto standardStreams 'streams'
+			files.push(Option.some(Descriptor.make(standardStream(fd), closeOnExec: false, nonblocking: false)))
+		end 'streams'
+		return FdTable{files: files, counters: EventCounters.create(0), timers: TimerFds.create(0), queues: EventQueues.create(0)}
+	end 'new'
+
+	function counter(index ElementIndex) returns borrowed EventCounter
+		return table.itemAt(counters, at: index as Count)
+	end 'counter'
+
+	function timer(index ElementIndex) returns borrowed TimerFd
+		return table.itemAt(timers, at: index as Count)
+	end 'timer'
+
+	function queue(index ElementIndex) returns borrowed EventQueue
+		return table.itemAt(queues, at: index as Count)
+	end 'queue'
+
+	// descriptorAt is the fd a number names, none for a number that no file holds.
+	function descriptorAt(fd Count) returns Option with Descriptor
+		if fd >= files.count() then return Option.none
+		return table.itemAt(files, at: fd).clone()
+	end 'descriptorAt'
+
+	// opened is the fd that a call, named by call, makes on a number. A number past the most of fds Linux numbers is no fd and
+	// fails with EBADF, as does one that was closed; a number the table has never held is a file the model made nothing of, which
+	// the call is a gap on.
+	function opened(fd Count, call String) returns Opened
+		if fd >= files.count() and fd < fileLimitHard then return Opened.refused(gapOf(GapKind.files, what: "{call} of the fd {fd}, which the model has made no file of"))
+		return match consumes self.descriptorAt(fd) 'slot'
+			some(descriptor) gives Opened.file(descriptor)
+			none gives Opened.refused(failure(linuxEbadf))
+		end 'slot'
+	end 'opened'
+
+	// lowestFree is the number the next fd gets, the lowest that no file holds, none where it would pass the limit of open files.
+	function lowestFree(limit Count) returns Option with Count
+		var fd = 0 as Count
+		while fd < files.count() and table.itemAt(files, at: fd).isSome() 'taken'
+			fd = table.successor(fd)
+		end 'taken'
+		if fd >= limit then return Option.none
+		return Option.some(fd)
+	end 'lowestFree'
+
+	// open makes the fd of a new file, which lowestFree numbered.
+	function open(mutates self, fd Count, consumes new NewFile, flags Count)
+		let file = match consumes new 'new'
+			counter(count) gives self.openCounter(count)
+			timer gives self.openTimer(fd)
+			queue gives self.openQueue()
+		end 'new'
+		let descriptor = Option.some(Descriptor.made(file, flags: flags))
+		if fd == files.count() 'appended'
+			files.push(descriptor)
+		end 'appended' else 'reused'
+			table.setItemAt(files, at: fd, value: descriptor)
+		end 'reused'
+	end 'open'
+
+	function openCounter(mutates self, count Count) returns OpenFile
+		let index = counters.count() as ElementIndex
+		counters.push(EventCounter.make(count))
+		return OpenFile.eventCounter(index)
+	end 'openCounter'
+
+	function openTimer(mutates self, fd Count) returns OpenFile
+		let index = timers.count() as ElementIndex
+		timers.push(TimerFd.make(fd))
+		return OpenFile.timer(index)
+	end 'openTimer'
+
+	function openQueue(mutates self) returns OpenFile
+		let index = queues.count() as ElementIndex
+		queues.push(EventQueue.new())
+		return OpenFile.eventQueue(index)
+	end 'openQueue'
+
+	function setCount(mutates self, index ElementIndex, count Count)
+		table.setItemAt(counters, at: index as Count, value: EventCounter.make(count))
+	end 'setCount'
+
+	function clearTicks(mutates self, index ElementIndex)
+		if index >= timers.count() then panic("model: a timer that the table has not made")
+		timers.get(index).ticks = 0
+	end 'clearTicks'
+
+	function armTimer(mutates self, index ElementIndex, at Count, period Count)
+		if index >= timers.count() then panic("model: a timer that the table has not made")
+		timers.get(index).arm(at, period: period)
+	end 'armTimer'
+
+	function disarmTimer(mutates self, index ElementIndex)
+		if index >= timers.count() then panic("model: a timer that the table has not made")
+		timers.get(index).disarm()
+	end 'disarmTimer'
+
+	function clearQueue(mutates self, index ElementIndex)
+		if index >= queues.count() then panic("model: an event queue that the table has not made")
+		queues.get(index).clear()
+	end 'clearQueue'
+
+	// watch has the event queue at a place watch an fd, which is ready for what it asks for now where isReady says so.
+	function watch(mutates self, queue ElementIndex, fd Count, events Count, data Count, isReady bool)
+		if queue >= queues.count() then panic("model: an event queue that the table has not made")
+		queues.get(queue).add(fd, events: events, data: data, isReady: isReady)
+	end 'watch'
+
+	function rewatch(mutates self, queue ElementIndex, at Count, events Count, data Count, isReady bool)
+		if queue >= queues.count() then panic("model: an event queue that the table has not made")
+		queues.get(queue).modified(at, events: events, data: data, isReady: isReady)
+	end 'rewatch'
+
+	function unwatch(mutates self, queue ElementIndex, fd Count)
+		if queue >= queues.count() then panic("model: an event queue that the table has not made")
+		queues.get(queue).remove(fd)
+	end 'unwatch'
+
+	function replace(mutates self, fd Count, consumes descriptor Descriptor)
+		table.setItemAt(files, at: fd, value: Option.some(descriptor))
+	end 'replace'
+
+	// closed frees the number of an fd that is closed, which no event queue watches from then on, and the timer or queue of it
+	// is gone.
+	function closed(mutates self, fd Count, descriptor Descriptor)
+		table.setItemAt(files, at: fd, value: Slot.none)
+		for at in 0 upto queues.count() 'queues'
+			queues.get(at).remove(fd)
+		end 'queues'
+		match descriptor.file 'file'
+			eventQueue(index) then self.clearQueue(index)
+			timer(index) then self.disarmTimer(index)
+			standardInput or
+			standardOutput or
+			standardError or
+			eventCounter then return
+		end 'file'
+	end 'closed'
+
+	// pollOf is the events the fd is ready for now, none for a number that no file holds and for a file that nothing happens to.
+	function pollOf(fd Count) returns Count
+		if fd >= files.count() then return 0
+		return match table.itemAt(files, at: fd) 'slot'
+			some(descriptor) gives self.pollFile(descriptor.file)
+			none gives 0
+		end 'slot'
+	end 'pollOf'
+
+	function pollFile(file OpenFile) returns Count
+		return match file 'file'
+			eventCounter(index) gives self.counter(index).poll()
+			timer(index) gives self.timer(index).poll()
+			standardInput or
+			standardOutput or
+			standardError or
+			eventQueue gives 0
+		end 'file'
+	end 'pollFile'
+
+	// woke is what something that happened to an fd, which the events say, does: every event queue that watches it takes it as
+	// ready, whether it was ready already or not.
+	function woke(mutates self, fd Count, events Count)
+		for at in 0 upto queues.count() 'queues'
+			queues.get(at).woke(fd, events: events)
+		end 'queues'
+	end 'woke'
+
+	// timeMoved counts the expirations that the model time now has brought to each timer, each of which happens to its fd.
+	function timeMoved(mutates self, now Count)
+		var expired = Words.create(0)
+		for at in 0 upto timers.count() 'timers'
+			if timers.get(at).accrue(now) then expired.push(timers.get(at).fd)
+		end 'timers'
+		for fd in expired 'expired'
+			self.woke(fd, events: linuxEpollIn)
+		end 'expired'
+	end 'timeMoved'
+
+	// harvest is the events that the event queue at a place reports to a wait that takes most of them.
+	function harvest(mutates self, queue ElementIndex, most Count) returns EventReports
+		if queue >= queues.count() then panic("model: an event queue that the table has not made")
+		var taken = exchange(queues.get(queue), value: EventQueue.new())
+		var masks = Words.create(0)
+		for fd in taken.ready 'ready'
+			masks.push(self.pollOf(fd))
+		end 'ready'
+		let reports = taken.reported(masks, most: most)
+		_ = exchange(queues.get(queue), value: taken)
+		return reports
+	end 'harvest'
+
+	// expiryWatched is the model time of the next expiry of a timer that a wait waits on: the fd it reads, or one that the event
+	// queue it waits on reports for what is read; none for a wait that no timer ends.
+	function expiryWatched(on WaitOn) returns Deadline
+		return match on 'on'
+			readable(fd) gives self.timerExpiry(fd)
+			epoll(fd) gives self.queueExpiry(fd)
+			writable or
+			futex or
+			sleep gives Option.none
+		end 'on'
+	end 'expiryWatched'
+
+	function timerExpiry(fd Count) returns Deadline
+		if fd >= files.count() then return Option.none
+		return match table.itemAt(files, at: fd) 'slot'
+			some(descriptor) gives self.fileExpiry(descriptor.file)
+			none gives Option.none
+		end 'slot'
+	end 'timerExpiry'
+
+	function fileExpiry(file OpenFile) returns Deadline
+		return match file 'file'
+			timer(index) gives self.timer(index).deadline()
+			standardInput or
+			standardOutput or
+			standardError or
+			eventCounter or
+			eventQueue gives Option.none
+		end 'file'
+	end 'fileExpiry'
+
+	function queueExpiry(fd Count) returns Deadline
+		if fd >= files.count() then return Option.none
+		return match table.itemAt(files, at: fd) 'slot'
+			some(descriptor) gives self.queueFileExpiry(descriptor.file)
+			none gives Option.none
+		end 'slot'
+	end 'queueExpiry'
+
+	function queueFileExpiry(file OpenFile) returns Deadline
+		return match file 'file'
+			eventQueue(index) gives self.itemsExpiry(self.queue(index))
+			standardInput or
+			standardOutput or
+			standardError or
+			eventCounter or
+			timer gives Option.none
+		end 'file'
+	end 'queueFileExpiry'
+
+	// itemsExpiry is the earliest expiry of a timer that an event queue reports as readable.
+	function itemsExpiry(queue EventQueue) returns Deadline
+		var earliest = Deadline.none
+		for at in 0 upto queue.items.count() 'items'
+			let item = table.itemAt(queue.items, at: at)
+			if (item.listensFor() and linuxEpollIn) != 0 then earliest = earlier(earliest, b: self.timerExpiry(item.fd))
+		end 'items'
+		return earliest
+	end 'itemsExpiry'
+end 'FdTable'
+
+extension Kernel
+	// fileCall answers the calls of the process's fds and of its files. The time that the fds see is the model's now.
+	function fileCall(mutates self, mutates memory Memory, number Count, args Words) returns Option with SyscallOutcome
+		files.timeMoved(clock.elapsed)
+		if number == linuxSysWrite then return Option.some(self.writeCall(memory, args: args))
+		if number == linuxSysRead then return Option.some(self.readCall(memory, args: args))
+		if number == linuxSysClose then return Option.some(self.closeCall(args))
+		if number == linuxSysFstat then return Option.some(self.fstatCall(memory, args: args))
+		if number == linuxSysFcntl then return Option.some(self.fcntlCall(args))
+		if number == linuxSysOpenat then return Option.some(openatCall(memory, args: args))
+		if number == linuxSysEpollCreate1 then return Option.some(self.epollCreateCall(args))
+		if number == linuxSysEpollCtl then return Option.some(self.epollCtlCall(memory, args: args))
+		if number == linuxSysEpollWait then return Option.some(self.epollWaitCall(memory, args: args))
+		if number == linuxSysEventfd2 then return Option.some(self.eventfdCall(args))
+		if number == linuxSysTimerfdCreate then return Option.some(self.timerfdCreateCall(args))
+		if number == linuxSysTimerfdSettime then return Option.some(self.timerfdSettimeCall(memory, args: args))
+		return Option.none
+	end 'fileCall'
+
+	// retried makes the call of a thread that waits for the state of an fd again, as the kernel's wakeup does by its waiter
+	// running again, and ends the wait with its answer if it does not wait again. The wait it has stands until then.
+	function retried(mutates self, mutates memory Memory, mutates waiter ModelThread) returns bool
+		if not waiter.waitsOnFd() then return false
+		var args = Words.create(0)
+		for at in 0 upto syscallArgCount() 'args'
+			args.push(waiter.regs.word(syscallArg(at)))
+		end 'args'
+		let number = waiter.regs.word(syscallNumber())
+		match consumes self.syscall(memory, thread: waiter, number: number, args: args) 'outcome'
+			returned(value) then waiter.woken(value)
+			blocked then return false
+			exited or
+			threadEnded or
+			signalled or
+			restored or
+			gap then panic("model: a call made again to find an fd ready ended the run")
+		end 'outcome'
+		return true
+	end 'retried'
+
+	// waitersMoved lets each thread that waits for an fd go on that has what it waits for, where a call or the clock has changed
+	// what the fds are ready for, until none does: what a thread that goes on takes may make another ready.
+	function waitersMoved(mutates self, mutates memory Memory, mutates running ModelThread, mutates slots ThreadSlots)
+		files.timeMoved(clock.elapsed)
+		var moved = true
+		while moved 'passes'
+			moved = self.retried(memory, waiter: running)
+			for at in 0 upto slots.count() 'threads'
+				if self.retried(memory, waiter: slots.get(at)) then moved = true
+			end 'threads'
+		end 'passes'
+	end 'waitersMoved'
+
+	// opening is the fd that a call makes of a new file, with the flags it gave: its number, or EMFILE where the limit of open
+	// files has none.
+	function opening(mutates self, consumes new NewFile, flags Count) returns SyscallOutcome
+		let fd = files.lowestFree(table.itemAt(limits, at: limitsOfFiles))
+		if not fd.isSome() then return failure(linuxEmfile)
+		let number = fd.unwrap()
+		files.open(number, new: new, flags: flags)
+		return SyscallOutcome.returned(number)
+	end 'opening'
+
+	// waiting is the answer of a call on an fd that finds nothing to do: it fails with EAGAIN where the fd does not wait, and
+	// waits for it to be ready (with no end, a signal's handler restarting it as the action says) where it does.
+	function waiting(descriptor Descriptor, consumes on WaitOn) returns SyscallOutcome
+		if descriptor.nonblocking then return failure(linuxEagain)
+		return SyscallOutcome.blocked(Wait.make(on, deadline: Option.none, restart: RestartRule.byAction))
+	end 'waiting'
+
+	// writeCall is write(fd, buffer, count): what a program writes to standard output and error is kept for the run's end.
+	function writeCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
+		let fd = argumentAt(args, at: 0)
+		return match consumes files.opened(fd, call: "write") 'fd'
+			refused(outcome) gives outcome
+			file(descriptor) gives self.writeTo(memory, fd: fd, descriptor: descriptor, args: args)
+		end 'fd'
+	end 'writeCall'
+
+	function writeTo(mutates self, mutates memory Memory, fd Count, descriptor Descriptor, args Words) returns SyscallOutcome
+		return match descriptor.file 'file'
+			standardInput gives failure(linuxEbadf)
+			standardOutput or
+			standardError gives self.standardWrite(memory, file: descriptor.file.clone(), args: args)
+			eventCounter(index) gives self.counterWrite(memory, fd: fd, descriptor: descriptor, index: index, args: args)
+			timer or
+			eventQueue gives failure(linuxEinval)
+		end 'file'
+	end 'writeTo'
+
+	function standardWrite(mutates self, mutates memory Memory, file OpenFile, args Words) returns SyscallOutcome
+		let count = smaller(argumentAt(args, at: 2), b: mostTransferBytes)
+		let bytes = try memory.readBytes(argumentAt(args, at: 1), count: count) otherwise return failure(linuxEfault)
+		match file 'file'
+			standardOutput then stdout.append(bytes)
+			standardError then stderr.append(bytes)
+			standardInput or
+			eventCounter or
+			timer or
+			eventQueue then panic("model: a write of a file that is no output stream")
+		end 'file'
+		return SyscallOutcome.returned(count)
+	end 'standardWrite'
+
+	// counterWrite is write(eventfd, buffer, 8): the value in the buffer is added to the counter, which makes the eventfd
+	// readable, where it fits, and the call waits for room where it does not.
+	function counterWrite(mutates self, mutates memory Memory, fd Count, descriptor Descriptor, index ElementIndex, args Words) returns SyscallOutcome
+		if argumentAt(args, at: 2) < bytesPerWord then return failure(linuxEinval)
+		let value = try memory.loadWord(argumentAt(args, at: 1), width: ir.RawWidth.width64) otherwise return failure(linuxEfault)
+		if value > mostEventCount then return failure(linuxEinval)
+		if not files.counter(index).fits(value) then return self.waiting(descriptor, on: WaitOn.writable(fd))
+		files.setCount(index, count: ir.wrapAdd(files.counter(index).count, b: value))
+		files.woke(fd, events: linuxEpollIn)
+		return SyscallOutcome.returned(bytesPerWord)
+	end 'counterWrite'
+
+	// readCall is read(fd, buffer, count): of standard input the bytes it was given, then 0 at their end.
+	function readCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
+		let fd = argumentAt(args, at: 0)
+		return match consumes files.opened(fd, call: "read") 'fd'
+			refused(outcome) gives outcome
+			file(descriptor) gives self.readFrom(memory, fd: fd, descriptor: descriptor, args: args)
+		end 'fd'
+	end 'readCall'
+
+	function readFrom(mutates self, mutates memory Memory, fd Count, descriptor Descriptor, args Words) returns SyscallOutcome
+		return match descriptor.file 'file'
+			standardInput gives self.standardRead(memory, args: args)
+			standardOutput or
+			standardError gives failure(linuxEbadf)
+			eventCounter(index) gives self.counterRead(memory, fd: fd, descriptor: descriptor, index: index, args: args)
+			timer(index) gives self.timerRead(memory, fd: fd, descriptor: descriptor, index: index, args: args)
+			eventQueue gives failure(linuxEinval)
+		end 'file'
+	end 'readFrom'
+
+	function standardRead(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
+		let left = try input.count() - inputAt otherwise panic("model: standard input is read past its end")
+		let count = smaller(smaller(argumentAt(args, at: 2), b: mostTransferBytes), b: left)
+		let stop = try inputAt + count otherwise panic("model: standard input is read past its end")
+		let chunk = (try input.slice(inputAt, endIndex: stop) otherwise panic("model: standard input is read past its end")).toArray()
+		try memory.writeBytes(argumentAt(args, at: 1), bytes: chunk as ByteArray) otherwise return failure(linuxEfault)
+		inputAt = stop
+		return SyscallOutcome.returned(count)
+	end 'standardRead'
+
+	// counterRead is read(eventfd, buffer, 8): the whole counter, which is then 0 and has room to write.
+	function counterRead(mutates self, mutates memory Memory, fd Count, descriptor Descriptor, index ElementIndex, args Words) returns SyscallOutcome
+		let value = files.counter(index).count
+		return match consumes self.wordRead(memory, fd: fd, descriptor: descriptor, value: value, args: args) 'word'
+			refused(outcome) gives outcome
+			delivered gives self.counterTaken(fd, index: index)
+		end 'word'
+	end 'counterRead'
+
+	function counterTaken(mutates self, fd Count, index ElementIndex) returns SyscallOutcome
+		files.setCount(index, count: 0)
+		files.woke(fd, events: linuxEpollOut)
+		return SyscallOutcome.returned(bytesPerWord)
+	end 'counterTaken'
+
+	// timerRead is read(timerfd, buffer, 8): the expirations since the last read or the last arm, which are then none.
+	function timerRead(mutates self, mutates memory Memory, fd Count, descriptor Descriptor, index ElementIndex, args Words) returns SyscallOutcome
+		let ticks = files.timer(index).ticks
+		return match consumes self.wordRead(memory, fd: fd, descriptor: descriptor, value: ticks, args: args) 'word'
+			refused(outcome) gives outcome
+			delivered gives self.timerTaken(index)
+		end 'word'
+	end 'timerRead'
+
+	function timerTaken(mutates self, index ElementIndex) returns SyscallOutcome
+		files.clearTicks(index)
+		return SyscallOutcome.returned(bytesPerWord)
+	end 'timerTaken'
+
+	// wordRead writes the value that a read of an eventfd or a timerfd takes to the buffer of the call, or waits where there is none.
+	function wordRead(mutates self, mutates memory Memory, fd Count, descriptor Descriptor, value Count, args Words) returns Delivery
+		if argumentAt(args, at: 2) < bytesPerWord then return Delivery.refused(failure(linuxEinval))
+		if value == 0 then return Delivery.refused(self.waiting(descriptor, on: WaitOn.readable(fd)))
+		try memory.storeWord(argumentAt(args, at: 1), value: value, width: ir.RawWidth.width64) otherwise return Delivery.refused(failure(linuxEfault))
+		return Delivery.delivered
+	end 'wordRead'
+
+	// closeCall is close(fd): the number is free, and no event queue watches the fd.
+	function closeCall(mutates self, args Words) returns SyscallOutcome
+		let fd = argumentAt(args, at: 0)
+		return match consumes files.opened(fd, call: "close") 'fd'
+			refused(outcome) gives outcome
+			file(descriptor) gives self.closed(fd, descriptor: descriptor)
+		end 'fd'
+	end 'closeCall'
+
+	function closed(mutates self, fd Count, descriptor Descriptor) returns SyscallOutcome
+		files.closed(fd, descriptor: descriptor)
+		return SyscallOutcome.returned(0)
+	end 'closed'
+
+	// fstatCall is fstat(fd, stat) of a standard stream, which is a pipe.
+	function fstatCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
+		let fd = argumentAt(args, at: 0)
+		let descriptor = files.descriptorAt(fd)
+		if not descriptor.isSome() then return failure(linuxEbadf)
+		if descriptor.unwrap().file.isStandardStream() then return self.statOf(memory, fd: fd, args: args)
+		return gapOf(GapKind.unmodelled, what: "fstat of the fd {fd}, which is no standard stream")
+	end 'fstatCall'
+
+	function statOf(mutates self, mutates memory Memory, fd Count, args Words) returns SyscallOutcome
+		var stat = ByteArray.filled(linuxStatBytes, value: 0 as Byte)
+		try stat.writeWord64(linuxStatDeviceOffset, value: standardStreamDevice as Word64) otherwise panic("model: a stat past its size")
+		try stat.writeWord64(linuxStatInodeOffset, value: ir.wrapAdd(standardStreamInode, b: fd) as Word64) otherwise panic("model: a stat past its size")
+		try stat.writeWord32(linuxStatModeOffset, value: (linuxModeFifo or ownerReadWriteMode) as Word32) otherwise panic("model: a stat past its size")
+		try memory.writeBytes(argumentAt(args, at: 1), bytes: stat) otherwise return failure(linuxEfault)
+		return SyscallOutcome.returned(0)
+	end 'statOf'
+
+	// fcntlCall is fcntl(fd, command, argument): the close-on-exec flag and the status flags of an fd, of which the one that
+	// the call may change is whether a call that would wait fails instead.
+	function fcntlCall(mutates self, args Words) returns SyscallOutcome
+		let fd = argumentAt(args, at: 0)
+		return match consumes files.opened(fd, call: "fcntl") 'fd'
+			refused(outcome) gives outcome
+			file(descriptor) gives self.fcntlOf(fd, descriptor: descriptor, command: argumentAt(args, at: 1), argument: argumentAt(args, at: 2))
+		end 'fd'
+	end 'fcntlCall'
+
+	function fcntlOf(mutates self, fd Count, descriptor Descriptor, command Count, argument Count) returns SyscallOutcome
+		if command == linuxFcntlGetDescriptorFlags then return SyscallOutcome.returned(linuxFdCloseOnExec if descriptor.closeOnExec else 0)
+		if command == linuxFcntlGetFlags then return SyscallOutcome.returned(descriptor.status())
+		if command == linuxFcntlSetDescriptorFlags 'closeOnExec'
+			files.replace(fd, descriptor: Descriptor.make(descriptor.file.clone(), closeOnExec: (argument and linuxFdCloseOnExec) != 0, nonblocking: descriptor.nonblocking))
+			return SyscallOutcome.returned(0)
+		end 'closeOnExec'
+		if command == linuxFcntlSetFlags 'status'
+			files.replace(fd, descriptor: Descriptor.make(descriptor.file.clone(), closeOnExec: descriptor.closeOnExec, nonblocking: (argument and linuxOpenNonblock) != 0))
+			return SyscallOutcome.returned(0)
+		end 'status'
+		return gapOf(GapKind.files, what: "fcntl of the command {command}")
+	end 'fcntlOf'
+end 'Kernel'
+
+// openatCall is openat(directory, path, flags, mode): the model has no files, so the path of a cgroup, which a program reads
+// for its CPU quota, is no such file, and any other is a gap.
+function openatCall(mutates memory Memory, args Words) returns SyscallOutcome
+	var bytes = ByteArray.create(0)
+	var at = argumentAt(args, at: 1)
+	while bytes.count() < pathBytes 'path'
+		let byte = try memory.loadWord(at, width: ir.RawWidth.width8) otherwise return failure(linuxEfault)
+		if byte == 0 then break 'path'
+		bytes.push(try byte as Byte otherwise panic("model: a byte that is past 255"))
+		at = ir.wrapAdd(at, b: 1)
+	end 'path'
+	let path = String.from(bytes)
+	if path.contains(cgroupName) then return failure(linuxEnoent)
+	return gapOf(GapKind.files, what: "openat of {path}")
+end 'openatCall'

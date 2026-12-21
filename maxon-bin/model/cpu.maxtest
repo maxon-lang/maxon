@@ -64,28 +64,29 @@ test 'the hardware capabilities of the auxiliary vector are the feature bits of 
 	Expect.isTrue(hwcap() != 0, message: "the processor has features")
 end 'the hardware capabilities of the auxiliary vector are the feature bits of leaf 1'
 
-test 'the clock reads a fixed epoch at its start and moves by a step per tick'
+test 'the clock reads a fixed epoch at its start and moves by a step per tick, and the CPU time of a thread is its own'
 	var clock = MachineClock.new()
-	Expect.equal(clock.reading(linuxClockRealtime).clone().unwrap(), expected: realtimeEpochNanos)
-	Expect.equal(clock.reading(linuxClockMonotonic).clone().unwrap(), expected: monotonicStartNanos)
-	Expect.equal(clock.reading(linuxClockBoottime).clone().unwrap(), expected: monotonicStartNanos)
-	Expect.equal(clock.reading(linuxClockThreadCpu).clone().unwrap(), expected: 0)
+	Expect.equal(clock.reading(linuxClockRealtime, threadCpu: 0).clone().unwrap(), expected: realtimeEpochNanos)
+	Expect.equal(clock.reading(linuxClockMonotonic, threadCpu: 0).clone().unwrap(), expected: monotonicStartNanos)
+	Expect.equal(clock.reading(linuxClockBoottime, threadCpu: 0).clone().unwrap(), expected: monotonicStartNanos)
 	clock.tick()
 	clock.tick()
-	Expect.equal(clock.reading(linuxClockMonotonic).clone().unwrap(), expected: monotonicStartNanos + 2 * stepNanos)
-	Expect.equal(clock.reading(linuxClockRealtime).clone().unwrap(), expected: realtimeEpochNanos + 2 * stepNanos)
-	Expect.isFalse(clock.reading(99).isSome(), message: "a clock the model does not keep reads nothing")
-end 'the clock reads a fixed epoch at its start and moves by a step per tick'
+	Expect.equal(clock.reading(linuxClockMonotonic, threadCpu: 0).clone().unwrap(), expected: monotonicStartNanos + 2 * stepNanos)
+	Expect.equal(clock.reading(linuxClockRealtime, threadCpu: 0).clone().unwrap(), expected: realtimeEpochNanos + 2 * stepNanos)
+	Expect.equal(clock.reading(linuxClockThreadCpu, threadCpu: stepNanos).clone().unwrap(), expected: stepNanos)
+	Expect.isFalse(clock.reading(99, threadCpu: 0).isSome(), message: "a clock the model does not keep reads nothing")
+end 'the clock reads a fixed epoch at its start and moves by a step per tick, and the CPU time of a thread is its own'
 
-test 'a sleep moves the clock by its length, and the clock never reads past its bound'
+test 'the clock moves to a deadline, and never reads past its bound'
 	var clock = MachineClock.new()
 	clock.advance(5000000000)
-	Expect.equal(clock.reading(linuxClockMonotonic).clone().unwrap(), expected: monotonicStartNanos + 5000000000)
-	let before = clock.reading(linuxClockMonotonic).clone().unwrap()
+	Expect.equal(clock.reading(linuxClockMonotonic, threadCpu: 0).clone().unwrap(), expected: monotonicStartNanos + 5000000000)
+	let before = clock.reading(linuxClockMonotonic, threadCpu: 0).clone().unwrap()
 	clock.tick()
-	Expect.isTrue(clock.reading(linuxClockMonotonic).clone().unwrap() > before, message: "the clock is monotonic")
+	Expect.isTrue(clock.reading(linuxClockMonotonic, threadCpu: 0).clone().unwrap() > before, message: "the clock is monotonic")
+	Expect.equal(clock.after(u64.max), expected: mostElapsedNanos)
 	clock.advance(u64.max)
-	Expect.equal(clock.reading(linuxClockThreadCpu).clone().unwrap(), expected: mostElapsedNanos)
+	Expect.equal(clock.elapsed, expected: mostElapsedNanos)
 	clock.tick()
-	Expect.equal(clock.reading(linuxClockThreadCpu).clone().unwrap(), expected: mostElapsedNanos)
-end 'a sleep moves the clock by its length, and the clock never reads past its bound'
+	Expect.equal(clock.elapsed, expected: mostElapsedNanos)
+end 'the clock moves to a deadline, and never reads past its bound'

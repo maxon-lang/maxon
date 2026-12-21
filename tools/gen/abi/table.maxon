@@ -27,7 +27,34 @@ enum RowKind
 	variableWord = tsv.Shape.of(6)
 	kind = tsv.Shape.of(5)
 	waitReason = tsv.Shape.of(5)
+	bit = tsv.Shape.of(5)
+
+	// declaredColumn is the column of a row of the kind that holds the name its generated constant or case is made of, none for
+	// a kind whose names checkTable holds to its own rule.
+	function declaredColumn() returns Option with Count
+		return match self 'kind'
+			import or
+			signal gives Option.none
+			variableWord or
+			bit gives Option.some(ownerNamedColumn)
+			const or
+			arm64 or
+			entry or
+			violation or
+			access or
+			detail or
+			variable or
+			kind or
+			waitReason gives Option.some(firstNamedColumn)
+		end 'kind'
+	end 'declaredColumn'
 end 'RowKind'
+
+let firstNamedColumn = 1 as Count
+
+// ownerNamedColumn is the column of a row that holds its name after the column that names what it belongs to: the variables a
+// variableWord is a value of, the word a bit is of.
+let ownerNamedColumn = 2 as Count
 
 // Dests are the files a row is written to.
 type Dests
@@ -508,6 +535,21 @@ let waitReasonSuffix = "WaitReason"
 
 typealias WaitReasonRows = Array with WaitReasonRow
 
+// BitRow is a named bit of a word of the runtime's, the const row named word: its place, which no other bit of that word has.
+type BitRow
+	var line as Count
+	var word as String
+	var name as String
+	var place as Count
+	var doc as String
+
+	static function fromRow(row tsv.Row) returns BitRow throws tsv.CellError
+		return BitRow{line: row.line, word: row.column(1), name: row.column(ownerNamedColumn), place: try row.number(3), doc: row.column(4)}
+	end 'fromRow'
+end 'BitRow'
+
+typealias BitRows = Array with BitRow
+
 // Table is the whole table, each kind of row in its order.
 type Table
 	var consts as Consts
@@ -522,11 +564,12 @@ type Table
 	var variableWords as VariableWordRows
 	var kinds as KindRows
 	var waitReasons as WaitReasonRows
+	var bits as BitRows
 	// wordBytes is the size of a word, which parseTable has found.
 	var wordBytes as Count
 
 	static function empty() returns Table
-		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), signals: SignalRows.create(0), violations: ViolationRows.create(0), accesses: AccessRows.create(0), details: DetailRows.create(0), variables: VariableRows.create(0), variableWords: VariableWordRows.create(0), kinds: KindRows.create(0), waitReasons: WaitReasonRows.create(0), wordBytes: 0}
+		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), signals: SignalRows.create(0), violations: ViolationRows.create(0), accesses: AccessRows.create(0), details: DetailRows.create(0), variables: VariableRows.create(0), variableWords: VariableWordRows.create(0), kinds: KindRows.create(0), waitReasons: WaitReasonRows.create(0), bits: BitRows.create(0), wordBytes: 0}
 	end 'empty'
 
 	// add reads a row of a kind the table has into the rows of its kind.
@@ -544,6 +587,7 @@ type Table
 			variableWord then variableWords.push(try VariableWordRow.fromRow(row))
 			kind then self.kinds.push(KindRow.fromRow(row))
 			waitReason then waitReasons.push(try WaitReasonRow.fromRow(row))
+			bit then bits.push(try BitRow.fromRow(row))
 		end 'kind'
 	end 'add'
 end 'Table'
@@ -566,8 +610,8 @@ export union TableError implements Error
 end 'TableError'
 
 // parseTable reads the table's text. A name is declared once among the const, arm64, entry, violation, access, detail, variable,
-// variableWord, kind and waitReason rows, whose names the generated files' constants and cases are made of (a variableWord's is its third
-// column, its second naming the variables), and once among the import rows. A signal's name may have two rows, one for each
+// variableWord, kind, waitReason and bit rows, whose names the generated files' constants and cases are made of (RowKind.declaredColumn),
+// and once among the import rows. A signal's name may have two rows, one for each
 // system whose flags differ, which checkTable holds to one number of a system each.
 function parseTable(src String) returns Table throws TableError
 	var table = Table.empty()
@@ -577,7 +621,8 @@ function parseTable(src String) returns Table throws TableError
 		try row.shaped(kind.rawValue) otherwise (error) 'shape'
 			throw TableError.cell(error)
 		end 'shape'
-		if kind != RowKind.import and kind != RowKind.signal then try declare(names, name: row.column(variableWordNameColumn if kind == RowKind.variableWord else 1), line: row.line)
+		let declared = kind.declaredColumn()
+		if declared.isSome() then try declare(names, name: row.column(declared.unwrap()), line: row.line)
 		try table.add(row, kind: kind) otherwise (error) 'cell'
 			throw TableError.cell(error)
 		end 'cell'
@@ -585,9 +630,6 @@ function parseTable(src String) returns Table throws TableError
 	table.wordBytes = try wordBytesOf(table.consts)
 	return table
 end 'parseTable'
-
-// variableWordNameColumn is the column of a variableWord row that holds its name, after the variables it is a value of.
-let variableWordNameColumn = 2 as Count
 
 function wordBytesOf(consts Consts) returns Count throws TableError
 	for c in consts 'word'

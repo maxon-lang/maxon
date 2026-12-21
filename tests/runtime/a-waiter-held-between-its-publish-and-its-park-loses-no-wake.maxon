@@ -8,10 +8,16 @@
 
 let heldRounds = 1000 as Count
 
-// heldDeadlineNanos is how far a round's deadline is: long enough that a wait has published itself before it on most rounds.
+// heldDeadlineNanos is the least distance of a round's deadline, and heldPublishesPerDeadline how many times the time that the
+// previous round, which has no deadline, took from its start to the publication of its wait, that distance is at least. The
+// deadline is far enough that a wait has published itself before it on most rounds on a machine of any speed, and a slow round
+// lengthens the deadline of the next round alone.
 let heldDeadlineNanos = 300000 as Count
 
-// The record of a round: its entry, its deadline, whether it kicks rather than signals, and whether its wait has returned.
+let heldPublishesPerDeadline = 4 as Count
+
+// The record of a round: its entry, its deadline, whether it kicks rather than signals, whether its wait has returned, and when
+// its deliverer saw the wait published.
 let heldEntryOffset = 0 as Count
 
 let heldDeadlineOffset = 8 as Count
@@ -20,7 +26,9 @@ let heldKicksOffset = 16 as Count
 
 let heldDoneOffset = 24 as Count
 
-let heldRoundBytes = 32 as Count
+let heldPublishedOffset = 32 as Count
+
+let heldRoundBytes = 40 as Count
 
 // What a round's green thread gives: whether it delivered an event.
 let heldDelivered = 1 as Count
@@ -36,9 +44,11 @@ function main() returns ExitCode
 	var ended = 0 as Count
 	var pastDeadline = 0 as Count
 	var missed = 0 as Count
+	var far = heldDeadlineNanos
 	while ended < heldRounds 'rounds'
+		let start = nanotime(__Raw.threadContext())
 		var deadline = eventNoDeadline
-		if ended mod 2 == 1 then deadline = eventDeadline(heldDeadlineNanos)
+		if ended mod 2 == 1 then deadline = eventDeadline(far)
 		__Raw.storeWord(round, offset: heldDeadlineOffset, value: deadline)
 		__Raw.storeWord(round, offset: heldKicksOffset, value: set if ended mod 4 >= 2 else unset)
 		__Raw.storeRelease(round, offset: heldDoneOffset, value: unset)
@@ -52,6 +62,7 @@ function main() returns ExitCode
 			if status != eventReady then panic("held wait {ended} ended with status {status}, not with its event")
 			ended = __Raw.wrappingAdd(ended, right: 1)
 			if deadline != eventNoDeadline then pastDeadline = __Raw.wrappingAdd(pastDeadline, right: 1)
+			if deadline == eventNoDeadline then far = deadlineAfter(__Raw.wrappingSub(__Raw.loadAcquire(round, offset: heldPublishedOffset), right: start))
 		end 'delivered' else 'missed'
 			if status != eventExpired then panic("held wait {ended} ended with status {status} before it was published")
 			missed = __Raw.wrappingAdd(missed, right: 1)
@@ -64,6 +75,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
+// deadlineAfter is how far the deadline of the round after one with no deadline is, where that round took took nanoseconds from its
+// start to its wait's publication.
+function deadlineAfter(took Count) returns Count
+	let needed = try took * heldPublishesPerDeadline otherwise panic("a publication that took {took} ns")
+	return needed if needed > heldDeadlineNanos else heldDeadlineNanos
+end 'deadlineAfter'
+
 // heldDeliverer delivers the event of its round once the round's waiter has published itself and the round's deadline, if any, has
 // fallen due, and says whether it did: a wait that its deadline ended before it published itself is given none.
 function heldDeliverer(g Count) returns Count
@@ -73,6 +91,7 @@ function heldDeliverer(g Count) returns Count
 	if __Raw.loadAcquire(entry, offset: eventRead) == eventNobody then return heldUndelivered
 	let deadline = __Raw.loadWord(round, offset: heldDeadlineOffset)
 	let now = nanotime(__Raw.threadContext())
+	__Raw.storeRelease(round, offset: heldPublishedOffset, value: now)
 	if deadline != eventNoDeadline and now <= deadline then greenSleep(__Raw.wrappingSub(__Raw.wrappingAdd(deadline, right: 1), right: now))
 	if __Raw.loadWord(round, offset: heldKicksOffset) == set 'kick'
 		eventKick(entry)

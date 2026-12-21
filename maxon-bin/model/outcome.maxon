@@ -1,11 +1,10 @@
 // What the model's kernel answers a system call with, and the vocabulary of what the model does not run.
 
-// GapKind is what a program meets that the model has no meaning for. The first four are the kinds that a `// model-gap:`
-// directive of a program names (isDirective): the corpus holds a program that meets one to ending in exactly that gap.
-// residue is a program that inspects the register or stack residue of the machine, which the IR model keeps no state for.
-// unmodelled is a call or a feature that no directive excuses, which the model has to gain before the program runs.
+// GapKind is what a program meets that the model has no meaning for. The first three are the kinds that a `// model-gap:`
+// directive of a program names (isDirective): the corpus holds a program that meets one to ending in exactly that gap, short of
+// the program's end. residue is a program that inspects the register or stack residue of the machine, which the IR model keeps
+// no state for. unmodelled is a call or a feature that no directive excuses, which the model has to gain before the program runs.
 export enum GapKind
-	signals
 	files
 	processes
 	residue
@@ -13,30 +12,17 @@ export enum GapKind
 
 	export function isDirective() returns bool
 		return match self 'kind'
-			signals or
 			files or
 			processes or
 			residue gives true
 			unmodelled gives false
 		end 'kind'
 	end 'isDirective'
-
-	// endsTheProgram is whether the gap is the program's own end, which the model runs to as the native run does: all of what
-	// the program wrote before it is written. The other kinds are where the model stops, short of the program's end.
-	export function endsTheProgram() returns bool
-		return match self 'kind'
-			signals gives true
-			files or
-			processes or
-			residue or
-			unmodelled gives false
-		end 'kind'
-	end 'endsTheProgram'
 end 'GapKind'
 
 typealias GapKinds = Array with GapKind
 
-let gapKinds = [GapKind.signals, GapKind.files, GapKind.processes, GapKind.residue, GapKind.unmodelled] as GapKinds
+let gapKinds = [GapKind.files, GapKind.processes, GapKind.residue, GapKind.unmodelled] as GapKinds
 
 // directiveKindNamed is the kind of gap that a `// model-gap:` directive names, none for a word that names no such kind.
 export function directiveKindNamed(name String) returns Option with GapKind
@@ -65,75 +51,65 @@ type Gap
 	end 'make'
 end 'Gap'
 
-// SyscallOutcome is how a system call ended: it returned a word (a result, or the negative of an errno), the process ended
-// by exit_group, a thread of the process was sent a signal that the model does not deliver, or the call is a gap.
+// SyscallOutcome is how a system call ended: it returned a word (a result, or the negative of an errno), the calling thread
+// waits in it until another thread, its deadline or a signal ends the wait, the process ended with a code, the calling thread
+// ended while others of the process go on, the process was sent a signal whose default action ends it, the call gave the
+// calling thread the registers and the place of a signal's frame (rt_sigreturn), which it goes on from, or the call is a gap.
 union SyscallOutcome
 	returned(value Count)
+	blocked(wait Wait)
 	exited(code Count)
+	threadEnded
 	signalled(signal Count)
+	restored
 	gap(gap Gap)
 end 'SyscallOutcome'
 
-// failure is a call that failed with an errno, which the kernel returns as the negative of it.
+// failure is a call that failed with an errno, which the kernel returns as the negative of it (errnoWord).
 function failure(errno Count) returns SyscallOutcome
-	return SyscallOutcome.returned(ir.wrapSub(0, b: errno))
+	return SyscallOutcome.returned(errnoWord(errno))
 end 'failure'
+
+function errnoWord(errno Count) returns Count
+	return ir.wrapSub(0, b: errno)
+end 'errnoWord'
 
 function gapOf(kind GapKind, what String) returns SyscallOutcome
 	return SyscallOutcome.gap(Gap.make(kind, what: what.clone()))
 end 'gapOf'
 
-// stepBound is how many steps (an instruction of the IR, a step of a routine, a run of an intrinsic) the interpreter and the
-// corpus let a run of the model take before it ends, so that a program that never ends does not hang the run.
+// stepBound is how many steps (an instruction of the IR, a step of a routine, a run of an intrinsic) a run of the model takes
+// before it ends as a livelock where nothing else gives its limit: a run of a harness of the scheduler lane has the limit of its
+// harness (harnessStepLimit).
 export let stepBound = 4000000000 as Count
 
-// ModelEnd is how the process of a run of the model ended: it exited with a code; a load or a store faulted at an address; the
-// code trapped; the process was sent a signal; the program met a gap; or the run took the steps it was given and was not over, which
-// is unfinished. Each but the exit names the code it ended in, a function's link name or a routine's or an intrinsic's symbol,
-// and where in it: the block of a function, the step of a routine, 0 in an intrinsic.
+// ModelEnd is how the process of a run of the model ended: it exited with a code; the default action of a signal ended it; the
+// program met a gap; or an oracle of the model's threads found a failure: a hang, two threads on one stack, or a livelock, a
+// run that took the steps it was given and was not over. A signal and a gap name the code they ended in, a function's link name
+// or a routine's or an intrinsic's symbol; a livelock names it and where in it: the block of a function, the step of a routine,
+// 0 in an intrinsic.
 export union ModelEnd
 	exited(code Count)
-	fault(access Access, address Count, symbol String, block Count)
-	trap(symbol String, block Count)
 	signal(signal Count, symbol String)
 	gap(kind GapKind, what String, symbol String)
-	unfinished(steps Count, symbol String, block Count)
+	found(failure interp.OracleFailure)
 
 	// exitCode is the code of an exit, none for the other ends.
 	export function exitCode() returns Option with Count
 		return match self 'ending'
 			exited(code) gives Option.some(code)
-			fault or
-			trap or
 			signal or
 			gap or
-			unfinished gives Option.none
+			found gives Option.none
 		end 'ending'
 	end 'exitCode'
 
-	// killedBy is the signal whose default action ends a process as this end shows it, since the model delivers no signal: the
-	// segmentation violation of a fault, the illegal instruction of a trap and the signal sent, and none for an exit, a gap and
-	// a run that took too many steps.
-	export function killedBy() returns Option with Count
-		return match self 'ending'
-			exited or
-			gap or
-			unfinished gives Option.none
-			fault gives Option.some(target.linuxSignalNumber("SIGSEGV"))
-			trap gives Option.some(target.linuxSignalNumber("SIGILL"))
-			signal(number, _) gives Option.some(number)
-		end 'ending'
-	end 'killedBy'
-
-	// gapKind is the kind of gap that a `// model-gap:` directive would excuse the end of: a fault, a trap or a signal is
-	// signals, and a gap the kind it met, and none for an exit and a run that took too many steps.
+	// gapKind is the kind of the gap the run ended in, none for every other end.
 	export function gapKind() returns Option with GapKind
 		return match self 'ending'
 			exited or
-			unfinished gives Option.none
-			fault or
-			trap or
-			signal gives Option.some(GapKind.signals)
+			signal or
+			found gives Option.none
 			gap(kind, _, _) gives Option.some(kind)
 		end 'ending'
 	end 'gapKind'
@@ -141,24 +117,24 @@ export union ModelEnd
 	export function text() returns String
 		return match self 'ending'
 			exited(code) gives "exited with {code}"
-			fault(access, address, symbol, block) gives "a fault of the {access.name} of the address {address:x} in {symbol}, block {block}"
-			trap(symbol, block) gives "a trap in {symbol}, block {block}"
-			signal(signal, symbol) gives "the signal {signal} in {symbol}"
+			signal(signal, symbol) gives "the default action of the signal {signal} in {symbol}"
 			gap(kind, what, symbol) gives "a gap of {kind.name}: {what}, in {symbol}"
-			unfinished(steps, symbol, block) gives "more than {steps} steps, the last in {symbol}, block {block}"
+			found(failure) gives failure.text()
 		end 'ending'
 	end 'text'
 end 'ModelEnd'
 
 // ModelOutcome is how a run of the model ended and what the process had written to its standard output and its standard error
-// by then.
+// by then, how many switch points the run met (Search.calibrated reads it) and how many steps it took.
 export type ModelOutcome
 	export var ending as ModelEnd
 	export var out as ByteArray
 	export var err as ByteArray
+	export var switchPoints as Count
+	export var steps as Count
 
-	export static function make(consumes ending ModelEnd, consumes out ByteArray, consumes err ByteArray) returns ModelOutcome
-		return ModelOutcome{ending: ending, out: out, err: err}
+	export static function make(consumes ending ModelEnd, consumes out ByteArray, consumes err ByteArray, switchPoints Count, steps Count) returns ModelOutcome
+		return ModelOutcome{ending: ending, out: out, err: err, switchPoints: switchPoints, steps: steps}
 	end 'make'
 
 	export function text() returns String

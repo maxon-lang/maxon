@@ -1,18 +1,9 @@
-// The model's kernel: the system calls of x86-64 Linux that a program with no scheduler makes, answered with the kernel's
-// results and errnos and none of its time or entropy. A call it has no answer for is a gap, named by its number's name.
+// The model's kernel: the system calls of x86-64 Linux, answered with the kernel's results and errnos and none of its time or
+// entropy. A call it has no answer for is a gap, named by its number's name. The calls are answered by area, each by its
+// dispatcher: the memory and the process here, the fds (fds.maxon), the threads (threads.maxon) and the signals (signals.maxon).
 
-// The process the model runs is one, with one thread, whose ids are fixed.
+// modelProcessId is the id of the process the model runs, which is its main thread's id too.
 let modelProcessId = 4242 as Count
-
-// The fds a program starts with, and the one it may not outlive: standard input, output and error are pipes.
-let standardInput = 0 as Count
-
-let standardOutput = 1 as Count
-
-let standardError = 2 as Count
-
-// mostTransferBytes is the most that one read or write moves, as the kernel caps it (MAX_RW_COUNT).
-let mostTransferBytes = 0x7ffff000 as Count
 
 // mostRandomBytes is the most that one getrandom gives.
 let mostRandomBytes = 33554431 as Count
@@ -21,13 +12,6 @@ let mostRandomBytes = 33554431 as Count
 // interpreter, so that a seed alone names the bytes.
 let randomStream = 0x2545f4914f6cdd1d as Count
 
-// A standard stream is a pipe: its mode is S_IFIFO with the owner's read and write, and the device and inode name it.
-let ownerReadWriteMode = 0x180 as Count
-
-let standardStreamDevice = 12 as Count
-
-let standardStreamInode = 1000 as Count
-
 // The limits of a process of the model: the open files and the core file, soft then hard.
 let fileLimitSoft = 1024 as Count
 
@@ -35,32 +19,10 @@ let fileLimitHard = 1048576 as Count
 
 let coreLimitSoft = 0 as Count
 
-// affinityBytes is the size of the mask of processors that the model's kernel gives, whose lowest bit is the one processor.
+// affinityBytes is the size of the mask of processors that the model's kernel gives, a bit for each processor from the lowest.
 let affinityBytes = 8 as Count
 
-let oneProcessor = 1 as Count
-
-let nanosPerSecond = 1000000000 as Count
-
-// mostSeconds is the largest number of seconds of a timespec, which the kernel reads as signed.
-let mostSeconds = 9223372036854775807 as Count
-
-let pathBytes = 4096 as Count
-
-// The path that the model's openat answers no such file for: a program asks for its cgroup to find its CPU quota.
-let cgroupName = "cgroup"
-
 let exitStatusMask = 255 as Count
-
-let noSignal = 0 as Count
-
-// A struct sigaction is four words, and the signals are numbered 1 to 64, each with a slot, 0 with one that none uses.
-let signalWords = 4 as Count
-
-let signalSlots = 65 as Count
-
-// A stack_t is a few words: the stack, its flags, its size.
-let stackWords = linuxStackRecordBytes / bytesPerWord
 
 // Where the limits of the files, of the core file and of the address space start among the words of the limits, a soft limit and
 // a hard one each.
@@ -78,132 +40,49 @@ function limitsOf(resource Count) returns Option with Count
 	return Option.none
 end 'limitsOf'
 
-// SignalAction is what a program set for a signal with rt_sigaction, as the kernel keeps it: nothing is run, only recorded.
-type SignalAction
-	var handler as Count
-	var flags as Count
-	var restorer as Count
-	var mask as Count
-
-	static function unset() returns SignalAction
-		return SignalAction{handler: 0, flags: 0, restorer: 0, mask: 0}
-	end 'unset'
-
-	static function ofWords(words Words) returns SignalAction
-		return SignalAction{handler: table.itemAt(words, at: linuxSigactionHandlerOffset / bytesPerWord), flags: table.itemAt(words, at: linuxSigactionFlagsOffset / bytesPerWord), restorer: table.itemAt(words, at: linuxSigactionRestorerOffset / bytesPerWord), mask: table.itemAt(words, at: linuxSigactionMaskOffset / bytesPerWord)}
-	end 'ofWords'
-
-	function words() returns Words
-		var words = Words.filled(signalWords, value: 0)
-		table.setItemAt(words, at: linuxSigactionHandlerOffset / bytesPerWord, value: handler)
-		table.setItemAt(words, at: linuxSigactionFlagsOffset / bytesPerWord, value: flags)
-		table.setItemAt(words, at: linuxSigactionRestorerOffset / bytesPerWord, value: restorer)
-		table.setItemAt(words, at: linuxSigactionMaskOffset / bytesPerWord, value: mask)
-		return words
-	end 'words'
-end 'SignalAction'
-
-typealias SignalActions = Array with SignalAction
-
-// Kernel is the state of the process that the system keeps: what it wrote, what it may read, the clock, the entropy, and what it
-// set with arch_prctl, sigaltstack, rt_sigaction and rt_sigprocmask.
+// Kernel is the state of the process that the system keeps, which its threads share: what it wrote, what it may read, its fds,
+// the clock, the entropy, the actions it set with rt_sigaction and its limits.
 type Kernel
 	var stdout as ByteArray
 	var stderr as ByteArray
 	var clock as MachineClock
-	var threadPointer as Count
 	var input as ByteArray
 	var inputAt as Count
+	var files as FdTable
 	var random as interp.Rng
-	var blocked as Count
 	var actions as SignalActions
-	var stack as Words
 	var limits as Words
 
 	static function new(consumes input ByteArray, seed ir.Word) returns Kernel
-		return Kernel{stdout: ByteArray.create(0), stderr: ByteArray.create(0), clock: MachineClock.new(), threadPointer: 0, input: input, inputAt: 0, random: interp.Rng.stream(seed, lo: randomStream), blocked: 0, actions: SignalActions.filled(signalSlots, value: SignalAction.unset()), stack: [0, linuxStackDisabled, 0] as Words, limits: [fileLimitSoft, fileLimitHard, coreLimitSoft, linuxRlimitInfinity, linuxRlimitInfinity, linuxRlimitInfinity] as Words}
+		return Kernel{stdout: ByteArray.create(0), stderr: ByteArray.create(0), clock: MachineClock.new(), input: input, inputAt: 0, files: FdTable.new(), random: interp.Rng.stream(seed, lo: randomStream), actions: SignalActions.filled(signalSlots, value: SignalAction.unset()), limits: [fileLimitSoft, fileLimitHard, coreLimitSoft, linuxRlimitInfinity, linuxRlimitInfinity, linuxRlimitInfinity] as Words}
 	end 'new'
 
-	function action(signal Count) returns SignalAction
-		return table.itemAt(actions, at: signal).clone()
-	end 'action'
-
-	// syscall answers a system call of x86-64 Linux by its number and arguments, the ones the program gave, a missing one 0.
-	function syscall(mutates self, mutates memory Memory, number Count, args Words) returns SyscallOutcome
-		if number == linuxSysMmap then return mmapCall(memory, args: args, limit: table.itemAt(limits, at: limitsOfAddressSpace))
-		if number == linuxSysMunmap then return munmapCall(memory, args: args)
-		if number == linuxSysMprotect then return mprotectCall(memory, args: args)
-		if number == linuxSysMadvise then return madviseCall(memory, args: args)
-		if number == linuxSysWrite then return self.writeCall(memory, args: args)
-		if number == linuxSysRead then return self.readCall(memory, args: args)
-		if number == linuxSysFstat then return self.fstatCall(memory, args: args)
-		if number == linuxSysFcntl then return self.fcntlCall(args)
-		if number == linuxSysPrlimit64 then return self.prlimitCall(memory, args: args)
-		if number == linuxSysSchedGetaffinity then return self.affinityCall(memory, args: args)
-		if number == linuxSysGetrandom then return self.randomCall(memory, args: args)
-		if number == linuxSysOpenat then return openatCall(memory, args: args)
-		if number == linuxSysArchPrctl then return self.archPrctlCall(args)
-		if number == linuxSysSigaltstack then return self.sigaltstackCall(memory, args: args)
-		if number == linuxSysRtSigaction then return self.sigactionCall(memory, args: args)
-		if number == linuxSysRtSigprocmask then return self.sigprocmaskCall(memory, args: args)
-		if number == linuxSysClockGettime then return self.clockGettimeCall(memory, args: args)
-		if number == linuxSysNanosleep then return self.nanosleepCall(memory, args: args)
-		if number == linuxSysTgkill then return tgkillCall(args)
-		if number == linuxSysExitGroup or number == linuxSysExit then return SyscallOutcome.exited(argumentAt(args, at: 0) and exitStatusMask)
-		if number == linuxSysGetpid or number == linuxSysGettid then return SyscallOutcome.returned(modelProcessId)
+	// syscall answers a system call of x86-64 Linux that a thread made, by its number and arguments, the ones the program gave,
+	// a missing one 0.
+	function syscall(mutates self, mutates memory Memory, mutates thread ModelThread, number Count, args Words) returns SyscallOutcome
+		let ofProcess = self.processCall(memory, number: number, args: args)
+		if ofProcess.isSome() then return ofProcess.unwrap()
+		let ofFiles = self.fileCall(memory, number: number, args: args)
+		if ofFiles.isSome() then return ofFiles.unwrap()
+		let ofThread = self.threadCall(memory, thread: thread, number: number, args: args)
+		if ofThread.isSome() then return ofThread.unwrap()
+		let ofSignals = self.signalCall(memory, thread: thread, number: number, args: args)
+		if ofSignals.isSome() then return ofSignals.unwrap()
 		return gapOf(gapKindOf(number), what: callName(number))
 	end 'syscall'
 
-	// writeCall is write(fd, buffer, count): what a program writes to standard output and error is kept for the run's end.
-	function writeCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
-		let fd = argumentAt(args, at: 0)
-		let count = smaller(argumentAt(args, at: 2), b: mostTransferBytes)
-		if fd != standardOutput and fd != standardError then return failure(linuxEbadf)
-		let bytes = try memory.readBytes(argumentAt(args, at: 1), count: count) otherwise return failure(linuxEfault)
-		if fd == standardOutput 'out'
-			stdout.append(bytes)
-		end 'out' else 'err'
-			stderr.append(bytes)
-		end 'err'
-		return SyscallOutcome.returned(count)
-	end 'writeCall'
-
-	// readCall is read(fd, buffer, count) of standard input: the bytes it was given, then 0 at their end.
-	function readCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
-		let fd = argumentAt(args, at: 0)
-		if fd != standardInput then return failure(linuxEbadf)
-		let left = try input.count() - inputAt otherwise panic("model: standard input is read past its end")
-		let count = smaller(smaller(argumentAt(args, at: 2), b: mostTransferBytes), b: left)
-		let stop = try inputAt + count otherwise panic("model: standard input is read past its end")
-		let chunk = (try input.slice(inputAt, endIndex: stop) otherwise panic("model: standard input is read past its end")).toArray()
-		try memory.writeBytes(argumentAt(args, at: 1), bytes: chunk as ByteArray) otherwise return failure(linuxEfault)
-		inputAt = stop
-		return SyscallOutcome.returned(count)
-	end 'readCall'
-
-	// fstatCall is fstat(fd, stat) of a standard stream, which is a pipe.
-	function fstatCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
-		let fd = argumentAt(args, at: 0)
-		if fd > standardError then return failure(linuxEbadf)
-		var stat = ByteArray.filled(linuxStatBytes, value: 0 as Byte)
-		try stat.writeWord64(linuxStatDeviceOffset, value: standardStreamDevice as Word64) otherwise panic("model: a stat past its size")
-		try stat.writeWord64(linuxStatInodeOffset, value: (standardStreamInode + fd) as Word64) otherwise panic("model: a stat past its size")
-		try stat.writeWord32(linuxStatModeOffset, value: (linuxModeFifo or ownerReadWriteMode) as Word32) otherwise panic("model: a stat past its size")
-		try memory.writeBytes(argumentAt(args, at: 1), bytes: stat) otherwise return failure(linuxEfault)
-		return SyscallOutcome.returned(0)
-	end 'fstatCall'
-
-	// fcntlCall is fcntl(fd, command) of a standard stream: it is open, with no close-on-exec flag, and its status flags are
-	// its access mode.
-	function fcntlCall(args Words) returns SyscallOutcome
-		let fd = argumentAt(args, at: 0)
-		let command = argumentAt(args, at: 1)
-		if fd > standardError then return failure(linuxEbadf)
-		if command == linuxFcntlGetDescriptorFlags or command == linuxFcntlSetDescriptorFlags or command == linuxFcntlSetFlags then return SyscallOutcome.returned(0)
-		if command == linuxFcntlGetFlags and fd == standardInput then return SyscallOutcome.returned(linuxAccessReadOnly)
-		if command == linuxFcntlGetFlags then return SyscallOutcome.returned(linuxAccessWriteOnly)
-		return gapOf(GapKind.files, what: "fcntl of the command {command}")
-	end 'fcntlCall'
+	// processCall answers the calls of the process's memory, its limits, its entropy, its id and its end.
+	function processCall(mutates self, mutates memory Memory, number Count, args Words) returns Option with SyscallOutcome
+		if number == linuxSysMmap then return Option.some(mmapCall(memory, args: args, limit: table.itemAt(limits, at: limitsOfAddressSpace)))
+		if number == linuxSysMunmap then return Option.some(munmapCall(memory, args: args))
+		if number == linuxSysMprotect then return Option.some(mprotectCall(memory, args: args))
+		if number == linuxSysMadvise then return Option.some(madviseCall(memory, args: args))
+		if number == linuxSysPrlimit64 then return Option.some(self.prlimitCall(memory, args: args))
+		if number == linuxSysGetrandom then return Option.some(self.randomCall(memory, args: args))
+		if number == linuxSysExitGroup then return Option.some(exitedWith(args))
+		if number == linuxSysGetpid then return Option.some(SyscallOutcome.returned(modelProcessId))
+		return Option.none
+	end 'processCall'
 
 	// prlimitCall is prlimit64(pid, resource, new, old) of the open files, the core file and the address space of the process.
 	function prlimitCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
@@ -227,16 +106,6 @@ type Kernel
 		return SyscallOutcome.returned(0)
 	end 'prlimitCall'
 
-	// affinityCall is sched_getaffinity(pid, size, mask): the one processor.
-	function affinityCall(mutates memory Memory, args Words) returns SyscallOutcome
-		let pid = argumentAt(args, at: 0)
-		let size = argumentAt(args, at: 1)
-		if pid != 0 and pid != modelProcessId then return failure(linuxEsrch)
-		if size < affinityBytes or size mod affinityBytes != 0 then return failure(linuxEinval)
-		try memory.storeWords(argumentAt(args, at: 2), words: [oneProcessor] as Words) otherwise return failure(linuxEfault)
-		return SyscallOutcome.returned(affinityBytes)
-	end 'affinityCall'
-
 	// randomCall is getrandom(buffer, count, flags): the bytes of the generator that the seed names, a word at a time, the
 	// lowest byte first.
 	function randomCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
@@ -255,112 +124,31 @@ type Kernel
 		try memory.writeBytes(argumentAt(args, at: 0), bytes: bytes) otherwise return failure(linuxEfault)
 		return SyscallOutcome.returned(count)
 	end 'randomCall'
-
-	// archPrctlCall is arch_prctl(code, address): ARCH_SET_FS makes the thread pointer, which fs addresses from.
-	function archPrctlCall(mutates self, args Words) returns SyscallOutcome
-		let code = argumentAt(args, at: 0)
-		if code != linuxArchSetFs then return gapOf(GapKind.unmodelled, what: "arch_prctl with the code {code}")
-		threadPointer = argumentAt(args, at: 1)
-		return SyscallOutcome.returned(0)
-	end 'archPrctlCall'
-
-	// sigaltstackCall is sigaltstack(new, old): the stack is recorded, as the process starts with none.
-	function sigaltstackCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
-		let given = argumentAt(args, at: 0)
-		let old = argumentAt(args, at: 1)
-		if old != 0 then try memory.storeWords(old + 0, words: stack.clone()) otherwise return failure(linuxEfault)
-		if given != 0 'set'
-			let words = try memory.loadWords(given, count: stackWords) otherwise return failure(linuxEfault)
-			stack = words
-		end 'set'
-		return SyscallOutcome.returned(0)
-	end 'sigaltstackCall'
-
-	// sigactionCall is rt_sigaction(signal, new, old, size): the action is recorded and never run.
-	function sigactionCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
-		let signal = argumentAt(args, at: 0)
-		let given = argumentAt(args, at: 1)
-		let old = argumentAt(args, at: 2)
-		if argumentAt(args, at: 3) != linuxSignalMaskBytes then return failure(linuxEinval)
-		let found = target.signalNumbered(signal, linuxSystem: true)
-		if not found.isSome() then return failure(linuxEinval)
-		if given != 0 and not found.unwrap().catchable() then return failure(linuxEinval)
-		if signal >= signalSlots then return failure(linuxEinval)
-		if old != 0 then try memory.storeWords(old, words: table.itemAt(actions, at: signal).words()) otherwise return failure(linuxEfault)
-		if given != 0 'set'
-			let words = try memory.loadWords(given, count: signalWords) otherwise return failure(linuxEfault)
-			table.setItemAt(actions, at: signal, value: SignalAction.ofWords(words))
-		end 'set'
-		return SyscallOutcome.returned(0)
-	end 'sigactionCall'
-
-	// sigprocmaskCall is rt_sigprocmask(how, new, old, size) of the one thread.
-	function sigprocmaskCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
-		let how = argumentAt(args, at: 0)
-		let given = argumentAt(args, at: 1)
-		let old = argumentAt(args, at: 2)
-		if argumentAt(args, at: 3) != linuxSignalMaskBytes then return failure(linuxEinval)
-		if given != 0 and how != linuxSigBlock and how != linuxSigUnblock and how != linuxSigSetMask then return failure(linuxEinval)
-		if old != 0 then try memory.storeWord(old, value: blocked, width: ir.RawWidth.width64) otherwise return failure(linuxEfault)
-		if given != 0 'set'
-			let mask = try memory.loadWord(given, width: ir.RawWidth.width64) otherwise return failure(linuxEfault)
-			if how == linuxSigBlock then blocked = blocked or mask
-			if how == linuxSigUnblock then blocked = blocked and not mask
-			if how == linuxSigSetMask then blocked = mask
-		end 'set'
-		return SyscallOutcome.returned(0)
-	end 'sigprocmaskCall'
-
-	function clockGettimeCall(mutates memory Memory, args Words) returns SyscallOutcome
-		let nanos = clock.reading(argumentAt(args, at: 0))
-		if not nanos.isSome() then return gapOf(GapKind.unmodelled, what: "clock_gettime of the clock {argumentAt(args, at: 0)}")
-		let now = nanos.unwrap()
-		try memory.storeWords(argumentAt(args, at: 1), words: [now / nanosPerSecond, now mod nanosPerSecond] as Words) otherwise return failure(linuxEfault)
-		return SyscallOutcome.returned(0)
-	end 'clockGettimeCall'
-
-	// nanosleepCall is nanosleep(timespec, remaining): the clock moves to the deadline and the sleep is whole.
-	function nanosleepCall(mutates self, mutates memory Memory, args Words) returns SyscallOutcome
-		let words = try memory.loadWords(argumentAt(args, at: 0), count: 2) otherwise return failure(linuxEfault)
-		let seconds = table.itemAt(words, at: 0)
-		let nanos = table.itemAt(words, at: 1)
-		if seconds > mostSeconds or nanos >= nanosPerSecond then return failure(linuxEinval)
-		let whole = try seconds * nanosPerSecond otherwise mostElapsedNanos
-		clock.advance(try whole + nanos otherwise mostElapsedNanos)
-		return SyscallOutcome.returned(0)
-	end 'nanosleepCall'
 end 'Kernel'
+
+// affinityCall is sched_getaffinity(pid, size, mask): the processors the process may run on.
+function affinityCall(mutates memory Memory, args Words, processors ProcessorCount) returns SyscallOutcome
+	let pid = argumentAt(args, at: 0)
+	let size = argumentAt(args, at: 1)
+	if pid != 0 and pid != modelProcessId then return failure(linuxEsrch)
+	if size < affinityBytes or size mod affinityBytes != 0 then return failure(linuxEinval)
+	var mask = 0 as Count
+	for processor in 0 upto processors as Count 'processors'
+		mask = mask or (1 as Count) shl processor as Count
+	end 'processors'
+	try memory.storeWords(argumentAt(args, at: 2), words: [mask] as Words) otherwise return failure(linuxEfault)
+	return SyscallOutcome.returned(affinityBytes)
+end 'affinityCall'
+
+// exitedWith is the end of the process with the status that a call of an exit gives.
+function exitedWith(args Words) returns SyscallOutcome
+	return SyscallOutcome.exited(argumentAt(args, at: 0) and exitStatusMask)
+end 'exitedWith'
 
 function smaller(a Count, b Count) returns Count
 	if a < b then return a
 	return b
 end 'smaller'
-
-// tgkillCall is tgkill(process id, thread id, signal) of the one thread: signal 0 asks whether it is there, and any other
-// is a signal that the model does not deliver, which ends the run.
-function tgkillCall(args Words) returns SyscallOutcome
-	let signal = argumentAt(args, at: 2)
-	if argumentAt(args, at: 0) != modelProcessId or argumentAt(args, at: 1) != modelProcessId then return failure(linuxEsrch)
-	if signal == noSignal then return SyscallOutcome.returned(0)
-	if not target.signalNumbered(signal, linuxSystem: true).isSome() then return failure(linuxEinval)
-	return SyscallOutcome.signalled(signal)
-end 'tgkillCall'
-
-// openatCall is openat(directory, path, flags, mode): the model has no files, so the path of a cgroup, which a program reads
-// for its CPU quota, is no such file, and any other is a gap.
-function openatCall(mutates memory Memory, args Words) returns SyscallOutcome
-	var bytes = ByteArray.create(0)
-	var at = argumentAt(args, at: 1)
-	while bytes.count() < pathBytes 'path'
-		let byte = try memory.loadWord(at, width: ir.RawWidth.width8) otherwise return failure(linuxEfault)
-		if byte == 0 then break 'path'
-		bytes.push(try byte as Byte otherwise panic("model: a byte that is past 255"))
-		at = ir.wrapAdd(at, b: 1)
-	end 'path'
-	let path = String.from(bytes)
-	if path.contains(cgroupName) then return failure(linuxEnoent)
-	return gapOf(GapKind.files, what: "openat of {path}")
-end 'openatCall'
 
 function callName(number Count) returns String
 	match linuxSyscallName(number) 'name'
@@ -370,12 +158,11 @@ function callName(number Count) returns String
 end 'callName'
 
 // gapKindOf is the kind of gap of a call that the kernel has no answer for: the calls that open, read or wait on files, sockets
-// and event queues are files, those that make or wait for another process are processes, the return from a handler is signals,
-// and any other, a thread's among them, is none that a directive names.
+// and polls are files, those that make or wait for another process are processes, and any other, a thread's among them, is
+// none that a directive names.
 function gapKindOf(number Count) returns GapKind
 	if isOneOf(number, calls: fileCalls()) then return GapKind.files
 	if isOneOf(number, calls: processCalls()) then return GapKind.processes
-	if number == linuxSysRtSigreturn then return GapKind.signals
 	return GapKind.unmodelled
 end 'gapKindOf'
 
@@ -384,9 +171,9 @@ function isOneOf(number Count, calls Words) returns bool
 end 'isOneOf'
 
 function fileCalls() returns Words
-	return [linuxSysRead, linuxSysClose, linuxSysFstat, linuxSysIoctl, linuxSysLseek, linuxSysPread64, linuxSysGetdents64, linuxSysOpenat, linuxSysNewfstatat, linuxSysStatx, linuxSysReadlinkat, linuxSysUtimensat, linuxSysUnlinkat, linuxSysRename, linuxSysMkdir, linuxSysGetcwd, linuxSysChdir, linuxSysDup3, linuxSysPipe2, linuxSysFcntl, linuxSysFsync, linuxSysFlock, linuxSysFtruncate, linuxSysLinkat, linuxSysRenameat2, linuxSysMsync, linuxSysSendfile, linuxSysEpollCreate1, linuxSysEpollCtl, linuxSysEpollWait, linuxSysEventfd2, linuxSysTimerfdCreate, linuxSysTimerfdSettime, linuxSysSignalfd4, linuxSysPpoll, linuxSysSocket, linuxSysSocketpair, linuxSysConnect, linuxSysAccept4, linuxSysSendto, linuxSysRecvfrom, linuxSysSendmsg, linuxSysShutdown, linuxSysBind, linuxSysListen, linuxSysGetsockname, linuxSysGetpeername, linuxSysSetsockopt, linuxSysGetsockopt] as Words
+	return [linuxSysRead, linuxSysClose, linuxSysFstat, linuxSysIoctl, linuxSysLseek, linuxSysPread64, linuxSysGetdents64, linuxSysOpenat, linuxSysNewfstatat, linuxSysStatx, linuxSysReadlinkat, linuxSysUtimensat, linuxSysUnlinkat, linuxSysRename, linuxSysMkdir, linuxSysGetcwd, linuxSysChdir, linuxSysDup3, linuxSysPipe2, linuxSysFcntl, linuxSysFsync, linuxSysFlock, linuxSysFtruncate, linuxSysLinkat, linuxSysRenameat2, linuxSysMsync, linuxSysSendfile, linuxSysSignalfd4, linuxSysPpoll, linuxSysSocket, linuxSysSocketpair, linuxSysConnect, linuxSysAccept4, linuxSysSendto, linuxSysRecvfrom, linuxSysSendmsg, linuxSysShutdown, linuxSysBind, linuxSysListen, linuxSysGetsockname, linuxSysGetpeername, linuxSysSetsockopt, linuxSysGetsockopt] as Words
 end 'fileCalls'
 
 function processCalls() returns Words
-	return [linuxSysClone, linuxSysExecve, linuxSysWait4, linuxSysWaitid, linuxSysKill, linuxSysPtrace, linuxSysProcessVmReadv, linuxSysSetpgid, linuxSysSetsid, linuxSysPrctl, linuxSysGetpriority, linuxSysSetpriority, linuxSysSchedSetaffinity, linuxSysPidfdOpen, linuxSysPidfdSendSignal] as Words
+	return [linuxSysExecve, linuxSysWait4, linuxSysWaitid, linuxSysPtrace, linuxSysProcessVmReadv, linuxSysSetpgid, linuxSysSetsid, linuxSysPrctl, linuxSysSchedSetaffinity, linuxSysPidfdOpen, linuxSysPidfdSendSignal] as Words
 end 'processCalls'

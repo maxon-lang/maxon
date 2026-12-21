@@ -1,0 +1,62 @@
+// A processor whose status reads as running names, in its thread word read after the status, the thread that holds it, which the
+// monitor asks to stop (preemptOne), up to the last store of a green thread's entry to a blocking call (enterBlocking): a processor
+// read as running with no thread there is an ask of the monitor's lost. One green thread enters and leaves a blocking call in a
+// loop, and the enter-blocking hold (testHoldEnterBlocking) holds it just before its status store, while main reads, as the monitor
+// does, the status and then the thread word of the processor the looper holds. Main reads from another processor, never leaving
+// its thread during a look, and the hold holds no other green thread, since none but the looper enters a call meanwhile.
+// with: runtime/rounds
+//> every processor that read as running named its thread
+
+let testLooks = 100 as Count
+
+// The record the two share: the flag that ends the looper and the context of the thread that runs it.
+let testFlagOffset = 0 as Count
+
+let testContextOffset = 8 as Count
+
+let testRecordBytes = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	if procCount(scheduler) >= 2 'held'
+		testHoldsChange(scheduler, clear: everyHold, add: testHoldEnterBlocking or testHoldNoPreempt)
+		let shared = alloc(testRecordBytes)
+		__Raw.storeRelease(shared, offset: testFlagOffset, value: unset)
+		__Raw.storeRelease(shared, offset: testContextOffset, value: noThread)
+		let looper = greenSpawn(__Raw.codeAddress("testLooper"))
+		greenSetArgument(looper, index: 0, value: shared)
+		greenReady(looper)
+		for _ in 0 upto testLooks 'looks'
+			testLook(scheduler, shared: shared)
+		end 'looks'
+		__Raw.storeRelease(shared, offset: testFlagOffset, value: set)
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+		_ = greenAwait(looper)
+		free(shared)
+	end 'held'
+	write(standardOutputStream, text: "every processor that read as running named its thread\n")
+	return 0
+end 'main'
+
+// testLook sleeps on the holds' wake until the looper is held in enterBlocking, reads the status and then the thread word of its
+// processor, and lets it go on.
+function testLook(scheduler Count, shared Count)
+	sleepUntil(scheduler, record: scheduler, offset: schedTestHoldsOffset, bits: testEnterBlockingHeld, value: testEnterBlockingHeld)
+	let context = __Raw.loadAcquire(shared, offset: testContextOffset)
+	let proc = __Raw.loadAcquire(context, offset: contextProcOffset)
+	let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
+	let thread = __Raw.loadAcquire(proc, offset: procThreadOffset)
+	if status != procRunning then panic("a processor whose green thread was held before its call read as {status}, not running")
+	if thread != context then panic("a processor that read as running named thread {thread}, not {context}")
+	testHoldsChange(scheduler, clear: testEnterBlockingHeld, add: 0)
+end 'testLook'
+
+function testLooper(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	while __Raw.loadAcquire(shared, offset: testFlagOffset) == unset 'calls'
+		__Raw.storeRelease(shared, offset: testContextOffset, value: __Raw.threadContext())
+		enterBlocking()
+		exitBlocking()
+	end 'calls'
+	return 0
+end 'testLooper'

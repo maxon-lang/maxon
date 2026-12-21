@@ -441,7 +441,7 @@ test 'every lane is chosen by its own flag, and the lane with no flag by none'
 			if not chosen.isSome() or chosen.unwrap() != lane then panic("fuzz: the flag {lane.flag().unwrap()} does not choose its lane")
 		end 'flagged'
 	end 'lanes'
-	if flagged != 5 then panic("fuzz: {flagged} lanes have a flag, not 5")
+	if flagged != 6 then panic("fuzz: {flagged} lanes have a flag, not 6")
 	if laneOfFlag(commandline.fuzzNativeFlag).isSome() then panic("fuzz: --native chooses a lane")
 end 'every lane is chosen by its own flag, and the lane with no flag by none'
 
@@ -490,3 +490,90 @@ test 'the ownership lane is chosen by its flag, runs natively and sanitized, and
 	if not chosen.isSome() or chosen.unwrap() != FuzzLane.ownership then panic("fuzz: --ownership does not choose the ownership lane")
 	if FuzzLane.ownership.libraryFile() != ownershipLibraryFileName then panic("fuzz: the ownership lane's library is not {ownershipLibraryFileName}")
 end 'the ownership lane is chosen by its flag, runs natively and sanitized, and is one lane of a run'
+
+test 'the scheduler lane is chosen by its flag, takes its default seeds and is one lane of a run'
+	let chosen = laneOfFlag(commandline.fuzzSchedulerFlag)
+	if not chosen.isSome() or chosen.unwrap() != FuzzLane.scheduler then panic("fuzz: --scheduler does not choose the scheduler lane")
+	if readRefused(["fuzz", commandline.fuzzSchedulerFlag, "{commandline.fuzzSeedFlag}0"], sanitizes: false) then panic("fuzz: --scheduler with a seed is refused")
+	if not readRefused(["fuzz", commandline.fuzzSchedulerFlag, commandline.fuzzOwnershipFlag], sanitizes: false) then panic("fuzz: --scheduler --ownership is read as a run")
+	var process = TestProcess.start()
+	let read = try readFuzzOptions(["fuzz", commandline.fuzzSchedulerFlag], given: process.options(checkoutHome())) otherwise panic("fuzz: reading the flags writes no output")
+	process.ended()
+	if not read.isSome() or read.unwrap().count != defaultSchedulerSeeds then panic("fuzz: --scheduler alone does not take {defaultSchedulerSeeds} seeds")
+end 'the scheduler lane is chosen by its flag, takes its default seeds and is one lane of a run'
+
+test 'the scheduler lane refuses --native, --sanitize and --dump, each refusal naming what to leave out'
+	if not readRefused(["fuzz", commandline.fuzzSchedulerFlag, commandline.fuzzNativeFlag], sanitizes: false) then panic("fuzz: --scheduler --native is read as a run")
+	if not readRefused(["fuzz", commandline.fuzzSchedulerFlag], sanitizes: true) then panic("fuzz: --scheduler --sanitize is read as a run")
+	if not readRefused(["fuzz", commandline.fuzzSchedulerFlag, commandline.fuzzNativeFlag], sanitizes: true) then panic("fuzz: --scheduler --native --sanitize is read as a run")
+	if not readRefused(["fuzz", commandline.fuzzSchedulerFlag, commandline.fuzzDumpFlag], sanitizes: false) then panic("fuzz: --scheduler --dump is read as a run")
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	process.ended()
+	options.lane = FuzzLane.scheduler
+	options.native = true
+	let native = options.refusal()
+	if not native.isSome() or not native.unwrap().contains("run it without {commandline.fuzzNativeFlag}") then panic("fuzz: the refusal of --native in the scheduler lane does not name the fix")
+	options.native = false
+	options.sanitizes = true
+	let sanitized = options.refusal()
+	if not sanitized.isSome() then panic("fuzz: --sanitize is not refused in the scheduler lane")
+	let sanitizedWhy = sanitized.unwrap()
+	if not sanitizedWhy.contains("run it without {commandline.sanitizeFlag}") or sanitizedWhy.contains("give it too") then panic("fuzz: the refusal of --sanitize in the scheduler lane does not name the fix")
+	options.sanitizes = false
+	options.dump = true
+	let dumped = options.refusal()
+	if not dumped.isSome() or not dumped.unwrap().contains(commandline.fuzzSchedulerFlag) then panic("fuzz: the refusal of --dump in the scheduler lane does not name the lane")
+end 'the scheduler lane refuses --native, --sanitize and --dump, each refusal naming what to leave out'
+
+test 'a failing seed of the scheduler lane is one line with its seed, harness, end, search and the command that replays it'
+	let path = "tests/runtime/scheduler.maxon"
+	let search = model.Schedule.searched(100).text(interp.seedOf(7))
+	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
+	let replay = modelReplayCommand(path, pins: pins, seed: Option.some(7 as Count))
+	let line = schedulerFailureLine(7, harness: "scheduler", kind: ModelVerdictKind.failed, ended: "the hang oracle\nfailed", schedule: search, replay: replay, runtimeNote: "")
+	let wanted = "seed 7: scheduler: failure: the hang oracle failed; {search}; replay: {pins.reportLine()} maxon --hash-env interp --model=x64-linux --seed=7 {path}"
+	if line != wanted then panic("fuzz: the line of a failing seed is {line}")
+	if not search.contains("processors") or not search.contains("knobs on") then panic("fuzz: the search of a seed does not name its processors and knobs: {search}")
+	let gap = schedulerFailureLine(8, harness: "green-events", kind: ModelVerdictKind.gapped, ended: "a gap of unmodelled", schedule: search, replay: replay, runtimeNote: "")
+	if not gap.startsWith("seed 8: green-events: gap: ") then panic("fuzz: the line of a gap is {gap}")
+	let ending = model.ModelEnd.found(interp.OracleFailure.make(interp.Oracle.livelock, found: "more than 100 steps, the last in runtime::retake, block 5"))
+	let note = "; runtime/ differs from HEAD (runtime digest 0123456789abcdef)"
+	let livelock = schedulerFailureLine(3, harness: "scheduler", kind: ModelVerdictKind.failed, ended: ending.text(), schedule: search, replay: modelReplayCommand(path, pins: pins, seed: Option.some(3 as Count)), runtimeNote: note)
+	let livelockWanted = "seed 3: scheduler: failure: the livelock oracle failed: more than 100 steps, the last in runtime::retake, block 5; {search}; replay: {pins.reportLine()} maxon --hash-env interp --model=x64-linux --seed=3 {path}{note}"
+	if livelock != livelockWanted then panic("fuzz: the line of a livelock is {livelock}")
+end 'a failing seed of the scheduler lane is one line with its seed, harness, end, search and the command that replays it'
+
+test 'the tally of a harness counts a gap apart from a failure, fails for either and says the mean and largest steps and the mean milliseconds of a run'
+	var tally = HarnessTally.new()
+	if tally.failed() then panic("fuzz: a harness with no runs failed")
+	tally.add(ModelVerdictKind.passed, steps: 100, nanos: 1000000)
+	tally.add(ModelVerdictKind.passed, steps: 100, nanos: 1000000)
+	if tally.failed() then panic("fuzz: a harness whose runs passed failed")
+	tally.add(ModelVerdictKind.gapped, steps: 100, nanos: 2000000)
+	if tally.gaps != 1 or tally.failures != 0 or not tally.failed() then panic("fuzz: a gap is counted as a failure or does not fail the harness")
+	tally.add(ModelVerdictKind.failed, steps: 100, nanos: 2000000)
+	if tally.gaps != 1 or tally.failures != 1 then panic("fuzz: a failure is counted as a gap")
+	let summary = tally.summary("scheduler", limit: 400)
+	if summary != "scheduler: 4 runs, 1 failures, 1 gaps, mean 100 steps (largest 100 of the limit 400) and 1.5 ms per run" then panic("fuzz: the summary of a harness is {summary}")
+	tally.add(ModelVerdictKind.passed, steps: 250, nanos: 1500000)
+	tally.add(ModelVerdictKind.passed, steps: 7, nanos: 1500000)
+	if tally.largestSteps != 250 then panic("fuzz: the largest run of a harness is {tally.largestSteps}")
+end 'the tally of a harness counts a gap apart from a failure, fails for either and says the mean and largest steps and the mean milliseconds of a run'
+
+test 'the limit of a run of a harness of the scheduler lane is its largest baseline run times the multiple, and any other test has the flat bound'
+	let rows = schedulerHarnesses()
+	let take = "a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one"
+	var named = ast.StringList.create(0)
+	for row in rows 'rows'
+		named.push(row.name.clone())
+		if row.largestSteps == 0 or row.stepLimit() != row.largestSteps * livelockMultiple then panic("fuzz: the limit of {row.name} is {row.stepLimit()}, not {livelockMultiple} times {row.largestSteps}")
+		let path = harnessPath("tests", name: row.name)
+		if harnessStepLimit(path) != row.stepLimit() then panic("fuzz: the run of {path} has the limit {harnessStepLimit(path)}, not its harness's {row.stepLimit()}")
+		if harnessStepLimit("/elsewhere/checkout/{path}") != row.stepLimit() then panic("fuzz: the limit of {row.name} depends on the directories above the corpus")
+	end 'rows'
+	if not named.contains(take) then panic("fuzz: the lane does not run the take test")
+	if not named.contains("green-timers") or not named.contains("scheduler") or not named.contains("green-events") then panic("fuzz: the lane lost one of its first harnesses")
+	if harnessStepLimit("tests/runtime/green-events-pipe.maxon") != model.stepBound then panic("fuzz: a test of the runtime that is no harness has no flat bound")
+	if harnessStepLimit("tests/run/scheduler.maxon") != model.stepBound then panic("fuzz: a test outside tests/runtime named as a harness has its limit")
+end 'the limit of a run of a harness of the scheduler lane is its largest baseline run times the multiple, and any other test has the flat bound'

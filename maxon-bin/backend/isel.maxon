@@ -551,6 +551,7 @@ export type Selector
 			value or
 			subject or
 			operandsFrom or
+			operand or
 			firstWord or
 			subjectWord or
 			failureSite or
@@ -580,6 +581,7 @@ export type Selector
 			value then self.passValue(inputs.valueOf())
 			subject then self.passWord(inputs.subjectOf())
 			operandsFrom(first) then self.passOperands(f, operands: inputs.operandsOf(), first: first)
+			operand(at) then self.passOperand(f, operands: inputs.operandsOf(), at: at)
 			firstWord then self.passWord(inputs.valueOf().firstWord())
 			subjectValue then self.addArg(boxValue.clone().unwrap(), float: ir.isFloatAt(inputs.operandsOf().floats, place: 0))
 			subjectWord then self.passWord(self.load(inputs.subjectOf(), disp: imm32Of(ifaceWordOffset)))
@@ -619,6 +621,11 @@ export type Selector
 		let count = try operands.count - first otherwise panic("backend: a call passes fewer operands than its callee reads")
 		self.addArgs(f, start: start, count: count, floats: operands.floats, first: first)
 	end 'passOperands'
+
+	// passOperand passes the call's operand at index, with its floats mask.
+	function passOperand(mutates self, f ir.IrFunction, operands OperandRun, at Count)
+		self.addArgs(f, start: try operands.start + at otherwise panic("backend: an argument past the pool"), count: 1, floats: operands.floats, first: at)
+	end 'passOperand'
 
 	// callRoutine calls the drop or copy routine of the type ty with value (typeRoutineCall). The routine is generated once for the
 	// program, after every module, from the list each unit keeps of the ones it asked for.
@@ -1546,12 +1553,16 @@ end 'emitCall'
 
 // CallInputs are what the selector makes the arguments of a lowered call from at the instruction it selects (LoweredCall): the
 // bytes of the box it allocates, the value it drops or copies, the interface value it is made for, or the run of the IR's
-// operands a call of a closure passes and the closure. A call reads only those its arguments name.
+// operands a call of a closure passes and the closure; the record of the service a behaviour's record is for, with the bytes
+// of the record. A call reads only those its arguments name.
 union CallInputs
 	box(bytes Count)
 	value(passed PassedValue)
 	subject(held MReg)
+	behaviour(held MReg, bytes Count)
+	nothing
 	call(operands OperandRun, closure MReg)
+	operands(run OperandRun)
 	failure(site String, message String)
 
 	function failureOf() returns FailureTexts
@@ -1564,6 +1575,7 @@ union CallInputs
 	function bytesOf() returns Count
 		return match self 'inputs'
 			box(bytes) gives bytes
+			behaviour(_, bytes) gives bytes
 			default panic("backend: a lowered call passes the bytes of a box its instruction does not allocate")
 		end 'inputs'
 	end 'bytesOf'
@@ -1579,6 +1591,7 @@ union CallInputs
 		return match self 'inputs'
 			subject(held) gives held
 			call(_, closure) gives closure
+			behaviour(held, _) gives held
 			default panic("backend: a lowered call is made for a value its instruction does not have")
 		end 'inputs'
 	end 'subjectOf'
@@ -1586,6 +1599,7 @@ union CallInputs
 	function operandsOf() returns OperandRun
 		return match self 'inputs'
 			call(operands, _) gives operands.clone()
+			operands(run) gives run.clone()
 			default panic("backend: a lowered call passes operands where its instruction has none")
 		end 'inputs'
 	end 'operandsOf'
@@ -1654,10 +1668,7 @@ function emitCallWitness(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.callLowered(call, f: fn, inputs: CallInputs.call(operands, closure: iface))
 	sel.takeResult(ins.dst, float: ir.callReturnsFloat(ins))
 	sel.takeError(ir.callWitnessErrReg(ins))
-	if call.frees 'consumed'
-		sel.addArg(iface, float: false)
-		sel.callSymbol(ir.rtSymbol(ir.Rt.rtFree))
-	end 'consumed'
+	if call.frees then sel.callLowered(freeBoxCall(), f: fn, inputs: CallInputs.subject(iface))
 end 'emitCallWitness'
 
 // emitIsType calls the entry of the table that names the type of the value the box holds, and compares what it gives
@@ -1694,8 +1705,8 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		boxWord(offset) then emitBoxWord(sel, fn: fn, ins: ins, offset: offset)
 		serviceEnding then emitServiceEnding(sel, fn: fn, ins: ins)
 		freeze then emitFreeze(sel, fn: fn, ins: ins)
-		boxReply then emitBoxReply(sel, fn: fn, ins: ins)
-		boxedString then emitBoxedString(sel, fn: fn, ins: ins)
+		boxReply(call) then emitBoxReply(sel, fn: fn, ins: ins, call: call)
+		boxedString(call) then emitBoxedString(sel, fn: fn, ins: ins, call: call)
 		failing(failure) then emitFailingCall(sel, fn: fn, ins: ins, failure: failure)
 		entry then sel.callWords(fn, symbol: ir.rtSymbol(ir.callRuntimeSymbol(ins)), start: start, count: ir.callRuntimeArgsCount(ins), dst: ins.dst)
 		writeWord(width) then emitWriteWord(sel, fn: fn, ins: ins, width: width)
@@ -1734,27 +1745,22 @@ function emitFreeze(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.storeSecondWord(fn, value: value, holder: ins.dst, offset: frozenSecondWordAt())
 end 'emitFreeze'
 
-// emitBoxReply passes a reply's String in a box of its words.
-function emitBoxReply(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let symbol = ir.callRuntimeSymbol(ins)
+// emitBoxReply passes a reply's String in a box of its words, which the call is made for.
+function emitBoxReply(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, call LoweredCall)
 	let start = ir.callRuntimeArgsStart(ins)
 	let box = sel.newTemp()
 	sel.allocBox(fn, dst: box, bytes: stringValueBytes, kind: ir.recordBoxKind, ty: ast.noType)
 	sel.storeString(box, disp: imm32Of(stringBytesOffset), r: fn.argAt(table.successor(start)))
-	sel.addArg(argAt(fn, start: start, index: 0), float: false)
-	sel.addArg(box, float: false)
-	if symbol == ir.Rt.rtReplyGive then sel.addValue(fn.argAt(try start + 2 otherwise panic("backend: an argument past the pool")), float: false)
-	sel.callSymbol(ir.rtSymbol(symbol))
+	sel.callLowered(call, f: fn, inputs: CallInputs.call(OperandRun.make(start, count: ir.callRuntimeArgsCount(ins), floats: 0 as ir.FloatMask), closure: box))
 end 'emitBoxReply'
 
 // emitBoxedString takes a String the entry gives in a box of its words, and frees the box.
-function emitBoxedString(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	sel.addWords(fn, start: ir.callRuntimeArgsStart(ins), count: ir.callRuntimeArgsCount(ins))
-	sel.callSymbol(ir.rtSymbol(ir.callRuntimeSymbol(ins)))
+function emitBoxedString(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, call LoweredCall)
+	let operands = OperandRun.make(ir.callRuntimeArgsStart(ins), count: ir.callRuntimeArgsCount(ins), floats: 0 as ir.FloatMask)
+	sel.callLowered(call, f: fn, inputs: CallInputs.operands(operands))
 	let box = sel.returned()
 	sel.loadString(ins.dst, base: box, disp: imm32Of(stringBytesOffset))
-	sel.addArg(box, float: false)
-	sel.callSymbol(ir.rtSymbol(ir.Rt.rtFree))
+	sel.callLowered(freeBoxCall(), f: fn, inputs: CallInputs.subject(box))
 end 'emitBoxedString'
 
 // emitFailingCall is the panic of a checked entry that is not written in place.
@@ -1974,50 +1980,27 @@ function emitBox(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.fillBox(fn, box: box, stores: ifaceStores(ir.boxTable(fn, x: ins).symbol), values: [ir.boxValue(ins)] as ir.RegList)
 end 'emitBox'
 
-// emitWhen makes a message's behaviour record and hands it to the runtime's acquire: the thunk of its body, and then, after
-// the request slot that the acquire fills in, the record of the
-// service and the captures, a word each. The record holds the behaviour's captures from here on, and the runtime adds the
-// behaviour's own hold on the service.
+// emitWhen makes a message's behaviour record as whenLowering says, and hands it to the runtime's acquire where the message
+// is not posted. The service is the record of the service table that its handle names, which the IR gave (rt.service.record).
 function emitWhen(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let index = ir.whenBody(fn, x: ins)
-	let captures = ir.whenCapturesCount(ins)
-	let params = table.successor(captures)
-	if fn.bodyAt(index).paramCount != params or fn.bodyAt(index).serviceType == ast.noType 'shape'
-		panic("backend: a behaviour's body does not take its service's state and its captures, which its thunk passes it")
-	end 'shape'
-	let start = behaviourWordsOffset()
-	let first = ir.whenCapturesStart(ins)
-	// The service is the record of the service table that its handle names, which the IR gave (rt.service.record).
-	let svc = vregOf(ir.whenServiceRecord(fn, x: ins))
-	let slots = try 1 + valueWords(fn, first: first, count: captures) otherwise panic("backend: a behaviour past memory")
-	let bytes = try start + slots * wordBytes otherwise panic("backend: a behaviour past memory")
-	let posted = ins.dst != ir.noReg
+	let lowering = whenLowering(fn, ins: ins, symbol: sel.fnSymbol)
+	// The room of a posted message's record is the service's to give: the record of its last delivery that has finished,
+	// which the thunk parked (rt.service.postedPark) with the size postedRecordBytes gives it, or a new box. Of a message
+	// that is not posted it is the runtime's scaffolding, which the counters leave out (runtime/heap.maxon, the uncounted
+	// doors), as maxon's behaviour slab is outside its process totals; its thunk frees it through the same door.
 	var record as MReg
-	if posted 'given'
+	if lowering.posted() 'given'
 		record = vregOf(ins.dst)
-		// The room of a posted message's record is the service's to give: the record of its last delivery that has finished,
-		// which the thunk parked (rt.service.postedPark) with the size postedRecordBytes gives it, or a new box.
-		sel.addArg(svc, float: false)
-		let size = sel.constant(try bytes as FullRangeInt otherwise panic("backend: a box past memory"))
-		sel.addArg(size, float: false)
-		sel.callSymbol(ir.rtSymbol(ir.Rt.rtServicePostedTake))
-		sel.copy(record, src: physOfNumber(internalResultOf(sel.arch)))
 	end 'given' else 'temp'
-		// A behaviour's record is the runtime's scaffolding, which the counters leave out (runtime/heap.maxon, the uncounted
-		// doors), as maxon's behaviour slab is outside its process totals; its thunk frees it through the same door.
 		record = sel.newTemp()
-		sel.allocUncounted(fn, dst: record, bytes: bytes)
 	end 'temp'
-	let thunk = sel.address(thunkSymbol(bodySymbol(sel.fnSymbol, index: index)))
-	sel.store(record, disp: imm32Of(behaviourRunOffset), src: thunk)
-	sel.store(record, disp: imm32Of(start), src: svc)
-	storeValues(sel, fn: fn, record: record, first: first, count: captures, at: try start + wordBytes otherwise panic("backend: a behaviour past memory"))
-	if posted 'posted'
-		// The record of a posted message is the runtime's to queue later.
-		return
-	end 'posted'
-	sel.addArg(record, float: false)
-	sel.callSymbol(ir.rtSymbol(ir.Rt.rtServiceAcquire))
+	sel.callLowered(lowering.record, f: fn, inputs: CallInputs.behaviour(vregOf(lowering.serviceRecord), bytes: lowering.bytes))
+	sel.copy(record, src: physOfNumber(internalResultOf(sel.arch)))
+	sel.fillBox(fn, box: record, stores: lowering.stores, values: lowering.values)
+	match lowering.acquire 'acquire'
+		some(call) then sel.callLowered(call, f: fn, inputs: CallInputs.subject(record))
+		none then return
+	end 'acquire'
 end 'emitWhen'
 
 // emitUnexpandedLazy is the selection of a call's lazy argument, a lazy parameter's read or its release, which the
@@ -2026,34 +2009,27 @@ function emitUnexpandedLazy(mutates sel Selector, fn ir.IrFunction, ins ir.Instr
 	panic("backend: {fn.name} holds a {ins.op.name} that the expansion of lazy calls left")
 end 'emitUnexpandedLazy'
 
-// emitAsync starts a coroutine: the runtime makes its green thread with the address of the thunk of the function, the
-// arguments are written where the coroutine holds them (CoroutineArgs), and the runtime then queues it in the caller's
-// strand, publishing it last as maxon's __gt_ready does. The promise is the green thread.
+// emitAsync starts a coroutine as asyncLowering says. The promise is the green thread.
 function emitAsync(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let callee = ir.asyncCallee(fn, x: ins)
-	let start = ir.asyncArgsStart(ins)
-	let count = ir.asyncArgsCount(ins)
 	let words = try sel.asyncWords.get(callee as Count) otherwise panic("backend: an async call that prepare did not count")
-	if valueWords(fn, first: start, count: count) != words 'words'
+	if valueWords(fn, first: ir.asyncArgsStart(ins), count: ir.asyncArgsCount(ins)) != words 'words'
 		panic("backend: an async call of {sel.calleeSymbol(callee)} passes other words than its coroutine takes")
 	end 'words'
-	let args = CoroutineArgs.of(words)
-	let thunk = sel.address(asyncThunkSymbol(sel.calleeSymbol(callee), owns: ir.asyncOwnsMask(ins)))
-	sel.addArg(thunk, float: false)
-	sel.callSymbol(ir.rtSymbol(ir.Rt.rtAsyncNew))
+	let lowering = asyncLowering(fn, ins: ins, callee: sel.calleeSymbol(callee))
+	sel.callLowered(lowering.create, f: fn, inputs: CallInputs.nothing)
 	sel.takeResult(ins.dst, float: false)
 	let g = vregOf(ins.dst)
 	var record = g
-	if args.imaged 'image'
-		// The image is the runtime's scaffolding, as a behaviour's record is (emitWhen), and the thunk frees it through the
-		// same door; its address is in the green thread before the start publishes it.
+	if lowering.image.isSome() 'image'
+		let image = lowering.image.clone().unwrap()
 		record = sel.newTemp()
-		sel.allocUncounted(fn, dst: record, bytes: args.imageBytes())
-		sel.store(g, disp: imm32Of(args.imageAt()), src: record)
+		sel.callLowered(image.alloc, f: fn, inputs: CallInputs.box(image.bytes))
+		sel.copy(record, src: physOfNumber(internalResultOf(sel.arch)))
+		sel.store(g, disp: imm32Of(image.at), src: record)
 	end 'image'
-	storeValues(sel, fn: fn, record: record, first: start, count: count, at: args.firstAt())
-	sel.addArg(g, float: false)
-	sel.callSymbol(ir.rtSymbol(ir.Rt.rtAsyncStart))
+	sel.fillBox(fn, box: record, stores: lowering.stores, values: lowering.values)
+	sel.callLowered(lowering.start, f: fn, inputs: CallInputs.subject(g))
 end 'emitAsync'
 
 // valueWords is how many words the count arguments from first of fn's pool hold.
@@ -2064,16 +2040,6 @@ function valueWords(fn ir.IrFunction, first Count, count Count) returns Count
 	end 'args'
 	return words
 end 'valueWords'
-
-// storeValues stores the count arguments from first of fn's pool into the record from its offset at, each after the last.
-function storeValues(mutates sel Selector, fn ir.IrFunction, record MReg, first Count, count Count, at Count)
-	var disp = at
-	for i in 0 upto count 'args'
-		let r = fn.argAt(try first + i otherwise panic("backend: an argument past the pool"))
-		sel.storeValue(record, disp: imm32Of(disp), r: r, f: fn)
-		disp = try disp + valueWordsOf(fn, r: r) * wordBytes otherwise panic("backend: a record past memory")
-	end 'args'
-end 'storeValues'
 
 // asyncThunkSymbol is the link name of the thunk a coroutine of the function with the link name callee runs, which owns the
 // arguments whose places owns names (ir.asyncOwnsMask) besides what the function consumes. It starts with a word and a

@@ -1,0 +1,356 @@
+// The code of the backend's that a signal's delivery runs, each written once here as the model runs it, step by step as the
+// native code does: the actions of the runtime's signals (rt.fault, rt.preemptHandler, rt.dumpHandler, rt.interruptHandler),
+// rt.sigreturn, their restorer, and rt.asyncPreempt, where a green thread that the monitor stopped goes on. As in
+// intrinsics.maxon, a call such code makes returns to an address past its start by the step it goes on from, and what the code
+// needs after the call is in the model's memory and registers.
+
+// The step of a handler that a call it made returns to, and rt.fault's second, after rt.fatalEnd.
+let handlerCallReturned = 1 as Count
+
+let faultEndReturned = 2 as Count
+
+// The registers of the System V convention by which the kernel calls a handler that a handler's code reads.
+function handlerSignal(m Machine) returns Count
+	return m.thread.regs.word(handlerArg(handlerSignalArg))
+end 'handlerSignal'
+
+function handlerInfo(m Machine) returns Count
+	return m.thread.regs.word(handlerArg(handlerInfoArg))
+end 'handlerInfo'
+
+function handlerContext(m Machine) returns Count
+	return m.thread.regs.word(handlerArg(handlerContextArg))
+end 'handlerContext'
+
+// runHandlerCode runs a step of the code of a signal's delivery, which symbol names, and is false where symbol is other code.
+function runHandlerCode(mutates m Machine, symbol String, step Count, start Count) returns bool
+	if symbol == ir.rtSymbol(ir.Rt.rtSigreturn) 'sigreturn'
+		_ = m.syscall(linuxSysRtSigreturn, args: Words.create(0))
+		return true
+	end 'sigreturn'
+	if symbol == backend.faultSymbol 'fault'
+		faultHandler(m, step: step, start: start)
+		return true
+	end 'fault'
+	if symbol == ir.rtSymbol(ir.Rt.rtPreemptHandler) 'preempt'
+		preemptHandler(m, step: step, start: start)
+		return true
+	end 'preempt'
+	if symbol == backend.dumpSymbol() 'dump'
+		dumpHandler(m, step: step, start: start)
+		return true
+	end 'dump'
+	if symbol == backend.interruptSymbol() 'interrupt'
+		interruptHandler(m, step: step)
+		return true
+	end 'interrupt'
+	if symbol == ir.rtSymbol(ir.Rt.rtAsyncPreempt) 'async'
+		asyncPreempt(m, step: step, start: start)
+		return true
+	end 'async'
+	return false
+end 'runHandlerCode'
+
+// callCodeAt calls the code whose address the word at offset of a record names, with a word in the first argument's register,
+// returning to the step returned of code that starts at start.
+function callCodeAt(mutates m Machine, record Count, offset Count, first Count, start Count, returned Count)
+	m.thread.regs.setWord(argNumber(0), value: first)
+	let code = m.loadWord(ir.wrapAdd(record, b: offset))
+	m.push(ir.wrapAdd(start, b: returned))
+	m.thread.pc = code
+end 'callCodeAt'
+
+// handlerSteps is a handler that calls code and returns once it has: a step past those is no step of it.
+function handlerReturned(mutates m Machine, symbol String, step Count)
+	if step != handlerCallReturned 'inside'
+		m.gap(GapKind.unmodelled, what: "a jump into {symbol} past its steps")
+		return
+	end 'inside'
+	m.returnFrom()
+end 'handlerReturned'
+
+// preemptHandler is rt.preemptHandler: on a thread with no context it returns at once; on any other it calls the code that
+// contextSignalCodeOffset of the context names with the signal's context.
+function preemptHandler(mutates m Machine, step Count, start Count)
+	if step != stubStart 'returned'
+		handlerReturned(m, symbol: ir.rtSymbol(ir.Rt.rtPreemptHandler), step: step)
+		return
+	end 'returned'
+	let signalContext = handlerContext(m)
+	let context = m.threadContext()
+	if context == 0 'contextless'
+		m.returnFrom()
+		return
+	end 'contextless'
+	callCodeAt(m, record: context, offset: contextSignalCodeOffset, first: signalContext, start: start, returned: handlerCallReturned)
+end 'preemptHandler'
+
+// schedulerOfMain is rt.mainContext's scheduler, the record the handlers that may run on any thread reach the runtime through.
+function schedulerOfMain(mutates m Machine) returns Count
+	let main = m.resolve(ir.rtSymbol(ir.Rt.rtMainContext))
+	return m.loadWord(ir.wrapAdd(main, b: contextSchedulerOffset))
+end 'schedulerOfMain'
+
+// dumpHandler is rt.dumpHandler: it calls the code that the scheduler's schedDumpCodeOffset names with the signal's context and
+// the scheduler.
+function dumpHandler(mutates m Machine, step Count, start Count)
+	if step != stubStart 'returned'
+		handlerReturned(m, symbol: backend.dumpSymbol(), step: step)
+		return
+	end 'returned'
+	let scheduler = schedulerOfMain(m)
+	m.thread.regs.setWord(argNumber(1), value: scheduler)
+	callCodeAt(m, record: scheduler, offset: schedDumpCodeOffset, first: handlerContext(m), start: start, returned: handlerCallReturned)
+end 'dumpHandler'
+
+// interruptHandler is rt.interruptHandler: where the hub is made and the signal has a word in it, it stores pendingStored in the
+// signal's word and writes a word of it to the hub's eventfd from the stack, and returns.
+function interruptHandler(mutates m Machine, step Count)
+	if step != stubStart 'inside'
+		m.gap(GapKind.unmodelled, what: "a jump into {backend.interruptSymbol()} past its start")
+		return
+	end 'inside'
+	let scheduler = schedulerOfMain(m)
+	let hub = m.loadWord(ir.wrapAdd(scheduler, b: schedInterruptsOffset))
+	let signal = handlerSignal(m)
+	if hub > backend.hubUnmade and signal < interruptSignalLimit 'pending'
+		m.storeWord(ir.wrapAdd(wordsPast(hub, words: signal), b: interruptPendingOffset), value: backend.pendingStored)
+		let wake = m.loadWord(ir.wrapAdd(hub, b: interruptWakeOffset))
+		m.push(backend.pendingStored)
+		_ = m.syscall(linuxSysWrite, args: [wake, m.thread.regs.sp(), bytesPerWord] as Words)
+		_ = m.pop()
+	end 'pending'
+	m.returnFrom()
+end 'interruptHandler'
+
+// asyncPreempt is rt.asyncPreempt, entered with the stack pointer of the stopped code, the word below which holds the address it
+// was stopped at: its frame record above the flags, every general register but the stack pointer and rbp, and every xmm
+// register, a call of the code that contextPreemptCodeOffset of the context names with the context, which parks the green
+// thread, and every register loaded back, the frame left and a return through that word.
+function asyncPreempt(mutates m Machine, step Count, start Count)
+	let record = ir.wrapSub(asyncPreemptX64FrameBytes, b: wordsPast(0, words: 2))
+	if step == stubStart 'start'
+		let frame = ir.wrapSub(m.thread.regs.sp(), b: ir.wrapSub(asyncPreemptX64FrameBytes, b: target.preemptResumeMoved(ast.TargetSystem.linux)))
+		m.thread.regs.setSp(frame)
+		m.storeWord(ir.wrapAdd(frame, b: record), value: m.thread.regs.fp())
+		m.thread.regs.setFp(ir.wrapAdd(frame, b: record))
+		m.push(preemptFlags)
+		preemptRegisters(m, saves: true)
+		let context = m.threadContext()
+		callCodeAt(m, record: context, offset: contextPreemptCodeOffset, first: context, start: start, returned: handlerCallReturned)
+		return
+	end 'start'
+	if step != handlerCallReturned 'inside'
+		m.gap(GapKind.unmodelled, what: "a jump into rt.asyncPreempt past its steps")
+		return
+	end 'inside'
+	preemptRegisters(m, saves: false)
+	_ = m.pop()
+	m.thread.regs.setSp(m.thread.regs.fp())
+	let fp = m.pop()
+	m.thread.regs.setFp(fp)
+	m.returnFrom()
+end 'asyncPreempt'
+
+// preemptFlags is the word of the flags rt.asyncPreempt keeps, which the model, whose instructions read no flags, holds none of.
+let preemptFlags = 0 as Count
+
+// preemptRegisters stores the registers rt.asyncPreempt keeps above the flags' word at the stack pointer, or loads them back:
+// the general ones by their numbers, then the xmm ones.
+function preemptRegisters(mutates m Machine, saves bool)
+	let sp = m.thread.regs.sp()
+	var at = bytesPerWord
+	for number in 0 upto generalCount 'generals'
+		if not backend.isFrameKept(target.x64RegisterOf(number as target.RegNum)) then continue 'generals'
+		let address = ir.wrapAdd(sp, b: at)
+		if saves 'save'
+			m.storeWord(address, value: m.thread.regs.word(number as Count))
+		end 'save' else 'load'
+			let value = m.loadWord(address)
+			m.thread.regs.setWord(number as Count, value: value)
+		end 'load'
+		at = at + bytesPerWord
+	end 'generals'
+	for nth in 0 upto backend.vectorRegisters 'vectors'
+		for lane in 0 upto xmmLanes 'lanes'
+			let address = wordsPast(ir.wrapAdd(sp, b: target.sum(at, b: target.product(nth, b: backend.xmmSlotBytes))), words: lane)
+			if saves 'save'
+				m.storeWord(address, value: m.thread.regs.lane(vectorNumber(nth as Count), lane: lane))
+			end 'save' else 'load'
+				let value = m.loadWord(address)
+				m.thread.regs.setLane(vectorNumber(nth as Count), lane: lane, value: value)
+			end 'load'
+		end 'lanes'
+	end 'vectors'
+end 'preemptRegisters'
+
+// faultHandler is rt.fault, the action of the signals the runtime catches: in its frame below the signal stack's stack pointer
+// it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>`, or `fatal error: <words> at ...` for a signal it throws,
+// to standard error, and goes through the fatal door: the exit claim, the line, and rt.fatalEnd with the fault's registers, or
+// the end of the process where the thread has no context. A thread that faults in the door already writes the last-chance line
+// and ends the process.
+function faultHandler(mutates m Machine, step Count, start Count)
+	if step == stubStart 'start'
+		faultStart(m, start: start)
+		return
+	end 'start'
+	if step == handlerCallReturned 'claimed'
+		faultReport(m, start: start)
+		return
+	end 'claimed'
+	if step == faultEndReturned 'ended'
+		_ = m.syscall(linuxSysExitGroup, args: [fatalExitCode] as Words)
+		return
+	end 'ended'
+	m.gap(GapKind.unmodelled, what: "a jump into {backend.faultSymbol} past its steps")
+end 'faultHandler'
+
+function faultStart(mutates m Machine, start Count)
+	let frame = ir.wrapSub(m.thread.regs.sp(), b: backend.signalFaultFrameSize)
+	m.thread.regs.setSp(frame)
+	let signal = handlerSignal(m)
+	let signalContext = handlerContext(m)
+	m.storeWord(ir.wrapAdd(frame, b: backend.faultCodeSlot), value: signal)
+	m.storeWord(ir.wrapAdd(frame, b: backend.faultRegistersSlot), value: signalContext)
+	let pc = m.loadWord(ir.wrapAdd(signalContext, b: linuxUcontextPcOffset))
+	m.storeWord(ir.wrapAdd(frame, b: backend.faultAddressSlot), value: pc)
+	let info = handlerInfo(m)
+	let fault = faultOf(m, signal: signal, info: info, signalContext: signalContext)
+	let opening = textAt(m, text: backend.faultLineOpening(fault))
+	m.storeWord(ir.wrapAdd(frame, b: backend.faultOpeningSlot), value: opening)
+	if m.halted() then return
+	if not fatalDoorGate(m, frame: frame) then return
+	let context = m.threadContext()
+	m.storeWord(ir.wrapAdd(frame, b: backend.faultContextSlot), value: context)
+	if context == 0 'unclaimed'
+		faultReport(m, start: start)
+		return
+	end 'unclaimed'
+	m.thread.regs.setWord(argNumber(0), value: context)
+	m.push(ir.wrapAdd(start, b: handlerCallReturned))
+	m.jumpToSymbol(ir.rtSymbol(ir.Rt.rtExitClaim))
+end 'faultStart'
+
+// faultOf is the fault the handler names for a signal: one it throws by the signal's words, SIGFPE's by its si_code, and a
+// memory fault, which is a stack overflow where the address is beside the stack pointer and the stack pointer beside the
+// guard of a stack the thread's context knows (target.isStackOverflow).
+function faultOf(mutates m Machine, signal Count, info Count, signalContext Count) returns target.Fault
+	for s in backend.thrownSignals(ast.TargetSystem.linux) 'thrown'
+		if signal == ir.bitsOfWord(backend.signalImm(s, system: ast.TargetSystem.linux) as ir.Word) then return target.Fault.thrown(s.words.clone())
+	end 'thrown'
+	if signal == target.linuxSigfpe as Count 'fpe'
+		let code = m.load(ir.wrapAdd(info, b: linuxSiginfoCodeOffset), width: ir.RawWidth.width32)
+		return target.Fault.integerOverflow if code == linuxFpeIntegerOverflow else target.Fault.divideByZero
+	end 'fpe'
+	let address = m.loadWord(ir.wrapAdd(info, b: linuxSiginfoAddressOffset))
+	let sp = m.loadWord(ir.wrapAdd(signalContext, b: linuxUcontextSpOffset))
+	let context = m.threadContext()
+	if context == 0 then return target.Fault.accessViolation
+	var guards = project.CountList.create(0)
+	for path in backend.runtimeStackGuardPaths() 'paths'
+		var record = context
+		for offset in path.pointers 'pointers'
+			if record == 0 then break 'pointers'
+			record = m.loadWord(ir.wrapAdd(record, b: offset))
+		end 'pointers'
+		if record != 0 then guards.push(m.loadWord(ir.wrapAdd(record, b: path.guard)))
+	end 'paths'
+	return target.Fault.stackOverflow if target.isStackOverflow(address, stackPointer: sp, guards: guards) else target.Fault.accessViolation
+end 'faultOf'
+
+// fatalDoorGate takes g.faultThread for the running thread where no thread has it, and lets the caught signals through for it;
+// where the running thread has it already, the fault is one in the door, and it writes the last-chance line and ends the process,
+// and is false.
+function fatalDoorGate(mutates m Machine, frame Count) returns bool
+	let tid = m.syscall(linuxSysGettid, args: Words.create(0)).unwrap()
+	let slot = m.resolve(ir.rtSymbol(ir.Rt.rtFaultThread))
+	let holder = m.loadWord(slot)
+	if holder == tid 'inside'
+		lastChance(m, frame: frame)
+		return false
+	end 'inside'
+	if holder != 0 then return true
+	m.storeWord(slot, value: tid)
+	let set = ir.wrapAdd(frame, b: backend.faultDigitsSlot)
+	m.storeWord(set, value: ir.bitsOfWord(backend.caughtSignalSet(ast.TargetSystem.linux) as ir.Word))
+	_ = m.syscall(linuxSysRtSigprocmask, args: [linuxSigUnblock, set, 0, linuxSignalMaskBytes] as Words)
+	return true
+end 'fatalDoorGate'
+
+// lastChance writes `fatal error: signal 0x<number> during the fatal path at rip=0x<address> diag_base=0x<code start>`, counted
+// in the frame's room (backend.RoomLine), and ends the process with the door's code.
+function lastChance(mutates m Machine, frame Count)
+	let line = backend.RoomLine.layout(ast.TargetSystem.linux, closing: backend.insideClosing())
+	copyText(m, text: backend.codeOpening(ast.TargetSystem.linux), at: ir.wrapAdd(frame, b: line.textAt))
+	let code = m.loadWord(ir.wrapAdd(frame, b: backend.faultCodeSlot))
+	hexDigits(m, value: code, at: ir.wrapAdd(frame, b: line.digitsAt), digits: backend.codeDigits(ast.TargetSystem.linux))
+	copyText(m, text: backend.insideClosing(), at: ir.wrapAdd(frame, b: line.closingAt))
+	let room = ir.wrapAdd(frame, b: backend.faultRoomSlot)
+	m.storeWord(room, value: ir.bitsOfWord(line.length as ir.Word))
+	writeLine(m, frame: frame, opening: room)
+	_ = m.syscall(linuxSysExitGroup, args: [fatalExitCode] as Words)
+end 'lastChance'
+
+// faultReport writes the line, and ends through rt.fatalEnd with the fault's registers, or ends the process where the thread
+// has no context.
+function faultReport(mutates m Machine, start Count)
+	let frame = m.thread.regs.sp()
+	let opening = m.loadWord(ir.wrapAdd(frame, b: backend.faultOpeningSlot))
+	writeLine(m, frame: frame, opening: opening)
+	if m.halted() then return
+	if m.loadWord(ir.wrapAdd(frame, b: backend.faultContextSlot)) == 0 'alone'
+		_ = m.syscall(linuxSysExitGroup, args: [fatalExitCode] as Words)
+		return
+	end 'alone'
+	let registers = m.loadWord(ir.wrapAdd(frame, b: backend.faultRegistersSlot))
+	m.thread.regs.setWord(argNumber(0), value: registers)
+	m.push(ir.wrapAdd(start, b: faultEndReturned))
+	m.jumpToSymbol(ir.rtSymbol(ir.Rt.rtFatalEnd))
+end 'faultReport'
+
+// writeLine writes the counted opening at opening and the fault line's tail (backend.FaultTail), built in the frame, to
+// standard error.
+function writeLine(mutates m Machine, frame Count, opening Count)
+	let stderrAt = m.resolve(ir.rtSymbol(ir.Rt.rtStderr))
+	let stderr = m.loadWord(stderrAt)
+	let length = m.loadWord(opening)
+	_ = m.syscall(linuxSysWrite, args: [stderr, wordsPast(opening, words: 1), length] as Words)
+	let tail = backend.FaultTail.layout()
+	let base = m.resolve(ir.rtSymbol(ir.Rt.rtCodeStart))
+	m.storeWord(ir.wrapAdd(frame, b: backend.faultBaseSlot), value: base)
+	let address = m.loadWord(ir.wrapAdd(frame, b: backend.faultAddressSlot))
+	hexDigits(m, value: address, at: ir.wrapAdd(frame, b: tail.ripAt), digits: backend.addressDigits)
+	copyText(m, text: backend.diagBaseTag(), at: ir.wrapAdd(frame, b: tail.tagAt))
+	hexDigits(m, value: base, at: ir.wrapAdd(frame, b: tail.baseAt), digits: backend.addressDigits)
+	m.store(ir.wrapAdd(frame, b: tail.newlineAt), value: backend.newlineByte as Count, width: ir.RawWidth.width8)
+	_ = m.syscall(linuxSysWrite, args: [stderr, ir.wrapAdd(frame, b: backend.faultDigitsSlot), ir.bitsOfWord(tail.bytes as ir.Word)] as Words)
+end 'writeLine'
+
+// textAt is the address of a counted text of the data that the handler's code names.
+function textAt(mutates m Machine, text String) returns Count
+	match consumes m.linked.countedTextAddress(text) 'text'
+		some(address) then return address
+		none then m.gap(GapKind.unmodelled, what: "the text \"{text}\" of {backend.faultSymbol}, which the link keeps none of")
+	end 'text'
+	return 0
+end 'textAt'
+
+// copyText copies the bytes of a counted text of the data to at.
+function copyText(mutates m Machine, text String, at Count)
+	let from = wordsPast(textAt(m, text: text), words: 1)
+	for i in 0 upto text.byteLength() 'bytes'
+		let byte = m.load(ir.wrapAdd(from, b: i as Count), width: ir.RawWidth.width8)
+		m.store(ir.wrapAdd(at, b: i as Count), value: byte, width: ir.RawWidth.width8)
+	end 'bytes'
+end 'copyText'
+
+// hexDigits writes the lowest digits hexadecimal digits of value from at, each read from the data's backend.hexDigits.
+function hexDigits(mutates m Machine, value Count, at Count, digits Count)
+	let table = wordsPast(textAt(m, text: backend.hexDigits), words: 1)
+	var rest = value
+	for i in 0 upto digits 'digits'
+		let digit = m.load(ir.wrapAdd(table, b: rest and backend.nibbleMask as Count), width: ir.RawWidth.width8)
+		m.store(ir.wrapAdd(at, b: try digits - 1 - i otherwise panic("model: a digit past the count")), value: digit, width: ir.RawWidth.width8)
+		rest = rest shr backend.nibbleBits as Count
+	end 'digits'
+end 'hexDigits'

@@ -1,0 +1,77 @@
+// How a test of the runtime runs on the machine model, decided once: the corpus's job (modelcorpus.maxon), `interp --model`
+// (interp.maxon) and the scheduler lane of fuzz (fuzzscheduler.maxon) each take their run from ModelPlan, and the command that
+// replays a run (modelReplayCommand) is the one they all print, so the replay of a run is the run.
+
+// ModelPlan is the inputs of the runs of one test of the runtime on the machine model: its arguments, its environment, its
+// standard input, the schedule that decides which of its threads runs and the steps a run may take before it ends as a livelock:
+// those of the test's harness where it is one of the scheduler lane's (harnessStepLimit), so that a seed of the lane and its
+// replay end at the same step. The run's seed is the one input a plan leaves to each run, which a search draws its change
+// points from.
+type ModelPlan
+	var args as ast.StringList
+	var env as ast.StringList
+	var stdin as String
+	var schedule as model.Schedule
+	var steps as Count
+
+	// of is the plan of the test of the runtime at file, whose directives are expect, run as the run of pins. The program's one
+	// argument is file, as the command that replays the run gives it, and not the temporary path of an executable, whose
+	// length would move the stack that a program starts on. Its standard input is the text of its `// stdin:` directive. Its
+	// schedule is round robin, or, where searched, the search that a seed draws over the switch points of its calibration run.
+	// It is none where the environment cannot be read.
+	static function of(program ModelProgram, file String, expect Expectation, pins HashPins, searched bool) returns Option with ModelPlan
+		let args = [file.clone()] as ast.StringList
+		var env = ast.StringList.create(0)
+		match consumes modelEnvironment(pins) 'environment'
+			some(entries) then env = entries
+			none then return Option.none
+		end 'environment'
+		let steps = harnessStepLimit(file)
+		var schedule = model.Schedule.roundRobin
+		if searched then schedule = model.Schedule.searched(program.calibrated(args, env: env, input: expect.stdin.toByteArray(), steps: steps))
+		return Option.some(ModelPlan{args: args, env: env, stdin: expect.stdin.clone(), schedule: schedule, steps: steps})
+	end 'of'
+
+	// run is the run of program under the search of seed, or in turn where the plan is round robin.
+	function run(program ModelProgram, seed Count) returns model.ModelOutcome
+		return program.run(args, env: env, input: stdin.toByteArray(), seed: interp.seedOf(seed), schedule: schedule, steps: steps)
+	end 'run'
+end 'ModelPlan'
+
+// ModelTest is a test of the runtime that `interp --model` and the scheduler lane run: its file, compiled for the machine model,
+// and the directives it carries.
+type ModelTest
+	var file as String
+	var program as ModelProgram
+	var expect as Expectation
+
+	// load is the test at file compiled for the model with its directives read, or none where either has errors, which errs holds.
+	static function load(file String, given Options, mutates errs diag.ErrorList) returns Option with ModelTest
+		let compiled = compileForModel(file, given: given, errs: errs)
+		if not compiled.isSome() then return Option.none
+		let expect = readExpectation(file, errs: errs)
+		if errs.count() > 0 then return Option.none
+		return Option.some(ModelTest{file: file.clone(), program: compiled.unwrap(), expect: expect})
+	end 'load'
+
+	// planned is the plan of the runs of the test as the run of pins (ModelPlan.of), none where the environment cannot be read.
+	function planned(pins HashPins, searched bool) returns Option with ModelPlan
+		return ModelPlan.of(program, file: file, expect: expect, pins: pins, searched: searched)
+	end 'planned'
+end 'ModelTest'
+
+// modelCommand is the command words that run a test of the runtime on the machine model, under the search of seed where there is
+// one, which `interp` reads as the run of a plan that searched.
+function modelCommand(seed Option with Count) returns String
+	let words = "{commandline.hashEnvironmentFlag} {commandline.interpCommandName} {commandline.modelFlagPrefix}{commandline.modelTargetName}"
+	return match consumes seed.clone() 'seed'
+		some(number) gives "{words} {commandline.seedFlagPrefix}{number}"
+		none gives words
+	end 'seed'
+end 'modelCommand'
+
+// modelReplayCommand is the command that runs the test of the runtime at file again as the plan of pins ran it, searched by seed
+// where it searched: the pins are set for the shell, since a program's environment holds them.
+function modelReplayCommand(file String, pins HashPins, seed Option with Count) returns String
+	return rerunCommand(pins.reportLine(), command: modelCommand(seed), file: file)
+end 'modelReplayCommand'

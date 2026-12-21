@@ -464,57 +464,11 @@ function idleProc(context Count, scheduler Count) returns bool
 	return takeProcForQueued(context, scheduler: scheduler)
 end 'idleProc'
 
-// The lost-wake hold: bits of schedTestHoldsOffset that a test of the runtime sets (testHoldLostWake) to hold a green thread's
-// requeue, by a thread back from a blocking call, between the last spinning thread's idling of its processor and the end of its
-// spinning, which no timing reaches otherwise. Each of the other bits is set once by its one party and waited for by another.
-let testHoldLostWake = 16 as Count
-
-// testNoProcSeen is set by the thread back from a blocking call that found no idle processor (exitBlocking); the spinning thread
-// waits for it before its last look at the global run queue (idleProc).
-let testNoProcSeen = 32 as Count
-
-// testSpinnerIdled is set by the spinning thread once it has idled its processor, still spinning (idleProc); the thread back from
-// the blocking call waits for it before its green thread goes to the global run queue.
-let testSpinnerIdled = 64 as Count
-
-// testRequeueDone is set by that thread once its green thread is on the global run queue and its wake decided (execute); the
-// spinning thread waits for it before it stops spinning.
-let testRequeueDone = 128 as Count
-
 // lostWakeHold marks a point of the lost-wake hold reached (mark, or 0 for none) and sleeps until the point waitFor names is
 // reached, where a test holds it; one load of the word otherwise.
 function lostWakeHold(scheduler Count, mark Count, waitFor Count)
 	_ = holdAt(scheduler, hold: testHoldLostWake, mark: mark, bits: waitFor, value: waitFor, blocking: false)
 end 'lostWakeHold'
-
-// The park hold: a bit of schedTestHoldsOffset that a test of the runtime sets (testHoldPark) to hold a thread that has joined the
-// idle ones before its park (stopThread), so that the waker that takes it off the list wakes its park note before it sleeps on it.
-// The mark comes after the join has let the lock go, so a thread that is marked is still on the list only where nothing but the
-// test wakes a stopped thread: a spinning thread that takes the test's green thread from the global run queue wakes one
-// (resetSpinning, Go's wakep), so the test keeps that green thread on its thread, never yielding (holdUntil) and never preempted
-// (testHoldNoPreempt).
-let testHoldPark = 8388608 as Count
-
-// testParkHeld is set by the thread held before its park (parkHold), and cleared by the test to let it park.
-let testParkHeld = 16777216 as Count
-
-// testHoldNoPreempt is the bit of schedTestHoldsOffset that a test of the runtime sets to keep every green thread from being
-// preempted, as Go's debug.asyncpreemptoff keeps preemptone from signalling. The stopped thread reads it (stopFinding), so a green
-// thread that set it and has not left its thread since is never stopped after.
-let testHoldNoPreempt = 67108864 as Count
-
-// The drop hold: a bit of schedTestHoldsOffset that a test of the runtime sets (testHoldDrop) to hold a thread that is not spinning,
-// with its processor, after its last look at the run queues and before the hold of the lock that idles the processor, so that what
-// the test readies meanwhile finds no processor idle, which no timing reaches otherwise. Under it a thread that is not spinning is
-// refused a start of spinning (mayStartSpinning), as it is where enough others spin, so it comes there with no look at the other
-// processors' queues.
-let testHoldDrop = 274877906944 as Count
-
-// testDropHeld is set by the thread held before the drop (dropHold); the test waits for it before it readies.
-let testDropHeld = 549755813888 as Count
-
-// testDropGo is set by the test to let the held thread go on to the drop.
-let testDropGo = 1099511627776 as Count
 
 // dropHold marks testDropHeld and sleeps until the test sets testDropGo or ends the hold, for a thread that is not spinning where a
 // test holds the drop (testHoldDrop); one load of the word otherwise.
@@ -621,12 +575,6 @@ function eventDeliveredHeld()
 	if scheduler != noScheduler then testStateChanged(scheduler)
 end 'eventDeliveredHeld'
 
-// testWatch is the bit of schedTestHoldsOffset that a test of the runtime sets to be told of the changes it waits for (watchUntil).
-// It is set before the party it watches starts: one that read the word before then tells nobody of its change. The scheduler's own
-// threads run before any test: each lets a lock go or makes a locked step between its change and the read, so that the read sees the
-// bit or the watch's look the change, and the one that stores the event queue's until has read the timer that the test armed after.
-let testWatch = 70368744177664 as Count
-
 // testStateChanged has every thread that waits for a state of the runtime look again (watchUntil, heldUntilDelivered), where a test
 // has one wait: Go's synctest, whose changegstatus wakes the waiter (maybeWakeLocked), but for a condition of the waiter's own and not
 // for a bubble of goroutines. The runtime calls it after a change that a test waits for, and a test after its store of a word that it
@@ -667,47 +615,6 @@ function watchOnThread(condition Count, argument Count)
 		holdSleep(scheduler)
 	end 'watch'
 end 'watchOnThread'
-
-// testHoldEventWait is the bit of schedTestHoldsOffset that a test of the runtime sets to hold the thread that has claimed the event
-// queue before its take (endHold), so that what the test signals meanwhile is readied by that one take.
-let testHoldEventWait = 4194304 as Count
-
-// testHoldEmptyClaim is the bit of schedTestHoldsOffset that a test of the runtime sets to hold the thread that has claimed the event
-// queue and found nothing pending, before it gives the claim back (endHold), so that a timer armed meanwhile breaks a wait that is
-// never made.
-let testHoldEmptyClaim = 8589934592 as Count
-
-// testHoldInHand is the bit of schedTestHoldsOffset that a test of the runtime sets to hold the first take that does not wait by a
-// party with no processor, the monitor's or the drain's end's, once it is made and before the lock that queues it (inHandHold).
-let testHoldInHand = 140737488355328 as Count
-
-// testHoldDrainTake is the bit of schedTestHoldsOffset that a test of the runtime sets to hold a thread that has idled the last
-// processor after main returned and not yet taken the events (endDrain), until the test clears testDrainTakeHeld, its mark.
-let testHoldDrainTake = 281474976710656 as Count
-
-let testDrainTakeHeld = 562949953421312 as Count
-
-// testHoldPollStart is the bit of schedTestHoldsOffset that a test of the runtime sets on Windows to hold a thread that has claimed the
-// start of a socket's poll and not yet made it (pollStarted), until the test ends the hold, its mark testPollStartHeld.
-let testHoldPollStart = 1125899906842624 as Count
-
-let testPollStartHeld = 2251799813685248 as Count
-
-// testHoldPollCancel is the bit of schedTestHoldsOffset that a test of the runtime sets on Windows to have the cancel of a socket's poll
-// (pollSettle) left to the test, so that the completion comes when the test says; testOwedAwaited marks that a party waits for it
-// (takeInHand).
-let testHoldPollCancel = 4503599627370496 as Count
-
-let testOwedAwaited = 9007199254740992 as Count
-
-// testHoldPollCancelCall is the bit of schedTestHoldsOffset that a test of the runtime sets on Windows to hold a thread that is about to
-// cancel a socket's poll (pollSettle), until the test ends the hold, its mark testPollCancelHeld; testPollTakeWaits marks that the take of
-// that poll's completion waits for the thread (pollNext).
-let testHoldPollCancelCall = 18014398509481984 as Count
-
-let testPollCancelHeld = 36028797018963968 as Count
-
-let testPollTakeWaits = 72057594037927936 as Count
 
 // testMarkOnce tells a test that sets hold of a state that a thread comes to again and again: it sets the mark the first time.
 function testMarkOnce(scheduler Count, hold Count, mark Count)
@@ -1290,12 +1197,6 @@ function unlockForDrain(scheduler Count)
 	if due then endDrain(scheduler)
 	if asked then testHoldsChange(scheduler, clear: everyHold, add: 0)
 end 'unlockForDrain'
-
-// The drain's ask hold: a bit of schedTestHoldsOffset that a test of the runtime sets (testHoldDrainAsk) with another hold, to keep a
-// thread at that hold until the last processor has gone idle after main returned and the drain's end has been asked (unlockForDrain),
-// which then ends every hold: a green thread held in a blocking call (the fatal door's, endHold) comes back from it only after that
-// ask, which no timing reaches otherwise.
-let testHoldDrainAsk = 8796093022208 as Count
 
 // drainAskHeld is whether the drain's ask hold is to end, under the lock: a test holds it, main has returned and every processor is
 // idle. One load of the word otherwise.
@@ -1970,10 +1871,6 @@ end 'timeLeft'
 function waitMillis(nanos Count) returns Count
 	return __Raw.wrappingAdd(nanos, right: nanosPerMilli - 1) / nanosPerMilli
 end 'waitMillis'
-
-// testHoldShortWaits is the bit of schedTestHoldsOffset that a test of the runtime sets to have the system end every timed wait early
-// (timeLeft), and on Windows to have the event queue wait with no wait timer (eventTimerQueue), as where the system has none.
-let testHoldShortWaits = 137438953472 as Count
 
 // shortWaitNanos is the longest timed wait the system is asked for while a test holds testHoldShortWaits.
 let shortWaitNanos = 1000000 as Count

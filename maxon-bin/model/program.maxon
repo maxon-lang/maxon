@@ -21,6 +21,17 @@ union CodeKind
 	intrinsicCode(symbol String)
 	unloweredCode(symbol String)
 	dataBytes
+
+	// irFunction is the function of the index whose IR the part is, none for a part of another kind.
+	function irFunction() returns Option with Count
+		return match self 'kind'
+			irCode(at, _) gives Option.some(at)
+			routineCode or
+			intrinsicCode or
+			unloweredCode or
+			dataBytes gives Option.none
+		end 'kind'
+	end 'irFunction'
 end 'CodeKind'
 
 // CodePart is a live part of the image, from its first address up to the one past its last.
@@ -219,6 +230,16 @@ type ProgramIndex
 		if address >= self.part(at).finish then return Option.none
 		return Option.some(at)
 	end 'partAt'
+
+	// irCodeWithin is the symbol of the first function of the IR whose code ends within bytes of its start, none where every
+	// function's code is longer.
+	function irCodeWithin(bytes Count) returns Option with String
+		for part in parts 'parts'
+			let code = part.kind.irFunction()
+			if code.isSome() and ir.wrapSub(part.finish, b: part.start) <= bytes then return Option.some(self.symbolOf(code.unwrap()).clone())
+		end 'parts'
+		return Option.none
+	end 'irCodeWithin'
 
 	function part(at Count) returns borrowed CodePart
 		return try parts.get(at) otherwise panic("model: a part of the image past its parts")

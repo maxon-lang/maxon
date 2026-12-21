@@ -1,0 +1,481 @@
+// The search of a program's schedules. A seed draws a strategy, which decides the thread that runs at each switch point: PCT
+// (Burckhardt et al., "A Randomized Scheduler with Probabilistic Guarantees of Finding Bugs") of a depth, or random preemption
+// at a rate; and the knobs, each on by a fair coin of its own as swarm testing turns a run's features on, which decide whether
+// a wait ends early, the clock jumps, a signal waits for its thread, and whether the strategy preempts at all. Each purpose
+// draws from a stream of its own, apart from one another and from the kernel's (randomStream, auxRandomStream), so that a draw
+// of one never moves another's: turning a knob on leaves every pick of the schedule where it was.
+
+let strategyStream = 0x6a09e667f3bcc908 as Count
+
+let scheduleStream = 0x9b05688c2b3e6c1f as Count
+
+let knobStream = 0x1f83d9abfb41bd6b as Count
+
+let clockStream = 0x5be0cd19137e2179 as Count
+
+let spuriousStream = 0xcbbb9d5dc1059ed8 as Count
+
+let signalDelayStream = 0x629a292a367cd507 as Count
+
+let processorStream = 0x9159015a3070dd17 as Count
+
+// calibrationSeed is the seed of every calibration run, so that a program's count of switch points is the same whatever seed
+// its search then runs with, and the replay of one seed counts it again.
+let calibrationSeed = 0 as ir.Word
+
+// PctDepth is PCT's d: d - 1 changes of priority, which find a bug that d orderings of the program's steps make.
+typealias PctDepth = int(1 to 3)
+
+let deepestPct = 3 as PctDepth
+
+let mostProcessors = 4 as ProcessorCount
+
+// PctLevel is the priority a change point gives the thread it stops: below every thread's first, the higher level above the
+// lower, as PCT numbers the change points' priorities 1 to d - 1.
+typealias PctLevel = int(1 to 2)
+
+// OneIn is a chance of one in so many: a rate, from 2^-10 to 2^-1.
+typealias OneIn = int(2 to 1024)
+
+let likeliestOneIn = 2 as OneIn
+
+let rarestOneIn = 1024 as OneIn
+
+let fairOneIn = 2 as OneIn
+
+// LogBound is a bound of logUniform: from 1, and below 2^62 so that the octave above the highest bound has a top that fits a
+// word.
+typealias LogBound = int(1 to 4611686018427387903)
+
+let shortestJumpNanos = 1000 as LogBound
+
+let longestJumpNanos = 20000000 as LogBound
+
+let shortestSignalDelay = 1 as LogBound
+
+let longestSignalDelay = 1024 as LogBound
+
+function coin(mutates rng interp.Rng, oneIn OneIn) returns bool
+	return rng.intN(oneIn as Count) == 0
+end 'coin'
+
+// logUniform is a number from least to most whose logarithm is uniform: each number's chance is in proportion to its
+// reciprocal. It draws an octave [2^b, 2^(b+1)) of those that hold least and most, then a number x of the octave, which it keeps
+// with the chance 2^b / x, else draws both again: a number's chance is then 1/x times the same factor in every octave. A
+// number past least or most is drawn again too, which keeps the others' chances in proportion.
+function logUniform(mutates rng interp.Rng, least LogBound, most LogBound) returns Count
+	if least > most then panic("model: a log-uniform draw from {least} to {most}")
+	let lowest = ir.bitsOfWord(opt.floorLog2(least as Count))
+	let octaves = try ir.bitsOfWord(opt.floorLog2(most as Count)) - lowest + 1 otherwise panic("model: octaves past the word")
+	while true 'draw'
+		let octave = try lowest + rng.intN(octaves) otherwise panic("model: an octave past the word")
+		let bottom = try (1 as Count) shl octave otherwise panic("model: an octave past the word")
+		let x = try bottom + rng.intN(bottom) otherwise panic("model: an octave past the word")
+		if rng.intN(x) < bottom and x >= least and x <= most then return x
+	end 'draw'
+	panic("model: a log-uniform draw that ended")
+end 'logUniform'
+
+function rateOf(mutates rng interp.Rng) returns OneIn
+	return try logUniform(rng, least: likeliestOneIn as LogBound, most: rarestOneIn as LogBound) as OneIn otherwise panic("model: a rate past its bounds")
+end 'rateOf'
+
+// isSyncStep is whether a switch point is a step that orders a thread's memory against another's, at which alone the clock
+// jumps.
+function isSyncStep(point SwitchPoint) returns bool
+	return match point 'point'
+		syncOp or
+		syncStep gives true
+		syscall or
+		stackSwitch or
+		threadStart or
+		signalEntry or
+		sigreturn or
+		tick gives false
+	end 'point'
+end 'isSyncStep'
+
+// Knobs are the features of a run that a seed turns on.
+type Knobs
+	var clockJumps as bool
+	var spuriousFutex as bool
+	var spuriousEpoll as bool
+	var signalDelay as bool
+	var preemption as bool
+
+	static function make(clockJumps bool, spuriousFutex bool, spuriousEpoll bool, signalDelay bool, preemption bool) returns Knobs
+		return Knobs{clockJumps: clockJumps, spuriousFutex: spuriousFutex, spuriousEpoll: spuriousEpoll, signalDelay: signalDelay, preemption: preemption}
+	end 'make'
+
+	static function drawn(seed ir.Word) returns Knobs
+		var coins = interp.Rng.stream(seed, lo: knobStream)
+		let clockJumps = coin(coins, oneIn: fairOneIn)
+		let spuriousFutex = coin(coins, oneIn: fairOneIn)
+		let spuriousEpoll = coin(coins, oneIn: fairOneIn)
+		let signalDelay = coin(coins, oneIn: fairOneIn)
+		let preemption = coin(coins, oneIn: fairOneIn)
+		return Knobs.make(clockJumps, spuriousFutex: spuriousFutex, spuriousEpoll: spuriousEpoll, signalDelay: signalDelay, preemption: preemption)
+	end 'drawn'
+
+	function text() returns String
+		var on = ""
+		if clockJumps then on = listed(on, name: "clock jumps")
+		if spuriousFutex then on = listed(on, name: "spurious futex")
+		if spuriousEpoll then on = listed(on, name: "spurious epoll")
+		if signalDelay then on = listed(on, name: "signal delay")
+		if preemption then on = listed(on, name: "preemption")
+		if on.isEmpty() then return "none"
+		return on
+	end 'text'
+end 'Knobs'
+
+function listed(consumes list String, name String) returns String
+	if list.isEmpty() then return name.clone()
+	return "{list}, {name}"
+end 'listed'
+
+// ChangePoint is a change of PCT: at the switch point step, counted from 1, the running thread's priority falls to level.
+type ChangePoint
+	var step as Count
+	var level as PctLevel
+
+	static function make(step Count, level PctLevel) returns ChangePoint
+		return ChangePoint{step: step, level: level}
+	end 'make'
+end 'ChangePoint'
+
+typealias ChangePoints = Array with ChangePoint
+
+typealias PctLevels = Array with PctLevel
+
+function changeLevelsAt(changes ChangePoints, step Count) returns PctLevels
+	var levels = PctLevels.create(0)
+	for change in changes 'changes'
+		if change.step == step then levels.push(change.level)
+	end 'changes'
+	return levels
+end 'changeLevelsAt'
+
+// Strategy is how a search picks the thread that runs: PCT of a depth with its change points, or at each switch point a
+// preemption with a chance of one in so many.
+union Strategy
+	pct(depth PctDepth, changes ChangePoints)
+	random(preemption OneIn)
+
+	// drawn is the strategy a seed draws over the calibrated count of switch points: PCT or random preemption by a fair coin,
+	// PCT's depth uniform and its change points uniform over the switch points, none where the run preempts nowhere or has no
+	// switch point; random preemption's rate log-uniform.
+	static function drawn(seed ir.Word, calibrated Count, preemption bool) returns Strategy
+		var draws = interp.Rng.stream(seed, lo: strategyStream)
+		if coin(draws, oneIn: fairOneIn) then return Strategy.random(rateOf(draws))
+		let depth = try (1 + draws.intN(deepestPct as Count)) as PctDepth otherwise panic("model: a depth of PCT past its bounds")
+		var changes = ChangePoints.create(0)
+		if preemption and calibrated > 0 'changes'
+			for level in 1 upto depth 'levels'
+				let step = try 1 + draws.intN(calibrated) otherwise panic("model: a change point past the word")
+				changes.push(ChangePoint.make(step, level: level as PctLevel))
+			end 'levels'
+		end 'changes'
+		return Strategy.pct(depth, changes: changes)
+	end 'drawn'
+
+	// levelsAt is the levels of the change points at the switch point step, in the order they were drawn.
+	function levelsAt(step Count) returns PctLevels
+		return match self 'strategy'
+			pct(depth, changes) gives changeLevelsAt(changes, step: step)
+			random gives PctLevels.create(0)
+		end 'strategy'
+	end 'levelsAt'
+
+	function text(preempts bool) returns String
+		return match self 'strategy'
+			pct(depth, changes) gives "pct d={depth}"
+			random(preemption) gives "random p=1/{preemption}" if preempts else "random p=0"
+		end 'strategy'
+	end 'text'
+end 'Strategy'
+
+// Level is where a thread stands in PCT's order: the priority drawn when the run made it, above every other; a change point's;
+// or below every priority, where a thread that gave up the processor falls.
+union Level
+	first
+	changed(level PctLevel)
+	yielded
+
+	// isAbove is whether a thread that falls to this level now stands above one at other.
+	function isAbove(other Level) returns bool
+		return match self 'level'
+			first gives panic("model: a thread that falls to its first priority")
+			changed(level) gives match other 'other'
+				first gives false
+				changed(otherLevel) gives level > otherLevel
+				yielded gives true
+			end 'other'
+			yielded gives false
+		end 'level'
+	end 'isAbove'
+
+	function isFirst() returns bool
+		return match self 'level'
+			first gives true
+			changed or
+			yielded gives false
+		end 'level'
+	end 'isFirst'
+end 'Level'
+
+type Ranked
+	var thread as ThreadIndex
+	var level as Level
+
+	static function make(thread ThreadIndex, consumes level Level) returns Ranked
+		return Ranked{thread: thread, level: level}
+	end 'make'
+end 'Ranked'
+
+// Ranks are PCT's order of the threads, the highest priority first: those at their first priority, then those a change point
+// stopped, then those that gave up the processor.
+typealias Ranks = Array with Ranked
+
+// Debt is a turn that a thread the kernel's tick stopped owes another that could run then (Search.ticked).
+type Debt
+	var debtor as ThreadIndex
+	var creditor as ThreadIndex
+
+	static function make(debtor ThreadIndex, creditor ThreadIndex) returns Debt
+		return Debt{debtor: debtor, creditor: creditor}
+	end 'make'
+end 'Debt'
+
+typealias Debts = Array with Debt
+
+// Search is the scheduler of a search's run: the strategy, knobs and processors a seed draws, with the streams it draws the
+// rest from as the run asks. A seed and the calibrated count of switch points name every answer it gives.
+type Search implements Scheduler
+	var strategy as Strategy
+	var knobs as Knobs
+	var processorCount as ProcessorCount
+	var jumpRate as OneIn
+	var futexRate as OneIn
+	var epollRate as OneIn
+	var schedule as interp.Rng
+	var clock as interp.Rng
+	var spuriousDraws as interp.Rng
+	var delays as interp.Rng
+	var order as Ranks
+	var step as Count
+	var syncStep as bool
+	var gaveUp as Option with ThreadIndex
+	var yielding as bool
+	var debts as Debts
+
+	// drawn is the search of a seed over the count of switch points of the program's calibration run (calibratedSwitchPoints).
+	static function drawn(seed ir.Word, calibrated Count) returns Search
+		let knobs = Knobs.drawn(seed)
+		let strategy = Strategy.drawn(seed, calibrated: calibrated, preemption: knobs.preemption)
+		return Search.make(seed, strategy: strategy, knobs: knobs)
+	end 'drawn'
+
+	static function make(seed ir.Word, consumes strategy Strategy, consumes knobs Knobs) returns Search
+		var clock = interp.Rng.stream(seed, lo: clockStream)
+		let jumpRate = rateOf(clock)
+		var spuriousDraws = interp.Rng.stream(seed, lo: spuriousStream)
+		let futexRate = rateOf(spuriousDraws)
+		let epollRate = rateOf(spuriousDraws)
+		var processors = interp.Rng.stream(seed, lo: processorStream)
+		let processorCount = try (1 + processors.intN(mostProcessors as Count)) as ProcessorCount otherwise panic("model: a count of processors past its bounds")
+		var order = Ranks.create(0)
+		order.push(Ranked.make(mainThread, level: Level.first))
+		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, schedule: interp.Rng.stream(seed, lo: scheduleStream), clock: clock, spuriousDraws: spuriousDraws, delays: interp.Rng.stream(seed, lo: signalDelayStream), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, debts: Debts.create(0)}
+	end 'make'
+
+	// describe is the search in a line: its strategy, its processors and the knobs it turns on.
+	function describe() returns String
+		return "{strategy.text(knobs.preemption)}, processors {processorCount}, knobs on: {knobs.text()}"
+	end 'describe'
+
+	function isPct() returns bool
+		return match strategy 'strategy'
+			pct gives true
+			random gives false
+		end 'strategy'
+	end 'isPct'
+
+	// beforeSwitchPoint pays every turn owed to the running thread, which has run since its creditor's tick, before pick reads the
+	// debts: a creditor that ticks in its turn then owes nothing back to a debtor of its own, so the debts hold no cycle and pick
+	// always finds a thread that owes none.
+	function beforeSwitchPoint(mutates self, point SwitchPoint, running ThreadIndex)
+		if not isTick(point) 'counted'
+			step = try step + 1 otherwise panic("model: more switch points than a word counts")
+			for level in strategy.levelsAt(step) 'changes'
+				self.fallTo(running, level: Level.changed(level))
+			end 'changes'
+		end 'counted'
+		syncStep = isSyncStep(point)
+		yielding = gaveUp.holds(running)
+		gaveUp = Option.none
+		var unpaid = Debts.create(0)
+		for debt in debts 'debts'
+			if debt.creditor != running then unpaid.push(Debt.make(debt.debtor, creditor: debt.creditor))
+		end 'debts'
+		debts = unpaid
+	end 'beforeSwitchPoint'
+
+	function pick(mutates self, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
+		if self.isPct() then return self.highest(runnable)
+		let gaveWay = yielding
+		yielding = false
+		if not runnable.contains(running) then return self.uniform(runnable)
+		if gaveWay or (knobs.preemption and self.preempts()) then return self.uniform(othersThan(runnable, running: running))
+		return running
+	end 'pick'
+
+	function preempts(mutates self) returns bool
+		return match strategy 'strategy'
+			pct gives panic("model: a random preemption under PCT")
+			random(preemption) gives coin(schedule, oneIn: preemption)
+		end 'strategy'
+	end 'preempts'
+
+	function uniform(mutates self, threads ThreadIndexes) returns ThreadIndex
+		return table.itemAt(threads, at: schedule.intN(threads.count()))
+	end 'uniform'
+
+	// highest is the thread that can run with the highest priority of PCT's order that owes no turn to a thread that can run.
+	function highest(runnable ThreadIndexes) returns ThreadIndex
+		for thread in runnable 'known'
+			if not self.rankOf(thread).isSome() then panic("model: thread {thread} can run, which the search was not told of")
+		end 'known'
+		for ranked in order 'ranks'
+			if runnable.contains(ranked.thread) and not self.owesAny(ranked.thread, runnable: runnable) then return ranked.thread
+		end 'ranks'
+		panic("model: a pick where every thread that can run owes a turn to another")
+	end 'highest'
+
+	function owesAny(debtor ThreadIndex, runnable ThreadIndexes) returns bool
+		for debt in debts 'debts'
+			if debt.debtor == debtor and runnable.contains(debt.creditor) then return true
+		end 'debts'
+		return false
+	end 'owesAny'
+
+	function rankOf(thread ThreadIndex) returns Option with Count
+		for at in 0 upto order.count() 'ranks'
+			if table.itemAt(order, at: at).thread == thread then return Option.some(at)
+		end 'ranks'
+		return Option.none
+	end 'rankOf'
+
+	// created gives a thread a first priority at a rank uniform among the first priorities, as PCT draws one distinct priority for
+	// each thread.
+	function created(mutates self, thread ThreadIndex)
+		if not self.isPct() then return
+		if self.rankOf(thread).isSome() then panic("model: thread {thread} made twice")
+		var firsts = 0 as Count
+		while firsts < order.count() and table.itemAt(order, at: firsts).level.isFirst() 'firsts'
+			firsts = firsts + 1
+		end 'firsts'
+		order.insert(schedule.intN(firsts + 1), value: Ranked.make(thread, level: Level.first))
+	end 'created'
+
+	// yielded drops the thread below every priority of PCT; under random preemption, its next switch point gives the processor to
+	// another thread.
+	function yielded(mutates self, thread ThreadIndex)
+		if self.isPct() 'pct'
+			self.fallTo(thread, level: Level.yielded)
+		end 'pct' else 'random'
+			gaveUp = Option.some(thread)
+		end 'random'
+	end 'yielded'
+
+	// ticked leaves the thread's priority where it stands: under PCT it owes a turn to each other thread in runnable, which highest
+	// pays before it picks the thread again; under random preemption the tick gives the processor to another thread, as a yield.
+	function ticked(mutates self, thread ThreadIndex, runnable ThreadIndexes)
+		if self.isPct() 'pct'
+			for creditor in runnable 'creditors'
+				if creditor != thread and not self.owes(thread, creditor: creditor) then debts.push(Debt.make(thread, creditor: creditor))
+			end 'creditors'
+		end 'pct' else 'random'
+			gaveUp = Option.some(thread)
+		end 'random'
+	end 'ticked'
+
+	function owes(debtor ThreadIndex, creditor ThreadIndex) returns bool
+		for debt in debts 'debts'
+			if debt.debtor == debtor and debt.creditor == creditor then return true
+		end 'debts'
+		return false
+	end 'owes'
+
+	// fallTo moves a thread down PCT's order to a level, below every thread at its first priority, below those at a higher level
+	// and above those at a lower one, and below every thread that fell there before it.
+	function fallTo(mutates self, thread ThreadIndex, consumes level Level)
+		let at = match self.rankOf(thread) 'rank'
+			some(rank) gives rank
+			none gives panic("model: thread {thread} falls in an order that does not hold it")
+		end 'rank'
+		_ = try order.remove(at) otherwise panic("model: a rank past the order")
+		var to = 0 as Count
+		while to < order.count() and not level.isAbove(table.itemAt(order, at: to).level) 'below'
+			to = to + 1
+		end 'below'
+		order.insert(to, value: Ranked.make(thread, level: level))
+	end 'fallTo'
+
+	function spurious(mutates self, kind SpuriousKind) returns bool
+		return match kind 'kind'
+			futexWait gives knobs.spuriousFutex and coin(spuriousDraws, oneIn: futexRate)
+			epollWait gives knobs.spuriousEpoll and coin(spuriousDraws, oneIn: epollRate)
+		end 'kind'
+	end 'spurious'
+
+	function clockJump(mutates self) returns Count
+		if not knobs.clockJumps or not syncStep then return 0
+		if not coin(clock, oneIn: jumpRate) then return 0
+		return logUniform(clock, least: shortestJumpNanos, most: longestJumpNanos)
+	end 'clockJump'
+
+	function signalDelay(mutates self) returns Count
+		if not knobs.signalDelay then return 0
+		return logUniform(delays, least: shortestSignalDelay, most: longestSignalDelay)
+	end 'signalDelay'
+
+	function processors() returns ProcessorCount
+		return processorCount
+	end 'processors'
+end 'Search'
+
+function othersThan(runnable ThreadIndexes, running ThreadIndex) returns ThreadIndexes
+	var others = ThreadIndexes.create(0)
+	for thread in runnable 'others'
+		if thread != running then others.push(thread)
+	end 'others'
+	return others
+end 'othersThan'
+
+// Schedule is how a run decides which thread runs: round robin, as a calibration run does, or the search a seed draws over the
+// program's calibrated count of switch points.
+export union Schedule
+	roundRobin
+	searched(calibrated Count)
+
+	export function text(seed ir.Word) returns String
+		return match self 'schedule'
+			roundRobin gives "round robin"
+			searched(calibrated) gives Search.drawn(seed, calibrated: calibrated).describe()
+		end 'schedule'
+	end 'text'
+
+	function scheduler(seed ir.Word) returns Scheduler
+		match self 'schedule'
+			roundRobin then return RoundRobin.new()
+			searched(calibrated) then return Search.drawn(seed, calibrated: calibrated)
+		end 'schedule'
+	end 'scheduler'
+end 'Schedule'
+
+// calibratedSwitchPoints is the count of switch points of a program's calibration run, round robin with every knob off at
+// calibrationSeed, which PCT draws its change points over (Schedule.searched).
+export function calibratedSwitchPoints(p ast.Project, consumes linked backend.Linked, lowered opt.LoweredLists, consumes input ByteArray, args Array with String, env Array with String, steps Count) returns Count
+	return run(p, linked: linked, lowered: lowered, input: input, args: args, env: env, seed: calibrationSeed, schedule: Schedule.roundRobin, steps: steps).switchPoints
+end 'calibratedSwitchPoints'

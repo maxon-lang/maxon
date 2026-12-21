@@ -1,0 +1,104 @@
+// The judge of a run on the machine model: whether it ended and wrote as the program's directives say. The corpus's job of a
+// test of the runtime on the model (modelcorpus.maxon) and the scheduler lane of fuzz (fuzzscheduler.maxon) hold their runs to
+// it alone, and each only reads its verdict.
+
+// ModelVerdictKind is how a run on the machine model compares with the program's directives: it is what they say, it ends in
+// a gap that they do not excuse, which the model has to gain a meaning for, or it ends or writes otherwise.
+enum ModelVerdictKind
+	passed
+	gapped
+	failed
+end 'ModelVerdictKind'
+
+// ModelVerdict is a run's kind with what is wrong, which a passed run has none of.
+type ModelVerdict
+	var kind as ModelVerdictKind
+	var detail as String
+
+	static function passed() returns ModelVerdict
+		return ModelVerdict{kind: ModelVerdictKind.passed, detail: ""}
+	end 'passed'
+
+	static function gapped(consumes detail String) returns ModelVerdict
+		return ModelVerdict{kind: ModelVerdictKind.gapped, detail: detail}
+	end 'gapped'
+
+	static function failed(consumes detail String) returns ModelVerdict
+		return ModelVerdict{kind: ModelVerdictKind.failed, detail: detail}
+	end 'failed'
+
+	// unexcused is the verdict of a run that ended as ending, where the directives do not excuse it: a gap is gapped.
+	static function unexcused(ending model.ModelEnd, consumes detail String) returns ModelVerdict
+		if ending.gapKind().isSome() then return ModelVerdict.gapped(detail)
+		return ModelVerdict.failed(detail)
+	end 'unexcused'
+end 'ModelVerdict'
+
+// GapExcuse is whether a run that ends in a gap of the model may be excused: by the program's model-gap directive, as the corpus
+// holds a test, or never, as a lane of fuzz holds a harness, whose run must not meet a gap at all.
+enum GapExcuse
+	byDirective
+	never
+end 'GapExcuse'
+
+// judgedModelRun is whether the run of a test of the runtime on the machine model is what its directives say: how it ended and
+// what it wrote to its standard output and its standard error as the native run gives, or, for a program that says model-gap,
+// the end of the run that is that gap and no other, which a program that runs to its end does not give (the directive is stale).
+// Where excuse is never, any end in a gap is gapped, whatever the directives say.
+function judgedModelRun(outcome model.ModelOutcome, expect Expectation, file String, excuse GapExcuse) returns ModelVerdict
+	if excuse == GapExcuse.never and outcome.ending.gapKind().isSome() then return ModelVerdict.gapped("the run on the machine model ended as {outcome.text()}: no directive excuses a gap in a harness of the lane, which the model must run to its end")
+	match consumes expect.modelGap.clone() 'gap'
+		some(wanted) then return modelGapVerdict(outcome, wanted: wanted, expect: expect)
+		none then break
+	end 'gap'
+	match consumes modelStatusOf(outcome.ending) 'status'
+		some(status) then return modelEndVerdict(outcome, status: status, expect: expect, file: file)
+		none then return ModelVerdict.unexcused(outcome.ending, detail: "the run on the machine model ended as {outcome.text()}: {modelEndAdvice(outcome.ending)}")
+	end 'status'
+end 'judgedModelRun'
+
+// modelStatusOf is how the process of a run on the machine model ended as a native run's status gives it: its exit, or the
+// signal whose default action ended it; none for a run the process did not end.
+function modelStatusOf(ending model.ModelEnd) returns Option with TerminationStatus
+	return match ending 'ending'
+		exited(code) gives Option.some(TerminationStatus.exited(try code as ExitInt otherwise panic("test: the model's exit code {code} is no exit code")))
+		signal(signal, _) gives Option.some(TerminationStatus.signalled(try signal as ExitInt otherwise panic("test: the model's signal {signal} is no signal")))
+		gap or
+		found gives Option.none
+	end 'ending'
+end 'modelStatusOf'
+
+// modelEndVerdict is whether the run on the machine model, which ended with status, wrote and ended as the program's directives
+// say.
+function modelEndVerdict(outcome model.ModelOutcome, consumes status TerminationStatus, expect Expectation, file String) returns ModelVerdict
+	let verdict = checkProgramOutput(ProgramOutput.make(status, stdout: String.from(outcome.out), stderr: String.from(outcome.err)), exe: file, expect: expect)
+	return match verdict.outcome 'outcome'
+		testPassed gives ModelVerdict.passed()
+		testFailed gives ModelVerdict.failed("on the machine model: {verdict.detail}")
+		testUnsupported or
+		testLeftOut or
+		testManual panic("test: the judge of a program's output gave a result no run of a program has")
+	end 'outcome'
+end 'modelEndVerdict'
+
+// modelGapVerdict is whether the run on the machine model ended in the kind of gap that the program's directive names, having
+// written a prefix of what the program's standard output says.
+function modelGapVerdict(outcome model.ModelOutcome, wanted model.GapKind, expect Expectation) returns ModelVerdict
+	let met = outcome.ending.gapKind()
+	if not (met.isSome() and met.clone().unwrap() == wanted) 'other'
+		let stale = " (the directive is stale: delete it)" if modelStatusOf(outcome.ending).isSome() else ""
+		return ModelVerdict.unexcused(outcome.ending, detail: "the program says {modelGapPrefix} {wanted.name}, and the run on the machine model ended as {outcome.text()}{stale}")
+	end 'other'
+	let written = withoutCarriageReturns(String.from(outcome.out), loneToo: false)
+	if not expect.stdout.startsWith(written) 'prefix'
+		return ModelVerdict.failed("the run on the machine model wrote what the program does not before the gap of {wanted.name}\n--- expected, from its start\n{expect.stdout}--- actual\n{written}")
+	end 'prefix'
+	return ModelVerdict.passed()
+end 'modelGapVerdict'
+
+// modelEndAdvice is what to do about a run on the machine model that the process did not end, where the program's directives expect it to.
+function modelEndAdvice(ending model.ModelEnd) returns String
+	let met = ending.gapKind()
+	if met.isSome() and met.clone().unwrap().isDirective() then return "a program that the model cannot run says why with `{modelGapPrefix} {met.unwrap().name}`"
+	return "no directive excuses it"
+end 'modelEndAdvice'

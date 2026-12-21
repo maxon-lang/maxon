@@ -10,9 +10,10 @@
 #   what an operation does besides reading its operands and writing its result, which a pass that moves, removes or merges
 #   operations asks, in the order of its bit: Reads (memory: a slot, a field, a place, a global), Writes (memory, or leaves a
 #   place empty), Calls (runs other code: a function, a runtime entry, a routine), Allocates (a box), Frees (may free a box),
-#   Exits (leaves the function: a terminator) and Counts (adds to a counter of the build that the program never reads, which
-#   no pass may remove). Fails, whose bit comes last, the generator gives an operation with a fail operand. The bit of each is
-#   written as effect<Name>, and the effects of the instructions and of the terminators as opEffects and termEffects, where
+#   Exits (leaves the function: a terminator), Counts (adds to a counter of the build that the program never reads, which
+#   no pass may remove) and Syncs (a step that orders the thread's memory against another thread's: an acquire, a release, an
+#   atomic read-modify-write or a spin pause, which a model of the machine's threads may switch threads before). Fails,
+#   whose bit comes last, the generator gives an operation with a fail operand. The bit of each is written as effect<Name>, and the effects of the instructions and of the terminators as opEffects and termEffects, where
 #   tools/gen/ir/helpers.txt asks for them.
 # enum	name	prefix	doc
 #   a small closed set an operand names, held in sub: Prefix is what its Go constants started with, Bin for BinOp's Add.
@@ -96,6 +97,7 @@ effect	Allocates
 effect	Frees
 effect	Exits
 effect	Counts
+effect	Syncs
 
 enum	BinOp	Bin	BinOp is the operation of a Bin.
 case	BinOp	Add	add	wrap wrapAdd addFitsUnsigned addFitsSigned
@@ -273,9 +275,9 @@ operand	StoreRaw	Width	enum	sub	-	RawWidth	-	-
 # The ordered accesses are the word another thread hands over: no read or write after an acquire is done before it,
 # and none before a release is done after it, so a thread whose acquire sees a release sees what was written before
 # it. A weakly ordered processor needs that said, since its plain accesses may be seen out of order.
-instr	LoadAcquire	value	Reads Writes	none	loadacquire {Addr}	LoadAcquire reads the word at an address, and nothing after it reads or writes memory before it.
+instr	LoadAcquire	value	Reads Writes Syncs	none	loadacquire {Addr}	LoadAcquire reads the word at an address, and nothing after it reads or writes memory before it.
 operand	LoadAcquire	Addr	reg	a	-	-	-	-
-instr	StoreRelease	-	Reads Writes	none	storerelease {Addr}, {Src}	StoreRelease writes Src to the word at an address after everything before it has read and written memory.
+instr	StoreRelease	-	Reads Writes Syncs	none	storerelease {Addr}, {Src}	StoreRelease writes Src to the word at an address after everything before it has read and written memory.
 operand	StoreRelease	Addr	reg	a	-	-	-	-
 operand	StoreRelease	Src	reg	b	-	-	-	-
 instr	GlobalAddr	value	-	none	globaladdr {Symbol}	GlobalAddr gives the address of a global of the runtime.
@@ -290,18 +292,18 @@ operand	ExitProcess	Code	regs	a	b	-	-	-
 
 # The atomic operations and the thread's context are what the runtime's scheduler is written on. Each reads and
 # writes memory, so no pass moves another memory operation across one.
-instr	AtomicAdd	value	Reads Writes	none	atomicadd {Addr}, {Src}	AtomicAdd adds Src to the word at an address as one indivisible step, a full fence, and gives the word it found.
+instr	AtomicAdd	value	Reads Writes Syncs	none	atomicadd {Addr}, {Src}	AtomicAdd adds Src to the word at an address as one indivisible step, a full fence, and gives the word it found.
 operand	AtomicAdd	Addr	reg	a	-	-	-	-
 operand	AtomicAdd	Src	reg	b	-	-	-	-
-instr	AtomicExchange	value	Reads Writes	none	atomicxchg {Addr}, {Src}	AtomicExchange puts Src in the word at an address as one indivisible step, a full fence, and gives the word it\nfound.
+instr	AtomicExchange	value	Reads Writes Syncs	none	atomicxchg {Addr}, {Src}	AtomicExchange puts Src in the word at an address as one indivisible step, a full fence, and gives the word it\nfound.
 operand	AtomicExchange	Addr	reg	a	-	-	-	-
 operand	AtomicExchange	Src	reg	b	-	-	-	-
-instr	CompareExchange	value	Reads Writes	none	cmpxchg({Args})	CompareExchange is given the address, the word expected and the word desired in Args: as one indivisible step,\na full fence, it puts the desired word at the address when the expected one is there, and gives the word it found.
+instr	CompareExchange	value	Reads Writes Syncs	none	cmpxchg({Args})	CompareExchange is given the address, the word expected and the word desired in Args: as one indivisible step,\na full fence, it puts the desired word at the address when the expected one is there, and gives the word it found.
 operand	CompareExchange	Args	regs	a	b	-	-	-
 instr	Tally	-	Counts	none	tally {Counter}[{Index}]	Tally adds one to the word at Index of the words of the symbol Counter, a string of the function that names\na global of the runtime or a counter of a coverage build, as one indivisible step. Nothing the program runs reads the\nword, so a pass leaves a Tally where it is and keeps it on every path that ran it.
 operand	Tally	Counter	text	c	-	-	-	-
 operand	Tally	Index	int	imm	-	-	-	-
-instr	SpinPause	-	Reads Writes	none	spinpause	SpinPause tells the processor that the thread is waiting in a loop for another one.
+instr	SpinPause	-	Reads Writes Syncs	none	spinpause	SpinPause tells the processor that the thread is waiting in a loop for another one.
 instr	CalleeStackDepth	value	-	none	calleestackdepth	CalleeStackDepth gives the most of the stack that the calls of the function it is in may take below its stack\npointer, which the link finds from the frames of the functions they reach.
 instr	FramePointer	value	-	none	framepointer	FramePointer gives the address of the frame record of the function it is in, whose frame pointer\nnames it: a function that has one always keeps a record, and is never copied into a caller.
 instr	ThreadContext	value	Reads	none	threadcontext	ThreadContext gives the word the running thread keeps in the runtime's thread-local slot: its context.

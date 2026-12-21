@@ -152,6 +152,7 @@ function argNames(call backend.LoweredCall) returns String
 			value gives "value"
 			subject gives "subject"
 			operandsFrom(first) gives "operandsFrom {first}"
+			operand(at) gives "operand {at}"
 			firstWord gives "firstWord"
 			subjectValue gives "subjectValue"
 			subjectWord gives "subjectWord"
@@ -187,6 +188,10 @@ test 'a lowered call passes its arguments in the order the entries of the runtim
 	if not backend.witnessCall(2, consumed: true).frees or backend.witnessCall(2, consumed: false).frees then panic("model image: only a method that consumes its value frees the box of it")
 	table.assertEqStr(argNames(backend.freezeCall()), expected: "firstWord;", label: "a freeze")
 	table.assertEqStr(argNames(backend.failureCall()), expected: "failureSite;failureMessage;", label: "the panic of a failure")
+	table.assertEqStr(argNames(backend.entryCall(ir.Rt.rtAsyncAwait)), expected: "operandsFrom 0;", label: "a call of an entry")
+	table.assertEqStr(argNames(backend.freeBoxCall()), expected: "subject;", label: "the free of a box")
+	table.assertEqStr(argNames(backend.boxReplyCall(ir.Rt.rtReplyGive)), expected: "operand 0;subject;operand 2;", label: "the give of a reply")
+	table.assertEqStr(argNames(backend.boxReplyCall(ir.Rt.rtReplyAnswer)), expected: "operand 0;subject;", label: "the answer of a reply")
 	let entry = match backend.isTypeCall().callee 'callee'
 		tableEntry(at) gives at
 		default panic("model image: a cast calls something other than an entry of the value's table")
@@ -194,20 +199,35 @@ test 'a lowered call passes its arguments in the order the entries of the runtim
 	if entry == 0 then panic("model image: a cast reads the first entry of a table, which is no type's name")
 end 'a lowered call passes its arguments in the order the entries of the runtime and the routines read them'
 
+// runOnModel runs the program compiled from file on the machine model, with the file as its one argument, no environment and no
+// input, under seed 0.
+function runOnModel(program ModelProgram, file String, schedule model.Schedule, steps Count) returns model.ModelOutcome
+	return program.run([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), seed: 0, schedule: schedule, steps: steps)
+end 'runOnModel'
+
 // assertRunsAsNative runs the corpus's test of the runtime called name on the machine model, which must end as its directives
 // say a native run does: its exit code and its standard output, with nothing on its standard error.
 function assertRunsAsNative(name String)
+	assertRunsAsNativeUnder(name, searched: false)
+end 'assertRunsAsNative'
+
+// assertRunsAsNativeUnder is assertRunsAsNative under the schedule the search draws for seed 0 over the program's calibration run
+// where searched holds, as maxon interp --model runs it, and under round robin otherwise.
+function assertRunsAsNativeUnder(name String, searched bool)
 	let file = runtimeTestFile(name)
 	var errs = diag.ErrorList.create(0)
 	let expect = readExpectation(file, errs: errs)
 	if errs.count() > 0 then panic("model run: the directives of {name} do not read: {joinErrors(errs)}")
-	let outcome = modelProgramAt(file).run([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), seed: 0, steps: model.stepBound)
+	let program = modelProgramAt(file)
+	var schedule = model.Schedule.roundRobin
+	if searched then schedule = model.Schedule.searched(program.calibrated([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), steps: model.stepBound))
+	let outcome = runOnModel(program, file: file, schedule: schedule, steps: model.stepBound)
 	let text = outcome.text()
 	match consumes outcome.ending 'ending'
 		exited(code) then assertExited(name, code: code, out: outcome.out, err: outcome.err, expect: expect)
 		default panic("model run: {name} ended as {text}")
 	end 'ending'
-end 'assertRunsAsNative'
+end 'assertRunsAsNativeUnder'
 
 function assertExited(name String, code Count, out ByteArray, err ByteArray, expect Expectation)
 	table.assertEqStr(String.from(err), expected: "", label: "what {name} wrote to its standard error under the model")
@@ -218,6 +238,11 @@ end 'assertExited'
 test 'a test of the runtime with no scheduler runs on the machine model to its exit'
 	assertRunsAsNative(schedulerFreeTest)
 end 'a test of the runtime with no scheduler runs on the machine model to its exit'
+
+test 'a message to a service, a String a reply or a coroutine gives and a coroutine of more than eight words run on the machine model as they do natively'
+	assertRunsAsNativeUnder("the-wait-name-table-names-each-start-of-a-green-thread.maxon", searched: true)
+	assertRunsAsNativeUnder("a-string-reply-and-a-coroutine-with-more-than-eight-words-run-on-the-scheduler.maxon", searched: true)
+end 'a message to a service, a String a reply or a coroutine gives and a coroutine of more than eight words run on the machine model as they do natively'
 
 test 'the exit door of a plain build runs on the machine model and prints what the program printed'
 	assertRunsAsNative("the-exit-door-of-a-plain-build-tests-nothing.maxon")
@@ -239,69 +264,118 @@ test 'a copy of bytes of every size and alignment runs on the machine model and 
 	assertRunsAsNative("raw-copy-bytes.maxon")
 end 'a copy of bytes of every size and alignment runs on the machine model and prints its counts'
 
-// unmappedAddress is an address below the image that no mapping of a process the model runs holds.
-let unmappedAddress = 65536 as Count
-
+// unmappedLoadSource loads from an address below the image that no mapping of a process the model runs holds.
 let unmappedLoadSource = "let unmappedAddress = 65536 as Count\n\nfunction main() returns ExitCode\n\tif __Raw.loadWord(unmappedAddress, offset: 0) == 0 then return 1\n\treturn 0\nend 'main'\n"
 
-// guardWordOffset is where in the guard page of the main thread's stack guardStoreSource stores, once it has found that page
-// below its own frame; it exits with 3 where the page its context names is not.
-let guardWordOffset = 8 as Count
-
+// guardStoreSource stores into the guard page of the main thread's stack, once it has found that page below its own frame;
+// it exits with 3 where the page its context names is not.
 let guardStoreSource = "let guardWordOffset = 8 as Count\n\nlet notTheGuard = 3 as ExitCode\n\nfunction main() returns ExitCode\n\tvar held = 0 as Count\n\tlet guard = __Raw.loadWord(__Raw.threadContext(), offset: contextStackGuardOffset)\n\tlet above = __Raw.wrappingSub(__Raw.addressOf(held), right: guard)\n\tif guard == 0 or above <= linuxPageBytes or above >= stackReserveBytes then return notTheGuard\n\t__Raw.storeWord(guard, offset: guardWordOffset, value: 1)\n\treturn 0\nend 'main'\n"
 
-// linuxPageMask is the bits of an address within its page on x64-linux.
-let linuxPageMask = 4095 as Count
-
 // outcomeOfSource runs source, a test of the runtime called name, on the machine model for at most steps steps, and gives how it
-// ended with the link name of its main.
+// ended with the link name of its main and the addresses of main and of the code's start.
 function outcomeOfSource(name String, source String, steps Count) returns SourceRun
 	var made = TestDirectory.make("model-faults", of: name)
 	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
 	try File.writeText(try FilePath.from(file) otherwise panic("model run: {file} is not a path"), content: source) otherwise panic("model run: cannot write {file}")
 	let program = modelProgramAt(file)
 	let main = mainOf(routineSteps(program.image.linked, symbol: ir.rtSymbol(ir.Rt.rtMainGreen)))
-	let outcome = program.run([file.clone()] as ast.StringList, env: ast.StringList.create(0), input: ByteArray.create(0), seed: 0, steps: steps)
+	let mainAt = resolved(program.image.linked, symbol: main)
+	let codeStart = resolved(program.image.linked, symbol: ir.rtSymbol(ir.Rt.rtCodeStart))
+	let outcome = runOnModel(program, file: file, schedule: model.Schedule.roundRobin, steps: steps)
 	made.ended()
-	return SourceRun.make(outcome, main: main)
+	return SourceRun.make(outcome, main: main, mainAt: mainAt, codeStart: codeStart)
 end 'outcomeOfSource'
 
-// SourceRun is how the run of a program's source ended, and the link name of the program's main.
+// SourceRun is how the run of a program's source ended, the link name of the program's main, and where main and the code start.
 type SourceRun
 	var outcome as model.ModelOutcome
 	var main as String
+	var mainAt as Count
+	var codeStart as Count
 
-	static function make(consumes outcome model.ModelOutcome, consumes main String) returns SourceRun
-		return SourceRun{outcome: outcome, main: main}
+	static function make(consumes outcome model.ModelOutcome, consumes main String, mainAt Count, codeStart Count) returns SourceRun
+		return SourceRun{outcome: outcome, main: main, mainAt: mainAt, codeStart: codeStart}
 	end 'make'
 end 'SourceRun'
 
-// faultOfMain runs source, a test of the runtime called name, on the machine model, which must end as a fault of access in its
-// main at an address whose place in its page is pageOffset: that address.
-function faultOfMain(name String, source String, access model.Access, pageOffset Count) returns Count
+// paddedHex is a word as the fault line writes it: backend.addressDigits hexadecimal digits.
+function paddedHex(word Count) returns String
+	var digits = "{word:x}"
+	while digits.byteLength() < backend.addressDigits 'pad'
+		digits = "0{digits}"
+	end 'pad'
+	return digits
+end 'paddedHex'
+
+// assertFaultLine runs source, a test of the runtime called name, on the machine model, which must end as the runtime's fault
+// handler ends a program whose main a memory fault stopped: the door's exit, and the line of an invalid access whose faulting
+// address is main's model.interruptOffset past its start and whose base is the code's start.
+function assertFaultLine(name String, source String)
 	let run = outcomeOfSource(name, source: source, steps: model.stepBound)
 	let text = run.outcome.text()
-	return match consumes run.outcome.ending 'ending'
-		fault(got, address, symbol, _) gives faultAddress(name, got: got, address: address, symbol: symbol, access: access, main: run.main, pageOffset: pageOffset)
-		default panic("model run: {name} ended as {text}, not as a fault")
+	let line = "{backend.faultLineOpening(target.Fault.accessViolation)}{paddedHex(ir.wrapAdd(run.mainAt, b: model.interruptOffset))}{backend.diagBaseTag()}{paddedHex(run.codeStart)}\n"
+	let err = String.from(run.outcome.err)
+	if not err.startsWith(line) then panic("model run: {name} wrote {err} to its standard error, which does not open with {line}")
+	match consumes run.outcome.ending 'ending'
+		exited(code) then assertExitCode(name, code: code, expected: backend.fatalExitCode as Count)
+		default panic("model run: {name} ended as {text}, not through the fatal door")
 	end 'ending'
-end 'faultOfMain'
+end 'assertFaultLine'
 
-function faultAddress(name String, got model.Access, address Count, symbol String, access model.Access, main String, pageOffset Count) returns Count
-	if got != access then panic("model run: {name} faulted on a {got.name}, not a {access.name}")
-	table.assertEqStr(symbol, expected: main, label: "the function {name} faulted in")
-	if (address and linuxPageMask) != pageOffset then panic("model run: {name} faulted at {address:x}, not at {pageOffset} into a page")
-	return address
-end 'faultAddress'
+function assertExitCode(name String, code Count, expected Count)
+	if code != expected then panic("model run: {name} exited {code}, not {expected}")
+end 'assertExitCode'
 
-test 'a load from a page no mapping holds ends the run on the machine model as a fault of the read of its address in main'
-	let address = faultOfMain("unmapped-load", source: unmappedLoadSource, access: model.Access.read, pageOffset: 0)
-	if address != unmappedAddress then panic("model run: the unmapped load faulted at {address:x}, not at {unmappedAddress:x}")
-end 'a load from a page no mapping holds ends the run on the machine model as a fault of the read of its address in main'
+// assertExitsWriting runs source, a test of the runtime called name, on the machine model, which must exit 0 having written to
+// its standard output what expected, which label names, holds.
+function assertExitsWriting(name String, source String, expected String, label String)
+	let run = outcomeOfSource(name, source: source, steps: model.stepBound)
+	let text = run.outcome.text()
+	match consumes run.outcome.ending 'ending'
+		exited(code) then assertExitCode(name, code: code, expected: 0)
+		default panic("model run: {name} ended as {text}")
+	end 'ending'
+	table.assertEqStr(String.from(run.outcome.out), expected: expected, label: label)
+end 'assertExitsWriting'
 
-test 'a store to the guard page of the main stack ends the run on the machine model as a fault of the write in main'
-	_ = faultOfMain("guard-store", source: guardStoreSource, access: model.Access.write, pageOffset: guardWordOffset)
-end 'a store to the guard page of the main stack ends the run on the machine model as a fault of the write in main'
+test 'a load from a page no mapping holds faults on the machine model through the fault handler at main stopped'
+	assertFaultLine("unmapped-load", source: unmappedLoadSource)
+end 'a load from a page no mapping holds faults on the machine model through the fault handler at main stopped'
+
+test 'a store to the guard page of the main stack far from its stack pointer faults on the machine model as an invalid access'
+	assertFaultLine("guard-store", source: guardStoreSource)
+end 'a store to the guard page of the main stack far from its stack pointer faults on the machine model as an invalid access'
+
+// handlerSource installs a handler of SIGUSR1 with SA_SIGINFO and SA_RESTORER, which writes the signal and the si_code its
+// siginfo holds and the function the signal stopped, by the place it holds and its distance from that function's start; sends
+// itself the signal from one function, then sends it while it blocks it and takes it as it unblocks it in another.
+let handlerSource = "let handlerFlags = 0x04000004 as Count\n\nlet usr1Set = 512 as Count\n\nlet ucontextBytes = 304 as Count\n\nfunction main() returns ExitCode\n\tlet action = alloc(linuxSigactionBytes)\n\t__Raw.storeWord(action, offset: linuxSigactionHandlerOffset, value: __Raw.codeAddress(\"onSignal\"))\n\t__Raw.storeWord(action, offset: linuxSigactionFlagsOffset, value: handlerFlags)\n\t__Raw.storeWord(action, offset: linuxSigactionRestorerOffset, value: __Raw.signalReturnAddress())\n\t__Raw.storeWord(action, offset: linuxSigactionMaskOffset, value: 0)\n\tif __Raw.syscall4(linuxSysRtSigaction, arg1: linuxSigusr1, arg2: action, arg3: 0, arg4: linuxSignalMaskBytes) != 0 then return 3\n\tfree(action)\n\traiseSignal()\n\tprint(\"resumed\\n\")\n\tlet set = alloc(wordBytes)\n\t__Raw.storeWord(set, offset: 0, value: usr1Set)\n\t_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: set, arg3: 0, arg4: linuxSignalMaskBytes)\n\traiseSignal()\n\tprint(\"blocked\\n\")\n\tunblock(set)\n\tprint(\"unblocked\\n\")\n\tfree(set)\n\treturn 0\nend 'main'\n\nfunction raiseSignal()\n\tif __Raw.syscall3(linuxSysTgkill, arg1: osProcessId(), arg2: __Raw.syscall0(linuxSysGettid), arg3: linuxSigusr1) != 0 then panic(\"the signal was not sent\")\nend 'raiseSignal'\n\nfunction unblock(set Count)\n\t_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigUnblock, arg2: set, arg3: 0, arg4: linuxSignalMaskBytes)\nend 'unblock'\n\nfunction onSignal(signal Count, context Count, third Count)\n\tlet info = __Raw.wrappingAdd(context, right: ucontextBytes)\n\tlet pc = __Raw.loadWord(context, offset: linuxUcontextPcOffset)\n\tprint(\"signal \{__Raw.loadWord32(info, offset: 0)\} code \{__Raw.loadWord32(info, offset: 8)\} \{stoppedIn(pc)\}\\n\")\nend 'onSignal'\n\nfunction stoppedIn(pc Count) returns String\n\tlet raise = __Raw.codeAddress(\"raiseSignal\")\n\tlet unblocked = __Raw.codeAddress(\"unblock\")\n\tif pc >= unblocked and __Raw.wrappingSub(pc, right: unblocked) < 16 then return \"in unblock at \{__Raw.wrappingSub(pc, right: unblocked)\}\"\n\tif pc >= raise and __Raw.wrappingSub(pc, right: raise) < 16 then return \"in raiseSignal at \{__Raw.wrappingSub(pc, right: raise)\}\"\n\treturn \"elsewhere\"\nend 'stoppedIn'\n"
+
+// handlerOutput is what handlerSource writes on the model: the handler's line from the stopped place of each function, which goes
+// on, and the signal it blocked taken at the boundary after the call that unblocks it.
+let handlerOutput = "signal 10 code 4294967290 in raiseSignal at 2\nresumed\nblocked\nsignal 10 code 4294967290 in unblock at 2\nunblocked\n"
+
+test 'a handler runs on the machine model on its frame, and rt_sigreturn resumes the stopped function where it stopped'
+	assertExitsWriting("handler", source: handlerSource, expected: handlerOutput, label: "what the handler program wrote")
+end 'a handler runs on the machine model on its frame, and rt_sigreturn resumes the stopped function where it stopped'
+
+// blockedFaultSource blocks SIGSEGV and loads from an address no mapping holds.
+let blockedFaultSource = "let segvSet = 1024 as Count\n\nfunction main() returns ExitCode\n\tlet set = alloc(wordBytes)\n\t__Raw.storeWord(set, offset: 0, value: segvSet)\n\t_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: set, arg3: 0, arg4: linuxSignalMaskBytes)\n\tif __Raw.loadWord(65536, offset: 0) == 0 then return 1\n\treturn 0\nend 'main'\n"
+
+test 'a fault whose signal the thread blocks ends the process on the machine model by the signal, past its handler'
+	let run = outcomeOfSource("blocked-fault", source: blockedFaultSource, steps: model.stepBound)
+	let text = run.outcome.text()
+	match consumes run.outcome.ending 'ending'
+		signal(signal, symbol) then assertKilledIn(signal, symbol: symbol, main: run.main)
+		default panic("model run: the blocked fault ended as {text}, not by SIGSEGV")
+	end 'ending'
+	table.assertEqStr(String.from(run.outcome.err), expected: "", label: "what the blocked fault wrote to its standard error")
+end 'a fault whose signal the thread blocks ends the process on the machine model by the signal, past its handler'
+
+function assertKilledIn(signal Count, symbol String, main String)
+	if signal != target.linuxSignalNumber("SIGSEGV") then panic("model run: the blocked fault ended the process by signal {signal}, not SIGSEGV")
+	table.assertEqStr(symbol, expected: main, label: "the function SIGSEGV ended the process in")
+end 'assertKilledIn'
 
 // spinningSource is a program that never ends, which only the steps it is given end.
 let spinningSource = "function main() returns ExitCode\n\tvar n = 0 as Count\n\twhile n < 1 'spin'\n\t\tn = __Raw.wrappingAdd(n, right: 0)\n\tend 'spin'\n\treturn 0\nend 'main'\n"
@@ -309,19 +383,21 @@ let spinningSource = "function main() returns ExitCode\n\tvar n = 0 as Count\n\t
 // spinningSteps are the steps that spinningSource is given: more than the program's start takes, which it spends in its loop.
 let spinningSteps = 2000000 as Count
 
-function assertSpinning(steps Count, symbol String, main String)
-	if steps != spinningSteps then panic("model run: the run named {steps} steps, not the {spinningSteps} it was given")
-	table.assertEqStr(symbol, expected: main, label: "the function the spinning program was in when its steps ran out")
+function assertSpinning(failure interp.OracleFailure, main String)
+	if failure.oracle != interp.Oracle.livelock then panic("model run: the spinning program ended in the {failure.text()}, not a livelock")
+	let wanted = "more than {spinningSteps} steps, the last in {main}, block "
+	if not failure.found.startsWith(wanted) then panic("model run: the livelock says \"{failure.found}\", which does not begin \"{wanted}\"")
 end 'assertSpinning'
 
-test 'a run that is not over after the steps it was given ends on the machine model as unfinished in main'
+test 'a run that is not over after the steps it was given ends on the machine model as a livelock found in main'
 	let run = outcomeOfSource("spinning", source: spinningSource, steps: spinningSteps)
 	let text = run.outcome.text()
 	match consumes run.outcome.ending 'ending'
-		unfinished(steps, symbol, _) then assertSpinning(steps, symbol: symbol, main: run.main)
-		default panic("model run: the spinning program ended as {text}, not as unfinished")
+		found(failure) then assertSpinning(failure, main: run.main)
+		default panic("model run: the spinning program ended as {text}, not as a livelock")
 	end 'ending'
-end 'a run that is not over after the steps it was given ends on the machine model as unfinished in main'
+	if run.outcome.steps != spinningSteps + 1 then panic("model run: the spinning program took {run.outcome.steps} steps, not the {spinningSteps} it was given and the one that passed them")
+end 'a run that is not over after the steps it was given ends on the machine model as a livelock found in main'
 
 // auxvSource prints the kinds of the entries of the auxiliary vector the process starts with, in their order.
 let auxvSource = "function main() returns ExitCode\n\tlet start = __Raw.loadAcquire(__Raw.processStartAddress(), offset: 0)\n\tlet argc = __Raw.loadWord(start, offset: 0)\n\tvar at = (try 8 * (argc + 2) otherwise 0) as Count\n\twhile __Raw.loadWord(start, offset: at) != 0 'env'\n\t\tat = __Raw.wrappingAdd(at, right: 8)\n\tend 'env'\n\tat = __Raw.wrappingAdd(at, right: 8)\n\tvar line = \"aux\"\n\twhile true 'aux'\n\t\tlet kind = __Raw.loadWord(start, offset: at)\n\t\tline = \"\{line\} \{kind\}\"\n\t\tif kind == 0 then break 'aux'\n\t\tat = __Raw.wrappingAdd(at, right: 16)\n\tend 'aux'\n\tprint(\"\{line\}\\n\")\n\treturn 0\nend 'main'\n"
@@ -332,10 +408,5 @@ let auxvSource = "function main() returns ExitCode\n\tlet start = __Raw.loadAcqu
 let linuxAuxv = "aux 16 6 17 3 4 5 7 8 9 11 12 13 14 23 25 26 31 0\n"
 
 test 'the process on the machine model starts with the auxiliary vector of a static executable of x86-64 Linux'
-	let run = outcomeOfSource("auxv", source: auxvSource, steps: model.stepBound)
-	let text = run.outcome.text()
-	match consumes run.outcome.ending 'ending'
-		exited(code) then table.assertEqStr(String.from(run.outcome.out), expected: linuxAuxv, label: "the auxiliary vector of the process, exit {code}")
-		default panic("model run: the auxiliary vector program ended as {text}")
-	end 'ending'
+	assertExitsWriting("auxv", source: auxvSource, expected: linuxAuxv, label: "the auxiliary vector of the process")
 end 'the process on the machine model starts with the auxiliary vector of a static executable of x86-64 Linux'
