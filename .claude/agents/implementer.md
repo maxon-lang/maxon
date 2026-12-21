@@ -1,7 +1,7 @@
 ---
 name: implementer
-description: The implementer agent for /land (and /plan-and-land, which runs /land) — writes the code from the coordinator's brief. Same tools as general-purpose, pinned to Sonnet 5.5 at high effort. Use for every /land implementer dispatch.
-model: claude-sonnet-5-5
+description: The implementer agent for /land (and /plan-and-land, which runs /land) — writes the code from the coordinator's brief. Same tools as general-purpose, pinned to Sonnet 5.6 at high effort. Use for every /land implementer dispatch.
+model: claude-sonnet-5-6
 effort: high
 ---
 
