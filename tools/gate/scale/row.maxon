@@ -1,6 +1,6 @@
 // The row of a ladder in docs/self-compile-times.md, "Growth with the size of a program": the top rung's figures, g of its allocations
-// and of its processor time, the plain ratio of the processor time, the words of a ladder that is not linear or whose time is watched,
-// and the top rung's lint allocations with their g.
+// and of its processor time, the plain ratio of the processor time, the words of a ladder that is not linear, and the top rung's lint
+// allocations with their g.
 
 export let growthHeader = "| Date | Commit | Host | Rungs | Allocations | MB allocated | CPU ms | Peak MB | g allocations | g CPU | CPU ratio | Watch | Lint allocations | g lint |"
 
@@ -8,23 +8,51 @@ export let growthRule = "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|--
 
 let bytesPerMegabyte = 1048576.0 as FullRangeFloat
 
-// absentCell is a figure the system does not give (peak memory where it keeps none) and the Watch cell of a quiet run.
+// absentCell is a figure the system does not give (peak memory where it keeps none) and the Watch cell of a linear ladder.
 let absentCell = "—"
 
 // watchSeparator divides the words of a Watch cell that says more than one thing.
 let watchSeparator = "; "
 
-// growthRow is the row of a ladder, built on the machine of the host cell at the commit on the date. A ladder that is not linear is a row
-// like any other, and its alarms are the Watch cell.
-export function growthRow(date String, commit String, host String, ladder Ladder) returns String throws sys.Failure
-	let top = try ladder.readings.get(ladder.readings.count() - 1) otherwise throw sys.fail("scale: a row of no rungs")
-	let gAllocations = try topRatio(ladder.readings, figure: Figure.allocations)
-	let gCpu = try topRatio(ladder.readings, figure: Figure.cpu)
-	let gLint = try topRatio(ladder.readings, figure: Figure.lintAllocations)
-	let cpuRatio = try plainRatio(ladder.readings, figure: Figure.cpu)
-	let alarms = ladder.alarms()
-	let watch = absentCell.clone() if alarms.count() == 0 else alarms.joined(separator: watchSeparator).replace("|", with: "/")
-	return "| {date} | {commit} | {host} | {ladder.readings.count()} | {top.allocations} | {megabytes(top.bytes)} | {top.cpu / sys.millisecond} | {megabytes(top.peakBytes)} | {gAllocations:.3} | {gCpu:.2} | {cpuRatio:.2} | {watch} | {top.lint.total.allocations} | {gLint:.3} |"
+let cellSeparator = " | "
+
+// Summary is what a ladder comes to for a landing, whichever commit and machine it is told for: the words that its line and the row's
+// commit carry, and the cells of its row that follow the Host cell. It is what the gate's step keeps of the ladder it ran (kept.maxon).
+export type Summary
+	export var words as String
+	export var cells as String
+
+	export static function make(words String, cells String) returns Summary
+		return Summary{words: words.clone(), cells: cells.clone()}
+	end 'make'
+
+	// of is the summary of a ladder. A ladder that is not linear is a summary like any other: its alarms are the Watch cell.
+	export static function of(ladder Ladder) returns Summary throws sys.Failure
+		let top = try ladder.readings.get(ladder.readings.count() - 1) otherwise throw sys.fail("scale: a row of no rungs")
+		let gAllocations = try topRatio(ladder.readings, figure: Figure.allocations)
+		let gCpu = try topRatio(ladder.readings, figure: Figure.cpu)
+		let gLint = try topRatio(ladder.readings, figure: Figure.lintAllocations)
+		let cpuRatio = try plainRatio(ladder.readings, figure: Figure.cpu)
+		let alarms = ladder.verdict.failures()
+		let watch = absentCell.clone() if alarms.count() == 0 else alarms.joined(separator: watchSeparator).replace("|", with: "/")
+		var cells = StringArray.create(0)
+		cells.append(["{ladder.readings.count()}", "{top.allocations}", megabytes(top.bytes), "{top.cpu / sys.millisecond}", megabytes(top.peakBytes), "{gAllocations:.3}", "{gCpu:.2}", "{cpuRatio:.2}", watch, "{top.lint.total.allocations}", "{gLint:.3}"])
+		return Summary.make(growthWords(ladder.verdict), cells: cells.joined(separator: cellSeparator))
+	end 'of'
+end 'Summary'
+
+// growthWords are the words of each series' verdict, each said to be of the growth.
+function growthWords(verdict Verdict) returns String
+	var said = StringArray.create(0)
+	for each in verdict.each() 'each'
+		said.push("growth {each}")
+	end 'each'
+	return said.joined(separator: wordsSeparator)
+end 'growthWords'
+
+// growthRow is the row of a ladder's summary, built on the machine of the host cell at the commit on the date.
+export function growthRow(date String, commit String, host String, summary Summary) returns String
+	return "| {date} | {commit} | {host} | {summary.cells} |"
 end 'growthRow'
 
 function megabytes(bytes Count) returns String

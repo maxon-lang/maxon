@@ -457,6 +457,112 @@ test 'a figure of a busy machine is timed once more, and no further'
 	if quiet.busyAttempts != 2 then panic("a busy figure is timed {quiet.busyAttempts} times")
 end 'a figure of a busy machine is timed once more, and no further'
 
+test 'the builds and the rebuilds are the median of three runs, and so is the lint'
+	if timedRuns != 3 or lintRuns != 3 then panic("C2's build and its rebuild are the median of {timedRuns} runs, the lint of {lintRuns}")
+end 'the builds and the rebuilds are the median of three runs, and so is the lint'
+
+// ScriptedRun is a timed run of 2 s and 500 MB that counts how often it is timed.
+type ScriptedRun implements TimedRun
+	var timed as Count
+
+	static function make() returns ScriptedRun
+		return ScriptedRun{timed: 0}
+	end 'make'
+
+	function timeOnce(mutates self) returns Build throws sys.Failure
+		timed = try timed + 1 otherwise panic("too many runs")
+		return runOf(2000, megabytes: 500)
+	end 'timeOnce'
+end 'ScriptedRun'
+
+// ScriptedMachine is a machine that says it was busy during the first busyRuns runs it is asked of, and counts what it is asked: each
+// wait it makes is 7 ns past the windows that every wait takes.
+type ScriptedMachine implements Machine
+	var busyRuns as Count
+	var settled as Count
+	var opened as Count
+
+	static function busyFor(runs Count) returns ScriptedMachine
+		return ScriptedMachine{busyRuns: runs, settled: 0, opened: 0}
+	end 'busyFor'
+
+	function settle(mutates self, what String) returns quiet.Settled throws sys.Failure
+		settled = try settled + 1 otherwise panic("too many waits")
+		return quiet.Settled.make(nanos(7), unsettled: "")
+	end 'settle'
+
+	function open(mutates self) throws sys.Failure
+		opened = try opened + 1 otherwise panic("too many readings")
+	end 'open'
+
+	function busyDuring(mutates self, children sys.Nanos, what String) returns String throws sys.Failure
+		if busyRuns == 0 then return ""
+		busyRuns = busyRuns - 1
+		return "other processes used a lot"
+	end 'busyDuring'
+end 'ScriptedMachine'
+
+// TimedSeries is what timedRuns runs of a ScriptedRun on a ScriptedMachine came to.
+type TimedSeries
+	var run as ScriptedRun
+	var machine as ScriptedMachine
+	var median as Build
+
+	// timed makes the series on a machine that is busy during the first busyRuns runs it is asked of.
+	static function timed(busyRuns Count) returns TimedSeries
+		var run = ScriptedRun.make()
+		var machine = ScriptedMachine.busyFor(busyRuns)
+		let median = try medianOf(run, machine: machine, count: timedRuns, what: "a build", done: "a build", log: quiet.Log.silent) otherwise panic("a series of runs")
+		return TimedSeries{run: run, machine: machine, median: median}
+	end 'timed'
+
+	function words() returns String
+		return "timed {run.timed} runs after {machine.settled} waits, took {machine.opened} readings, waited {median.waited} ns and says \"{median.busy}\""
+	end 'words'
+end 'TimedSeries'
+
+test 'the series of timings waits for no machine of its own, and a run on a busy machine settles it before the next attempt'
+	let calm = TimedSeries.timed(0)
+	if calm.machine.settled != 0 or calm.run.timed != timedRuns or calm.machine.opened != timedRuns or calm.median.waited != 0 then panic("a quiet series {calm.words()}")
+	let busyOnce = TimedSeries.timed(1)
+	if busyOnce.machine.settled != 1 or busyOnce.run.timed != timedRuns + 1 or busyOnce.median.waited != nanos(7) or busyOnce.median.busy != "" then panic("a series with one busy run {busyOnce.words()}")
+	let stuck = TimedSeries.timed(1000)
+	let attempts = quiet.busyAttempts as Count
+	if stuck.run.timed != timedRuns * attempts or stuck.machine.settled != timedRuns * (attempts - 1) or stuck.median.busy == "" then panic("a series on a machine that stays busy {stuck.words()}")
+end 'the series of timings waits for no machine of its own, and a run on a busy machine settles it before the next attempt'
+
+test 'the waits of a record are added, and the first words of one that did not settle are kept'
+	var r = Record.empty()
+	noteWait(r, waited: nanos(5), unsettled: "")
+	noteWait(r, waited: nanos(6), unsettled: "did not settle")
+	noteWait(r, waited: nanos(7), unsettled: "and again")
+	if r.settled != nanos(18) or r.unsettled != "did not settle" then panic("the record says {r.settled} ns and \"{r.unsettled}\"")
+end 'the waits of a record are added, and the first words of one that did not settle are kept'
+
+// CountedMeasure is the measurement of a ladder, which counts how often it is made.
+type CountedMeasure implements GrowthMeasure
+	var measured as Count
+
+	static function make() returns CountedMeasure
+		return CountedMeasure{measured: 0}
+	end 'make'
+
+	function measure(mutates self) returns scale.Summary throws sys.Failure
+		measured = try measured + 1 otherwise panic("too many ladders")
+		return scale.Summary.make("growth measured here", cells: "6 | 1")
+	end 'measure'
+end 'CountedMeasure'
+
+test 'the ladder the gate kept of these sources is the one of the row, and one that is not is measured here'
+	let kept = scale.Summary.make("growth kept by the step", cells: "6 | 2")
+	var reused = CountedMeasure.make()
+	let taken = try summaryFor(scale.Kept.usable(kept), measure: reused, log: quiet.Log.silent) otherwise panic("a kept ladder")
+	if reused.measured != 0 or taken.words != "growth kept by the step" or taken.cells != "6 | 2" then panic("a usable kept ladder was measured {reused.measured} times: \"{taken.words}\"")
+	var fallback = CountedMeasure.make()
+	let made = try summaryFor(scale.Kept.unusable("the kept ladder was measured from other sources"), measure: fallback, log: quiet.Log.silent) otherwise panic("a measured ladder")
+	if fallback.measured != 1 or made.words != "growth measured here" then panic("a ladder of other sources was measured {fallback.measured} times: \"{made.words}\"")
+end 'the ladder the gate kept of these sources is the one of the row, and one that is not is measured here'
+
 // readingOf is the reading of a rung whose builds and lints allocate alike, at the processor time in milliseconds.
 function readingOf(allocations Count, cpu Count) returns scale.RungReading
 	return scale.RungReading.make(allocations, bytes: allocations, lint: timings.Allocated.unstaged(allocations, bytes: allocations), cpu: nanos(cpu), peakBytes: 0, stages: timings.Stages.create(0))
@@ -468,31 +574,30 @@ function repeatOf(rung scale.RungIndex, series scale.Series, second Count) retur
 end 'repeatOf'
 
 // ladderOf is the ladder that `gate scale` makes of three rungs whose allocations grow by a thousand and then by next, over a constant
-// cost, and whose processor time is 100, 200 and then lastCpu milliseconds, its builds agreeing unless disagreeing says they do not.
-function ladderOf(next Count, lastCpu Count, disagreeing bool) returns scale.Ladder
+// cost, and whose processor time is 100, 200 and then 400 milliseconds, its builds agreeing unless disagreeing says they do not.
+function ladderOf(next Count, disagreeing bool) returns scale.Ladder
 	let bottom = 100000 as Count
 	let middle = bottom + 1000
 	let top = try middle + next otherwise panic("too many")
 	var readings = scale.RungReadings.create(0)
 	readings.push(readingOf(bottom, cpu: 100))
 	readings.push(readingOf(middle, cpu: 200))
-	readings.push(readingOf(top, cpu: lastCpu))
+	readings.push(readingOf(top, cpu: 400))
 	var repeats = scale.Repeats.create(0)
 	for series in scale.Series.allCases 'series'
 		repeats.push(repeatOf(0, series: series, second: 5))
 	end 'series'
 	if disagreeing then repeats.push(repeatOf(1, series: scale.Series.build, second: 8))
 	let verdict = try scale.verdictOf(readings, repeats: repeats) otherwise panic("judged")
-	let watch = try scale.cpuWatch(readings) otherwise panic("watched")
-	return scale.Ladder.make(readings, verdict: verdict, watch: watch)
+	return scale.Ladder.make(readings, verdict: verdict)
 end 'ladderOf'
 
 function linearLadder() returns scale.Ladder
-	return ladderOf(2000, lastCpu: 400, disagreeing: false)
+	return ladderOf(2000, disagreeing: false)
 end 'linearLadder'
 
 function bentLadder() returns scale.Ladder
-	return ladderOf(2300, lastCpu: 400, disagreeing: false)
+	return ladderOf(2300, disagreeing: false)
 end 'bentLadder'
 
 function emptyTable() returns String
@@ -507,8 +612,9 @@ end 'withRow'
 // laddered is the record of a commit on a machine and a date, whose ladder is the given one, with its row.
 function laddered(host String, date String, commit String, ladder scale.Ladder) returns Record
 	var r = recordOf(host, date: date, commit: commit, lines: 190000, c2: 2000, cached: 0)
-	let row = try scale.growthRow(r.date, commit: r.commit, host: r.host, ladder: ladder) otherwise panic("a row")
-	r.growth = GrowthOutcome.measured(ladder.clone(), row: row)
+	let summary = try scale.Summary.of(ladder) otherwise panic("a summary")
+	let row = scale.growthRow(r.date, commit: r.commit, host: r.host, summary: summary)
+	r.growth = GrowthOutcome.measured(summary, row: row)
 	return r
 end 'laddered'
 
@@ -599,16 +705,15 @@ function expectGrowthWords(record Record, words String)
 	if not message.startsWith("Self compile time of {record.commit}: C2 2000 ms on {record.host}\n\n") or not message.contains(words) then panic("the commit message is\n{message}")
 end 'expectGrowthWords'
 
-test 'a landing says the growth in words, whatever the verdict: linear, bent, nondeterministic, watched, failed or none'
+test 'a landing says the growth in words, whatever the verdict: linear, bent, nondeterministic, failed or none'
 	let within = "growth linear: g of the allocations made at the top rungs is 2.000, within 2.05; growth lint linear: g of the lint allocations made at the top rungs is 2.000, within 2.05; growth lint weight: the lint (one compile) made 103000 allocations at the top rung, 1.000 times the build's 103000, within 1.00"
 	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "line0000", ladder: linearLadder()), words: within)
 	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "bent0000", ladder: bentLadder()), words: "growth BENT: g of the allocations made at the top rungs is 2.300, over 2.05: a stage grows faster than the program")
-	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "nond0000", ladder: ladderOf(2000, lastCpu: 400, disagreeing: true)), words: "growth NONDETERMINISTIC: rung 1 is nondeterministic")
-	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "wtch0000", ladder: ladderOf(2000, lastCpu: 500, disagreeing: false)), words: "{within}; growth WATCH: the processor time grew 2.50x at the top rung, over 2.30x")
+	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "nond0000", ladder: ladderOf(2000, disagreeing: true)), words: "growth NONDETERMINISTIC: rung 1 is nondeterministic")
 	var failed = flat(2000)
 	failed.growth = GrowthOutcome.failed("a rung did not build")
 	expectGrowthWords(failed, words: "growth ladder failed: a rung did not build")
 	let without = landingWords(flat(2000), watch: watched(flat(2000), history: Records.create(0)))
 	if without.contains("growth") then panic("a record with no ladder says \"{without}\"")
 	if commitMessage(flat(2000)).contains("\n") then panic("the message of a record with no ladder has more than its subject")
-end 'a landing says the growth in words, whatever the verdict: linear, bent, nondeterministic, watched, failed or none'
+end 'a landing says the growth in words, whatever the verdict: linear, bent, nondeterministic, failed or none'

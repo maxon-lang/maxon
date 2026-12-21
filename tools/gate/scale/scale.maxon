@@ -1,7 +1,8 @@
 // gate scale: the ladder of programs that the generator writes (corpus.maxon), each rung built twice and linted twice with --timings,
 // the allocations of the builds and of the lints each held to a linear growth (verdict.maxon) and each built program run against the
 // witness the generator computed. The ladder is recorded by a fresh copy of the compiler, one compile after another on a quiet
-// machine, which keeps the processor time (gate scale, gate selftime), or only judged, its compiles at once (the suites' step).
+// machine, which keeps the processor time (gate scale), or only judged, its compiles at once (the suites' step, and the row that
+// gate selftime writes when the step's ladder is not of the compiler it times). The step keeps its ladder for that row (kept.maxon).
 
 let usageText = "usage: gate scale [--rungs=<n>] [--knob=<name>] [--compiler=<path>]"
 
@@ -28,18 +29,24 @@ function runCommand(root String, args StringArray) throws sys.Failure
 	let start = sys.now()
 	let ladder = try measureLadder(root, compiler: o.compiler, rungs: o.rungs, growth: o.growth, log: quiet.Log.printed, way: Way.recorded)
 	print("scale: the ladder took {sys.durationText(sys.since(start))}\n")
-	match ladder.watch 'watch'
-		some(words) then print("scale: {words}\n")
-		none then print("scale: the processor time grew within {cpuWatchRatio:.2}x at the top rung\n")
-	end 'watch'
 	try ladder.requireLinear()
 	print("scale: {ladder.verdict.words()}\n")
 end 'runCommand'
 
+// measureJudged is the default ladder, judged by its allocations alone: the one that the suites' step runs and that a landing's row is
+// of.
+export function measureJudged(root String, compiler String, log quiet.Log) returns Ladder throws sys.Failure
+	return try measureLadder(root, compiler: compiler, rungs: defaultRungs, growth: Growth.every, log: log, way: Way.verdictOnly)
+end 'measureJudged'
+
 // requireLinearGrowth is the suites' step: the default ladder judged against the compiler, which fails with the words of what is
-// not linear.
-export function requireLinearGrowth(root String, compiler String) throws sys.Failure
-	let ladder = try measureLadder(root, compiler: compiler, rungs: defaultRungs, growth: Growth.every, log: quiet.Log.printed, way: Way.verdictOnly)
+// not linear. Whatever the verdict, the ladder is kept for the landing's row of the self compile times (keepLadder), which a failure
+// to keep does not fail.
+export function requireLinearGrowth(root String, compiler String, table hosts.Targets) throws sys.Failure
+	let ladder = try measureJudged(root, compiler: compiler, log: quiet.Log.printed)
+	try keepLadder(root, table: table, ladder: ladder) otherwise (error) 'unkept'
+		print("scale: the ladder is not kept for the landing's row: {error.text()}\n")
+	end 'unkept'
 	try ladder.requireLinear()
 	print("scale: {ladder.verdict.words()}\n")
 end 'requireLinearGrowth'
@@ -74,28 +81,14 @@ type Options
 	end 'parse'
 end 'Options'
 
-// Ladder is what measureLadder measured: each rung's reading, bottom first, the verdict on them and the words of a WATCH on the
-// processor time, if any.
+// Ladder is what measureLadder measured: each rung's reading, bottom first, and the verdict on them.
 export type Ladder
 	export var readings as RungReadings
 	export var verdict as Verdict
-	export var watch as Option with String
 
-	export static function make(consumes readings RungReadings, consumes verdict Verdict, consumes watch Option with String) returns Ladder
-		return Ladder{readings: readings, verdict: verdict, watch: watch}
+	export static function make(consumes readings RungReadings, consumes verdict Verdict) returns Ladder
+		return Ladder{readings: readings, verdict: verdict}
 	end 'make'
-
-	// alarms are the words of what the ladder found wrong: the series that are not linear first, then the WATCH. None for a linear
-	// ladder whose processor time grew within bounds.
-	export function alarms() returns StringArray
-		var said = verdict.failures()
-		let cpu = match watch 'watch'
-			some(words) gives words.clone()
-			none gives ""
-		end 'watch'
-		if cpu != "" then said.push(cpu)
-		return said
-	end 'alarms'
 
 	// requireLinear fails with the words of every series whose allocations are not linear.
 	export function requireLinear() throws sys.Failure
@@ -105,9 +98,8 @@ export type Ladder
 end 'Ladder'
 
 // Way is how a ladder's compiles run.
-export enum Way
-	// recorded runs them one after another, each build quietly in a fresh copy of the compiler, and keeps the processor time that
-	// the WATCH reads.
+enum Way
+	// recorded runs them one after another, each build quietly in a fresh copy of the compiler, and keeps the processor time.
 	recorded
 	// verdictOnly runs them at once, lane by lane (lanes.maxon), and judges the allocations alone.
 	verdictOnly
@@ -115,7 +107,7 @@ end 'Way'
 
 // measureLadder writes the ladder of rungs that the growth shapes into the bin/ of the repository at root, has the compiler, a path
 // from root or an absolute one, build and lint each rung twice and runs each built program, saying each rung's figures on log.
-export function measureLadder(root String, compiler String, rungs RungCount, growth Growth, log quiet.Log, way Way) returns Ladder throws sys.Failure
+function measureLadder(root String, compiler String, rungs RungCount, growth Growth, log quiet.Log, way Way) returns Ladder throws sys.Failure
 	let program = try sys.absolute(root, path: compiler)
 	let work = try ladderWorkDirectory(root)
 	let ladder = try measuredIn(work, compiler: program, rungs: rungs, growth: growth, log: log, way: way) otherwise (error) 'failed'
@@ -157,13 +149,12 @@ type Measured
 		readings.push(RungReading.make(runs.builds.first.allocated.total.allocations, bytes: runs.builds.first.allocated.total.bytes, lint: runs.lints.first.allocated.clone(), cpu: faster.cpu, peakBytes: faster.peak, stages: faster.stages.clone()))
 	end 'add'
 
-	function ladder(consumes watch Option with String) returns Ladder throws sys.Failure
-		return Ladder.make(readings.clone(), verdict: try verdictOf(readings, repeats: repeats), watch: watch)
+	function ladder() returns Ladder throws sys.Failure
+		return Ladder.make(readings.clone(), verdict: try verdictOf(readings, repeats: repeats))
 	end 'ladder'
 end 'Measured'
 
-// recordedLadder has each rung's compiles run one after another, a build only once the machine is quiet, and watches the processor
-// time of the top pair of rungs.
+// recordedLadder has each rung's compiles run one after another, a build only once the machine is quiet.
 function recordedLadder(compiler String, written WrittenRungs, log quiet.Log) returns Ladder throws sys.Failure
 	let running = Running.recorded(try quiet.takeBaseline(log), log: log)
 	var measured = Measured.empty()
@@ -176,11 +167,11 @@ function recordedLadder(compiler String, written WrittenRungs, log quiet.Log) re
 		measured.add(rung.rung, runs: runs)
 		quiet.say(log, line: try rungWords(measured.readings, busy: runs.builds.faster().busy))
 	end 'rungs'
-	return try measured.ladder(try cpuWatch(measured.readings))
+	return try measured.ladder()
 end 'recordedLadder'
 
-// verdictOnlyLadder has the lanes of partition run every compile at once, and says each rung's allocations once they have. It
-// watches no processor time, which concurrent compiles share.
+// verdictOnlyLadder has the lanes of partition run every compile at once, and says each rung's allocations once they have. The
+// processor time of its readings is of compiles that share the machine.
 function verdictOnlyLadder(compiler String, written WrittenRungs, rungs RungCount, log quiet.Log) returns Ladder throws sys.Failure
 	var lanes = partition(rungs)
 	parallel (_, lane) in lanes.enumerated() 'lanes'
@@ -201,7 +192,7 @@ function verdictOnlyLadder(compiler String, written WrittenRungs, rungs RungCoun
 		measured.add(rung.rung, runs: try RungRuns.collect(done, rung: rung.rung))
 		quiet.say(log, line: try allocationWords(measured.readings))
 	end 'rungs'
-	return try measured.ladder(Option.none)
+	return try measured.ladder()
 end 'verdictOnlyLadder'
 
 // allocationWords say the top reading's allocations, and g of the build's and the lint's once the ladder has three rungs.

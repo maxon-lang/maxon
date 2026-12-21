@@ -1,0 +1,70 @@
+// The ladder that the gate's step `compile grows linearly` measured, kept for the row of the self compile times that a landing writes
+// after its push, so that one landing runs the ladder once. It is one file of the checkout's own git directory beside the record of
+// the focused gates (sys.gateRecordPath): the inputs the ladder was measured from, then its summary (row.maxon). The ladder is of the
+// pushed commit when its inputs are the pushed commit's: the compiler's sources, as the compiler's stamp identifies them
+// (compilers.sourcesDigest), and the sources of the ladder itself, its generator, its compiles and the reading of their reports.
+
+let keptFile = "growth-ladder.txt"
+
+let inputsPrefix = "inputs "
+
+let wordsPrefix = "words "
+
+let cellsPrefix = "cells "
+
+// keptLines is the lines a kept ladder has: its inputs, its words and its cells.
+let keptLines = 3
+
+// ladderSources are the sources of the ladder besides the compiler's.
+function ladderSources() returns StringArray
+	return ["tools/gate/scale", "tools/gate/timings"]
+end 'ladderSources'
+
+// inputsOf identifies what a ladder is measured from, in the repository at root.
+function inputsOf(root String, table hosts.Targets) returns String throws sys.Failure
+	let compiler = try compilers.sourcesDigest(root, table: table)
+	let ladder = try stamp.pathsDigest(root, paths: ladderSources(), omit: stamp.Omitted.none())
+	return "{compiler} {ladder}"
+end 'inputsOf'
+
+// keepLadder keeps the ladder's summary for the repository at root, in place of the one kept before.
+function keepLadder(root String, table hosts.Targets, ladder Ladder) throws sys.Failure
+	try writeKept(try sys.gateRecordPath(root, file: keptFile), inputs: try inputsOf(root, table: table), summary: try Summary.of(ladder))
+end 'keepLadder'
+
+function writeKept(path String, inputs String, summary Summary) throws sys.Failure
+	try sys.makeDirectories(try sys.directoryOf(path))
+	let words = summary.words.replace("\n", with: " ")
+	try sys.writeText(path, text: "{inputsPrefix}{inputs}\n{wordsPrefix}{words}\n{cellsPrefix}{summary.cells}\n")
+end 'writeKept'
+
+// Kept is what the repository's kept ladder is to a landing's row: the summary of a ladder of the sources as they are, or why there
+// is none to take.
+export union Kept
+	usable(summary Summary)
+	unusable(why String)
+
+	// words say which it is and why, as a recording says it.
+	export function words() returns String
+		return match self 'kept'
+			usable gives "the growth ladder is the one that the gate's step measured of these sources"
+			unusable(why) gives "{why}: the growth ladder is measured here"
+		end 'kept'
+	end 'words'
+end 'Kept'
+
+// keptLadder is the ladder kept for the repository at root, if it was measured from the sources as they are.
+export function keptLadder(root String, table hosts.Targets) returns Kept throws sys.Failure
+	return try readKept(try sys.gateRecordPath(root, file: keptFile), inputs: try inputsOf(root, table: table))
+end 'keptLadder'
+
+function readKept(path String, inputs String) returns Kept throws sys.Failure
+	if not File.exists(try sys.pathOf(path)) then return Kept.unusable("the gate's step kept no ladder in this checkout")
+	let lines = (try sys.readText(path)).lines()
+	if lines.count() != keptLines then return Kept.unusable("the kept ladder is not of the lines {inputsPrefix}, {wordsPrefix} and {cellsPrefix}")
+	let kept = try lines.get(0).cutPrefix(inputsPrefix) otherwise return Kept.unusable("the kept ladder does not begin with its inputs")
+	let words = try lines.get(1).cutPrefix(wordsPrefix) otherwise return Kept.unusable("the kept ladder has no words on its second line")
+	let cells = try lines.get(2).cutPrefix(cellsPrefix) otherwise return Kept.unusable("the kept ladder has no cells on its third line")
+	if kept != inputs then return Kept.unusable("the kept ladder was measured from other sources than these")
+	return Kept.usable(Summary.make(words, cells: cells))
+end 'readKept'

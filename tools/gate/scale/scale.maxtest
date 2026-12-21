@@ -147,31 +147,83 @@ test 'a lint of several compiles is weighed by its first one alone, and its word
 	expectOnlyFailure(heavier(800000, compiles: 4, lintNext: linearNext), start: "lint HEAVY: the lint's first compile (of the 4 it made) made 200750 allocations at the top rung, 1.949 times the build's 103000, over 1.00: {heavyReason}")
 end 'a lint of several compiles is weighed by its first one alone, and its words say how many it made'
 
-test 'a heavy lint is a row whose Watch cell says lint HEAVY, with the lint allocations of the whole lint'
-	let heavy = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(weighed(100000, lintConstant: 150000, compiles: 1, steps: 1000, next: linearNext, lintNext: linearNext, cpu: [100, 200, 400]))) otherwise panic("a row")
-	if not heavy.endsWith("| 2.00 | 2.00 | lint HEAVY: the lint (one compile) made 153000 allocations at the top rung, 1.485 times the build's 103000, over 1.00: {heavyReason} | 153000 | 2.000 |") then panic("the heavy row is\n{heavy}")
-end 'a heavy lint is a row whose Watch cell says lint HEAVY, with the lint allocations of the whole lint'
+// rowOf is the row of the ladder that measureLadder makes of readings whose repeats agree, told for a commit and machine.
+function rowOf(consumes readings RungReadings) returns String
+	let summary = try Summary.of(judged(readings)) otherwise panic("a summary")
+	return growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", summary: summary)
+end 'rowOf'
 
 // judged is the ladder that measureLadder makes of readings whose repeats agree.
 function judged(consumes readings RungReadings) returns Ladder
 	let verdict = try verdictOf(readings, repeats: agreeing()) otherwise panic("judged")
-	let watch = try cpuWatch(readings) otherwise panic("watched")
-	return Ladder.make(readings, verdict: verdict, watch: watch)
+	return Ladder.make(readings, verdict: verdict)
 end 'judged'
 
-test 'the row of a ladder, its verdict that is not linear and its watch on the processor time'
-	let quiet = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1048576, next: 2097152, lintNext: 2097152, cpu: [100, 200, 400]))) otherwise panic("a row")
+test 'a heavy lint is a row whose Watch cell says lint HEAVY, with the lint allocations of the whole lint'
+	let heavy = rowOf(weighed(100000, lintConstant: 150000, compiles: 1, steps: 1000, next: linearNext, lintNext: linearNext, cpu: [100, 200, 400]))
+	if not heavy.endsWith("| 2.00 | 2.00 | lint HEAVY: the lint (one compile) made 153000 allocations at the top rung, 1.485 times the build's 103000, over 1.00: {heavyReason} | 153000 | 2.000 |") then panic("the heavy row is\n{heavy}")
+end 'a heavy lint is a row whose Watch cell says lint HEAVY, with the lint allocations of the whole lint'
+
+test 'the row of a ladder, and its verdict that is not linear: the processor time is a column and never a verdict'
+	let quiet = rowOf(ladder(100000, steps: 1048576, next: 2097152, lintNext: 2097152, cpu: [100, 200, 400]))
 	let want = "| 2026-12-12 | abc1234 | cloud x64-linux | 3 | 3245728 | 3.1 | 400 | — | 2.000 | 2.00 | 2.00 | — | 3195728 | 2.000 |"
 	if quiet != want then panic("the row is\n{quiet}\nwhen it should be\n{want}")
-	let watched = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: linearNext, lintNext: linearNext, cpu: [100, 200, 500]))) otherwise panic("a row")
-	if not watched.endsWith("| 3.00 | 2.50 | WATCH: the processor time grew 2.50x at the top rung, over 2.30x | 53000 | 2.000 |") then panic("the watched row is\n{watched}")
-	let bent = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: bentNext, lintNext: linearNext, cpu: [100, 200, 400]))) otherwise panic("a row")
+	let grown = rowOf(ladder(100000, steps: 1000, next: linearNext, lintNext: linearNext, cpu: [100, 200, 500]))
+	if not grown.endsWith("| 3.00 | 2.50 | — | 53000 | 2.000 |") then panic("a processor time that grew over 2.3x is a row of its figures alone: {grown}")
+	if judged(ladder(100000, steps: 1000, next: linearNext, lintNext: linearNext, cpu: [100, 200, 500])).verdict.failures().count() != 0 then panic("the processor time failed a ladder")
+	let bent = rowOf(ladder(100000, steps: 1000, next: bentNext, lintNext: linearNext, cpu: [100, 200, 400]))
 	if not bent.endsWith("| 2.00 | 2.00 | BENT: g of the allocations made at the top rungs is 2.150, over 2.05: a stage grows faster than the program | 53000 | 2.000 |") then panic("the bent row is\n{bent}")
-	let lintBent = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: linearNext, lintNext: bentNext, cpu: [100, 200, 400]))) otherwise panic("a row")
+	let lintBent = rowOf(ladder(100000, steps: 1000, next: linearNext, lintNext: bentNext, cpu: [100, 200, 400]))
 	if not lintBent.endsWith("| 2.00 | 2.00 | lint BENT: g of the lint allocations made at the top rungs is 2.150, over 2.05: a stage grows faster than the program | 53150 | 2.150 |") then panic("the row of a bent lint is\n{lintBent}")
-	let both = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: bentNext, lintNext: bentNext, cpu: [100, 200, 500]))) otherwise panic("a row")
-	if not both.contains("| BENT: g of the allocations") or not both.contains("program; lint BENT: g of the lint allocations") or not both.endsWith("a stage grows faster than the program; WATCH: the processor time grew 2.50x at the top rung, over 2.30x | 53150 | 2.150 |") then panic("the row of a ladder that bends in both series and is watched is\n{both}")
-end 'the row of a ladder, its verdict that is not linear and its watch on the processor time'
+	let both = rowOf(ladder(100000, steps: 1000, next: bentNext, lintNext: bentNext, cpu: [100, 200, 500]))
+	if not both.contains("| BENT: g of the allocations") or not both.contains("program; lint BENT: g of the lint allocations") or not both.endsWith("a stage grows faster than the program | 53150 | 2.150 |") then panic("the row of a ladder that bends in both series is\n{both}")
+end 'the row of a ladder, and its verdict that is not linear: the processor time is a column and never a verdict'
+
+// keptSummary is the summary of a linear ladder, the one that a test keeps.
+function keptSummary() returns Summary
+	return try Summary.of(judged(ladder(100000, steps: 1000, next: linearNext, lintNext: linearNext, cpu: [100, 200, 400]))) otherwise panic("a summary")
+end 'keptSummary'
+
+// keptPath is a file of the test's own directory in bin/, which the test removes.
+function keptPath() returns String
+	let work = try ladderWorkDirectory(repositoryRoot) otherwise panic("a directory in bin/")
+	return FilePath.joinedSpelling(work, name: "kept.txt")
+end 'keptPath'
+
+// expectUnusable checks that the kept ladder is no ladder to take, and says why.
+function expectUnusable(found Kept, why String)
+	match found 'found'
+		usable(summary) then panic("a kept ladder that should not be taken was taken: {summary.cells}")
+		unusable(words) then expectStarts(words, why: why)
+	end 'found'
+end 'expectUnusable'
+
+function expectStarts(words String, why String)
+	if not words.startsWith(why) then panic("the kept ladder is unusable for \"{words}\", not \"{why}\"")
+end 'expectStarts'
+
+function expectSame(taken Summary, kept Summary)
+	if taken.words != kept.words or taken.cells != kept.cells then panic("the kept summary came back as {taken.words} and {taken.cells}")
+end 'expectSame'
+
+test 'a kept ladder is taken for the inputs it was measured from and for no others, and a file that is not one is refused'
+	let path = keptPath()
+	let work = try sys.directoryOf(path) otherwise panic("a directory")
+	let summary = keptSummary()
+	expectUnusable(try readKept(path, inputs: "compiler ladder") otherwise panic("read"), why: "the gate's step kept no ladder")
+	try writeKept(path, inputs: "compiler ladder", summary: summary) otherwise panic("kept")
+	let same = try readKept(path, inputs: "compiler ladder") otherwise panic("read")
+	match same 'same'
+		usable(taken) then expectSame(taken, kept: summary)
+		unusable(why) then panic("the ladder kept for these inputs is not taken: {why}")
+	end 'same'
+	expectUnusable(try readKept(path, inputs: "other compiler ladder") otherwise panic("read"), why: "the kept ladder was measured from other sources")
+	try sys.writeText(path, text: "inputs compiler ladder\nwords one\n") otherwise panic("written")
+	expectUnusable(try readKept(path, inputs: "compiler ladder") otherwise panic("read"), why: "the kept ladder is not of the lines")
+	try sys.writeText(path, text: "compiler ladder\nwords one\ncells two\n") otherwise panic("written")
+	expectUnusable(try readKept(path, inputs: "compiler ladder") otherwise panic("read"), why: "the kept ladder does not begin with its inputs")
+	sys.removeTree(work)
+end 'a kept ladder is taken for the inputs it was measured from and for no others, and a file that is not one is refused'
 
 // RungZero is rung 0 as the generator wrote it, and the compile of it that a test asks for with the compiler that runs the test.
 type RungZero

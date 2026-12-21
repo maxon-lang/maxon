@@ -2,8 +2,6 @@
 // branch (tools/gate/land): a landing takes no caller's word that one passed, only a record for its tip's exact tree and the
 // revision the gate's paths were changed since. It is the checkout's own, in its git directory, where nothing is tracked.
 
-let recordDirectory = "maxon-gate"
-
 let recordFile = "focused-passed.txt"
 
 // keptRecords is how many records the file keeps, the newest: a landing reads the record of the tip a checkout gated last, or
@@ -36,13 +34,6 @@ export type GateKey
 	end 'line'
 end 'GateKey'
 
-// recordsPath is the file of the records in the checkout's own git directory: a worktree's, not the common one of its
-// repository, as a gate checks the files of one checkout.
-function recordsPath(dir String) returns String throws sys.Failure
-	let gitDirectory = try sys.gitOutput(dir, args: ["rev-parse", "--absolute-git-dir"])
-	return FilePath.joinedSpelling(FilePath.joinedSpelling(gitDirectory, name: recordDirectory), name: recordFile)
-end 'recordsPath'
-
 function recordedLines(path String) returns StringArray throws sys.Failure
 	if not File.exists(try sys.pathOf(path)) then return StringArray.create(0)
 	return (try sys.readText(path)).lines()
@@ -50,7 +41,7 @@ end 'recordedLines'
 
 // passedRecorded is whether a focused gate that passed is recorded for the key in the checkout in dir.
 export function passedRecorded(dir String, key GateKey) returns bool throws sys.Failure
-	return (try recordedLines(try recordsPath(dir))).contains(key.line())
+	return (try recordedLines(try sys.gateRecordPath(dir, file: recordFile))).contains(key.line())
 end 'passedRecorded'
 
 // cleanKey is the key of HEAD when the working tree holds HEAD's tree and nothing else, and none when it differs: a gate of
@@ -83,7 +74,7 @@ export function failureRecorded(dir String, before Option with GateKey, since St
 end 'failureRecorded'
 
 function recordKeyVerdict(dir String, key GateKey, since String, passed bool) throws sys.Failure
-	let path = try recordsPath(dir)
+	let path = try sys.gateRecordPath(dir, file: recordFile)
 	var kept = StringArray.create(0)
 	for line in try recordedLines(path) 'lines'
 		if line != key.line() then kept.push(line.clone())

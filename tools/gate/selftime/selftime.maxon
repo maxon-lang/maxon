@@ -6,7 +6,8 @@
 // name and its target: the times of two machines are not comparable, even of one target, and the watch compares a machine only with
 // itself. The numbers are a record and not a benchmark, except the figures the watch reads: C2's time, the peak of its memory and its
 // cached rebuild, each the median of timedRuns runs, and the time of C2's lint of maxon-bin/ with its tests, the median of lintRuns.
-// C2 then runs the ladder of `gate scale`, and its row goes in the file's second table beside the row of the builds.
+// The ladder of `gate scale` that the gate's step measured of this compiler goes in the file's second table beside the row of the
+// builds; where the step's ladder is not of this compiler, C2 runs the ladder here (measureGrowth).
 
 let treeFlag = "--tree="
 
@@ -21,9 +22,9 @@ let tableFlag = "--table="
 let machineVariable = "MAXON_SELFTIME_MACHINE"
 
 // timedRuns is how many times each watched build is made, C2's build of maxon-bin/ and its rebuild after a touch, of which the row has
-// the median: one run, or the fastest of two or three, falls anywhere in the spread of one binary's runs (~7% on a quiet VM). It is odd,
-// so that the median is a run's own reading.
-let timedRuns = 5
+// the median: one run, or the fastest of two, falls anywhere in the spread of one binary's runs (~7% on a quiet VM). It is odd, so that
+// the median is a run's own reading.
+let timedRuns = 3
 
 // lintRuns is how many times C2's lint is timed, of which the row has the median: a lint is the length of a build, and three runs keep
 // the landing's own run of the gate short. It is odd for the reason timedRuns is.
@@ -258,11 +259,16 @@ function noteMemory(mutates record Record, build Build)
 	record.spreads.peak = build.residentSpread
 end 'noteMemory'
 
-// noteBuild puts what the watch reads of a watched figure in the record: the waits, and the first busy and the first unsettled words.
+// noteWait puts a wait for the machine to settle in the record: its time, and the first words of one that did not settle.
+function noteWait(mutates record Record, waited sys.Nanos, unsettled String)
+	record.settled = try record.settled + waited otherwise panic("selftime: a wait past i64.max")
+	if record.unsettled == "" then record.unsettled = unsettled.clone()
+end 'noteWait'
+
+// noteBuild puts what the watch reads of a watched figure in the record: the waits before its retimes, and the first busy words.
 function noteBuild(mutates record Record, build Build)
-	record.settled = try record.settled + build.waited otherwise panic("selftime: a wait past i64.max")
+	noteWait(record, waited: build.waited, unsettled: build.unsettled)
 	if record.busy == "" then record.busy = build.busy.clone()
-	if record.unsettled == "" then record.unsettled = build.unsettled.clone()
 end 'noteBuild'
 
 // busyWords say that a timed build of the attempt was made on a busy machine, and what comes of it.
@@ -274,8 +280,8 @@ end 'busyWords'
 // Timing is the seed's build of maxon-bin/ into C1, C1's into C2, C2's builds of it, the median of which is the row's, and C2's
 // cached rebuild. A compiler that cannot build maxon-bin/ leaves its own cell and the cells after it empty, as the first rows have
 // them, except the seed, whose failure is the repository's. The seed's and C1's builds exist to make C2 and no watch reads their
-// times, so each runs once whatever the machine does beside it; only C2's figures wait for a settled machine and are timed again on a
-// busy one (watchedRun).
+// times, so each runs once whatever the machine does beside it; only C2's figures are timed again on a busy machine (watchedRun), and
+// the machine settles once before them all, and again before a figure is timed again.
 type Timing implements sys.DirectoryWork
 	// repository is the root the gate runs in, whose bin/ holds the ladder's programs, where tree is the checkout measured.
 	var repository as String
@@ -290,7 +296,7 @@ type Timing implements sys.DirectoryWork
 		let c1 = FilePath.joinedSpelling(root, name: "c1{exe}")
 		let c2 = FilePath.joinedSpelling(root, name: "c2{exe}")
 		let c3 = FilePath.joinedSpelling(root, name: "c3{exe}")
-		let baseline = try quiet.takeBaseline(log)
+		var machine = QuietMachine.make(try quiet.takeBaseline(log), log: log)
 		let bySeed = try build(tree, compiler: seed, output: c1, extra: [compilers.bootstrapFlag]) otherwise (error) 'seed'
 			throw sys.fail("selftime: the seed does not build maxon-bin/: {error.text()}")
 		end 'seed'
@@ -304,8 +310,10 @@ type Timing implements sys.DirectoryWork
 		if byC1.compiled < record.lines then throw sys.fail("selftime: C1's build of maxon-bin/ compiled {byC1.compiled} lines, fewer than maxon-bin/'s {record.lines}")
 		record.library = byC1.compiled - record.lines
 		quiet.say(log, line: "C1 builds maxon-bin/ in {byC1.elapsed / sys.millisecond} ms")
+		let settled = try machine.settle("the timed builds of maxon-bin/ by {c2}")
+		noteWait(record, waited: settled.waited, unsettled: settled.unsettled)
 		var uncached = UncachedRun.make(tree, compiler: c2, output: c3)
-		let byC2 = try medianOf(uncached, count: timedRuns, what: "the build of maxon-bin/ by {c2}", done: "C2 builds maxon-bin/", baseline: baseline, log: log) otherwise (error) 'c2'
+		let byC2 = try medianOf(uncached, machine: machine, count: timedRuns, what: "the build of maxon-bin/ by {c2}", done: "C2 builds maxon-bin/", log: log) otherwise (error) 'c2'
 			quiet.say(log, line: "selftime: C2 does not build maxon-bin/: {error.text()}")
 			return
 		end 'c2'
@@ -317,13 +325,13 @@ type Timing implements sys.DirectoryWork
 			throw sys.fail("selftime: {error.text()}")
 		end 'size'
 		var linting = LintRun.make(tree, compiler: c2, args: lintArguments())
-		let byLint = try medianOf(linting, count: lintRuns, what: "the lint of maxon-bin/ by {c2}", done: "C2 lints maxon-bin/", baseline: baseline, log: log)
+		let byLint = try medianOf(linting, machine: machine, count: lintRuns, what: "the lint of maxon-bin/ by {c2}", done: "C2 lints maxon-bin/", log: log)
 		record.lint = byLint.elapsed
 		record.spreads.lint = byLint.elapsedSpread
 		noteBuild(record, build: byLint)
-		record.growth = measureGrowth(repository, compiler: c2, stamped: record, log: log)
+		record.growth = measureGrowth(repository, tree: tree, compiler: c2, table: table, stamped: record, log: log)
 		var rebuildLog = ""
-		let cached = try cachedRebuild(repository, tree: tree, compiler: c2, module: cachedModule, baseline: baseline, log: rebuildLog, said: log) otherwise (error) 'cached'
+		let cached = try cachedRebuild(repository, tree: tree, compiler: c2, module: cachedModule, machine: machine, log: rebuildLog, said: log) otherwise (error) 'cached'
 			quiet.say(log, line: "selftime: C2 does not rebuild maxon-bin/ with its cache: {error.text()}\n{rebuildLog}")
 			return
 		end 'cached'
@@ -340,23 +348,57 @@ type Timing implements sys.DirectoryWork
 	end 'timed'
 end 'Timing'
 
-// ladderRungs is the length of the ladder that a landing runs: the length `gate scale` runs by default.
-let ladderRungs = scale.defaultRungs
-
-// measureGrowth runs the ladder of programs of `gate scale` with the compiler, and gives it with its row, whatever its verdict: a
-// ladder that bends is a row that says so, and a ladder that cannot be measured is the words of why, which the record's builds do not
-// wait on.
-function measureGrowth(root String, compiler String, stamped Record, log quiet.Log) returns GrowthOutcome
-	let ladder = try scale.measureLadder(root, compiler: compiler, rungs: ladderRungs, growth: scale.Growth.every, log: log, way: scale.Way.recorded) otherwise (error) 'unmeasured'
+// measureGrowth gives the summary of the ladder of programs of `gate scale` with its row, whatever its verdict: a ladder that bends is a
+// row that says so, and a ladder that cannot be measured is the words of why, which the record's builds do not wait on.
+function measureGrowth(root String, tree String, compiler String, table hosts.Targets, stamped Record, log quiet.Log) returns GrowthOutcome
+	let summary = try growthSummary(root, tree: tree, compiler: compiler, table: table, log: log) otherwise (error) 'unmeasured'
 		quiet.say(log, line: "selftime: the growth ladder is not measured: {error.text()}")
 		return GrowthOutcome.failed(sys.firstLine(error.text()))
 	end 'unmeasured'
-	let row = try scale.growthRow(stamped.date, commit: stamped.commit, host: stamped.host, ladder: ladder) otherwise (error) 'unrowed'
-		quiet.say(log, line: "selftime: the growth ladder has no row: {error.text()}")
-		return GrowthOutcome.failed(sys.firstLine(error.text()))
-	end 'unrowed'
-	return GrowthOutcome.measured(ladder, row: row)
+	return GrowthOutcome.measured(summary.clone(), row: scale.growthRow(stamped.date, commit: stamped.commit, host: stamped.host, summary: summary))
 end 'measureGrowth'
+
+// growthSummary is the summary of the ladder that the gate's step kept for the repository's own sources, when the tree is the repository
+// and the kept ladder was measured from them, and otherwise of a ladder of C2 measured here, judged as the step judges it (scale.measureJudged).
+function growthSummary(root String, tree String, compiler String, table hosts.Targets, log quiet.Log) returns scale.Summary throws sys.Failure
+	let own = try compilers.isRepository(root, tree: tree)
+	var found = scale.Kept.unusable("{tree} is not the repository, whose gate's step kept the only ladder there is")
+	if own then found = try scale.keptLadder(root, table: table)
+	var measuring = LadderMeasure.make(root, compiler: compiler, log: log)
+	return try summaryFor(found, measure: measuring, log: log)
+end 'growthSummary'
+
+// GrowthMeasure measures the ladder of C2, which a landing does only when the step's ladder is not of its sources.
+interface GrowthMeasure
+	function measure(mutates self) returns scale.Summary throws sys.Failure
+end 'GrowthMeasure'
+
+type LadderMeasure implements GrowthMeasure
+	var root as String
+	var compiler as String
+	var log as quiet.Log
+
+	static function make(root String, compiler String, log quiet.Log) returns LadderMeasure
+		return LadderMeasure{root: root.clone(), compiler: compiler.clone(), log: log}
+	end 'make'
+
+	function measure(mutates self) returns scale.Summary throws sys.Failure
+		let start = sys.now()
+		let ladder = try scale.measureJudged(root, compiler: compiler, log: log)
+		quiet.say(log, line: "selftime: the growth ladder took {sys.durationText(sys.since(start))}")
+		return try scale.Summary.of(ladder)
+	end 'measure'
+end 'LadderMeasure'
+
+// summaryFor is the kept ladder's summary when one is usable, and else what measure measures.
+function summaryFor(found scale.Kept, mutates measure M, log quiet.Log) uses M returns scale.Summary throws sys.Failure where M implements GrowthMeasure
+	quiet.say(log, line: "selftime: {found.words()}")
+	match found 'found'
+		usable(summary) then return summary.clone()
+		unusable then break
+	end 'found'
+	return try measure.measure()
+end 'summaryFor'
 
 // build runs the compiler on maxon-bin/ of the tree, uncached, writes the executable to output, and gives its wall time, the peak of
 // its memory and its processor time.
@@ -440,19 +482,62 @@ type TouchRun implements TimedRun
 	end 'timeOnce'
 end 'TouchRun'
 
-// watchedRun is a run after the machine has settled, with what the machine did beside it, timed again on a busy machine up to
-// busyAttempts times in all. Its waits are those of every attempt, and its unsettled words those of the attempt it gives.
-function watchedRun(mutates run R, what String, baseline quiet.Baseline, log quiet.Log) uses R returns Build throws sys.Failure where R implements TimedRun
+// Machine is the machine a watched run is timed on, which the caller has settled once before the series of timings: it settles it
+// again before a run is timed again, and says what other processes used during a run.
+interface Machine
+	// settle waits until the machine has settled before what.
+	function settle(mutates self, what String) returns quiet.Settled throws sys.Failure
+	// open takes the reading that the busy machine's verdict is the use since.
+	function open(mutates self) throws sys.Failure
+	// busyDuring is the words of the other use since open, "" when the machine was quiet through the run, whose compiler used children.
+	function busyDuring(mutates self, children sys.Nanos, what String) returns String throws sys.Failure
+end 'Machine'
+
+// QuietMachine is this machine, held to its own baseline.
+type QuietMachine implements Machine
+	var baseline as quiet.Baseline
+	var log as quiet.Log
+	var bracket as Option with quiet.Bracket
+
+	static function make(baseline quiet.Baseline, log quiet.Log) returns QuietMachine
+		return QuietMachine{baseline: baseline.clone(), log: log, bracket: Option.none}
+	end 'make'
+
+	function settle(mutates self, what String) returns quiet.Settled throws sys.Failure
+		return try quiet.settle(what, baseline: baseline, log: log)
+	end 'settle'
+
+	function open(mutates self) throws sys.Failure
+		bracket = Option.some(try quiet.Bracket.open())
+	end 'open'
+
+	function busyDuring(mutates self, children sys.Nanos, what String) returns String throws sys.Failure
+		let opened = exchange(bracket, value: Option.none as Option with quiet.Bracket)
+		match consumes opened 'opened'
+			some(b) then return try b.verdict(children, baseline: baseline, what: what, log: log)
+			none then panic("selftime: a run was judged that no reading was taken before")
+		end 'opened'
+	end 'busyDuring'
+end 'QuietMachine'
+
+// watchedRun is a run, with what the machine did beside it, timed again on a busy machine up to busyAttempts times in all, the machine
+// having settled before the first attempt and settling before each later one. Its waits are those of the later attempts, and its
+// unsettled words those of the attempt it gives.
+function watchedRun(mutates run R, mutates machine M, what String, log quiet.Log) uses R, M returns Build throws sys.Failure where R implements TimedRun, M implements Machine
 	var waited = 0 as sys.Nanos
+	var unsettled = ""
 	var last = Build.none()
 	for attempt in 1 upto try quiet.busyAttempts + 1 otherwise panic("selftime: too many attempts") 'attempts'
-		let settled = try quiet.settle(what, baseline: baseline, log: log)
-		waited = try waited + settled.waited otherwise panic("selftime: a wait past i64.max")
-		let bracket = try quiet.Bracket.open()
+		if attempt > 1 'again'
+			let settled = try machine.settle(what)
+			waited = try waited + settled.waited otherwise panic("selftime: a wait past i64.max")
+			unsettled = settled.unsettled.clone()
+		end 'again'
+		try machine.open()
 		last = try run.timeOnce()
-		last.busy = try bracket.verdict(last.cpu, baseline: baseline, what: what, log: log)
+		last.busy = try machine.busyDuring(last.cpu, what: what)
 		last.waited = waited
-		last.unsettled = settled.unsettled.clone()
+		last.unsettled = unsettled.clone()
 		if last.busy == "" then return last
 		quiet.say(log, line: busyWords(what, busy: last.busy, attempt: attempt))
 	end 'attempts'
@@ -460,10 +545,10 @@ function watchedRun(mutates run R, what String, baseline quiet.Baseline, log qui
 end 'watchedRun'
 
 // medianOf makes count watched runs, an odd number, saying each as done, and gives their median (medianRuns).
-function medianOf(mutates run R, count Count, what String, done String, baseline quiet.Baseline, log quiet.Log) uses R returns Build throws sys.Failure where R implements TimedRun
+function medianOf(mutates run R, mutates machine M, count Count, what String, done String, log quiet.Log) uses R, M returns Build throws sys.Failure where R implements TimedRun, M implements Machine
 	var runs = Builds.create(0)
 	for made in 1 upto try count + 1 otherwise panic("selftime: too many runs") 'runs'
-		let timed = try watchedRun(run, what: what, baseline: baseline, log: log)
+		let timed = try watchedRun(run, machine: machine, what: what, log: log)
 		quiet.say(log, line: "{done} in {timed.elapsed / sys.millisecond} ms (run {made} of {count})")
 		runs.push(timed)
 	end 'runs'
@@ -503,11 +588,11 @@ end 'medianRuns'
 // cachedRebuild is the median time of the compiler rebuilding maxon-bin/ of the tree with a warm build cache after the module's source is
 // touched, in a copy of the tree (selftouch): it builds the copy once, which fills its cache, then touches the module and rebuilds,
 // and says each rebuild.
-function cachedRebuild(root String, tree String, compiler String, module String, baseline quiet.Baseline, mutates log String, said quiet.Log) returns Build throws sys.Failure
+function cachedRebuild(root String, tree String, compiler String, module String, mutates machine QuietMachine, mutates log String, said quiet.Log) returns Build throws sys.Failure
 	var modules = StringArray.create(0)
 	modules.push(module.clone())
 	var touching = TouchRun.make(try selftouch.Copy.make(root, tree: tree, compiler: compiler, modules: modules))
-	let median = try timedRebuilds(touching, module: module, baseline: baseline, said: said) otherwise (error) 'failed'
+	let median = try timedRebuilds(touching, machine: machine, module: module, said: said) otherwise (error) 'failed'
 		log = touching.log.clone()
 		touching.copied.remove()
 		throw error
@@ -518,9 +603,9 @@ function cachedRebuild(root String, tree String, compiler String, module String,
 end 'cachedRebuild'
 
 // timedRebuilds fills the copy's cache with one build and gives the median of the rebuilds after a touch.
-function timedRebuilds(mutates touching TouchRun, module String, baseline quiet.Baseline, said quiet.Log) returns Build throws sys.Failure
+function timedRebuilds(mutates touching TouchRun, mutates machine QuietMachine, module String, said quiet.Log) returns Build throws sys.Failure
 	_ = try touching.copied.build(touching.log)
-	return try medianOf(touching, count: timedRuns, what: "the rebuild after a touch of {module}", done: "C2 rebuilds maxon-bin/ with its cache after a touch of {module}", baseline: baseline, log: said)
+	return try medianOf(touching, machine: machine, count: timedRuns, what: "the rebuild after a touch of {module}", done: "C2 rebuilds maxon-bin/ with its cache after a touch of {module}", log: said)
 end 'timedRebuilds'
 
 // countSelfLines is the lines of the tree's maxon-bin/ that are not blank, which is what the rows have counted since the first.

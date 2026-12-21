@@ -119,7 +119,7 @@ the landing from the lines before it.
 
 **The self compile time is recorded by the landing, not by you.** A landing whose commits change `maxon-bin/` or `runtime/` (not
 specs, `stdlib/` or documents) builds `maxon-bin/` on the commit it has pushed with `gate selftime`
-(the median of five C2 builds and of five cached rebuilds after a touch, each after a wait of up to 30 s for the machine to settle, under the machine lock), adds a row to `docs/self-compile-times.md`
+(the median of three C2 builds and of three cached rebuilds after a touch, after one wait of up to 30 s for the machine to settle, under the machine lock), adds a row to `docs/self-compile-times.md`
 and pushes it as a commit of its own that changes only that file (rounds of the landing's own kind: a fetch and a rebase, no check, and the push, which main refuses when it moved),
 and says so after `tier <x>` in the `Landed:` line. Never run `.\tools\gate.ps1 selftime` by hand after a task, never put a row in your
 own commit, and do not gate a row. The row's Host cell is this machine's name and its target (`workstation x64-windows`): the
@@ -134,7 +134,7 @@ quote it in the report and say what in the landing could cause it (a code genera
 does. That explanation is the whole duty: no `selftime` rerun to confirm it, since the next landings' rows settle it. `WATCH, possibly perturbed` is a WATCH on a timing that the machine did not settle before (its row is marked `unsettled`):
 quote it as possibly perturbed, not as a regression. `settled N s` says how long the timing waited for the machine. **`growth BENT`, `growth lint HEAVY` and `growth NONDETERMINISTIC`**
 are the verdict of `gate scale` on the compiler the landing built (its row is in the second table of `docs/self-compile-times.md`, recorded whatever the verdict, and it never fails the landing):
-quote them in the report and name the stage that grew faster than the program (run `gate scale`, `--knob=<name>` finds the shape; `lint HEAVY` is a lint of one target that allocates more than the build of the same program, whose excess is the defect); `growth WATCH` is the processor time of the top rung, a reading and no verdict;
+quote them in the report and name the stage that grew faster than the program (run `gate scale`, `--knob=<name>` finds the shape; `lint HEAVY` is a lint of one target that allocates more than the build of the same program, whose excess is the defect); the ladder is the one that the focused gate's step `compile grows linearly` measured of the pushed commit's compiler, and is measured again only when the rebase changed the compiler's or the ladder's sources;
 `growth ladder failed` says why no row was written. `self compile time NOT recorded` or `its row is committed here and NOT on main` means
 the landing happened and the row did not (the clause says the row's outcome alone): say so, and run `.\tools\gate.ps1 selftime`, then commit and land the row. A main
 that gained only rows of that table is no change for the checks (tier `none`), and a conflict in the table is resolved by tool

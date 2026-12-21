@@ -51,7 +51,7 @@ root `AGENTS.md` says otherwise, this file wins for them.
   times the build of `maxon-bin/` after each push that changes `maxon-bin/` or `runtime/` (`gate selftime`, one row of
   `docs/self-compile-times.md`) and its `Landed:` line says `WATCH` when a figure per 1000 lines compiled (`maxon-bin/`'s and those of the runtime and library modules it builds) rose over the median
   of this machine's last five rows (a machine is its name and target) by more than the wider of those rows' spread and the widest spread of
-  the runs of those rows and the landing's own five: C2's uncached build of `maxon-bin/`, C2's cached rebuild after a touch in one module (the Cached column),
+  the runs of those rows and the landing's own three: C2's uncached build of `maxon-bin/`, C2's cached rebuild after a touch in one module (the Cached column),
   or the peak of C2's memory; the line says which. Do not run `.\tools\gate.ps1 selftime` after a task; run it by hand only when asked.
 - **The design is CPU-cache optimized.** A worker keeps a module on its core from one stage to the next while its data
   is hot, rather than sweeping every module through one phase. Data is flat and indexed by handles: small fixed-size

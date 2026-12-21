@@ -92,10 +92,16 @@ let seedRenewal = ".\\tools\\seed.ps1 (./tools/seed.sh on Linux and macOS)"
 // seedFor is the seed that builds C1 of the tree, as an absolute path: the repository's at root for the repository, else the one in the
 // tree's own .bootstrap/; either is the copy staged beside its release's library.
 export function seedFor(root String, tree String, table hosts.Targets) returns String throws sys.Failure
-	if (try physicalPath(root, path: tree)) == (try physicalPath(root, path: repositoryTree)) then return try librarySeed(root, table: table)
+	let own = try isRepository(root, tree: tree)
+	if own then return try librarySeed(root, table: table)
 	var fetcher = ScriptFetcher.make()
 	return try treeSeed(root, tree: tree, target: hosts.target(), table: table, rootSeed: try sys.absolute(root, path: try table.seedPath(hosts.target())), fetcher: fetcher)
 end 'seedFor'
+
+// isRepository is whether the tree, a path from the repository's root, is the repository itself.
+export function isRepository(root String, tree String) returns bool throws sys.Failure
+	return (try physicalPath(root, path: tree)) == (try physicalPath(root, path: repositoryTree))
+end 'isRepository'
 
 // physicalPath is the path of an existing directory with every link followed, so two spellings of one directory are equal.
 function physicalPath(root String, path String) returns String throws sys.Failure
@@ -302,6 +308,12 @@ function compilerSources(root String, table hosts.Targets) returns StringArray t
 	return sources
 end 'compilerSources'
 
+// sourcesDigest identifies the compiler that the sources of the repository at root build: the digest of what compilerSources names. The
+// compiler's stamp holds it, and so does whatever else is kept of a compiler's work (the ladder of `gate scale`, tools/gate/scale).
+export function sourcesDigest(root String, table hosts.Targets) returns String throws sys.Failure
+	return try stamp.pathsDigest(root, paths: try compilerSources(root, table: table), omit: stamp.Omitted.none())
+end 'sourcesDigest'
+
 // Builder builds the compilers of the repository at root: the flags of HEAD's version that every build of the compiler takes, asked
 // of git once.
 export type Builder
@@ -313,7 +325,7 @@ export type Builder
 	end 'make'
 
 	function compilerStamp(table hosts.Targets) returns String throws sys.Failure
-		let sources = try stamp.pathsDigest(root, paths: try compilerSources(root, table: table), omit: stamp.Omitted.none())
+		let sources = try sourcesDigest(root, table: table)
 		return "{chainStampLine}\nsources {sources}\ndefines {defines.joined(separator: " ")}"
 	end 'compilerStamp'
 
