@@ -513,7 +513,7 @@
 			if how == openToCreate then flags = linuxOpenCreateNew
 			if how == openToAppend then flags = linuxOpenAppend
 			if how == openToLock then flags = linuxOpenLock
-			fd = openWriterBytes(path, length: length, flags: flags, mode: linuxExecutableFileMode if how == openToWriteExecutable else linuxFileMode)
+			fd = openWriterBytes(path, length: length, flags: flags, mode: linuxExecutableFileMode if how == openToWriteExecutable else linuxFileMode, forkLock: forkLockMade())
 		end 'write'
 		if failed(fd) 'refused'
 			__Raw.storeWord(osErrorAddress, offset: 0, value: errnoOf(fd))
@@ -537,10 +537,16 @@
 	end 'openLogFile'
 
 	// openWriterBytes is the fd of the file that the bytes of a path name, opened with flags to write, or -errno, put on the
-	// writers' list. It holds the fork lock shared for the open and the list, so that no clone comes between them: a slot of the
-	// list is taken first (takeWriterSlot), so that a list that is full refuses the open with EMFILE before the file is made or
-	// emptied, as the kernel refuses an open past the process's fds, and the open's fd is put in it then, or the slot given back.
-	// The lock is the scheduler's, made when there is none yet (forkLockMade), so that the fd is on the list a later clone reads.
+	// writers' list: the one open of a file for writing, which every writer of the runtime makes (a file opened to write, a
+	// whole file's write, a child's output file), each closing it through closeFileHandle. It holds the fork lock shared for
+	// the open and the list (listWriter), so that no clone comes between them. The caller names the lock: the scheduler's,
+	// made when there is none yet (forkLockMade), for an fd that outlives the call, so that it is on the list a later clone
+	// reads; or forkLock, noForkLock in a process with no scheduler, for one closed before the caller returns, since such a
+	// process has one thread and no clone can come before the close.
+	//
+	// Go's os.OpenFile opens with O_CLOEXEC and takes no lock, so the child of a fork in another thread holds the fd until
+	// its execve closes it, and a run of the file in that time fails with ETXTBSY (Go issue 22315), which Go leaves to
+	// the caller to retry. The list closes that window: the child closes every fd on it before its execve (closeWriters).
 	//
 	// Every spawn waits while the lock is held, so the open under it is made with O_NONBLOCK, so that it never waits for
 	// another process: a FIFO that no reader has open refuses it with ENXIO, and is opened again after the lock is given
@@ -548,16 +554,12 @@
 	// the list, since a FIFO is never run and so never busy. Any other fd has the flag cleared again (F_SETFL), before anything
 	// else sees it, so that it waits as an open file's fd does (fileEntryOf decides that from what it is). An open that a file
 	// system holds (a hung NFS server's, a FUSE daemon's) holds every spawn back as long.
-	function openWriterBytes(path Count, length Count, flags Count, mode Count) returns Count
-		let forkLock = forkLockMade()
+	function openWriterBytes(path Count, length Count, flags Count, mode Count, forkLock Count) returns Count
 		let cPath = cPathOfBytes(path, length: length)
 		enterBlocking()
 		holdForkShared(forkLock)
-		var fd = __Raw.wrappingSub(0, right: errnoTooManyFiles)
-		if takeWriterSlot(forkLock) 'listed'
-			fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: flags or linuxOpenNonblock, arg4: mode)
-			replaceWriter(forkLock, fd: noFd, with: noFd if failed(fd) else fd)
-		end 'listed'
+		var fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: flags or linuxOpenNonblock, arg4: mode)
+		if not failed(fd) then listWriter(forkLock, fd: fd)
 		releaseForkShared(forkLock)
 		if failed(fd) and errnoOf(fd) == linuxEnxio 'unreadFifo'
 			fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: flags, arg4: mode)
@@ -577,14 +579,16 @@
 	// it is not made again. A file open for writing is taken off the writers' list (a FIFO opened before its reader, which is
 	// not on it, leaves the list as it is) and closed under the fork lock held shared,
 	// so that no clone comes between them: a clone in flight has made its child close the fd before its execve, and the clone's
-	// hold of the lock lasts till then, so the close waits for it and the file can be run once the close has returned.
+	// hold of the lock lasts till then, so the close waits for it and the file can be run once the close has returned. The
+	// lock is forkLock: an open whose fd outlives its call made the scheduler (openWriterBytes), and one that did not ran in
+	// a process with one thread, whose fd is on no list.
 	function closeFileHandle(fd Count, writes bool) returns Count
-		let forkLock = forkLockMade() if writes else noForkLock
+		let forkLock = forkLock() if writes else noForkLock
 		enterBlocking()
 		var result = 0 as Count
 		if writes 'writer'
 			holdForkShared(forkLock)
-			replaceWriter(forkLock, fd: fd, with: noFd)
+			unlistWriter(forkLock, fd: fd)
 			result = __Raw.syscall1(linuxSysClose, arg1: fd)
 			releaseForkShared(forkLock)
 		end 'writer' else 'reader'
@@ -666,24 +670,14 @@
 		return osErrorOf(result)
 	end 'unlockFileHandle'
 
-	// writeFile replaces a file with bytes at an address, and gives the errno that stopped it, or 0. The mode applies to a file
-	// that it creates; one that is there keeps its own. The file is open for writing only while the write holds the fork lock
-	// shared.
+	// writeFile replaces a file with bytes at an address, as Go's os.WriteFile does, and gives the errno that stopped it, the
+	// write's or else the close's, or 0. The mode applies to a file that it creates; one that is there keeps its own. It is a
+	// writer as any other (openWriterBytes, closeFileHandle), and its write holds no lock, since a write may wait on another
+	// process (a FIFO's reader, which may be a child that a spawn waiting for the fork lock is about to start).
 	function writeFile(path String, data Count, length Count, executable bool) returns Count
-		let cPath = cPathOf(path)
-		let forkLock = forkLock()
-		enterBlocking()
-		holdForkShared(forkLock)
-		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: linuxOpenReplace, arg4: linuxExecutableFileMode if executable else linuxFileMode)
-		var errno = osErrorOf(fd)
-		if errno == 0 'opened'
-			errno = writeAll(fd, data: data, length: length)
-			closeFd(fd)
-		end 'opened'
-		releaseForkShared(forkLock)
-		exitBlocking()
-		freeUncounted(cPath)
-		return errno
+		let fd = openWriterBytes(__Raw.stringBytes(path), length: __Raw.stringLength(path), flags: linuxOpenReplace, mode: linuxExecutableFileMode if executable else linuxFileMode, forkLock: forkLock())
+		if failed(fd) then return errnoOf(fd)
+		return writeAndClose(fd, data: data, length: length)
 	end 'writeFile'
 
 	// osRename moves a file or a directory, and replaces what is at the destination.
@@ -903,16 +897,17 @@
 	// The fork lock, Go's syscall.ForkLock. A child that clone makes gets a copy of every fd the process has open at that
 	// moment and keeps it until its execve closes it, close-on-exec as every fd of the runtime is. So a file that one thread
 	// has open for writing while another clones is open for writing in that child too, and a run of the file started in that
-	// time fails with ETXTBSY, however soon the writer closes its own fd. A write of a whole file (writeFile) holds the lock
-	// shared from its open to its close and a run's start holds it alone, from the creation of its pipes to the close of its
-	// child's ends, its clone among them (openRunStreams), so that no child is made holding such an fd. A file open
-	// for writing through an open file holds it only for its open and for its close (openWriterBytes, closeFileHandle), and is
-	// on the writers' list between them, whose fds the child of a clone closes before anything else (closeWriters). The kernel
+	// time fails with ETXTBSY, however soon the writer closes its own fd. A run's start holds the lock alone, from the creation
+	// of its pipes to the close of its child's ends, its clone among them (openRunStreams). A writer of a file holds it shared
+	// only for its open and for its close (openWriterBytes, closeFileHandle), and is on the writers' list between them, whose
+	// fds the child of a clone closes before anything else (closeWriters). No shared hold spans a call that may wait on another
+	// process (a write, an open that waits for a FIFO's reader), since that process may be a child that a start waiting for
+	// the lock alone is about to make. The kernel
 	// lets go of a file whose last fd a close ends when that close returns, so the child's copies are gone before its execve,
 	// and a clone that makes its child as vfork does holds the lock until the child's execve has replaced its memory, since the
 	// clone returns only then, so the close of the writer, which waits for the lock, ends the file's last fd. The lock is the
 	// scheduler's word (schedForkLockOffset): a process with no scheduler has one thread, which has nothing to order, and an
-	// open for writing through an open file makes the scheduler, whose list a later clone reads. Both sides wait in a futex on
+	// open for writing whose fd outlives its call makes the scheduler, whose list a later clone reads. Both sides wait in a futex on
 	// the word, inside a blocking call's bracket: a shared hold's caller makes it round the system calls the hold covers, and
 	// holdForkAlone round its own wait. A futex word and not a parking lock (macOS's holdForkAlone), since a file open for writing
 	// holds it shared in a program without the scheduler too, where no green thread runs to park.
@@ -928,8 +923,9 @@
 		return __Raw.wrappingAdd(scheduler, right: schedForkLockOffset)
 	end 'forkLock'
 
-	// holdForkShared takes the fork lock as one of the holders that may hold it at once (a write of a file, the open or the
-	// close of a file open for writing), once no clone holds it or waits to.
+	// holdForkShared takes the fork lock as one of the holders that may hold it at once (the open or the close of a file open
+	// for writing), once no clone holds it or waits to, as Go's syscall.ForkLock.RLock is taken round an open whose fd is
+	// made close-on-exec in a second call.
 	function holdForkShared(forkLock Count)
 		if forkLock == noForkLock then return
 		while true 'take'
@@ -983,72 +979,49 @@
 		futexWakeAll(forkLock)
 	end 'releaseForkAlone'
 
-	// The writers' list: the fds of the files open for writing through an open file, in no order, the first of the
-	// schedWriterSlots slots at schedWritersOffset, as many as schedWriterCountOffset holds. A thread changes it only while it
-	// holds the fork lock shared, and under the scheduler's lock, which orders those threads; a clone, which holds the fork lock
-	// alone, and its child only read it, so the child, which shares the memory, reads it as the clone found it. Each open and
-	// each close changes it in the one hold of the fork lock that the open or the close of the fd is made in, so a clone finds
-	// on it the fds of the files open for writing and only those, none of whose numbers another fd can have; the one file open
-	// for writing that is left off is a FIFO opened before its reader (openWriterBytes), which is never run. An open past the
-	// slots is refused (takeWriterSlot), since a file left off the list would be a child's to hold.
+	// The writers' list: the fds of the files this process has open for writing, in no order, a list of the runtime's
+	// (trackedSlot) at schedWritersOffset, as many as schedWriterCountOffset holds. A thread changes it only while it holds the
+	// fork lock shared, and under the scheduler's lock, which orders those threads; a clone, which holds the fork lock alone,
+	// and its child only read it, so the child, which shares the memory, reads it as the clone found it. Each open and each
+	// close changes it in the one hold of the fork lock that the open or the close of the fd is made in, so a clone finds on it
+	// the fds of the files open for writing and only those, none of whose numbers another fd can have; the one file open for
+	// writing that is left off is a FIFO opened before its reader (openWriterBytes), which is never run. The list grows, so it
+	// refuses no open: a file left off it would be a child's to hold, and the kernel's EMFILE is the one bound on the files a
+	// process has open.
 
 	// writersOf is the scheduler's record of a fork lock that is not noForkLock, which holds the writers' list.
 	function writersOf(forkLock Count) returns Count
 		return __Raw.wrappingSub(forkLock, right: schedForkLockOffset)
 	end 'writersOf'
 
-	// writerSlot is the address of the slot of the writers' list at an index.
-	function writerSlot(forkLock Count, index Count) returns Count
-		return __Raw.wrappingAdd(writersOf(forkLock), right: __Raw.wrappingAdd(schedWritersOffset, right: (index mod schedWriterSlots) * wordBytes))
-	end 'writerSlot'
+	// listWriter puts the fd of a file just opened for writing on the writers' list, the caller holding the fork lock shared. A
+	// process with no scheduler keeps no list.
+	function listWriter(forkLock Count, fd Count)
+		if forkLock == noForkLock then return
+		trackedPush(writersOf(forkLock), lockOffset: schedLockOffset, listOffset: schedWritersOffset, countOffset: schedWriterCountOffset, capacityOffset: schedWriterCapacityOffset, value: fd)
+	end 'listWriter'
 
-	// takeWriterSlot takes a slot of the writers' list for an open that the caller is about to make, holding the fork lock
-	// shared, and gives whether one was left. The slot holds noFd until the open's fd takes its place, or it is given back
-	// (replaceWriter), in the same hold, so a clone never finds one taken.
-	function takeWriterSlot(forkLock Count) returns bool
+	// unlistWriter takes the fd of a file about to be closed off the writers' list, the caller holding the fork lock shared. An
+	// fd that is not on it changes nothing, and so does any fd in a process with no scheduler.
+	function unlistWriter(forkLock Count, fd Count)
+		if forkLock == noForkLock then return
 		let scheduler = writersOf(forkLock)
 		lock(scheduler, offset: schedLockOffset)
-		let count = __Raw.loadWord(scheduler, offset: schedWriterCountOffset)
-		let room = count < schedWriterSlots
-		if room 'room'
-			__Raw.storeWord(writerSlot(forkLock, index: count), offset: 0, value: noFd)
-			__Raw.storeWord(scheduler, offset: schedWriterCountOffset, value: __Raw.wrappingAdd(count, right: 1))
-		end 'room'
+		entriesRemove(__Raw.loadWord(scheduler, offset: schedWritersOffset), counted: scheduler, countOffset: schedWriterCountOffset, each: wordBytes, value: fd)
 		unlock(scheduler, offset: schedLockOffset)
-		return room
-	end 'takeWriterSlot'
-
-	// replaceWriter puts an fd in the place of one on the writers' list, the caller holding the fork lock shared: an open's fd
-	// in the place of the noFd of a slot taken for it, or noFd in the place of a closed fd or of the slot of an open that
-	// failed, which takes it off the list, the last of the list moved into its slot. An fd that is not on the list changes
-	// nothing.
-	function replaceWriter(forkLock Count, fd Count, with Count)
-		let scheduler = writersOf(forkLock)
-		lock(scheduler, offset: schedLockOffset)
-		let count = __Raw.loadWord(scheduler, offset: schedWriterCountOffset)
-		for index in 0 upto count 'find'
-			let slot = writerSlot(forkLock, index: index)
-			if __Raw.loadWord(slot, offset: 0) == fd 'found'
-				if with == noFd 'unlisted'
-					let last = __Raw.wrappingSub(count, right: 1)
-					__Raw.storeWord(slot, offset: 0, value: __Raw.loadWord(writerSlot(forkLock, index: last), offset: 0))
-					__Raw.storeWord(scheduler, offset: schedWriterCountOffset, value: last)
-				end 'unlisted' else 'listed'
-					__Raw.storeWord(slot, offset: 0, value: with)
-				end 'listed'
-				break 'find'
-			end 'found'
-		end 'find'
-		unlock(scheduler, offset: schedLockOffset)
-	end 'replaceWriter'
+	end 'unlistWriter'
 
 	// closeWriters is the first step of the child of a clone that holds the fork lock alone: it closes its copy of each fd on the
-	// writers' list, with raw system calls, allocating nothing and taking no lock. A process with no scheduler has no list, and
-	// no file open for writing through an open file, whose open makes the scheduler.
-	function closeWriters(forkLock Count)
+	// writers' list but the run's own files of its streams, which the child is given (childStream), with raw system calls,
+	// allocating nothing and taking no lock. A process with no scheduler has no list, and no file open for writing past the
+	// call that opened it, whose open makes the scheduler.
+	function closeWriters(forkLock Count, run Count)
 		if forkLock == noForkLock then return
-		for index in 0 upto __Raw.loadWord(writersOf(forkLock), offset: schedWriterCountOffset) 'writers'
-			closeFd(__Raw.loadWord(writerSlot(forkLock, index: index), offset: 0))
+		let scheduler = writersOf(forkLock)
+		let writers = __Raw.loadWord(scheduler, offset: schedWritersOffset)
+		for index in 0 upto __Raw.loadWord(scheduler, offset: schedWriterCountOffset) 'writers'
+			let fd = __Raw.loadWord(writers, offset: entriesBytes(index, each: wordBytes))
+			if not isChildStream(run, fd: fd) then closeFd(fd)
 		end 'writers'
 	end 'closeWriters'
 

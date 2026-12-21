@@ -1,0 +1,48 @@
+// A process may have more files open for writing than the first block of the Linux writers' list holds, a page of fds: the
+// list grows, so it refuses no open that the kernel allows, and a child started while they are all open closes its copy of each
+// listed fd before its execve, and of nothing else, so it starts and writes its output, as does a file written and run then.
+// unsupported-targets: x64-windows, arm64-macos
+
+//> opened: 900
+//> child: exited 0 out=ran
+//> written and run: exited 7
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+// More than the first block's 512 slots, so that the list grows, and under the 1024 open files a Linux process is allowed by
+// default, so that the kernel refuses none.
+let openWriters = 900
+
+typealias FileWriters = Array with FileWriter
+
+function path(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("not a path: {text}")
+end 'path'
+
+function main() returns ExitCode
+	let dir = "/tmp/minimaxon_writers_past_a_page_{Process.id()}"
+	try Directory.createAll(path(dir)) otherwise panic("cannot make the directory")
+	var open = FileWriters.create(0)
+	for i in 0 upto openWriters 'open'
+		open.push(try FileWriter.open(path("{dir}/open-{i}")) otherwise panic("cannot open the writer {i}"))
+	end 'open'
+	print("opened: {open.count()}\n")
+	var child = Configuration.create(Executable.path(path("/bin/sh")), deadline: childRunDeadlineMs)
+	child.arguments.push("-c")
+	child.arguments.push("printf out=ran")
+	let ran = try child.run() otherwise panic("the child did not start")
+	print("child: exited {ran.exitCode()} {ran.stdout}\n")
+	let script = path("{dir}/script")
+	try File.writeText(script, content: "#!/bin/sh\nexit 7\n", mode: FilePermission.executable) otherwise panic("cannot write the script")
+	let written = try Subprocess.run(Executable.path(script.clone()), arguments: StringArray.create(0), deadline: childRunDeadlineMs) otherwise panic("the script did not start")
+	print("written and run: exited {written.exitCode()}\n")
+	for writer in open.drain() 'closed'
+		try writer.close() otherwise panic("cannot close a writer")
+	end 'closed'
+	for i in 0 upto openWriters 'deleted'
+		try File.delete(path("{dir}/open-{i}")) otherwise panic("cannot delete the writer's file {i}")
+	end 'deleted'
+	try File.delete(script) otherwise panic("cannot delete the script")
+	try Directory.delete(path(dir)) otherwise panic("cannot remove the directory")
+	return 0
+end 'main'

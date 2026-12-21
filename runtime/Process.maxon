@@ -1409,7 +1409,7 @@ end 'greenWalk'
 
 // entriesBytes is the bytes of a number of entries of a size.
 function entriesBytes(count Count, each Count) returns Count
-	return try count * each otherwise panic("a table of the descendants past memory")
+	return try count * each otherwise panic("a table of the runtime's past memory")
 end 'entriesBytes'
 
 // headedBytes is the bytes of a header and of a number of entries after it: also where the entry of that index starts.
@@ -1443,6 +1443,18 @@ function trackedSlot(record Count, listOffset Count, countOffset Count, capacity
 	__Raw.storeWord(record, offset: countOffset, value: __Raw.wrappingAdd(count, right: 1))
 	return __Raw.wrappingAdd(entries, right: entriesBytes(count, each: each))
 end 'trackedSlot'
+
+// trackedAppend adds a word to a list of words of a record of the runtime's (trackedSlot). The caller holds what guards the record.
+function trackedAppend(record Count, listOffset Count, countOffset Count, capacityOffset Count, value Count)
+	__Raw.storeWord(trackedSlot(record, listOffset: listOffset, countOffset: countOffset, capacityOffset: capacityOffset, each: wordBytes), offset: 0, value: value)
+end 'trackedAppend'
+
+// trackedPush is trackedAppend under the record's lock at lockOffset.
+function trackedPush(record Count, lockOffset Count, listOffset Count, countOffset Count, capacityOffset Count, value Count)
+	lock(record, offset: lockOffset)
+	trackedAppend(record, listOffset: listOffset, countOffset: countOffset, capacityOffset: capacityOffset, value: value)
+	unlock(record, offset: lockOffset)
+end 'trackedPush'
 
 // grownEntries is a list of the runtime's own, which keeps its capacity at capacityOffset and its entries of each bytes from
 // entriesOffset, with room for one entry past count: the list itself, or one of twice its capacity that holds its words, for which
@@ -2753,10 +2765,7 @@ end 'writeFramedLines'
 	function runReaperHeld(pid Count)
 		let tracking = descendantTracking(schedulerOfThread())
 		if tracking == trackOff then return
-		lock(tracking, offset: trackHostLockOffset)
-		let slot = trackedSlot(tracking, listOffset: trackReapersOffset, countOffset: trackReapersCountOffset, capacityOffset: trackReapersCapacityOffset, each: wordBytes)
-		__Raw.storeWord(slot, offset: 0, value: pid)
-		unlock(tracking, offset: trackHostLockOffset)
+		trackedPush(tracking, lockOffset: trackHostLockOffset, listOffset: trackReapersOffset, countOffset: trackReapersCountOffset, capacityOffset: trackReapersCapacityOffset, value: pid)
 	end 'runReaperHeld'
 
 	// descendantReaped takes a child that the runtime has waited for off the tracking's lists of the children the process started and

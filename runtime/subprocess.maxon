@@ -553,13 +553,14 @@ function streamFileOffset(stream StandardStream) returns Count
 	return __Raw.wrappingAdd(streamFilesOffset, right: (stream as Count) * wordBytes)
 end 'streamFileOffset'
 
-// closeStreamHandles closes the handles that openStreamHandles opened, and leaves none open.
+// closeStreamHandles closes the handles that openStreamHandles opened, and leaves none open: an output's file as a file open for
+// writing (closeFileHandle), which openStreamFile opened as one.
 function closeStreamHandles(handles Count)
 	for at in 0 upto streamHandlesBytes / wordBytes 'each'
 		let offset = at * wordBytes
 		let handle = wordAt(handles, offset: offset)
 		if handle != noStreamHandle 'open'
-			closeSystemHandle(handle)
+			_ = closeFileHandle(handle, writes: offset != streamNullOffset and offset != streamFileOffset(inputStream))
 			__Raw.storeWord(handles, offset: offset, value: noStreamHandle)
 		end 'open'
 	end 'each'
@@ -1919,16 +1920,8 @@ end 'osRunCommandLine'
 	// runJobHeld puts the tree of a run that is watched in the record of the program's runs' trees, where it stays until the run's
 	// entry closes (processWatchClose).
 	function runJobHeld(tree Count)
-		let record = liveTreesRecord()
-		lock(record, offset: liveTreesLockOffset)
-		jobListed(record, listOffset: runJobsListOffset, countOffset: runJobsCountOffset, capacityOffset: runJobsCapacityOffset, tree: tree)
-		unlock(record, offset: liveTreesLockOffset)
+		trackedPush(liveTreesRecord(), lockOffset: liveTreesLockOffset, listOffset: runJobsListOffset, countOffset: runJobsCountOffset, capacityOffset: runJobsCapacityOffset, value: tree)
 	end 'runJobHeld'
-
-	// jobListed adds a tree to one of the record's lists. The caller holds the record's lock.
-	function jobListed(record Count, listOffset Count, countOffset Count, capacityOffset Count, tree Count)
-		__Raw.storeWord(trackedSlot(record, listOffset: listOffset, countOffset: countOffset, capacityOffset: capacityOffset, each: wordBytes), offset: 0, value: tree)
-	end 'jobListed'
 
 	// processWatchClose is the end of a run's hold on its tree, as the run's entry closes (eventProcessFree): a finished or released
 	// run never ends its tree, which lives until it is empty or this process ends, and the job's close would end it. So a tree whose
@@ -1944,7 +1937,7 @@ end 'osRunCommandLine'
 			treeClosed(tree)
 		end 'empty' else 'live'
 			treeMembersReleased(tree)
-			jobListed(record, listOffset: liveTreesListOffset, countOffset: liveTreesCountOffset, capacityOffset: liveTreesCapacityOffset, tree: tree)
+			trackedAppend(record, listOffset: liveTreesListOffset, countOffset: liveTreesCountOffset, capacityOffset: liveTreesCapacityOffset, value: tree)
 		end 'live'
 		unlock(record, offset: liveTreesLockOffset)
 		liveTreesSwept()
@@ -2884,9 +2877,15 @@ end 'osRunCommandLine'
 	end 'openNullDevice'
 
 	// openStreamFile is the fd of the file that the bytes of a path name, open to read an existing file, or made or emptied for
-	// writing, closed on exec, or -errno.
+	// writing, closed on exec, or -errno. On Linux a file made for writing is a writer as any other (openWriterBytes), on the
+	// writers' list until closeStreamHandles closes it, since a program may run the file that a child wrote, and another
+	// start's child must not hold it then (closeWriters, which leaves the run's own child its streams).
 	function openStreamFile(path Count, length Count, forWrite bool) returns Count
-		if forWrite then return openPathBytes(path, length: length, flags: openReplace, mode: newFileMode)
+		#if os(Linux)
+			if forWrite then return openWriterBytes(path, length: length, flags: openReplace, mode: newFileMode, forkLock: forkLockMade())
+		#else
+			if forWrite then return openPathBytes(path, length: length, flags: openReplace, mode: newFileMode)
+		#endif
 		return openPathBytes(path, length: length, flags: openReadOnly, mode: 0)
 	end 'openStreamFile'
 

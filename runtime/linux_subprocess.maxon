@@ -3,10 +3,10 @@
 // child out of clone, pipe2, dup3 and execve. The child runs in the run's memory, on its stack, while the run's thread waits in the
 // clone until the child has executed or exited (CLONE_VM | CLONE_VFORK, as glibc's posix_spawn and Go's forkExec make a child), so a
 // start copies no page tables and costs the same however large the run's process is; what the child may do in that time is
-// execChild's. The clone is made under the fork lock that the run's start holds (openRunStreams), so that the child never gets a copy of a file that a write has open, and
-// the child first closes its copy of each file open for writing through an open file (the writers' list), so that it never holds one
-// that a run of that file then fails on as busy. The status pipe, closed on exec, tells the run whether the execve failed and with
-// what errno: a child that executed closes it unwritten.
+// execChild's. The clone is made under the fork lock that the run's start holds (openRunStreams), which no open or close of a file
+// for writing comes between, and the child first closes its copy of each file this process has open for writing (the writers' list)
+// but the files of its own streams, so that it never holds one that a run of that file then fails on as busy. The status pipe,
+// closed on exec, tells the run whether the execve failed and with what errno: a child that executed closes it unwritten.
 //
 // An attached run's clone executes the program's own image again (/proc/self/exe) as the run's reaper (linux_reaper.maxon), with
 // the run's directory, limit and environment and the fds of the child's streams open at the numbers its arguments name, and the
@@ -193,6 +193,14 @@
 		return wordAt(childStreamField(run, stream: stream), offset: 0)
 	end 'childStream'
 
+	// isChildStream is whether an fd is one that the run names for a standard stream of its child's.
+	function isChildStream(run Count, fd Count) returns bool
+		for stream in 0 upto standardStreams 'streams'
+			if childStream(run, stream: stream) == fd then return true
+		end 'streams'
+		return false
+	end 'isChildStream'
+
 	// childStreamField is the address of the run's word of a standard stream of its child's (placeChildStreams).
 	function childStreamField(run Count, stream Count) returns Count
 		return fieldAt(run, offset: __Raw.wrappingAdd(runChildStreamsOffset, right: wordsBytes(stream)))
@@ -373,9 +381,9 @@
 		return pid
 	end 'cloneExec'
 
-	// execChild is the child of a clone: it closes its copy of each fd of the writers' list, which the fork lock that the run holds
-	// alone keeps as it is, before any step that may fail and end it (closeWriters, linux.maxon); it leads a process group of its own
-	// (a session of its own for a detached child), moves to the zero-terminated directory unless that is noDirectory, gives itself
+	// execChild is the child of a clone: it closes its copy of each fd of the writers' list but the files of its own streams, a list
+	// that the fork lock that the run holds alone keeps as it is, before any step that may fail and end it (closeWriters,
+	// linux.maxon); it leads a process group of its own (a session of its own for a detached child), moves to the zero-terminated directory unless that is noDirectory, gives itself
 	// back the open-file limit the process started with where the process raised it (restoreFileLimit, as Go's child does), and
 	// executes with the environment that the vector of its entries is. The clone of the program, a detached child's or the reaper's
 	// or the launcher's, puts the fds that the run names in place of its standard streams (placeStreams); the clone of the reaper
@@ -396,7 +404,7 @@
 	function execChild(run Count, path Count, vector Count, directory Count, envp Count, writers Count)
 		let kind = wordAt(run, offset: runLaunchKindOffset)
 		if kind != launchReaped 'run'
-			closeWriters(writers)
+			closeWriters(writers, run: run)
 			defaultActions(run)
 		end 'run'
 		if wordAt(run, offset: runSessionOffset) != 0 'session'

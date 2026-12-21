@@ -1,0 +1,89 @@
+// File.writeText of a FIFO while the child that reads it starts: the write's open waits for a reader and its write for the
+// reader to drain the pipe, and neither wait may hold back the start of the reader. One child reads the FIFO as its standard
+// input, which its start opens before the child is made, and is written more than a pipe holds; it reads to the end, which it
+// reaches only if it holds no copy of the writer's fd. The other child opens the FIFO itself once started, while the write's
+// open waits for it.
+// unsupported-targets: x64-windows
+
+//> standard input: exited 0 bytes=1048576
+//> opened by the child: exited 0 out=through the fifo
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let payloadBytes = 1048576
+
+let shortText = "through the fifo"
+
+function path(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("not a path: {text}")
+end 'path'
+
+function shell(script String) returns Configuration
+	var configuration = Configuration.create(Executable.path(path("/bin/sh")), deadline: childRunDeadlineMs)
+	configuration.arguments.push("-c")
+	configuration.arguments.push(script.clone())
+	return configuration
+end 'shell'
+
+// summary says how a run ended and what it wrote.
+function summary(configuration Configuration) returns String
+	let out = try configuration.run() otherwise panic("the run of a reader of the FIFO failed")
+	return "exited {out.exitCode()} {out.stdout.trim()}"
+end 'summary'
+
+// A Reader runs the child that reads the FIFO, beside the write of main.
+service Reader
+	var ended as String
+
+	static function create() returns Self
+		return Self{ended: ""}
+	end 'create'
+
+	export function countInput(mutates self, fifo String)
+		var configuration = shell("printf bytes=; wc -c | tr -d ' '")
+		configuration.standardInput = InputSource.file(path(fifo))
+		self.ended = summary(configuration)
+	end 'countInput'
+
+	export function catPath(mutates self, fifo String)
+		self.ended = summary(shell("printf out=; cat '{fifo}'"))
+	end 'catPath'
+
+	export function answer() returns String
+		return self.ended.clone()
+	end 'answer'
+end 'Reader'
+
+function madeFifo(dir String, name String) returns String
+	let fifo = "{dir}/{name}"
+	let out = try shell("mkfifo '{fifo}'").run() otherwise panic("cannot run mkfifo")
+	if not out.succeeded() then panic("mkfifo failed: {out.stderr}")
+	return fifo
+end 'madeFifo'
+
+function main() returns ExitCode
+	let dir = "/tmp/minimaxon_fifo_written_while_read_{Process.id()}"
+	try Directory.createAll(path(dir)) otherwise panic("cannot make the directory")
+	var payload = "x".toByteArray()
+	while payload.count() < payloadBytes 'fill'
+		payload.append(payload.clone())
+	end 'fill'
+	let inputFifo = madeFifo(dir, name: "input")
+	let first = spawn Reader.create()
+	try first.countInput(inputFifo.clone()) otherwise panic("the service runs")
+	try File.writeText(path(inputFifo), content: String.from(payload)) otherwise panic("cannot write the input FIFO")
+	print("standard input: {try await first.answer() otherwise panic("the service runs")}\n")
+	let openedFifo = madeFifo(dir, name: "opened")
+	let second = spawn Reader.create()
+	try second.catPath(openedFifo.clone()) otherwise panic("the service runs")
+	try File.writeText(path(openedFifo), content: shortText) otherwise panic("cannot write the opened FIFO")
+	print("opened by the child: {try await second.answer() otherwise panic("the service runs")}\n")
+	first.handle.shutdown()
+	first.wait()
+	second.handle.shutdown()
+	second.wait()
+	try File.delete(path(inputFifo)) otherwise panic("cannot delete the input FIFO")
+	try File.delete(path(openedFifo)) otherwise panic("cannot delete the opened FIFO")
+	try Directory.delete(path(dir)) otherwise panic("cannot remove the directory")
+	return 0
+end 'main'

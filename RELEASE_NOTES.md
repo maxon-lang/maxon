@@ -878,6 +878,15 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- On Linux, `File.writeText` and `File.writeBinary` of a FIFO whose reader is a child the program starts meanwhile no longer
+  hang: the write held the lock that every start of a child waits for across its open, its write and its close, so a reader
+  that opens the FIFO once started, or one whose standard input is the FIFO (`InputSource.file`) and which is written more
+  than a pipe holds, never started. No hold of that lock spans a wait on another process now: a whole file's write, a file
+  opened for writing and a child's output file are each held for their open and their close alone, and each is on the list
+  of files that a starting child closes before it runs its program. That list grows with the files open for writing, so an
+  open for writing no longer fails as too many open files once 256 are open (#805).
+- `File.writeText` and `File.writeBinary` throw when the close of the file fails (an `EIO` of NFS on its flush), as Go's
+  `os.WriteFile` does, where they reported success on every system.
 - A call of another module's generic with `Box with Meter`, or `Array with Meter`, whose conformance holds where `Meter`
   implements an interface, compiles where only the caller sees `Meter`'s conformance, which 0.6.0 refused (`E3017` in the
   callee's module), and a send of a message whose policy is a generic type, which the service's module binds by a
