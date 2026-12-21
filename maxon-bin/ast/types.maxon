@@ -2774,6 +2774,46 @@ export function isIntegerSelf(tt TypeSlot, reads TypeTable, t TypeID) returns bo
 	return family != noType and typeKind(tt, reads: reads, t: family) == TypeKind.intRange
 end 'isIntegerSelf'
 
+// A SelfUse is a use that code, checked once for every integer type, makes of a value of the `Self` of an extension of the
+// integers.
+export enum SelfUse
+	comparison
+	matchSubject
+	rangeBound
+	interpolation
+	conversion
+	arithmetic
+	bitwise
+	shift
+	negation
+	complement
+end 'SelfUse'
+
+// selfAllows is whether a `Self` of an extension of the integers takes the use, the one decision every site that meets one asks.
+// A use that reads the value as a value of the instance's own type is allowed, and the lowering reads it in that type's word and
+// format: a comparison, a match on it, a bound of a range, interpolation, and a conversion into and out of it with `as`. A use
+// that computes a new number is refused, since its result and its failures depend on the range of the instance, which the
+// code does not know.
+export function selfAllows(use SelfUse) returns bool
+	return match use 'use'
+		comparison or
+		matchSubject or
+		rangeBound or
+		interpolation or
+		conversion gives true
+		arithmetic or
+		bitwise or
+		shift or
+		negation or
+		complement gives false
+	end 'use'
+end 'selfAllows'
+
+// selfPermits is whether t is the `Self` of a member of an extension of the integers, which takes the use.
+export function selfPermits(tt TypeSlot, reads TypeTable, t TypeID, use SelfUse) returns bool
+	return isIntegerSelf(tt, reads: reads, t: t) and selfAllows(use)
+end 'selfPermits'
+
 // concreteType is the type that a value of the type t is held as where a type must be chosen for it: the integer family's own
 // type for an integer constant, which an interface value's table and the `Self` of a member of an extension of the integers
 // both take, and t itself for any other.
@@ -2787,6 +2827,12 @@ export function isIntType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	let k = typeKind(tt, reads: reads, t: t)
 	return k == TypeKind.intRange or k == TypeKind.constInt
 end 'isIntType'
+
+// isIntegerFor is whether a place that takes an integer for the use takes a value of the type t: an integer, or the `Self` of
+// an extension of the integers where the use is one that it allows.
+export function isIntegerFor(tt TypeSlot, reads TypeTable, t TypeID, use SelfUse) returns bool
+	return isIntType(tt, reads: reads, t: t) or selfPermits(tt, reads: reads, t: t, use: use)
+end 'isIntegerFor'
 
 // isBitPattern is whether the type is that of a bits(n) typealias, a raw bit pattern.
 export function isBitPattern(tt TypeSlot, reads TypeTable, t TypeID) returns bool

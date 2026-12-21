@@ -41,8 +41,8 @@ For `int` that is the type of the receiver. Every member of an extension of `int
 parameter bounded by the integers alone, and a call binds it to its receiver's type: `port.itself()` is a `Port`, and
 `other Self` takes a `Port`. The body is checked once for every integer type. It may compare a `Self` with another or
 with an integer constant (the comparison that the receiver's own type has outside the extension, so `self > 0` holds for `u64.max`),
-write it in an interpolation, convert into it and out of it with `as`, and pass it on. Arithmetic, bitwise and shift
-operators and negation on a `Self` are `E2004`: convert it first, with `try self as FullRangeInt otherwise ...`, or take
+`match` on it, count a range with it as a bound, write it in an interpolation, convert into it and out of it with `as`, and pass
+it on. Arithmetic, bitwise and shift operators and negation on a `Self` are `E2004`: convert it first, with `try self as FullRangeInt otherwise ...`, or take
 its bits with `self as Word64`.
 
 ### ⭐ An extension adds members and never redeclares one
@@ -166,6 +166,314 @@ end 'main'
 ```
 ```exitcode
 42
+```
+
+<!-- test: a-match-on-self-compares-in-the-receivers-own-type -->
+⭐ A `match` on a `Self` of an extension of `int` is a comparison with each pattern, made in the instance's own word: a pattern
+past the largest `i64` is reached by a receiver past it (`10 to max` holds `u64.max`), and a constant that the receiver's type
+does not hold (`-1` for a `Wide`, `100000` for a `Port`) matches no value of it. A range open at one end ends at the instance's
+own bound. A `bits(64)` receiver reads its pattern as a signed word beside a negative constant, as a comparison does.
+```maxon
+typealias Wide = int(0 to u64.max)
+
+typealias Port = int(0 to 65535)
+
+typealias Signed = int(-100 to 100)
+
+typealias Mask = bits(64)
+
+extension int
+	function sizeOf() returns String
+		return match self 'size'
+			0 gives "zero"
+			1 to 9 gives "digit"
+			-5 to -1 gives "slightly negative"
+			100000 gives "big constant"
+			10 to max gives "large"
+			min to -6 gives "very negative"
+			default gives "never"
+		end 'size'
+	end 'sizeOf'
+
+	function band() returns String
+		var label = "none"
+		match self 'arms'
+			1 or
+			2 then label = "low" and fallthrough
+			3 then label = "{label}-mid"
+			-1 then label = "minus one"
+			default then label = "other"
+		end 'arms'
+		return label
+	end 'band'
+end 'int'
+
+function main() returns ExitCode
+	let big = u64.max as Wide
+	let half = 9223372036854775808 as Wide
+	let seven = 7 as Wide
+	let zero = 0 as Wide
+	let port = 80 as Port
+	let neg = -3 as Signed
+	let floor = -100 as Signed
+	let mask = u64.max as Mask
+	print("{big.sizeOf()}|{half.sizeOf()}|{seven.sizeOf()}|{zero.sizeOf()}|{port.sizeOf()}|{neg.sizeOf()}|{floor.sizeOf()}|{mask.sizeOf()}\n")
+	print("{big.band()}|{(2 as Wide).band()}|{(3 as Port).band()}|{(-1 as Signed).band()}|{mask.band()}\n")
+	return 0
+end 'main'
+```
+```stdout
+large|large|digit|zero|large|slightly negative|very negative|slightly negative
+other|low-mid|none-mid|minus one|minus one
+```
+
+<!-- test: a-for-over-self-counts-the-values-of-the-receivers-own-type -->
+⭐ A bound of a counted range may be a `Self` of an extension of `int`, and its variable is a value of the receiver's own type: it
+is compared and written in that type, and counts past the largest `i64` for a receiver that holds them. The other bound is a
+`Self` or a constant. A constant that the receiver's type does not hold is cut to what it holds: a loop that starts below the
+type's lowest value starts at it, one that ends above its highest value ends there, and one that no value of the type lies in runs
+no pass.
+```maxon
+typealias Wide = int(0 to u64.max)
+
+typealias Port = int(0 to 65535)
+
+typealias Signed = int(-100 to 100)
+
+extension int
+	function below() returns String
+		var out = ""
+		var steps = 0 as Count
+		for i in 0 upto self 'count'
+			steps = try steps + 1 otherwise panic("steps")
+			if steps > 3 then break 'count'
+			out = "{out}{i},"
+		end 'count'
+		return "{out}[{steps}]"
+	end 'below'
+
+	function through() returns String
+		var out = ""
+		var steps = 0 as Count
+		for i in -2 to self 'count'
+			steps = try steps + 1 otherwise panic("steps")
+			if steps > 6 then break 'count'
+			out = "{out}{i},"
+		end 'count'
+		return "{out}[{steps}]"
+	end 'through'
+
+	function from(other Self) returns String
+		var out = ""
+		var steps = 0 as Count
+		for i in self to other 'count'
+			steps = try steps + 1 otherwise panic("steps")
+			if steps > 3 then break 'count'
+			out = "{out}{i},"
+		end 'count'
+		return "{out}[{steps}]"
+	end 'from'
+
+	function capped() returns String
+		var first = 0 as Count
+		for i in self upto 70000 'count'
+			first = try first + 1 otherwise panic("steps")
+			if first > 3 then break 'count'
+		end 'count'
+		var second = 0 as Count
+		for i in 65534 upto self 'other'
+			second = try second + 1 otherwise panic("steps")
+			if second > 3 then break 'other'
+		end 'other'
+		return "{first}/{second}"
+	end 'capped'
+end 'int'
+
+function main() returns ExitCode
+	let big = u64.max as Wide
+	let almost = 18446744073709551613 as Wide
+	let two = 2 as Wide
+	let port = 80 as Port
+	let neg = -2 as Signed
+	let pos = 1 as Signed
+	print("{big.below()} {two.below()} {port.below()} {neg.below()} {pos.below()}\n")
+	print("{big.through()} {two.through()} {neg.through()} {pos.through()} {(3 as Port).through()}\n")
+	print("{almost.from(big)} {big.from(big)} {big.from(almost)} {neg.from(pos)}\n")
+	print("{big.capped()} {port.capped()} {(65535 as Port).capped()} {pos.capped()}\n")
+	return 0
+end 'main'
+```
+```stdout
+0,1,2,[4] 0,1,[2] 0,1,2,[4] [0] 0,[1]
+0,1,2,3,4,5,[7] 0,1,2,[3] -2,[1] -2,-1,0,1,[4] 0,1,2,3,[4]
+18446744073709551613,18446744073709551614,18446744073709551615,[3] 18446744073709551615,[1] [0] -2,-1,0,[4]
+0/4 4/0 1/1 4/0
+```
+
+<!-- test: a-parallel-loop-over-self-runs-the-values-of-the-receivers-own-type -->
+A parallel loop takes the same bounds as a `for`, and runs the values of the receiver's own type that they hold, up to the largest
+`u64` for a receiver that holds it.
+```maxon
+typealias Wide = int(0 to u64.max)
+
+typealias Port = int(0 to 65535)
+
+enum Check implements Error
+	over
+end 'Check'
+
+extension int
+	function spread(limit Self) returns String throws Check
+		parallel i in 0 upto self 'check'
+			if i >= limit then throw Check.over
+		end 'check'
+		return "pass"
+	end 'spread'
+
+	function tail(stop Self) returns String throws Check
+		parallel i in self to u64.max 'check'
+			if i == stop then throw Check.over
+		end 'check'
+		return "pass"
+	end 'tail'
+end 'int'
+
+function main() returns ExitCode
+	let nine = 9 as Wide
+	let port = 8 as Port
+	let near = 18446744073709551613 as Wide
+	let last = u64.max as Wide
+	let small = 5 as Wide
+	let a = try nine.spread(nine) otherwise "over"
+	let b = try port.spread(8) otherwise "over"
+	let c = try port.spread(7) otherwise "over"
+	let d = try near.tail(last) otherwise "over"
+	let e = try near.tail(small) otherwise "over"
+	print("{a} {b} {c} {d} {e}\n")
+	return 0
+end 'main'
+```
+```stdout
+pass pass over over pass
+```
+
+<!-- test: a-requires-line-of-a-member-of-an-extension-of-int-compares-self -->
+⭐ A `requires` line compares a `Self`, the receiver or a parameter, with a constant or another place as it compares any integer: the
+call proves it from the range of the argument it passes, whose own type may go past the largest `i64`, and the body knows it.
+```maxon
+typealias Wide = int(0 to u64.max)
+
+typealias Port = int(0 to 65535)
+
+extension int
+	function positive() returns String
+		requires self > 0
+		return "{self}"
+	end 'positive'
+
+	function pick(other Self) returns Self
+		requires other > 0
+		return other
+	end 'pick'
+end 'int'
+
+function main() returns ExitCode
+	let big = u64.max as Wide
+	let one = 1 as Wide
+	let port = 80 as Port
+	print("{big.positive()} {port.positive()} {big.pick(one)} {port.pick(port)} {big.pick(big)}\n")
+	return 0
+end 'main'
+```
+```stdout
+18446744073709551615 80 1 80 18446744073709551615
+```
+
+<!-- test: error.a-call-that-does-not-prove-a-requires-line-of-self-is-refused -->
+The call proves a `requires` line of a `Self` from the type of its argument: a receiver of a type that holds 0 does not prove `self > 0`.
+```maxon
+typealias Wide = int(0 to u64.max)
+
+extension int
+	function positive() returns String
+		requires self > 0
+		return "{self}"
+	end 'positive'
+end 'int'
+
+function main() returns ExitCode
+	let zero = 0 as Wide
+	print("{zero.positive()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3976: specs/extension-over-primitive/error.a-call-that-does-not-prove-a-requires-line-of-self-is-refused.maxon:13:23: this call of 'positive' does not prove 'self > 0' of its precondition 'requires self > 0', where 'self' is 'zero': the range analysis does not know it here; establish it before the call, with an 'if' that tests it or a 'requires' of the calling function
+```
+
+<!-- test: error.the-variable-of-a-range-over-self-takes-no-arithmetic -->
+The variable of a counted range over a `Self` is a `Self`: it is compared, converted and written, and takes no arithmetic, which
+depends on the range of the receiver's type.
+```maxon
+extension int
+	function next() returns Count
+		var last = 0 as Count
+		for i in 0 upto self 'count'
+			last = try (i + 1) as Count otherwise panic("range")
+		end 'count'
+		return last
+	end 'next'
+end 'int'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2004: specs/extension-over-primitive/error.the-variable-of-a-range-over-self-takes-no-arithmetic.maxon:6:18: Cannot operate on Self and int: 'i' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try i as FullRangeInt otherwise ...', or take its bits with 'i as Word64'
+```
+
+<!-- test: error.a-bound-of-another-integer-type-beside-self-in-a-counted-range-is-refused -->
+A bound of a counted range that is a `Self` has the other bound a `Self` or a constant: an integer of another type, which the
+receiver's own type may not hold, is converted first.
+```maxon
+extension int
+	function tally(limit Count) returns Count
+		var steps = 0 as Count
+		for i in limit upto self 'pass'
+			steps = try steps + 1 otherwise panic("steps")
+		end 'pass'
+		return steps
+	end 'tally'
+end 'int'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/extension-over-primitive/error.a-bound-of-another-integer-type-beside-self-in-a-counted-range-is-refused.maxon:5:12: an operand of Count does not fit Self; cast it with 'as Self'
+```
+
+<!-- test: error.a-pattern-above-i64-max-in-a-match-on-self-needs-an-alias -->
+A pattern past the largest `i64` is a literal that needs an alias that holds it, as a comparison with one does: it is written with
+`as`, which a pattern is not, so a receiver past `i64.max` is matched by a range that ends at the instance's own bound.
+```maxon
+extension int
+	function top() returns bool
+		return match self 'last'
+			18446744073709551615 gives true
+			default gives false
+		end 'last'
+	end 'top'
+end 'int'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2011: specs/extension-over-primitive/error.a-pattern-above-i64-max-in-a-match-on-self-needs-an-alias.maxon:5:4: Integer literal '18446744073709551615' is above i64.max, so it needs an alias whose range admits it: write '18446744073709551615 as <alias>'
 ```
 
 <!-- test: a-declared-conformance-supplies-a-protocol-the-primitive-lacks -->

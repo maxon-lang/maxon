@@ -790,8 +790,8 @@ release's version as its heading when the release is cut.
 - `Self` in an extension of `int` is the type of the receiver, where it was the one integer type, and arithmetic, a bitwise
   operator, a shift or a negation on `self` or on another `Self` there is `E2004` (`Cannot operate on Self and int`), as it is
   on the `Self` of a static function. The body is checked once for every integer type, so what depends on the receiver's range
-  is refused; a comparison with another `Self` or an integer constant, a string interpolation, passing it on and converting
-  it with `as` are accepted. A receiver of an alias that goes past i64.max (`typealias Wide = int(0 to u64.max)`) is read as
+  is refused; a comparison with another `Self` or an integer constant, a `match` on it, a bound of a counted range, a string
+  interpolation, passing it on and converting it with `as` are accepted. A receiver of an alias that goes past i64.max (`typealias Wide = int(0 to u64.max)`) is read as
   unsigned by such a body, by `toString`, `compare`, `equals` and `hash` of the library and by a sort, where they read it as
   the signed word of its bits: a `Wide` holding `u64.max` prints `18446744073709551615`, where it printed `-1`. `hash` of every
   integer is the one it was, so the order of a `Map`'s keys does not move.

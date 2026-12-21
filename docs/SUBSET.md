@@ -1728,7 +1728,12 @@ writes an integer type (`function f(other Count)`) is met by a witness that take
 checked once, against the family alone. For an integer `Self` it may compare one with another or with an integer constant
 (the comparison of a value of the instance's own type outside the extension, read in the word it is read in there, so `self > 0`
 is true for the largest `u64`, `self > -1` of a `bits(64)` reads the pattern as a signed word, and a constant outside the
-instance's range answers as the comparison fixes it), write one in a string interpolation (formatted by the
+instance's range answers as the comparison fixes it; a `requires` line compares one as well), `match` on one (each pattern is such a
+comparison with its constant, a range pattern open at one end ending at the instance's own bound, and a pattern that the instance's
+range does not hold matching nothing), count a range with one as a bound (`for i in 0 upto self`, `parallel i in self to other`: the
+variable is a value of the instance's own type, the other bound is another `Self` or a constant, and a constant that the instance's
+range does not hold is cut to what it holds, so a loop below the lowest value starts at it and one above the highest value
+ends there), write one in a string interpolation (formatted by the
 instance's type), pass it, return it and call the family's methods on it, and convert into it and out of it with `as`:
 `return try value as Self otherwise throw ParseError.outOfRange` checks the value against the range of the instance (a
 constant too, `7 as Self`), `try self as FullRangeInt otherwise ...` checks it against another range, and `self as Word64`
@@ -1736,8 +1741,9 @@ keeps its 64 bits and never fails. The range analysis takes a conversion into or
 both sides, so it is written with `try`, and at an instance it fails where a conversion of that type does outside the extension: into
 a `bits(64)` it keeps the bits and never fails (`try c as Self` of `-1` is `u64.max`), and out of one it reinterprets them as a
 signed word where the target holds every signed word (`try self as FullRangeInt` of `u64.max` is `-1`); a float converts from any number. Arithmetic, bitwise and shift operators and
-negation on a `Self` are `E2004` (`Cannot operate on Self and int`), whose message says to convert first; a `match`
-on one is `E3005`. `Self.name(...)` and a bare `name(...)` call another static function of the extension on the same `Self`. A static let is one constant for the family, so one whose type is the family's own
+negation on a `Self` are `E2004` (`Cannot operate on Self and int`), whose message says to convert first, and so is such an operation
+on the variable of a range over one; a bound of another integer type beside a `Self` is refused, as a comparison with one is.
+`Self.name(...)` and a bare `name(...)` call another static function of the extension on the same `Self`. A static let is one constant for the family, so one whose type is the family's own
 (`static let zero = 0.0 as Self`) is `E2015` when read through a typealias, which says to read it on the family and convert.
 A static let of a generic type, in its body or in an extension of it, is one for each instance where its value names the
 type's parameters or `Self` (see "Default parameter values, static fields, default throws and fallthrough"). One in an

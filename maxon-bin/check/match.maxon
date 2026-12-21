@@ -548,12 +548,20 @@ function checkLiteralPattern(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	match domain.clone().unwrap() 'domain'
 		bool then recordBoolPattern(c, p: p, ms: ms, pattern: pattern, value: value, state: state, errs: errs)
 		integer or
-		float then _ = coerceExpected(c, p: p, ms: ms, node: value, src: t, target: patternTarget(p, ms: ms, st: st), errs: errs)
+		float then coercePattern(c, p: p, ms: ms, node: value, src: t, st: st, errs: errs)
 		character or
 		string then break
 		cases then panic("check: a literal pattern fits no case of an enum or a union")
 	end 'domain'
 end 'checkLiteralPattern'
+
+// coercePattern holds the value of a pattern to its subject's type. A subject that is the `Self` of an extension of the integers
+// takes any constant that a comparison with it takes (checkPatternOperand): which of them its instance holds is known where
+// the instance is made, and the others match nothing.
+function coercePattern(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, src ast.TypeID, st ast.TypeID, mutates errs diag.ErrorList)
+	if ast.isIntegerSelf(ms.types, reads: p.types, t: st) then return
+	_ = coerceExpected(c, p: p, ms: ms, node: node, src: src, target: patternTarget(p, ms: ms, st: st), errs: errs)
+end 'coercePattern'
 
 // patternTarget is the type that a value pattern is held to: the subject's, or where the subject is a constant, the
 // anonymous number that it stands for.
@@ -569,7 +577,10 @@ function checkPatternOperand(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let checked = checkExpr(c, p: p, ms: ms, e: node, errs: errs)
 	if checked == ast.noType then return ast.noType
 	let t = integerized(c, p: p, ms: ms, e: node, t: checked, other: st)
-	if operandFitsDomain(ms.tree(), node: node, domain: domain) then return t
+	if operandFitsDomain(ms.tree(), node: node, domain: domain) 'fits'
+		if ast.isIntegerSelf(ms.types, reads: p.types, t: st) and not literalIsSigned(c, p: p, ms: ms, e: node, t: t, errs: errs) then return ast.noType
+		return t
+	end 'fits'
 	let names = clashNames(p, ms: ms, a: t, b: st, aBrand: operandBrand(c, p: p, ms: ms, e: node, t: t), bBrand: state.subject, targetReads: c.reads)
 	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: node), code: diag.errMatchTypeMismatch, msg: diag.patternTypeMismatch(names.first, scrutinee: names.second), errs: errs)
 	return ast.noType

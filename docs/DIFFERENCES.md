@@ -749,8 +749,8 @@
   body's comparisons and interpolations and by the library's `hash`, `equals`, `compare` and `toString`. The body is checked
   once, against the family alone, so what depends on the instance's range is refused: arithmetic, a bitwise operator, a
   shift or a negation on `self` or another `Self` is `E2004` (`Cannot operate on Self and int`), with the conversion that
-  fixes it in the message (`try self as FullRangeInt otherwise ...`, or `self as Word64` for its bits), and a `match` on one
-  is `E3005`. A comparison with another `Self` or an integer constant, a string interpolation, a conversion with `as` and
+  fixes it in the message (`try self as FullRangeInt otherwise ...`, or `self as Word64` for its bits). A comparison with another
+  `Self` or an integer constant, a `match` on it, a bound of a counted range, a string interpolation, a conversion with `as` and
   passing it on are accepted, where maxon's body does arithmetic on `self`.
 - `for` loops (see "Primitives" in SUBSET.md): a `Map`'s entries are lent, not copied, as a tuple of two borrows (see "Tuples" in SUBSET.md), and the
   map is held while the body runs, so a body that changes it is `E3186` where maxon re-reads it; so is a `List` or a

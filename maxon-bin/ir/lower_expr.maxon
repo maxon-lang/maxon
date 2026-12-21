@@ -2111,7 +2111,9 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return floatOperator(l, p: p, ms: ms, e: e, op: op, left: left, right: c)
 	end 'float'
 	if ast.isIntegerSelf(ms.types, reads: p.types, t: arith.operand) 'self'
-		return compareInstance(l, p: p, ms: ms, e: e, op: op, left: left, right: c)
+		let leftTy = appliedLeft(l, p: p, ms: ms, e: e)
+		let rightTy = appliedRight(l, p: p, ms: ms, e: e)
+		return compareInstance(l, p: p, ms: ms, op: op, leftTy: leftTy, rightTy: rightTy, left: left, right: c)
 	end 'self'
 	let unsigned = ast.isUnsignedInt(ms.types, reads: p.types, t: arith.operand)
 	if ast.isComparisonOp(op) then return compare(l, op: cmpOpOfText(op), a: left, b: c, unsigned: unsigned)
@@ -2132,14 +2134,12 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	return d
 end 'lowerOperator'
 
-// compareInstance lowers the comparison e of the `Self` of an extension of the integers with itself or with a constant, at the
-// integer type that Self is bound to: the comparison that code outside the extension makes of a value of that type, in the
-// word it reads it in (ast.comparesUnsigned). A constant outside the instance's range, which that code does not admit, is below
-// or above every value of it, so the comparison has the one answer that fixes (`self > 0` holds for an instance at u64.max,
-// `self < -1` for none).
-function compareInstance(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, left Reg, right Reg) returns Reg
-	let leftTy = appliedLeft(l, p: p, ms: ms, e: e)
-	let rightTy = appliedRight(l, p: p, ms: ms, e: e)
+// compareInstance lowers the comparison op of the `Self` of an extension of the integers with itself or with a constant, whose
+// operands left and right have the types leftTy and rightTy at the integer type that Self is bound to: the comparison that code
+// outside the extension makes of a value of that type, in the word it reads it in (ast.comparesUnsigned). A constant outside the
+// instance's range, which that code does not admit, is below or above every value of it, so the comparison has the one answer
+// that fixes (`self > 0` holds for an instance at u64.max, `self < -1` for none).
+function compareInstance(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, op String, leftTy ast.TypeID, rightTy ast.TypeID, left Reg, right Reg) returns Reg
 	let selfLeft = ast.typeKind(ms.types, reads: p.types, t: leftTy) != ast.TypeKind.constInt
 	let constantTy = rightTy if selfLeft else leftTy
 	let selfTy = leftTy if selfLeft else rightTy

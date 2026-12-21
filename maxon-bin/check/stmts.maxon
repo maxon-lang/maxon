@@ -579,11 +579,11 @@ function checkFor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'characters'
 	let lowerTy = integerized(c, p: p, ms: ms, e: lowerNode, t: checkedLower, other: checkedUpper)
 	let upperTy = integerized(c, p: p, ms: ms, e: upperNode, t: checkedUpper, other: lowerTy)
-	if not ast.isIntType(ms.types, reads: p.types, t: lowerTy) 'lowerNotInt'
+	if not ast.isIntegerFor(ms.types, reads: p.types, t: lowerTy, use: ast.SelfUse.rangeBound) 'lowerNotInt'
 		checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: lowerNode), code: diag.errUnsupportedFeature, msg: diag.uncountableRangeBound(nameOfType(p, ms: ms, t: lowerTy)), errs: errs)
 		return
 	end 'lowerNotInt'
-	if not ast.isIntType(ms.types, reads: p.types, t: upperTy) 'upperNotInt'
+	if not ast.isIntegerFor(ms.types, reads: p.types, t: upperTy, use: ast.SelfUse.rangeBound) 'upperNotInt'
 		checkFail(c.modID, off: rangeKeywordOffset(c, p: p, ms: ms, lower: lowerNode, upper: upperNode), code: diag.errUnsupportedFeature, msg: diag.uncountableRangeBound(nameOfType(p, ms: ms, t: upperTy)), errs: errs)
 		return
 	end 'upperNotInt'
@@ -1163,6 +1163,7 @@ end 'methodResult'
 // value of the lower bound to the last of the upper.
 function forVariableType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, lowerTy ast.TypeID, upperTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: s)
+	if ast.isIntegerSelf(ms.types, reads: p.types, t: lowerTy) or ast.isIntegerSelf(ms.types, reads: p.types, t: upperTy) then return selfVariableType(c, p: p, ms: ms, s: s, lowerTy: lowerTy, upperTy: upperTy, errs: errs)
 	if typeIsNamedInt(ms.types, reads: p.types, t: lowerTy) or typeIsNamedInt(ms.types, reads: p.types, t: upperTy) 'named'
 		return unifyInts(c, p: p, ms: ms, off: off, clash: Clash.other, l: lowerTy, r: upperTy, errs: errs)
 	end 'named'
@@ -1175,6 +1176,23 @@ function forVariableType(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if not ast.forStmtInclusive(ms.tree(), id: s) then hi = hi.sub(ast.I128.one())
 	return ast.internIntRange(ms.types, reads: p.types, aliasName: "", range: ast.TargetRange.single(lo.clone(), hi: ast.maxI128(lo, b: hi)), inferred: true)
 end 'forVariableType'
+
+// selfVariableType is the type of the variable of a for whose bound is the `Self` of an extension of the integers: that `Self`,
+// whose bound the other is, or a constant, as a comparison takes one. The loop counts the values of the instance that the
+// bounds hold.
+function selfVariableType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, lowerTy ast.TypeID, upperTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let lowerNode = ast.forStmtFrom(ms.tree(), id: s)
+	let upperNode = ast.forStmtTo(ms.tree(), id: s)
+	let selfBelow = ast.isIntegerSelf(ms.types, reads: p.types, t: lowerTy)
+	let selfTy = lowerTy if selfBelow else upperTy
+	let otherTy = upperTy if selfBelow else lowerTy
+	if otherTy != selfTy and not isConstInt(p, ms: ms, t: otherTy) 'mixed'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: upperNode if selfBelow else lowerNode), code: diag.errTypeMismatch, msg: operandDoesNotFit(nameOfType(p, ms: ms, t: otherTy), alias: nameOfType(p, ms: ms, t: selfTy)), errs: errs)
+		return ast.noType
+	end 'mixed'
+	if not literalIsSigned(c, p: p, ms: ms, e: lowerNode, t: lowerTy, errs: errs) or not literalIsSigned(c, p: p, ms: ms, e: upperNode, t: upperTy, errs: errs) then return ast.noType
+	return selfTy
+end 'selfVariableType'
 
 function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
 	let name = ast.letStmtName(ms.tree(), id: s).clone()

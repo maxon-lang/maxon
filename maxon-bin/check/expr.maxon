@@ -208,12 +208,13 @@ end 'adoptsBytes'
 // a union.
 function interpolatesItself(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	let k = kindOfType(p, ms: ms, t: t)
-	return isNumberType(p, ms: ms, t: t) or ast.isIntegerSelf(ms.types, reads: p.types, t: t) or t == p.builtins.stringTy or t == p.builtins.characterTy or t == p.builtins.boolTy or k == ast.TypeKind.enumTy or k == ast.TypeKind.unionTy
+	return isNumberType(p, ms: ms, t: t) or ast.selfPermits(ms.types, reads: p.types, t: t, use: ast.SelfUse.interpolation) or t == p.builtins.stringTy or t == p.builtins.characterTy or t == p.builtins.boolTy or k == ast.TypeKind.enumTy or k == ast.TypeKind.unionTy
 end 'interpolatesItself'
 
-// refuseSelfOperation refuses (E2004) an operation on the `Self` of an extension of the integers that the code, checked once
-// for every integer type, cannot type: what is its words, as maxon words the operation, and operand is the node of the `Self`.
-function refuseSelfOperation(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, operation String, operand ast.NodeID, mutates errs diag.ErrorList)
+// refuseSelfOperation refuses (E2004) a use of the `Self` of an extension of the integers that ast.selfAllows does not allow:
+// what is its words, as maxon words the operation, and operand is the node of the `Self`.
+function refuseSelfOperation(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, use ast.SelfUse, operation String, operand ast.NodeID, mutates errs diag.ErrorList)
+	if ast.selfAllows(use) then panic("check: a {use} of a Self is allowed, so it is no operation to refuse")
 	let value = exprText(ms.tree(), e: operand)
 	checkFail(c.modID, off: off, code: diag.errExpressionError, msg: "{operation}: '{value}' has the receiver's own integer type, whose range this code does not know, so it takes no arithmetic; convert it first with 'try {value} as FullRangeInt otherwise ...', or take its bits with '{value} as Word64'", errs: errs)
 end 'refuseSelfOperation'
@@ -751,7 +752,7 @@ function refuseOperands(mutates c Checker, p ast.Project, ms ast.ModuleState, e 
 	let rName = operandName(c, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e), t: r)
 	if ast.isIntegerSelf(ms.types, reads: p.types, t: l) or ast.isIntegerSelf(ms.types, reads: p.types, t: r) 'self'
 		let selfSide = ast.binaryExprL(ms.tree(), id: e) if ast.isIntegerSelf(ms.types, reads: p.types, t: l) else ast.binaryExprR(ms.tree(), id: e)
-		refuseSelfOperation(c, p: p, ms: ms, off: off, operation: diag.nonNumericOperands(lName, right: rName), operand: selfSide, errs: errs)
+		refuseSelfOperation(c, p: p, ms: ms, off: off, use: ast.selfUseOfOperator(op), operation: diag.nonNumericOperands(lName, right: rName), operand: selfSide, errs: errs)
 		return ast.noType
 	end 'self'
 	if isWordOp(op) and not (l == r or (ast.isIntType(ms.types, reads: p.types, t: l) and ast.isIntType(ms.types, reads: p.types, t: r))) 'mixed'
@@ -933,8 +934,8 @@ end 'equalsBuiltIn'
 // comparesSelf is whether a comparison of operands of the types l and r is of the `Self` of an extension of the integers with
 // itself or with an integer constant, which is the mathematical comparison in the instance's word.
 function comparesSelf(p ast.Project, ms ast.ModuleState, l ast.TypeID, r ast.TypeID) returns bool
-	if ast.isIntegerSelf(ms.types, reads: p.types, t: l) then return r == l or isConstInt(p, ms: ms, t: r)
-	return ast.isIntegerSelf(ms.types, reads: p.types, t: r) and isConstInt(p, ms: ms, t: l)
+	if ast.selfPermits(ms.types, reads: p.types, t: l, use: ast.SelfUse.comparison) then return r == l or isConstInt(p, ms: ms, t: r)
+	return ast.selfPermits(ms.types, reads: p.types, t: r, use: ast.SelfUse.comparison) and isConstInt(p, ms: ms, t: l)
 end 'comparesSelf'
 
 function checkComparison(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, l ast.TypeID, r ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
@@ -1004,7 +1005,7 @@ function checkUnary(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	if ast.isIntegerSelf(ms.types, reads: p.types, t: t) 'self'
 		let operation = diag.nonNumericNegation(operandName(c, p: p, ms: ms, e: operand, t: t)) if op == "-" else "Cannot complement {operandName(c, p: p, ms: ms, e: operand, t: t)}"
-		refuseSelfOperation(c, p: p, ms: ms, off: off, operation: operation, operand: operand, errs: errs)
+		refuseSelfOperation(c, p: p, ms: ms, off: off, use: ast.SelfUse.negation if op == "-" else ast.SelfUse.complement, operation: operation, operand: operand, errs: errs)
 		return ast.noType
 	end 'self'
 	if op == "not" then return checkNot(c, p: p, ms: ms, off: off, t: t, want: want, errs: errs)
@@ -1157,7 +1158,7 @@ function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	// The range analysis reads the operand as the widest integer, which every instance's values lie in: the cast can fail on
 	// either side wherever the target's range does not hold it. The cast keeps the `Self` as its operand's type, which the
 	// lowering applies to the instance's own.
-	if toInt and ast.isIntegerSelf(ms.types, reads: p.types, t: src) then recordType(c, e: operand, t: p.builtins.machineWordTy)
+	if toInt and ast.selfPermits(ms.types, reads: p.types, t: src, use: ast.SelfUse.conversion) then recordType(c, e: operand, t: p.builtins.machineWordTy)
 	if takesOwnerAsHandle(p, ms: ms, src: src, target: target) 'owner'
 		if not ownerIntoHandle(c, p: p, ms: ms, node: operand, at: at, src: src, target: target, wrong: Mismatch.expectedGot, errs: errs) then return ast.noType
 		return target
@@ -1258,13 +1259,13 @@ function castBetween(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if refusesFreezing(c, p: p, ms: ms, at: at, src: src, target: target, errs: errs) then return false
 	let family = ast.familyOfSelf(ms.types, reads: p.types, t: target)
 	if family != ast.noType 'family'
-		let fromInteger = family == p.builtins.anon64Ty and (ast.isIntType(ms.types, reads: p.types, t: src) or ast.isIntegerSelf(ms.types, reads: p.types, t: src))
+		let fromInteger = family == p.builtins.anon64Ty and (ast.isIntType(ms.types, reads: p.types, t: src) or ast.selfPermits(ms.types, reads: p.types, t: src, use: ast.SelfUse.conversion))
 		let fromNumber = family == p.builtins.anonFloatTy and isNumberType(p, ms: ms, t: src)
 		if fromInteger or fromNumber then return true
 		failCast(c, p: p, ms: ms, off: at, src: src, target: target, errs: errs)
 		return false
 	end 'family'
-	if ast.isIntegerSelf(ms.types, reads: p.types, t: src) and typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.intRange) then return true
+	if ast.selfPermits(ms.types, reads: p.types, t: src, use: ast.SelfUse.conversion) and typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.intRange) then return true
 	if typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.funcTy) 'function'
 		if typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.funcTy) and shapeFits(p, ms: ms, src: src, dst: target, targetReads: c.reads) then return true
 		failCast(c, p: p, ms: ms, off: at, src: src, target: target, errs: errs)

@@ -2,6 +2,9 @@
 function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, core ast.NodeID, resultType ast.TypeID) returns Reg
 	let subjectNode = ast.matchCoreSubject(p.moduleAt(l.mi).tree, id: core)
 	let st = boundContent(p, ms: ms, t: exprType(p, module: l.module, node: subjectNode), params: l.bindParams, args: l.bindArgs)
+	// A `Self` of an extension of the integers is compared as the comparison of one is: in the word of the instance, whose
+	// range a constant pattern may lie outside of.
+	let overSelf = ast.isIntegerSelf(ms.types, reads: p.types, t: exprType(p, module: l.module, node: subjectNode))
 	let mark = l.pending.count()
 	let subject = lowerRead(l, p: p, ms: ms, e: subjectNode)
 	// A subject that the match consumes is the match's from here: each arm takes it apart before anything can fail.
@@ -39,7 +42,7 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 			goTo(l, target: dispatch)
 		end 'default' else 'patterns'
 			for i in 0 upto p.moduleAt(l.mi).tree.listLen(patternsRef) 'each'
-				testPattern(l, p: p, ms: ms, pat: p.moduleAt(l.mi).tree.listAt(patternsRef, index: i) as ast.NodeID, st: st, subject: subject, body: dispatch)
+				testPattern(l, p: p, ms: ms, pat: p.moduleAt(l.mi).tree.listAt(patternsRef, index: i) as ast.NodeID, st: st, overSelf: overSelf, subject: subject, body: dispatch)
 			end 'each'
 			goTo(l, target: next)
 		end 'patterns'
@@ -164,7 +167,7 @@ function takeApart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	if not taken then dropValue(l, p: p, ms: ms, v: subject, t: st)
 end 'takeApart'
 
-function testPattern(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, pat ast.NodeID, st ast.TypeID, subject Reg, body BlockID)
+function testPattern(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, pat ast.NodeID, st ast.TypeID, overSelf bool, subject Reg, body BlockID)
 	let fail = l.b.newBlock()
 	let form = ast.patternForm(p.moduleAt(l.mi).tree, id: pat)
 	let domain = ast.matchDomainOf(ms.types, reads: p.types, t: st).unwrap()
@@ -173,9 +176,9 @@ function testPattern(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		let cmp = compareWith(l, op: CmpOp.cmpEq, a: scrutinee, value: try patternInfoAt(p, module: l.module, node: pat).caseIdx as Word otherwise panic("ir: a case index is out of range"), unsigned: false)
 		l.b.terminate(l.cur, t: newBranch(cmp, ifTrue: body, ifFalse: fail))
 	end 'case' else if form == ast.PatternKind.patLiteral 'literal'
-		testLiteral(l, p: p, ms: ms, pat: pat, domain: domain, st: st, subject: subject, body: body, fail: fail)
+		testLiteral(l, p: p, ms: ms, pat: pat, domain: domain, st: st, overSelf: overSelf, subject: subject, body: body, fail: fail)
 	end 'literal' else if form == ast.PatternKind.patRange 'range'
-		testRange(l, p: p, ms: ms, pat: pat, domain: domain, st: st, subject: subject, body: body, fail: fail)
+		testRange(l, p: p, ms: ms, pat: pat, domain: domain, st: st, overSelf: overSelf, subject: subject, body: body, fail: fail)
 	end 'range' else 'other'
 		panic("lower: unhandled pattern kind")
 	end 'other'
@@ -183,7 +186,7 @@ function testPattern(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 end 'testPattern'
 
 // testLiteral ends the current block in a branch to body where the subject equals the literal of pat, and to fail otherwise.
-function testLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, pat ast.NodeID, domain ast.MatchDomain, st ast.TypeID, subject Reg, body BlockID, fail BlockID)
+function testLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, pat ast.NodeID, domain ast.MatchDomain, st ast.TypeID, overSelf bool, subject Reg, body BlockID, fail BlockID)
 	let valueNode = ast.patternValue(p.moduleAt(l.mi).tree, id: pat)
 	let testBlock = l.cur
 	let operand = literalOperand(l, p: p, ms: ms, domain: domain, node: valueNode)
@@ -191,8 +194,8 @@ function testLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		string gives runtime(l, symbol: Rt.rtStreq, kind: IrKind.kindScalar, args: argsOf2(subject, b: operand))
 		character gives characterEquals(l, left: subject, right: operand)
 		float gives fcompare(l, op: CmpOp.cmpEq, a: subject, b: operand)
-		integer or
-		bool gives compare(l, op: CmpOp.cmpEq, a: subject, b: operand, unsigned: ast.isUnsignedInt(ms.types, reads: p.types, t: st))
+		integer gives instanceCompare(l, p: p, ms: ms, op: "==", st: st, subject: subject, node: valueNode) if overSelf else compare(l, op: CmpOp.cmpEq, a: subject, b: operand, unsigned: ast.isUnsignedInt(ms.types, reads: p.types, t: st))
+		bool gives compare(l, op: CmpOp.cmpEq, a: subject, b: operand, unsigned: false)
 		cases panic("lower: a literal pattern on an enum or a union")
 	end 'domain'
 	l.b.terminate(testBlock, t: newBranch(equal, ifTrue: body, ifFalse: fail))
@@ -227,9 +230,9 @@ function literalWord(p ast.Project, ms ast.ModuleState, module diag.ModuleID, tr
 end 'literalWord'
 
 // testRange ends the current block in a branch to body where the subject lies in the range of pat, and to fail otherwise.
-function testRange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, pat ast.NodeID, domain ast.MatchDomain, st ast.TypeID, subject Reg, body BlockID, fail BlockID)
+function testRange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, pat ast.NodeID, domain ast.MatchDomain, st ast.TypeID, overSelf bool, subject Reg, body BlockID, fail BlockID)
 	match domain 'domain'
-		integer then testIntegerRange(l, p: p, ms: ms, pat: pat, st: st, subject: subject, body: body, fail: fail)
+		integer then testIntegerRange(l, p: p, ms: ms, pat: pat, st: st, overSelf: overSelf, subject: subject, body: body, fail: fail)
 		float or
 		character then testOrderedRange(l, p: p, ms: ms, pat: pat, domain: domain, subject: subject, body: body, fail: fail)
 		string or
@@ -240,7 +243,11 @@ end 'testRange'
 
 // testIntegerRange tests the range of pat of an integer subject, whose open end is the subject type's own bound and whose
 // empty range matches nothing.
-function testIntegerRange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, pat ast.NodeID, st ast.TypeID, subject Reg, body BlockID, fail BlockID)
+function testIntegerRange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, pat ast.NodeID, st ast.TypeID, overSelf bool, subject Reg, body BlockID, fail BlockID)
+	if overSelf 'instance'
+		testInstanceRange(l, p: p, ms: ms, pat: pat, st: st, subject: subject, body: body, fail: fail)
+		return
+	end 'instance'
 	let unsigned = ast.isUnsignedInt(ms.types, reads: p.types, t: st)
 	let lowNode = ast.patternValue(p.moduleAt(l.mi).tree, id: pat)
 	let highNode = ast.patternHigh(p.moduleAt(l.mi).tree, id: pat)
@@ -264,6 +271,33 @@ function testIntegerRange(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let leCmp = compareWith(l, op: CmpOp.cmpLe, a: subject, value: wordOf(hi), unsigned: unsigned)
 	l.b.terminate(l.cur, t: newBranch(leCmp, ifTrue: body, ifFalse: fail))
 end 'testIntegerRange'
+
+// testInstanceRange tests the range of pat of a subject that is the `Self` of an extension of the integers, at the instance st:
+// each end that the pattern writes is a comparison of the subject with a constant, which compareToConstant makes in the instance's
+// word, so a constant that the instance's range does not hold fixes the answer of its test, and an end it leaves open tests nothing.
+function testInstanceRange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, pat ast.NodeID, st ast.TypeID, subject Reg, body BlockID, fail BlockID)
+	let lowNode = ast.patternValue(p.moduleAt(l.mi).tree, id: pat)
+	let highNode = ast.patternHigh(p.moduleAt(l.mi).tree, id: pat)
+	if lowNode != 0 'low'
+		let atLeast = instanceCompare(l, p: p, ms: ms, op: ">=", st: st, subject: subject, node: lowNode)
+		branchUnless(l, cond: atLeast, fail: fail)
+	end 'low'
+	if highNode == 0 'open'
+		l.b.terminate(l.cur, t: newJump(body))
+		return
+	end 'open'
+	let op = "<=" if ast.patternInclusive(p.moduleAt(l.mi).tree, id: pat) else "<"
+	let atMost = instanceCompare(l, p: p, ms: ms, op: op, st: st, subject: subject, node: highNode)
+	l.b.terminate(l.cur, t: newBranch(atMost, ifTrue: body, ifFalse: fail))
+end 'testInstanceRange'
+
+// instanceCompare is whether the subject, which is the `Self` of an extension of the integers at the instance st, stands in the
+// relation op to the constant at node: the comparison that the extension's code makes anywhere, which a constant that the
+// instance's range does not hold has the one answer to.
+function instanceCompare(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, op String, st ast.TypeID, subject Reg, node ast.NodeID) returns Reg
+	let operand = literalOperand(l, p: p, ms: ms, domain: ast.MatchDomain.integer, node: node)
+	return compareInstance(l, p: p, ms: ms, op: op, leftTy: st, rightTy: exprType(p, module: l.module, node: node), left: subject, right: operand)
+end 'instanceCompare'
 
 // testOrderedRange tests the range of pat of a subject of a domain whose order is a comparison of its own: an end that is
 // open compares nothing, and a range that its ends invert matches nothing since no value is both at least its low end and

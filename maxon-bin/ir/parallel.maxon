@@ -164,15 +164,17 @@ end 'workersCap'
 
 function rangeStart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, count Count) returns Count
 	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
-	let unsigned = ast.isUnsignedInt(ms.types, reads: p.types, t: sym.ty)
-	let inclusive = ast.forStmtInclusive(p.moduleAt(l.mi).tree, id: s)
+	let loopTy = applyType(l, p: p, ms: ms, t: sym.ty)
+	let unsigned = ast.isUnsignedInt(ms.types, reads: p.types, t: loopTy)
+	let counted = countedRange(l, p: p, ms: ms, s: s, characters: false)
+	let inclusive = counted.inclusive
 	let first = l.b.f.newSlot(IrKind.kindScalar)
-	let from = lowerExpr(l, p: p, ms: ms, e: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s))
+	let from = counted.from
 	emit(l, i: newStoreSlot(first, src: from, borrow: false))
-	let to = lowerExpr(l, p: p, ms: ms, e: ast.forStmtTo(p.moduleAt(l.mi).tree, id: s))
-	let zero = konst(l, value: 0 as Word)
-	emit(l, i: newStoreSlot(count, src: zero, borrow: false))
-	let empty = rangeIsEmpty(l, from: from, to: to, inclusive: inclusive, unsigned: unsigned)
+	let to = counted.to
+	zeroSlot(l, slot: count)
+	var empty = rangeIsEmpty(l, from: from, to: to, inclusive: inclusive, unsigned: unsigned)
+	if counted.holdsNone then empty = konst(l, value: 1 as Word)
 	let some = l.b.newBlock()
 	let join = l.b.newBlock()
 	branch(l, cond: empty, ifTrue: join, ifFalse: some, next: some)

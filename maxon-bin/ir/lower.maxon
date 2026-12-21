@@ -812,13 +812,15 @@ function lowerFor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	var counter = slot
 	if characters then counter = l.b.f.newSlot(IrKind.kindScalar)
 	let limit = l.b.f.newSlot(IrKind.kindScalar)
-	let unsigned = ast.isUnsignedInt(ms.types, reads: p.types, t: sym.ty)
+	let loopTy = applyType(l, p: p, ms: ms, t: sym.ty)
+	let unsigned = ast.isUnsignedInt(ms.types, reads: p.types, t: loopTy)
 	let body = l.b.newBlock()
 	let cont = l.b.newBlock()
 	let step = l.b.newBlock()
 	let exit = l.b.newBlock()
 	pushJumps(l, node: s, brk: exit, cont: cont)
-	let inclusive = ast.forStmtInclusive(p.moduleAt(l.mi).tree, id: s)
+	var inclusive = ast.forStmtInclusive(p.moduleAt(l.mi).tree, id: s)
+	var holdsNone = false
 	if keys 'keys'
 		// A for over a run of keys counts from its start up to its end, read once where the loop starts.
 		let run = lowerExpr(l, p: p, ms: ms, e: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s))
@@ -828,14 +830,16 @@ function lowerFor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		let past = readField(l, obj: run, offset: recordFieldOffset(ms.types, reads: p.types, owner: runType, index: ast.keyRangeEndExclusiveField), kind: IrKind.kindScalar)
 		emit(l, i: newStoreSlot(limit, src: past, borrow: false))
 	end 'keys' else 'bounds'
-		let from = rangeBound(l, p: p, ms: ms, e: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s), characters: characters)
-		emit(l, i: newStoreSlot(counter, src: from, borrow: false))
-		let upper = rangeBound(l, p: p, ms: ms, e: ast.forStmtTo(p.moduleAt(l.mi).tree, id: s), characters: characters)
-		emit(l, i: newStoreSlot(limit, src: upper, borrow: false))
+		let counted = countedRange(l, p: p, ms: ms, s: s, characters: characters)
+		emit(l, i: newStoreSlot(counter, src: counted.from, borrow: false))
+		emit(l, i: newStoreSlot(limit, src: counted.to, borrow: false))
+		inclusive = counted.inclusive
+		holdsNone = counted.holdsNone
 	end 'bounds'
 	let pastA = load(l, slot: counter)
 	let pastB = load(l, slot: limit)
-	let past = rangeIsEmpty(l, from: pastA, to: pastB, inclusive: inclusive, unsigned: unsigned)
+	var past = rangeIsEmpty(l, from: pastA, to: pastB, inclusive: inclusive, unsigned: unsigned)
+	if holdsNone then past = konst(l, value: 1 as Word)
 	branch(l, cond: past, ifTrue: exit, ifFalse: body, next: body)
 	if characters 'character'
 		// Each pass owns its character, which its scope drops, as a cursor's element is.
@@ -873,6 +877,48 @@ function rangeIsEmpty(mutates l Lowerer, from Reg, to Reg, inclusive bool, unsig
 	if inclusive then pastOp = CmpOp.cmpGt
 	return compare(l, op: pastOp, a: from, b: to, unsigned: unsigned)
 end 'rangeIsEmpty'
+
+// A CountedRange is the ends of the range that a for counts through, as words of the type of its variable.
+type CountedRange
+	export var from as Reg
+	export var to as Reg
+	export var inclusive as bool
+	// holdsNone is whether no value of the variable's type lies in the range, whatever the bounds that run are.
+	export var holdsNone as bool
+
+	static function make(from Reg, to Reg, inclusive bool) returns Self
+		return Self{from: from, to: to, inclusive: inclusive, holdsNone: false}
+	end 'make'
+end 'CountedRange'
+
+// countedRange evaluates the bounds of the range of the for s, from before to, and fits them to the type of its variable.
+function countedRange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, characters bool) returns CountedRange
+	let fromNode = ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)
+	let toNode = ast.forStmtTo(p.moduleAt(l.mi).tree, id: s)
+	let from = rangeBound(l, p: p, ms: ms, e: fromNode, characters: characters)
+	let to = rangeBound(l, p: p, ms: ms, e: toNode, characters: characters)
+	var counted = CountedRange.make(from, to: to, inclusive: ast.forStmtInclusive(p.moduleAt(l.mi).tree, id: s))
+	let variable = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s)).ty
+	if not ast.isIntegerSelf(ms.types, reads: p.types, t: variable) then return counted
+	let instance = applyType(l, p: p, ms: ms, t: variable)
+	let own = ast.rangeOf(ast.typeEntry(ms.types, reads: p.types, t: instance), targetReads: l.instances.reads)
+	let lowerTy = exprType(p, module: l.module, node: fromNode)
+	if ast.typeKind(ms.types, reads: p.types, t: lowerTy) == ast.TypeKind.constInt 'lower'
+		let first = constValueOf(p, ms: ms, t: lowerTy)
+		if first.lt(own.lo) then counted.from = konst(l, value: wordOf(own.lo))
+		if first.gt(own.hi) then counted.holdsNone = true
+	end 'lower'
+	let upperTy = exprType(p, module: l.module, node: toNode)
+	if ast.typeKind(ms.types, reads: p.types, t: upperTy) == ast.TypeKind.constInt 'upper'
+		var last = constValueOf(p, ms: ms, t: upperTy)
+		if not counted.inclusive then last = last.sub(ast.I128.one())
+		if last.gt(own.hi) then last = own.hi.clone()
+		if last.lt(own.lo) then counted.holdsNone = true
+		counted.to = konst(l, value: wordOf(last))
+		counted.inclusive = true
+	end 'upper'
+	return counted
+end 'countedRange'
 
 // rangeBound is the value a range for counts from or to: an integer, or the code point of a bound of a range of characters,
 // which is a character literal.
@@ -912,8 +958,7 @@ function visitIndexedFor(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let cont = l.b.newBlock()
 	let exit = l.b.newBlock()
 	if drains then pushDrainScope(l, p: p, ms: ms, box: box.clone(), slot: held)
-	let zero = konst(l, value: 0 as Word)
-	emit(l, i: newStoreSlot(index, src: zero, borrow: false))
+	zeroSlot(l, slot: index)
 	goTo(l, target: top)
 	let whole = load(l, slot: held)
 	let n = viewWord(l, view: whole, word: viewCountWord) if view else arrayLength(l, p: p, ms: ms, box: box, arr: whole)
@@ -1016,8 +1061,7 @@ function visitForClusters(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let exit = l.b.newBlock()
 	let text = lowerRead(l, p: p, ms: ms, e: source)
 	emit(l, i: newStoreSlot(held, src: text, borrow: true))
-	let zero = konst(l, value: 0 as Word)
-	emit(l, i: newStoreSlot(position, src: zero, borrow: false))
+	zeroSlot(l, slot: position)
 	let bit = runtime(l, symbol: Rt.rtStrAscii, kind: IrKind.kindScalar, args: argsOf1(text))
 	let isAscii = compareWith(l, op: CmpOp.cmpNe, a: bit, value: 0 as Word, unsigned: false)
 	emit(l, i: newStoreSlot(simple, src: isAscii, borrow: false))
@@ -1059,8 +1103,7 @@ end 'visitForClusters'
 function startCount(mutates l Lowerer, p ast.Project, s ast.NodeID)
 	let index = indexLocalOf(p, module: l.module, node: s)
 	if index == ast.noLocal then return
-	let zero = konst(l, value: 0 as Word)
-	emit(l, i: newStoreSlot(slotOf(localEntry(p, module: l.fnModule, id: index)), src: zero, borrow: false))
+	zeroSlot(l, slot: slotOf(localEntry(p, module: l.fnModule, id: index)))
 end 'startCount'
 
 function countPass(mutates l Lowerer, p ast.Project, s ast.NodeID)
