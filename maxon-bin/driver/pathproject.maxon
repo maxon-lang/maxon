@@ -140,6 +140,38 @@ function describedRoots(projectFile String, targets projectfile.DeclaredTargets,
 	return ProjectRoots.described(projectFile.clone(), roots: roots)
 end 'describedRoots'
 
+// TargetSources is what a command that reads the sources of a project's target reads in a directory (sourcesOf): the directory as
+// its path names it, the source root that the target's build describes with the settings it is compiled with, a root that no
+// project file describes, or the refusal of the project file.
+union TargetSources
+	walk
+	described(described projectfile.DescribedBuild, settings projectfile.Settings)
+	rooted(directory String)
+	refused(refusal projectfile.Refusal)
+end 'TargetSources'
+
+// sourcesOf is what command reads of the directory dir: where target is "" and dir is no project's directory, the directory as it
+// is, and otherwise the sources of the target of its project file that target names, or its one target (projectfile.sourcesPlan).
+function sourcesOf(dir String, target String, command projectfile.SourcesCommand, options Options) returns TargetSources
+	if target == "" and not project.governsDirectory(dir) then return TargetSources.walk
+	return match consumes projectfile.sourcesPlan(dir, word: target, command: command) 'plan'
+		walk gives TargetSources.walk
+		sources(step) gives describedSources(step, options: options)
+		refused(refusal) gives TargetSources.refused(refusal)
+	end 'plan'
+end 'sourcesOf'
+
+// describedSources is the sources that the step's target describes, the runs of its project file having been run.
+function describedSources(consumes step projectfile.Step, options Options) returns TargetSources
+	return match consumes describedThroughSteps(step, options: options, streams: options.forwardedStreams(), hold: Option.none) 'step'
+		resolved(described, settings) gives TargetSources.described(described, settings: settings)
+		rooted(directory, _) gives TargetSources.rooted(directory.clone())
+		ended(_) panic("sourcesOf: the runs of a build's sources describe a build or are refused, and never end as a task does")
+		stopped panic("sourcesOf: a command-line build is never stopped")
+		refused(refusal, _) gives TargetSources.refused(refusal)
+	end 'step'
+end 'describedSources'
+
 // rootOfPath is the first of the roots that holds path, which lies below the project file of dir.
 function rootOfPath(path String, roots ProjectRoots, dir String) returns PathProject
 	return match roots 'roots'

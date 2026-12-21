@@ -3271,7 +3271,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
 - **`debug --dump-info`** prints the sections as maxon's does: each function with its frame, `  as <display name>` where that is not its link name, and its locals (a register by
   its name, a slot as `[rbp-0x18]` or `[x29+0x20]`, an indirect value marked `*`, a String's second word as such, a
   constant as `constant 7`, and with the constant words that hold it, `words [first, end) = ...`, one past its figure and a
-  folded aggregate, its window as many words as its type's bytes, and a split piece marked `+<hex>` before any inline-site mark by `localLine`), the types with their fields, the constant words
+  folded aggregate, its window as many words as its type's bytes, and a split piece marked `+<hex>` before any inline-site mark by `localLine`), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the constant words
   (`consts`, each `[i] word=<n>`) and the globals (`globals`, each `[i] <name>  imageOffset=0x<hex>  slotBytes=<n>`). A spec test with `<!-- DebugInfo -->` is built with debug info and its sidecar walked as
   maxon's runner walks it: it loads, names some type, and gives the functions windows of locals with no gap or overlap.
 - **`debug --symbolize`** takes code offsets, the `image=0x<offset>` of a sampler that counts from the image's start (macOS's

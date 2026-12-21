@@ -1,0 +1,23 @@
+let LintBothDefinesCaseDirName = "cli-lint-with-no-path-binds-the-targets-defines-and-the-command-lines"
+
+let LintBothDefinesProject = "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\", defines: [\"Channel=nightly\"])\n\treturn 0\nend 'build'\n"
+
+let LintBothDefinesUnknownProject = "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\", defines: [\"NoSuchChannel=nightly\"])\n\treturn 0\nend 'build'\n"
+
+let LintBothDefinesMain = "let Channel = \"dev\"\n\nlet Flavor = \"plain\"\n\nfunction main() returns ExitCode\n\tprint(\"\{Channel\} \{Flavor\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintBothDefinesFlavorOnlyMain = "let Flavor = \"plain\"\n\nfunction main() returns ExitCode\n\tprint(\"\{Flavor\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintBothDefinesUnknownFlavor = "error E3149: --define named 'NoSuchFlavor', which no file declares as a top-level constant. Nothing was overridden.\n"
+
+let LintBothDefinesUnknownChannel = "error E3149: --define named 'NoSuchChannel', which no file declares as a top-level constant. Nothing was overridden.\n"
+
+test 'lint with no path binds the defines of the target and the defines of the command line together, refusing an unknown name in either'
+	let files = [harness.TreeFile.make("both/app.maxproj", content: LintBothDefinesProject), harness.TreeFile.make("both/src/main.maxon", content: LintBothDefinesMain), harness.TreeFile.make("unknown/app.maxproj", content: LintBothDefinesUnknownProject), harness.TreeFile.make("unknown/src/main.maxon", content: LintBothDefinesFlavorOnlyMain)]
+	let treeCase = harness.TreeCase.staged(LintBothDefinesCaseDirName, files: files)
+	let stood = "Linted <TREE>/both\n"
+	harness.expectRun(harness.spawnCompiler(["lint", "--define=Flavor=sweet"], staged: treeCase.tree.join("both")), staged: treeCase.tree, exitCode: 0, stdout: stood, stderr: "", tree: files, what: "`maxon lint --define=Flavor=sweet` beside a target that defines Channel")
+	harness.expectRun(harness.spawnCompiler(["lint", "--define=NoSuchFlavor=sweet"], staged: treeCase.tree.join("both")), staged: treeCase.tree, exitCode: 1, stdout: "", stderr: LintBothDefinesUnknownFlavor, tree: files, what: "`maxon lint --define=NoSuchFlavor=sweet`, a define of the command line naming no constant")
+	harness.expectRun(harness.spawnCompiler(["lint", "--define=Flavor=sweet"], staged: treeCase.tree.join("unknown")), staged: treeCase.tree, exitCode: 1, stdout: "", stderr: LintBothDefinesUnknownChannel, tree: files, what: "`maxon lint --define=Flavor=sweet` beside a target whose define names no constant")
+	treeCase.discard()
+end 'lint with no path binds the defines of the target and the defines of the command line together, refusing an unknown name in either'

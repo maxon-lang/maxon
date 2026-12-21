@@ -484,37 +484,52 @@ function noTasksIn(taskFile String) returns String
 	return "{ast.lastComponent(taskFile)} declares no tasks.\n"
 end 'noTasksIn'
 
-// TestPlan is what `test` compiles the tests of in a directory, maxon's projectInputs: the directory's modules as they are,
-// where it holds no project file or one that declares no target, the source root that a step's build describes, or nothing,
-// with the refusal.
-export union TestPlan
+// SourcesCommand is a command that reads the sources of a project's target: `test` compiles the tests under them, and `lint` reads
+// them as the program it lints.
+export union SourcesCommand
+	test
+	lint
+
+	// severalTargets is the refusal of a project file that declares several targets where the command is given no word.
+	function severalTargets(projectFile String, targets DeclaredTargets) returns Refusal
+		return match self 'command'
+			test gives Refusal.listing("error: {ast.lastComponent(projectFile)} declares {targets.count()} targets, and `maxon test` compiles the sources of a project's one target:\n", targets: targets)
+			lint gives unchosenTargets(projectFile, targets: targets)
+		end 'command'
+	end 'severalTargets'
+end 'SourcesCommand'
+
+// SourcesPlan is what a command that reads the sources of a project's target reads in a directory, maxon's projectInputs: the
+// directory's modules as they are, where it holds no project file or one that declares no target, the source root that a step's
+// build describes, or nothing, with the refusal.
+export union SourcesPlan
 	walk
 	sources(step Step)
 	refused(refusal Refusal)
-end 'TestPlan'
+end 'SourcesPlan'
 
-// testPlan is what the tests of the directory dir are: those under the source root of its project file's target that word
-// names, or of its one target where word is "".
-export function testPlan(dir String, word String) returns TestPlan
+// sourcesPlan is what command reads of the directory dir: the source root of its project file's target that word names, or of its
+// one target where word is "".
+export function sourcesPlan(dir String, word String, command SourcesCommand) returns SourcesPlan
 	return match consumes rosterIn(dir, extension: project.projectFileExtension, conditions: runnerConditions()) 'roster'
-		noProjectFile gives TestPlan.walk if word == "" else TestPlan.refused(Refusal.saying("error: {dir} holds no `{project.projectFileExtension}` file, so `{word}` names no target\n"))
-		declared(projectFile, targets) gives declaredTestPlan(projectFile, targets: targets, word: word, dir: dir)
-		refused(refusal) gives TestPlan.refused(refusal)
+		noProjectFile gives SourcesPlan.walk if word == "" else SourcesPlan.refused(Refusal.saying("error: {dir} holds no `{project.projectFileExtension}` file, so `{word}` names no target\n"))
+		declared(projectFile, targets) gives declaredSourcesPlan(projectFile, targets: targets, word: word, dir: dir, command: command)
+		refused(refusal) gives SourcesPlan.refused(refusal)
 	end 'roster'
-end 'testPlan'
+end 'sourcesPlan'
 
-function declaredTestPlan(projectFile String, targets DeclaredTargets, word String, dir String) returns TestPlan
+function declaredSourcesPlan(projectFile String, targets DeclaredTargets, word String, dir String, command SourcesCommand) returns SourcesPlan
 	if word != "" 'named'
 		return match consumes namedTargetOf(projectFile, targets: targets, word: word) 'chosen'
-			named(name) gives TestPlan.sources(sourcesStep(projectFile, target: name, dir: dir))
-			refused(refusal) gives TestPlan.refused(refusal)
+			named(name) gives SourcesPlan.sources(sourcesStep(projectFile, target: name, dir: dir))
+			refused(refusal) gives SourcesPlan.refused(refusal)
 		end 'chosen'
 	end 'named'
-	if targets.count() == 0 then return TestPlan.walk
-	if targets.count() > 1 then return TestPlan.refused(Refusal.listing("error: {ast.lastComponent(projectFile)} declares {targets.count()} targets, and `maxon test` compiles the sources of a project's one target:\n", targets: targets))
+	if targets.count() == 0 then return SourcesPlan.walk
+	if targets.count() > 1 then return SourcesPlan.refused(command.severalTargets(projectFile, targets: targets))
 	let target = targets.first()
-	return TestPlan.sources(sourcesStep(projectFile, target: target.name, dir: dir))
-end 'declaredTestPlan'
+	return SourcesPlan.sources(sourcesStep(projectFile, target: target.name, dir: dir))
+end 'declaredSourcesPlan'
 
 // sourcesStep is the first step of a resolution of the sources that the target of the project file describes, run in dir, the
 // project file's directory: what `test` compiles and the language server checks.
@@ -614,10 +629,16 @@ end 'TargetChoice'
 function soleTargetOf(projectFile String, targets DeclaredTargets) returns TargetChoice
 	let file = ast.lastComponent(projectFile)
 	if targets.count() == 0 then return TargetChoice.refused(Refusal.saying("error: {file} declares no targets.\n"))
-	if targets.count() > 1 then return TargetChoice.refused(Refusal.listing("error: {file} declares {targets.count()} targets. Name one:\n", targets: targets))
+	if targets.count() > 1 then return TargetChoice.refused(unchosenTargets(projectFile, targets: targets))
 	let target = targets.first()
 	return TargetChoice.named(target.name.clone())
 end 'soleTargetOf'
+
+// unchosenTargets is the refusal that lists the targets of a project file that declares several, where a command that takes one is
+// given no word.
+function unchosenTargets(projectFile String, targets DeclaredTargets) returns Refusal
+	return Refusal.listing("error: {ast.lastComponent(projectFile)} declares {targets.count()} targets. Name one:\n", targets: targets)
+end 'unchosenTargets'
 
 // namedTargetOf is the target of a project file that the command-line word names, or the refusal listing its targets.
 function namedTargetOf(projectFile String, targets DeclaredTargets, word String) returns TargetChoice

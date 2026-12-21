@@ -37,10 +37,10 @@ function debugCommand(args StringArray, ordered bool, scratches scratch.Registry
 		printError(commandline.usageBlock(commandline.debugCommandName))
 		return commandline.refusedExitCodeOf(commandline.debugCommandName)
 	end 'usage'
-	let exe = args.get(2).clone()
-	return match consumes loadSidecar(exe) 'loaded'
-		loaded(reader, _) gives debugWith(reader, args: args)
-		refused(reason) gives refuseDebug(exe, reason: reason)
+	let spelled = args.get(2).clone()
+	return match consumes loadReadable(spelled) 'loaded'
+		read(reader) gives debugWith(reader, args: args)
+		refused(reason) gives refuseDebug(spelled, reason: reason)
 	end 'loaded'
 end 'debugCommand'
 
@@ -217,17 +217,47 @@ end 'SidecarLoad'
 // loadSidecar reads the sidecar beside the executable at exe and holds it to the executable's code: its build id must be the
 // digest of the code the sidecar's layout figures place in the image.
 function loadSidecar(exe String) returns SidecarLoad
-	let sidecarPath = mxdbg.sidecarPathOf(exe)
-	let path = try FilePath.from(sidecarPath) otherwise return SidecarLoad.refused("'{sidecarPath}' is not a path")
-	if not File.exists(path.clone()) 'absent'
-		return SidecarLoad.refused("no debug info at {sidecarPath}: build the executable without --no-debug-info, and with debug_info not false in its project file")
-	end 'absent'
-	let text = try File.readText(path) otherwise return SidecarLoad.refused("cannot read {sidecarPath}")
-	return match consumes mxdbg.MxdbgReader.parse(text.toByteArray()) 'parsed'
+	return match consumes parsedSidecar(mxdbg.sidecarPathOf(exe)) 'parsed'
 		read(reader) gives vouchedSidecar(reader, exe: exe)
-		refused(reason) gives SidecarLoad.refused("{sidecarPath}: {reason}")
+		refused(reason) gives SidecarLoad.refused(reason)
 	end 'parsed'
 end 'loadSidecar'
+
+// loadReadable is the sidecar of what a read-only form names: an executable, as loadSidecar takes it, or the sidecar itself,
+// which is held to the executable beside it when there is one, and read alone when there is none.
+function loadReadable(spelled String) returns mxdbg.MxdbgParse
+	let beside = mxdbg.executableOfSidecar(spelled)
+	if not beside.isSome() then return parsedOf(loadSidecar(spelled))
+	let exe = beside.unwrap()
+	return match consumes parsedSidecar(spelled) 'parsed'
+		read(reader) gives parsedOf(vouchedSidecar(reader, exe: exe)) if executableExists(exe) else mxdbg.MxdbgParse.read(reader)
+		refused(reason) gives mxdbg.MxdbgParse.refused(reason)
+	end 'parsed'
+end 'loadReadable'
+
+function executableExists(exe String) returns bool
+	return File.exists(try FilePath.from(exe) otherwise return false)
+end 'executableExists'
+
+function parsedOf(consumes load SidecarLoad) returns mxdbg.MxdbgParse
+	return match consumes load 'load'
+		loaded(reader, _) gives mxdbg.MxdbgParse.read(reader)
+		refused(reason) gives mxdbg.MxdbgParse.refused(reason)
+	end 'load'
+end 'parsedOf'
+
+// parsedSidecar reads the sidecar file at sidecarPath, or says why it cannot.
+function parsedSidecar(sidecarPath String) returns mxdbg.MxdbgParse
+	let path = try FilePath.from(sidecarPath) otherwise return mxdbg.MxdbgParse.refused("'{sidecarPath}' is not a path")
+	if not File.exists(path.clone()) 'absent'
+		return mxdbg.MxdbgParse.refused("no debug info at {sidecarPath}: build the executable without --no-debug-info, and with debug_info not false in its project file")
+	end 'absent'
+	let text = try File.readText(path) otherwise return mxdbg.MxdbgParse.refused("cannot read {sidecarPath}")
+	return match consumes mxdbg.MxdbgReader.parse(text.toByteArray()) 'parsed'
+		read(reader) gives mxdbg.MxdbgParse.read(reader)
+		refused(reason) gives mxdbg.MxdbgParse.refused("{sidecarPath}: {reason}")
+	end 'parsed'
+end 'parsedSidecar'
 
 // sidecarWalkFault is what keeps the sidecar beside the executable at exe from being walked, as maxon's runner walks the one a
 // `<!-- DebugInfo -->` case builds, or nothing: it must load (its tables in the file, every type id in the type table), name
@@ -432,20 +462,22 @@ function hexOffset(offset Count) returns String
 	return "0x{offset:04x}"
 end 'hexOffset'
 
-// DumpSection is a section of --dump-info, maxon's that the sidecar fills, named as the command line names it.
+// DumpSection is a section of --dump-info, maxon's that the sidecar fills, named as the command line names it. `lines` and
+// `statements` are one table, with and without its code offsets: a call that names both prints it once, with them.
 enum DumpSection
 	header
 	files
 	functions
 	types
 	lines
+	statements
 	inline
 	consts
 	globals
 	layout
 end 'DumpSection'
 
-// dumpInfo prints the sections named after the executable, or every one.
+// dumpInfo prints the sections named after the executable or the sidecar, or every one.
 function dumpInfo(reader mxdbg.MxdbgReader, args StringArray) returns ExitCode
 	var sections = Array.create(0) as Array with DumpSection
 	for i in symbolizedFrom upto args.count() 'named'
@@ -460,8 +492,13 @@ function dumpInfo(reader mxdbg.MxdbgReader, args StringArray) returns ExitCode
 			sections.push(section)
 		end 'all'
 	end 'every'
+	var withOffsets = false
+	for section in sections 'offsets'
+		if section == DumpSection.lines then withOffsets = true
+	end 'offsets'
 	var out = ByteArray.create(0)
 	for section in sections 'sections'
+		if section == DumpSection.statements and withOffsets then continue 'sections'
 		out.append(dumpSection(reader, section: section).toByteArray())
 	end 'sections'
 	print(String.from(out))
@@ -474,7 +511,8 @@ function dumpSection(reader mxdbg.MxdbgReader, section DumpSection) returns Stri
 		files gives filesDump(reader)
 		functions gives functionsDump(reader)
 		types gives typesDump(reader)
-		lines gives linesDump(reader)
+		lines gives linesDump(reader, offsets: true)
+		statements gives linesDump(reader, offsets: false)
 		inline gives inlineDump(reader)
 		consts gives constsDump(reader)
 		globals gives globalsDump(reader)
@@ -521,11 +559,12 @@ function typesDump(reader mxdbg.MxdbgReader) returns String
 	return String.from(out)
 end 'typesDump'
 
-function linesDump(reader mxdbg.MxdbgReader) returns String
+function linesDump(reader mxdbg.MxdbgReader, offsets bool) returns String
 	var out = ByteArray.create(0)
 	out.append("  line table ({reader.lineCount()}):\n".toByteArray())
 	for i in 0 upto reader.lineCount() 'each'
-		out.append("    {hexOffset(reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineCodeOffset) as Count)}  {reader.place(reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineFileId), line: reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineLine), column: reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineCol))}{lineFlagTags(reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineFlags))}\n".toByteArray())
+		let offset = "{hexOffset(reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineCodeOffset) as Count)}  " if offsets else ""
+		out.append("    {offset}{reader.place(reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineFileId), line: reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineLine), column: reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineCol))}{lineFlagTags(reader.word(reader.lines, i: i, field: mxdbg.MxdbgLineFlags))}\n".toByteArray())
 	end 'each'
 	return String.from(out)
 end 'linesDump'

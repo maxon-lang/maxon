@@ -1686,7 +1686,7 @@ records one.
 maxon build <file|dir>       # Compile a file or a directory to an executable
 maxon build [target]         # Build a target of the .maxproj file in the current directory
 maxon check <file|dir>       # Report a program's diagnostics and compile no executable
-maxon lint [--fix] [file|dir] # check, with the lint rules too; --fix first repairs what has one repair
+maxon lint [--fix] [file|dir|target] # check, with the lint rules too; --fix first repairs what has one repair
 maxon run [task]             # Run a task of the .maxtasks file in the current directory, or list them
 maxon execute <file|dir> [args] # Compile (or reuse a cached build) and run; args are the PROGRAM's
 maxon <file>.maxon [args]    # The same, with no word — what a `#!/usr/bin/env maxon` script arrives as

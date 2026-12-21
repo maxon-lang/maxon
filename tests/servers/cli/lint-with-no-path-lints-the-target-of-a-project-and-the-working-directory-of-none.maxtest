@@ -1,4 +1,4 @@
-let LintNoPathCaseDirName = "cli-lint-with-no-path-lints-the-working-directory-as-check-reads-it"
+let LintNoPathCaseDirName = "cli-lint-with-no-path-lints-the-target-of-a-project-and-the-working-directory-of-none"
 
 let LintNoPathCleanMain = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
 
@@ -34,11 +34,19 @@ let LintNoPathTargetsProject = "export function clean_target() returns ExitCode\
 
 let LintNoPathPlainFinding = "error E3064: <TREE>/plain/main.maxon:12:2: result of pure function 'doubled' must be used\n"
 
-let LintNoPathProjectFindings = "error E3065: <TREE>/project/src/main.maxon:11:2: result of 'announced' is not used (use '_ = expr' to discard)\nerror E3064: <TREE>/project/stray/stray.maxon:12:2: result of pure function 'doubled' must be used\n"
+let LintNoPathProjectFindings = "error E3065: <TREE>/project/src/main.maxon:11:2: result of 'announced' is not used (use '_ = expr' to discard)\n"
 
-let LintNoPathProjectFixed = "Fixed 1 finding(s) in <TREE>/project/src/main.maxon\nFixed 4 finding(s) in <TREE>/project/stray/stray.maxon\nLinted <TREE>/project\n"
+let LintNoPathWholeProjectFindings = "error E3065: ./src/main.maxon:11:2: result of 'announced' is not used (use '_ = expr' to discard)\nerror E3064: ./stray/stray.maxon:12:2: result of pure function 'doubled' must be used\n"
 
-let LintNoPathTargetsFindings = "error E3006: <TREE>/targets/dropping/main.maxon:11:10: duplicate definition of 'main' — already declared as `function main`\nerror E3064: <TREE>/targets/dropping/main.maxon:12:2: result of pure function 'doubled' must be used\n"
+let LintNoPathWholeProjectFixed = "Fixed 4 finding(s) in ./stray/stray.maxon\nLinted .\n"
+
+let LintNoPathProjectFixed = "Fixed 1 finding(s) in <TREE>/project/src/main.maxon\nLinted <TREE>/project\n"
+
+let LintNoPathTargetsListed = "error: app.maxproj declares 2 targets. Name one:\n"
+
+let LintNoPathTargetsWords = "clean-target\ndropping-target\n"
+
+let LintNoPathDelegatedFinding = "error E3064: <TREE>/delegating/app/../library/./main.maxon:12:2: result of pure function 'doubled' must be used\n"
 
 let LintNoPathTargetsDotFindings = "error E3006: ./dropping/main.maxon:11:10: duplicate definition of 'main' — already declared as `function main`\nerror E3064: ./dropping/main.maxon:12:2: result of pure function 'doubled' must be used\n"
 
@@ -51,18 +59,21 @@ function expectLintNoPathIn(treeCase harness.TreeCase, dir String, arguments Str
 	harness.expectRun(ran, staged: treeCase.tree, exitCode: exitCode, stdout: stdout, stderr: stderr, tree: left, what: "`maxon {harness.joined(arguments, separator: " ")}` in {dir}")
 end 'expectLintNoPathIn'
 
-test 'lint with no path lints the working directory as the root, as check of it reads it, refused where the project file above it is'
+test 'lint with no path lints the sources of the only target of a project, lists several targets, and lints the working directory where no project file is'
 	let files = lintNoPathFiles(LintNoPathAnnouncingMain, stray: LintNoPathStray)
 	let treeCase = harness.TreeCase.staged(LintNoPathCaseDirName, files: files)
 	expectLintNoPathIn(treeCase, dir: "plain", arguments: ["lint"], exitCode: 1, stdout: "", stderr: LintNoPathPlainFinding, left: files)
 	expectLintNoPathIn(treeCase, dir: "plainclean", arguments: ["lint"], exitCode: 0, stdout: "Linted <TREE>/plainclean\n", stderr: "", left: files)
-	expectLintNoPathIn(treeCase, dir: "delegating/app", arguments: ["lint"], exitCode: 0, stdout: "Linted <TREE>/delegating/app\n", stderr: "", left: files)
+	expectLintNoPathIn(treeCase, dir: "delegating/app", arguments: ["lint"], exitCode: 1, stdout: "", stderr: LintNoPathDelegatedFinding, left: files)
 	expectLintNoPathIn(treeCase, dir: "runner", arguments: ["lint", "--tests"], exitCode: LintNoPathRunnerFailureExit, stdout: "", stderr: LintNoPathRunnerRefusal, left: files)
 	expectLintNoPathIn(treeCase, dir: "runner", arguments: ["lint"], exitCode: LintNoPathRunnerFailureExit, stdout: "", stderr: LintNoPathRunnerRefusal, left: files)
-	expectLintNoPathIn(treeCase, dir: "targets", arguments: ["lint"], exitCode: 1, stdout: "", stderr: LintNoPathTargetsFindings, left: files)
+	expectLintNoPathIn(treeCase, dir: "targets", arguments: ["lint"], exitCode: 1, stdout: LintNoPathTargetsWords, stderr: LintNoPathTargetsListed, left: files)
 	expectLintNoPathIn(treeCase, dir: "targets", arguments: ["lint", "."], exitCode: 1, stdout: "", stderr: LintNoPathTargetsDotFindings, left: files)
 	expectLintNoPathIn(treeCase, dir: "project", arguments: ["lint"], exitCode: 1, stdout: "", stderr: LintNoPathProjectFindings, left: files)
+	expectLintNoPathIn(treeCase, dir: "project", arguments: ["lint", "."], exitCode: 1, stdout: "", stderr: LintNoPathWholeProjectFindings, left: files)
+	let targetRepaired = lintNoPathFiles(LintNoPathAnnouncingMainFixed, stray: LintNoPathStray)
+	expectLintNoPathIn(treeCase, dir: "project", arguments: ["lint", "--fix"], exitCode: 0, stdout: LintNoPathProjectFixed, stderr: "", left: targetRepaired)
 	let repaired = lintNoPathFiles(LintNoPathAnnouncingMainFixed, stray: LintNoPathStrayFixed)
-	expectLintNoPathIn(treeCase, dir: "project", arguments: ["lint", "--fix"], exitCode: 0, stdout: LintNoPathProjectFixed, stderr: "", left: repaired)
+	expectLintNoPathIn(treeCase, dir: "project", arguments: ["lint", "--fix", "."], exitCode: 0, stdout: LintNoPathWholeProjectFixed, stderr: "", left: repaired)
 	treeCase.discard()
-end 'lint with no path lints the working directory as the root, as check of it reads it, refused where the project file above it is'
+end 'lint with no path lints the sources of the only target of a project, lists several targets, and lints the working directory where no project file is'

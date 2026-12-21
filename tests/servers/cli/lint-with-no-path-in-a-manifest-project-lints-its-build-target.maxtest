@@ -1,0 +1,27 @@
+let LintTargetProjectCaseDirName = "cli-lint-with-no-path-in-a-manifest-project-lints-its-build-target"
+
+let LintTargetProjectProject = "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\", defines: [\"Channel=nightly\"])\n\treturn 0\nend 'build'\n"
+
+let LintTargetProjectUnknownProject = "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\", defines: [\"NoSuchChannel=nightly\"])\n\treturn 0\nend 'build'\n"
+
+let LintTargetProjectMain = "let Channel = \"dev\"\n\nfunction main() returns ExitCode\n\tprint(\"\{Channel\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintTargetProjectStray = "typealias Tally = int(0 to 1000)\n\ntypealias Small = int(0 to 500)\n\nlet DoubledInput = 4\n\nfunction doubled(n Small) returns Tally\n\treturn n * 2\nend 'doubled'\n\nfunction strayAnswer() returns ExitCode\n\tdoubled(DoubledInput)\n\treturn 0\nend 'strayAnswer'\n"
+
+let LintTargetProjectStrayFinding = "error E3064: ./stray/stray.maxon:12:2: result of pure function 'doubled' must be used\n"
+
+let LintTargetProjectUnknownRefusal = "error E3149: --define named 'NoSuchChannel', which no file declares as a top-level constant. Nothing was overridden.\n"
+
+test 'lint with no path in a project lints the sources its target selects with the target defines, and the directory itself where a path names it'
+	let files = [harness.TreeFile.make("app/app.maxproj", content: LintTargetProjectProject), harness.TreeFile.make("app/src/main.maxon", content: LintTargetProjectMain), harness.TreeFile.make("app/stray/stray.maxon", content: LintTargetProjectStray), harness.TreeFile.make("unknown/app.maxproj", content: LintTargetProjectUnknownProject), harness.TreeFile.make("unknown/src/main.maxon", content: LintTargetProjectMain)]
+	let treeCase = harness.TreeCase.staged(LintTargetProjectCaseDirName, files: files)
+	let app = treeCase.tree.join("app")
+	let unknown = treeCase.tree.join("unknown")
+	harness.expectRun(harness.spawnCompiler(["lint", "."], staged: app), staged: treeCase.tree, exitCode: 1, stdout: "", stderr: LintTargetProjectStrayFinding, tree: files, what: "`maxon lint .` in a project, which names its directory as the program")
+	harness.expectRun(harness.spawnCompiler(["lint"], staged: app), staged: treeCase.tree, exitCode: 0, stdout: "Linted <TREE>/app\n", stderr: "", tree: files, what: "`maxon lint` in a project, whose target's sources leave the stray directory out")
+	harness.expectRun(harness.spawnCompiler(["lint"], staged: unknown), staged: treeCase.tree, exitCode: 1, stdout: "", stderr: LintTargetProjectUnknownRefusal, tree: files, what: "`maxon lint` beside a target whose define names no constant")
+	let built = harness.spawnCompiler(["build"], staged: unknown)
+	try Expect.equal(built.exitCode(), expected: 1, message: "`maxon build` of a target whose define names no constant did not refuse it, so it is no control. It wrote to stdout: {built.stdout} and to stderr: {built.stderr}")
+	try Expect.equal(harness.normalizedOutput(built.stderr, staged: treeCase.tree), expected: LintTargetProjectUnknownRefusal, message: "`maxon build` of a target whose define names no constant refused it in other words than `maxon lint` does")
+	treeCase.discard()
+end 'lint with no path in a project lints the sources its target selects with the target defines, and the directory itself where a path names it'

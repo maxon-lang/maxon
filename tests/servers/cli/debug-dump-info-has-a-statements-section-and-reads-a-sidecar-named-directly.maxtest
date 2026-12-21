@@ -1,0 +1,145 @@
+let StatementsSubjectDirName = "cli-debug-dump-info-statements-subject"
+
+let NamedSidecarSubjectDirName = "cli-debug-dump-info-named-sidecar-subject"
+
+let NamedSidecarDonorDirName = "cli-debug-dump-info-named-sidecar-donor"
+
+let StaleSidecarSubjectDirName = "cli-debug-dump-info-stale-sidecar-subject"
+
+let AloneSidecarDirName = "cli-debug-dump-info-sidecar-alone"
+
+let AloneSidecarFileName = "alone.mxdbg"
+
+let AbsentSidecarFileName = "absent.mxdbg"
+
+let DumpInfoFlag = "--dump-info"
+
+let SymbolizeFlag = "--symbolize"
+
+let LineTableHeading = "  line table ("
+
+let LineRowIndent = "    "
+
+let OffsetStart = "0x"
+
+let OffsetEnd = "  "
+
+let StatementsSubjectSource = "function main() returns ExitCode\n\tprint(\"one\\n\")\n\tprint(\"two\\n\")\n\tprint(\"three\\n\")\n\treturn 1\nend 'main'\n"
+
+let NamedSidecarDonorSource = "function main() returns ExitCode\n\tprint(\"donor\\n\")\n\treturn 2\nend 'main'\n"
+
+// lineTableRows are the rows of the dump's line table: the lines under its heading, up to the first that is not a row.
+function lineTableRows(dump String) returns StringArray
+	var rows = StringArray.create(0)
+	var inTable = false
+	for line in harness.outputLines(dump) 'eachLine'
+		if line.startsWith(LineTableHeading) 'heading'
+			inTable = true
+			continue 'eachLine'
+		end 'heading'
+		if inTable and line.startsWith(LineRowIndent) 'row'
+			rows.push(line.trim().clone())
+		end 'row' else 'over'
+			inTable = false
+		end 'over'
+	end 'eachLine'
+	return rows
+end 'lineTableRows'
+
+function headingCount(dump String) returns Count
+	var count = 0 as Count
+	for line in harness.outputLines(dump) 'eachLine'
+		if line.startsWith(LineTableHeading) then count = try count + 1 otherwise panic("more headings than memory")
+	end 'eachLine'
+	return count
+end 'headingCount'
+
+// offsetOf is the code offset a row of `lines` starts with, `0x0051` of `0x0051  app.maxon:14:15  [statement]`.
+function offsetOf(row String) returns String
+	if not row.startsWith(OffsetStart) then panic("a row of `lines` does not start with its code offset: {row}")
+	return (try row.split(OffsetEnd).get(0) otherwise panic("a row of `lines` has no code offset: {row}")).clone()
+end 'offsetOf'
+
+// withoutOffset is a row of `lines` past its code offset: `app.maxon:14:15  [statement]` of the row above.
+function withoutOffset(row String) returns String
+	return row.sliceBytes(offsetOf(row).byteLength() + OffsetEnd.byteLength(), endPos: row.byteLength()).trim().clone()
+end 'withoutOffset'
+
+function dumpOf(spelled String, sections StringArray, staged FilePath) returns MxCollectedOutput
+	var arguments = [harness.DebugCommandName, DumpInfoFlag, spelled.clone()]
+	for section in sections 'eachSection'
+		arguments.push(section.clone())
+	end 'eachSection'
+	return harness.spawnCompiler(arguments, staged: staged)
+end 'dumpOf'
+
+test 'the statements section is the line table without its code offsets, and a call naming lines too prints the table once, with them'
+	let executable = harness.debuggeeIn(StatementsSubjectDirName, source: StatementsSubjectSource)
+	let staged = harness.testScratchDir().join(StatementsSubjectDirName)
+	let lines = dumpOf(executable.path, sections: ["lines"], staged: staged)
+	let statements = dumpOf(executable.path, sections: ["statements"], staged: staged)
+	let both = dumpOf(executable.path, sections: ["statements", "lines"], staged: staged)
+	let everything = dumpOf(executable.path, sections: StringArray.create(0), staged: staged)
+	try Expect.equal(lines.exitCode(), expected: 0, message: "`{DumpInfoFlag} lines` failed: {lines.stderr}")
+	try Expect.equal(statements.exitCode(), expected: 0, message: "`{DumpInfoFlag} statements` failed: {statements.stderr}")
+	let offsetRows = lineTableRows(lines.stdout)
+	let sourceRows = lineTableRows(statements.stdout)
+	try Expect.notEqual(offsetRows.count(), expected: 0, message: "the program's line table is empty: {lines.stdout}")
+	try Expect.equal(sourceRows.count(), expected: offsetRows.count(), message: "`statements` is the table of `lines`, row for row: {statements.stdout}")
+	for i in 0 upto offsetRows.count() 'eachRow'
+		let expected = withoutOffset(offsetRows.get(i))
+		let row = try sourceRows.get(i) otherwise panic("a row of the table is missing")
+		try Expect.equal(row, expected: expected, message: "row {i} of `statements` is the row of `lines` without its offset")
+	end 'eachRow'
+	try Expect.equal(headingCount(statements.stdout), expected: 1, message: "`statements` prints one table: {statements.stdout}")
+	try Expect.equal(headingCount(both.stdout), expected: 1, message: "a call naming `statements` and `lines` prints the table once: {both.stdout}")
+	try Expect.equal(lineTableRows(both.stdout).count(), expected: offsetRows.count(), message: "the table of both has every row: {both.stdout}")
+	try Expect.isTrue((try lineTableRows(both.stdout).get(0) otherwise panic("the table of both is empty")).startsWith(OffsetStart), message: "naming `lines` with `statements` keeps the offsets: {both.stdout}")
+	try Expect.equal(headingCount(everything.stdout), expected: 1, message: "the dump of every section prints the line table once: {everything.stdout}")
+	try Expect.isTrue((try lineTableRows(everything.stdout).get(0) otherwise panic("the table of every section is empty")).startsWith(OffsetStart), message: "the dump of every section has the offsets: {everything.stdout}")
+	harness.discardStagedDir(staged)
+end 'the statements section is the line table without its code offsets, and a call naming lines too prints the table once, with them'
+
+test 'debug reads a sidecar named directly as it reads the executable it sits beside, and alone when there is none'
+	let executable = harness.debuggeeIn(NamedSidecarSubjectDirName, source: StatementsSubjectSource)
+	let staged = harness.testScratchDir().join(NamedSidecarSubjectDirName)
+	let sidecar = harness.debugInfoBeside(executable)
+	for sections in [StringArray.create(0), ["header"], ["functions"], ["lines"]] 'eachSelection'
+		let byExecutable = dumpOf(executable.path, sections: sections, staged: staged)
+		let bySidecar = dumpOf(sidecar.path, sections: sections, staged: staged)
+		try Expect.equal(byExecutable.exitCode(), expected: 0, message: "the dump of the executable failed: {byExecutable.stderr}")
+		try Expect.equal(bySidecar.exitCode(), expected: 0, message: "the dump of the sidecar named directly failed: {bySidecar.stderr}")
+		try Expect.equal(bySidecar.stdout, expected: byExecutable.stdout, message: "naming the sidecar prints what naming its executable does, for {sections.joined(separator: " ")}")
+	end 'eachSelection'
+	let table = lineTableRows(dumpOf(executable.path, sections: ["lines"], staged: staged).stdout)
+	let offset = offsetOf(try table.get(0) otherwise panic("the program's line table is empty"))
+	let symbolizedExecutable = harness.spawnCompiler([harness.DebugCommandName, SymbolizeFlag, executable.path.clone(), offset.clone()], staged: staged)
+	let symbolizedSidecar = harness.spawnCompiler([harness.DebugCommandName, SymbolizeFlag, sidecar.path.clone(), offset.clone()], staged: staged)
+	try Expect.equal(symbolizedSidecar.exitCode(), expected: 0, message: "`{SymbolizeFlag}` of the sidecar named directly failed: {symbolizedSidecar.stderr}")
+	try Expect.equal(symbolizedSidecar.stdout, expected: symbolizedExecutable.stdout, message: "`{SymbolizeFlag}` names the same place by the sidecar as by the executable")
+	let alone = harness.freshCaseDir(AloneSidecarDirName)
+	harness.writeStagedBytes(alone.join(AloneSidecarFileName), content: harness.fileBytes(sidecar))
+	let header = dumpOf(alone.join(AloneSidecarFileName).path, sections: ["header", "functions", "statements"], staged: alone)
+	try Expect.equal(header.exitCode(), expected: 0, message: "a sidecar with no executable beside it was refused: {header.stderr}")
+	let beside = dumpOf(executable.path, sections: ["header", "functions", "statements"], staged: staged)
+	try Expect.equal(header.stdout, expected: beside.stdout, message: "a sidecar alone prints what it prints beside its executable")
+	let absent = dumpOf(alone.join(AbsentSidecarFileName).path, sections: ["header"], staged: alone)
+	try Expect.equal(absent.exitCode(), expected: 1, message: "a sidecar that is not there was not refused: {absent.stdout}")
+	try Expect.contains(absent.stderr, needle: "no debug info at", message: "the refusal of an absent sidecar says so: {absent.stderr}")
+	harness.discardStagedDir(alone)
+	harness.discardStagedDir(staged)
+end 'debug reads a sidecar named directly as it reads the executable it sits beside, and alone when there is none'
+
+test 'a sidecar named directly is held to the executable beside it'
+	let subjectExe = harness.debuggeeIn(StaleSidecarSubjectDirName, source: StatementsSubjectSource)
+	let donorExe = harness.debuggeeIn(NamedSidecarDonorDirName, source: NamedSidecarDonorSource)
+	let subjectDir = harness.testScratchDir().join(StaleSidecarSubjectDirName)
+	let donorDir = harness.testScratchDir().join(NamedSidecarDonorDirName)
+	let sidecar = harness.debugInfoBeside(subjectExe)
+	harness.writeStagedBytes(sidecar, content: harness.fileBytes(harness.debugInfoBeside(donorExe)))
+	let refused = dumpOf(sidecar.path, sections: ["header"], staged: subjectDir)
+	try Expect.equal(refused.exitCode(), expected: 1, message: "a sidecar of another build was read beside this executable: {refused.stdout}{refused.stderr}")
+	try Expect.contains(refused.stderr, needle: "different build", message: "the refusal names the stale sidecar: {refused.stderr}")
+	harness.discardStagedDir(subjectDir)
+	harness.discardStagedDir(donorDir)
+end 'a sidecar named directly is held to the executable beside it'

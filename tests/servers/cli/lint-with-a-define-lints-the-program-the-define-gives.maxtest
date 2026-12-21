@@ -1,0 +1,22 @@
+let LintDefineCaseDirName = "cli-lint-with-a-define-lints-the-program-the-define-gives"
+
+let LintDefineProgram = "let Channel = \"dev\"\n\nfunction main() returns ExitCode\n\tprint(\"\{Channel\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintDefineNumberProgram = "let Number = 7\n\nfunction main() returns ExitCode\n\tprint(\"\{Number\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintDefineUnknownRefusal = "error E3149: --define named 'NoSuchChannel', which no file declares as a top-level constant. Nothing was overridden.\n"
+
+let LintDefineNumberRefusal = "error E3151: --define 'Number' names a constant at number/main.maxon:1:5 whose initializer is not a plain string literal. Only a written-out default can be replaced.\n"
+
+let LintDefineMalformedRefusal = "error: invalid option value: --define=Channel: --define= takes <name>=<value>\n"
+
+test 'lint with --define= binds the define as build does, and refuses one naming nothing, one naming no string literal and one with no value'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintDefineProgram), harness.TreeFile.make("number/main.maxon", content: LintDefineNumberProgram)]
+	let treeCase = harness.TreeCase.staged(LintDefineCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--define=Channel=nightly", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: files, what: "`maxon lint --define=Channel=nightly app`")
+	treeCase.expectRun(["lint", "--define=NoSuchChannel=nightly", "app"], exitCode: 1, stdout: "", stderr: LintDefineUnknownRefusal, left: files, what: "`maxon lint --define=NoSuchChannel=nightly app`, a define naming no constant")
+	treeCase.expectRun(["lint", "--define=Number=9", "number"], exitCode: 1, stdout: "", stderr: LintDefineNumberRefusal, left: files, what: "`maxon lint --define=Number=9 number`, a define naming a constant that is no string literal")
+	treeCase.expectRun(["lint", "--define=Channel", "app"], exitCode: 1, stdout: "", stderr: LintDefineMalformedRefusal, left: files, what: "`maxon lint --define=Channel app`, a define with no value")
+	treeCase.expectRun(["lint", "--fix", "--define=NoSuchChannel=nightly", "app"], exitCode: 1, stdout: "", stderr: LintDefineUnknownRefusal, left: files, what: "`maxon lint --fix --define=NoSuchChannel=nightly app`, which binds the define before it repairs")
+	treeCase.discard()
+end 'lint with --define= binds the define as build does, and refuses one naming nothing, one naming no string literal and one with no value'

@@ -6,8 +6,9 @@ let fixedPrefix = "Fixed "
 
 let fixedMiddle = " finding(s) in "
 
-// lintCommand is `lint [--tests] [--fix] [<path>]`: `check` of the program at the path, or of the working directory, with the lint
-// tier (diag.CodeTier), which says what it linted when it is clean. --fix first repairs, with fix's engine at the lint tier, every
+// lintCommand is `lint [--tests] [--fix] [<path|target>]`: `check` of the program at the path, or of the sources of the project's
+// target that the word names or of its one target (sourcesOf), or of the working directory where there is no project file, with
+// the lint tier (diag.CodeTier), which says what it linted when it is clean. --fix first repairs, with fix's engine at the lint tier, every
 // finding that is the one change keeping the program's meaning. It reads the files of tests, those run by hand too, with --tests and
 // always for the library, whose declarations its tests may be the only users of, as Go's unused analyses _test.go files: they
 // are checked and not lowered. rest holds the command's name, then its words.
@@ -21,16 +22,59 @@ function lintCommand(rest StringArray, options Options) returns ExitCode throws 
 			paths.push(word.clone())
 		end 'path'
 	end 'words'
-	let path = soleOrWorkingDirectory(paths)
-	if refusesUnreadable(path) then return diagnosticsExitCode
-	return match consumes placedPathOf(path, options: options) 'placed'
-		found(place) gives try lintPlaced(place, fixes: fixes, options: options)
+	let dir = Directory.currentPath().path.clone()
+	return match consumes lintNamingOf(paths, dir: dir) 'naming'
+		sources(target) gives try lintedSources(dir, target: target, fixes: fixes, options: options)
+		path(spelled) gives try lintedPath(spelled, fixes: fixes, options: options)
 		refused(refusal) gives printRefusal(refusal)
-	end 'placed'
+	end 'naming'
 end 'lintCommand'
 
-// lintPlaced lints the program at place, and with fixes repairs it first.
-function lintPlaced(place ProgramPlace, fixes bool, options Options) returns ExitCode throws ast.OutputRefusal
+// LintNaming is what the words of `lint` name: the sources of a project's target, the one the word spells or, with no word, the
+// project file's only target, or a path.
+union LintNaming
+	sources(target String)
+	path(spelled String)
+	refused(refusal projectfile.Refusal)
+end 'LintNaming'
+
+// lintNamingOf is what paths name in the directory dir: a lone word that a target of dir's project file spells names it, since a
+// target also names an output (projectfile.buildNamingOf), and any other word is a path.
+function lintNamingOf(paths StringArray, dir String) returns LintNaming
+	let word = try paths.first() otherwise return LintNaming.sources("")
+	var lone = ast.StringList.create(0)
+	lone.push(word.clone())
+	return match consumes projectfile.buildNamingOf(lone, dir: dir) 'naming'
+		byTarget(_, _) gives LintNaming.sources(word.clone())
+		byPaths gives LintNaming.path(word.clone())
+		byProject panic("lint: a word names no project")
+		refused(refusal) gives LintNaming.refused(refusal)
+	end 'naming'
+end 'lintNamingOf'
+
+// lintedPath lints the program at the path spelled.
+function lintedPath(spelled String, fixes bool, options Options) returns ExitCode throws ast.OutputRefusal
+	if refusesUnreadable(spelled) then return diagnosticsExitCode
+	return match consumes placedPathOf(spelled, options: options) 'placed'
+		found(place) gives try lintPlaced(place, subject: spelled, fixes: fixes, options: options)
+		refused(refusal) gives printRefusal(refusal)
+	end 'placed'
+end 'lintedPath'
+
+// lintedSources lints the sources of the target of dir's project file that target names ("" for its only one), which a clean lint
+// names as it was typed, or the working directory where there is no word. A directory with no project file is its own program.
+function lintedSources(dir String, target String, fixes bool, options Options) returns ExitCode throws ast.OutputRefusal
+	let subject = target.clone() if target != "" else dir.clone()
+	return match consumes sourcesOf(dir, target: target, command: projectfile.SourcesCommand.lint, options: options) 'sources'
+		walk gives try lintedPath(dir, fixes: fixes, options: options)
+		described(built, settings) gives try lintPlaced(ProgramPlace.make(projectfile.sourceOf(built), testsRoot: Option.none, settings: settings), subject: subject, fixes: fixes, options: options)
+		rooted(directory) gives try lintPlaced(ProgramPlace.make(directory.clone(), testsRoot: Option.none, settings: projectfile.Settings.undescribed()), subject: subject, fixes: fixes, options: options)
+		refused(refusal) gives printRefusal(refusal)
+	end 'sources'
+end 'lintedSources'
+
+// lintPlaced lints the program at place, and with fixes repairs it first; subject is what a clean lint says it linted.
+function lintPlaced(place ProgramPlace, subject String, fixes bool, options Options) returns ExitCode throws ast.OutputRefusal
 	var linted = options.clone()
 	linted.checkedTier = diag.CodeTier.lint
 	linted.keepsRunning = true
@@ -40,7 +84,7 @@ function lintPlaced(place ProgramPlace, fixes bool, options Options) returns Exi
 		if fixed != 0 then return fixed
 	end 'fix'
 	let code = lintTargets(place, options: linted)
-	if code == 0 then print("{lintedPrefix}{place.path}\n")
+	if code == 0 then print("{lintedPrefix}{subject}\n")
 	return code
 end 'lintPlaced'
 
@@ -73,16 +117,10 @@ function lintTargets(place ProgramPlace, options Options) returns ExitCode
 		read(held) then prog = held
 		refused(code) then return code
 	end 'program'
-	prog.base.timings = options.timings
+	prog.base.reportsAs(options)
 	var errs = checkFixing(prog, libraries: noFixLibraries(), lanes: CheckLanes.everyCore, checked: FixTargets.whereVerdictsDiffer).errs.clone()
 	return report(errs)
 end 'lintTargets'
-
-// soleOrWorkingDirectory is the one path of paths, or the working directory where there is none.
-function soleOrWorkingDirectory(paths StringArray) returns String
-	if paths.count() == 0 then return Directory.currentPath().path.clone()
-	return paths.get(0).clone()
-end 'soleOrWorkingDirectory'
 
 // fixForLint makes the repairs of `lint --fix` in the program at place, as fix makes them (fixProgram) for a compile with options'
 // tier: it writes each file they changed and names it with the findings they repaired there, in path order. It is the code of a

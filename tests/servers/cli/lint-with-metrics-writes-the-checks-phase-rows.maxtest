@@ -1,0 +1,68 @@
+let LintMetricsCaseDirName = "cli-lint-with-metrics-writes-the-checks-phase-rows"
+
+let LintMetricsFileName = "lint-metrics.tsv"
+
+let LintMetricsLintedGoal = "linted"
+
+let LintMetricsHelper = "typealias Counted = int(0 to 1000)\n\nlet Offset = 1\n\nfunction offsetOf(n Counted) returns Counted\n\treturn try n + Offset otherwise panic(\"out of range\")\nend 'offsetOf'\n\nfunction tallied(n Counted) returns Counted\n\treturn offsetOf(n)\nend 'tallied'\n"
+
+let LintMetricsMain = "typealias Tally = int(0 to 1000)\n\nlet FirstInput = 3\n\nlet SecondInput = 4\n\nfunction doubled(n Tally) returns Tally\n\treturn try n * 2 otherwise panic(\"out of range\")\nend 'doubled'\n\nfunction summed(first Tally, second Tally) returns Tally\n\treturn try doubled(first) + doubled(second) otherwise panic(\"out of range\")\nend 'summed'\n\nfunction main() returns ExitCode\n\tlet total = summed(FirstInput, second: SecondInput)\n\tprint(\"\{total\} \{tallied(FirstInput)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// LintMetricsFrontEndStages are the stages whose time a lint measures, and LintMetricsBackEndStages those it never runs.
+let LintMetricsFrontEndStages = ["parse", "resolve", "declare", "bodies"]
+
+let LintMetricsBackEndStages = ["emit", "link", "keep"]
+
+let LintMetricsCodePhasePrefix = "emit/"
+
+typealias MetricsRows = Array with StringArray
+
+// metricsRowsOfKind are the rows of the metrics text whose first column is kind, each as its columns.
+function metricsRowsOfKind(text String, kind String) returns MetricsRows
+	var rows = MetricsRows.create(0)
+	for line in harness.outputLines(text) 'lines'
+		let columns = line.split(harness.MetricsColumnSeparator)
+		if (try columns.get(0) otherwise "") == kind then rows.push(columns.clone())
+	end 'lines'
+	return rows
+end 'metricsRowsOfKind'
+
+function metricsNumberOf(columns StringArray, what String) returns Count throws TestFailure
+	let cell = try columns.get(2) otherwise panic("a row of the metrics has its columns")
+	return try Count.fromString(cell) otherwise 'unread'
+		try Expect.fail("{what} wrote a row whose number is not a whole one: {cell}")
+		return 0
+	end 'unread'
+end 'metricsNumberOf'
+
+test 'lint with --metrics= writes the rows of its one check, whose front-end stages ran and whose code generation did not'
+	let files = [harness.TreeFile.make("helper.maxon", content: LintMetricsHelper), harness.TreeFile.make("main.maxon", content: LintMetricsMain)]
+	let treeCase = harness.TreeCase.staged(LintMetricsCaseDirName, files: files)
+	let metrics = treeCase.root.join(LintMetricsFileName)
+	let flag = "{harness.MetricsFlagPrefix}{metrics.path}"
+	treeCase.expectRun(["lint", flag.clone()], exitCode: 0, stdout: "Linted <TREE>\n", stderr: "", left: files, what: "`maxon lint {flag}` of a clean program")
+	try Expect.isTrue(File.exists(metrics), message: "`maxon lint {flag}` wrote no {metrics.path}")
+	let table = harness.fileText(metrics)
+	let compiles = metricsRowsOfKind(table, kind: harness.CompileRowKind)
+	try Expect.equal(compiles.count(), expected: 1, message: "`maxon lint {flag}` of a program with no target of another verdict wrote {compiles.count()} compile rows: {table}")
+	let compile = try compiles.get(0) otherwise panic("a table of one compile row has it")
+	try Expect.equal(try compile.get(1) otherwise "", expected: LintMetricsLintedGoal, message: "`maxon lint {flag}` wrote a compile row of another goal: {table}")
+	let stages = metricsRowsOfKind(table, kind: "stage")
+	for name in LintMetricsFrontEndStages 'frontEnd'
+		var found = false
+		for row in stages 'rows'
+			if (try row.get(1) otherwise "") == name 'named'
+				found = true
+				try Expect.greaterThan(try metricsNumberOf(row, what: "`maxon lint {flag}`"), than: 0, message: "`maxon lint {flag}` charged the stage `{name}` no time, so the check it names never ran. The table was: {table}")
+			end 'named'
+		end 'rows'
+		try Expect.isTrue(found, message: "`maxon lint {flag}` wrote no row for the stage `{name}`. The table was: {table}")
+	end 'frontEnd'
+	for row in stages 'backEnd'
+		if LintMetricsBackEndStages.contains(try row.get(1) otherwise "") then try Expect.equal(try metricsNumberOf(row, what: "`maxon lint {flag}`"), expected: 0, message: "`maxon lint {flag}` charged a stage of code generation time: {table}")
+	end 'backEnd'
+	for row in metricsRowsOfKind(table, kind: "phase") 'phases'
+		if (try row.get(1) otherwise "").startsWith(LintMetricsCodePhasePrefix) then try Expect.equal(try metricsNumberOf(row, what: "`maxon lint {flag}`"), expected: 0, message: "`maxon lint {flag}` charged a phase of code generation time: {table}")
+	end 'phases'
+	treeCase.discard()
+end 'lint with --metrics= writes the rows of its one check, whose front-end stages ran and whose code generation did not'

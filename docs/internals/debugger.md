@@ -31,8 +31,8 @@ the unmodified executable through the host's debug interface, so a debuggee carr
 
 A row of the line table is where the span of the code changes, 20 bytes at a fixed stride so that a reader binary-searches
 it; a function has its frame, its locals and the inline sites whose code it holds. The reader refuses a sidecar whose build
-id differs from the executable's code, so a sidecar of another build is never believed. `debug --dump-info <exe>` prints the
-sections, and `debug --symbolize <exe> <offset>...` names the function, file, line and column of code offsets.
+id differs from the executable's code, so a sidecar of another build is never believed. `debug --dump-info <exe|.mxdbg>` prints the
+sections, and `debug --symbolize <exe|.mxdbg> <offset>...` names the function, file, line and column of code offsets.
 
 ## The session
 
