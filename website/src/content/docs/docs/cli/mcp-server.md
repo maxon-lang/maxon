@@ -74,7 +74,8 @@ calls' process trees (`204`). Calls across all sessions run concurrently.
 | `debug_continue` | `continue`: runs the program to its next stop or its end |
 | `debug_step` | `step` into calls, `next` over them, `finish` the function, or `until` a later line of it or a `target`, by `kind` (default `step`) |
 | `debug_backtrace` | `backtrace`: the frames of the stopped thread |
-| `debug_locals` | `locals`: the locals of the stopped function |
+| `debug_frame` | `frame <n>`: selects the frame of the backtrace numbered `number` (from 0 for the innermost, as `debug_backtrace` numbers them, inlined bodies included); `debug_locals` and `debug_eval` read in it until the program moves or `debug_gt` selects or clears a green thread, and a local that a frame below the top holds in a register answers `in-register` |
+| `debug_locals` | `locals`: the locals of the stopped function, or of the frame `debug_frame` selected |
 | `debug_eval` | `print <expression>`: a local, or a dotted path of fields from one |
 | `debug_pause` | `pause`: stops the running program in the first thread that stands in its own code |
 | `debug_trace` | `trace [<lines>]`: the latest `lines` of the debug stream of a session started with `trace` (default 20, at most 4096), and how many events the program dropped |

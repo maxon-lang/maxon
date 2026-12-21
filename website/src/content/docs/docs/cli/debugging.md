@@ -1,13 +1,12 @@
 ---
 title: Debugging and Profiling
-description: The debugger on x64 Windows and arm64 macOS, debug info on every target, coverage, the memory monitor, the sampler and the sanitizer; the rest returns in a later release.
+description: The debugger on x64 Windows and arm64 macOS, debug info on every target, coverage, the memory monitor, the profilers and the sanitizer; the debugger on Linux returns in a later release.
 sidebar:
   order: 8
 ---
 
-:::caution[Part of this returns in a later release]
-The interactive debugger runs on x64 Windows and arm64 macOS in this release; on Linux it returns later. The `maxon profile`
-command is also not in this release.
+:::caution[The debugger on Linux returns in a later release]
+The interactive debugger runs on x64 Windows and arm64 macOS in this release; on Linux it returns later.
 :::
 
 ## What works
@@ -43,16 +42,20 @@ command is also not in this release.
   with 66. A build without the flag carries none of it, and the flag adds no debug info; the place of the access has a file, line and column
   where the build has it. `maxon spec-test --sanitize` and `maxon corpus --sanitize` build each program that passes again with it and fail one only for a
   report or a timeout.
-- **Sampling.** `--emit-map` writes the map of a build's code, `<out>.map`, one line for each function with its address, size and symbol, so
-  that a profiler of the executable (valgrind's callgrind on Linux, a system profiler elsewhere) can name the code an address is in. The
-  library's `Sampler` holds a thread of another process, reads its registers and memory, and lets it run on.
+- **Sampling.** `maxon profile run [--json | --folded] <exe> [-- <args>...]` runs a program under the sampling profiler and reports where
+  its CPU time goes: the hot functions by self time, the call tree and the stacks. `--emit-map` writes the map of a build's code,
+  `<out>.map`, one line for each function with its address, size and symbol, so that a profiler of the executable (valgrind's callgrind on
+  Linux, a system profiler elsewhere) can name the code an address is in. The library's `Sampler`, which `profile run` is built on, holds a
+  thread of another process, reads its registers and memory, and lets it run on.
+- **The heap profile.** `maxon build --heap-profile` builds an executable that samples the boxes its heap allocates, each with the stack
+  that allocated it, and `maxon heap run|report` reads the profile. It stands for the previous compiler's `--census-by-tag` and
+  `--allocations-by-tag`, whose tag was a compile phase; here a tag is the stack that allocated a box.
+- **The diagnostic options of `build`.** `--async-trace` writes the green threads' scheduler events to standard error, and `--timings`,
+  `--metrics=<file>` and `--trace=<file>` show where a compile spends its time.
 
 See [the CLI reference](/docs/cli/) for every flag.
 
 ## Returns in a later release
 
-- **The debugger on Linux.** Debug info is written and read there, and `--symbolize` works, but `maxon debug` and
-  `maxon dap` do not yet run a program under the debugger.
-- **`maxon profile run <exe>`**. The library's `Sampler` it is built on is in this release.
-- **`--async-trace`, `--census-by-tag` and `--allocations-by-tag`** among the
-  diagnostic options of `build`. `--timings`, `--metrics=<file>` and `--trace=<file>` show where a compile spends its time.
+- **The debugger on Linux.** Debug info is written and read there, and `--symbolize` and `--dump-info` work, but `maxon debug`,
+  `maxon dap` and the MCP `debug_*` tools do not yet run a program under the debugger.

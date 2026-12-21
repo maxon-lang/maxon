@@ -462,7 +462,7 @@ An unmarked declaration is visible to its directory. Maxon has three visibility 
 
 At most one modifier may be written.
 
-No surface a declaration exposes — a signature, a `let` or `var`'s type, a marked field, a union payload, a typealias's target, an `implements`, `where` or `extends` clause, an enum's backing record — may name a type less visible than the declaration; the tiers order default < `export` < `public`, and naming a narrower type is **E3167**. The unused-export checks (an `export` nothing outside its directory names, an unmarked declaration nothing in its subtree names) are lint rules, which return in a later release.
+No surface a declaration exposes — a signature, a `let` or `var`'s type, a marked field, a union payload, a typealias's target, an `implements`, `where` or `extends` clause, an enum's backing record — may name a type less visible than the declaration; the tiers order default < `export` < `public`, and naming a narrower type is **E3167**. An `export` that nothing outside its module's directory names is **E3092**, and where there is none, an unexported declaration that nothing live names is **E3219**.
 
 ```maxon
 export typealias Score = int(0 to 100) // visible everywhere
@@ -1699,7 +1699,7 @@ maxon spec-test              # Run spec fragment tests (the COMPILER's own suite
 
 `maxon lsp` serves the Language Server Protocol on standard input and output, `maxon dap` the Debug Adapter Protocol (on x64
 Windows and arm64 macOS), and `maxon mcp` the Model Context Protocol. `maxon build --coverage` and `maxon coverage run|report` measure which
-lines and branch arms a program runs, and `maxon build --heap-profile` and `maxon heap run|report` which stacks allocate its heap. `profile` and the wasm target return in a later release.
+lines and branch arms a program runs, `maxon profile run` where its CPU time goes, and `maxon build --heap-profile` and `maxon heap run|report` which stacks allocate its heap. The wasm target returns in a later release.
 See [CLI_REFERENCE.md](CLI_REFERENCE.md#commands) for every command and flag.
 
 ### Unit tests
