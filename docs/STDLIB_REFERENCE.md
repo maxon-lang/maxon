@@ -2852,7 +2852,7 @@ opened it, since a `try` that leaves the scope while the handle is live is itsel
 | `notifyExit(message)` | `ExitWatch` | `ProcessError` | Arms a `services.PostedMessage` that the runtime posts to its service once, when the process has ended (at once where it had). |
 | `kill()` | — | `ProcessError` | `signal(Signal.kill)`: `TerminateProcess` with the exit code 1 on Windows, SIGKILL on Linux and macOS. |
 | `signal(signal)` | — | `ProcessError` | Sends the signal to that process alone, never to another that took its id. A request: the process may handle or ignore it, and `waitExit` confirms an end. |
-| `killTree()` | `TreeEnd` | `ProcessError` | Ends the process and the tree below it: `ended`, `survived(osError)` where part of it still ran five seconds after. |
+| `killTree()` | `TreeEnd` | `ProcessError` | Ends the process and the tree below it: `ended`, `survived(osError)` where part of it still ran five seconds after, or, on Linux, where a process of it never showed its stop, which may have started one that its kill then sent out of the tree. |
 | `close()` | — | — | Lets go of the host's hold on the process. The process itself is untouched. |
 
 `details()` says `ended` for a figure of a process that has ended, `denied` for one the host keeps from this user, and `unsupported` for one the
@@ -3828,7 +3828,8 @@ holds, and is outside the tree).
   name an end reports for it (the frames of a test's exit gate) can be the image it was leaving.
 
 When the tree cannot be fully ended (on Linux `/proc`
-cannot be read or listed, on macOS the processes or a group cannot be listed, a process never confirms its stop,
+cannot be read or listed, or, where the run's reaper was ended from outside, a process of the tree never showed its stop,
+which may have started one that its kill then sent out of the tree, on macOS the processes or a group cannot be listed,
 a held group still lists a live member other than its holders, an
 allocation fails, a process in the tree refuses its stop or kill, as one running as another user does, or a
 killed process is still running five seconds later), the deadline throws `treeNotEnded`, after the child itself is reaped. Its

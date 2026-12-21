@@ -131,7 +131,7 @@ opened it, since a `try` that leaves the scope while the handle is live is itsel
 | `notifyExit(message)` | `ExitWatch` | `ProcessError` | Arms a `services.PostedMessage` that the runtime posts to its service once, when the process has ended (at once where it had). |
 | `kill()` | — | `ProcessError` | `signal(Signal.kill)`: `TerminateProcess` with the exit code 1 on Windows, SIGKILL on Linux and macOS. |
 | `signal(signal)` | — | `ProcessError` | Sends the signal to that process alone, never to another that took its id. A request: the process may handle or ignore it, and `waitExit` confirms an end. |
-| `killTree()` | `TreeEnd` | `ProcessError` | Ends the process and the tree below it: `ended`, `survived(osError)` where part of it still ran five seconds after. |
+| `killTree()` | `TreeEnd` | `ProcessError` | Ends the process and the tree below it: `ended`, `survived(osError)` where part of it still ran five seconds after, or, on Linux, where a process of it never showed its stop, which may have started one that its kill then sent out of the tree. |
 | `close()` | — | — | Lets go of the host's hold on the process. The process itself is untouched. |
 
 `details()` says `ended` for a figure of a process that has ended, `denied` for one the host keeps from this user, and `unsupported` for one the

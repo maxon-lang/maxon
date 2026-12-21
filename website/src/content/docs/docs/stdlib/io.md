@@ -1738,7 +1738,8 @@ holds, and is outside the tree).
   name an end reports for it (the frames of a test's exit gate) can be the image it was leaving.
 
 When the tree cannot be fully ended (on Linux `/proc`
-cannot be read or listed, on macOS the processes or a group cannot be listed, a process never confirms its stop,
+cannot be read or listed, or, where the run's reaper was ended from outside, a process of the tree never showed its stop,
+which may have started one that its kill then sent out of the tree, on macOS the processes or a group cannot be listed,
 a held group still lists a live member other than its holders, an
 allocation fails, a process in the tree refuses its stop or kill, as one running as another user does, or a
 killed process is still running five seconds later), the deadline throws `treeNotEnded`, after the child itself is reaped. Its

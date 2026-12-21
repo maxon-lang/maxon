@@ -1,0 +1,62 @@
+// An end of the descendants whose members' stops no look sees gives its confirmations of those stops up once they have looked for a
+// share of its bound in all (stopConfirmShare), and kills and waits for the members in the rest of it. The test holds the end before
+// each look of a confirmation (testHoldStopLooked) and continues every member there, so that every look reads its member running. In
+// the first trial so many members never show their stop that confirmations which each looked for that share would together outlast the
+// bound; in the second the bound is short (testShortTreeEnd), and a confirmation that looked until the deadline would leave the kill
+// none of it.
+// model-gap: processes
+// with: runtime/members
+// with: runtime/ends
+// unsupported-targets: x64-windows, wasm32-wasi
+// deadline-ms: 60000
+//> several members: the end is complete: true
+//> several members: the end named every member: true
+//> a short bound: the end killed within its bound: true
+
+let memberLine = "unstoppable"
+
+let severalMembers = 6 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	trial("several members", count: severalMembers, short: 0, rendezvous: rendezvous)
+	trial("a short bound", count: 1, short: testShortTreeEnd, rendezvous: rendezvous)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+// trial starts a number of members and ends the descendants, its bound short where short is testShortTreeEnd, continuing every member at
+// each look of a confirmation.
+function trial(label String, count Count, short Count, rendezvous Count)
+	let pids = alloc(entriesBytes(count, each: wordBytes))
+	let members = alloc(entriesBytes(count, each: wordBytes))
+	for i in 0 upto count 'starts'
+		__Raw.storeWord(pids, offset: entriesBytes(i, each: wordBytes), value: spawnMember(memberLine, rendezvous: rendezvous))
+		__Raw.storeWord(members, offset: entriesBytes(i, each: wordBytes), value: heldMember(rendezvous, line: memberLine, step: "{label}: a member"))
+	end 'starts'
+	let ending = endBegun(testHoldStopLooked or short)
+	while awaitHeld(testHoldStopLooked) 'looks'
+		for i in 0 upto count 'continues'
+			_ = signalProcess(__Raw.loadWord(pids, offset: entriesBytes(i, each: wordBytes)), signal: continueSignal)
+		end 'continues'
+		letHeldGo()
+	end 'looks'
+	endReturned(ending)
+	if short == 0 'whole'
+		print("{label}: the end is complete: {completeOrSaid(ending)}\n")
+		var named = true
+		for i in 0 upto count 'named'
+			named = named and endNames(ending, pid: __Raw.loadWord(pids, offset: entriesBytes(i, each: wordBytes)))
+		end 'named'
+		print("{label}: the end named every member: {named}\n")
+	end 'whole' else 'short'
+		print("{label}: the end killed within its bound: {endKilledInBound()}\n")
+	end 'short'
+	endDropped(ending)
+	for i in 0 upto count 'letGo'
+		memberLetGo(__Raw.loadWord(members, offset: entriesBytes(i, each: wordBytes)))
+	end 'letGo'
+	free(pids)
+	free(members)
+end 'trial'
