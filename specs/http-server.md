@@ -893,80 +893,53 @@ error E3102: <fragment>:15:16: use of moved value 'server': its ownership moved 
 ### A `Host` that is not an authority answers 400
 
 <!-- test: http-server.a-host-that-is-not-an-authority-answers-400 -->
-<!-- skip: waits for: a Host with a bad port or a malformed IP literal is answered 400, not served (maxon-lang/maxon#807) -->
 <!-- procs: 1 -->
 ```maxon
-let ReadBufferBytes = 4096
+type PublicHandler implements HttpHandler
+	static function create() returns Self
+		return Self{}
+	end 'create'
 
-function statusCodeOf(answer String) returns String
-	let firstLine = try answer.split("\r\n").get(0) otherwise return "no-status-line"
-	return try firstLine.split(" ").get(1) otherwise "no-status-code"
-end 'statusCodeOf'
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		return exchange.respondWith(StatusCode.ok, body: "public", contentType: HttpFieldValue.plainText)
+	end 'handle'
+end 'PublicHandler'
 
-function shout(port NetworkPort, block String) returns String
-	let client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
-	_ = try client.send(block) otherwise return "send-failed"
-	let socketValue1 = try client.readSome(ReadBufferBytes) otherwise return "recv-failed"
-	let answer = String.from(socketValue1)
+function statusFor(port NetworkPort, host String) returns String
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise return "connect-failed"
+	_ = try client.send("GET /public HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n") otherwise panic("send failed")
+	var answer = ""
+	while not answer.contains("\r\n") 'statusLine'
+		let part = try client.readSome(4096) otherwise panic("read failed")
+		if part.count() == 0 then panic("missing status line")
+		answer = "{answer}{String.from(part)}"
+	end 'statusLine'
 	try client.close() otherwise ignore
-	return statusCodeOf(answer)
-end 'shout'
-
-function acceptedAs(server HttpServer) returns String
-	let exchange = try server.accept() otherwise (e) 'refused'
-		return e.name
-	end 'refused'
-	let url = exchange.request().url()
-	let host = try url.host() otherwise "no-host"
-	let query = try url.query() otherwise "no-query"
-	let seen = "{host} {url.path} {query}"
-	try exchange.respondWith(StatusCode.ok, body: seen, contentType: "text/plain") otherwise return "respond-failed"
-	return "served {seen}"
-end 'acceptedAs'
-
-function requestFor(host String, target String) returns String
-	return "GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n"
-end 'requestFor'
-
-function exchangeOver(server HttpServer) returns ExitCode
-	let port = server.port()
-	let blocks = [requestFor("x/admin?", target: "/public"), requestFor("x#frag", target: "/public"), requestFor("user@x", target: "/public"), requestFor("a b", target: "/public"), requestFor("", target: "/public"), requestFor("127.0.0.1:99999", target: "/public"), requestFor("127.0.0.1:8x", target: "/public"), requestFor("[::1", target: "/public"), requestFor("[1:2:3:4:5:6:7:8:9]", target: "/public"), requestFor("[1::2::3]", target: "/public"), requestFor("[::1]x", target: "/public"), requestFor("x", target: "/a%2"), requestFor("x", target: "/a#b"), requestFor("x", target: "/a b"), requestFor("x", target: "*"), requestFor("[::1]:8080", target: "/public"), requestFor("[::ffff:127.0.0.1]", target: "/public"), requestFor("[v1.fe80::a+en1]", target: "/public"), requestFor("exa%41mple.com", target: "/public"), requestFor("x:", target: "/p?q=/x?y")]
-	for block in blocks 'eachBlock'
-		let peer = async acceptedAs(server)
-		let status = shout(port, block: block)
-		let accepted = await peer
-		print("status={status} accept={accepted}\n")
-	end 'eachBlock'
-	server.close()
-	return 0
-end 'exchangeOver'
+	let words = answer.split(" ")
+	return (try words.get(1) otherwise panic("missing status code")).clone()
+end 'statusFor'
 
 function main() returns ExitCode
 	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise return 1
-	return exchangeOver(server)
+	let port = server.port()
+	let serving = server.serve(freeze(PublicHandler.create()))
+	for host in ["127.0.0.1:99999", "127.0.0.1:8x", "[::1", "[1:2:3:4:5:6:7:8:9]", "[1::2::3]", "[::1]x", "127.0.0.1:65535", "[1:2:3:4:5:6:7:8]", "[1::2:3]"] 'authorities'
+		print("{host} {statusFor(port, host: host)}\n")
+	end 'authorities'
+	serving.stop(1000)
+	return 0
 end 'main'
 ```
 ```stdout
-status=400 accept=malformedRequest
-status=400 accept=malformedRequest
-status=400 accept=malformedRequest
-status=400 accept=malformedRequest
-status=400 accept=malformedRequest
-status=400 accept=malformedRequest
-status=400 accept=malformedRequest
-status=400 accept=malformedRequest
-status=400 accept=malformedRequest
-status=400 accept=malformedRequest
-status=400 accept=malformedRequest
-status=400 accept=malformedRequest
-status=400 accept=malformedRequest
-status=400 accept=malformedRequest
-status=400 accept=malformedRequest
-status=200 accept=served ::1 /public no-query
-status=200 accept=served ::ffff:127.0.0.1 /public no-query
-status=200 accept=served v1.fe80::a+en1 /public no-query
-status=200 accept=served exa%41mple.com /public no-query
-status=200 accept=served x /p q=/x?y
+127.0.0.1:99999 400
+127.0.0.1:8x 400
+[::1 400
+[1:2:3:4:5:6:7:8:9] 400
+[1::2::3] 400
+[::1]x 400
+127.0.0.1:65535 200
+[1:2:3:4:5:6:7:8] 200
+[1::2:3] 200
 ```
 ```exitcode
 0

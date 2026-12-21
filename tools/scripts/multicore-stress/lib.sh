@@ -106,6 +106,11 @@ require_compiler() {
 	fi
 }
 
+# The parent is the script directory. Creating ancestors would require access outside the checkout.
+require_work_dir() {
+	[ -d "$WORK" ] || mkdir "$WORK" || exit 1
+}
+
 finish_checks() {
 	echo
 	if [ "$FAILED" = 0 ]; then
@@ -153,11 +158,11 @@ program_source_dir() {
 	local prog="$1" out="$2" dir prelude
 	dir="$out.src"
 
-	rm -rf "$dir"
-	mkdir -p "$dir"
-	cp "$MULTICORE_HERE/$prog.maxon" "$dir/"
+	rm -rf "$dir" || return 1
+	mkdir "$dir" || return 1
+	cp "$MULTICORE_HERE/$prog.maxon" "$dir/" || return 1
 	for prelude in $(program_preludes "$prog"); do
-		cp "$prelude" "$dir/"
+		cp "$prelude" "$dir/" || return 1
 	done
 	printf '%s' "$dir"
 }
@@ -167,7 +172,7 @@ build_program() {
 	local prog="$1" out="$2" dir
 	shift 2
 
-	dir="$(program_source_dir "$prog" "$out")"
+	dir="$(program_source_dir "$prog" "$out")" || return 1
 	"$MAXON" build "$MAXON_LEAK_CHECK_FLAG" "$@" "$dir" --output="$out"
 }
 
@@ -177,7 +182,7 @@ lint_program() {
 	local prog="$1" out="$2" dir
 	shift 2
 
-	dir="$(program_source_dir "$prog" "$out")"
+	dir="$(program_source_dir "$prog" "$out")" || return 1
 	"$MAXON" lint "$@" "$dir"
 }
 

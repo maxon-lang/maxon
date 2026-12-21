@@ -20,7 +20,7 @@ esac
 
 require_compiler
 
-mkdir -p "$WORK"
+require_work_dir
 echo "compiler: $MAXON"
 
 done_count=0

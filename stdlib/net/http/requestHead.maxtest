@@ -1,0 +1,21 @@
+test 'Host requires a nonempty name or IP literal and a port in range'
+	var fields = HeadFields.create()
+	for host in ["x", "x:", "exa%41mple.com", "example:0", "example:00065535", "[::1]:8080", "[1:2:3:4:5:6:7:8]:65535", "[::]", "[::ffff:127.0.0.1]", "[1:2:3:4:5:6:192.0.2.1]", "[v1.fe80::a+en1]", "[Vf.a:b]"] 'valid'
+		checkHost(host, accepted: true, fields: fields)
+	end 'valid'
+	for host in ["", "x/admin?", "x#frag", "user@x", "a b", ":80", "example:65536", "127.0.0.1:99999", "127.0.0.1:8x", "[::1]:-1", "exa%4G", "[v1.]", "[::1", "[::1]x", "[12345::]", "[1:2:3:4:5:6:7]", "[1:2:3:4:5:6:7:8:9]", "[1::2::3]", "[1:2:3:4:5:6:7::8]", "[::ffff:256.0.2.1]", "[::ffff:192.00.2.1]"] 'invalid'
+		checkHost(host, accepted: false, fields: fields)
+	end 'invalid'
+end 'Host requires a nonempty name or IP literal and a port in range'
+
+function checkHost(host String, accepted bool, mutates fields HeadFields)
+	let request = "GET / HTTP/1.1\r\nHost: {host}\r\n\r\n".toByteArray()
+	let size = request.count()
+	let result = parseRequestHead(request, from: 0, maxHead: size, maxLine: size, maxFields: 1, fields: fields)
+	let correct = match result 'parse'
+		parsed(head, through) gives accepted and through == size and head.target() == "/"
+		refused(status) gives not accepted and status.number() == StatusCode.badRequest.number()
+		needsMore panic("incomplete request for Host: {host}")
+	end 'parse'
+	if not correct then panic("unexpected parse for Host: {host}")
+end 'checkHost'

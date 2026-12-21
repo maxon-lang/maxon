@@ -45,7 +45,7 @@ WORK="$HERE/.refcount-race"
 
 require_compiler
 
-mkdir -p "$WORK"
+require_work_dir
 echo "compiler: $MAXON"
 echo "reps:     $REPS per processor count"
 echo

@@ -343,7 +343,7 @@ SEGV_EXIT=139
 require_compiler
 
 rm -rf "$WORK"
-mkdir -p "$WORK"
+require_work_dir
 echo "compiler: $MAXON"
 echo "procs:    $PROCS_LIST"
 echo

@@ -40,7 +40,7 @@ hdr()  { echo; echo "== $1 =="; }
 # ----------------------------------------------------------------------------
 require_compiler
 
-mkdir -p "$WORK"
+require_work_dir
 rm -f "$WORK"/*torture"$MAXON_EXE_EXT" "$WORK"/*-ds"$MAXON_EXE_EXT" "$WORK"/*.mxdbg
 
 echo "compiler: $MAXON"

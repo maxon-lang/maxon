@@ -1,8 +1,8 @@
 // The server's request parser: it reads a request's head in place over the bytes that have come, once, with no split into
 // lines and no copy per field. A field is a range of the head's bytes, its name matched case-insensitively against the bytes
 // themselves; the fields the connection acts on (Content-Length, Transfer-Encoding, Connection, Expect, Host) are found as
-// they are read. The only strings made are those the handler is handed: the head's bytes are kept as one array, and a target
-// or a field's value becomes a String when it is asked for.
+// they are read. The head's bytes are kept as one array. A Host beyond a plain name goes through the URL parser;
+// other fields and the target become strings only when asked for.
 //
 // It is strict where looseness lets two parsers read one message two ways (RFC 9112 §6.3, §11.2): a line ends with CRLF, and a
 // bare CR or LF is a 400; a field line that starts with whitespace (obs-fold) is a 400; a name holds token bytes only and runs
@@ -27,6 +27,8 @@ let Asterisk = 42 as Byte
 
 let Dot = 46 as Byte
 
+let Hyphen = 45 as Byte
+
 let DigitZero = 48 as Byte
 
 let DigitNine = 57 as Byte
@@ -49,8 +51,6 @@ let MostLengthDigits = 15 as Count
 // The longest method a request may name, twice the longest registered (UPDATEREDIRECTREF): a longer one is a 400 as soon as
 // its bytes have come, never a 431, since it is no head that the caps are for (RFC 9112 §3).
 let MostMethodBytes = 34 as Count
-
-let Percent = 37 as Byte
 
 // A head's fields, FieldWords words each.
 typealias FieldRanges = Array with Count
@@ -545,17 +545,23 @@ end 'noteCodings'
 // whitespace, and not empty, since an authority-form target, whose Host alone may be empty, is not served.
 function noteHost(mutates facts FieldFacts, bytes ByteArray, start Count, upTo Count)
 	facts.hosts = try facts.hosts + 1 otherwise panic("out of range")
-	if upTo == start 'empty'
-		facts.badHost = true
-		return
-	end 'empty'
-	for i in start upto upTo 'each'
-		if not isHostByte(try bytes.get(i) otherwise panic("bytes: index out of range")) 'other'
-			facts.badHost = true
-			return
-		end 'other'
-	end 'each'
+	if not validHost(bytes, start: start, upTo: upTo) then facts.badHost = true
 end 'noteHost'
+
+// A comma is a URI sub-delimiter but would make Host a list. Keep plain names on the head's bytes.
+function validHost(bytes ByteArray, start Count, upTo Count) returns bool
+	if start == upTo then return false
+	var plain = true
+	for i in start upto upTo 'each'
+		let b = try bytes.get(i) otherwise panic("Host lies in the head")
+		if b == Comma or b >= DeleteByte then return false
+		if not isLetterDigitDotOrHyphen(b) then plain = false
+	end 'each'
+	if plain then return true
+	let authority = String.from(try bytes.slice(start as ElementIndex, endIndex: upTo as ElementIndex) otherwise panic("Host lies in the head"))
+	let parsed = try urlsyntax.urlHostAuthorityOf(authority) otherwise return false
+	return not parsed.host.isEmpty()
+end 'validHost'
 
 // noteLength reads a Content-Length: one or more digits and nothing else (RFC 9110 §8.6); a list of lengths is malformed.
 function noteLength(mutates facts FieldFacts, bytes ByteArray, start Count, upTo Count)
@@ -647,24 +653,20 @@ end 'isWhitespace'
 
 // isTokenByte is whether a byte may be in a token (RFC 9110 §5.6.2): a letter, a digit, or one of !#$%&'*+-.^_`|~.
 function isTokenByte(b Byte) returns bool
-	if (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or isDigit(b) then return true
-	return b == 33 or (b >= 35 and b <= 39) or b == 42 or b == 43 or b == 45 or b == 46 or b == 94 or b == 95 or b == 96 or b == 124 or b == 126
+	if isLetterDigitDotOrHyphen(b) then return true
+	return b == 33 or (b >= 35 and b <= 39) or b == 42 or b == 43 or b == 94 or b == 95 or b == 96 or b == 124 or b == 126
 end 'isTokenByte'
-
-// isHostByte is whether a byte may be in a Host's value: an unreserved byte, a percent of an escape, a sub-delimiter but the
-// comma, which would make it a list, the colon of a port, and the brackets of an IP literal (RFC 3986 §3.2.2). An at sign
-// (userinfo), a slash (a path) and whitespace are not.
-function isHostByte(b Byte) returns bool
-	if (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or isDigit(b) then return true
-	return b == 45 or b == Dot or b == 95 or b == 126 or b == Percent or b == 33 or b == 36 or (b >= 38 and b <= 43) or b == 59 or b == 61 or b == Colon or b == 91 or b == 93
-end 'isHostByte'
 
 // isTargetByte is whether a byte may be in a request target: a visible ASCII byte.
 function isTargetByte(b Byte) returns bool
 	return b > Space and b < DeleteByte
 end 'isTargetByte'
 
+function isLetterDigitDotOrHyphen(b Byte) returns bool
+	return urlsyntax.urlIsAlpha(b) or isDigit(b) or b == Dot or b == Hyphen
+end 'isLetterDigitDotOrHyphen'
+
 // isSchemeByte is whether a byte may be in a URI scheme: a letter, a digit, '+', '-' or '.'.
 function isSchemeByte(b Byte) returns bool
-	return (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or isDigit(b) or b == 43 or b == 45 or b == Dot
+	return isLetterDigitDotOrHyphen(b) or b == 43
 end 'isSchemeByte'

@@ -1029,6 +1029,11 @@ where any of it came with the head, however the reads split what came. The targe
 the handler as it was sent, in `exchange.request.target()`; an absolute-form target and the `Host` are each handed as sent.
 Up to four empty lines ahead of the request line are skipped. Header lines follow [Header parsing](#header-parsing).
 
+HTTP/1.1 requires exactly one `Host` field. HTTP/1.0 permits it to be absent. The value must contain a nonempty
+host name, an IPv4 address or a bracketed IPv6 or IPvFuture literal. An optional port follows a colon and may be
+empty or a decimal number from 0 to 65535, as in `Host: [::1]:8080`. If `Host` is missing when required, repeated
+or malformed, the server answers `400 Bad Request` before calling the handler.
+
 ### RequestHead
 
 A request's head, over its bytes: the handler reads it from `exchange.request`.

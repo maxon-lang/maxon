@@ -15,6 +15,9 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- The HTTP server returns `400 Bad Request` before calling the handler for a malformed `Host` field, including
+  an invalid IP literal, an incomplete percent escape or a port outside the range 0 to 65535.
+  Fix: send a nonempty host, put IPv6 addresses in brackets and use decimal digits for the port, as in `Host: [::1]:8080`.
 - A call, a value or a bound that meets a type which the conformances a module sees give two bindings of one interface
   (`Left with String` from one module, `Right with Integer` from another, both reaching `Base`) no longer takes the binding of the
   first module visited. A call that infers an associated type from such an argument alone (`pick(t)` over
