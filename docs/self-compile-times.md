@@ -1090,6 +1090,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-20 | 9dc19d7e | A model run on a Windows host gets the host's search path as a Linux program reads it | 307069 | 3464 | 3536 | 3625 | 13248812 | 1268.0 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1722 | 86749 | 5.4 | 8.1 | 1.3 | 6221 | 1.5 |
 | 2026-12-21 | 0dc22619 | A binding two modules' conformances give is chosen by the program or refused | 307347 | 7121 | 7056 | 7679 | 13665468 | 1218.3 | — | cloud x64-linux |  | 3704 | 86806 | 11.7 | 20.5 | 2.0 | 15062 | 4.2 |
 | 2026-12-21 | d7bd40e7 | A bound on a static's call agrees with a binding its type's parameters fix | 307348 | 6545 | 7242 | 6670 | 13665468 | 1221.1 | — | cloud x64-linux |  | 3351 | 86806 | 14.7 | 17.2 | 1.2 | 14533 | 10.6 |
+| 2026-12-21 | eac78cd6 | An extension target is int or a type's name, and takes no with | 307595 | 6375 | 6877 | 6289 | 13675132 | 1218.0 | — | cloud x64-linux |  | 2965 | 86808 | 2.1 | 6.4 | 1.1 | 14791 | 7.7 |
 
 ## Growth with the size of a program
 
@@ -1338,6 +1339,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-20 | 9dc19d7e | joyces-macbook-pro.local arm64-macos | 6 | 69012247 | 10368.9 | 5643 | 1133.4 | 2.026 | 2.21 | 1.92 | — | 51134452 | 2.032 |
 | 2026-12-21 | 0dc22619 | cloud x64-linux | 6 | 69309740 | 10326.8 | 11697 | 1124.8 | 2.025 | 1.65 | 1.73 | — | 51166589 | 2.032 |
 | 2026-12-21 | d7bd40e7 | cloud x64-linux | 6 | 69309740 | 10326.8 | 11959 | 1124.8 | 2.025 | 2.69 | 2.02 | — | 51166589 | 2.032 |
+| 2026-12-21 | eac78cd6 | cloud x64-linux | 6 | 69308872 | 10326.7 | 10792 | 1126.4 | 2.025 | 2.33 | 1.95 | — | 51166293 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
