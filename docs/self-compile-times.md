@@ -1091,6 +1091,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-20 | b773f05d | A run of the machine model holds at most 512 MiB, and past it ends as a memory gap | 307659 | 4106 | 4310 | 4342 | 13273004 | 1265.9 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1934 | 86751 | 1.8 | 8.1 | 1.9 | 7474 | 3.1 |
 | 2026-12-20 | 6efd4889 | A run of tests removes its scratch directory only once the build cache in it is written | 307985 | 4778 | 5146 | 5295 | 13671076 | 1261.4 | 1315.5 | desky x64-windows |  | 2843 | 86808 | 3.6 | 6.8 | 0.3 | 11167 | 2.6 |
 | 2026-12-20 | a633ae18 | The debugger runs on x64 and arm64 Linux through ptrace | 308949 | 4431 | 4529 | 4625 | 13406380 | 1274.2 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1908 | 86942 | 4.8 | 4.2 | 1.6 | 7532 | 2.1 |
+| 2026-12-20 | 51c1a847 | A green thread in a blocking call holds off the end of a counted program | 309038 | 4597 | 5003 | 5047 | 13793892 | 1266.9 | 1320.5 | desky x64-windows |  | 2750 | 87354 | 5.3 | 2.8 | 1.8 | 11341 | 8.7 |
 | 2026-12-21 | 0dc22619 | A binding two modules' conformances give is chosen by the program or refused | 307347 | 7121 | 7056 | 7679 | 13665468 | 1218.3 | — | cloud x64-linux |  | 3704 | 86806 | 11.7 | 20.5 | 2.0 | 15062 | 4.2 |
 | 2026-12-21 | d7bd40e7 | A bound on a static's call agrees with a binding its type's parameters fix | 307348 | 6545 | 7242 | 6670 | 13665468 | 1221.1 | — | cloud x64-linux |  | 3351 | 86806 | 14.7 | 17.2 | 1.2 | 14533 | 10.6 |
 | 2026-12-21 | eac78cd6 | An extension target is int or a type's name, and takes no with | 307595 | 6375 | 6877 | 6289 | 13675132 | 1218.0 | — | cloud x64-linux |  | 2965 | 86808 | 2.1 | 6.4 | 1.1 | 14791 | 7.7 |
@@ -1346,6 +1347,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-20 | b773f05d | joyces-macbook-pro.local arm64-macos | 6 | 69044764 | 10367.0 | 5859 | 1131.4 | 2.026 | 2.20 | 1.91 | — | 51167536 | 2.032 |
 | 2026-12-20 | 6efd4889 | desky x64-windows | 6 | 69430826 | 10349.5 | 9625 | 1123.7 | 2.025 | 1.97 | 1.86 | — | 51172910 | 2.032 |
 | 2026-12-20 | a633ae18 | joyces-macbook-pro.local arm64-macos | 6 | 69052053 | 10370.1 | 5862 | 1132.2 | 2.026 | 2.19 | 1.90 | — | 51167652 | 2.032 |
+| 2026-12-20 | 51c1a847 | desky x64-windows | 6 | 69462762 | 10342.1 | 9250 | 1120.2 | 2.025 | 2.35 | 1.94 | — | 51169658 | 2.032 |
 | 2026-12-21 | 0dc22619 | cloud x64-linux | 6 | 69309740 | 10326.8 | 11697 | 1124.8 | 2.025 | 1.65 | 1.73 | — | 51166589 | 2.032 |
 | 2026-12-21 | d7bd40e7 | cloud x64-linux | 6 | 69309740 | 10326.8 | 11959 | 1124.8 | 2.025 | 2.69 | 2.02 | — | 51166589 | 2.032 |
 | 2026-12-21 | eac78cd6 | cloud x64-linux | 6 | 69308872 | 10326.7 | 10792 | 1126.4 | 2.025 | 2.33 | 1.95 | — | 51166293 | 2.032 |
