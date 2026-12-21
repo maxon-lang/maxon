@@ -63,8 +63,7 @@ typealias Integer = int(i64.min to i64.max)
 
 extension int
 	function doubled() returns Integer
-		let own = self
-		let value = try own as Integer otherwise panic("out of range")
+		let value = try self as Integer otherwise panic("out of range")
 		return try value * 2 otherwise panic("overflow")
 	end 'doubled'
 end 'int'
@@ -130,8 +129,7 @@ typealias Integer = int(i64.min to i64.max)
 
 extension int
 	function twin() returns Self
-		let own = self
-		let value = try own as Integer otherwise panic("out of range")
+		let value = try self as Integer otherwise panic("out of range")
 		let next = try value + 1 otherwise panic("overflow")
 		return try next as Self otherwise panic("out of range")
 	end 'twin'
@@ -152,8 +150,7 @@ typealias Integer = int(i64.min to i64.max)
 
 extension int
 	function plus(other Self) returns Integer
-		let own = self
-		let left = try own as Integer otherwise panic("out of range")
+		let left = try self as Integer otherwise panic("out of range")
 		let right = try other as Integer otherwise panic("out of range")
 		return try left + right otherwise panic("overflow")
 	end 'plus'

@@ -935,8 +935,7 @@ typealias Integer = int(i64.min to i64.max)
 
 extension int
 	function doubled() returns Integer
-		let own = self
-		let value = try own as Integer otherwise panic("out of range")
+		let value = try self as Integer otherwise panic("out of range")
 		return try value * 2 otherwise panic("overflow")
 	end 'doubled'
 end 'int'
