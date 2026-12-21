@@ -1,6 +1,6 @@
 // The library's Wsl writes the line (the corpus case of Wsl's command lines holds its quoting); the runner starts every x64 Linux
-// executable through it, as a Maxon program, in the launcher's deadline form with the run's token, deadline and dump grace; wsl.exe's
-// own run has the transport's backstop past them.
+// executable through it, as a Maxon program, in the launcher's deadline form with the run's token, deadline and dump grace, after the
+// trap that frames the shell's refusal; wsl.exe's own run has the transport's backstop past them.
 test 'wsl runs the program through its launcher in one shell command line'
 	let launch = runnerLaunch(TargetRunner.wsl, exe: "C:\\Dev\\out dir\\prog.exe", arguments: quotedWords(), token: "42-7", deadlineMs: 10000)
 	let got = launch.arguments.clone()
@@ -8,7 +8,7 @@ test 'wsl runs the program through its launcher in one shell command line'
 	wanted.push("--exec")
 	wanted.push("/bin/sh")
 	wanted.push("-c")
-	wanted.push("exec '/mnt/c/Dev/out dir/prog.exe' \"$(printf '\\001maxon-launch-deadline')\" '42-7' 10000 60000 '/mnt/c/Dev/out dir/prog.exe' '' 'a b' 'it'\\''s' '$x' '\\'")
+	wanted.push("trap 'printf '\\''@@maxon-spec@@!start-failed status %s\\t%s\\n'\\'' \"$?\" '\\''42-7'\\'' >&2' EXIT; exec '/mnt/c/Dev/out dir/prog.exe' \"$(printf '\\001maxon-launch-deadline')\" '42-7' 10000 60000 '/mnt/c/Dev/out dir/prog.exe' '' 'a b' 'it'\\''s' '$x' '\\'")
 	if got.count() != wanted.count() then panic("runners: wsl is started with {got.count()} arguments when it should be {wanted.count()}")
 	for i in 0 upto wanted.count() 'arguments'
 		if got.get(i) != wanted.get(i) then panic("runners: argument {i} of wsl is {got.get(i)} when it should be {wanted.get(i)}")
@@ -318,6 +318,97 @@ test 'a fed Linux program parked at its deadline is reported through WSL with th
 	let report = timedOutOf(run, what: "the fed parked Linux program")
 	requireDump(report, route: "through WSL with a fed standard input")
 end 'a fed Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
+
+// notStartedReason is why a run that must not have started did not: the run of what ended some other way is a fault of the test's.
+function notStartedReason(consumes run ExecutableRun, what String) returns String
+	return match consumes run 'run'
+		ran(out) gives panic("runners: {what} ran, exit {target.exitCodeOf(out.status)}, where its start was refused: {out.stdout}{out.stderr}")
+		leftRunning(_, running) gives panic("runners: {what} left {running.joined(separator: ", ")} running")
+		cannotStart(reason) gives reason
+		timedOut(report) gives panic("runners: {what} outlived its deadline: {report}")
+	end 'run'
+end 'notStartedReason'
+
+// exitCodeOfRan is the exit code of a run of what that ended by itself, which it must have.
+function exitCodeOfRan(consumes run ExecutableRun, what String) returns ExitCode
+	return match consumes run 'run'
+		ran(out) gives target.exitCodeOf(out.status)
+		leftRunning(_, running) gives panic("runners: {what} left {running.joined(separator: ", ")} running")
+		cannotStart(reason) gives panic("runners: {what} is reported as not started: {reason}")
+		timedOut(report) gives panic("runners: {what} outlived its deadline: {report}")
+	end 'run'
+end 'exitCodeOfRan'
+
+// exitsBySource is the program that ends as `code` says by itself.
+function exitsBySource(code ExitCode) returns String
+	return "function main() returns ExitCode\n\treturn {code}\nend 'main'\n"
+end 'exitsBySource'
+
+// Whatever runs a Linux executable that the host refuses to start, the run is one that did not start, which names the refusal as a
+// native start does: through WSL its shell's exec reports it and its launcher's second exec does, with the token of the run, and
+// a program that exits 126 or 127 by itself is a program that ran.
+test 'a Linux executable that cannot be started is reported as not started, and one that exits 126 or 127 is not'
+	let host = linuxHost()
+	if not host.isSome() then return
+	let linux = host.unwrap()
+	var made = TestDirectory.make(runnerUse, of: "unstartable")
+	let absent = FilePath.joinedSpelling(made.path, name: "absent")
+	let absentReason = notStartedReason(runExecutable(absent, runner: linux.runner, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none), what: "the executable that names nothing")
+	if absentReason != "SubprocessError.executableNotFound: the system found no such program" then panic("runners: the start of an executable that names nothing is refused as: {absentReason}")
+	let directoryReason = notStartedReason(runExecutable(made.path, runner: linux.runner, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none), what: "the directory that is no executable")
+	if not directoryReason.startsWith("SubprocessError.spawnFailed: the system refused to start the program (") then panic("runners: the start of a directory is refused as: {directoryReason}")
+	for code in [126 as ExitCode, 127 as ExitCode] 'codes'
+		let ended = exitCodeOfRan(runOnce("exits-{code}", source: exitsBySource(code), deadlineMs: table.toolDeadlineMs, what: "the program that exits {code}", target: linux.target, runner: linux.runner), what: "the program that exits {code}")
+		if ended != code then panic("runners: the program that exits {code} ended with exit {ended}")
+	end 'codes'
+	made.ended()
+end 'a Linux executable that cannot be started is reported as not started, and one that exits 126 or 127 is not'
+
+// wslToken is the token of the runs that the test of WSL's refusals reads frames of.
+let wslToken = "42-7"
+
+// startOf is what a run of wsl.exe that ended as status, having written stderr, says of its program's start.
+function startOf(stderr String, status TerminationStatus) returns Option with String
+	return wslRefusedStart(Wsl.leftRunning(stderr, token: wslToken), status: status)
+end 'startOf'
+
+// requireStart holds what a run says of its program's start to wanted, the reason it was refused for, or none for a program that ran.
+function requireStart(got Option with String, wanted Option with String, what String)
+	let gotText = got.clone().unwrap() if got.isSome() else "no refusal"
+	let wantedText = wanted.clone().unwrap() if wanted.isSome() else "no refusal"
+	if got.isSome() != wanted.isSome() or gotText != wantedText then panic("runners: {what} gives {gotText} where it should give {wantedText}")
+end 'requireStart'
+
+// shellRefusal is the standard error of a run whose shell refused the start with message and then framed it as status.
+function shellRefusal(message String, status ExitCode) returns String
+	return "{message}@@maxon-spec@@!start-failed status {status}\t{wslToken}\n"
+end 'shellRefusal'
+
+// launcherRefusal is the standard error of a run whose launcher refused the start with errno, as it frames it with token.
+function launcherRefusal(errno Count, token String) returns String
+	return "maxon-launch: cannot execute /x: errno {errno}\n@@maxon-spec@@!start-failed errno {errno}\t{token}\n"
+end 'launcherRefusal'
+
+// A start that the shell or the launcher of a run through WSL refused is told from a program that exits 126 or 127 by itself by
+// their frames alone, which carry the run's token; the reason is the native start's where the same fact is known, and wsl.exe's own
+// failure is told by an exit code that no Linux program has.
+test 'a start that WSL refuses is told from a program that exits 126 or 127 by the frames of its refusal'
+	let denied = "/bin/sh: 1: exec: /x: Permission denied\n"
+	requireStart(startOf(shellRefusal(denied, status: 126), status: TerminationStatus.exited(126)), wanted: Option.some(spawnFailedReason("the shell's exec exited 126: {denied.trim()}")), what: "the shell's refusal of 126")
+	requireStart(startOf(shellRefusal("/bin/sh: 1: exec: /x: not found\n", status: 127), status: TerminationStatus.exited(127)), wanted: Option.some(executableNotFoundReason.clone()), what: "the shell's refusal of 127")
+	let errnos = [2 as Count, 20 as Count, 13 as Count, 26 as Count]
+	let reasons = [executableNotFoundReason.clone(), executableNotFoundReason.clone(), spawnFailedReason("os error 13"), busyReason.clone()]
+	for i in 0 upto errnos.count() 'errnos'
+		let errno = errnos.get(i)
+		requireStart(startOf(launcherRefusal(errno, token: wslToken), status: TerminationStatus.exited(126)), wanted: Option.some(reasons.get(i).clone()), what: "the launcher's refusal with errno {errno}")
+	end 'errnos'
+	requireStart(startOf(launcherRefusal(2, token: "another"), status: TerminationStatus.exited(127)), wanted: Option.none, what: "a frame of another run")
+	requireStart(startOf(denied, status: TerminationStatus.exited(126)), wanted: Option.none, what: "a program that wrote the shell's message and exited 126")
+	requireStart(startOf("", status: TerminationStatus.exited(127)), wanted: Option.none, what: "a program that exited 127")
+	requireStart(startOf("", status: TerminationStatus.exited(255)), wanted: Option.none, what: "a program that exited 255")
+	requireStart(startOf("", status: TerminationStatus.signalled(9)), wanted: Option.none, what: "a program that was killed")
+	requireStart(startOf("", status: TerminationStatus.exited(4294967295)), wanted: Option.some(spawnFailedReason("wsl.exe failed with exit 4294967295, which is past any exit status of a Linux program: run wsl.exe for its message")), what: "wsl.exe's own failure")
+end 'a start that WSL refuses is told from a program that exits 126 or 127 by the frames of its refusal'
 
 // mapOrderSource prints the keys of a map in its order, which the hash seed decides.
 let mapOrderSource = "typealias Counts = Map with String, Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create()\n\tfor i in 0 upto 16 'fill'\n\t\tcounts.upsert(\"key\{i\}\", value: i)\n\tend 'fill'\n\tfor (key, value) in counts 'walk'\n\t\tprint(\"\{key\}\\n\")\n\tend 'walk'\n\treturn 0\nend 'main'\n"

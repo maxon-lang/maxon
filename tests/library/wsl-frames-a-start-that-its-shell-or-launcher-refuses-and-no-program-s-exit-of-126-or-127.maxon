@@ -1,0 +1,88 @@
+// A Maxon program that WSL starts is started by the distribution's shell, which executes the program's launcher, which executes the
+// program, and each can refuse. The refusal is framed with the run's token, `Wsl.leftRunning` reads it as `startFailure`, and it is
+// the only thing that does: the shell's exit status is 126 or 127 for it and a program may exit 126 or 127 as well, so the status
+// says nothing of whether the program ran. The case runs on Linux the line that `Wsl.maxonRun` gives `wsl.exe`, with its own path
+// in place of the Windows one where the program's launcher is executed, and a path of each case's in place of the program's.
+// unsupported-targets: x64-windows, arm64-macos
+// native-only: foreignProgram
+//> shell refuses a path that names nothing: shell refused 127, exit 127, message true, frame taken out true
+//> shell refuses a directory: shell refused 126, exit 126, message true, frame taken out true
+//> launcher finds no program: launcher refused errno 2, exit 127, message true, frame taken out true
+//> launcher refuses a directory: launcher refused errno 13, exit 126, message true, frame taken out true
+//> program that exits 126: none, exit 126, message false, frame taken out true
+//> program that exits 127: none, exit 127, message false, frame taken out true
+//> a frame of another token: none, exit 127, message true, frame taken out false
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let startToken = "start-4242"
+
+let placeholderPath = "C:\\maxon-placeholder"
+
+let placeholderWord = "'/mnt/c/maxon-placeholder'"
+
+let exits126 = "exit126"
+
+let exits127 = "exit127"
+
+let absentPath = "/maxon-absent-program"
+
+let directoryPath = "/"
+
+let framePrefix = "@@maxon-spec@@!start-failed"
+
+let launcherMessage = "maxon-launch: cannot execute"
+
+// launchArguments is what /bin/sh is given to run the line that wsl.exe runs for a program, with `launcher` in place of the path
+// that the shell executes, and `program` in place of the path that the launcher executes, and the token the line frames with.
+function launchArguments(launcher String, program String, token String, mode StringArray) returns StringArray
+	let run = try Wsl.maxonRun(placeholderPath, arguments: mode, token: token, ends: WslLauncherEnds.atHangup) otherwise panic("the placeholder has a drive")
+	let line = try run.arguments.get(3) otherwise panic("wsl.exe's arguments end with the shell's line")
+	let parts = line.split(placeholderWord)
+	if parts.count() != 3 then panic("the line holds the program's path in {parts.count()} parts")
+	return ["-c", "{parts.get(0)}'{launcher}'{parts.get(1)}'{program}'{parts.get(2)}"]
+end 'launchArguments'
+
+// shown says what the run of the line left, in the order of the case's expectation.
+function shown(found WslLeftRunning, status TerminationStatus) returns String
+	let startFailure = match found.startFailure 'startFailure'
+		some(failure) gives match failure 'failure'
+			shellRefused(shellStatus) gives "shell refused {shellStatus}"
+			launcherRefused(errno) gives "launcher refused errno {errno}"
+		end 'failure'
+		none gives "none"
+	end 'startFailure'
+	let code = match status 'status'
+		exited(exitCode) gives "{exitCode}"
+		signalled(signal) gives "signal {signal}"
+	end 'status'
+	let message = found.stderr.contains("not found") or found.stderr.contains("Permission denied") or found.stderr.contains(launcherMessage)
+	return "{startFailure}, exit {code}, message {message}, frame taken out {not found.stderr.contains(framePrefix)}"
+end 'shown'
+
+function ran(arguments StringArray, token String) returns String
+	var config = Configuration.create(Executable.path(try FilePath.from("/bin/sh") otherwise panic("a path")), deadline: childRunDeadlineMs)
+	config.arguments = arguments.clone()
+	let ended = try config.run() otherwise panic("the shell's run threw")
+	return shown(Wsl.leftRunning(ended.stderr, token: token), status: ended.status)
+end 'ran'
+
+function main() returns ExitCode
+	let path = try Process.executablePath() otherwise return 2
+	let args = CommandLine.args()
+	if args.count() > 1 'role'
+		let mode = args.get(1)
+		if mode == exits126 then return 126
+		if mode == exits127 then return 127
+		return 9
+	end 'role'
+	let me = path.path
+	print("shell refuses a path that names nothing: {ran(launchArguments(absentPath, program: absentPath, token: startToken, mode: StringArray.create(0)), token: startToken)}\n")
+	print("shell refuses a directory: {ran(launchArguments(directoryPath, program: directoryPath, token: startToken, mode: StringArray.create(0)), token: startToken)}\n")
+	print("launcher finds no program: {ran(launchArguments(me, program: absentPath, token: startToken, mode: StringArray.create(0)), token: startToken)}\n")
+	print("launcher refuses a directory: {ran(launchArguments(me, program: directoryPath, token: startToken, mode: StringArray.create(0)), token: startToken)}\n")
+	print("program that exits 126: {ran(launchArguments(me, program: me, token: startToken, mode: [exits126]), token: startToken)}\n")
+	print("program that exits 127: {ran(launchArguments(me, program: me, token: startToken, mode: [exits127]), token: startToken)}\n")
+	print("a frame of another token: {ran(launchArguments(me, program: absentPath, token: startToken, mode: StringArray.create(0)), token: "another")}\n")
+	return 0
+end 'main'

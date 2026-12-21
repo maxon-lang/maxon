@@ -21,7 +21,8 @@
 // ended, with the token, to the program's error stream, which it keeps for that: the library's Wsl.leftRunning takes them out. Its
 // deadline form does that too and holds the run's deadline, counted from the program's start inside Linux, where WSL's own start
 // and end of its session count for nothing: at the deadline it asks the program for its dump, ends the whole tree and writes a
-// frame of the deadline with the token. The
+// frame of the deadline with the token. A launcher that cannot execute its program frames the errno with the token too, in any form,
+// which is how the library tells it from a program that exited 126 or 127 itself. The
 // marker's last form is the asker of a launcher route (subprocess.maxon, routeAnswered): given a launcher's token and a verb, it
 // finds that launcher and either sends it SIGQUIT or ends the tree below it, which a run's end needs of a program that
 // runs where the Windows run's own process, wsl.exe, reaches neither.
@@ -179,6 +180,12 @@
 	let launchFailedErrno = ": errno "
 
 	let launchFailedEnd = "\n"
+
+	// launchFailedReport is the line of the frame that a launcher that could not execute its program writes (the library's
+	// wslLauncherRefusedFrame), a decimal errno after it, and launchFailedReportBytes the room of the line.
+	let launchFailedReport = "start-failed errno "
+
+	let launchFailedReportBytes = 64 as Count
 
 	// wordDigitsBytes is the room of the decimal digits of a word.
 	let wordDigitsBytes = 20 as Count
@@ -575,7 +582,7 @@
 	// blocked in itself alone, gives up every fd it holds of the program's but the signalfd, and the program's error stream where the
 	// ending form keeps it, and serves the program (launchLoop), until the deadline that the deadline form was given, counted from the
 	// program's start. A program that did not execute ends it as a shell's exec does, with the path named on the error stream it was
-	// given.
+	// given and the errno framed with the token (launchFailed).
 	function serveLaunch(ending bool, deadlined bool)
 		let programIndex = deadlineLaunchProgramIndex if deadlined else launchProgramIndex
 		if startWord(0) <= programIndex then refuse(launcherRefusedMessage)
@@ -586,17 +593,18 @@
 			if not decimalRead(startWord(1 + launchGraceIndex), valueAddress: __Raw.addressOf(graceMs)) then refuse(launcherRefusedMessage)
 		end 'deadline'
 		let path = startWord(1 + programIndex)
+		let token = startWord(1 + launchTokenIndex)
 		let run = startedRecord(launcherName)
 		let signals = signalsRead(run, signals: everySignal, flags: linuxOpenCloseOnExec)
-		if failed(signals) then launchFailed(path, errno: errnoOf(signals), errors: stderrFd)
+		if failed(signals) then launchFailed(path, errno: errnoOf(signals), errors: stderrFd, token: token)
 		let untaken = takeStreams(run, given: ownStreams)
-		if failed(untaken) then launchFailed(path, errno: errnoOf(untaken), errors: stderrFd)
+		if failed(untaken) then launchFailed(path, errno: errnoOf(untaken), errors: stderrFd, token: token)
 		let program = startReaped(run, path: path, at: programIndex, kept: everySignal)
-		if failed(program) then launchFailed(path, errno: errnoOf(program), errors: childStream(run, stream: stderrFd))
+		if failed(program) then launchFailed(path, errno: errnoOf(program), errors: childStream(run, stream: stderrFd), token: token)
 		let deadline = boundAfter(monotonicNanos(), ms: deadlineMs) if deadlined else launchUnbounded
 		let errors = childStream(run, stream: stderrFd) if ending else noFd
 		quietOwnFds(run, relay: signals, program: errors)
-		launchLoop(run, program: program, signals: signals, errors: errors, token: startWord(1 + launchTokenIndex) if ending else noToken, deadline: deadline, graceMs: graceMs)
+		launchLoop(run, program: program, signals: signals, errors: errors, token: token if ending else noToken, deadline: deadline, graceMs: graceMs)
 	end 'serveLaunch'
 
 	// boundAfter is the monotonic clock's reading a count of milliseconds after another, or launchUnbounded for one past the end of the
@@ -752,9 +760,10 @@
 		return length
 	end 'cmdlinePath'
 
-	// launchFailed says on the fd of errors that the launcher could not execute the program at path, with the errno, and exits as a
-	// shell's exec does.
-	function launchFailed(path Count, errno Count, errors Count)
+	// launchFailed says on the fd of errors that the launcher could not execute the program at path, with the errno, and then frames
+	// the errno with the token (launchFailedReport), which is how the run's reader tells a program that did not start from one that
+	// exited 126 or 127 by itself; it exits as a shell's exec does.
+	function launchFailed(path Count, errno Count, errors Count, token Count)
 		let slot = __Raw.frameBuffer(slotBytes)
 		initSlot(slot, handle: errors)
 		writeText(slot, text: launchFailedPrefix)
@@ -762,6 +771,10 @@
 		writeText(slot, text: launchFailedErrno)
 		writeSlotDecimal(slot, n: errno)
 		writeText(slot, text: launchFailedEnd)
+		let report = __Raw.frameBuffer(launchFailedReportBytes)
+		let reportEnd = storeNextDecimal(report, offset: storeNextText(report, offset: 0, text: launchFailedReport), n: errno)
+		__Raw.storeByte(report, offset: reportEnd, value: lineFeedByte)
+		writeFramedLines(slot, report: report, length: __Raw.wrappingAdd(reportEnd, right: 1), token: token, tokenLength: cLength(token))
 		exitProcess(launchNotFoundExitCode if errno == linuxEnoent else launchUnexecutedExitCode)
 	end 'launchFailed'
 

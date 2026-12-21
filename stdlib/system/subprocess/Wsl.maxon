@@ -5,7 +5,8 @@ end 'WslError'
 
 /// How a Windows program runs a Linux program in WSL's default distribution: `wsl.exe --exec /bin/sh -c "exec <words>"`. The
 /// whole command line is one argument, a word of the shell each, since `wsl.exe` refuses an empty argument, and `exec` leaves no
-/// shell in the process tree. The Linux program gets the variables of the environment that `WSLENV` names.
+/// shell in the process tree. The Linux program gets the variables of the environment that `WSLENV` names. A Maxon program's line
+/// (`Wsl.maxonRun`) also holds an `EXIT` trap that frames the shell's refusal of the `exec`, which is all the trap ever runs.
 public type Wsl
 	/// The program that runs a Linux program in WSL: `wsl.exe`.
 	public static function executable() returns Executable
@@ -24,8 +25,9 @@ public type Wsl
 	/// `end` for the deadline of the Windows run and `endTree`: the program is sent SIGQUIT, or the whole tree below the launcher is
 	/// ended and the route's command waits for that end, where the Windows run's own process, `wsl.exe`, reaches neither; a launcher it
 	/// does not find, whose program has exited or has not started, makes the end complete and asks no dump. WSL's hangup
-	/// to the launcher, once `wsl.exe` has ended, ends the tree only as a backstop for a run that dies. Throws `WslError.noDrive`
-	/// for a path with no drive.
+	/// to the launcher, once `wsl.exe` has ended, ends the tree only as a backstop for a run that dies. A start that the shell or the
+	/// launcher refuses is framed with `token` whatever `ends` says (`WslStartFailure`), which `Wsl.leftRunning` reads. Throws
+	/// `WslError.noDrive` for a path with no drive.
 	public static function maxonRun(program String, arguments StringArray, token String, ends WslLauncherEnds) returns WslRun throws WslError
 		let path = wslPosixQuoted(try Wsl.path(program))
 		let quotedToken = wslPosixQuoted(token)
@@ -44,9 +46,9 @@ public type Wsl
 		var asking = StringArray.create(0)
 		asking.push(path)
 		asking.push(wslAskerMarker)
-		asking.push(quotedToken)
+		asking.push(quotedToken.clone())
 		asking.push(wslVerbParameter)
-		return WslRun.create(wslExecLine(words), route: LauncherRoute.create(Wsl.executable(), arguments: wslExecLine(asking)), transportDeadline: wslTransportDeadline(ends))
+		return WslRun.create(wslShellArguments(wslFramedExecCommand(words, quotedToken: quotedToken)), route: LauncherRoute.create(Wsl.executable(), arguments: wslShellArguments(wslExecCommand(asking))), transportDeadline: wslTransportDeadline(ends))
 	end 'maxonRun'
 
 	/// The arguments of `wsl.exe` that run a program of the distribution's own (`/bin/sh`, `cat`), found as the distribution's
@@ -58,20 +60,22 @@ public type Wsl
 		for argument in arguments 'arguments'
 			words.push(wslPosixQuoted(argument))
 		end 'arguments'
-		return wslExecLine(words)
+		return wslShellArguments(wslExecCommand(words))
 	end 'distributionProgram'
 
-	/// The standard error of a Maxon program that `maxonRun` ran with `WslLauncherEnds.atExit` or `atExitOrDeadline`, with the frames
-	/// of its launcher taken out: `stderr` is the rest, byte for byte what the program wrote, `left` the processes the launcher ended
-	/// once the program had ended, each its id and its name, and `timedOut` whether the launcher ended the program's tree at its
-	/// deadline. A frame is the end of a line, from its last `@@maxon-spec@@!` to a tab and the token; one that carries another token,
-	/// or none, is the program's own output and stays.
+	/// The standard error of a Maxon program that `maxonRun` ran, with the frames of its launcher and of its shell taken out:
+	/// `stderr` is the rest, byte for byte what the program wrote, `left` the processes the launcher ended once the program had ended
+	/// (`WslLauncherEnds.atExit` or `atExitOrDeadline`), each its id and its name, `timedOut` whether the launcher ended the program's
+	/// tree at its deadline, and `startFailure` why the program did not start (`WslStartFailure`), which any `ends` reports. A frame
+	/// is the end of a line, from its last `@@maxon-spec@@!` to a tab and the token; one that carries another token, or none, is the
+	/// program's own output and stays.
 	public static function leftRunning(stderr String, token String) returns WslLeftRunning
 		let frameEnd = "{wslFrameTokenSeparator}{token}"
 		let fixedLength = wslFramePrefix.byteLength() + frameEnd.byteLength()
 		var kept = ByteArray.create(0)
 		var report = ByteArray.create(0)
 		var timedOut = false
+		var startFailure = core.Option.none as core.Option with WslStartFailure
 		let length = stderr.byteLength()
 		var lineStart = 0 as Count
 		while lineStart < length 'lines'
@@ -88,9 +92,12 @@ public type Wsl
 				if frame.byteLength() >= fixedLength 'frame'
 					let nameStop = try frame.byteLength() - frameEnd.byteLength() otherwise panic("Wsl.leftRunning: a frame is longer than its end")
 					let body = frame.sliceBytes(wslFramePrefix.byteLength(), endPos: nameStop)
+					let refused = wslStartFailureOf(body)
 					if body == wslDeadlineFrame 'deadline'
 						timedOut = true
-					end 'deadline' else 'process'
+					end 'deadline' else if refused.isSome() 'refusal'
+						startFailure = refused.clone()
+					end 'refusal' else 'process'
 						report.append(body.toByteArray())
 						report.push(wslNewlineByte)
 					end 'process'
@@ -100,7 +107,7 @@ public type Wsl
 			kept.append(stderr.sliceBytes(lineStart, endPos: keptStop).toByteArray())
 			lineStart = next
 		end 'lines'
-		return WslLeftRunning.create(String.from(kept), left: process.descendantsInReport(report, from: 0, to: report.count()), timedOut: timedOut)
+		return WslLeftRunning.create(String.from(kept), left: process.descendantsInReport(report, from: 0, to: report.count()), timedOut: timedOut, startFailure: startFailure)
 	end 'leftRunning'
 
 	/// Whether this host runs Linux programs through WSL: it starts `/bin/true` in the default distribution
@@ -140,17 +147,29 @@ public type Wsl
 end 'Wsl'
 
 /// The standard error of a Maxon program whose tree WSL's launcher ended (`Wsl.leftRunning`): `stderr` without the frames, `left`,
-/// each process the launcher ended once the program had ended, and `timedOut`, whether the launcher ended the tree at the run's
-/// deadline (`WslLauncherEnds.atExitOrDeadline`).
+/// each process the launcher ended once the program had ended, `timedOut`, whether the launcher ended the tree at the run's
+/// deadline (`WslLauncherEnds.atExitOrDeadline`), and `startFailure`, why the program did not start where it did not.
 public type WslLeftRunning
 	public let stderr as String
 	public let left as process.DescendantProcessArray
 	public let timedOut as bool
+	public let startFailure as core.Option with WslStartFailure
 
-	public static function create(stderr String, consumes left process.DescendantProcessArray, timedOut bool) returns WslLeftRunning
-		return WslLeftRunning{stderr: stderr.clone(), left: left, timedOut: timedOut}
+	public static function create(stderr String, consumes left process.DescendantProcessArray, timedOut bool, startFailure core.Option with WslStartFailure) returns WslLeftRunning
+		return WslLeftRunning{stderr: stderr.clone(), left: left, timedOut: timedOut, startFailure: startFailure.clone()}
 	end 'create'
 end 'WslLeftRunning'
+
+/// Why a Maxon program that `Wsl.maxonRun` ran did not start, as the frame with the run's token that the refusal wrote says: a
+/// frame is written only by what refused the start, so a program that exits 126 or 127 itself is a program that ran.
+/// - `shellRefused(status)` — the distribution's shell could not execute the program's launcher, and exited with `status`: 127 where
+///   the path names nothing (ENOENT or ENOTDIR), 126 for any other refusal. The shell's message is in the standard error before the
+///   frame; the errno is not known.
+/// - `launcherRefused(errno)` — the launcher could not execute the program, with the `errno` of the system call that refused.
+public union WslStartFailure
+	shellRefused(status ExitInt)
+	launcherRefused(errno process.OsErrorCode)
+end 'WslStartFailure'
 
 /// A Maxon program's run through WSL (`Wsl.maxonRun`): the `arguments` of `wsl.exe` that start it, the `route` that a run
 /// takes with them, which reaches the program's Linux tree for the Windows run's deadline and `endTree`, and `transportDeadline`, the
@@ -259,6 +278,23 @@ let wslFramePrefix = "@@maxon-spec@@!"
 
 let wslFrameTokenSeparator = "\t"
 
+// wslPrintfTab is the escape of wslFrameTokenSeparator in the format of the shell's printf.
+let wslPrintfTab = "\\t"
+
+// wslLauncherRefusedFrame starts the body of the frame that a launcher which could not execute its program writes (runtime,
+// launchFailedReport), a decimal errno after it; wslShellRefusedFrame the body of the frame that the shell's trap writes, a decimal
+// exit status after it.
+let wslLauncherRefusedFrame = "start-failed errno "
+
+let wslShellRefusedFrame = "start-failed status "
+
+let wslShellTrap = "trap"
+
+// wslStandardErrorRedirect is the shell's redirection of a frame to the standard error, where every frame is written.
+let wslStandardErrorRedirect = ">&2"
+
+let wslShellExitCondition = "EXIT"
+
 let wslNewlineByte = 0x0A as Byte
 
 // WSL mounts each Windows drive under wslMountRoot, at its letter in lower case.
@@ -274,24 +310,71 @@ let wslLowestDriveByte = 0x61 as Byte
 
 let wslHighestDriveByte = 0x7A as Byte
 
+let wslDigitZero = 0x30 as Byte
+
+let wslDigitNine = 0x39 as Byte
+
+let wslDecimalBase = 10 as Count
+
 let wslSingleQuote = 0x27 as Byte
 
 // wslEscapedSingleQuote is a single quote inside a single-quoted word: the quote closed, an escaped one, the quote opened again.
 let wslEscapedSingleQuote = "'\\''"
 
-// wslExecLine is the arguments of wsl.exe that run the shell's words, the first the program, through one `exec` line.
-function wslExecLine(words StringArray) returns StringArray
-	var line = wslShellExec.clone()
+// wslExecCommand is the shell's `exec` of its words, the first the program.
+function wslExecCommand(words StringArray) returns String
+	var command = wslShellExec.clone()
 	for word in words 'words'
-		line = "{line} {word}"
+		command = "{command} {word}"
 	end 'words'
+	return command
+end 'wslExecCommand'
+
+// wslFramedExecCommand is wslExecCommand with an EXIT trap before the `exec`, which frames the shell's refusal of it: a shell that is
+// not replaced by the program exits, with the status of its refusal and after its own message, and runs the trap, where a program
+// that `exec` started has no trap of the shell's, so what runs it is the refusal and nothing else, and a program that exits 126 or
+// 127 by itself writes none. quotedToken is the run's token as one word of the shell, an argument of the trap's `printf` and no part
+// of its format, so that no byte of the token is read as one of the format's.
+function wslFramedExecCommand(words StringArray, quotedToken String) returns String
+	let trapped = wslPosixQuoted("printf '{wslFramePrefix}{wslShellRefusedFrame}%s{wslPrintfTab}%s\\n' \"$?\" {quotedToken} {wslStandardErrorRedirect}")
+	return "{wslShellTrap} {trapped} {wslShellExitCondition}; {wslExecCommand(words)}"
+end 'wslFramedExecCommand'
+
+// wslShellArguments is the arguments of wsl.exe that run a command line with the distribution's shell.
+function wslShellArguments(command String) returns StringArray
 	var arguments = StringArray.create(0)
 	arguments.push(wslExecFlag)
 	arguments.push(wslShell)
 	arguments.push(wslShellCommandFlag)
-	arguments.push(line)
+	arguments.push(command.clone())
 	return arguments
-end 'wslExecLine'
+end 'wslShellArguments'
+
+// wslStartFailureOf is the start failure that the body of a frame carrying the run's token says, or none for the body of any other
+// frame. A frame of a start failure that holds no number is a fault of what wrote it.
+function wslStartFailureOf(body String) returns core.Option with WslStartFailure
+	if body.startsWith(wslShellRefusedFrame) 'shell'
+		let status = wslFrameNumber(body.sliceBytes(wslShellRefusedFrame.byteLength(), endPos: body.byteLength()))
+		return core.Option.some(WslStartFailure.shellRefused(try status as ExitInt otherwise panic("Wsl.leftRunning: a shell's start failure holds an exit status past an exit code")))
+	end 'shell'
+	if body.startsWith(wslLauncherRefusedFrame) 'launcher'
+		let errno = wslFrameNumber(body.sliceBytes(wslLauncherRefusedFrame.byteLength(), endPos: body.byteLength()))
+		return core.Option.some(WslStartFailure.launcherRefused(try errno as process.OsErrorCode otherwise panic("Wsl.leftRunning: a launcher's start failure holds an errno past an os error code")))
+	end 'launcher'
+	return core.Option.none
+end 'wslStartFailureOf'
+
+// wslFrameNumber is the number that the decimal digits of a frame's body are, which hold at least one.
+function wslFrameNumber(digits String) returns Count
+	if digits.byteLength() == 0 then panic("Wsl.leftRunning: a start failure's frame holds no number")
+	var value = 0 as Count
+	for i in 0 upto digits.byteLength() 'digits'
+		let digit = digits.byteAt(i)
+		if digit < wslDigitZero or digit > wslDigitNine then panic("Wsl.leftRunning: a start failure's frame holds a byte that is no digit")
+		value = try value * wslDecimalBase + (digit as Count) - (wslDigitZero as Count) otherwise panic("Wsl.leftRunning: a start failure's frame holds a number past a word")
+	end 'digits'
+	return value
+end 'wslFrameNumber'
 
 // wslGraceMs is the dump grace that the launcher's deadline form is given.
 function wslGraceMs(dumpGrace WaitDeadline) returns Count

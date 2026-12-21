@@ -485,7 +485,8 @@ end 'runEndAsked'
 
 // exitedRun is the run of start whose program ended by itself: treeEnd is what the end of its tree at its exit did, and held what
 // held its output open past that end. Through WSL, the frames of what the launcher ended are taken out of its standard error into
-// the same list, and a program whose deadline its launcher framed outlived it.
+// the same list, and a program whose deadline its launcher framed outlived it. A start that WSL refused is judged before the status,
+// which is the shell's or the launcher's, not the program's (wslRefusedStart).
 function exitedRun(start RunStart, status TerminationStatus, stdout String, stderr String, treeEnd ExitTreeEnd, held ast.StringList) returns StartedRun
 	var left = ast.StringList.create(0)
 	var kept = stderr.clone()
@@ -495,6 +496,10 @@ function exitedRun(start RunStart, status TerminationStatus, stdout String, stde
 	end 'runner'
 	if throughWsl 'launched'
 		let launched = Wsl.leftRunning(stderr, token: start.token)
+		match wslRefusedStart(launched, status: status) 'refused'
+			some(reason) then return StartedRun.unstarted(reason.clone())
+			none then break
+		end 'refused'
 		if launched.timedOut then return StartedRun.outlived("", stdout: stdout.clone(), stderr: launched.stderr.clone())
 		pushProcesses(left, processes: launched.left)
 		kept = launched.stderr.clone()
@@ -509,6 +514,77 @@ function exitedRun(start RunStart, status TerminationStatus, stdout String, stde
 	end 'held'
 	return StartedRun.exited(status.clone(), stdout: stdout.clone(), stderr: kept, left: left)
 end 'exitedRun'
+
+// wslRefusedStart is why the run of wsl.exe that left launched ended with status started no program, or none where its program ran.
+// The shell's and the launcher's refusals are framed with the run's token (Wsl.maxonRun), so a program that itself exits 126 or 127 is
+// a program that ran. wsl.exe's own failures (no distribution, a Windows-side error) have no frame, and say so by a code past the
+// 8 bits of a Linux exit status, which it passes on for a program it ran.
+function wslRefusedStart(launched WslLeftRunning, status TerminationStatus) returns Option with String
+	#if bootstrap(false)
+		match launched.startFailure 'framed'
+			some(failure) then return Option.some(startFailureReason(failure, shellMessage: launched.stderr))
+			none then break
+		end 'framed'
+	#endif
+	return match status 'status'
+		exited(code) gives wslOwnFailure(code)
+		signalled gives Option.none
+	end 'status'
+end 'wslRefusedStart'
+
+// wslOwnFailure is why wsl.exe's own failure, which exited with code past what any Linux program's status is, started no program,
+// or none for a code that a Linux program's status can be. Its message is on its standard output, in UTF-16, and says what it
+// refused.
+function wslOwnFailure(code ExitInt) returns Option with String
+	if code <= linuxExitStatusMax then return Option.none
+	return Option.some(spawnFailedReason("wsl.exe failed with exit {code}, which is past any exit status of a Linux program: run wsl.exe for its message"))
+end 'wslOwnFailure'
+
+#if bootstrap(false)
+	// startFailureReason is the reason that a start which WSL's shell or launcher refused is reported with: the text of the native
+	// start where the same fact is known, which is all of a launcher's errno and of a shell's 127, and for any other status of the
+	// shell, which knows no errno, its status and its own message.
+	function startFailureReason(failure WslStartFailure, shellMessage String) returns String
+		return match failure 'failure'
+			launcherRefused(errno) gives errnoRefusalReason(errno)
+			shellRefused(status) gives shellRefusalReason(status, message: shellMessage)
+		end 'failure'
+	end 'startFailureReason'
+
+	function errnoRefusalReason(errno OsErrorCode) returns String
+		if errno == errnoNoEntry or errno == errnoNotDirectory then return executableNotFoundReason.clone()
+		if errno == errnoBusy or errno == errnoTextBusy then return busyReason.clone()
+		return spawnFailedReason("os error {errno}")
+	end 'errnoRefusalReason'
+
+	function shellRefusalReason(status ExitInt, message String) returns String
+		if status == shellNotFoundStatus then return executableNotFoundReason.clone()
+		return spawnFailedReason("the shell's exec exited {status}{messageSuffix(message)}")
+	end 'shellRefusalReason'
+
+	// The errnos of Linux that a start can be refused with and that the native start names: no such file or directory, and a file
+	// busy.
+	let errnoNoEntry = 2 as OsErrorCode
+
+	let errnoNotDirectory = 20 as OsErrorCode
+
+	let errnoBusy = 16 as OsErrorCode
+
+	let errnoTextBusy = 26 as OsErrorCode
+
+	// The status of a POSIX shell whose exec found no such program (ENOENT or ENOTDIR); any other refusal is 126.
+	let shellNotFoundStatus = 127 as ExitInt
+#endif
+
+// messageSuffix is what follows a reason's own words to carry a message that another program wrote, or nothing for no message.
+function messageSuffix(message String) returns String
+	let trimmed = message.trim()
+	if trimmed == "" then return ""
+	return ": {trimmed}"
+end 'messageSuffix'
+
+// A Linux program's exit status is its low 8 bits.
+let linuxExitStatusMax = 255 as ExitInt
 
 // pushProcesses adds a `<pid> <name>` entry of each process an end ended to left, as the frames of a program's own end name them.
 function pushProcesses(mutates left ast.StringList, processes DescendantProcessArray)
@@ -589,6 +665,16 @@ end 'outlivedNote'
 
 let statusLostReason = "SubprocessError.statusLost: the program's exit status was lost"
 
+// What a run that did not start says of the refusal: the text of the native start (unranOf), which WSL's shell and launcher
+// refusals (wslRefusedStart) are said in, where the same fact is known.
+let executableNotFoundReason = "SubprocessError.executableNotFound: the system found no such program"
+
+let busyReason = "SubprocessError.busy: the system found the file busy (ETXTBSY or EBUSY, a sharing violation on Windows)"
+
+function spawnFailedReason(reason String) returns String
+	return "SubprocessError.spawnFailed: the system refused to start the program ({reason})"
+end 'spawnFailedReason'
+
 function ioFailedReason(reason String) returns String
 	return "SubprocessError.ioFailed: the pipes to the program could not be made or read ({reason})"
 end 'ioFailedReason'
@@ -611,9 +697,9 @@ function unranOf(start RunStart, e MxSubprocessError) returns StartedRun
 		return match e 'kind'
 			timeout(_, stdout, stderr) gives endedRun(start, survivors: "", stdout: stdout, stderr: stderr)
 			treeNotEnded(_, stdout, stderr, osError) gives endedRun(start, survivors: outlivedNote(osError), stdout: stdout, stderr: stderr)
-			executableNotFound gives StartedRun.unstarted("SubprocessError.executableNotFound: the system found no such program")
-			spawnFailed(reason) gives StartedRun.unstarted("SubprocessError.spawnFailed: the system refused to start the program ({reason})")
-			busy gives StartedRun.unstarted("SubprocessError.busy: the system found the file busy (ETXTBSY or EBUSY, a sharing violation on Windows)")
+			executableNotFound gives StartedRun.unstarted(executableNotFoundReason.clone())
+			spawnFailed(reason) gives StartedRun.unstarted(spawnFailedReason(reason))
+			busy gives StartedRun.unstarted(busyReason.clone())
 			ioFailed(reason) gives StartedRun.unstarted(ioFailedReason(reason))
 			detachRefused gives StartedRun.unstarted("SubprocessError.detachRefused")
 			inputTooLarge gives StartedRun.unstarted("SubprocessError.inputTooLarge")
@@ -623,9 +709,9 @@ function unranOf(start RunStart, e MxSubprocessError) returns StartedRun
 		return match e 'kind'
 			timeout(_, stdout, stderr) gives endedRun(start, survivors: "", stdout: stdout, stderr: stderr)
 			treeNotEnded(_, stdout, stderr, osError) gives endedRun(start, survivors: outlivedNote(osError), stdout: stdout, stderr: stderr)
-			executableNotFound gives StartedRun.unstarted("SubprocessError.executableNotFound: the system found no such program")
-			spawnFailed(reason) gives StartedRun.unstarted("SubprocessError.spawnFailed: the system refused to start the program ({reason})")
-			busy gives StartedRun.unstarted("SubprocessError.busy: the system found the file busy (ETXTBSY or EBUSY, a sharing violation on Windows)")
+			executableNotFound gives StartedRun.unstarted(executableNotFoundReason.clone())
+			spawnFailed(reason) gives StartedRun.unstarted(spawnFailedReason(reason))
+			busy gives StartedRun.unstarted(busyReason.clone())
 			ioFailed(reason) gives StartedRun.unstarted(ioFailedReason(reason))
 			detachRefused gives StartedRun.unstarted("SubprocessError.detachRefused")
 			inputTooLarge gives StartedRun.unstarted("SubprocessError.inputTooLarge")
