@@ -1111,6 +1111,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | c421a51f | The relay starts again, on a doubling pause, a compiler that something else ended | 310281 | 10282 | 10478 | 10809 | 13452204 | 1282.8 | — | joyces-macbook-pro.local arm64-macos | busy machine | 4581 | 87575 | 89.0 | 14.4 | 1.6 | 17710 | 11.5 |
 | 2026-12-21 | b293672d | A tick's owed turn lasts until the creditor ticks or gives up the processor, and the deadline test judges a lost wake by state | 310315 | 3384 | 3574 | 3575 | 13452716 | 1282.3 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1755 | 87575 | 7.1 | 1.7 | 0.3 | 6398 | 0.5 |
 | 2026-12-21 | 1f14023c | The wasm32-wasi target returns: --target=wasm32-wasi builds and runs programs | 318873 | 3311 | 3439 | 3493 | 13775788 | 1307.5 | — | joyces-macbook-pro.local arm64-macos | Lint +111.9% | 1759 | 88170 | 2.5 | 1.4 | 1.7 | 12977 | 4.2 |
+| 2026-12-21 | 19e0d417 | A later target that refuses a call the program makes checks only what it must, and never compiles the program whole | 318887 | 3500 | 3625 | 3496 | 13775916 | 1307.4 | — | joyces-macbook-pro.local arm64-macos | unsettled | 1796 | 88170 | 3.4 | 6.4 | 0.9 | 6930 | 1.2 |
 
 ## Growth with the size of a program
 
@@ -1380,6 +1381,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-21 | c421a51f | joyces-macbook-pro.local arm64-macos | 6 | 70393143 | 10409.1 | 8939 | 1130.7 | 2.025 | 1.87 | 1.80 | — | 52184368 | 2.031 |
 | 2026-12-21 | b293672d | joyces-macbook-pro.local arm64-macos | 6 | 70393309 | 10407.3 | 5664 | 1135.3 | 2.025 | 2.23 | 1.92 | — | 52184352 | 2.031 |
 | 2026-12-21 | 1f14023c | joyces-macbook-pro.local arm64-macos | 6 | 70600893 | 10418.9 | 5657 | 1134.3 | 2.025 | 2.24 | 1.92 | — | 52277354 | 2.031 |
+| 2026-12-21 | 19e0d417 | joyces-macbook-pro.local arm64-macos | 6 | 70600893 | 10418.9 | 5756 | 1134.3 | 2.025 | 2.18 | 1.90 | — | 52277354 | 2.031 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
