@@ -119,7 +119,7 @@ the landing from the lines before it.
 
 **The self compile time is recorded by the landing, not by you.** A landing whose commits change `maxon-bin/` or `runtime/` (not
 specs, `stdlib/` or documents) builds `maxon-bin/` on the commit it has pushed with `gate selftime`
-(the median of three C2 builds and of three cached rebuilds after a touch, after one wait of up to 30 s for the machine to settle, under the machine lock), adds a row to `docs/self-compile-times.md`
+(the median of three C2 builds and of three cached rebuilds after a touch, and one lint, after one wait of up to 30 s for the machine to settle, under the machine lock), adds a row to `docs/self-compile-times.md`
 and pushes it as a commit of its own that changes only that file (rounds of the landing's own kind: a fetch and a rebase, no check, and the push, which main refuses when it moved),
 and says so after `tier <x>` in the `Landed:` line. Never run `.\tools\gate.ps1 selftime` by hand after a task, never put a row in your
 own commit, and do not gate a row. The row's Host cell is this machine's name and its target (`workstation x64-windows`): the
@@ -128,7 +128,7 @@ coordinator's. When the landing's rebase changed `tools/gate/` or the seed's pin
 `gate land --time-row`), since the gate that runs the landing was built before the rebase and may not read that commit's table. A landing of other changes has no such part. **Read the line for `WATCH:`**: it means a watched figure — C2's
 build time, C2's cached rebuild after a touch (the Cached column) the peak of C2's memory (Peak MB) or the wall time of C2's `lint maxon-bin --tests` (the Lint column) — per 1000 lines compiled
 rose over the median of this machine's last five rows that have it (at least three) by more than the wider of those rows' own spread
-(least to most, in percent of their median) and the widest spread of the runs of it of those rows and the landing's five (the row's spread columns). No figure is compared in absolute terms,
+(least to most, in percent of their median) and the widest spread of the runs of it of those rows and the landing's three (the row's spread columns; the lint is one run and has none of its own). No figure is compared in absolute terms,
 so a larger `maxon-bin/` alone marks nothing; the words say which figure rose and both spreads;
 quote it in the report and say what in the landing could cause it (a code generator change, a larger table), or that nothing
 does. That explanation is the whole duty: no `selftime` rerun to confirm it, since the next landings' rows settle it. `WATCH, possibly perturbed` is a WATCH on a timing that the machine did not settle before (its row is marked `unsettled`):

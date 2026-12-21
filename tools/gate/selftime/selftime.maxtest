@@ -288,14 +288,22 @@ function lintSpread(lint Count) returns Records
 	return out
 end 'lintSpread'
 
+// lintSpreadOfRuns is lintSpread whose rows have each the given spread of the runs of their lints, as the rows of earlier measurements do.
+function lintSpreadOfRuns(lint Count, runs FullRangeFloat) returns Records
+	var out = Records.create(0)
+	for r in lintSpread(lint) 'rows'
+		var each = r.clone()
+		each.spreads.lint = runs
+		out.push(each)
+	end 'rows'
+	return out
+end 'lintSpreadOfRuns'
+
 test 'the lint of maxon-bin is held to the same rule as the other figures: a rise past the rows spread, per thousand lines, is marked'
 	let over = watched(linted("now", lint: 63000), history: lintSpread(60000))
 	if over.cell != "Lint +5.0%" then panic("the cell is \"{over.cell}\"")
 	if not over.words.contains("the lint of maxon-bin/ took 331.58 ms per 1000 lines, 5.0% over the median 315.79 of 5 rows, whose spread is 4.0% (the runs' 0.0%)") then panic("the words are {over.words}")
 	if watched(linted("now", lint: 62000), history: lintSpread(60000)).marked() then panic("a rise inside the rows' spread is marked")
-	var noisy = linted("now", lint: 63000)
-	noisy.spreads.lint = 6.0
-	if watched(noisy, history: lintSpread(60000)).marked() then panic("a rise inside the lint's own runs is marked")
 	var grown = Records.create(0)
 	for r in lintSpread(48000) 'rows'
 		var each = r.clone()
@@ -304,6 +312,16 @@ test 'the lint of maxon-bin is held to the same rule as the other figures: a ris
 	end 'rows'
 	if watched(linted("now", lint: 60000), history: grown).marked() then panic("a tree 25% larger and 25% slower to lint is marked")
 end 'the lint of maxon-bin is held to the same rule as the other figures: a rise past the rows spread, per thousand lines, is marked'
+
+test 'the lint is judged against the spread of the earlier rows alone, whose runs spread still counts, and never against one of its own'
+	let inside = watched(linted("now", lint: 63000), history: lintSpreadOfRuns(60000, runs: 6.0))
+	if inside.marked() then panic("a rise inside the runs of an earlier row's lints is marked: {inside.words}")
+	let outside = watched(linted("now", lint: 63000), history: lintSpreadOfRuns(60000, runs: 4.0))
+	if outside.cell != "Lint +5.0%" or not outside.words.contains("(the runs' 4.0%)") then panic("a rise past the earlier rows' spreads is \"{outside.cell}\": {outside.words}")
+	let own = linted("now", lint: 63000)
+	if own.spreads.lint != 0.0 then panic("a record's lint has a spread of {own.spreads.lint}")
+	if not own.row().endsWith("| 63000 | — |") then panic("the row of a lint of one run is {own.row()}")
+end 'the lint is judged against the spread of the earlier rows alone, whose runs spread still counts, and never against one of its own'
 
 test 'a row before the Lint ms column has no cell, keeps its text, and is left out of the history'
 	let current = linted("old0", lint: 60000)
@@ -356,10 +374,9 @@ test 'a lint that does not exit 0 fails its timing and names its output'
 	panic("a lint that failed was timed as {timed.elapsed} ns")
 end 'a lint that does not exit 0 fails its timing and names its output'
 
-test 'the lint is timed an odd number of times, so that its median is a run'
-	if lintRuns mod 2 != 1 then panic("an even count of lint runs has no run's median")
+test 'the lint that is timed is the compiler with its tests'
 	if lintArguments().joined(separator: " ") != "lint maxon-bin --tests" then panic("the lint that is timed is {lintArguments().joined(separator: " ")}")
-end 'the lint is timed an odd number of times, so that its median is a run'
+end 'the lint that is timed is the compiler with its tests'
 
 test 'the machine is the lowercased hostname unless the variable names it'
 	if (try machine("", hostname: "DESKY") otherwise panic("refused")) != "desky" then panic("the hostname is not lowercased")
@@ -457,9 +474,9 @@ test 'a figure of a busy machine is timed once more, and no further'
 	if quiet.busyAttempts != 2 then panic("a busy figure is timed {quiet.busyAttempts} times")
 end 'a figure of a busy machine is timed once more, and no further'
 
-test 'the builds and the rebuilds are the median of three runs, and so is the lint'
-	if timedRuns != 3 or lintRuns != 3 then panic("C2's build and its rebuild are the median of {timedRuns} runs, the lint of {lintRuns}")
-end 'the builds and the rebuilds are the median of three runs, and so is the lint'
+test 'the builds and the rebuilds are the median of three runs'
+	if timedRuns != 3 then panic("C2's build and its rebuild are the median of {timedRuns} runs")
+end 'the builds and the rebuilds are the median of three runs'
 
 // ScriptedRun is a timed run of 2 s and 500 MB that counts how often it is timed.
 type ScriptedRun implements TimedRun
@@ -530,6 +547,15 @@ test 'the series of timings waits for no machine of its own, and a run on a busy
 	let attempts = quiet.busyAttempts as Count
 	if stuck.run.timed != timedRuns * attempts or stuck.machine.settled != timedRuns * (attempts - 1) or stuck.median.busy == "" then panic("a series on a machine that stays busy {stuck.words()}")
 end 'the series of timings waits for no machine of its own, and a run on a busy machine settles it before the next attempt'
+
+test 'the lint is timed once, with no spread, and again only on a busy machine'
+	for busyRuns in [0, 1] 'machines'
+		var run = ScriptedRun.make()
+		var machine = ScriptedMachine.busyFor(busyRuns)
+		let timed = try timedOnce(run, machine: machine, what: "a lint", done: "a lint", log: quiet.Log.silent) otherwise panic("a lint run")
+		if run.timed != 1 + busyRuns or machine.settled != busyRuns or timed.elapsed != nanos(2000) or timed.elapsedSpread != 0.0 or timed.busy != "" then panic("a lint on a machine busy for {busyRuns} runs was timed {run.timed} times after {machine.settled} waits, spread {timed.elapsedSpread}")
+	end 'machines'
+end 'the lint is timed once, with no spread, and again only on a busy machine'
 
 test 'the waits of a record are added, and the first words of one that did not settle are kept'
 	var r = Record.empty()
