@@ -1087,6 +1087,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-20 | 998f80ba | Follow opMoveSlot in opt/effects rootOf and bindingOf, and pin live box.nested in debug info | 302163 | 15270 | 6392 | 8825 | 13475172 | 1232.3 | 1283.4 | eric-pc x64-windows | busy machine | 3713 | 86792 | 286.5 | 20.8 | 0.7 | 15228 | 35.1 |
 | 2026-12-20 | 4e185e8c | The machine model runs the runtime's threads, and fuzz --scheduler searches their schedules (#774 T2) | 306511 | 4417 | 4576 | 4376 | 13231788 | 1265.3 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1897 | 86733 | 6.2 | 6.7 | 1.5 | 7460 | 5.9 |
 | 2026-12-20 | 7bc042c6 | A value that cannot be dropped is never lost by a cancel, a drop or a conformance | 307038 | 7233 | 8727 | 10032 | 13630692 | 1244.1 | 1297.2 | eric-pc x64-windows | busy machine | 3711 | 86806 | 30.2 | 135.8 | 2.9 | 15996 | 8.5 |
+| 2026-12-20 | 9dc19d7e | A model run on a Windows host gets the host's search path as a Linux program reads it | 307069 | 3464 | 3536 | 3625 | 13248812 | 1268.0 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1722 | 86749 | 5.4 | 8.1 | 1.3 | 6221 | 1.5 |
 
 ## Growth with the size of a program
 
@@ -1332,6 +1333,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-20 | 998f80ba | eric-pc x64-windows | 6 | 69364762 | 10341.8 | 12046 | 1128.0 | 2.025 | 1.95 | 1.85 | — | 51134444 | 2.032 |
 | 2026-12-20 | 4e185e8c | joyces-macbook-pro.local arm64-macos | 6 | 69005023 | 10368.7 | 5829 | 1131.4 | 2.026 | 2.18 | 1.89 | — | 51130991 | 2.032 |
 | 2026-12-20 | 7bc042c6 | eric-pc x64-windows | 6 | 69398261 | 10349.2 | 12625 | 1124.3 | 2.025 | 1.35 | 1.58 | — | 51139740 | 2.032 |
+| 2026-12-20 | 9dc19d7e | joyces-macbook-pro.local arm64-macos | 6 | 69012247 | 10368.9 | 5643 | 1133.4 | 2.026 | 2.21 | 1.92 | — | 51134452 | 2.032 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
