@@ -4,7 +4,8 @@
 // its end (an instruction's `else`) passes none and is the only edge into the block it goes to. A debug entry that happens
 // on one edge alone names a slot of its block's terminator, which has two or more: a pass that writes a terminator
 // without replaceTerm or remapEdges and leaves an entry naming the old one's slots fails here. In IR that the fold ran on,
-// no block but the entry has, as its one edge in, another block's jump.
+// no block but the entry has, as its one edge in, another block's jump. A debug definition names no register that some
+// path to its block does not define (strays).
 //
 // Dominance is over the segments of Flow (flow.maxon), the blocks cut after each instruction that can fail.
 
@@ -41,6 +42,33 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 		verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.bodies.get(i), optimized: optimized, folded: foldedHere, problems: problems)
 	end 'bodies'
 end 'verifyInto'
+
+// strayTexts is a line for each definition of f's debug list that strays, flow being built of f.
+function strayTexts(f IrFunction, flow Flow) returns ast.StringList
+	var texts = ast.StringList.create(0)
+	if f.debug.count() == 0 then return texts
+	var constants = Array.create(0) as Array with Count
+	constantDefinitions(f, defAt: constants)
+	for i in 0 upto f.debug.count() 'entries'
+		if strays(f, flow: flow, constants: constants, i: i) then texts.push("debug entry {i} names %{f.debugAt(i).reg} in b{f.debugAt(i).block}, which not every path to it defines")
+	end 'entries'
+	return texts
+end 'strayTexts'
+
+// strayDefinitions is strayTexts of f and of its bodies, which a pass is held to as soon as it ran: the fold that follows
+// may read a register as one that dominates, which hides a stray definition from the IR it leaves.
+export function strayDefinitions(f IrFunction, mutates flow Flow) returns ast.StringList
+	var texts = ast.StringList.create(0)
+	for i in 0 upto f.bodies.count() 'bodies'
+		for line in strayDefinitions(f.bodies.get(i), flow: flow) 'inside'
+			texts.push("in {f.bodies.get(i).name}: {line}")
+		end 'inside'
+	end 'bodies'
+	if f.debug.count() == 0 or f.blocks.count() == 0 then return texts
+	flow.build(f)
+	texts.append(strayTexts(f, flow: flow))
+	return texts
+end 'strayDefinitions'
 
 // Derivation is where the addresses that derivedRegs follows come from: the function's own frame, its caller, or the
 // executable's data. The frame's addresses are those of its slots and boxes, which only the compiler makes; a frame area is
@@ -432,6 +460,9 @@ type Verifier
 		self.reducible()
 		self.definedOnce()
 		self.checkReads(f)
+		for line in strayTexts(f, flow: flow) 'strays'
+			self.problem(line)
+		end 'strays'
 		self.midBlockEdges()
 		self.checkVectors(f)
 		self.checkTagged(f)

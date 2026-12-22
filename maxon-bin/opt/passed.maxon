@@ -1,0 +1,82 @@
+// PassedValues is what edges pass for the parameters of the blocks that jump threading moved edges past, the edges it
+// moved and those that still enter, by which it settles the definitions of debug that the moves left straying (ir.strays).
+
+type PassedValues
+	// What pass was told: each parameter, beside the value an edge passes for it, the block the edge leaves and the block it
+	// enters.
+	var params as ir.RegList
+	var values as ir.RegList
+	var left as Array with Count
+	var entered as Array with Count
+	var flow as ir.Flow
+	var constants as Array with Count
+	// walk takes the blocks that one edge's block leads to.
+	var walk as Reach
+
+	static function new() returns PassedValues
+		return PassedValues{params: ir.RegList.create(0), values: ir.RegList.create(0), left: Array.create(0), entered: Array.create(0), flow: ir.Flow.new(), constants: Array.create(0), walk: Reach.new()}
+	end 'new'
+
+	function forget(mutates self)
+		params.clear()
+		values.clear()
+		left.clear()
+		entered.clear()
+	end 'forget'
+
+	// pass says that an edge out of block from into block into passes value for the parameter param, of into or of a block
+	// the edge was moved past; value may be a register of the constant that the edge says the register it passes equals.
+	function pass(mutates self, param ir.Reg, value ir.Reg, from Count, into Count)
+		params.push(param)
+		values.push(value)
+		left.push(from)
+		entered.push(into)
+	end 'pass'
+
+	// settle settles each definition of f that strays: one that names a parameter is the value that the edges which lead to
+	// it pass, where they pass one, and any other ends the value of its local.
+	function settle(mutates self, mutates f ir.IrFunction)
+		if f.debug.count() == 0 then return
+		flow.build(f)
+		ir.constantDefinitions(f, defAt: constants)
+		for i in 0 upto f.debug.count() 'entries'
+			if not ir.strays(f, flow: flow, constants: constants, i: i) then continue 'entries'
+			match self.oneValueAt(f, r: f.debugAt(i).reg, at: f.debugAt(i).block) 'value'
+				some(v) then ir.renameDefinition(f, i: i, to: v)
+				none then break
+			end 'value'
+			if ir.strays(f, flow: flow, constants: constants, i: i) then ir.endValue(f, i: i)
+		end 'entries'
+	end 'settle'
+
+	// oneValueAt is a register of the value that each edge which leads to block at passes for the parameter r, where they
+	// pass one value (ir.sameValue): an edge leads there where it enters r's block, or a block that reaches at by another way.
+	function oneValueAt(mutates self, f ir.IrFunction, r ir.Reg, at Count) returns Option with ir.Reg
+		let home = flow.segBlockAt(flow.defs.segAt(ir.regIndex(r)))
+		var one = ir.noReg
+		for i in 0 upto params.count() 'passed'
+			let v = table.itemAt(values, at: i)
+			if table.itemAt(params, at: i) != r or v == r then continue 'passed'
+			let into = table.itemAt(entered, at: i)
+			// An edge that still enters the block brings nothing from a block no path reaches; a moved one may stay the way
+			// of a path whose block a later move left out.
+			if into == home and not flow.graph.reachedAt(flow.segBaseAt(table.itemAt(left, at: i))) then continue 'passed'
+			if into != home and not self.leads(f, from: into, to: at, around: home) then continue 'passed'
+			if one == ir.noReg 'first'
+				one = v
+			end 'first' else if not ir.sameValue(f, defs: flow.defs, x: one, y: v) 'unalike'
+				return Option.none
+			end 'unalike'
+		end 'passed'
+		return Option.none if one == ir.noReg else Option.some(one)
+	end 'oneValueAt'
+
+	// leads is whether a path of f goes from block from to block to without running on past block around.
+	function leads(mutates self, f ir.IrFunction, from Count, to Count, around Count) returns bool
+		walk.start()
+		walk.stopAt(ir.blockOf(around))
+		walk.reach(ir.blockOf(from))
+		walk.takeRest(f)
+		return walk.reached(to)
+	end 'leads'
+end 'PassedValues'

@@ -113,12 +113,14 @@ export type Optimizer
 	// ownership, which knows the functions of the module that the passes are given.
 	var verifies as bool
 	var ownership as OwnershipCheck
+	// debugFlow is the flow that holds each pass to the definitions of debug under --verify-ir.
+	var debugFlow as ir.Flow
 	// clock times the passes for --timings.
 	export var clock as table.PhaseClock
 
 	// new is the passes of a build, which verifies what they leave where it says so.
 	export static function new(verifies bool) returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(), cse: Cse.new(), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), clock: table.PhaseClock.off()}
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(), cse: Cse.new(), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), clock: table.PhaseClock.off()}
 	end 'new'
 
 	// lap charges the time since the clock's last lap to phase.
@@ -127,7 +129,7 @@ export type Optimizer
 	end 'lap'
 
 	// checked ends the phase, which changed f: it charges its time, and stops the compile where it left an owned value of f, or
-	// of a body in it, lost or taken twice.
+	// of a body in it, lost or taken twice, or a definition of debug that strays (ir.strayDefinitions).
 	function checked(mutates self, f ir.IrFunction, phase OptPhase)
 		self.lap(phase)
 		if not verifies then return
@@ -135,6 +137,8 @@ export type Optimizer
 			some(text) then panic("opt: {text}")
 			none then break
 		end 'fault'
+		let strayed = ir.strayDefinitions(f, flow: debugFlow)
+		if strayed.count() > 0 then panic("opt: {ownership.nameOf(f)} after the phase {phase.name}:\n  {strayed.joined(separator: "\n  ")}")
 		self.lap(OptPhase.ownership)
 	end 'checked'
 end 'Optimizer'

@@ -3405,7 +3405,12 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   meet, if-conversion) ends, where they meet, each local that the paths leave unalike (`ir.PastAnchors.joinPaths`), and the
   fold ends every definition that names a parameter the paths passed unalike values, or a value computed from one. An edge
   that a pass threads past a block takes what the block and the edge it left by define and end, and nothing of the block's
-  other edges. A definition holds up to the next one or a `debugEnd`, which is an end of the value
+  other edges. A definition elsewhere that names a parameter of that block, or what it computes, and that not every path
+  still defines, takes the one value that the edges which lead to it pass for the parameter, where they pass one (a
+  register an edge's branches say equals a constant being that constant), and otherwise ends the value
+  (`opt.PassedValues`). `--verify-ir` holds every definition to a register that each path to it defines, after each pass of
+  the optimizer and on what it leaves (`ir.strays`). A definition holds up to the next one or a `debugEnd`, which is an end
+  of the value
   (`ir.endValue`: no register holds what a definition gave, and past a join with a path that still holds it the local is
   optimized out) or the end of its scope (where its block closes and where a `break`, `continue` or `return` leaves it; it
   ends the locals of its own body alone, the function or the inlined callee, so the code of a caller that runs inside a copy,
@@ -4451,7 +4456,9 @@ what a later pass such as reference counting or an optimization changes.
   constant (`datum`), or a projection of one (a use `ir.operandUse` calls `projects`), is never written, changed or taken, and
   is not returned by a function that does not lend its result (`Verifier.datumsStayFrozen`), and, of a function the fold ran
   on (one with no refusal), that no block but the entry has as its one edge in the jump of another block, which the fold
-  lays out in that block (`Verifier.noLoneJumps`), so a pass after the last fold that leaves one fails `--verify-ir`. It checks them over `ir.Flow` (`maxon-bin/ir/flow.maxon`), the analysis that the optimizer builds on
+  lays out in that block (`Verifier.noLoneJumps`), so a pass after the last fold that leaves one fails `--verify-ir`. A
+  definition of debug that names a register some path to its block does not define is refused too (`ir.strays`; see "Names
+  in the IR"). It checks them over `ir.Flow` (`maxon-bin/ir/flow.maxon`), the analysis that the optimizer builds on
   too: the blocks cut into segments after each instruction that can fail (whose failure edge leaves from there, and whose
   result is defined only at the start of the next segment), where each register is defined (`Defs`), and the segments'
   `ir.Graph` (`maxon-bin/ir/graph.maxon`): built from an edge list, it holds the successor and predecessor lists as `table.Csr`

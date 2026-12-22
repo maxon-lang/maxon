@@ -1,0 +1,34 @@
+let ThreadedJoinCaseDirName = "cli-debug-local-of-a-join-that-a-threaded-edge-reaches"
+
+let ThreadedJoinProgramSource = "typealias Count = int(0 to 1000)\n\nfunction zeroEitherWay(n Count, depth Count) returns Count\n\tif depth > 0 then return zeroEitherWay(n, depth: depth - 1)\n\tvar v0 = 0 as Count\n\tvar v1 = 5 as Count\n\tif n == 0 'zero'\n\t\tv0 = n\n\tend 'zero'\n\tif v0 < 7 'small'\n\t\tv1 = v0\n\t\tprint(\"Z\\n\")\n\tend 'small'\n\treturn n\nend 'zeroEitherWay'\n\nfunction differs(n Count, depth Count) returns Count\n\tif depth > 0 then return differs(n, depth: depth - 1)\n\tvar v0 = 0 as Count\n\tvar v1 = 5 as Count\n\tif n < 3 'low'\n\t\tv0 = n\n\tend 'low'\n\tif v0 < 7 'small'\n\t\tv1 = v0\n\t\tprint(\"D\\n\")\n\tend 'small'\n\treturn n\nend 'differs'\n\nfunction main() returns ExitCode\n\t_ = zeroEitherWay(1, depth: 1)\n\t_ = zeroEitherWay(3, depth: 1)\n\t_ = differs(1, depth: 1)\n\t_ = differs(5, depth: 1)\n\treturn 0\nend 'main'\n"
+
+let ThreadedJoinZeroLine = "print(\"Z"
+
+let ThreadedJoinDiffersLine = "print(\"D"
+
+let ThreadedJoinEventStart = "\{\"event\":\"value\""
+
+// Each path into the print that the edge past the test of `v0 < 7` reaches leaves `v1` 0, one of them in `n`, which is
+// that where the other path is not.
+let ThreadedJoinZero = "\{\"event\":\"value\",\"value\":\{\"name\":\"v1\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"0\"\}\}"
+
+// Here the paths leave `v1` unalike, and no one place holds it.
+let ThreadedJoinUnknown = "\{\"event\":\"value\",\"value\":\{\"name\":\"v1\",\"type\":\"\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"not-live-here\"\}\}"
+
+test 'a local assigned where an edge threaded past a branch joins it shows no value of another path'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(ThreadedJoinCaseDirName, source: ThreadedJoinProgramSource, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(ThreadedJoinCaseDirName)
+	let zero = sourceLineStarting(ThreadedJoinProgramSource, text: ThreadedJoinZeroLine)
+	let differs = sourceLineStarting(ThreadedJoinProgramSource, text: ThreadedJoinDiffersLine)
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=break main.maxon:{zero};break main.maxon:{differs};run;print v1;continue;print v1;continue;print v1;continue;print v1;continue", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.equal(session.exitCode(), expected: 0, message: "the session ended with {session.exitCode()}. {said}")
+	let shown = eventLines(session.stdout, start: ThreadedJoinEventStart)
+	let expected = [ThreadedJoinZero, ThreadedJoinZero, ThreadedJoinUnknown, ThreadedJoinUnknown]
+	try Expect.equal(shown.count(), expected: expected.count(), message: "the session did not answer at each stop. {said}")
+	for at in 0 upto expected.count() 'events'
+		try Expect.equal(shown.get(at), expected: expected.get(at), message: "v1 at stop {at}. {said}")
+	end 'events'
+end 'a local assigned where an edge threaded past a branch joins it shows no value of another path'

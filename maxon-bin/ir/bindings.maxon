@@ -232,6 +232,19 @@ export type JoinNames
 	end 'give'
 end 'JoinNames'
 
+// strays is whether the definition i of f's debug list names a register that some path to its anchor's block does not
+// define: what the register holds there is not the value the definition gave. A constant (constants, as
+// constantDefinitions) is known by value wherever the definition reaches, and a register that nothing defines names
+// nothing. flow is built of f.
+export function strays(f IrFunction, flow Flow, constants Array with Count, i Count) returns bool
+	if not f.debugAt(i).holdsRegister() or f.debugAt(i).block == noAnchor then return false
+	let r = f.debugAt(i).reg
+	if table.itemAt(constants, at: regIndex(r)) != notConstant or not flow.defs.definedAt(regIndex(r)) then return false
+	let block = f.debugAt(i).block
+	let entered = flow.segBaseAt(block)
+	return flow.graph.reachedAt(entered) and flow.segBlockAt(flow.defs.segAt(regIndex(r))) != block and not flow.reaches(r, seg: entered, key: 0)
+end 'strays'
+
 // DefinitionsByReg is the definitions of a function's debug list by the register they name, for a pass that gives the reads
 // of a register over part of the function another one: a definition names the register's value at its anchor, as a read there
 // would, so it is renamed as one (renameDefinition), or ended where the part has no register for it. A register that goes on being
@@ -559,7 +572,8 @@ typealias PathBindings = Array with PathBinding
 // PastAnchors is the anchored entries of f's debug list by block, in the order of the list, for a pass that changes which
 // paths run a block. A pass that sends an edge past one (jump threading) moves what the block defines and ends to the edge
 // (carryPast), so that a block no edge enters any more, whose anchors are in no block, takes no definition from the paths
-// that bypassed it and the value before it never reaches past the assignment. A pass that makes several paths one (the
+// that bypassed it and the value before it never reaches past the assignment. A definition elsewhere that names a register
+// of the block the edge no longer defines (strays) is the pass's to settle. A pass that makes several paths one (the
 // fold's join of a branch whose edges meet, if-conversion) ends what they disagree on (joinPaths).
 export type PastAnchors
 	var head as Array with Count

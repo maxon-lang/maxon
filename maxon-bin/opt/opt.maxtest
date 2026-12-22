@@ -875,14 +875,14 @@ function joinTesting(mutates p ast.Project, before ir.CmpOp, after ir.CmpOp, lef
 	return j.b.b.finish()
 end 'joinTesting'
 
-// testsFive makes j's true side pass 5 and its false side x, and its join test its parameter against 5 and return
-// (testsAndReturns), and gives the block where they are equal.
-function testsFive(mutates j Join) returns ir.BlockID
-	j.passes(j.onTrue, passed: Option.some(5))
-	j.passes(j.onFalse, passed: Option.none)
-	let five = j.b.konst(j.join, value: 5)
-	return testsAndReturns(j.b, block: j.join, op: ir.CmpOp.cmpEq, left: j.param, right: five)
-end 'testsFive'
+// testsPassed makes j's true side pass onTrue and its false side onFalse (Join.passes), and its join test its parameter
+// against tested and return (testsAndReturns), and gives the block where they are equal.
+function testsPassed(mutates j Join, onTrue Option with ir.Word, onFalse Option with ir.Word, tested ir.Word) returns ir.BlockID
+	j.passes(j.onTrue, passed: onTrue)
+	j.passes(j.onFalse, passed: onFalse)
+	let against = j.b.konst(j.join, value: tested)
+	return testsAndReturns(j.b, block: j.join, op: ir.CmpOp.cmpEq, left: j.param, right: against)
+end 'testsPassed'
 
 // ThreadedJoin is a Join whose true side passes 5 and whose join tests its parameter against 5, threaded, with its blocks;
 // held is how many debug entries the function had before it was threaded.
@@ -901,7 +901,7 @@ type ThreadedJoin
 			countSides(j)
 			countIn(j.b, block: j.join, index: 2)
 		end 'all'
-		let yes = testsFive(j)
+		let yes = testsPassed(j, onTrue: Option.some(5), onFalse: Option.none, tested: 5)
 		var f = j.b.b.finish()
 		if anchored 'x'
 			f.keepsSpans = true
@@ -998,6 +998,78 @@ test 'an edge threaded past a block takes the definitions anchored in it'
 	if carried.block != entry or carried.edge != 0 then panic("anchors: x's definition is not on the entry's true edge alone")
 end 'an edge threaded past a block takes the definitions anchored in it'
 
+// saidAt is what the debug list of f says last at the start of block: end, or the constant a definition there gives its
+// local, or param or other for the register it gives.
+function saidAt(f ir.IrFunction, block Count, param ir.Reg) returns String
+	var constants = Array.create(0) as Array with Count
+	ir.constantDefinitions(f, defAt: constants)
+	var text = ""
+	for i in 0 upto f.debug.count() 'entries'
+		let e = f.debugAt(i)
+		if not e.anchored() or e.block != block or e.offset != 0 then continue 'entries'
+		if e.kind != ir.DebugKind.debugValue 'ended'
+			text = "end"
+			continue 'entries'
+		end 'ended'
+		let place = table.itemAt(constants, at: ir.regIndex(e.reg))
+		if place == ir.notConstant 'register'
+			text = "param" if e.reg == param else "other"
+		end 'register' else 'constant'
+			text = "{ir.constValue(f.constantAt(place))}"
+		end 'constant'
+	end 'entries'
+	return text
+end 'saidAt'
+
+// expectStraySides threads a Join whose entry branches on `x != 0` and whose join tests its parameter (testsPassed), with
+// a local x that each side of the join's branch defines to the parameter — the side where the test holds to the parameter
+// added to itself in the join, where computes — and requires x to be said yes there and no on the other side.
+function expectStraySides(onTrue Option with ir.Word, onFalse Option with ir.Word, tested ir.Word, computes bool, yes String, no String)
+	var p = ir.irProject()
+	var j = Join.make(p, op: ir.CmpOp.cmpNe, againstZero: true)
+	var given = j.param
+	if computes then given = j.b.bin(j.join, op: ir.BinOp.binAdd, left: j.param, right: j.param, fail: ir.noBlock)
+	let holds = testsPassed(j, onTrue: onTrue, onFalse: onFalse, tested: tested)
+	var f = j.b.b.finish()
+	let fails = ir.branchIfFalse(f.blockAt(ir.blockIndex(j.join)).term)
+	f.keepsSpans = true
+	let x = ir.declaredLocal(f, name: "x", slot: ir.noBinding)
+	ir.holdIn(f, binding: x, r: given, block: ir.blockIndex(holds), offset: 0)
+	ir.holdIn(f, binding: x, r: j.param, block: ir.blockIndex(fails), offset: 0)
+	if not threaded(f) then panic("stray: nothing was threaded")
+	let saidYes = saidAt(f, block: ir.blockIndex(holds), param: j.param)
+	let saidNo = saidAt(f, block: ir.blockIndex(fails), param: j.param)
+	if saidYes != yes or saidNo != no then panic("stray: the sides say '{saidYes}' and '{saidNo}', not '{yes}' and '{no}'")
+end 'expectStraySides'
+
+// The true side passes 5, so its edge goes past the join to the side that 5 takes, which the join's other edge, passing x,
+// still reaches: the parameter is no longer what a definition there gives. The other side is entered through the join alone.
+test 'a definition that names a parameter of a block an edge is threaded past ends where that edge reaches'
+	expectStraySides(Option.some(5), onFalse: Option.none, tested: 5, computes: false, yes: "end", no: "param")
+end 'a definition that names a parameter of a block an edge is threaded past ends where that edge reaches'
+
+// Both sides pass the constant 5, in two registers, so both edges go past the join and nothing defines the parameter: it
+// is 5 wherever it was read.
+test 'a definition that names a parameter every edge passes one value keeps it'
+	expectStraySides(Option.some(5), onFalse: Option.some(5), tested: 5, computes: false, yes: "5", no: "param")
+end 'a definition that names a parameter every edge passes one value keeps it'
+
+// Each side passes a constant of its own and goes past the join to the side that takes it, which the other edge does not
+// lead to: each side of the join's branch has the value of the one edge that reaches it.
+test 'a definition that names a parameter takes the value of the edges that lead to it'
+	expectStraySides(Option.some(5), onFalse: Option.some(7), tested: 5, computes: false, yes: "5", no: "7")
+end 'a definition that names a parameter takes the value of the edges that lead to it'
+
+// The false side passes x where the entry's branch says x is 0, the constant the true side passes.
+test 'a definition that names a parameter a branch makes one constant on every edge takes it'
+	expectStraySides(Option.some(0), onFalse: Option.none, tested: 0, computes: false, yes: "0", no: "param")
+end 'a definition that names a parameter a branch makes one constant on every edge takes it'
+
+// The edge past the join does not compute what the join computes.
+test 'a definition that names what a block computes ends where an edge threaded past it reaches'
+	expectStraySides(Option.some(5), onFalse: Option.none, tested: 5, computes: true, yes: "end", no: "param")
+end 'a definition that names what a block computes ends where an edge threaded past it reaches'
+
 // anchorEnd anchors at the end of block's instructions, on the edge in slot of its terminator alone, an end of the value
 // of binding.
 function anchorEnd(mutates f ir.IrFunction, binding Count, block ir.BlockID, slot Count)
@@ -1013,7 +1085,7 @@ end 'anchorEnd'
 test 'an edge threaded past a branch takes nothing anchored on the branch s other edge'
 	var p = ir.irProject()
 	var j = Join.make(p, op: ir.CmpOp.cmpNe, againstZero: true)
-	_ = testsFive(j)
+	_ = testsPassed(j, onTrue: Option.some(5), onFalse: Option.none, tested: 5)
 	var f = j.b.b.finish()
 	f.keepsSpans = true
 	let taken = ir.declaredLocal(f, name: "taken", slot: ir.noBinding)

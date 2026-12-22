@@ -81,9 +81,14 @@ export type Threader
 	var madeEdge as Array with bool
 	var counted as bool
 	var anchors as ir.PastAnchors
+	// By block, whether an edge went past it, and what edges pass such a block's parameters; and by register, the first
+	// constant an edge was seen to pass for it, which another edge's chain may say what it passes equals.
+	var bypassed as Array with bool
+	var passed as PassedValues
+	var constantPassed as ir.RegList
 
 	export static function new() returns Threader
-		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), defAt: Array.create(0), defBlock: Array.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), inCount: Array.create(0), inFrom: Array.create(0), inEdge: Array.create(0), walkable: Array.create(0), shaped: Array.create(0), mergeWith: ir.RegList.create(0), mergeOther: Array.create(0), names: ir.RegList.create(0), mergedInto: Array.create(0), cond: Condition.new(), fact: Condition.new(), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new(), isHeader: Array.create(0), headersKnown: false, madeEdge: Array.create(0), counted: false, anchors: ir.PastAnchors.new()}
+		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), defAt: Array.create(0), defBlock: Array.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), inCount: Array.create(0), inFrom: Array.create(0), inEdge: Array.create(0), walkable: Array.create(0), shaped: Array.create(0), mergeWith: ir.RegList.create(0), mergeOther: Array.create(0), names: ir.RegList.create(0), mergedInto: Array.create(0), cond: Condition.new(), fact: Condition.new(), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new(), isHeader: Array.create(0), headersKnown: false, madeEdge: Array.create(0), counted: false, anchors: ir.PastAnchors.new(), bypassed: Array.create(0), passed: PassedValues.new(), constantPassed: ir.RegList.create(0)}
 	end 'new'
 
 	// thread moves the edges of f and of the bodies of its closures and behaviours that pass a constant to a branch on it,
@@ -94,10 +99,11 @@ export type Threader
 			if self.thread(f.bodies.get(i)) then changed = true
 		end 'bodies'
 		if f.refusals.count() > 0 or not mayForward(f) then return changed
-		if f.keepsSpans then anchors.begin(f)
+		if f.keepsSpans then self.beginDebug(f)
 		ir.resetFlags(mergedInto, n: f.regs.count())
 		ir.resetFlags(madeEdge, n: f.blocks.count())
 		counted = false
+		let threadedBefore = threaded
 		var again = true
 		var rounds = 0 as Count
 		while again and rounds < maxThreadRounds 'rounds'
@@ -119,8 +125,46 @@ export type Threader
 		// The copies of the counters are applied once the rounds end, and every block keeps its number, so that each round and
 		// the fold after the pass find the blocks of f as a build that counts nothing would.
 		if counted then editor.finishKeeping(f)
+		if f.keepsSpans and threaded != threadedBefore then self.settleDebug(f)
 		return changed
 	end 'thread'
+
+	// beginDebug readies what the pass keeps of a function that has debug info.
+	function beginDebug(mutates self, f ir.IrFunction)
+		anchors.begin(f)
+		passed.forget()
+		ir.resetFlags(bypassed, n: f.blocks.count())
+		constantPassed.clear()
+		for _ in 0 upto f.regs.count() 'regs'
+			constantPassed.push(ir.noReg)
+		end 'regs'
+	end 'beginDebug'
+
+	// settleDebug settles the definitions of debug that the edges moved past blocks left straying, told what the edges that
+	// still enter those blocks pass, on the facts of f as the rounds left it.
+	function settleDebug(mutates self, mutates f ir.IrFunction)
+		self.countEdges(f)
+		self.joinFacts(f)
+		for p in 0 upto f.blocks.count() 'blocks'
+			ir.visitBlock(editor.edges, f: f, b: p)
+			for e in 0 upto editor.edges.out.count() 'edges'
+				let t = ir.blockIndex(editor.edges.outAt(e))
+				if t < bypassed.count() and table.itemAt(bypassed, at: t) then self.tellPassed(f, p: p, e: e, t: t, argsStart: editor.edges.argsStartAt(e), into: t)
+			end 'edges'
+		end 'blocks'
+		passed.settle(f)
+	end 'settleDebug'
+
+	// tellPassed tells passed what edge e of block p passes for the parameters of block t, by the arguments of f.args from
+	// argsStart, on its way into the block into.
+	function tellPassed(mutates self, f ir.IrFunction, p Count, e Count, t Count, argsStart Count, into Count)
+		for i in 0 upto f.blockAt(t).paramCount 'params'
+			let param = f.blockParam(t, i: i)
+			let arg = f.argAt(sum(argsStart, b: i))
+			let brought = self.passedValue(f, p: p, e: e, arg: arg, constant: table.itemAt(constantPassed, at: ir.regIndex(param)))
+			passed.pass(param, value: brought, from: p, into: into)
+		end 'params'
+	end 'tellPassed'
 
 	// hoist gives block p, which jumps to a block u that holds nothing but counters, takes no parameters and branches, that
 	// branch in place of its jump and a copy of u's counters, so that p may become a forwarder whose edges in can be
@@ -156,19 +200,7 @@ export type Threader
 	function facts(mutates self, mutates f ir.IrFunction) returns bool
 		let nBlocks = f.blocks.count()
 		headersKnown = false
-		table.resetCounts(inCount, n: nBlocks)
-		table.resetCounts(inFrom, n: nBlocks)
-		table.resetCounts(inEdge, n: nBlocks)
-		ir.resetFlags(walkable, n: nBlocks)
-		for b in 0 upto nBlocks 'blocks'
-			ir.visitBlock(editor.edges, f: f, b: b)
-			for e in 0 upto editor.edges.out.count() 'edges'
-				let t = ir.blockIndex(editor.edges.outAt(e))
-				table.countUp(inCount, at: t)
-				table.setItemAt(inFrom, at: t, value: b)
-				table.setItemAt(inEdge, at: t, value: e)
-			end 'edges'
-		end 'blocks'
+		self.countEdges(f)
 		ir.resetFlags(forwards, n: nBlocks)
 		ir.resetFlags(passes, n: nBlocks)
 		ir.resetFlags(tests, n: nBlocks)
@@ -191,6 +223,7 @@ export type Threader
 			self.joinFacts(f)
 			merged = self.mergeParams(f)
 			if merged then ir.countReads(f, counts: reads, scratch: regs)
+			if f.keepsSpans then self.findConstants(f)
 		end 'joins'
 		for b in 0 upto nBlocks 'forwarders'
 			let forwarding = self.forwarder(f, b: b)
@@ -199,6 +232,25 @@ export type Threader
 		end 'forwarders'
 		return merged
 	end 'facts'
+
+	// countEdges counts the edges into each block of f, keeping the last of each, and clears which the walk back from an
+	// edge goes through (joinFacts).
+	function countEdges(mutates self, f ir.IrFunction)
+		let nBlocks = f.blocks.count()
+		table.resetCounts(inCount, n: nBlocks)
+		table.resetCounts(inFrom, n: nBlocks)
+		table.resetCounts(inEdge, n: nBlocks)
+		ir.resetFlags(walkable, n: nBlocks)
+		for b in 0 upto nBlocks 'blocks'
+			ir.visitBlock(editor.edges, f: f, b: b)
+			for e in 0 upto editor.edges.out.count() 'edges'
+				let t = ir.blockIndex(editor.edges.outAt(e))
+				table.countUp(inCount, at: t)
+				table.setItemAt(inFrom, at: t, value: b)
+				table.setItemAt(inEdge, at: t, value: e)
+			end 'edges'
+		end 'blocks'
+	end 'countEdges'
 
 	// joinFacts finds what a join's test reads: where each register is defined and the constant it holds, the place of each
 	// parameter, and the blocks one edge enters, which the walk back from an edge goes through.
@@ -309,9 +361,7 @@ export type Threader
 					let into = table.itemAt(mergeWith, at: at)
 					let arg = f.argAt(sum(editor.edges.argsStartAt(e), b: i))
 					if arg == into or arg == f.blockParam(t, i: i) then continue 'params'
-					cond.compares(ir.CmpOp.cmpEq, isUnsigned: false, a: arg, b: into)
-					cond.setLeft(table.itemAt(value, at: ir.regIndex(arg)))
-					if self.decideOnEdge(f, p: p, e: e) != Decided.holds then table.setItemAt(mergeOther, at: at, value: true)
+					if not self.saysEqual(f, p: p, e: e, constant: arg, r: into, reloaded: ir.noReg) then table.setItemAt(mergeOther, at: at, value: true)
 				end 'params'
 			end 'edges'
 		end 'check'
@@ -351,6 +401,46 @@ export type Threader
 		if f.keepsSpans then ir.renameBound(f, repl: names)
 		return true
 	end 'mergeParams'
+
+	// findConstants finds, for each parameter that has none yet, a constant that an edge into its block passes.
+	function findConstants(mutates self, f ir.IrFunction)
+		for p in 0 upto f.blocks.count() 'blocks'
+			ir.visitBlock(editor.edges, f: f, b: p)
+			for e in 0 upto editor.edges.out.count() 'edges'
+				let t = ir.blockIndex(editor.edges.outAt(e))
+				for i in 0 upto f.blockAt(t).paramCount 'params'
+					let at = ir.regIndex(f.blockParam(t, i: i))
+					let arg = f.argAt(sum(editor.edges.argsStartAt(e), b: i))
+					if table.itemAt(constantPassed, at: at) == ir.noReg and table.itemAt(isConst, at: ir.regIndex(arg)) then table.setItemAt(constantPassed, at: at, value: arg)
+				end 'params'
+			end 'edges'
+		end 'blocks'
+	end 'findConstants'
+
+	// passedValue is constant where edge e of block p passes arg and its chain says arg equals it, and arg otherwise. CSE has
+	// not merged the loads of a parameter yet, so for a definition of debug the chain may test another load of what arg loads.
+	function passedValue(mutates self, f ir.IrFunction, p Count, e Count, arg ir.Reg, constant ir.Reg) returns ir.Reg
+		if constant == ir.noReg or table.itemAt(isConst, at: ir.regIndex(arg)) then return arg
+		return constant if self.saysEqual(f, p: p, e: e, constant: constant, r: arg, reloaded: arg) else arg
+	end 'passedValue'
+
+	// saysEqual is whether edge e of block p, or its chain, says that the register r equals the constant of the register
+	// constant. reloaded is as decideOnEdge takes it.
+	function saysEqual(mutates self, f ir.IrFunction, p Count, e Count, constant ir.Reg, r ir.Reg, reloaded ir.Reg) returns bool
+		cond.compares(ir.CmpOp.cmpEq, isUnsigned: false, a: constant, b: r)
+		cond.setLeft(table.itemAt(value, at: ir.regIndex(constant)))
+		return self.decideOnEdge(f, p: p, e: e, reloaded: reloaded) == Decided.holds
+	end 'saysEqual'
+
+	// loadsOfOneParameter is whether the registers a and b are loads of one parameter.
+	function loadsOfOneParameter(f ir.IrFunction, a ir.Reg, b ir.Reg) returns bool
+		let at = table.itemAt(defAt, at: ir.regIndex(a))
+		let other = table.itemAt(defAt, at: ir.regIndex(b))
+		if at == noDefinition or other == noDefinition then return false
+		let load = f.instrAt(table.predecessor(at))
+		if load.op != ir.Opcode.opLoadParam then return false
+		return f.instrAt(table.predecessor(other)).op == ir.Opcode.opLoadParam and f.instrAt(table.predecessor(other)).imm == load.imm
+	end 'loadsOfOneParameter'
 
 	// threadsThrough is whether the facts found a block that an edge may be threaded through or whose branch hoist may copy.
 	function threadsThrough(f ir.IrFunction) returns bool
@@ -480,7 +570,7 @@ export type Threader
 				continue 'edges'
 			end 'passes'
 			if t == p or not table.itemAt(forwards, at: t) or not self.edgeCondition(f, t: t, e: e) then continue 'edges'
-			let decided = self.decideOnEdge(f, p: p, e: e)
+			let decided = self.decideOnEdge(f, p: p, e: e, reloaded: ir.noReg)
 			if decided == Decided.unknown then continue 'edges'
 			if not self.headerFree(f, b: t) then continue 'edges'
 			let term = f.blockAt(t).term.clone()
@@ -587,6 +677,8 @@ export type Threader
 		end 'made'
 		let edge = ir.noAnchor if exact else e
 		anchors.carryPast(f, past: t, leftBy: leftBy, block: block, offset: offset, edge: edge, argsStart: argsStart, argsCount: argsCount)
+		table.setItemAt(bypassed, at: t, value: true)
+		self.tellPassed(f, p: p, e: e, t: t, argsStart: argsStart, into: dest)
 		let past = ir.blockIndex(side)
 		if past != dest and table.itemAt(madeEdge, at: past) then anchors.carryPast(f, past: past, leftBy: ir.jumpSlot, block: block, offset: offset, edge: edge, argsStart: 0, argsCount: 0)
 	end 'carryAnchors'
@@ -666,8 +758,9 @@ export type Threader
 	end 'computedInside'
 
 	// decideOnEdge is what cond is on edge e of block p (implied): what it is on its own, or what the branch that p, or a
-	// block of the chain that one edge enters each of back from p, ends in says of it, on the side the chain is on.
-	function decideOnEdge(mutates self, f ir.IrFunction, p Count, e Count) returns Decided
+	// block of the chain that one edge enters each of back from p, ends in says of it, on the side the chain is on. A load of
+	// the parameter that reloaded loads is read as reloaded there, which is noReg for what the pass decides code by.
+	function decideOnEdge(mutates self, f ir.IrFunction, p Count, e Count, reloaded ir.Reg) returns Decided
 		let own = decide(cond)
 		if own != Decided.unknown then return own
 		var block = p
@@ -675,6 +768,10 @@ export type Threader
 		for _ in 0 upto maxProofSteps 'back'
 			if f.blockAt(block).term.kind == ir.TermKind.termBranch 'branch'
 				describeBranchOn(fact, f: f, r: ir.branchCond(f.blockAt(block).term), defAt: defAt, isConst: isConst, values: value)
+				if reloaded != ir.noReg 'reload'
+					if not fact.leftKnown and self.loadsOfOneParameter(f, a: reloaded, b: fact.left) then fact.left = reloaded
+					if not fact.rightKnown and self.loadsOfOneParameter(f, a: reloaded, b: fact.right) then fact.right = reloaded
+				end 'reload'
 				let found = implied(cond, fact: fact, holds: edge == trueEdge)
 				if found != Decided.unknown then return found
 			end 'branch'
