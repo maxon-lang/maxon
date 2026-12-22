@@ -7006,9 +7006,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: pending
-```
-```Maxoncstderr:x64-linux
 error E3017: specs/where-clauses/error.no-copyable-bound-is-offered-where-another-use-of-the-parameter-takes-no-borrow.maxon:13:12: the type argument 'Element' for 'Item' must be Copyable, but the type parameter 'Element' is not known to be Copyable, and a bound in the 'where' of 'Sized' does not make it fit: a requirement of the interface 'Sized', or of one it extends, returns 'Element' by value, so the bound lets 'Element' stand for a type that holds a borrow, and 'GHold' stands only for types that hold none
 ```
 
@@ -7040,9 +7037,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3017: pending
-```
-```Maxoncstderr:x64-linux
 error E3017: specs/where-clauses/error.no-copyable-bound-is-offered-where-an-interface-that-takes-it-has-a-use-that-takes-no-borrow.maxon:13:12: the type argument 'Element' for 'Item' must be Copyable, but the type parameter 'Element' is not known to be Copyable, and a bound in the 'where' of 'Sized' does not make it fit: a requirement of the interface 'Sized', or of one it extends, returns 'Element' by value, so the bound lets 'Element' stand for a type that holds a borrow, and 'GHold' stands only for types that hold none
 ```
 
