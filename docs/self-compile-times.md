@@ -1238,6 +1238,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 15:28:11 | d78fe5d1 | A case holds that a program that seals with AES-GCM links with --count-bounds-tests | 340897 | 5677 | 6432 | 6449 | 15182948 | 1380.1 | 1442.2 | eric-pc x64-windows | C2 +5.8% since 313895cd, Cached +17.2% since 42bc844c, Lint +62.0% since b297a20e | 4147 | 89489 | 0.5 | 1.0 | 0.9 | 24287 | — |
 | 2026-12-22 15:28:11 | eef2d502 | A static let of a generic type is read right wherever it is named, and a field default takes its static's type | 341034 | 5807 | 6533 | 6482 | 15186660 | 1367.9 | 1426.4 | eric-pc x64-windows | C2 +6.3% since 313895cd, Cached +17.7% since 42bc844c, Lint +61.6% since b297a20e | 4169 | 89489 | 0.7 | 2.0 | 1.2 | 24246 | — |
 | 2026-12-22 15:36:08 | 073e6086 | check --tests refuses what check refuses | 341116 | 5667 | 6561 | 6507 | 15188708 | 1381.8 | 1443.5 | eric-pc x64-windows | C2 +6.7% since 313895cd, Cached +17.4% since 42bc844c, Lint +62.8% since b297a20e | 4159 | 89489 | 1.2 | 1.4 | 0.7 | 24432 | — |
+| 2026-12-22 15:50:08 | 19dc0ac2 | A question about what a type holds makes no walk where the type alone answers it | 341243 | 5703 | 6468 | 6479 | 15191716 | 1365.9 | 1422.9 | eric-pc x64-windows | C2 +6.2% since 313895cd, Cached +16.6% since 42bc844c, Lint +55.8% since b297a20e | 4129 | 89489 | 0.4 | 1.6 | 0.6 | 23378 | — |
 
 ## Accepted rises
 
@@ -1648,6 +1649,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 15:28:11 | d78fe5d1 | eric-pc x64-windows | 6 | 78297381 | 10868.4 | 12375 | 1156.3 | 2.022 | 1.91 | 1.81 | — | 58006523 | 2.028 |
 | 2026-12-22 15:28:11 | eef2d502 | eric-pc x64-windows | 6 | 78308864 | 10868.8 | 12609 | 1149.6 | 2.022 | 2.11 | 1.86 | — | 58012013 | 2.028 |
 | 2026-12-22 15:36:08 | 073e6086 | eric-pc x64-windows | 6 | 78308843 | 10868.8 | 12593 | 1149.9 | 2.022 | 2.15 | 1.87 | — | 58011999 | 2.028 |
+| 2026-12-22 15:50:08 | 19dc0ac2 | eric-pc x64-windows | 6 | 76688478 | 10811.3 | 12750 | 1164.9 | 2.023 | 2.32 | 1.92 | — | 56595456 | 2.029 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
