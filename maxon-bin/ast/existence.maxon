@@ -62,16 +62,20 @@ export type Existence
 	// fired are the gates that fired and have not yet told those that wait on them.
 	var fired as GateList
 	var unsolved as UnsolvedTypes
-	// solved is the gate of each record or union by its origin and arguments; useAt is, by gate, the place in pending of the
-	// generic use it is.
-	var solved as table.StringMap with Count
+	// The gates of each record or union, one for each choice of arguments it is solved for, a list threaded by choiceBefore
+	// from the place plus one that latestChoice gives its origin: a type with no type arguments has one, so no key is made.
+	var latestChoice as table.IntMap with Count
+	var choiceArguments as StringList
+	var choiceGates as GateList
+	var choiceBefore as GateList
+	// useAt is, by gate, the place in pending of the generic use it is.
 	var useAt as table.IntMap with Count
 	var pending as GenericUses
 	// asked is the gate of each type asked of on its own.
 	var asked as table.IntMap with Count
 
 	export static function new() returns Existence
-		var existence = Existence{needs: GateList.create(0), firstEdge: GateList.create(0), edgeTo: GateList.create(0), edgeArg: GateList.create(0), edgeNext: GateList.create(0), fired: GateList.create(0), unsolved: UnsolvedTypes.create(0), solved: table.StringMap.new(), useAt: table.IntMap.new(), pending: GenericUses.create(0), asked: table.IntMap.new()}
+		var existence = Existence{needs: GateList.create(0), firstEdge: GateList.create(0), edgeTo: GateList.create(0), edgeArg: GateList.create(0), edgeNext: GateList.create(0), fired: GateList.create(0), unsolved: UnsolvedTypes.create(0), latestChoice: table.IntMap.new(), choiceArguments: StringList.create(0), choiceGates: GateList.create(0), choiceBefore: GateList.create(0), useAt: table.IntMap.new(), pending: GenericUses.create(0), asked: table.IntMap.new()}
 		_ = existence.gate(0)
 		_ = existence.gate(1)
 		return existence
@@ -88,6 +92,33 @@ export type Existence
 		asked.insert(t as Count, value: gate)
 		return self.isFired(gate)
 	end 'hasValue'
+
+	// holdsGivenAlone is whether each part that the declaration of the record or union t writes is taken as given at one look:
+	// no value of t then needs another of t first, and no gate is made.
+	export function holdsGivenAlone(mutates self, tt TypeSlot, reads TypeTable, sideTable TypeID, t TypeID) returns bool
+		let origin = originOf(tt, reads: reads, t: t)
+		let none = TypeIDList.create(0)
+		for field in typeEntry(tt, reads: reads, t: origin).fields 'fields'
+			if not self.isGivenAtOneLook(tt, reads: reads, sideTable: sideTable, t: field.ty, params: none) then return false
+		end 'fields'
+		for cs in typeEntry(tt, reads: reads, t: origin).cases 'cases'
+			for part in cs.payload 'payload'
+				if not self.isGivenAtOneLook(tt, reads: reads, sideTable: sideTable, t: part.ty, params: none) then return false
+			end 'payload'
+		end 'cases'
+		return true
+	end 'holdsGivenAlone'
+
+	function isGivenAtOneLook(mutates self, tt TypeSlot, reads TypeTable, sideTable TypeID, t TypeID, params TypeIDList) returns bool
+		// The walk goes on from a record, a union, a frozen value and an array that is never empty; gateOf answers any other
+		// type, a type parameter of the declaration among them, without making a gate.
+		if t != noType 'typed'
+			let kind = typeKind(tt, reads: reads, t: t)
+			if kind == TypeKind.record or kind == TypeKind.unionTy or kind == TypeKind.builtinFrozen then return false
+			if kind == TypeKind.builtinArray and needsElement(tt, reads: reads, sideTable: sideTable, t: t) then return false
+		end 'typed'
+		return self.isFired(self.gateOf(tt, reads: reads, sideTable: sideTable, t: t, params: params, arguments: ""))
+	end 'isGivenAtOneLook'
 
 	function gate(mutates self, need Count) returns Count
 		let made = needs.count()
@@ -158,11 +189,20 @@ export type Existence
 
 	// typeGate is the gate of the record or union origin at the arguments, its members read by solve.
 	function typeGate(mutates self, origin TypeID, arguments String) returns Count
-		let key = "{origin} {arguments}"
 		var slot as Count
-		if solved.find(key, slot: slot) then return solved.valueAt(slot)
+		var latest = 0 as Count
+		if latestChoice.find(origin as Count, slot: slot) then latest = latestChoice.valueAt(slot)
+		var choice = latest
+		while choice != 0 'choices'
+			let at = table.predecessor(choice)
+			if table.itemAt(choiceArguments, at: at) == arguments then return table.itemAt(choiceGates, at: at)
+			choice = table.itemAt(choiceBefore, at: at)
+		end 'choices'
 		let made = self.gate(1)
-		solved.insert(key, value: made)
+		choiceArguments.push(arguments.clone())
+		choiceGates.push(made)
+		choiceBefore.push(latest)
+		latestChoice.insert(origin as Count, value: choiceGates.count())
 		unsolved.push(Unsolved.make(made, origin: origin, arguments: arguments.clone()))
 		return made
 	end 'typeGate'

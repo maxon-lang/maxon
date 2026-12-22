@@ -9,22 +9,29 @@
 // from, and so does every value of a type that holds one, a record with a field of such a type, a union with such a payload,
 // a tuple or a collection of such elements. A type parameter holds one only where its code is checked as code over one.
 export function holdsBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() then return mayBorrowAsParam(tt, reads: reads, t: t)
 	let none = TypeIDList.create(0)
 	return holdsBorrowGiven(tt, reads: reads, t: t, borrowing: none)
 end 'holdsBorrow'
 
 // holdsBorrowGiven is holdsBorrow where each type parameter of borrowing is also checked as code over a value that holds one.
 export function holdsBorrowGiven(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList) returns bool
+	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() then return borrowing.contains(t) or mayBorrowAsParam(tt, reads: reads, t: t)
 	var visiting = TypesWalked.new()
 	return holdsBorrowWithin(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
 end 'holdsBorrowGiven'
+
+// mayBorrowAsParam is whether t is a type parameter whose code is checked as code over a value that holds a borrow.
+function mayBorrowAsParam(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.typeParam) and typeEntry(tt, reads: reads, t: t).mayBorrow
+end 'mayBorrowAsParam'
 
 function holdsBorrowWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked) returns bool
 	if t == noType then return false
 	return match typeKind(tt, reads: reads, t: t) 'k'
 		builtinCursor gives true
 		builtinView gives true
-		typeParam gives typeEntry(tt, reads: reads, t: t).mayBorrow or borrowing.contains(t)
+		typeParam gives mayBorrowAsParam(tt, reads: reads, t: t) or borrowing.contains(t)
 		record gives nominalHoldsBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
 		unionTy gives nominalHoldsBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
 		builtinArray gives argsHoldBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
@@ -254,6 +261,9 @@ function isHeld(tt TypeSlot, reads TypeTable, t TypeID, kind TypeKind, held Held
 end 'isHeld'
 
 function holdsKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held) returns bool
+	if t == noType then return false
+	let kind = typeKind(tt, reads: reads, t: t)
+	if not kind.hasParts() then return isHeld(tt, reads: reads, t: t, kind: kind, held: held)
 	var visiting = TypesWalked.new()
 	var way = TypeIDList.create(0)
 	return holdsKindWithin(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
@@ -326,6 +336,7 @@ end 'partsHoldKind'
 // an async call, whose coroutine is a green thread of its own, and a capture of a closure, which a coroutine or the iterations
 // of a parallel loop may call. A record whose fields differ by target is bound only on the targets where it holds one.
 export function threadBound(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
+	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() then return Option.none
 	var visiting = TypesWalked.new()
 	return threadBoundWithin(tt, reads: reads, t: t, visiting: visiting)
 end 'threadBound'
@@ -572,6 +583,9 @@ function unsendableFrom(mutates tt TypeSlot, reads TypeTable, t TypeID, function
 	if not borrows and holdsBorrow(tt, reads: reads, t: t) 'borrow'
 		return Option.some("'{typeName(tt, reads: reads, t: t)}' holds a borrow, which ends before the other thread runs")
 	end 'borrow'
+	let kind = typeKind(tt, reads: reads, t: t)
+	// Of the types with no parts, only these three may be refused; any other crosses, with no walk made for it.
+	if not kind.hasParts() and kind != TypeKind.typeParam and kind != TypeKind.funcTy and kind != TypeKind.builtinOwner then return Option.none
 	var visiting = TypesWalked.new()
 	return unsendableWithin(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
 end 'unsendableFrom'
@@ -628,6 +642,7 @@ let osHandleReach = "its graph reaches the OS handle"
 // a promise, and none where it owns none (dropSettles): a closure's type says nothing of what it owns, so nothing would stop
 // the promise at another green thread. A view or a cursor of such values owns none, and its borrow is refused as any is.
 export function promiseCaptureRefusal(mutates tt TypeSlot, reads TypeTable, name String, t TypeID) returns Option with String
+	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() then return Option.none
 	var visiting = TypesWalked.new()
 	var way = TypeIDList.create(0)
 	if not holdsKindWithin(tt, reads: reads, t: t, held: Held.settles, visiting: visiting, way: way) then return Option.none

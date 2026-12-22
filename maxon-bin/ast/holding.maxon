@@ -154,16 +154,35 @@ end 'heldAsTagged'
 // the checker, which is below that table, ask it: every other question of the way a value is held matches on what holding
 // answers.
 export function heldInPlace(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	// Only a record has parts to walk, so no other type pays for the walk's table.
+	// Only a record has parts to walk, so no other type pays for the walk's list.
 	let kind = typeKind(tt, reads: reads, t: t)
 	if kind != TypeKind.record then return kind == TypeKind.builtinView
-	var proven = ProvenDepths.new()
+	var proven = ProvenDepths.create(0)
 	return inPlaceWithin(tt, reads: reads, t: t, depth: deepestInline, proven: proven)
 end 'heldInPlace'
 
-// ProvenDepths is, for each type one walk of heldInPlace found held in place, the fewest further records it found it with,
-// which holds with any more too. A type found held otherwise ends the walk, so none is kept.
-typealias ProvenDepths = table.IntMap with Count
+// ProvenDepth is a type one walk of heldInPlace found held in place, with at most depth records nested inside it, which
+// holds with any more too.
+type ProvenDepth
+	export var ty as TypeID
+	export var depth as Count
+
+	static function make(ty TypeID, depth Count) returns Self
+		return Self{ty: ty, depth: depth}
+	end 'make'
+end 'ProvenDepth'
+
+// ProvenDepths are what one walk of heldInPlace proved. A type found held otherwise ends the walk, so none is kept. A list,
+// which allocates nothing further until a record nests in the one asked about.
+typealias ProvenDepths = Array with ProvenDepth
+
+// isProven is whether the walk proved ty held in place with at most depth records nested inside it.
+function isProven(proven ProvenDepths, ty TypeID, depth Count) returns bool
+	for each in proven 'each'
+		if each.ty == ty and each.depth <= depth then return true
+	end 'each'
+	return false
+end 'isProven'
 
 // arrayInData is whether an array of the type ty can be laid out in the executable's data: an Array, not a map or a list, of
 // elements of a known type that are not held in place, whose words would lie in the buffer. The checker's judgement of a
@@ -203,10 +222,9 @@ function fieldsWithin(tt TypeSlot, reads TypeTable, t TypeID, depth Count, mutat
 		if not holdsManaged(tt, reads: reads, t: field) then continue 'fields'
 		if depth == 0 then return false
 		let below = depth - 1
-		var slot as Count
-		if proven.find(field as Count, slot: slot) and proven.valueAt(slot) <= below then continue 'fields'
+		if isProven(proven, ty: field, depth: below) then continue 'fields'
 		if not inPlaceWithin(tt, reads: reads, t: field, depth: below, proven: proven) then return false
-		proven.insert(field as Count, value: below)
+		proven.push(ProvenDepth.make(field, depth: below))
 	end 'fields'
 	return true
 end 'fieldsWithin'
