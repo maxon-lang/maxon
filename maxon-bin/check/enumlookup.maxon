@@ -1,11 +1,11 @@
 // fromRawValue is maxon's lookup of the case that writes a raw value: `Color.fromRawValue(raw)` throws `noSuchRawValue` when
-// none does. It is a member of every enum whose cases write integers, floats, strings or characters, or none, and it is read before a
-// case or a function of that name, as maxon's is. An enum whose cases write records or functions, and every union, has none.
+// none does. It is a member of every enum whose cases write integers, floats, strings or characters, or none. An enum whose
+// cases write records or functions, and every union, has none.
 // The call is a static call of a function that only this call has, which lowers to a search of the cases (ir/enumlookup.maxon).
 let fromRawValueMethod = "fromRawValue"
 
 // fromName is maxon's lookup of a case by its name: `Color.fromName(name)` throws `noSuchCaseName` when no case of that name
-// carries no payload. It is a member of every enum and every union, read before a case of that name, as maxon's is. A literal
+// carries no payload. It is a member of every enum and every union. A literal
 // name is looked up where it is written: one that names no case is refused there, and one that names a case with a payload
 // builds it from the arguments after the name.
 let fromNameMethod = "fromName"
@@ -78,22 +78,31 @@ function hasRawLookup(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns b
 	return ast.rawKindOf(p, ms: ms, t: orig) != ast.RawKind.value
 end 'hasRawLookup'
 
-// requireSuppliedLookup files what the lookup that the compiler gives the type own under the static requirement's name
-// (member) lacks of want, the requirement's signature there: it meets it exactly when it takes one value the lookup takes, by
-// 'let', and gives a 'Self' it owns, throwing __EnumLookupError. No declaration may replace the lookup, so any other
-// signature is a mismatch.
+// requireSuppliedLookup files what the member that the compiler gives the type own under the static requirement's name
+// (member) lacks of want, the requirement's signature there: a lookup meets it exactly when it takes one value the lookup
+// takes, by 'let', and gives a 'Self' it owns, throwing __EnumLookupError, and a list of the cases, which is read and never
+// called, meets none. No declaration may replace either, so anything else is a mismatch.
 function requireSuppliedLookup(p ast.Project, ms ast.ModuleState, own ast.TypeID, member SuppliedMember, want ast.RequirementAt, wantResult ast.ResultConv, sigName String, ifaceName String, mutates lacks Shortfall)
 	if suppliedLookupMeets(p, ms: ms, own: own, member: member, want: want, wantResult: wantResult) then return
-	let taken = "a String" if member == SuppliedMember.caseByName else "a raw value of '{nameOfType(p, ms: ms, t: own)}'"
-	lacks.addWrong("{sigName}() is the lookup built in for every {caseOwners(member)}, which takes {taken} and returns 'Self' throwing __EnumLookupError, as {ifaceName}'s requirement must declare it", fix: diag.Fix.none())
+	let owners = caseOwners(member)
+	let builtIn = match member 'm'
+		deepCopy gives panic("'{cloneMethod}' is no member of the cases")
+		caseByName gives "the lookup built in for every {owners}, which takes a String and returns 'Self' throwing __EnumLookupError, as {ifaceName}'s requirement must declare it"
+		caseByRawValue gives "the lookup built in for every {owners}, which takes a raw value of '{nameOfType(p, ms: ms, t: own)}' and returns 'Self' throwing __EnumLookupError, as {ifaceName}'s requirement must declare it"
+		caseList or
+		caseNameList gives "the list built in for every {owners}, which is read and never called: give {ifaceName}'s requirement another name"
+	end 'm'
+	lacks.addWrong("{sigName}() is {builtIn}", fix: diag.Fix.none())
 end 'requireSuppliedLookup'
 
-// caseOwners names the types that the compiler gives the lookup member.
+// caseOwners names the types that the compiler gives the member of the cases.
 function caseOwners(member SuppliedMember) returns String
 	return match member 'm'
-		deepCopy gives panic("'{cloneMethod}' is no lookup of a case")
-		caseByName gives "enum and union"
-		caseByRawValue gives "enum"
+		deepCopy gives panic("'{cloneMethod}' is no member of the cases")
+		caseByName or
+		caseNameList gives "enum and union"
+		caseByRawValue or
+		caseList gives "enum"
 	end 'm'
 end 'caseOwners'
 
@@ -105,6 +114,8 @@ function suppliedLookupMeets(p ast.Project, ms ast.ModuleState, own ast.TypeID, 
 		deepCopy gives panic("an interface requires a static '{cloneMethod}', which its declaration refuses")
 		caseByName gives taken == p.builtins.stringTy
 		caseByRawValue gives hasRawLookup(p, ms: ms, t: own) and rawValueArgumentSuits(p, ms: ms, kind: ast.rawKindOf(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: own)), t: taken)
+		caseList or
+		caseNameList gives false
 	end 'm'
 end 'suppliedLookupMeets'
 

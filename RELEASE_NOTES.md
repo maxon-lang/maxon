@@ -394,12 +394,18 @@ release's version as its heading when the release is cut.
   with the id of the first descendant still running five seconds after its kill.
   Fix: call it with `try`, as `let left = try Process.endDescendants() otherwise panic("the descendants did not end")`, or
   handle the error.
-- An enum or a union that declares a method or a static let named `fromName`, or an enum that declares one named
-  `fromRawValue`, in its body or in an extension, is `E3006`, and so is a static let or a field named `clone` on any type, as a
-  `clone` method is. A call on the type's name always reached the built-in lookup, so the declared method was never called by
-  that spelling; it only met an interface's requirement of its name.
-  Fix: rename the method, the static let or the field. A `static` requirement of that name is met by the built-in lookup when
-  the requirement declares its signature, `static function fromName(name String) returns Self throws __EnumLookupError`.
+- A name written after an enum's or a union's name reads one member, so what the compiler reads there takes its name from
+  cases and declarations alike. These are `E3006`: a case named `fromName`, `fromRawValue`, `allCases` or `allCaseNames`, and
+  a union's case named `unionCases`; a method or a static let named `fromName`, `fromRawValue`, `allCases` or
+  `allCaseNames` in an enum, or `fromName` or `allCaseNames` in a union, in its body or in an extension; a `static let` or a
+  `static function` that takes the name of one of the type's cases; a message of one of those case names, in a service that
+  has a `Message` union (code writes it, or a message names a policy) or where its `request` union is written; and a static
+  let or a field named `clone` on any type, as a `clone` method is. 0.6.0 compiled
+  the declaration, and one of the two members of the name was then never the one that the name read.
+  Fix: rename the case, the member or the message. A `static` requirement of `fromName` or `fromRawValue` is met by the
+  built-in lookup when the requirement declares its signature,
+  `static function fromName(name String) returns Self throws __EnumLookupError`; a `static` requirement named `allCases` or
+  `allCaseNames` takes another name.
 - On Windows `File.info`, and `FileStamp.of` with it, reads the file or directory itself and follows a symbolic link or a
   junction, as on Linux and macOS: a link gives the size and times of what it names where it gave its own, a dangling link
   throws `notFound` where it answered, and a system paging file throws `busy`. A directory's modified time moves as soon as an

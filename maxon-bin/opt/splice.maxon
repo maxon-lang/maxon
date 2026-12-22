@@ -29,6 +29,8 @@ type Splicer
 	// result and error registers, the zeros its throws and returns pass for the one of them that is not there, and the block
 	// its exits go to.
 	var copy as ir.InlineCopy
+	// The arguments of the call being copied, by parameter, where the function keeps spans.
+	var arguments as ir.RegList
 	var dst as ir.Reg
 	var err as ir.Reg
 	var noValue as ir.Reg
@@ -36,7 +38,7 @@ type Splicer
 	var resume as Count
 
 	static function new() returns Splicer
-		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), owning: false, copying: false, ownBlock: 0, ownOffset: 0, edge: ir.RegList.create(0), copy: ir.InlineCopy.make(0, site: ir.ownBody), dst: ir.noReg, err: ir.noReg, noValue: ir.noReg, noError: ir.noReg, resume: 0}
+		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), owning: false, copying: false, ownBlock: 0, ownOffset: 0, edge: ir.RegList.create(0), copy: ir.InlineCopy.make(0, site: ir.ownBody), arguments: ir.RegList.create(0), dst: ir.noReg, err: ir.noReg, noValue: ir.noReg, noError: ir.noReg, resume: 0}
 	end 'new'
 
 	// begin starts laying out f, which finish ends.
@@ -133,7 +135,13 @@ type Splicer
 		copying = true
 		dst = call.dst
 		copy = ir.InlineCopy.make(0, site: ir.ownBody)
-		if keepsSpans then copy = ir.inlineInto(f, callee: callee, call: span)
+		if keepsSpans 'spans'
+			copy = ir.inlineInto(f, callee: callee, call: span)
+			arguments.clear()
+			for p in 0 upto ir.callArgsCount(call) 'arguments'
+				arguments.push(callArg(f, call: call, at: p))
+			end 'arguments'
+		end 'spans'
 		err = ir.noReg
 		if ir.callHasErrReg(call) then err = ir.callErrReg(call).unwrap()
 		return paramNames(f, call: call, callee: callee)
@@ -173,7 +181,7 @@ type Splicer
 	// copy's inline site.
 	function relocate(mutates self, mutates f ir.IrFunction, callee ir.IrFunction, consumes names ir.RegList, consumes blocks ir.BlockIDList) returns ir.Relocation
 		let at = ir.relocationInto(f, from: callee, names: names, blocks: blocks)
-		if keepsSpans then ir.carryLocals(f, callee: callee, at: at, copy: copy)
+		if keepsSpans then ir.carryLocals(f, callee: callee, at: at, copy: copy, arguments: arguments)
 		return at
 	end 'relocate'
 

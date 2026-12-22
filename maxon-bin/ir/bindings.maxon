@@ -621,9 +621,9 @@ typealias CarriedBindings = Array with Count
 
 // carryLocals appends to f's debug list the locals of callee, whose copy at relocates into f as the inline site of copy: each
 // is declared by the body that its own body or inline site became in f, stays in the slot that the copy's slot of it is, and
-// holds its values in the registers that stand for them. A parameter of callee is no parameter of f: its values are the
-// arguments the call passes, which the copy's reads of it stand for.
-export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocation, copy InlineCopy)
+// holds its values in the registers that stand for them. A parameter of callee is no parameter of f: its value at the copy's
+// entry is the argument the call passes for it (arguments, by parameter), whether the callee reads it or not.
+export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocation, copy InlineCopy, arguments RegList)
 	var carried = CarriedBindings.create(0)
 	// Past every depth of f's own locals, so that no end of the callee's scopes ends one of them.
 	let depthBase = f.debug.count()
@@ -658,14 +658,19 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		end 'copied'
 		pushDebug(f, entry: entry)
 	end 'anchored'
+	// The definitions carried name these as they name registers of the copy's own instructions.
+	for i in 0 upto callee.removedConstants.count() 'constants'
+		var constant = callee.removedConstants.get(i).clone()
+		relocateInstr(constant, at: at)
+		f.removedConstants.push(constant)
+	end 'constants'
 	if callee.blocks.count() == 0 then return
 	let entryBlock = blockIndex(try at.blocks.get(0) otherwise panic("ir: a copy with no entry"))
-	for k in 0 upto callee.instrs.count() 'params'
-		if callee.instrAt(k).op != Opcode.opLoadParam then continue 'params'
-		let param = loadParamParam(callee.instrAt(k))
-		for i in 0 upto callee.debug.count() 'named'
-			if callee.debugAt(i).kind == DebugKind.debugLocal and callee.debugAt(i).param == param then holdIn(f, binding: carriedBinding(carried, binding: i), r: renamedReg(at.names, r: callee.instrAt(k).dst), block: entryBlock, offset: 0)
-		end 'named'
+	for i in 0 upto callee.debug.count() 'params'
+		let local = callee.debugAt(i)
+		if local.kind != DebugKind.debugLocal or local.param == noBinding then continue 'params'
+		let argument = try arguments.get(local.param) otherwise panic("ir: a call that passes no argument for a parameter")
+		holdIn(f, binding: carriedBinding(carried, binding: i), r: argument, block: entryBlock, offset: 0)
 	end 'params'
 end 'carryLocals'
 

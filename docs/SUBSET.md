@@ -2363,8 +2363,8 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   makes no range and is lowered to the plain loop over a counter, so `for i in 0 upto n` costs what it always did, and
   `for i in (0 upto n)` walks a range value.
   `E.allCases` is a new `Array` of an enum's cases and `E.allCaseNames` one of the names of the cases of an enum or a
-  union, `Array with String`, in declaration order; both are read before a case of the same name. `allCases` of a union
-  is `E4006`. A loop over either walks the array as any other (`for c in E.allCases` is a loop over a fresh array). The array
+  union, `Array with String`, in declaration order; no case takes the name of either (see "Member names a case may not
+  take"). `allCases` of a union is `E4006`. A loop over either walks the array as any other (`for c in E.allCases` is a loop over a fresh array). The array
   is made with room for every case at once (`rt.array.newWith`, `rt.bytes.newWith`), so no push of a case grows it.
 - **Running them.** An array runs natively: heap-allocated, bounds-checked, and freed with what it holds where its owner
   dies (see "The primitives in the IR" in COMPILER.md and "Native freeing" in COMPILER.md).
@@ -2429,7 +2429,7 @@ value that no value of the argument's type is, is never found: -1 for an argumen
 floats takes a float and never an integer (compared by its bits, so a zero and its negative are two raw values), and one that
 writes strings takes a `String`, and one that writes characters a `Character`, compared as characters are; any other argument is `E3005` at the argument, as `expected int, got String`. A constant
 that no case writes (`HttpStatus.fromRawValue(999)`) is `E3034` at `fromRawValue`, and the call stands for the `try` that
-covers it otherwise. The member is read before a case or a function of the same name. A union has none, nor an enum whose
+covers it otherwise. A union has none, nor an enum whose
 raw values are records (`E3034`, `unknown union case: 'fromRawValue'` or `unknown enum case: ...`, at the type's name), and an
 enum whose raw values are functions refuses it as `E2015`. The call is a static call of a function that only it has, of the
 intrinsic `EnumFromRawValue`, which lowers to a compare of the argument with the raw value of each case in turn, the
@@ -2438,12 +2438,19 @@ index, as in an enum that writes none, the case is the argument itself where one
 the cases (`checkedIndex`), which is how the build cache loads a stored enum.
 
 **`fromName`.** `Color.fromName(name)` is the case of an enum or a union whose name is `name`, a `String`, as maxon's is: it
-throws `__EnumLookupError.noSuchCaseName` when no case without a payload has that name, so it needs a `try`. It is read before
-a case of that name. A literal name that no case has is `E3034` at `fromName`; one of a case that carries a payload takes the
+throws `__EnumLookupError.noSuchCaseName` when no case without a payload has that name, so it needs a `try`. A literal name that no case has is `E3034` at `fromName`; one of a case that carries a payload takes the
 payload as the arguments after the name, positional and as many as the case declares (`Container.fromName("value", 42)`,
 `E3036` at `fromName` for another count), and is that case's constructor, as in maxon, which cannot fail and so takes no
 `try` (`E3944`, which `fix` removes). Any other call lowers, as
 `fromRawValue` does, to a compare of the name with each case's in turn (intrinsic `EnumFromName`).
+
+**Member names a case may not take.** A name written after a type's name reads one thing, so a case takes no name of a
+member that the compiler reads from an enum's or a union's type: `fromName`, `fromRawValue`, `allCases` and `allCaseNames`
+in an enum or a union (a union's cases are also the cases of its `unionCases`), and `unionCases` in a union. Each is `E3006`
+at the case (`check.refusesCaseName`). The message union and the request union of a service have a case for each message, so
+a message of such a name is `E3006` at its method where the type has the message union, and at each `Service.request`
+written. A static let or a static function that takes the name of a case is `E3006` too; an instance method may share one.
+`clone`, `name`, `ordinal` and `rawValue` are read from a value, so a case may take them.
 
 **`unionCases`.** A union a case of which carries a payload has the companion enum `Shape.unionCases`, as maxon's does: a
 case for each of the union's, in its order and without a payload, so code names, matches and looks up the union's tag

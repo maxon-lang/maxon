@@ -867,13 +867,14 @@ end 'Shape'
   own, declare it in the type's body or in an `extension` of the type. An `enum` and a `union` take the
   defaults as a `type` does, and the members the compiler supplies them outrank a default of the same
   name: the `hash` and `equals` of a payload-free enum that declares none of its own, and the
-  `fromName` and `fromRawValue` read on the enum or union's name. Those two lookups are the compiler's alone:
-  an enum or a union that declares its own `fromName`, or an enum that declares its own `fromRawValue`, as a
-  method or a static let, in its body or in an extension, is **E3006**, as a `clone` method, static let or field
-  declared anywhere is. The lookup meets an interface's
-  `static` requirement of its name when the requirement declares the lookup's signature, `static function
-  fromName(name String) returns Self throws __EnumLookupError` (a raw value in place of the `String` for
-  `fromRawValue`); a requirement of that name with any other signature is **E3016**.
+  [members read on the enum or union's name](/docs/language/enums-unions/#enum-properties): the lookups `fromName` and `fromRawValue` and
+  the lists `allCases` and `allCaseNames`. Those are the compiler's alone: an enum that declares its own of
+  any of the four, or a union that declares its own `fromName` or `allCaseNames`, as a method or a static let,
+  in its body or in an extension, is **E3006**, as a `clone` method, static let or field declared anywhere is.
+  A lookup meets an interface's `static` requirement of its name when the requirement declares the lookup's
+  signature, `static function fromName(name String) returns Self throws __EnumLookupError` (a raw value in
+  place of the `String` for `fromRawValue`); a requirement of that name with any other signature is
+  **E3016**, and so is a `static` requirement of a list's name, since a list is read and never called.
 
 ### Conditional Extensions
 

@@ -2104,13 +2104,14 @@ end 'Shape'
   own, declare it in the type's body or in an `extension` of the type. An `enum` and a `union` take the
   defaults as a `type` does, and the members the compiler supplies them outrank a default of the same
   name: the `hash` and `equals` of a payload-free enum that declares none of its own, and the
-  `fromName` and `fromRawValue` read on the enum or union's name. Those two lookups are the compiler's alone:
-  an enum or a union that declares its own `fromName`, or an enum that declares its own `fromRawValue`, as a
-  method or a static let, in its body or in an extension, is **E3006**, as a `clone` method, static let or field
-  declared anywhere is. The lookup meets an interface's
-  `static` requirement of its name when the requirement declares the lookup's signature, `static function
-  fromName(name String) returns Self throws __EnumLookupError` (a raw value in place of the `String` for
-  `fromRawValue`); a requirement of that name with any other signature is **E3016**.
+  [members read on the enum or union's name](#enum-properties): the lookups `fromName` and `fromRawValue` and
+  the lists `allCases` and `allCaseNames`. Those are the compiler's alone: an enum that declares its own of
+  any of the four, or a union that declares its own `fromName` or `allCaseNames`, as a method or a static let,
+  in its body or in an extension, is **E3006**, as a `clone` method, static let or field declared anywhere is.
+  A lookup meets an interface's `static` requirement of its name when the requirement declares the lookup's
+  signature, `static function fromName(name String) returns Self throws __EnumLookupError` (a raw value in
+  place of the `String` for `fromRawValue`); a requirement of that name with any other signature is
+  **E3016**, and so is a `static` requirement of a list's name, since a list is read and never called.
 
 ### Conditional Extensions
 
@@ -2406,7 +2407,7 @@ end 'main'
 - Inside a method, `self.name`, `self.ordinal` and `self.rawValue` read the case, and a
   [struct-backed](#struct-backed-enums) enum's backing field reads through `self` (`self.latency`). Any other
   `self.x`, and any assignment through `self`, is **E2015**.
-- `static function` is not supported on an enum (**E2015**).
+- A `static function` is called through the type (`Direction.parse(text)`), with no `self`.
 
 An `extension` of an enum adds methods the same way, in any file, and each is the enum's own at every
 call:
@@ -2427,8 +2428,7 @@ end 'Suite'
 ```
 
 A method name belongs to the enum once, so an extension method that repeats one the enum declares is
-**E3006**. An extension member is an instance method: a `static function` is **E2015**, and a nested
-`typealias` is **E2010**. The header may declare [`implements`](#enum-interface-conformance), which joins the
+**E3006**. An extension may add a `static function` as well, and a nested `typealias` in one is **E2010**. The header may declare [`implements`](#enum-interface-conformance), which joins the
 enum's own.
 
 ### Enum Properties
@@ -2450,8 +2450,13 @@ and every enum type has:
 | `Type.fromName(name)` | the case with that name; throws `noSuchCaseName` when none matches |
 | `Type.fromRawValue(raw)` | the case with that raw value; throws `noSuchRawValue` when none matches. An integer is compared as a number, so -1 is never the case of `u64.max` |
 
-`fromName` (on every enum and union) and `fromRawValue` are built in: a method or a static let of either name
-that the enum declares, in its body or in an extension, is **E3006**.
+These four are built in: a method or a static let of one of their names that the enum declares, in its body
+or in an extension, is **E3006**. So is a case of one of their names, with or without a raw value: a name
+written after the type's name reads the built-in member, never the case. `clone`, `name`, `ordinal` and
+`rawValue` are read from a value, so a case may take them.
+
+A static member and a case share the type's name space: a `static let` or a `static function` named as one of
+the type's cases is **E3006**, in an enum and in a union. An instance method may share a case's name.
 
 ```maxon
 enum Color
@@ -2913,6 +2918,14 @@ A union value has `.name`, `.ordinal` and `.rawValue`, and a union type has `Typ
 (`Container.fromName("value", 42)`); with a run-time string it only produces cases without a payload.
 There is no `.allCases`, because a payload case has no single value — use `.unionCases` below.
 
+A union's case takes no name that is read from the type: `fromName`, `allCaseNames`, `unionCases`, or
+`fromRawValue` and `allCases`, which its `.unionCases` enum reads for the same cases. Each is **E3006**, with
+or without a payload. A method or a static let named `fromName` or `allCaseNames` is **E3006** too; one named
+`fromRawValue` or `allCases` is the union's own. A [service](#services--spawn)'s message union and request
+union have a case for each message, so the same names are **E3006** for a message: at its method where the
+type has a message union (code writes `Service.Message`, or a message names a policy), and at each
+`Service.request` written. The service itself may declare them.
+
 A case can declare an explicit integer tag, which becomes its `.rawValue` (the `.ordinal` is still the
 declaration position). One integer type holds all the tags, as it does an enum's integer raw values
 ([Backing Types](#backing-types)):
@@ -2953,7 +2966,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-As with enums, a method carries its own visibility, and `static function` is not supported. An `extension`
+As with enums, a method carries its own visibility, and a union may declare a `static function`. An `extension`
 of a union adds methods under the rules of an [enum's extension](#enum-methods). Through
 `self`, a method reads `self.name`, `self.ordinal`, `self.rawValue` and a
 [struct-backed](#struct-backed-unions) union's backing field; a case's payload (`self.radius`) is

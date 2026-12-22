@@ -224,14 +224,26 @@ function refusesDuplicateCase(c Checker, p ast.Project, mutates ms ast.ModuleSta
 	return true
 end 'refusesDuplicateCase'
 
+// declaredAsCase is what a case of the enum or union tid is to the author.
+function declaredAsCase(p ast.Project, ms ast.ModuleState, tid ast.TypeID) returns DeclaredMember
+	if kindOfType(p, ms: ms, t: tid) != ast.TypeKind.unionTy then return DeclaredMember.enumCase
+	if ast.isMessageUnion(ast.typeName(ms.types, reads: p.types, t: tid)) then return DeclaredMember.message
+	return DeclaredMember.unionCase
+end 'declaredAsCase'
+
 // declareCases declares the cases of the enum or union tid, which conforms to the interfaces at conforms and is declared at decl,
 // each with the payload it declares and the raw value it writes or else the one after the case before.
 function declareCases(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, conforms diag.U32, decl ast.NodeID, tid ast.TypeID, cases RawCases, mutates errs diag.ErrorList)
 	if not declareConforms(c, p: p, ms: ms, interfaces: conforms, nt: tid, decl: decl, errs: errs) then return
 	var st = RawState.new(writesValues(p, ms: ms, cases: cases))
+	let declared = declaredAsCase(p, ms: ms, tid: tid)
+	// The enum a union's 'unionCases' names has the union's cases, which are refused where the union declares them.
+	let isCompanion = declared == DeclaredMember.enumCase and ast.isUnionCasesCompanion(ast.typeName(ms.types, reads: p.types, t: tid))
 	for cs in cases 'each'
 		let off = offsetOf(c, p: p, ms: ms, node: cs.node)
 		if refusesDuplicateCase(c, p: p, ms: ms, tid: tid, name: cs.name, off: off, st: st, errs: errs) then continue 'each'
+		// A refused name is still declared, so that a match of the type names every case it wrote.
+		if not isCompanion then _ = refusesCaseName(c, declared: declared, name: cs.name, off: off, errs: errs)
 		var payload = declarePayload(c, p: p, ms: ms, tid: tid, fields: cs.payload, st: st, errs: errs)
 		declareRawCase(c, p: p, ms: ms, tid: tid, name: cs.name, payload: payload, raw: cs.raw, off: off, st: st, errs: errs)
 	end 'each'

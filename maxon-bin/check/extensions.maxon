@@ -336,14 +336,20 @@ function refuseLibraryRequirementsMet(mutates c Checker, p ast.Project, mutates 
 	end 'refused'
 end 'refuseLibraryRequirementsMet'
 
-// verifyExtensions refuses a method that an extension adds under the name of one the type's own body declares. The type may
-// be declared in another module, so this waits for the verify stage, when its methods are declared.
+// verifyExtensions refuses a method that an extension adds under the name of one the type's own body declares, and a static
+// member under a name the type gives something else. The type may be declared in another module, or after the extension, so
+// this waits for the verify stage, when its members are declared.
 function verifyExtensions(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
 	for k in 0 upto ms.tables.partCount() 'parts'
 		for entry in ms.tables.extMethodsAt(k) 'each'
+			let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).nodeID
 			if bodyDeclares(p, ms: ms, owner: entry.owner, name: entry.name) 'dup'
-				checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).nodeID), code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(entry.name, typeName: nameOfType(p, ms: ms, t: entry.owner)), errs: errs)
+				checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(entry.name, typeName: nameOfType(p, ms: ms, t: entry.owner)), errs: errs)
 			end 'dup'
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).isStatic 'static'
+				let off = offsetOf(c, p: p, ms: ms, node: node)
+				_ = refusesStaticOfCase(c, p: p, ms: ms, t: entry.owner, noun: "static function", name: entry.name, off: off, errs: errs)
+			end 'static'
 		end 'each'
 	end 'parts'
 	for k in 0 upto ms.tables.partCount() 'aliasParts'
@@ -371,10 +377,24 @@ end 'verifyExtensionStatic'
 // bodyDeclaresValue is whether the declaration of the type owner has a field, a case or a static let of that name.
 function bodyDeclaresValue(mutates members ast.DeclMembersByDecl, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: owner)
-	if entry.findField(name).isSome() or entry.findCase(name).isSome() then return true
+	if entry.findField(name).isSome() or declaresCase(p, ms: ms, t: owner, name: name) then return true
 	if not ast.declaresItself(p, tt: ms.types, reads: p.types, t: owner) then return false
 	return ast.declaredStatic(members, p: p, ref: entry.decl, member: name).isSome()
 end 'bodyDeclaresValue'
+
+// declaresCase is whether the type t is an enum or a union, or an instance of one, with a case of the name.
+function declaresCase(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
+	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findCase(name).isSome()
+end 'declaresCase'
+
+// refusesStaticOfCase refuses, at off, a static member of the type t under the name of one of its cases, which that name
+// after the type's reads, and is whether it did.
+function refusesStaticOfCase(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, noun String, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
+	if not declaresCase(p, ms: ms, t: t, name: name) then return false
+	let typeName = nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t))
+	checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{name}' is a case of '{typeName}'; name the {noun} something else", errs: errs)
+	return true
+end 'refusesStaticOfCase'
 
 // bodyDeclares is whether the declaration of the type owner has a method of that name of its own.
 function bodyDeclares(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool

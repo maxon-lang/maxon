@@ -397,7 +397,7 @@ type LocalHarvest
 	// one in expBlock, expLo, expHi), then by binding over the placed code (reachStart, reachStop, reachDefSorted, in binding order, so that reachStops' rows
 	// are their rows too).
 	var tracked as BoolList
-	// By IR register, the instruction of a Const or a Datum that makes it, or notPlaced: its value is known wherever a
+	// By IR register, the instruction that makes it from constants (ir.constantDefinitions): its value is known wherever a
 	// definition giving it reaches.
 	var constantDefs as project.CountList
 	var evEntry as project.CountList
@@ -616,7 +616,7 @@ type LocalHarvest
 	function findReach(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, c Colourer)
 		let n = f.debug.count()
 		ir.resetFlags(tracked, n: n)
-		constantDefinitions(f, defAt: constantDefs)
+		ir.constantDefinitions(f, defAt: constantDefs)
 		evEntry.clear()
 		evKey.clear()
 		evEntry.reserve(n)
@@ -1311,7 +1311,7 @@ type LocalHarvest
 
 	// locatedEverywhere is whether value v holds wherever its definitions reach: a constant's value and the frame's.
 	function locatedEverywhere(v Count) returns bool
-		if v < constantDefs.count() and table.itemAt(constantDefs, at: v) != notPlaced then return true
+		if v < constantDefs.count() and table.itemAt(constantDefs, at: v) != ir.notConstant then return true
 		if v >= locBlocks.rowCount() then return true
 		let past = locBlocks.rowEnd(v)
 		return past > locBlocks.rowStart(v) and locBlocks.entryAt(table.predecessor(past)) == wholeFunction
@@ -2022,7 +2022,7 @@ type LocalHarvest
 		var placed = BoolList.create(f.debug.count())
 		var constants = exchange(self.spareConstants, value: LocalConstants.new())
 		constants.reset(f)
-		let folds = foldsOf(u, f: f, constants: constants)
+		let registers = soleRegisters(f)
 		let firstRecord = u.debugLocals.count()
 		self.findBodies(u, functionEnd: functionEnd)
 		self.placeReach(f, fn: fn, lay: lay)
@@ -2054,7 +2054,7 @@ type LocalHarvest
 					self.pendPlaced(u, f: f, placed: placed, binding: binding, def: def, kind: try joinedKind.get(j) otherwise panic("joinedKind: index out of range"), value: try joinedValue.get(j) otherwise panic("joinedValue: index out of range"), start: table.itemAt(joinedStart, at: j), stop: table.itemAt(joinedStop, at: j))
 				end 'joined'
 			end 'shared'
-			if table.itemAt(groupWord, at: g) == firstWord then self.pendConstants(u, f: f, constants: constants, placed: placed, binding: table.itemAt(groupBinding, at: g))
+			self.pendConstants(u, f: f, constants: constants, placed: placed, binding: table.itemAt(groupBinding, at: g), word: table.itemAt(groupWord, at: g))
 			self.settle(u, f: f, constants: constants, word: table.itemAt(groupWord, at: g))
 		end 'groups'
 		self.addParamGaps(u, f: f, placed: placed, firstRecord: firstRecord, start: lay.codeStart, stop: functionEnd)
@@ -2064,14 +2064,17 @@ type LocalHarvest
 			let name = table.itemAt(nameOf, at: i)
 			if table.itemAt(namePlaced, at: name) > 0 then continue 'unplaced'
 			let ty = u.debugTypeOf(f.debug.get(i).ty)
-			let fold = (try folds.get(i) otherwise panic("folds: index out of range")).clone()
-			if fold.isSome() and table.itemAt(nameLocals, at: name) == 1 and not self.isTracked(i) 'whole'
-				pushLocal(u, f: f, binding: i, ty: ty, held: fold.unwrap(), start: lay.codeStart, stop: functionEnd, second: false)
-				try placed.set(i, value: true) otherwise panic("placed: index out of range")
-				continue 'unplaced'
+			let r = try registers.get(i) otherwise panic("registers: index out of range")
+			if r != ir.noReg and table.itemAt(nameLocals, at: name) == 1 and not self.isTracked(i) 'whole'
+				if pushConstant(u, f: f, constants: constants, binding: i, ty: ty, r: r, start: lay.codeStart, stop: functionEnd) 'held'
+					try placed.set(i, value: true) otherwise panic("placed: index out of range")
+					continue 'unplaced'
+				end 'held'
 			end 'whole'
-			self.pendConstants(u, f: f, constants: constants, placed: placed, binding: i)
-			self.settle(u, f: f, constants: constants, word: firstWord)
+			for word in 0 upto recordWords 'words'
+				self.pendConstants(u, f: f, constants: constants, placed: placed, binding: i, word: word)
+				self.settle(u, f: f, constants: constants, word: word)
+			end 'words'
 		end 'unplaced'
 		countPlacedBy(namePlaced, f: f, placed: placed, groupOf: baseOf, count: baseCount)
 		for i in 0 upto f.debug.count() 'optimizedOut'
@@ -2102,7 +2105,7 @@ type LocalHarvest
 			for p in 0 upto pendingStart.count() 'pending'
 				let def = table.itemAt(pendingDef, at: p)
 				var label = "all"
-				if def != noValue then label = "{def}c" if constants.foldFor(u, f: f, binding: i, v: def).isSome() else "{def}"
+				if def != noValue then label = "{def}c" if constants.foldFor(u, f: f, binding: i, v: def, word: firstWord).isSome() else "{def}"
 				pushReach(u, f: f, binding: i, def: label, start: table.itemAt(pendingStart, at: p), stop: table.itemAt(pendingStop, at: p))
 			end 'pending'
 			self.clearPending()
@@ -2173,15 +2176,15 @@ type LocalHarvest
 		self.notePending(u, f: f, placed: placed, binding: binding, pending: pending)
 	end 'pendPlaced'
 
-	// pendConstants makes pending that binding, where it is the only local of its name, holds the constant a definition of it
-	// is over each stretch of the code that definition reaches. A constant's value has a record only where a register holds
-	// it, so without these it would be shown nowhere else in its reach.
-	function pendConstants(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, mutates placed BoolList, binding Count)
+	// pendConstants makes pending that the word of binding, where it is the only local of its name, holds the constant a
+	// definition of it is over each stretch of the code that definition reaches. A constant's value has a record only where a
+	// register holds it, so without these it would be shown nowhere else in its reach.
+	function pendConstants(mutates self, mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, mutates placed BoolList, binding Count, word Count)
 		if not self.isTracked(binding) or table.itemAt(nameLocals, at: table.itemAt(nameOf, at: binding)) != 1 then return
 		let pending = pendingStart.count()
 		for e in reachStops.rowStart(binding) upto reachStops.rowEnd(binding) 'reach'
 			let def = table.itemAt(reachDefSorted, at: e)
-			if not constants.foldFor(u, f: f, binding: binding, v: def).isSome() then continue 'reach'
+			if not constants.foldFor(u, f: f, binding: binding, v: def, word: word).isSome() then continue 'reach'
 			self.pendWithinBody(binding, def: def, kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, body: f.debugAt(binding).body, start: table.itemAt(reachStart, at: e), stop: reachStops.entryAt(e))
 		end 'reach'
 		self.notePending(u, f: f, placed: placed, binding: binding, pending: pending)
@@ -2279,7 +2282,7 @@ type LocalHarvest
 			let stop = table.itemAt(pendingStop, at: p)
 			let binding = table.itemAt(pendingBinding, at: p)
 			var held = LocalFold.make(try pendingKind.get(p) otherwise panic("pendingKind: index out of range"), value: try (try pendingValue.get(p) otherwise panic("pendingValue: index out of range")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a location past the sidecar's figure"), words: 0)
-			let fold = constants.foldFor(u, f: f, binding: binding, v: table.itemAt(pendingDef, at: p))
+			let fold = constants.foldFor(u, f: f, binding: binding, v: table.itemAt(pendingDef, at: p), word: word)
 			if fold.isSome() then held = fold.unwrap()
 			let count = u.debugLocals.count()
 			if count > first 'joins'
@@ -2556,11 +2559,12 @@ end 'LocalFold'
 
 typealias LocalFolds = Array with Option with LocalFold
 
-// LocalConstants is, by IR register of f, the instruction that makes it from constants (constantDefinitions), and what such
-// a register holds (foldOf), found the first time a local's definition asks for it: a datum's words go into the unit's pool.
-// The harvest keeps one for all the functions it describes, so its lists keep their room (reset).
+// LocalConstants is, by IR register of f, the instruction that makes it from constants (ir.constantDefinitions), and what
+// each word of such a register holds (foldOf), found the first time a local's definition asks for it: a datum's words go
+// into the unit's pool. The harvest keeps one for all the functions it describes, so its lists keep their room (reset).
 type LocalConstants
 	var defAt as project.CountList
+	// By register and word, recordWords of them a register.
 	var folds as LocalFolds
 	var found as BoolList
 
@@ -2570,8 +2574,8 @@ type LocalConstants
 
 	// reset makes these the constants of f. A fold is read only where found says this reset found it.
 	function reset(mutates self, f ir.IrFunction)
-		let n = f.regs.count()
-		constantDefinitions(f, defAt: defAt)
+		let n = f.regs.count() * recordWords
+		ir.constantDefinitions(f, defAt: defAt)
 		folds.reserve(n)
 		while folds.count() < n 'room'
 			folds.push(Option.none)
@@ -2579,34 +2583,33 @@ type LocalConstants
 		ir.resetFlags(found, n: n)
 	end 'reset'
 
-	// foldFor is foldAt of value v for binding: a split piece describes one machine word and never takes a foldedAggregate.
-	function foldFor(mutates self, mutates u CodeUnit, f ir.IrFunction, binding Count, v Count) returns Option with LocalFold
+	// foldFor is foldAt of value v for binding: a split piece describes machine words and never takes a foldedAggregate.
+	function foldFor(mutates self, mutates u CodeUnit, f ir.IrFunction, binding Count, v Count, word Count) returns Option with LocalFold
 		if f.debugAt(binding).piece != ir.noPiece and v < defAt.count() 'piece'
 			let k = table.itemAt(defAt, at: v)
-			if k == notPlaced or f.instrAt(k).op == ir.Opcode.opDatum then return Option.none
+			if k == ir.notConstant or f.constantAt(k).op == ir.Opcode.opDatum then return Option.none
 		end 'piece'
-		return self.foldAt(u, f: f, v: v)
+		return self.foldAt(u, f: f, v: v, word: word)
 	end 'foldFor'
 
-	// foldAt is what value v holds where it is a register made from a constant, and none for every other value.
-	function foldAt(mutates self, mutates u CodeUnit, f ir.IrFunction, v Count) returns Option with LocalFold
+	// foldAt is what the word of value v holds where v is a register made from constants, and none for every other value and
+	// for a word it has none of.
+	function foldAt(mutates self, mutates u CodeUnit, f ir.IrFunction, v Count, word Count) returns Option with LocalFold
 		if v >= defAt.count() then return Option.none
 		let k = table.itemAt(defAt, at: v)
-		if k == notPlaced then return Option.none
-		if not table.itemAt(found, at: v) 'first'
-			table.setItemAt(found, at: v, value: true)
-			try folds.set(v, value: foldOf(u, f: f, x: f.instrAt(k))) otherwise panic("folds: index out of range")
+		if k == ir.notConstant then return Option.none
+		let at = try v * recordWords + word otherwise panic("backend: more registers than a count holds")
+		if not table.itemAt(found, at: at) 'first'
+			table.setItemAt(found, at: at, value: true)
+			try folds.set(at, value: foldOf(u, f: f, x: f.constantAt(k), word: word)) otherwise panic("folds: index out of range")
 		end 'first'
-		return (try folds.get(v) otherwise panic("folds: index out of range")).clone()
+		return (try folds.get(at) otherwise panic("folds: index out of range")).clone()
 	end 'foldAt'
 end 'LocalConstants'
 
-// foldsOf is, by entry of f's debug list, the value of a local that is the one register an instruction makes from a constant
-// (foldOf), and none for every other entry. A parameter, a local in the frame and a local that holds more than one register
-// have none.
-function foldsOf(mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants) returns LocalFolds
-	var folds as LocalFolds
-	folds = LocalFolds.filled(f.debug.count(), value: Option.none)
+// soleRegisters is, by entry of f's debug list, the register of a local whose every definition gives the same one, and
+// ir.noReg for every other entry. A parameter and a local in the frame have none.
+function soleRegisters(f ir.IrFunction) returns ir.RegList
 	var valueOf = ir.RegList.filled(f.debug.count(), value: ir.noReg)
 	var changes = BoolList.create(f.debug.count())
 	for i in 0 upto f.debug.count() 'values'
@@ -2621,48 +2624,41 @@ function foldsOf(mutates u CodeUnit, f ir.IrFunction, mutates constants LocalCon
 	end 'values'
 	for i in 0 upto f.debug.count() 'locals'
 		let entry = f.debug.get(i)
-		if entry.kind != ir.DebugKind.debugLocal or entry.param != ir.noBinding or entry.slot != ir.noBinding or (try changes.get(i) otherwise panic("changes: index out of range")) then continue 'locals'
-		let r = try valueOf.get(i) otherwise panic("valueOf: index out of range")
-		if r == ir.noReg then continue 'locals'
-		try folds.set(i, value: constants.foldFor(u, f: f, binding: i, v: ir.regIndex(r))) otherwise panic("folds: index out of range")
+		if entry.kind != ir.DebugKind.debugLocal or entry.param != ir.noBinding or entry.slot != ir.noBinding or (try changes.get(i) otherwise panic("changes: index out of range")) 'none'
+			try valueOf.set(i, value: ir.noReg) otherwise panic("valueOf: index out of range")
+		end 'none'
 	end 'locals'
-	return folds
-end 'foldsOf'
+	return valueOf
+end 'soleRegisters'
 
-// constantDefinitions sets defAt, by register of f, to the instruction that makes it from constants, or notPlaced: a Const,
-// a Datum, or the TagWord of a case with no payload, whose word is its key.
-function constantDefinitions(f ir.IrFunction, mutates defAt project.CountList)
-	let n = f.regs.count()
-	defAt.clear()
-	defAt.reserve(n)
-	for _ in 0 upto n 'regs'
-		defAt.push(notPlaced)
-	end 'regs'
-	for k in 0 upto f.instrs.count() 'instrs'
-		if madeFromConstant(f.instrAt(k)) then table.setItemAt(defAt, at: ir.regIndex(f.instrAt(k).dst), value: k)
-	end 'instrs'
-	// A second pass, as the array's order need not put a TagWord after the instruction that defines its payload.
-	for k in 0 upto f.instrs.count() 'words'
-		if isEmptyTagWord(f, defAt: defAt, x: f.instrAt(k)) then table.setItemAt(defAt, at: ir.regIndex(f.instrAt(k).dst), value: k)
+// pushConstant adds to u a record of each word of binding that the register r makes from constants, from start up to stop,
+// and is whether it added any.
+function pushConstant(mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, binding Count, ty Count, r ir.Reg, start Count, stop Count) returns bool
+	var held = false
+	for word in 0 upto recordWords 'words'
+		let fold = constants.foldFor(u, f: f, binding: binding, v: ir.regIndex(r), word: word)
+		if not fold.isSome() then continue 'words'
+		pushLocal(u, f: f, binding: binding, ty: ty, held: fold.unwrap(), start: start, stop: stop, second: word == secondWord)
+		held = true
 	end 'words'
-end 'constantDefinitions'
+	return held
+end 'pushConstant'
 
-function madeFromConstant(x ir.Instr) returns bool
-	return x.op == ir.Opcode.opConst or x.op == ir.Opcode.opDatum
-end 'madeFromConstant'
-
-// isEmptyTagWord is whether x is a TagWord whose payload is the constant 0, as defAt has its definition.
-function isEmptyTagWord(f ir.IrFunction, defAt project.CountList, x ir.Instr) returns bool
-	if x.op != ir.Opcode.opTagWord then return false
-	let k = table.itemAt(defAt, at: ir.regIndex(ir.tagWordPayload(x)))
-	if k == notPlaced then return false
-	let payload = f.instrAt(k)
-	return payload.op == ir.Opcode.opConst and ir.bitsOfWord(ir.constValue(payload)) == 0
-end 'isEmptyTagWord'
-
-// foldOf is the value the instruction x of constantDefinitions makes: a number (constantFold), or the words of a constant's
-// box where every one is plain (plainBits), none where one is an address, which is where the link puts it.
-function foldOf(mutates u CodeUnit, f ir.IrFunction, x ir.Instr) returns Option with LocalFold
+// foldOf is the word of the value that the instruction x of ir.constantDefinitions makes, or none where the value has no
+// such word or the word is an address, which is where the link puts it. A number and a tagged word are one word
+// (constantFold), a String two, the first of which is the address of its bytes unless it holds them or is empty
+// (shownTextBits), and a constant's box is the words of the box where every one is free of addresses (plainBits), as one
+// record.
+function foldOf(mutates u CodeUnit, f ir.IrFunction, x ir.Instr, word Count) returns Option with LocalFold
+	if x.op == ir.Opcode.opStrNiche then return Option.some(constantFold(u, bits: table.itemAt(stringNicheBits(), at: word)))
+	if x.op == ir.Opcode.opStr 'literal'
+		let text = ir.strText(f, x: x)
+		let both = shownTextBits(text)
+		if both.isSome() then return Option.some(constantFold(u, bits: table.itemAt(both.unwrap(), at: word)))
+		if word != secondWord then return Option.none
+		return Option.some(constantFold(u, bits: ir.bitsOfWord(literalWord(text) as ir.Word)))
+	end 'literal'
+	if word != firstWord then return Option.none
 	if x.op == ir.Opcode.opConst then return Option.some(constantFold(u, bits: ir.bitsOfWord(ir.constValue(x))))
 	if x.op == ir.Opcode.opTagWord then return Option.some(constantFold(u, bits: ir.tagWordKey(x)))
 	let d = try f.datums.get(ir.datumItem(x)) otherwise panic("backend: a Datum of a datum the function does not hold")
@@ -2692,8 +2688,8 @@ let figureMostBits = 0x7FFFFFFF as Count
 let figureLeastBits = 0xFFFFFFFF80000000 as Count
 
 // foldConstantTypes makes a Constant of each record of u that is optimized out where its type is a constant type, whose value
-// the type is: a local whose register a pass removed, such as `let x = 7`, whose reads are the constant. A record that
-// another of its name and word overlaps stays optimized out, as which local the name is there is not known.
+// the type is. A record that another of its name and word overlaps stays optimized out, as which local the name is there is
+// not known.
 function foldConstantTypes(p ast.Project, ms ast.ModuleState, mutates u CodeUnit)
 	let overlapped = overlappedRecords(u.debugLocals)
 	for k in 0 upto u.debugLocals.count() 'records'

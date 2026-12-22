@@ -890,7 +890,7 @@
   (`MxdbgLocalPieceOffset`, `MxdbgWholeLocal` for a whole local), so a local whose box or frame area became per-field slots
   carries one word-level piece record per 64-bit word at its byte offset. A local is a constant where its type is
   a constant type, and a constant or a folded record
-  where its one register is a constant's, a constant past the record's figure in two constant words (the flag
+  where the register that gives its value is made from constants alone, a constant past the record's figure in two constant words (the flag
   `constantWords`, 8, minimaxon's) where maxon's is optimized out.
 - A compiled program frees each value where its owner dies, as the IR says (see "Drops" in COMPILER.md and "Native freeing" in COMPILER.md), with one
   free and no reference counting; Maxon counts references. A panic and a fault write the stack of every green thread after their line,

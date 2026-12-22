@@ -585,32 +585,28 @@ export type Ssa
 		end 'term'
 	end 'enter'
 
-	// slotValues gives each definition before instruction offset of block b whose value is the slot of its binding, where
-	// that slot is promoted, the register that holds the slot's value there: a declaration with no value of its own holds
-	// the declared initial value, which valueOf gives.
+	// slotValues gives each definition before instruction offset of block b whose value is a promoted slot, a split piece's
+	// or a declaration's with no value of its own, the register that holds the slot's value there, and ends the local's value
+	// where the slot is empty. It reads cur and never valueOf: the debug info makes no register, and a zero that a read of an
+	// empty slot gives is no value of the local.
 	function slotValues(mutates self, mutates f ir.IrFunction, b Count, offset Count)
 		var i = definitions.firstAt(b, offset: offset)
 		while i != ir.noDefinition 'chain'
-			let entrySlot = f.debugAt(i).slot
-			if entrySlot != ir.noBinding 'split'
-				if not table.itemAt(promotable, at: entrySlot) 'keptSplit'
-					panic("opt: split piece slot {entrySlot} was not promoted in {f.name}")
-				end 'keptSplit'
-				// Read cur directly without valueOf so debug info never allocates registers or zero-constants.
-				let value = try cur.get(entrySlot) otherwise panic("cur: index out of range")
+			var slot = f.debugAt(i).slot
+			if slot != ir.noBinding 'split'
+				if not table.itemAt(promotable, at: slot) then panic("opt: split piece slot {slot} was not promoted in {f.name}")
+			end 'split' else if f.debugAt(i).reg == ir.noReg 'declared'
+				let home = f.debugAt(f.debugAt(i).binding).slot
+				if home != ir.noBinding and table.itemAt(promotable, at: home) then slot = home
+			end 'declared'
+			if slot != ir.noBinding 'promoted'
+				let value = try cur.get(slot) otherwise panic("cur: index out of range")
 				if value != knownEmpty 'held'
 					(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).reg = value
 					(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).slot = ir.noBinding
 				end 'held' else 'empty'
 					endDebugValue(f, i: i)
 				end 'empty'
-				i = definitions.nextAt(i)
-				continue 'chain'
-			end 'split'
-			let slot = f.debugAt(f.debugAt(i).binding).slot
-			if f.debugAt(i).reg == ir.noReg and slot != ir.noBinding and table.itemAt(promotable, at: slot) 'promoted'
-				let value = self.valueOf(f, v: slot)
-				(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).reg = value
 			end 'promoted'
 			i = definitions.nextAt(i)
 		end 'chain'

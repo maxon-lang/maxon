@@ -3178,12 +3178,16 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   (`DebugEntry.piece`, with `ir.noPiece` for a whole local) for each local bound to a promoted class, tracks the reaching
   promoted class over blocks and edges, replaces the whole-local `debugValue` with `debugEnd` and piece `debugValue` entries
   carrying a transient `slot`, emits piece updates on field stores, moves and drops, and watches block entries for block
-  parameters. In the SSA construction that follows (`maxon-bin/opt/ssa.maxon`), `Ssa.slotValues` resolves each transient `slot`
-  directly from `cur` without calling `valueOf` (so debug info mints no instructions or registers, turning empty slots into
-  `debugEnd`), and `Ssa.nameValues` defines watched pieces on placed block parameters. `ir.carryLocals` copies
+  parameters. In the SSA construction that follows (`maxon-bin/opt/ssa.maxon`), `Ssa.slotValues` resolves each transient `slot`,
+  and each definition of a variable declared with no value, directly from `cur` without calling `valueOf` (so debug info mints
+  no instructions or registers, turning empty slots into `debugEnd`), and `Ssa.nameValues` defines watched pieces on placed
+  block parameters. `ir.carryLocals` copies
   `DebugEntry.piece` into inlined copies, and `--verify-ir` checks piece alignment and that no `debugValue` leaves optimization
   with a transient `slot`. A register of a value that a
-  pass removes names nothing. Selection makes the registers the virtual registers (a String's two, a parameter's the copy
+  pass removes names nothing, but for one made from constants alone: a pass that takes such an instruction out of the blocks
+  keeps it where a definition names its register (`ir.keepConstants`, in `IrFunction.removedConstants`, which inlining
+  carries with the callee's locals). In an inlined copy each of the callee's parameters holds the argument the call passes
+  for it, whether the callee reads it or not. Selection makes the registers the virtual registers (a String's two, a parameter's the copy
   its prologue takes or its place on the stack), and the dead code removal follows the copies it propagates.
 - **Locals** (`maxon-bin/backend/locals.maxon`) are read after allocation from what it decided, and change nothing of it.
   A local holds a value only where one of its definitions reaches: a definition (its declaration, an assignment, a
@@ -3213,15 +3217,19 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   one defined last. A slot that stays in the frame holds its local over the reach of its definitions, and on x64 a
   parameter on the stack holds it from the frame setup's end to the function's; arm64 loads a parameter on the
   stack in its prologue, and its place there holds it from the frame setup's end up to past that load, or, where the
-  function never reads it, as far as an argument register would. A local that is nowhere is optimized out over the whole function. A local that holds one register,
-  which a `Const` or a `Datum` makes (`foldsOf`), is that constant wherever it has a record, and over the reach of its
-  definitions where it has none and no other local has its name: a `constant`, its value in the record's figure where it fits it and
-  else in two constant words, or a `folded aggregate`, the words of the datum's box, only where every word is a plain value
-  (`plainBits`: no box's address and no String's bytes, which are where the link puts them). The constant words are the
+  function never reads it, as far as an argument register would. A local that is nowhere is optimized out over the whole function.
+  A register made from constants alone is known wherever a definition giving it reaches (`ir.constantDefinitions`): a `Const`,
+  but a String register's, which is what a read of an empty slot gives; a `Datum`; a `Str` or a `StrNiche`, the two words of a
+  String; and the `TagWord` of a case with no payload, whose word is its key. Where a definition of a local gives such a
+  register, each word of the local is that constant wherever it has a record, and over the reach of its definitions where it
+  has none and no other local has its name: a `constant`, its value in the record's figure where it fits it and else in two
+  constant words, or a `folded aggregate`, the words of the datum's box, only where every word is free of addresses
+  (`plainBits`). The first word of a String literal whose words do not hold its bytes, and which is not empty, is the address
+  the link gives, which only a register or a slot holds; its second word is a constant all the same. The constant words are the
   unit's (`CodeUnit.debugConstWords`), which the link copies to the executable's and the locals' figures with them
   (`keptWords`). A local of a constant type (`const(7)`, a float literal's) is its type's value, by the same rules, wherever it
-  would be optimized out and no other local of its name holds there (`foldConstantTypes`, as its unit closes its types): a
-  `let x = 7`, whose register is gone by selection. A split-aggregate piece binding (`DebugLocal.piece != ir.noPiece`) emits
+  would be optimized out and no other local of its name holds there (`foldConstantTypes`, as its unit closes its types). A
+  split-aggregate piece binding (`DebugLocal.piece != ir.noPiece`) emits
   uniform 64-bit word records (a two-word String piece at offset `off` emits its first word at `off` and its second word at
   `off + 8`, both without the `secondWord` flag), runs constant and datum folding for unplaced pieces so constant-folded fields
   are captured, and suppresses the whole-local `optimizedOut` record whenever any record of that `(body, name)` is placed. The encoder

@@ -1,0 +1,94 @@
+// The registers whose values are made from constants alone, which the debug info shows where no register holds them: a
+// number, a String literal, a datum, the String niche and the tagged word of a case with no payload.
+
+// notConstant is a register that no instruction makes from constants alone.
+export let notConstant = 4294967295 as Count
+
+extension IrFunction
+	// constantAt lends the instruction that constantDefinitions names by place: a removed one, or one of the blocks' after
+	// those.
+	export function constantAt(place Count) returns borrowed Instr
+		let removed = removedConstants.count()
+		if place >= removed then return try instrs.get(place - removed) otherwise panic("ir: an instruction past the function's")
+		return removedConstants.get(place)
+	end 'constantAt'
+
+	// makesConstant is whether x makes its register from its own operands alone. A Const of a String register makes no
+	// value: it is what a read of an empty slot gives.
+	function makesConstant(x Instr) returns bool
+		if x.op == Opcode.opConst then return self.kindAt(x.dst) != IrKind.kindString
+		return x.op == Opcode.opStr or x.op == Opcode.opDatum or x.op == Opcode.opStrNiche
+	end 'makesConstant'
+end 'IrFunction'
+
+// constantDefinitions sets defAt, by register of f, to the place (IrFunction.constantAt) of the instruction that makes it
+// from constants, or notConstant.
+export function constantDefinitions(f IrFunction, mutates defAt Array with Count)
+	let n = f.regs.count()
+	defAt.clear()
+	defAt.reserve(n)
+	for _ in 0 upto n 'regs'
+		defAt.push(notConstant)
+	end 'regs'
+	let places = f.removedConstants.count() + f.instrs.count()
+	for place in 0 upto places 'instrs'
+		let x = f.constantAt(place)
+		if f.makesConstant(x) then table.setItemAt(defAt, at: regIndex(x.dst), value: place)
+	end 'instrs'
+	// A second pass, as the array's order need not put a TagWord after the instruction that defines its payload.
+	for place in 0 upto places 'words'
+		let x = f.constantAt(place)
+		if x.op != Opcode.opTagWord then continue 'words'
+		let payload = table.itemAt(defAt, at: regIndex(tagWordPayload(x)))
+		if payload == notConstant then continue 'words'
+		let made = f.constantAt(payload)
+		if made.op == Opcode.opConst and bitsOfWord(constValue(made)) == 0 then table.setItemAt(defAt, at: regIndex(x.dst), value: place)
+	end 'words'
+end 'constantDefinitions'
+
+// keepConstants keeps, in f.removedConstants, what each instruction flagged in removed makes from constants, where a
+// definition of a local names its register: the local's value stays known. A pass calls it before it takes instructions
+// out of the blocks, and after it renames the definitions to the registers that stand.
+export function keepConstants(mutates f IrFunction, removed Array with bool)
+	if f.debug.count() == 0 then return
+	var named = Array.create(0) as Array with bool
+	resetFlags(named, n: f.regs.count())
+	for i in 0 upto f.debug.count() 'entries'
+		if not f.debugAt(i).holdsRegister() then continue 'entries'
+		try named.set(regIndex(f.debugAt(i).reg), value: true) otherwise panic("ir: a definition of a register past the function's")
+	end 'entries'
+	var defAt = Array.create(0) as Array with Count
+	var defined = false
+	for k in 0 upto removed.count() 'instrs'
+		if not removed.get(k) then continue 'instrs'
+		let x = f.instrAt(k)
+		if x.dst == noReg or not (try named.get(regIndex(x.dst)) otherwise panic("named: index out of range")) then continue 'instrs'
+		var kept = x.clone()
+		if x.op == Opcode.opTagWord 'word'
+			if not defined 'define'
+				constantDefinitions(f, defAt: defAt)
+				defined = true
+			end 'define'
+			if table.itemAt(defAt, at: regIndex(x.dst)) == notConstant then continue 'instrs'
+			// The payload goes with its TagWord, so what is kept is the word it makes: its key.
+			kept = newConst(x.dst, value: wordOfBits(tagWordKey(x)))
+		end 'word' else if not f.makesConstant(x) 'other'
+			continue 'instrs'
+		end 'other'
+		f.removedConstants.push(kept)
+	end 'instrs'
+end 'keepConstants'
+
+// keepConstantsOutside is keepConstants for a pass that lists the instructions that stay.
+export function keepConstantsOutside(mutates f IrFunction, stays Array with Count)
+	if f.debug.count() == 0 then return
+	var removed = Array.create(0) as Array with bool
+	removed.reserve(f.instrs.count())
+	for _ in 0 upto f.instrs.count() 'all'
+		removed.push(true)
+	end 'all'
+	for k in stays 'kept'
+		try removed.set(k, value: false) otherwise panic("removed: index out of range")
+	end 'kept'
+	keepConstants(f, removed: removed)
+end 'keepConstantsOutside'

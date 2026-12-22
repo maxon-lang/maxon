@@ -627,7 +627,7 @@ The compiler reports it as:
 
 ### E3006 — `duplicateDefinition`
 
-A name is declared twice where only one declaration is allowed, or a method, a static let or a field is named after a member the compiler builds in: clone on any type, fromName on an enum or union, fromRawValue on an enum. Give the member another name.
+A name is declared twice where only one declaration is allowed, or a declaration takes the name of a member the compiler builds in: a method, a static let or a field named clone on any type; a method or a static let named fromName or allCaseNames on an enum or union, or fromRawValue or allCases on an enum; a case of an enum or union named as any of those four, a union case named unionCases, or a message of such a name where its Message or request union is written; and a static let or a static function named as one of the type's cases. Give it another name.
 
 The compiler reports it as:
 

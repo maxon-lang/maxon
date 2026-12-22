@@ -443,7 +443,7 @@ test 'a slot that stays is defined at its store where no slot is promoted'
 	panic("the slot x stays in has no definition at its store")
 end 'a slot that stays is defined at its store where no slot is promoted'
 
-test 'a promoted slot declared with no value holds its initial value from its declaration'
+test 'a promoted slot declared with no value has none from its declaration'
 	var slot as Count
 	var f = slotLocalFunction("declared", paramCount: 0, slot: slot)
 	// Lowering defines a local declared with no value at its declaration, to its slot.
@@ -453,11 +453,30 @@ test 'a promoted slot declared with no value holds its initial value from its de
 	var ssa = Ssa.new()
 	ssa.construct(f)
 	if ssa.promoted != 1 then panic("{ssa.promoted} slots promoted, not 1")
-	let returned = ir.retValue(f.blockAt(0).term)
 	let declared = f.debugAt(1)
-	if declared.kind != ir.DebugKind.debugValue or declared.binding != 0 then panic("the declaration's definition moved")
-	if declared.reg != returned then panic("x is defined at its declaration to {declared.reg}, not to its initial value {returned}")
-end 'a promoted slot declared with no value holds its initial value from its declaration'
+	if declared.kind != ir.DebugKind.debugEnd or declared.binding != 0 then panic("x is given a value at its declaration")
+end 'a promoted slot declared with no value has none from its declaration'
+
+test 'a tagged word a pass removes stays the constant its local is'
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: "dropped", paramCount: 0)
+	let zero = f.newReg(ir.IrKind.kindManaged)
+	_ = emitTo(f, x: ir.newConst(zero, value: 0))
+	let word = f.newReg(ir.IrKind.kindTagged)
+	_ = emitTo(f, x: ir.newTagWord(word, payload: zero, key: 5))
+	let result = f.newReg(ir.IrKind.kindScalar)
+	_ = emitTo(f, x: ir.newConst(result, value: 1))
+	let binding = ir.declaredLocal(f, name: "x", slot: ir.noBinding)
+	ir.holdIn(f, binding: binding, r: word, block: 0, offset: 2)
+	endInOneBlock(f, ret: result)
+	var fold = Fold.new()
+	fold.foldFunction(f, raises: true)
+	expectOps(f, op: ir.Opcode.opTagWord, count: 0, label: "the word nothing reads")
+	var defAt = Array.create(0) as Array with Count
+	ir.constantDefinitions(f, defAt: defAt)
+	let place = table.itemAt(defAt, at: ir.regIndex(word))
+	if place == ir.notConstant then panic("x's register is no constant")
+	if f.constantAt(place).op != ir.Opcode.opConst or ir.constValue(f.constantAt(place)) != 5 then panic("x is not its case's key")
+end 'a tagged word a pass removes stays the constant its local is'
 
 // nonzeroIn is whether x is other than 0, compared in block.
 function nonzeroIn(mutates b ir.BpFn, block ir.BlockID, x ir.Reg) returns ir.Reg
