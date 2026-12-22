@@ -265,21 +265,18 @@ function readRawType(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast
 	if refusesRefusedRaws(c, p: p, ms: ms, e: e, t: t, errs: errs) then return Option.none
 	let orig = ast.originOf(ms.types, reads: p.types, t: t)
 	let raw = match ast.rawKindOf(p, ms: ms, t: orig) 'kind'
-		value gives declaredRawType(p, ms: ms, t: orig)
+		value gives ast.rawTypeOf(p, ms: ms, t: orig)
 		string gives p.builtins.stringTy
 		character gives p.builtins.characterTy
 		float gives p.builtins.fullRangeFloatTy
 		integer gives integerRawType(p, ms: ms, t: orig)
 	end 'kind'
+	if raw == ast.noType 'untyped'
+		_ = failRawUntyped(c, p: p, ms: ms, e: e, t: orig, errs: errs)
+		return Option.none
+	end 'untyped'
 	return Option.some(raw)
 end 'readRawType'
-
-// declaredRawType is the type of the values that the cases of t, an origin whose raw values no error refused, write.
-function declaredRawType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
-	let raw = ast.rawTypeOf(p, ms: ms, t: t)
-	if raw == ast.noType then ast.readBeforeDeclared(ms, what: "raw values' type", name: nameOfType(p, ms: ms, t: t), declaring: "constants")
-	return raw
-end 'declaredRawType'
 
 // integerRawType is the type of the integers that the cases of t, an origin, have for raw values: a FullRangeInt where one
 // is negative, and a Count otherwise.
@@ -290,9 +287,12 @@ function integerRawType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns
 	end 'integers'
 end 'integerRawType'
 
-// failRawUntyped makes a use of the raw values of t, whose typing failed, a consequence of the error that refused them.
+// failRawUntyped refuses the read at e of the raw values of t, which have no type: a consequence of the error that refused
+// them, or, in the constants stage, a read through a value that comes before they are typed.
 function failRawUntyped(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if not refusesRefusedRaws(c, p: p, ms: ms, e: e, t: t, errs: errs) then ast.readBeforeDeclared(ms, what: "raw values' type", name: nameOfType(p, ms: ms, t: t), declaring: "constants")
+	if refusesRefusedRaws(c, p: p, ms: ms, e: e, t: t, errs: errs) then return ast.noType
+	if not ms.tables.typesConstants() then ast.readBeforeDeclared(ms, what: "raw values' type", name: nameOfType(p, ms: ms, t: t), declaring: "constants")
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errUseBeforeInit, msg: "The raw values of '{nameOfType(p, ms: ms, t: t)}' are read here before they have a type: read them in a function, and call that function here", errs: errs)
 	return ast.noType
 end 'failRawUntyped'
 

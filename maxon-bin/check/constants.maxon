@@ -2,34 +2,56 @@ let constVisiting = 1 as Byte
 
 let constDone = 2 as Byte
 
-// ConstOrder is where the ordering of a module's constants is: the constants in the order they are typed, and the ones
-// being visited.
+let constPlaced = 3 as Byte
+
+typealias ReadLists = Array with ast.OrdinalList
+
+// ConstOrder is where the ordering of a module's constants is: what each reads of the module, the ones visited in the order
+// their visits finished, and the ones being visited.
 type ConstOrder
-	// state is by the constant's place among the module's declarations.
+	// state and reads are by the declaration's place in the module.
 	export var state as ByteArray
-	export var order as ast.OrdinalList
+	export var reads as ReadLists
+	export var finished as ast.OrdinalList
 	export var path as ast.OrdinalList
 	export var members as ast.DeclMembersByDecl
 
 	static function make(declCount Count) returns ConstOrder
-		return ConstOrder{state: ByteArray.create(declCount), order: ast.OrdinalList.create(0), path: ast.OrdinalList.create(0), members: ast.DeclMembersByDecl.new()}
+		var reads = ReadLists.create(0)
+		for _ in 0 upto declCount 'declarations'
+			reads.push(ast.OrdinalList.create(0))
+		end 'declarations'
+		return ConstOrder{state: ByteArray.create(declCount), reads: reads, finished: ast.OrdinalList.create(0), path: ast.OrdinalList.create(0), members: ast.DeclMembersByDecl.new()}
 	end 'make'
 
 	function stateAt(at Count) returns borrowed Byte
 		return try state.get(at) otherwise panic("ConstOrder.state: an index past the end")
 	end 'stateAt'
+
+	// place puts the declaration at ord in order after what it reads, unless it is in it.
+	function place(mutates self, ord ast.DeclOrdinal, mutates order ast.OrdinalList)
+		if stateAt(ord as Count) == constPlaced then return
+		try state.set(ord as Count, value: constPlaced) otherwise panic("check: no element {ord} in state")
+		let read = (try reads.get(ord as Count) otherwise panic("check: no element {ord} in reads")).clone()
+		for other in read 'reads'
+			place(other, order: order)
+		end 'reads'
+		order.push(ord)
+	end 'place'
 end 'ConstOrder'
 
 // ConstReads is what the expressions of a constant read: the declarations of the module that the constants stage types, so
 // that they are typed first, and whether any of them runs code (a call or a panic), which a value known before the program
-// runs does not, and whether any names a local or a parameter, which no declaration binds.
+// runs does not, and whether any names a local or a parameter, which no declaration binds. closures are the closures they
+// hold, whose bodies run later and so count for none of that.
 type ConstReads
 	export var refs as DeclRefList
 	export var runs as bool
 	export var locals as bool
+	export var closures as ast.NodeIDList
 
 	static function create() returns ConstReads
-		return ConstReads{refs: DeclRefList.create(0), runs: false, locals: false}
+		return ConstReads{refs: DeclRefList.create(0), runs: false, locals: false, closures: ast.NodeIDList.create(0)}
 	end 'create'
 end 'ConstReads'
 
@@ -82,13 +104,7 @@ end 'constRefs'
 // that a typealias of the type, an instance of it or a primitive family's name is written before, or that an extension
 // adds, or none.
 function staticReadBy(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates members ast.DeclMembersByDecl) returns Option with ast.DeclRef
-	let obj = ast.memberExprObj(tree, id: e)
-	if tree.kindOf(obj) != ast.NodeKind.nameExpr then return Option.none
-	var nt = familyNamed(p, name: ast.nameExprName(tree, id: obj))
-	if nt == ast.noType 'declared'
-		let ref = try res.decls.get(obj as Count) otherwise return Option.none
-		nt = declaredOrNone(p, ms: ms, ref: ref)
-	end 'declared'
+	let nt = namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: e))
 	if nt == ast.noType then return Option.none
 	let member = ast.memberExprName(tree, id: e)
 	match consumes bodyStaticOf(members, p: p, ms: ms, nt: nt, member: member) 'body'
@@ -103,6 +119,16 @@ function staticReadBy(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.
 		absent then return Option.none
 	end 'lookup'
 end 'staticReadBy'
+
+// namedHeadType is the type that the name at head stands for before a member read, a primitive family's or the one the
+// declaration it names declares, or noType where head is no name of a type.
+function namedHeadType(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, head ast.NodeID) returns ast.TypeID
+	if tree.kindOf(head) != ast.NodeKind.nameExpr then return ast.noType
+	let family = familyNamed(p, name: ast.nameExprName(tree, id: head))
+	if family != ast.noType then return family
+	let ref = try res.decls.get(head as Count) otherwise return ast.noType
+	return declaredOrNone(p, ms: ms, ref: ref)
+end 'namedHeadType'
 
 // declaredOrNone is the type a declaration declares, or noType for one that declares none.
 function declaredOrNone(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
@@ -157,9 +183,9 @@ function constRefsOfOperands(p ast.Project, ms ast.ModuleState, tree ast.Tree, r
 	end 'member' else if k == ast.NodeKind.panicExpr 'panic'
 		out.runs = true
 		constRefs(p, ms: ms, tree: tree, res: res, e: ast.panicExprMessage(tree, id: e), members: members, out: out)
-	end 'panic' else if not (k == ast.NodeKind.intLit or k == ast.NodeKind.floatLit or k == ast.NodeKind.boolLit or k == ast.NodeKind.selfExpr or k == ast.NodeKind.byteStrLit or k == ast.NodeKind.charLit or k == ast.NodeKind.typeQueryExpr or k == ast.NodeKind.closureExpr) 'unknown'
-		// A leaf names no constant, nor does a closure: its body runs when it is called, so the constants it names are not
-		// part of the value.
+	end 'panic' else if k == ast.NodeKind.closureExpr 'closure'
+		out.closures.push(e)
+	end 'closure' else if not (k == ast.NodeKind.intLit or k == ast.NodeKind.floatLit or k == ast.NodeKind.boolLit or k == ast.NodeKind.selfExpr or k == ast.NodeKind.byteStrLit or k == ast.NodeKind.charLit or k == ast.NodeKind.typeQueryExpr) 'unknown'
 		panic("the node {e} of kind {k.name} is no expression")
 	end 'unknown'
 end 'constRefsOfOperands'
@@ -252,14 +278,61 @@ function constReadsOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, mutate
 			interfaceDecl(_) then panic("the constant at ordinal {ref.ordinal} is an interface")
 			extensionDecl(_) then panic("the constant at ordinal {ref.ordinal} is an extension")
 		end 'k'
-		return out
-	end 'constant'
-	let tid = declTypeOf(p, ms: ms, ref: ref)
-	for case in ast.typeEntry(ms.types, reads: p.types, t: tid).cases 'cases'
-		constRefs(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: case.rawExpr, members: members, out: out)
-	end 'cases'
+	end 'constant' else 'raw'
+		let tid = declTypeOf(p, ms: ms, ref: ref)
+		for case in ast.typeEntry(ms.types, reads: p.types, t: tid).cases 'cases'
+			constRefs(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: case.rawExpr, members: members, out: out)
+		end 'cases'
+	end 'raw'
+	closureReads(p, ms: ms, members: members, out: out)
 	return out
 end 'constReadsOf'
+
+// closureReads adds to out what the bodies of its closures read that the constants stage types: the constants they name,
+// which their bodies are checked against, and the enum or union whose raw value they read off a case they name. Naming the
+// enum alone is no read of its raw values: the closure of one case may name another.
+function closureReads(p ast.Project, ms ast.ModuleState, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
+	var nodes = ast.NodeIDList.create(0)
+	for i in 0 upto out.closures.count() 'closures'
+		ast.subtreeNodes(ms.tree(), root: out.closures.get(i), out: nodes)
+	end 'closures'
+	var called = BoolIntMap.new()
+	for node in nodes 'nodes'
+		let k = ms.tree().kindOf(node)
+		if k == ast.NodeKind.callExpr 'call'
+			called.insert(ast.callExprCallee(ms.tree(), id: node) as Count, value: true)
+		end 'call' else if k == ast.NodeKind.nameExpr 'name'
+			let ref = try ast.resolutionOf(p, ms: ms).decls.get(node as Count) otherwise continue 'nodes'
+			if ast.declIsConst(p, ref: ref) then out.refs.push(ref.clone())
+		end 'name' else if k == ast.NodeKind.memberExpr 'member'
+			match consumes staticReadBy(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: node, members: members) 'static'
+				some(ref) then pushIfConstant(p, ms: ms, ref: ref, out: out)
+				none then break
+			end 'static'
+			// A call of a member is a method's, which reads no raw value.
+			if called.has(node as Count) then continue 'nodes'
+			match consumes rawCaseRead(p, ms: ms, member: node) 'raw'
+				some(ref) then pushIfConstant(p, ms: ms, ref: ref, out: out)
+				none then break
+			end 'raw'
+		end 'member'
+	end 'nodes'
+end 'closureReads'
+
+// rawCaseRead is the enum or union whose raw value the member read takes off a case it names, `Type.case.rawValue` or a
+// field of the raw value, or none for any other read.
+function rawCaseRead(p ast.Project, ms ast.ModuleState, member ast.NodeID) returns Option with ast.DeclRef
+	let field = ast.memberExprName(ms.tree(), id: member)
+	if field == "name" or field == "ordinal" then return Option.none
+	let named = ast.memberExprObj(ms.tree(), id: member)
+	if ms.tree().kindOf(named) != ast.NodeKind.memberExpr then return Option.none
+	let t = namedHeadType(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), head: ast.memberExprObj(ms.tree(), id: named))
+	let nominal = nominalOrigin(p, ms: ms, t: t)
+	if not nominal.isSome() then return Option.none
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: nominal.unwrap())
+	if not entry.findCase(ast.memberExprName(ms.tree(), id: named)).isSome() then return Option.none
+	return Option.some(entry.decl.clone())
+end 'rawCaseRead'
 
 // constCycle spells the loop that visiting the constant at ord closes, from the first constant of path that is it.
 function constCycle(m ast.Module, path ast.OrdinalList, ord ast.DeclOrdinal) returns String
@@ -272,8 +345,8 @@ function constCycle(m ast.Module, path ast.OrdinalList, ord ast.DeclOrdinal) ret
 	return String.from(buf)
 end 'constCycle'
 
-// visitConst puts the constant at ord in the order after the constants of the module that its value names, and gives
-// whether it could: a constant that names itself through others is refused.
+// visitConst puts the constant at ord in the order after the constants of the module that it reads (constReadsOf), and gives
+// whether it could: a constant that reads itself through others is refused.
 function visitConst(mutates w ConstOrder, c Checker, p ast.Project, ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList) returns bool
 	let st = w.stateAt(ord as Count)
 	if st == constDone then return true
@@ -288,21 +361,26 @@ function visitConst(mutates w ConstOrder, c Checker, p ast.Project, ms ast.Modul
 	try w.state.set(ord as Count, value: constVisiting) otherwise panic("check: no element {ord} in state")
 	w.path.push(ord)
 	let reads = constReadsOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord), members: w.members)
+	var own = ast.OrdinalList.create(0)
 	for i in 0 upto reads.refs.count() 'refs'
 		if reads.refs.get(i).module == c.modID 'own'
 			if not visitConst(w, c: c, p: p, ms: ms, ord: reads.refs.get(i).ordinal, errs: errs) then return false
+			own.push(reads.refs.get(i).ordinal)
 		end 'own'
 	end 'refs'
 	try w.path.pop() otherwise ignore
 	try w.state.set(ord as Count, value: constDone) otherwise panic("check: no element {ord} in state")
-	w.order.push(ord)
+	try w.reads.set(ord as Count, value: own) otherwise panic("check: no element {ord} in reads")
+	w.finished.push(ord)
 	return true
 end 'visitConst'
 
 // constantOrder is the module's constants and its enums and unions whose raw values are constants, each after those of the
-// module that its value names, so that each is typed after them. The constants of other modules that it names are typed already, since the module graph has no cycle and
-// the module's constants wait for those of the modules it depends on. A constant that names itself through others is
-// refused, and then no constant of the module is ordered: each is refused.
+// module that it reads, so that each is typed after them. The enums and unions come first, in the order the visits finished
+// them, each with what it reads: a read of their raw values through a value names no declaration to order it by, and a
+// constant is read by name alone. The constants of other modules that it names are typed already, since the module graph has
+// no cycle and the module's constants wait for those of the modules it depends on. A constant that reads itself through
+// others is refused, and then no constant of the module is ordered: each is refused.
 function constantOrder(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList) returns ast.OrdinalList
 	var w = ConstOrder.make(p.moduleAt(c.modIdx).decls.count())
 	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'each'
@@ -314,7 +392,15 @@ function constantOrder(c Checker, p ast.Project, mutates ms ast.ModuleState, mut
 			end 'cycle'
 		end 'constant'
 	end 'each'
-	return w.order.clone()
+	var order = ast.OrdinalList.create(0)
+	let finished = w.finished.clone()
+	for ord in finished 'raws'
+		if not ast.declIsConst(p, ref: ast.DeclRef.make(c.modID, ordinal: ord)) then w.place(ord, order: order)
+	end 'raws'
+	for ord in finished 'constants'
+		w.place(ord, order: order)
+	end 'constants'
+	return order
 end 'constantOrder'
 
 // refuseConstants marks refused every constant of the module and the raw values of every enum and union whose raw values are

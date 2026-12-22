@@ -221,7 +221,8 @@ end 'main'
   **E2045** (`Function calls are not allowed in global variable initializers`). A closure literal's body is not
   part of the initializer: `let total = function(n int) gives helper(n)` builds a function value, and `helper`
   runs when `total` is called. A call that receives the closure, `wrap(function(n int) gives helper(n))`, is
-  still a call the initializer makes.
+  still a call the initializer makes. A constant is built where it is read, its closure's body with it, so the
+  constants and raw values that body names are ones the constant depends on.
 - An initializer is outside every function, so a `return` in it is **E2080**, naming the binding.
 - A binding that holds a scalar — a number, a `bool` or an enum case — is a compile-time
   constant, inlined at every use. Its initializer must have a value known at compile time, as a body knows
@@ -232,7 +233,9 @@ end 'main'
   declare is an error. That one diagnostic covers every read and assignment of the binding. A tuple
   assignment naming a module-level binding is **E2015**; assign the element to a local and store that.
 - Nothing runs before `main` on behalf of a top-level `let`. Initializers that depend on each other in a
-  cycle are **E2012**, and their order in the source does not matter. A `let`'s value is image data, laid down
+  cycle are **E2012**, through a closure's body too: `let again = function(n int) gives again(n)` is refused,
+  and a function, which is not built where it is called, may call itself. Their order in the source does not
+  matter. A `let`'s value is image data, laid down
   in read-only memory as one copy that every function and thread reads, and it is constant data (see
   [Constant Data](/docs/language/ownership-and-borrowing/#constant-data)); `.clone()` gives a copy that can be changed. A static field
   follows the same rules (see [Static Fields](/docs/language/composite-types/#static-fields)).

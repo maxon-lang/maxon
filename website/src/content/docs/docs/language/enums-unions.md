@@ -300,6 +300,14 @@ end 'Escape'
 
 `.rawValue` has the backing type — `ContentType.json.rawValue` is the `String` `"application/json"`.
 
+A raw value that is a record or a function is built where it is read, the body of a closure in it included, so
+a raw value whose closure reads what holds it, `one = function(n Count) gives apply(n, step:
+Steps.one.rawValue)`, depends on itself and is **E2012**, as two or more that read each other are. A closure in
+a constant or a raw value that reads raw values through a value, `function(s Steps) gives s.rawValue`, names no
+case to order them by. Where they have no type yet when it is checked — the raw values of `Steps` lead back to
+that closure, or an enum or a union declared before `Steps` needs it first — it is **E3902**, and reading them
+in a function makes it legal.
+
 One integer type holds the integer raw values of all the cases, so they lie all within `i64.min to i64.max` or all within
 `0 to u64.max`, whether they are written, named, computed or counted up. A negative one beside one above `i64.max`, and a
 case that counts up past `u64.max`, is **E3032** at the case that makes it so.

@@ -1356,7 +1356,7 @@ The compiler reports it as:
 
 ### E3902 — `useBeforeInit`
 
-A name is read before it has a value.
+A name is read before it has a value, or a closure in an initializer reads through a value the raw values of an enum or a union that have no type yet: read them in a function.
 
 ### E3903 — `setNotInitialized`
 

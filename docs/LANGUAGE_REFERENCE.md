@@ -1422,7 +1422,8 @@ belongs in a local `var` passed to a `mutates` parameter, in a field of a value 
   literal, an array or map literal, `Type from [...]`, another constant, or a struct literal of the enclosing
   type. It **calls nothing**: `static let shared = Cache.create()` is **E3220**, and a call in the initializer
   of a scalar static is **E2045**. A closure literal's body is not part of the initializer, since it runs only
-  when the closure is called. A struct literal of *another* type is **E3076**.
+  when the closure is called, but what it names is read for the cycles below
+  ([Top-Level Bindings](#top-level-bindings)). A struct literal of *another* type is **E3076**.
 - **A `static let` is image data, laid down before `main`.** Nothing runs to build it, whether or not the field is
   ever read, and an initializer that reads another static follows it in dependency order, whatever the
   declaration order. Initializers that depend on each other in a cycle, or one that reads its own field, are **E2012**. Its
@@ -2656,6 +2657,14 @@ end 'Escape'
 
 `.rawValue` has the backing type — `ContentType.json.rawValue` is the `String` `"application/json"`.
 
+A raw value that is a record or a function is built where it is read, the body of a closure in it included, so
+a raw value whose closure reads what holds it, `one = function(n Count) gives apply(n, step:
+Steps.one.rawValue)`, depends on itself and is **E2012**, as two or more that read each other are. A closure in
+a constant or a raw value that reads raw values through a value, `function(s Steps) gives s.rawValue`, names no
+case to order them by. Where they have no type yet when it is checked — the raw values of `Steps` lead back to
+that closure, or an enum or a union declared before `Steps` needs it first — it is **E3902**, and reading them
+in a function makes it legal.
+
 One integer type holds the integer raw values of all the cases, so they lie all within `i64.min to i64.max` or all within
 `0 to u64.max`, whether they are written, named, computed or counted up. A negative one beside one above `i64.max`, and a
 case that counts up past `u64.max`, is **E3032** at the case that makes it so.
@@ -3301,7 +3310,8 @@ end 'main'
   **E2045** (`Function calls are not allowed in global variable initializers`). A closure literal's body is not
   part of the initializer: `let total = function(n int) gives helper(n)` builds a function value, and `helper`
   runs when `total` is called. A call that receives the closure, `wrap(function(n int) gives helper(n))`, is
-  still a call the initializer makes.
+  still a call the initializer makes. A constant is built where it is read, its closure's body with it, so the
+  constants and raw values that body names are ones the constant depends on.
 - An initializer is outside every function, so a `return` in it is **E2080**, naming the binding.
 - A binding that holds a scalar — a number, a `bool` or an enum case — is a compile-time
   constant, inlined at every use. Its initializer must have a value known at compile time, as a body knows
@@ -3312,7 +3322,9 @@ end 'main'
   declare is an error. That one diagnostic covers every read and assignment of the binding. A tuple
   assignment naming a module-level binding is **E2015**; assign the element to a local and store that.
 - Nothing runs before `main` on behalf of a top-level `let`. Initializers that depend on each other in a
-  cycle are **E2012**, and their order in the source does not matter. A `let`'s value is image data, laid down
+  cycle are **E2012**, through a closure's body too: `let again = function(n int) gives again(n)` is refused,
+  and a function, which is not built where it is called, may call itself. Their order in the source does not
+  matter. A `let`'s value is image data, laid down
   in read-only memory as one copy that every function and thread reads, and it is constant data (see
   [Constant Data](#constant-data)); `.clone()` gives a copy that can be changed. A static field
   follows the same rules (see [Static Fields](#static-fields)).
