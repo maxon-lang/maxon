@@ -62,7 +62,9 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
 .\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>]
 ```
 
-Run it in the worktree of the branch to land, with the work committed (a changed tracked file stops it). It runs, in order:
+Run it in the worktree of the branch to land, with the work committed (a changed tracked file stops it). Git must be in the middle of
+nothing there: a rebase, `git am`, a merge, a cherry-pick or a revert (between its commits too), a bisect or unmerged paths stops it at
+once, before it fetches, checks or takes the machine's lock, naming which and the command that ends it. It runs, in order:
 
 1. the focused gate on the branch as it is. `--gated` leaves it out only when a passing focused gate
    is recorded for the tip's exact tree and its merge base with `origin/main`: `check --focused` writes that record when it

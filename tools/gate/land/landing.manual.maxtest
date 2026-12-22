@@ -681,3 +681,169 @@ end 'a conflict in a generated file that main deleted is resolved by deleting it
 		r.remove()
 	end 'an abort that fails is said as no abort, with what the checkout is left as'
 #endif
+
+// What a landing says of each state of git that it refuses, after "the checkout " and before how it goes on.
+let rebaseState = "is in the middle of a rebase: finish it with `git rebase --continue`, or leave it with `git rebase --abort`"
+
+let mailState = "is in the middle of `git am`: finish it with `git am --continue`, or leave it with `git am --abort`"
+
+let mergeState = "is in the middle of a merge: finish it with `git merge --continue`, or leave it with `git merge --abort`"
+
+let cherryPickState = "is in the middle of a cherry-pick: finish it with `git cherry-pick --continue`, or leave it with `git cherry-pick --abort`"
+
+let revertState = "is in the middle of a revert: finish it with `git revert --continue`, or leave it with `git revert --abort`"
+
+let bisectState = "is in the middle of a bisect: leave it with `git bisect reset`"
+
+let unmergedState = "has unmerged paths: resolve each and `git add` it, or take it back with `git restore --source=HEAD --staged --worktree -- <path>`"
+
+// conflicting is a checkout whose branch and main changed a.txt each in its own way, main fetched.
+function conflicting() returns Repos
+	let r = branch()
+	commitFile(r.work, path: "a.txt", text: "branch\n", message: "the branch's a")
+	r.pushOther("a.txt", text: "main\n")
+	try r.work.fetchMain() otherwise panic("main is not fetched")
+	return r
+end 'conflicting'
+
+// stopsAt runs a git command that must stop without finishing.
+function stopsAt(repo Repo, command StringArray)
+	_ = try repo.out(command) otherwise return
+	panic("git {command.joined(separator: " ")} went through")
+end 'stopsAt'
+
+// committedResolved commits a.txt as resolved, which ends the pick that stopped and leaves the rest of its sequence.
+function committedResolved(repo Repo)
+	try sys.writeText(FilePath.joinedSpelling(repo.dir, name: "a.txt"), text: "resolved\n") otherwise panic("cannot write a.txt")
+	git(repo, args: ["add", "a.txt"])
+	git(repo, args: ["commit", "--quiet", "--no-edit"])
+end 'committedResolved'
+
+// expectRefused runs a landing of the checkout, and one as a dry run, and fails unless each stops saying the state, having
+// fetched nothing, run no check, and left the checkout and main of origin as they were.
+function expectRefused(r Repos, repo Repo, state String)
+	r.pushOther("docs/later.md", text: "later\n")
+	let fetched = try repo.git("rev-parse origin/main") otherwise panic("no main")
+	let tip = tipOf(repo)
+	let main = r.mainOfOrigin()
+	for dry in [false, true] 'runs'
+		var o = options(false)
+		o.dryRun = dry
+		var l = Landing.make(repo, opts: o, checks: Checks.scripted(""))
+		var said = ""
+		try l.run() otherwise (error) 'stopped'
+			said = error.text().clone()
+		end 'stopped'
+		let want = "landing stopped: the checkout {state}, then land again"
+		if said != want then panic("the landing said \"{said}\", want \"{want}\"")
+		if l.ran.count() != 0 then panic("the checks ran {l.ran.joined(separator: ", ")}")
+	end 'runs'
+	if (try repo.git("rev-parse origin/main") otherwise panic("no main")) != fetched then panic("the landing fetched main")
+	if tipOf(repo) != tip or r.mainOfOrigin() != main then panic("the landing moved the checkout or main")
+end 'expectRefused'
+
+// refusesStopped stops the work checkout by the command, holds a landing to refusing it, and removes the repositories.
+function refusesStopped(r Repos, command StringArray, state String)
+	stopsAt(r.work, command: command)
+	expectRefused(r, repo: r.work, state: state)
+	r.remove()
+end 'refusesStopped'
+
+// refusesBetween stops a sequence of two commits at its first, commits that one by hand, holds a landing to refusing the rest,
+// and removes the repositories.
+function refusesBetween(r Repos, command StringArray, state String)
+	stopsAt(r.work, command: command)
+	committedResolved(r.work)
+	expectRefused(r, repo: r.work, state: state)
+	r.remove()
+end 'refusesBetween'
+
+// reverting is a conflicting checkout with a second commit of a.txt, under which a revert of the first conflicts.
+function reverting() returns Repos
+	let r = conflicting()
+	commitFile(r.work, path: "a.txt", text: "branch again\n", message: "the branch's a again")
+	return r
+end 'reverting'
+
+test 'a landing in the middle of a rebase is refused'
+	refusesStopped(conflicting(), command: ["rebase", "origin/main"], state: rebaseState)
+end 'a landing in the middle of a rebase is refused'
+
+test 'a landing in the middle of a rebase of the apply back end is refused'
+	refusesStopped(conflicting(), command: ["rebase", "--apply", "origin/main"], state: rebaseState)
+end 'a landing in the middle of a rebase of the apply back end is refused'
+
+test 'a landing in the middle of git am is refused'
+	let r = conflicting()
+	let patch = try r.work.out(["format-patch", "-1", "origin/main", "--output-directory={r.dir}"]) otherwise panic("no patch")
+	refusesStopped(r, command: ["am", patch.clone()], state: mailState)
+end 'a landing in the middle of git am is refused'
+
+test 'a landing in the middle of a merge is refused'
+	refusesStopped(conflicting(), command: ["merge", "origin/main"], state: mergeState)
+end 'a landing in the middle of a merge is refused'
+
+test 'a landing in the middle of a cherry-pick is refused'
+	refusesStopped(conflicting(), command: ["cherry-pick", "origin/main"], state: cherryPickState)
+end 'a landing in the middle of a cherry-pick is refused'
+
+// A pick that was committed by hand takes its head away, and the sequence alone says that more are to come.
+test 'a landing between the picks of a cherry-pick is refused'
+	let r = conflicting()
+	r.pushOther("docs/second.md", text: "second\n")
+	try r.work.fetchMain() otherwise panic("main is not fetched")
+	refusesBetween(r, command: ["cherry-pick", "origin/main~1", "origin/main"], state: cherryPickState)
+end 'a landing between the picks of a cherry-pick is refused'
+
+test 'a landing in the middle of a revert is refused'
+	refusesStopped(reverting(), command: ["revert", "--no-edit", "HEAD~1"], state: revertState)
+end 'a landing in the middle of a revert is refused'
+
+test 'a landing between the commits of a revert is refused'
+	refusesBetween(reverting(), command: ["revert", "--no-edit", "HEAD~1", "HEAD"], state: revertState)
+end 'a landing between the commits of a revert is refused'
+
+test 'a landing in the middle of a bisect is refused'
+	let r = branch()
+	commitFile(r.work, path: "a.txt", text: "second\n", message: "the second")
+	commitFile(r.work, path: "a.txt", text: "third\n", message: "the third")
+	git(r.work, args: ["bisect", "start", "HEAD", "origin/main"])
+	if (try r.work.currentBranch() otherwise panic("no branch")) != "" then panic("the bisect detached no HEAD")
+	expectRefused(r, repo: r.work, state: bisectState)
+	r.remove()
+end 'a landing in the middle of a bisect is refused'
+
+test 'a landing with unmerged paths and nothing under way is refused'
+	let r = branch()
+	try sys.writeText(FilePath.joinedSpelling(r.work.dir, name: "a.txt"), text: "stashed\n") otherwise panic("cannot write a.txt")
+	git(r.work, args: ["stash", "--quiet"])
+	commitFile(r.work, path: "a.txt", text: "committed\n", message: "a committed")
+	refusesStopped(r, command: ["stash", "pop"], state: unmergedState)
+end 'a landing with unmerged paths and nothing under way is refused'
+
+// worktreeOf is a worktree of the work checkout, on a branch of its own at the work checkout's tip.
+function worktreeOf(r Repos) returns Repo
+	let tree = FilePath.joinedSpelling(r.dir, name: "tree")
+	git(r.work, args: ["worktree", "add", "--quiet", "-b", "in-a-tree", tree.clone()])
+	return Repo.at(tree)
+end 'worktreeOf'
+
+// A worktree keeps the state of its rebase in a directory of the repository's git directory, not in a .git of its own.
+test 'a landing in the middle of a rebase of a worktree is refused'
+	let r = conflicting()
+	let tree = worktreeOf(r)
+	stopsAt(tree, command: ["rebase", "origin/main"])
+	expectRefused(r, repo: tree, state: rebaseState)
+	r.remove()
+end 'a landing in the middle of a rebase of a worktree is refused'
+
+test 'a worktree with nothing under way lands'
+	let r = branch()
+	let tree = worktreeOf(r)
+	var l = Landing.make(tree, opts: options(false), checks: Checks.scripted(""))
+	try l.run() otherwise (error) 'failed'
+		panic("the landing failed: {error.text()}")
+	end 'failed'
+	if not r.mainOfOrigin().startsWith(tipOf(tree)) then panic("main of origin is not the tip of the worktree")
+	r.remove()
+end 'a worktree with nothing under way lands'

@@ -28,6 +28,39 @@ let mainStage = "2"
 
 let landingStage = "3"
 
+// mailMarker is the file by which git marks the apply back end's directory as one of `git am` and not of a rebase.
+let mailMarker = "rebase-apply/applying"
+
+// Unsettled is what a checkout's git is in the middle of. A landing and a rebase leave such a checkout as it is: its branch may
+// hold a part of its commits.
+enum Unsettled
+	rebase
+	mail
+	merge
+	cherryPick
+	revert
+	bisect
+	unmerged
+
+	// text says what the checkout is in, and how that is ended.
+	function text() returns String
+		return match self 'state'
+			rebase gives inTheMiddleOf("a rebase", command: "git rebase")
+			mail gives inTheMiddleOf("`git am`", command: "git am")
+			merge gives inTheMiddleOf("a merge", command: "git merge")
+			cherryPick gives inTheMiddleOf("a cherry-pick", command: "git cherry-pick")
+			revert gives inTheMiddleOf("a revert", command: "git revert")
+			bisect gives "the checkout is in the middle of a bisect: leave it with `git bisect reset`"
+			unmerged gives "the checkout has unmerged paths: resolve each and `git add` it, or take it back with `git restore --source=HEAD --staged --worktree -- <path>`"
+		end 'state'
+	end 'text'
+end 'Unsettled'
+
+// inTheMiddleOf is the text of a state that its command finishes with --continue and leaves with --abort.
+function inTheMiddleOf(what String, command String) returns String
+	return "the checkout is in the middle of {what}: finish it with `{command} --continue`, or leave it with `{command} --abort`"
+end 'inTheMiddleOf'
+
 // Rebased is what a rebase did: the files whose conflicts a tool resolved, or the files it conflicted in by hand, when it was aborted.
 union Rebased
 	clean(resolved StringArray)
@@ -254,23 +287,81 @@ type Repo
 		return RebaseTry.done(Rebased.clean(resolved))
 	end 'rebaseOnce'
 
-	// requireAtRest fails when a rebase is under way or a tracked file differs from its commit.
+	// requireAtRest fails when git is in the middle of something or a tracked file differs from its commit.
 	function requireAtRest() throws sys.Failure
-		if (try self.stoppedRebase()).isSome() then throw sys.fail("a rebase is under way already, and is left as it is: finish it or `git rebase --abort` it first")
+		match try self.unsettled() 'found'
+			some(state) then throw sys.fail(state.text())
+			none then break
+		end 'found'
 		let changed = try self.trackedChanges()
 		if changed != "" then throw sys.fail("the checkout has tracked files that differ from their commit:\n{changed}")
 	end 'requireAtRest'
 
+	// unsettled is what git is in the middle of in the checkout, where it is in the middle of anything. Git names each file that
+	// tells, since a worktree keeps its own in a directory of the repository's git directory.
+	function unsettled() returns Option with Unsettled throws sys.Failure
+		if (try self.rebaseDirectory()).isSome() then return Option.some(Unsettled.rebase)
+		if (try self.hasGitFile(mailMarker)) then return Option.some(Unsettled.mail)
+		if (try self.hasGitFile("MERGE_HEAD")) then return Option.some(Unsettled.merge)
+		if (try self.hasHead("CHERRY_PICK_HEAD")) then return Option.some(Unsettled.cherryPick)
+		if (try self.hasHead("REVERT_HEAD")) then return Option.some(Unsettled.revert)
+		let sequence = try self.sequenced()
+		if sequence.isSome() then return sequence
+		if (try self.hasGitFile("BISECT_LOG")) then return Option.some(Unsettled.bisect)
+		if (try self.paths(unmergedListing)).count() > 0 then return Option.some(Unsettled.unmerged)
+		return Option.none
+	end 'unsettled'
+
+	// gitPath is where git keeps the file of the name for this checkout.
+	function gitPath(name String) returns String throws sys.Failure
+		return try sys.absolute(dir, path: try self.git("rev-parse --git-path {name}"))
+	end 'gitPath'
+
+	function hasGitFile(name String) returns bool throws sys.Failure
+		return File.exists(try sys.pathOf(try self.gitPath(name)))
+	end 'hasGitFile'
+
+	// hasHead is whether git holds the head of the name, which it may keep as a ref and not as a file.
+	function hasHead(name String) returns bool throws sys.Failure
+		let out = try self.ran("rev-parse --verify --quiet {name}".splitOn(), env: sys.noEnvironment())
+		if out.succeeded then return true
+		if out.exitedWith(1) then return false
+		throw sys.fail("git rev-parse --verify {name}: {out.ending}: {out.output.trim()}")
+	end 'hasHead'
+
+	// sequenced is the cherry-pick or revert whose later commits git holds: a commit made by hand in the middle of one takes its
+	// head away and leaves these.
+	function sequenced() returns Option with Unsettled throws sys.Failure
+		let todo = try self.gitPath("sequencer/todo")
+		if not File.exists(try sys.pathOf(todo)) then return Option.none
+		let words = (try sys.readText(todo)).splitOn()
+		let verb = try words.get(0) otherwise throw sys.fail("{todo} names no commit: remove its directory if no cherry-pick or revert is under way")
+		if verb == "pick" then return Option.some(Unsettled.cherryPick)
+		if verb == "revert" then return Option.some(Unsettled.revert)
+		throw sys.fail("{todo} begins with {verb}, which is neither a cherry-pick's line nor a revert's")
+	end 'sequenced'
+
+	// rebaseDirectory is where git keeps the rebase under way, where one is: the merge back end's directory or the apply back
+	// end's, which `git am` uses too.
+	function rebaseDirectory() returns Option with String throws sys.Failure
+		let merging = try self.gitPath("rebase-merge")
+		if Directory.isDirectory(try sys.pathOf(merging)) then return Option.some(merging)
+		if (try self.hasGitFile(mailMarker)) then return Option.none
+		let applying = try self.gitPath("rebase-apply")
+		if Directory.isDirectory(try sys.pathOf(applying)) then return Option.some(applying)
+		return Option.none
+	end 'rebaseDirectory'
+
 	// stoppedRebase is the rebase that is under way, where one is.
 	export function stoppedRebase() returns Option with StoppedRebase throws sys.Failure
-		for state in ["rebase-merge", "rebase-apply"] 'states'
-			let at = try sys.absolute(dir, path: try self.git("rev-parse --git-path {state}"))
-			if not Directory.isDirectory(try sys.pathOf(at)) then continue 'states'
-			let onto = try sys.readText(FilePath.joinedSpelling(at, name: "onto"))
-			let tip = try sys.readText(FilePath.joinedSpelling(at, name: "orig-head"))
-			return Option.some(StoppedRebase.make(onto.trim(), tip: tip.trim()))
-		end 'states'
-		return Option.none
+		var at = ""
+		match try self.rebaseDirectory() 'rebase'
+			some(found) then at = found.clone()
+			none then return Option.none
+		end 'rebase'
+		let onto = try sys.readText(FilePath.joinedSpelling(at, name: "onto"))
+		let tip = try sys.readText(FilePath.joinedSpelling(at, name: "orig-head"))
+		return Option.some(StoppedRebase.make(onto.trim(), tip: tip.trim()))
 	end 'stoppedRebase'
 
 	// paths are the files that the git command lists, a line each.
