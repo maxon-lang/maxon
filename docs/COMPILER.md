@@ -4744,7 +4744,8 @@ holder that keeps the value copies the words. A literal and a `.clone()` are a f
 same words each time the frame reaches it) filled with `setfield`s, with no allocation. A local that owns its value keeps
 the words in a frame area of its own, which every store to it copies into (`Lowerer.emit` turns the store of a value into
 the copy, `storeLocal`), and the slot holds the area's address; a local that borrows (a binding of a part, a `let` of a lent
-result) holds the lender's address. A `let` parameter is the address of the caller's words, and a `mutates` or `sets` one
+result) holds the lender's address, and a `var` that is given another lent tuple that of
+an area of its own, which its borrows are copied to (`keepLentTuple`). A `let` parameter is the address of the caller's words, and a `mutates` or `sets` one
 the address of the caller's place, which holds the address of the words, so an assignment through it copies into them. A
 function whose result is held in place, and which does not lend it, takes the address of an area after its arguments,
 writes the result there before its scopes end and returns the address (`resultWords`, `returnPlaced`); every caller passes
@@ -5844,7 +5845,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   Other doors, whose cases are composed from drawn parts (`maxon-bin/fuzz/ownedcalls.maxon`), test the calls that
   nobody writes (an interpolation's `toString`, an operator's `equals` or `compare`, a `for`'s iteration protocol, the drop
   at the end of a scope), a copy of a field made before the field is assigned, and the layouts of generic records and unions,
-  every field read back. Each seed enables half of the doors (swarm testing), and every index, branch and success of a `try` is the generator's,
+  every field read back. One door gives variables lent tuples from pass to pass of a loop (`maxon-bin/fuzz/carried.maxon`): the
+  generator runs the case as it writes it, and the program panics where a read is not what that run gave. Each seed enables half
+  of the doors (swarm testing), and every index, branch and success of a `try` is the generator's,
   so each case carries its truth by construction: whether it breaks the rule at run time, whether the rule as `docs/SUBSET.md`
   states it refuses it, the code the checker gives it and the interpreter's violations that may show the break. A refusal
   maps to the case that owns its line (Go's `// ERROR` expectations of `test/escape*.go`) and fails the run when its code is

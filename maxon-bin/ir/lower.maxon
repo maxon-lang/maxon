@@ -750,7 +750,9 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 			if assignParallelElement(l, p: p, ms: ms, local: name.local, v: v, loc: loc) then return
 			// A var bound to a borrowed result owns nothing: it is given another, which it borrows as its binding did.
 			if loc.isView() 'view'
-				emit(l, i: newStoreSlot(slotOf(loc), src: v, borrow: owning(regKind(l, v: v))))
+				let t = applyType(l, p: p, ms: ms, t: loc.ty)
+				let kept = keepLentTuple(l, p: p, ms: ms, slot: slotOf(loc), v: v, t: t) if ast.isTupleType(ms.types, reads: p.types, t: t) else v
+				emit(l, i: newStoreSlot(slotOf(loc), src: kept, borrow: owning(regKind(l, v: kept))))
 				return
 			end 'view'
 			if isByRef(loc) and isVectorKind(regKind(l, v: v)) 'vector'
@@ -796,6 +798,16 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	end 'member'
 	panic("lower: unhandled assignment target")
 end 'assignTo'
+
+// keepLentTuple is the lent tuple v, of the type t, that an assignment gives the local slot slot: a copy of its words in an area
+// of the slot's own. The area of a call's site holds the words of the site's latest run alone, and an assigned variable is what
+// outlives that run: a binding, a temporary and a promise all end before the site runs again.
+function keepLentTuple(mutates l Lowerer, p ast.Project, ms ast.ModuleState, slot Count, v Reg, t ast.TypeID) returns Reg
+	let words = inPlaceWords(ms.types, reads: p.types, t: t)
+	let area = slotArea(l, slot: slot, words: words, kind: regKind(l, v: v))
+	copyWords(l, dst: area, src: v, words: words)
+	return area
+end 'keepLentTuple'
 
 // copyToPlace gives the caller's place at addr of a value held in place in words words a copy of v's words: the place holds
 // the address of the words, a frame area's or a box's, whichever the caller keeps them in.
