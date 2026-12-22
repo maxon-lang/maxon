@@ -10,7 +10,8 @@
 // interpreter and the parser, which have no vectors, by strFindByteWords. The renderers, stringReplace and
 // stringMapCase fill a room (strRoomNew, strRoomPut, strRoomCopy, strRoomText), defined by each module too: the
 // runtime's is raw memory that strRoomText takes over; the interpreter's and the parser's, a byte array, which tools/gen/builtin
-// writes after each copy (its host template) with their strKnownSimple, strFindByte and strMatchesAt.
+// writes after each copy (its host template) with their strKnownSimple, strFindByte, strMatchesAt and sanitizeText, which an
+// operation calls with a text before it reads the text's bytes itself (runtime/sanitize.maxon).
 
 let strAsciiLimit = 0x80 as Byte
 
@@ -232,6 +233,7 @@ function strGraphemeEnd(text String, start Count) returns Count
 	let size = text.byteLength()
 	if start >= size then return size
 	if strKnownSimple(text) then return strAdd(start, right: 1)
+	sanitizeText("rt.strGraphemeEnd", text: text)
 	let first = text.byteAt(start)
 	if first < strAsciiLimit and first != strCarriageReturn 'plain'
 		let following = strAdd(start, right: 1)
@@ -296,6 +298,7 @@ end 'stringCount'
 // scanned, which maxon, which keeps the answer in a field, never does.
 function stringSingleByteGraphemes(text String) returns bool
 	if strKnownSimple(text) then return true
+	sanitizeText("rt.stringSingleByteGraphemes", text: text)
 	let size = text.byteLength()
 	var at = 0 as Count
 	while at < size 'each'
@@ -309,6 +312,7 @@ end 'stringSingleByteGraphemes'
 // stringIsAscii is maxon's String.isAscii: whether every byte is below 0x80, which a set ASCII bit says too.
 function stringIsAscii(text String) returns bool
 	if strKnownSimple(text) then return true
+	sanitizeText("rt.stringIsAscii", text: text)
 	let size = text.byteLength()
 	var at = 0 as Count
 	while at < size 'each'
@@ -366,11 +370,13 @@ end 'strSequenceLengthAt'
 
 // stringCodePointAt is the code point that starts at a byte position.
 function stringCodePointAt(text String, bytePos Count) returns Count
+	sanitizeText("rt.stringCodePointAt", text: text)
 	return strCodePoint(text, at: bytePos, length: strSequenceLengthAt(text, at: bytePos))
 end 'stringCodePointAt'
 
 // stringCodePointNext is the byte position of the code point after the one at a position, plus 1, or 0 where there is none.
 function stringCodePointNext(text String, bytePos Count) returns Count
+	sanitizeText("rt.stringCodePointNext", text: text)
 	let next = strAdd(bytePos, right: strSequenceLengthAt(text, at: bytePos))
 	if next >= text.byteLength() then return 0
 	return strAdd(next, right: 1)
@@ -380,6 +386,7 @@ end 'stringCodePointNext'
 function stringCodePointCount(text String) returns Count
 	let size = text.byteLength()
 	if strKnownSimple(text) then return size
+	sanitizeText("rt.stringCodePointCount", text: text)
 	var at = 0 as Count
 	var count = 0 as Count
 	while at < size 'each'
@@ -535,6 +542,8 @@ end 'strFindText'
 // bytes; each of the three is the first call or loop after the tests of the needle's length, from and the text's length, and
 // a needle of another length is strFindText's.
 function stringFind(text String, needle String, from Count) returns Count
+	sanitizeText("rt.stringFind", text: text)
+	sanitizeText("rt.stringFind", text: needle)
 	if needle.byteLength() != 1 then return strFindText(text, needle: needle, from: from)
 	let byte = needle.byteAt(0)
 	let size = text.byteLength()
@@ -619,6 +628,7 @@ function stringMapCase(text String, upper bool) returns String
 		last = strLowerLast
 		letters = strUpperLetters
 	end 'upper'
+	sanitizeText("rt.stringMapCase", text: text)
 	let size = text.byteLength()
 	var room = strRoomNew(size)
 	var at = 0 as Count
@@ -815,6 +825,7 @@ function fmtPutEscape(mutates room StrRoom, at Count, b Byte) returns Count
 end 'fmtPutEscape'
 
 function formatQuoted(text String, single bool, width Count) returns String
+	sanitizeText("rt.formatQuoted", text: text)
 	let mark = fmtSingleQuote if single else fmtDoubleQuote
 	let size = text.byteLength()
 	var length = strAdd(size, right: fmtQuoteMarkBytes)

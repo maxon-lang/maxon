@@ -92,15 +92,14 @@ end 'arrayFill'
 
 // arrayCapacity is how many elements the buffer of an array or a byte array holds.
 function arrayCapacity(array Count) returns Count
+	sanitizeRange("rt.arrayCapacity", address: array, count: arrayHeaderBytes)
 	return __Raw.loadWord(array, offset: arrayCapacityOffset)
 end 'arrayCapacity'
 
 // arrayReserve makes the buffer of an array hold a count of elements, exactly, where it holds fewer: a caller that knows how
 // many it will insert pays for one buffer rather than for each doubling up to it.
 function arrayReserve(array Count, count Count)
-	if count > __Raw.loadWord(array, offset: arrayCapacityOffset) 'more'
-		collectionMove(array, capacity: count, elementBytes: wordBytes)
-	end 'more'
+	if count > arrayCapacity(array) then collectionMove(array, capacity: count, elementBytes: wordBytes)
 end 'arrayReserve'
 
 // The entries of an array of strings, whose elements are a String each, __Raw.stringSize() bytes: the code that calls them
@@ -135,9 +134,7 @@ end 'stringsFill'
 
 // stringsReserve makes the buffer hold a count of elements, exactly, where it holds fewer.
 function stringsReserve(array Count, count Count)
-	if count > __Raw.loadWord(array, offset: arrayCapacityOffset) 'more'
-		collectionMove(array, capacity: count, elementBytes: __Raw.stringSize())
-	end 'more'
+	if count > arrayCapacity(array) then collectionMove(array, capacity: count, elementBytes: __Raw.stringSize())
 end 'stringsReserve'
 
 // The entries of an array of records held in place, whose elements are the words of a record each, a number of bytes the
@@ -168,9 +165,7 @@ end 'recordsClose'
 
 // recordsReserve makes the buffer hold a count of elements, exactly, where it holds fewer.
 function recordsReserve(array Count, count Count, bytes Count)
-	if count > __Raw.loadWord(array, offset: arrayCapacityOffset) 'more'
-		collectionMove(array, capacity: count, elementBytes: bytes)
-	end 'more'
+	if count > arrayCapacity(array) then collectionMove(array, capacity: count, elementBytes: bytes)
 end 'recordsReserve'
 
 // recordsFill appends count zeroed elements, as as many recordsOpen at the end would: the room is made once and zeroed in
@@ -210,14 +205,20 @@ end 'arrayAppendMoved'
 function arrayAppendSpan(array Count, other Count, start Count, count Count, elementBytes Count)
 	if count == 0 then return
 	let tail = collectionExtend(array, count: count, elementBytes: elementBytes)
+	sanitizeRange("rt.arrayAppendSpan", address: other, count: arrayHeaderBytes)
 	copyBytes(collectionPlace(other, index: start, elementBytes: elementBytes), target: tail, count: collectionBytes(count, elementBytes: elementBytes))
 end 'arrayAppendSpan'
 
 function collectionLength(box Count) returns Count
+	sanitizeRange("rt.collectionLength", address: box, count: arrayHeaderBytes)
 	return __Raw.loadWord(box, offset: arrayLengthOffset)
 end 'collectionLength'
 
+// collectionData is where the buffer of an array or a byte array is, for what reads or writes it. What only frees the buffer
+// or moves it loads the box's word itself and leaves a freed one to what it calls: a free is then the double free it is, and
+// a move's copy of the elements reports the read.
 function collectionData(box Count) returns Count
+	sanitizeElements("rt.collectionData", box: box)
 	return __Raw.loadWord(box, offset: arrayDataOffset)
 end 'collectionData'
 
@@ -265,7 +266,7 @@ end 'collectionReserve'
 // holds itself (heldInBox) is left where it is, unused, for a new one of the heap's. An array that is the runtime's, whose box a mark
 // says so of, grows through the uncounted doors (growScaffold).
 function collectionMove(box Count, capacity Count, elementBytes Count)
-	let old = collectionData(box)
+	let old = __Raw.loadWord(box, offset: arrayDataOffset)
 	if isScaffold(box) 'scaffold'
 		growScaffold(box, kept: collectionBytes(collectionLength(box), elementBytes: elementBytes), bytes: collectionBytes(capacity, elementBytes: elementBytes))
 		__Raw.storeWord(box, offset: arrayCapacityOffset, value: capacity)
@@ -278,6 +279,7 @@ function collectionMove(box Count, capacity Count, elementBytes Count)
 		copyBytes(old, target: buffer, count: collectionBytes(collectionLength(box), elementBytes: elementBytes))
 		__Raw.storeWord(box, offset: arrayDataOffset, value: buffer)
 		__Raw.storeWord(box, offset: arrayCapacityOffset, value: capacity)
+		sanitizeOutgrown(box)
 		return
 	end 'outgrown'
 	let held = collectionBytes(__Raw.loadWord(box, offset: arrayCapacityOffset), elementBytes: elementBytes)

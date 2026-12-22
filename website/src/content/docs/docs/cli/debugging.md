@@ -34,11 +34,14 @@ sidebar:
 - **The memory monitor.** A program built with `--debugstream` is run under `maxon monitor <exe>`, which prints the log events and the
   allocator's.
 - **The sanitizer.** `maxon build --sanitize` (also `execute` and `run`) builds an executable that tests, as the interpreter does, each access at
-  an index that the checker proved in range and the code does not test, and each read that takes its slot to be filled. The first test that fails
-  writes `sanitizer: <kind> at <function>[ (<file>:<line>:<col>)]: <detail>` on standard error, then the stack of every green thread, and exits
-  with 66. A build without the flag carries none of it, and the flag adds no debug info; the place of the access has a file, line and column
-  where the build has it. `maxon spec-test --sanitize` and `maxon corpus --sanitize` build each program that passes again with it and fail one only for a
-  report or a timeout.
+  an index that the checker proved in range and the code does not test, and each read that takes its slot to be filled. It also checks the heap:
+  a box freed twice, a wrong count of owners, a write to a freed box, a read of one, and a box still live at the end of the program. A freed box
+  is poisoned and held back from reuse for a while, and a write to it or a read of it is found only in that time; some reads are not seen even then
+  ([the CLI reference](/docs/cli/) lists them). The first check that fails writes `sanitizer: <kind> at <place>: <detail>` on standard error,
+  with the stacks that allocated and freed the box where the report is about one, then the stack of every green thread, and exits with 66. A build
+  without the flag carries none of it, and the flag adds no debug info; a place in your code has a file, line and column where the build has it.
+  `maxon spec-test --sanitize` and `maxon corpus --sanitize` build each program that passes again with it and fail one only for a report or a
+  timeout.
 - **Sampling.** `maxon profile run [--json | --folded] <exe> [-- <args>...]` runs a program under the sampling profiler and reports where
   its CPU time goes: the hot functions by self time, the call tree and the stacks. For a program that does not end by itself, as a server
   or a loop, `--captures=<n>` ends it once the profile rests on `n` captures (100 or more). `--emit-map` writes the map of a build's code,

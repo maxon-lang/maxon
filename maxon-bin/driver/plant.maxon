@@ -3,6 +3,7 @@
 union Plant
 	accessPlant(kind AccessPlant)
 	heapPlant(kind HeapPlant)
+	freedReadPlant(kind FreedReadPlant)
 end 'Plant'
 
 // AccessPlant is a wrong access. Every one but emptySlot and emptyPop moves the index of the first access of its kind to the
@@ -22,8 +23,8 @@ enum AccessPlant
 end 'AccessPlant'
 
 // HeapPlant is a wrong ownership of a box, each a defect of the heap layer. doubleDrop drops the first String that a
-// register holds twice, which frees its bytes twice: a record's second drop would first drop the fields its first drop freed,
-// which the quarantine poisoned. copyAfterDrop puts the drop of a frozen value before its first copy, and storeAfterDrop the
+// register holds twice, which frees its bytes twice. unionDoubleDrop drops the last union a second time, whose drop finds
+// no case in the poisoned box and frees it. copyAfterDrop puts the drop of a frozen value before its first copy, and storeAfterDrop the
 // drop of a record before its last field store; releaseTwice drops the last frozen value twice; retypedDrop drops the last
 // frozen value as its content's type, a record that holds nothing to drop, so that the box is freed at once, with its count
 // held; droppedDrop leaves out the drop of the first record.
@@ -34,7 +35,32 @@ enum HeapPlant
 	releaseTwice
 	retypedDrop
 	droppedDrop
+	unionDoubleDrop
 end 'HeapPlant'
+
+// FreedReadPlant is a read of a box after its free, each made by moving what frees the box to before a read that the program
+// makes through a register loaded before it. textByte and element read the first byte and the first element of a box of
+// their own. field reads a field past a record's first word, and lentElement an element through an address lent into an
+// array's own room before a push outgrows it. textCopy, elementsCopy, recordCopy, unionCopy and interfaceCopy free a
+// value right before the clone of it, which its copy routine reads. recordDrop and arrayDrop drop the last record or
+// array a second time, and bytesDrop does so to an array of bytes, which its drop routine reads. bufferCopy and
+// bufferDrop free an array's elements' buffer, its box left live, right before the clone or the drop of it.
+enum FreedReadPlant
+	textByte
+	element
+	field
+	lentElement
+	textCopy
+	elementsCopy
+	recordCopy
+	unionCopy
+	recordDrop
+	bufferCopy
+	interfaceCopy
+	arrayDrop
+	bytesDrop
+	bufferDrop
+end 'FreedReadPlant'
 
 // plantIn writes plant into the function of fns, the module of p that ms holds, whose symbol is entry, the program's entry.
 function plantIn(p ast.Project, ms ast.ModuleState, mutates fns ir.IrFunctionList, entry String, plant Plant)
@@ -43,6 +69,7 @@ function plantIn(p ast.Project, ms ast.ModuleState, mutates fns ir.IrFunctionLis
 		match plant 'plant'
 			accessPlant(kind) then accessPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
 			heapPlant(kind) then heapPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
+			freedReadPlant(kind) then freedReadPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
 		end 'plant'
 	end 'functions'
 end 'plantIn'
@@ -146,13 +173,113 @@ end 'calls'
 function heapPlantIn(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String, plant HeapPlant)
 	match plant 'plant'
 		doubleDrop then duplicatedDrop(p, ms: ms, f: f, entry: entry)
-		copyAfterDrop then droppedBeforeCopy(p, ms: ms, f: f, entry: entry)
+		copyAfterDrop then droppedBeforeCopy(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinFrozen)
 		storeAfterDrop then droppedBeforeStore(p, ms: ms, f: f, entry: entry)
-		releaseTwice then releasedTwice(p, ms: ms, f: f, entry: entry)
+		releaseTwice then lastDroppedTwice(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinFrozen)
 		retypedDrop then droppedAsContent(p, ms: ms, f: f, entry: entry)
 		droppedDrop then leftOutDrop(p, ms: ms, f: f, entry: entry)
+		unionDoubleDrop then lastDroppedTwice(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.unionTy)
 	end 'plant'
 end 'heapPlantIn'
+
+// freedReadPlantIn writes plant into f, the entry.
+function freedReadPlantIn(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String, plant FreedReadPlant)
+	match plant 'plant'
+		textByte then droppedBeforeRead(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.primString, plant: plant)
+		element then droppedBeforeRead(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinArray, plant: plant)
+		field then droppedBeforeRead(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.record, plant: plant)
+		lentElement then grownBeforeRead(p, ms: ms, f: f, entry: entry, plant: plant)
+		textCopy then droppedBeforeCopy(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.primString)
+		elementsCopy then droppedBeforeCopy(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinArray)
+		recordCopy then droppedBeforeCopy(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.record)
+		unionCopy then droppedBeforeCopy(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.unionTy)
+		interfaceCopy then droppedBeforeCopy(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.interfaceTy)
+		recordDrop then lastDroppedTwice(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.record)
+		arrayDrop or
+		bytesDrop then lastDroppedTwice(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinArray)
+		bufferCopy then bufferFreedBefore(f, k: copySite(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinArray))
+		bufferDrop then bufferFreedBefore(f, k: dropSite(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinArray, ofRegister: false, last: true))
+	end 'plant'
+end 'freedReadPlantIn'
+
+// grownBeforeRead moves the insert that follows the read of f to before it, which grows the array out of the room the
+// read's address is in.
+function grownBeforeRead(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String, plant FreedReadPlant)
+	let read = freedReadSite(p, ms: ms, f: f, entry: entry, plant: plant)
+	let grows = callSite(p, ms: ms, f: f, entry: entry, symbol: ir.Rt.rtArrayInsert, after: read)
+	movedBefore(f, moved: callWithItsArguments(f, at: grows, after: read), before: read)
+end 'grownBeforeRead'
+
+// freedReadSite is the read of f that plant makes a read of a freed box: the call that reads a byte of a String, the load
+// through the address of an element, or the load of a field past a record's first word. A plant of a copy or of a drop
+// has none, the routine that reads the box being another function.
+function freedReadSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String, plant FreedReadPlant) returns Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		let reads = match plant 'plant'
+			textByte gives calls(x, symbol: ir.Rt.rtStrByteAt)
+			element or
+			lentElement gives x.op == ir.Opcode.opLoadAt and isElementAddress(f, r: ir.loadAtAddr(x), before: k)
+			field gives x.op == ir.Opcode.opLoadField and ir.loadFieldOffset(x) != 0
+			textCopy or
+			elementsCopy or
+			recordCopy or
+			unionCopy or
+			recordDrop or
+			bufferCopy or
+			interfaceCopy or
+			arrayDrop or
+			bytesDrop or
+			bufferDrop gives panic("driver: the plant {plant.name} changes no read of {entry}")
+		end 'plant'
+		if reads then return k
+	end 'instrs'
+	panic("driver: {entry} has no read that the plant {plant.name} changes:\n{irOf(p, ms: ms, f: f)}")
+end 'freedReadSite'
+
+// isElementAddress is whether the call of the entry that gives an element's address defines r before the instruction at.
+function isElementAddress(f ir.IrFunction, r ir.Reg, before Count) returns bool
+	for k in 0 upto before 'instrs'
+		if f.instrAt(k).dst == r then return calls(f.instrAt(k), symbol: ir.Rt.rtArrayElem)
+	end 'instrs'
+	return false
+end 'isElementAddress'
+
+// droppedBeforeRead moves the last drop of a type of the kind to before the read that plant changes.
+function droppedBeforeRead(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String, kind ast.TypeKind, plant FreedReadPlant)
+	let read = freedReadSite(p, ms: ms, f: f, entry: entry, plant: plant)
+	let dropped = dropSite(p, ms: ms, f: f, entry: entry, kind: kind, ofRegister: false, last: true)
+	movedBefore(f, moved: [dropped], before: read)
+end 'droppedBeforeRead'
+
+// callSite is the first call of the entry symbol in f after the instruction at after.
+function callSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String, symbol ir.Rt, after Count) returns Count
+	for k in table.successor(after) upto f.instrs.count() 'instrs'
+		if calls(f.instrAt(k), symbol: symbol) then return k
+	end 'instrs'
+	panic("driver: {entry} has no call of {ir.rtText(symbol)} after its instruction {after}:\n{irOf(p, ms: ms, f: f)}")
+end 'callSite'
+
+// callWithItsArguments are the call at at and the instructions between after and it that compute its arguments, in their
+// order.
+function callWithItsArguments(f ir.IrFunction, at Count, after Count) returns Array with Count
+	var needed = ir.RegList.create(0)
+	ir.instrReads(f, x: f.instrAt(at), out: needed)
+	var moved = Array.create(0) as Array with Count
+	moved.push(at)
+	var reads = ir.RegList.create(0)
+	var k = at
+	while k > table.successor(after) 'back'
+		k = table.predecessor(k)
+		if not needed.contains(f.instrAt(k).dst) then continue 'back'
+		moved.push(k)
+		reads.clear()
+		ir.instrReads(f, x: f.instrAt(k), out: reads)
+		needed.append(reads.clone())
+	end 'back'
+	moved.sort()
+	return moved
+end 'callWithItsArguments'
 
 // duplicatedDrop drops the String that the first drop of a register's String drops twice.
 function duplicatedDrop(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String)
@@ -160,11 +287,42 @@ function duplicatedDrop(p ast.Project, ms ast.ModuleState, mutates f ir.IrFuncti
 	droppedTwice(f, k: k)
 end 'duplicatedDrop'
 
-// releasedTwice drops what the last drop of a frozen value drops twice.
-function releasedTwice(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String)
-	let k = dropSite(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinFrozen, ofRegister: false, last: true)
+// bufferFreedBefore puts before the instruction at k of f, a copy or a drop of an array, a free of the array's elements'
+// buffer.
+function bufferFreedBefore(mutates f ir.IrFunction, k Count)
+	let x = f.instrAt(k).clone()
+	var edit = opt.Editor.new()
+	edit.begin(f)
+	var array = ir.noReg
+	if x.op == ir.Opcode.opCopy 'copy'
+		array = ir.copySrc(x)
+	end 'copy' else 'drop'
+		array = droppedValue(f, edit: edit, k: k, drop: x)
+	end 'drop'
+	let data = f.newReg(ir.IrKind.kindScalar)
+	edit.replace(k, x: ir.newBuffer(data, src: array))
+	let start = ir.regOf(f.args.count())
+	f.args.push(data)
+	edit.replace(k, x: ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtFree, argsStart: start, argsCount: ir.regOf(1), routine: ir.noRoutine, proven: false, ownedResult: false))
+	edit.replace(k, x: x)
+	edit.finishKeeping(f)
+end 'bufferFreedBefore'
+
+// droppedValue is the register of what drop, a drop of a register or of a slot, drops: a slot's value is read at k, in edit,
+// before the drop, which empties it.
+function droppedValue(mutates f ir.IrFunction, mutates edit opt.Editor, k Count, drop ir.Instr) returns ir.Reg
+	if drop.op == ir.Opcode.opDrop then return ir.dropSrc(drop)
+	let slot = ir.dropSlotSlot(drop)
+	let held = f.newReg(f.slotAt(slot).clone())
+	edit.replace(k, x: ir.newLoadSlot(held, slot: slot))
+	return held
+end 'droppedValue'
+
+// lastDroppedTwice drops what the last drop of a type of the kind drops twice.
+function lastDroppedTwice(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String, kind ast.TypeKind)
+	let k = dropSite(p, ms: ms, f: f, entry: entry, kind: kind, ofRegister: false, last: true)
 	droppedTwice(f, k: k)
-end 'releasedTwice'
+end 'lastDroppedTwice'
 
 // leftOutDrop takes out the first drop of a record.
 function leftOutDrop(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String)
@@ -187,29 +345,31 @@ function droppedAsContent(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunc
 	edit.finishKeeping(f)
 end 'droppedAsContent'
 
-// droppedBeforeCopy moves the last drop of a frozen value to before the first copy of a frozen value.
-function droppedBeforeCopy(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String)
-	let dropped = dropSite(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinFrozen, ofRegister: false, last: true)
-	let copy = copySite(p, ms: ms, f: f, entry: entry)
-	movedBefore(f, dropped: dropped, before: copy)
+// droppedBeforeCopy moves the last drop of a type of the kind to before the first copy of one.
+function droppedBeforeCopy(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String, kind ast.TypeKind)
+	let dropped = dropSite(p, ms: ms, f: f, entry: entry, kind: kind, ofRegister: false, last: true)
+	let copy = copySite(p, ms: ms, f: f, entry: entry, kind: kind)
+	movedBefore(f, moved: [dropped], before: copy)
 end 'droppedBeforeCopy'
 
 // droppedBeforeStore moves the first drop of a record to before the last store of a field that precedes it.
 function droppedBeforeStore(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String)
 	let dropped = dropSite(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.record, ofRegister: false, last: false)
 	let store = storeSite(p, ms: ms, f: f, entry: entry, before: dropped)
-	movedBefore(f, dropped: dropped, before: store)
+	movedBefore(f, moved: [dropped], before: store)
 end 'droppedBeforeStore'
 
-// movedBefore moves the drop at dropped to before the instruction at before. A drop of a slot leaves the slot empty, so
-// nothing after the move may read the slot.
-function movedBefore(mutates f ir.IrFunction, dropped Count, before Count)
-	let drop = f.instrAt(dropped).clone()
+// movedBefore moves the instructions at moved, in their order, to before the instruction at before. A drop of a slot leaves
+// the slot empty, so nothing after a drop that moves may read the slot.
+function movedBefore(mutates f ir.IrFunction, moved Array with Count, before Count)
 	let kept = f.instrAt(before).clone()
 	var edit = opt.Editor.new()
 	edit.begin(f)
-	edit.remove(dropped)
-	edit.replace(before, x: drop)
+	for k in moved 'moved'
+		let x = f.instrAt(k).clone()
+		edit.remove(k)
+		edit.replace(before, x: x)
+	end 'moved'
 	edit.replace(before, x: kept)
 	edit.finishKeeping(f)
 end 'movedBefore'
@@ -220,17 +380,10 @@ function droppedTwice(mutates f ir.IrFunction, k Count)
 	let drop = f.instrAt(k).clone()
 	var edit = opt.Editor.new()
 	edit.begin(f)
-	if drop.op == ir.Opcode.opDrop 'register'
-		edit.replace(k, x: drop.clone())
-		edit.replace(k, x: drop)
-	end 'register' else 'slot'
-		let slot = ir.dropSlotSlot(drop)
-		let held = f.newReg(f.slotAt(slot).clone())
-		let again = ir.newDrop(held, ty: typeIndexed(f, t: droppedType(f, x: drop)))
-		edit.replace(k, x: ir.newLoadSlot(held, slot: slot))
-		edit.replace(k, x: drop)
-		edit.replace(k, x: again)
-	end 'slot'
+	let held = droppedValue(f, edit: edit, k: k, drop: drop)
+	let again = ir.newDrop(held, ty: typeIndexed(f, t: droppedType(f, x: drop)))
+	edit.replace(k, x: drop)
+	edit.replace(k, x: again)
 	edit.finishKeeping(f)
 end 'droppedTwice'
 
@@ -275,13 +428,13 @@ function dropSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry Stri
 	return found.unwrap()
 end 'dropSite'
 
-// copySite is the first copy of a frozen value in f.
-function copySite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String) returns Count
+// copySite is the first copy of a type of the kind in f.
+function copySite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry String, kind ast.TypeKind) returns Count
 	for k in 0 upto f.instrs.count() 'instrs'
 		let x = f.instrAt(k)
-		if x.op == ir.Opcode.opCopy and ast.typeKind(ms.types, reads: p.types, t: ir.copyTy(f, x: x)) == ast.TypeKind.builtinFrozen then return k
+		if x.op == ir.Opcode.opCopy and ast.typeKind(ms.types, reads: p.types, t: ir.copyTy(f, x: x)) == kind then return k
 	end 'instrs'
-	panic("driver: {entry} copies no frozen value:\n{irOf(p, ms: ms, f: f)}")
+	panic("driver: {entry} copies no {kind.name}:\n{irOf(p, ms: ms, f: f)}")
 end 'copySite'
 
 // storeSite is the last store of a field in f before the instruction at before.

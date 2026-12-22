@@ -2296,7 +2296,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 		if anchored then sel.anchors.openTerm(f, b: i)
 		selectTerminator(sel, fn: f, ins: f.blocks.get(i).term)
 		if anchored then sel.anchors.closeTerm()
-		if f.blocks.get(i).term.kind == ir.TermKind.termTrap then sel.mir.blockAt(i).likelihood = Likelihood.cold
+		if isColdBlock(f, b: i) then sel.mir.blockAt(i).likelihood = Likelihood.cold
 	end 'blocks'
 	// The passes after selection emit code no statement wrote (an edge's block, a preheader) at whatever span is current:
 	// the last terminator's, left here, would give that jump the line of the function's last block.
@@ -2517,6 +2517,17 @@ function firstNamed(mutates seen table.StringMap with (Array with T), symbol Str
 	seen.insert(symbol.clone(), value: list)
 	return true
 end 'firstNamed'
+
+// isColdBlock is whether block b of f seldom runs, which lays it out after the others and keeps its spills in it: one
+// that ends in a trap, or the block of a check of --sanitize that calls the read door (opt.ReadChecks) and comes back.
+function isColdBlock(f ir.IrFunction, b Count) returns bool
+	if f.blockAt(b).term.kind == ir.TermKind.termTrap then return true
+	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+		let x = f.instrAt(k)
+		if x.op == ir.Opcode.opCallRuntime and ir.callRuntimeSymbol(x) == ir.Rt.rtSanitizeRead then return true
+	end 'instrs'
+	return false
+end 'isColdBlock'
 
 // nameTablesAndDatums asks the unit for the tables of the interface values that f makes, of which tables holds the ones it has
 // asked for and due the ones it still has to write (emitDueTables), and for the constants f reads, of which datums holds the ones it has.

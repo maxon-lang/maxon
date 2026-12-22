@@ -1,0 +1,57 @@
+// A Character and a union whose one payload is a String are held as a String is, so a Reply of one that is dropped
+// unanswered fails its sender's await as a Reply with String does.
+// schedules: 4
+//> stopped stopped
+export union Tag
+	blank
+	named(text String)
+end 'Tag'
+
+typealias Letters = Array with Reply with Character
+
+typealias Tags = Array with Reply with Tag
+
+service Parker implements StopsNow
+	var letters as Letters
+	var tags as Tags
+
+	static function create() returns Self
+		return Self{letters: Letters.create(0), tags: Tags.create(0)}
+	end 'create'
+
+	export function letter(mutates self) returns Character throws ReplyStopped
+		let pending = reply.later()
+		self.letters.push(pending)
+		return
+	end 'letter'
+
+	export function tag(mutates self) returns Tag throws ReplyStopped
+		let pending = reply.later()
+		self.tags.push(pending)
+		return
+	end 'tag'
+end 'Parker'
+
+function main() returns ExitCode
+	let parker = spawn Parker.create()
+	let letter = try parker.letter() otherwise panic("a running service takes the send")
+	let tag = try parker.tag() otherwise panic("a running service takes the send")
+	parker.handle.shutdown()
+	parker.wait()
+	var first = "answered"
+	try await letter otherwise (e) 'unanswered'
+		match e 'why'
+			serviceStopped then first = "stopped"
+		end 'why'
+	end 'unanswered'
+	var second = "answered"
+	try await tag otherwise (e) 'untagged'
+		match e 'kind'
+			serviceStopped then second = "stopped"
+		end 'kind'
+	end 'untagged'
+	print("{first} {second}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

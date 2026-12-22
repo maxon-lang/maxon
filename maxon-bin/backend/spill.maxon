@@ -156,8 +156,8 @@ type Spiller
 	var anchorHoisted as BoolList
 	var anchorReg as MRegList
 	// The sweep of a block: the values in registers (S), each with the register whose uses it walks, the cursor in those
-	// uses and whether it is live out; the values bracketed or read at the point; and the values its splits will reload
-	// further down the block.
+	// uses and whether it is live out; the values read at the point; the values a bracket the sweep made has out, each with
+	// where it is restored; and the values its splits will reload further down the block.
 	var inS as IndexList
 	var sReg as MRegList
 	var sOwner as project.CountList
@@ -170,6 +170,10 @@ type Spiller
 	// storedNow is whether a spill that the round inserts reads each value: a use that the round's liveness does not hold,
 	// whose value a split may not lose the definition of (dropIfUnused).
 	var storedNow as BoolList
+	// The brackets the round inserts in cold blocks that come back (MirGraph.comesBackAt), which the round's liveness does
+	// not hold either: each one's value and the place of its spill among the insertions, its restore the one after.
+	var bracketValues as MRegList
+	var bracketSpills as project.CountList
 	var outCount as project.CountList
 	var readStamp as project.CountList
 	var readMark as Count
@@ -195,7 +199,8 @@ type Spiller
 	var memberLoop as project.CountList
 	var memberBlock as project.CountList
 	var victims as MRegList
-	var bracketedNow as MRegList
+	var bracketed as MRegList
+	var bracketCloses as project.CountList
 	var dyingCount as project.CountList
 	var writeCount as project.CountList
 	var deadList as MRegList
@@ -230,7 +235,7 @@ type Spiller
 
 	// under is a spiller for functions whose calls follow convs.
 	static function under(consumes convs Conventions) returns Spiller
-		return Spiller{graph: MirGraph.new(), lv: Liveness.new(), scan: BlockScan.new(), convs: convs, ops: Operands.new(), result: SpillResult.new(), root: MRegList.create(0), slotOf: IndexList.create(0), stored: BoolList.create(0), constAt: IndexList.create(0), consts: MInstrList.create(0), slots: 0, shaped: false, knownRegs: 0, surveyed: false, stale: BoolList.create(0), lastLive: table.Csr.new(), liveChanged: BoolList.create(0), madeBlock: IndexList.create(0), madeOwner: project.CountList.create(0), madeInsert: IndexList.create(0), madeOut: BoolList.create(0), insertAt: project.CountList.create(0), inserts: MInstrSlots.create(0), cancelled: BoolList.create(0), deleted: BoolList.create(0), insertedBefore: BoolList.create(0), dirty: BoolList.create(0), changed: false, current: false, mark: 0, covered: table.IntMap.new(), walked: project.CountList.create(0), candidates: project.CountList.create(0), candidateScratch: project.CountList.create(0), stack: project.CountList.create(0), reach: project.CountList.create(0), reachAnchor: project.CountList.create(0), anchorStamp: project.CountList.create(0), anchorIndex: project.CountList.create(0), anchorBlock: project.CountList.create(0), anchorPos: project.CountList.create(0), anchorEntry: IndexList.create(0), anchorHoisted: BoolList.create(0), anchorReg: MRegList.create(0), inS: IndexList.create(0), sReg: MRegList.create(0), sOwner: project.CountList.create(0), sCursor: project.CountList.create(0), sOut: BoolList.create(0), sCount: project.CountList.create(0), outMark: project.CountList.create(0), blockMark: 0, fwdOut: BoolList.create(0), storedNow: BoolList.create(0), outCount: project.CountList.create(0), readStamp: project.CountList.create(0), readMark: 0, pendPos: project.CountList.create(0), pendReg: MRegList.create(0), pendOwner: project.CountList.create(0), pendCursor: project.CountList.create(0), pendOut: BoolList.create(0), pendHeap: project.CountList.create(0), plainFrom: project.CountList.create(0), loopMax: project.CountList.create(0), blockMost: project.CountList.create(0), blockFits: BoolList.create(0), loopEnd: project.CountList.create(0), loopBlocks: table.Csr.new(), memberLoop: project.CountList.create(0), memberBlock: project.CountList.create(0), victims: MRegList.create(0), bracketedNow: MRegList.create(0), dyingCount: project.CountList.create(0), writeCount: project.CountList.create(0), deadList: MRegList.create(0), pickedTier: 0, insertRank: project.CountList.create(0), callFrom: project.CountList.create(0), loopCallAfter: project.CountList.create(0), callSeen: project.CountList.create(0), callsFound: false, applyKeys: project.CountList.create(0), insertsByPlace: table.Csr.new(), placed: BoolList.create(0), spareInstrs: MInstrList.create(0), movedFrom: IndexList.create(0), moves: MirMoves.new(), touched: BoolList.create(0), edited: false, clock: EmitClock.off()}
+		return Spiller{graph: MirGraph.new(), lv: Liveness.new(), scan: BlockScan.new(), convs: convs, ops: Operands.new(), result: SpillResult.new(), root: MRegList.create(0), slotOf: IndexList.create(0), stored: BoolList.create(0), constAt: IndexList.create(0), consts: MInstrList.create(0), slots: 0, shaped: false, knownRegs: 0, surveyed: false, stale: BoolList.create(0), lastLive: table.Csr.new(), liveChanged: BoolList.create(0), madeBlock: IndexList.create(0), madeOwner: project.CountList.create(0), madeInsert: IndexList.create(0), madeOut: BoolList.create(0), insertAt: project.CountList.create(0), inserts: MInstrSlots.create(0), cancelled: BoolList.create(0), deleted: BoolList.create(0), insertedBefore: BoolList.create(0), dirty: BoolList.create(0), changed: false, current: false, mark: 0, covered: table.IntMap.new(), walked: project.CountList.create(0), candidates: project.CountList.create(0), candidateScratch: project.CountList.create(0), stack: project.CountList.create(0), reach: project.CountList.create(0), reachAnchor: project.CountList.create(0), anchorStamp: project.CountList.create(0), anchorIndex: project.CountList.create(0), anchorBlock: project.CountList.create(0), anchorPos: project.CountList.create(0), anchorEntry: IndexList.create(0), anchorHoisted: BoolList.create(0), anchorReg: MRegList.create(0), inS: IndexList.create(0), sReg: MRegList.create(0), sOwner: project.CountList.create(0), sCursor: project.CountList.create(0), sOut: BoolList.create(0), sCount: project.CountList.create(0), outMark: project.CountList.create(0), blockMark: 0, fwdOut: BoolList.create(0), storedNow: BoolList.create(0), bracketValues: MRegList.create(0), bracketSpills: project.CountList.create(0), outCount: project.CountList.create(0), readStamp: project.CountList.create(0), readMark: 0, pendPos: project.CountList.create(0), pendReg: MRegList.create(0), pendOwner: project.CountList.create(0), pendCursor: project.CountList.create(0), pendOut: BoolList.create(0), pendHeap: project.CountList.create(0), plainFrom: project.CountList.create(0), loopMax: project.CountList.create(0), blockMost: project.CountList.create(0), blockFits: BoolList.create(0), loopEnd: project.CountList.create(0), loopBlocks: table.Csr.new(), memberLoop: project.CountList.create(0), memberBlock: project.CountList.create(0), victims: MRegList.create(0), bracketed: MRegList.create(0), bracketCloses: project.CountList.create(0), dyingCount: project.CountList.create(0), writeCount: project.CountList.create(0), deadList: MRegList.create(0), pickedTier: 0, insertRank: project.CountList.create(0), callFrom: project.CountList.create(0), loopCallAfter: project.CountList.create(0), callSeen: project.CountList.create(0), callsFound: false, applyKeys: project.CountList.create(0), insertsByPlace: table.Csr.new(), placed: BoolList.create(0), spareInstrs: MInstrList.create(0), movedFrom: IndexList.create(0), moves: MirMoves.new(), touched: BoolList.create(0), edited: false, clock: EmitClock.off()}
 	end 'under'
 
 	// adopt takes up fn, which a spiller has spilled already, so that colouring can follow without spilling it again.
@@ -324,6 +329,8 @@ type Spiller
 		insertRank.clear()
 		inserts.clear()
 		cancelled.clear()
+		bracketValues.clear()
+		bracketSpills.clear()
 		ir.resetFlags(deleted, n: fn.instrs.count())
 		ir.resetFlags(insertedBefore, n: fn.instrs.count())
 		ir.resetFlags(dirty, n: fn.blocks.count())
@@ -545,6 +552,9 @@ type Spiller
 			if fn.instrAt(c).kind == MKind.restore and fn.instrAt(c).a == r 'restore'
 				self.deleteAt(k)
 				self.deleteAt(c)
+				// The split has counted r out of registers, so the round that follows must see the bracket gone, the
+				// split's one edit where it reaches no use of r.
+				changed = true
 				touchValue(touched, v: vregIndex(r))
 				return true
 			end 'restore'
@@ -574,6 +584,35 @@ type Spiller
 		return useOperand(fn, k: lv.recordAtAt(rec), slot: lv.recordSlotAt(rec)) == r
 	end 'names'
 
+	// cancelBrackets takes back the brackets of r that the round has inserted in cold blocks that come back, but one before
+	// the cut in the cut's own block: such a bracket reads r and keeps it in its register from its definition to the block,
+	// which a split of r, reading the round's liveness without it, counts r out of. The next round brackets what is still
+	// live there.
+	function cancelBrackets(mutates self, r MReg, cutBlock Count, cutPos Count)
+		for i in 0 upto bracketValues.count() 'brackets'
+			if bracketValues.get(i) != r then continue 'brackets'
+			let spill = try bracketSpills.get(i) otherwise panic("bracketSpills: index out of range")
+			let at = try insertAt.get(spill) otherwise panic("insertAt: index out of range")
+			if graph.blockAtAt(at) == cutBlock and at < cutPos then continue 'brackets'
+			try cancelled.set(spill, value: true) otherwise panic("cancelled: index out of range")
+			try cancelled.set(table.successor(spill), value: true) otherwise panic("cancelled: index out of range")
+		end 'brackets'
+	end 'cancelBrackets'
+
+	// closeBrackets counts in again the values whose bracket the sweep made is restored at or before the instruction k.
+	function closeBrackets(mutates self, fn MirFunction, k Count)
+		var i = 0 as Count
+		while i < bracketed.count() 'open'
+			if (try bracketCloses.get(i) otherwise panic("bracketCloses: index out of range")) > k 'later'
+				i = table.successor(i)
+				continue 'open'
+			end 'later'
+			setOut(fn, out: fwdOut, outCount: outCount, v: vregIndex(bracketed.get(i)), isOut: false)
+			_ = bracketed.swapRemove(i)
+			_ = try bracketCloses.swapRemove(i) otherwise panic("bracketCloses: index out of range")
+		end 'open'
+	end 'closeBrackets'
+
 	// split takes the register r out of registers from a cut on: from the instruction at cutPos of block cutBlock on, or,
 	// with a loop, for that loop's hot path. Every use of r that the cut reaches reads a reload, or a constant made again,
 	// instead; a value that keeps no use and is a constant loses its definition. scanning is the block a sweep is in,
@@ -582,6 +621,7 @@ type Spiller
 		let v = vregIndex(r)
 		let rootReg = try root.get(v) otherwise panic("root: index out of range")
 		let owner = try madeOwner.get(v) otherwise panic("madeOwner: index out of range")
+		self.cancelBrackets(r, cutBlock: cutBlock, cutPos: cutPos)
 		mark = table.successor(mark)
 		reach.clear()
 		reachAnchor.clear()
@@ -1217,6 +1257,9 @@ function sweepRounds(mutates fn MirFunction, mutates s Spiller, relief Relief)
 		for o in 0 upto fn.order.count() 'blocks'
 			let b = fn.orderAt(o) as Count
 			if s.dirtyAt(b) then continue 'blocks'
+			// A block that comes back and has a value live into it that the round has split waits for the next round's
+			// liveness, since a bracket of it there would read a value that the split took out of its register.
+			if relief == Relief.all and s.graph.comesBackAt(b) and s.liveTouched(b) then continue 'blocks'
 			let needs = match relief 'relief'
 				constants or
 				lengthened gives s.graph.isHot(b) and s.overPool(b)
@@ -1389,6 +1432,8 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 	s.pendOut.clear()
 	s.pendHeap.clear()
 	firstPlainFrom(fn, s: s, b: b)
+	s.bracketed.clear()
+	s.bracketCloses.clear()
 	for j in s.lv.liveIn.rowStart(b) upto s.lv.liveIn.rowEnd(b) 'liveIn'
 		let v = s.lv.liveIn.entryAt(j)
 		enter(fn, s: s, r: vregAt(v), owner: v, cursor: s.firstEntryFrom(v, at: first), out: s.outMarkAt(v) == s.blockMark)
@@ -1399,7 +1444,7 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 	end 'params'
 	for k in first upto endAt 'instrs'
 		let i = k - first
-		s.bracketedNow.clear()
+		s.closeBrackets(fn, k: k)
 		while s.pendHeap.count() > 0 and s.pendPosAt(s.pendHeapAt(0)) <= k 'pending'
 			let next = s.pendHeapAt(0)
 			if s.pendPosAt(next) < k then panic("backend: a reload placed before the point the sweep is at")
@@ -1464,9 +1509,6 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 			let r = s.ops.writeAt(d)
 			enterDefined(fn, s: s, r: r, b: b, after: table.successor(k))
 		end 'defined'
-		for j in 0 upto s.bracketedNow.count() 'close'
-			setOut(fn, out: s.fwdOut, outCount: s.outCount, v: vregIndex(s.bracketedNow.get(j)), isOut: false)
-		end 'close'
 		if s.scan.openAt(i) 'opens'
 			setOut(fn, out: s.fwdOut, outCount: s.outCount, v: vregIndex(fn.instrAt(k).a), isOut: true)
 		end 'opens' else if fn.instrAt(k).kind == MKind.restore 'restore'
@@ -1477,6 +1519,7 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 		let r = s.sRegAt(s.sReg.count() - 1)
 		leave(fn, s: s, r: r)
 	end 'clear'
+	s.closeBrackets(fn, k: endAt)
 	if s.pendHeap.count() > 0 then panic("backend: a reload past the end of block {b}")
 end 'relieveBlock'
 
@@ -1568,14 +1611,15 @@ function makeRoom(mutates fn MirFunction, mutates s Spiller, b Count, k Count, i
 		if not before then freeAcross = s.scan.freeAcrossAt(i, c: c)
 	end 'measured'
 	let need = instrNeed(dying, writes: writes, shares: shares)
-	// A bracket closes in its own block: after k and the copies of what k leaves in its fixed registers, before the block ends.
-	let cold = relief == Relief.all and s.graph.coldAt(b) and bracketClose(fn, s: s, k: k, until: fn.blockAt(b).endAt) < fn.blockAt(b).endAt
+	let close = bracketClose(fn, s: s, b: b, k: k)
+	// A bracket closes in its own block.
+	let cold = relief == Relief.all and s.graph.coldAt(b) and close < fn.blockAt(b).endAt
 	var t = across
 	while true 'over'
 		let held = try t - s.outCountAt(c) otherwise panic("backend: more values out of their registers than live")
 		if addCounts(held, b: need) <= free and held <= freeAcross then return
 		if callAfter != noDistance and crossing <= keptByCall then return
-		let victim = pickVictim(fn, s: s, b: b, k: k, c: c, relief: relief, bracket: cold, before: before, callAfter: callAfter)
+		let victim = pickVictim(fn, s: s, b: b, k: k, c: c, relief: relief, bracket: cold, close: close, before: before, callAfter: callAfter)
 		if victim == noMReg 'none'
 			match relief 'relief'
 				constants or
@@ -1588,10 +1632,15 @@ function makeRoom(mutates fn MirFunction, mutates s Spiller, b Count, k Count, i
 			let v = vregIndex(victim)
 			let rootReg = s.rootAt(v)
 			let slot = s.slotFor(fn, rootReg: rootReg)
+			if s.graph.comesBackAt(b) 'kept'
+				s.bracketValues.push(victim)
+				s.bracketSpills.push(s.inserts.count())
+			end 'kept'
 			s.insertRanked(k, rank: rankFirst, x: newSlotMove(MKind.spill, reg: victim, slot: slot))
-			s.insertRanked(bracketClose(fn, s: s, k: k, until: fn.blockAt(b).endAt), rank: rankFirst, x: newSlotMove(MKind.restore, reg: victim, slot: slot))
+			s.insertRanked(close, rank: rankFirst, x: newSlotMove(MKind.restore, reg: victim, slot: slot))
 			setOut(fn, out: s.fwdOut, outCount: s.outCount, v: v, isOut: true)
-			s.bracketedNow.push(victim)
+			s.bracketed.push(victim)
+			s.bracketCloses.push(close)
 			s.result.brackets = table.successor(s.result.brackets)
 			continue 'over'
 		end 'bracket'
@@ -1602,13 +1651,22 @@ function makeRoom(mutates fn MirFunction, mutates s Spiller, b Count, k Count, i
 	end 'over'
 end 'makeRoom'
 
-// bracketClose is where the restore of a bracket about the instruction at k goes: after the copies that take what k left
-// in its fixed registers (a call's results), since the restore writes the value's register and colouring may have given
-// the value one of those, which the value is out of for the bracket's length; until, the end of k's block, where a
-// bracket that would close after it cannot.
-function bracketClose(fn MirFunction, s Spiller, k Count, until Count) returns Count
-	let left = implicitDefs(fn.instrAt(k), convs: s.convs)
+// bracketClose is where the restore of a bracket about the instruction at k of block b goes, the end of the block where
+// that is past it. A restore writes the value's register, which colouring counts free for the bracket's length, so it
+// stands after what k leaves in its fixed registers has been taken (a call's results). In a cold block that comes back it
+// stands where no physical register holds a value still to be read at all: the block goes on to code that holds the value
+// in that register, which may be one that a later argument of its call is set in.
+function bracketClose(fn MirFunction, s Spiller, b Count, k Count) returns Count
+	let first = fn.blockAt(b).first
+	let until = fn.blockAt(b).endAt
 	var at = table.successor(k)
+	if s.graph.comesBackAt(b) 'back'
+		while at < until and s.scan.physBeforeAt(try at - first otherwise panic("backend: a point before its block")) != 0 'fixed'
+			at = table.successor(at)
+		end 'fixed'
+		return at
+	end 'back'
+	let left = implicitDefs(fn.instrAt(k), convs: s.convs)
 	while at < until and fn.instrAt(at).kind == MKind.copy and isPhysical(fn.instrAt(at).b) and maskHas(left, number: physicalNumber(fn.instrAt(at).b)) 'results'
 		at = at + 1
 	end 'results'
@@ -1706,7 +1764,7 @@ function leavesPlain(fn MirFunction, s Spiller, b Count, k Count, r MReg, distan
 end 'leavesPlain'
 
 // pickVictim is the value of class c to take out of registers at the point the sweep of block b is at: not one the
-// point reads or one a bracket has out already, constants first, then values already stored or defined outside the
+// point reads, one a bracket would hold out across a read of it, or one a bracket has out already, constants first, then values already stored or defined outside the
 // block's loop, then the rest; within a tier the one whose next use is farthest, the lowest register on a tie. A reload
 // hoisted to the block's end stays, and so does, in a cold block of a loop, a value the loop's hot path reads while
 // another value can go. Where only constants, or only the values the optimizer lengthened, may go, one read by the next
@@ -1714,7 +1772,7 @@ end 'leavesPlain'
 // values, a value also stays where the split would not take it out of a register at the first plain instruction from the
 // point on (leavesPlain): it would only move within a run of definitions from nothing, which needs as many registers in
 // any order (sweepRounds).
-function pickVictim(fn MirFunction, mutates s Spiller, b Count, k Count, c Count, relief Relief, bracket bool, before bool, callAfter Count) returns MReg
+function pickVictim(fn MirFunction, mutates s Spiller, b Count, k Count, c Count, relief Relief, bracket bool, close Count, before bool, callAfter Count) returns MReg
 	var best = noMReg
 	var bestTier = 0 as Count
 	var bestDistance = 0 as Count
@@ -1724,6 +1782,8 @@ function pickVictim(fn MirFunction, mutates s Spiller, b Count, k Count, c Count
 		let r = s.sReg.get(j)
 		let v = vregIndex(r)
 		if classIndex(fn.classAt(v)) != c or s.readStampAt(v) == s.readMark or s.fwdOutAt(v) then continue 'members'
+		// What an instruction inside the bracket reads stays.
+		if bracket and nextUseOf(s, j: j) < close then continue 'members'
 		if s.isMade(r) and s.madeOutAt(v) and not bracket then continue 'members'
 		let constant = s.isConstant(r)
 		if relief == Relief.constants and not constant then continue 'members'

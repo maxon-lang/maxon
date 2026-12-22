@@ -4811,7 +4811,8 @@ bytes, the last of the heap's word-sized classes, and is never rounded up to the
 heap's, and a box alone for none. The room is not zeroed (see "Native freeing", the heap). The address stays in
 the box's third word, so nothing that reads an element changes. A buffer held in its box is never freed, grown in place or
 handed to the heap as a block: when the array outgrows it, its elements move to a buffer of the heap's (`collectionMove`) and
-the bytes stay in the box unused, and a drop frees the buffer only when it is not the box's own (`freeBuffer`). An array made
+the bytes stay in the box unused (poisoned in a build given `--sanitize`, "The sanitizer"), and a drop frees the buffer only when it is not
+the box's own (`freeBuffer`). An array made
 empty is a box alone until its first push, as is a copy of an empty one: in a build of `maxon-bin/` three
 quarters of the arrays made empty are dropped empty. A function's own array of a constant count stays a frame area
 (`maxon-bin/opt/arrayframes.maxon` reads the count of `rt.array.newWith`), and the interpreter, whose objects stand for boxes
@@ -5891,9 +5892,9 @@ same routines and the same image.
 ### The sanitizer
 
 `--sanitize` (on `build`, `execute` and `run`; a runner flag of `spec-test` and `corpus`, below) builds a program whose native code tests what
-the checker proved and the optimizer relies on, as the interpreter tests it, and reports a test that fails as the interpreter reports a
-violation, exiting as Go's race detector does, with 66. It sets `ast.RuntimeSwitches.sanitizes`, a switch of the runtime like
-`--poison-freed`, which reaches the build cache's key through the digest of the switches alone, so a sanitized build and a plain one share
+the checker proved and the optimizer relies on, as the interpreter tests it, and what each read of the heap gave for the fill of a freed
+box, and reports a test that fails as the interpreter reports a violation, exiting as Go's race detector does, with 66. It sets
+`ast.RuntimeSwitches.sanitizes`, a switch of the runtime like `--poison-freed`, which reaches the build cache's key through the digest of the switches alone, so a sanitized build and a plain one share
 no unit and no checked state.
 
 - **Where the checks are written.** The checks are no pass of the optimizer. `opt.refine` ends each module's code as it does in a plain
@@ -5904,10 +5905,11 @@ no unit and no checked state.
   backend's order again (`backendOrder`: `carries.arrange`, then `layout.lay`, the tail that ends `refine`, since a check may stand between
   the two words of a carry pair or between a frame box and its users). The copy is the code that the module's emit, `--emit-ir` and
   `--verify-ir` read. No optimizer, the module's own or a caller's, sees a check, so a sanitized build inlines what a plain one does and
-  tests the code that a plain build runs; every module instruments what it emits, the functions inlined into it included, and the tier
-  that decides is the emitted module's (a function of the runtime's tier that is inlined into a program's is tested with its caller). A
-  build without the switch has one list for both roles and makes no copy.
-- **The check sites.** The sites are a closed set over a Buffer, a StrBytes or a Datum, the data of a collection: `ElemAt`, `ElemAddrAt`,
+  tests the IR that a plain build runs; every module instruments what it emits, the functions inlined into it included, and the tier
+  that decides is the emitted module's. No function of the runtime's source is copied into a program's (`opt.Preemptible`), so what the
+  runtime reads for the program is tested by hooks of its own (below). A build without the switch has one list for both roles and makes no
+  copy.
+- **The access sites.** The sites are a closed set over a Buffer, a StrBytes or a Datum, the data of a collection: `ElemAt`, `ElemAddrAt`,
   `ByteAt` and `WordAt data, index, width, disp`, the read of a word of a byte array or a string (`maxon-bin/opt/buffers.maxon` splits a
   word read into its data and a `WordAt`, never an add and a raw load, so a `LoadRaw` is always the code's own read). The index plus the
   displacement of a site (and, for a `WordAt`, the bytes after the first that it reads) is tested against the length of the collection
@@ -5921,11 +5923,23 @@ no unit and no checked state.
   The `violation`, `access` and `detail` rows of `maxon-bin/backend/abi.tsv` give the kinds' names (`proven access out of range`,
   `read of an empty slot`), what each access is called (`a read of an element`) and the texts of a report's index and count, generated
   into the interpreter's, the pass's and the door's modules (`tools/gen/abi`): the three report a defect alike.
-- **A failed test** branches to a block of its own after the function's, which calls the report door, as the expansion's checks branch to
-  theirs, so a test that passes costs a compare and a branch. The door (`runtime/sanitize.maxon`) takes the fatal door's claim, writes
+- **A failed access test** branches to a block of its own after the function's, which calls the report door, as the expansion's checks
+  branch to theirs, so a test that passes costs a compare and a branch. The door (`runtime/sanitize.maxon`) takes the fatal door's claim, writes
   `sanitizer: <kind> at <function>[ (<file>:<line>:<col>)]: <detail>` on standard error, the place where the build has debug info (`--sanitize`
   adds none), and ends through the fatal door's listing of the green threads with `backend.sanitizerExitCode`, 66, the exit code `abi.tsv`
   names.
+- **The checks of reads** (`maxon-bin/opt/sanitizereads.maxon`) follow the access tests. A free door fills a freed box with one byte (`poisonByte` of
+  `abi.tsv`, 0x3F), so what a read gave is a filter and the address decides. Right after each instruction that reads memory that may be the heap's (`heapRead`,
+  which matches every opcode: the loads of a field, a word at an address, a byte, a raw width and an acquire, a vector's load, the atomics,
+  the `Length` of an array and a `Buffer`, `ElemAt`, `ByteAt`, `WordAt`, and a runtime entry that native code writes in place) the value is
+  compared with the fill at the read's width, raw, before anything uses it: a String by its first word, a tagged word untagged, a vector by
+  its first lane. Where the code of an operation loads a word into no register (a drop of a place, the call of a function value or through an
+  interface value, `IsType`), a load of that word is written ahead of it and tested. A read of the frame, a global or a constant of the data
+  section is not tested. Where the value is the fill, a cold block makes the address and the site, calls `rt.sanitizeRead` and jumps back to
+  the code after the read (`Editor.detour`, which numbers the cold blocks after every other, so the code that goes on is laid out as it was).
+  A test that differs costs a constant, a compare and a branch; a live value that holds the fill, as a byte read of `?` does, calls the door
+  each time. What a runtime entry reads in its own unit and what the drop and copy routines read are no read of the function's: the routines
+  test what they read themselves (below).
 - **The runner's flag.** `spec-test --sanitize` and `corpus --sanitize` compile each program that passes natively again on a twin of the
   runtime that is prepared with the switch (`RunRuntimes.sanitized`, beside the twin that `--async-trace` prepares), run it once in a
   directory of its own, and fail it for a report of the sanitizer, a build that does not compile or a run that times out alone: its output and
@@ -5952,8 +5966,8 @@ no unit and no checked state.
   String's word as well. Those routines are shared and emitted by the global switch, as is the name datum, so every unit agrees; a call that
   leaves no register as it was keeps the box of `releaseHold` in the routine's last local (`holdLocals`).
 - **The heap layer's boxes and records** (`runtime/sanitize.maxon`, with hooks in the page heap, the heap, frozen values and mailboxes, the
-  arrays', byte arrays' and strings' makers, and the start and the end of the program). Every box that a heap's alloc door gives has a
-  **box record** outside the box, of words carved from blocks of the runtime's own memory: a state word (`live`, `quarantined` or `released`,
+  arrays', byte arrays' and strings' makers, the routines that read for the program, and the start and the end of the program). Every box
+  that a heap's alloc door gives has a **box record** outside the box, of words carved from blocks of the runtime's own memory: a state word (`live`, `quarantined` or `released`,
   the kind of the box (the `kind` rows of `abi.tsv`: the interpreter's kinds, then the array buffer, the interface value and the runtime
   record) and the pair of doors that gave it), the datum that names its type (`allocTyped`) or none, the bytes asked for, the allocation and the free
   stack, the quarantine's link and the heap that holds it. A box's kind is the one its door gives until its maker names a truer one: a
@@ -5961,14 +5975,20 @@ no unit and no checked state.
   arrays, byte arrays and frozen values name theirs, and every room of a String that the runtime fills is made by `__Raw.stringRoom`, whose
   lowering in a sanitized build names it a `string`, or grown from one by a maker that names it so. The records are reached by a **page map**, Go's arena index: a word for each 64 MiB
   of the 48-bit address space, each a directory of a word for each 8 KiB page, each a page record of a word for each 8 bytes of the page,
-  which holds the record of the box that starts there. Lookups take no lock, and a directory or a page record is published by one
-  compare-exchange; only the heap's alloc doors write the map, so a record is exactly the doors' header: what `keep`, a frame buffer or the
-  system made has none and is never quarantined, and a run that goes back to the page heap takes its page records out of the map. The stacks
+  which holds the record of the box that starts there. On each page of a large box's run past its first, where no box starts, the directory's
+  word is the box's record itself, tagged, written when the box is recorded and when it grows in place. So an address anywhere in a box finds
+  its record (`recordNear`): the one that a later page of a large box names, or else that of the last box start at or before the address,
+  walking back over the page record and at most onto the page before, since no small box is longer than a page (the start ends fatally where
+  one is); `recordCovers` then says whether that box holds the address. Lookups take no lock, and a directory or a page record is published by
+  one compare-exchange; only the heap's alloc doors and a large box's growth write the map, so a record is exactly the doors' header: what
+  `keep`, a frame buffer or the system made has none and is never quarantined, and a run that goes back to the page heap takes its words out
+  of the map. The stacks
   are up to `sanitizerMostFrames` return addresses by the frame walk of the heap profile, interned in a stack depot (a chained table of the
   runtime's memory, read without a lock and inserted into under one, whose bucket is chosen by Go's `stkbucket` hash of the frames), so a
   record holds one word for each. A state changes by
   compare-exchange (`live` to `quarantined` at a free), and a change that fails is the report. The runtime's own hooks (`sanitizeKind`,
-  the alloc doors', `pageFree`'s, the free door's, the count doors', the start's and the leak doors') are empty functions that a plain build
+  the alloc doors', `pageFree`'s, the free door's, the count doors', the start's, the leak doors', an outgrown array's and those of the
+  ranges and buffers that the runtime reads) are empty functions that a plain build
   copies into their callers as nothing and that `ir.sanitizeSwaps` (`maxon-bin/ir/linkswaps.maxon`) settles to their sanitizing forms under
   the switch, as `poisonFreedSwaps` settles the poison.
 - **The doors.** `free` and `freeUncounted` are a door and a release: the door checks the record (a box that no allocation gave is
@@ -5982,8 +6002,53 @@ no unit and no checked state.
   (`rt.sanitizeShare`, `rt.sanitizeRelease`) and the runtime's own (`share` of frozen values, the mailbox's holds of a service): a share or a
   release of a box that is not `live` is a `use after free` or, as the interpreter's `unref` reports it, a `double free`. The place that a
   report names is the door: `rt.free`, `rt.freeUncounted`, `rt.share`, `rt.release`.
-- **The reports and the logs.** The first line of a heap report is `sanitizer: <kind> at <door>: <detail>`, where the label is the box's
-  type, or its kind where no type names it; it is followed by `freed at (diag_base=0x<base>):` and `allocated at (diag_base=0x<base>):`, each
+- **A read of freed memory.** `rt.sanitizeRead(site, address)`, the door of the checks of reads, returns for every address but one in a
+  quarantined box or in the room an array left when it grew, and takes no lock: it finds the record that may hold the address, tests its
+  state, and only then whether its box does. In a quarantined box the report is `use after free`, `a read of a freed <label>`. An array of
+  few elements holds them in its own box; where it grows out of that room, `collectionMove`'s hook `sanitizeOutgrown` poisons the box past
+  the array's header and marks its record, so that a read there through an address lent before is `a read of the room that <label> left when
+  it grew: no free made it, so only the box's allocation follows`, with the `allocated at` section alone. The box's free, and the slot's next
+  allocation, write the record's state whole, which drops the mark.
+- **The runtime's reads.** The runtime's tier is not instrumented, so what a routine of the runtime reads for the program is tested by
+  hooks. A range of a String's bytes, or one at any address, is named before the routine's first read of it by `sanitizeRange(site,
+  address, count)`, or by `sanitizeText(site, text)`: the copies, compares and hashes, the searches and walks of a String's text, its case
+  mapping and quoting, a write of a text or of a range to a file, a pipe or the console, paths and environment names, and panic messages. An
+  array or a byte array is tested by its box. `collectionLength` and `arrayCapacity` name the header, and `frozenGet` a frozen value's, so
+  that a freed one is reported before a routine follows what it holds. `collectionData`, which every routine that reads or writes an
+  array's elements asks for the buffer's address, names the header and then the buffer (`sanitizeElements`): a freed buffer of a live array
+  is reported before an element, a key, a block, a span handed to a send on a socket or an output is read or written through it. What only
+  frees a buffer (`freeScratch`, the drop of an array that drops no element) loads the box's word itself, so that a buffer freed twice is the
+  free door's `double free`. A growing push or a reserve (`collectionMove`) loads it too and copies the elements first, so a freed buffer is
+  a `use after free` at the copy, `rt.copyForward` or `rt.copyBytes`; with no element to copy it is the `double free`, and a large buffer
+  that grows where it lies is not reported until it is freed again. The drop of an array whose elements hold something to drop reads the
+  buffer and reports at its drop routine. The forms under the switch test the first byte of what is named alone, since a freed box is poisoned whole and
+  a range read from inside a box starts there; an empty range, an array with no buffer, and a String that holds its bytes in its words, read
+  no memory. On a match `sanitizePoisonedRange` judges the address as `rt.sanitizeRead` does and reports at `rt.<routine>`. It reports by
+  the address of `sanitizeReportWords`, which the start stores in the sanitizer's root, and makes no heap: the report and the making of a
+  heap run routines that have the hook, and the link finds no stack depth (`__Raw.calleeStackDepth`) through a call that recurses. The
+  drops, clones and cancels of the runtime are not checked.
+- **The reads of the drop and copy routines.** The routines of `maxon-bin/backend/routines.maxon` are instructions and not IR, so no pass
+  reaches them: under the switch each tests at its entry what it is about to read (`testFreed`), before it reads any of it. It compares the
+  first word of the box with the fill; for an array that holds an element, the first word of its buffer too, or the first byte where the
+  elements are copied as their bytes; and for a `String` that owns or views bytes, the first of them. Only where that is the fill does it
+  call `rt.sanitizeRead`, which reports at the routine's name (`copy String`, `drop export::Item`, `copy into ...`, `settle ...`) and returns
+  for a live box; the routine then reloads what it works on from its frame, since the call keeps no register. So a test costs a load of the
+  box's address, a load, a constant, a compare, a branch and a reload, and is made again at every level of a nested value, along a part that a
+  routine jumps to as well, in the frame the routine has. Tested so: the copy and copy-into routines of records, of unions held in a box,
+  of `String`s, arrays, buffers of groups and buffers of bytes, of interface values, cursors and views; the drop routines of records, of
+  records with a native drop, of arrays and buffers, and of interface values; and a settle routine's read of the box a `String` comes in. Not
+  tested: a closure, a frozen value and a service's hold go through the count doors, which report a freed box, and the routine that drops what
+  a closure owns runs only once the release door has said that the box is the last owner's. So a second drop is a `use after free` at
+  `drop <type>` of a record that holds something to drop (a tuple, a `Map` and a `Set` among them), of a record with a native drop, of every
+  array and of an interface value. It is the free door's `double free` of a `String` or a value held as one (a `Character`, an `Option with
+  String`), of a union held in a box (whose drop finds no case in the fill), and of a record that holds nothing to drop, a cursor or a view,
+  whose drop goes to `rt.free` with nothing read. A union held as a tagged word or in the null form reads no box of its own, and reports as
+  its payload does. A promise and a reply are no box of the heap, so the sanitizer sees no second drop of one. The routines through which an
+  interface value's methods are called and the thunks of coroutines and behaviours are not tested. A routine of a plain build is written
+  without the test.
+- **The reports and the logs.** The first line of a heap report is `sanitizer: <kind> at <place>: <detail>`, the place being the door, or
+  for a read the function that holds it or the routine of the runtime that made it, and the label the box's type, or its kind where no type
+  names it; it is followed by `freed at (diag_base=0x<base>):` and `allocated at (diag_base=0x<base>):`, each
   with the frames of its stack as the listing writes them (`  at 0x<pc>`), then the fatal door's listing and exit 66. `MAXON_SANITIZE`
   (GODEBUG's form, `name=value` apart by commas, read before `main` and only by a sanitized build; a bad name or value ends the program
   with exit 1 through `refuseVariable`; its names and their values are rows of `abi.tsv`, which the driver reads too) has `frees`, which writes
@@ -5999,10 +6064,13 @@ no unit and no checked state.
   the program: <n> boxes are still live, which no owner freed` and a group for each (label, allocation stack) with its frames, the largest by
   bytes first, then by count, label and frames, at most `maxLeaksReported` groups and then `and <n> more`, so every run writes the same
   report; a `main` that returns with behaviours or threads still to run (`liveAtMainEnd`) reports as a leak through the same door.
-- **A plain build carries nothing of it.** No call of `rt.sanitizeOutside`, `rt.sanitizeEmpty`, `rt.sanitizeEmptyAddress`, `rt.allocTyped`,
-  `rt.sanitizeShare`, `rt.sanitizeRelease` or `rt.sanitizeFreeString` is in a build without the switch, nor any other trace of a test; the type an `alloc` names
-  reaches no code of it. `maxon-bin/driver/sanitize.maxtest` pins the first three from
-  `--emit-ir`, `maxon-bin/driver/sanitize_heap.maxtest` the heap layer's four from `--emit-map`.
+- **A plain build carries nothing of it.** No call of `rt.sanitizeOutside`, `rt.sanitizeEmpty`, `rt.sanitizeEmptyAddress`,
+  `rt.sanitizeRead`, `rt.allocTyped`, `rt.sanitizeShare`, `rt.sanitizeRelease` or `rt.sanitizeFreeString` is in a build without the switch,
+  nor any other trace of a test; the type an `alloc` names reaches no code of it. `wasm32-wasi` declares a local for each register of a
+  function, so a few of the runtime's functions there keep locals that no instruction uses, of the registers the emptied hooks left.
+  `maxon-bin/backend/routines.maxtest` holds the drop and copy routines to it, `maxon-bin/driver/sanitize.maxtest` the doors of the
+  checks of accesses and reads from `--emit-ir`, `maxon-bin/driver/sanitize_heap.maxtest` the heap layer's four and `rt.sanitizeRead` from
+  `--emit-map`.
 - **Plants.** A test of the sanitizer plants the defect its checks are for: `Options.plant`, which no command line sets, mutates the lowered
   IR of the program's entry (`maxon-bin/driver/plant.maxon`) where the interpreter's copy is kept, before the optimizer, moving the index of
   an access to the collection's count and marking a call proven as a wrong proof would, or emptying the slot that a filled read takes. A
@@ -6011,12 +6079,22 @@ no unit and no checked state.
   planted build is compiled with no cache (`uncached`), since no key holds a plant.
   The heap's plants (`HeapPlant`) are wrong ownerships: `doubleDrop` drops a String twice, `copyAfterDrop` puts the drop of a frozen value
   before its first copy, `storeAfterDrop` the drop of a record before its last store, `releaseTwice` drops a frozen value twice,
-  `retypedDrop` drops a frozen value as the record of its content, so that the free door gets a box whose count of owners is 1, and
-  `droppedDrop` leaves out the drop of a record. Their sanitized kinds are `double free` (at `rt.free`), `use after free` (at `rt.share`),
-  `use after free` (the broken poison, found at the end of the program), `double free` (at `rt.release`), `reference count` and `leak`.
+  `retypedDrop` drops a frozen value as the record of its content, so that the free door gets a box whose count of owners is 1,
+  `droppedDrop` leaves out the drop of a record, and `unionDoubleDrop` drops a union twice. Their sanitized kinds are `double free` (at `rt.free`), `use after free` (at `rt.share`),
+  `use after free` (the broken poison, found at the end of the program), `double free` (at `rt.release`), `reference count`, `leak` and
+  `double free` (at `rt.free`).
   A plain build is silent for `storeAfterDrop` and `releaseTwice`, and ends with its own check of the allocation count (exit 99) for the
   others, whose frees or leaks it counts. The interpreter reports the same kind of each but `retypedDrop`, which it does not report: it
   drops a value by the kind of the object, not by the type the IR drops it as, so it releases the frozen value as it would have.
+  The plants of a freed read (`FreedReadPlant`) move what frees a box, or grows an array out of its room, to before a read that the program
+  makes through a register loaded before it: a byte of a String, an element of an array, a field past a record's first word, and an element
+  through an address lent into an array's own room. Others free a value right before its clone (a `String`, an array, a record and a union),
+  free an array's buffer before the clone of the array, or drop a record a second time, so that the read is a routine's. A plain build runs
+  each silently, but that its count of allocations finds a box freed twice at its end, and the sanitized build reports `use after free`; so
+  does the interpreter but for the one through the lent address, a `stale borrow` there, since the array's own room is no freed box, and the
+  second drop, a `double free`; it has no buffer apart from an array to free. `maxon-bin/opt/sanitize.maxtest` holds
+  each kind of read to its test before the value's first use, and `maxon-bin/driver/sanitizeheap.maxtest` the routines of the runtime that read
+  for the program each to a report of a freed box or buffer, and to none over live text and arrays full of the fill's byte.
 
 ### The machine IR
 
@@ -6045,7 +6123,8 @@ distance from the table's start to the entry's block, a 32-bit field of `FixupKi
 until the block's label is bound, so it is as position independent as the code (a function is moved whole), with no
 relocation. A table of an `Indexed` switch has an entry for each case, so it repeats the arms' blocks. The frame below the frame pointer holds
 first the `fixedSlots` that selection gives the IR's slots and frame boxes, and then the spill slots allocation adds (a word for a general register's value, and for an xmm register's two words, 16-aligned on arm64, which hold a vector whole). Each
-block has a loop depth and a likelihood (`cold` for a failing check) for the passes that will read them. A virtual register's class
+block has a loop depth and a likelihood (`cold` for a failing check, and for the call of the read door of `--sanitize`) for the passes that
+will read them. A virtual register's class
 (`RegClass`: `gpr` or `xmm`) is in `classes`, from `firstVirtual` (64) on;
 an operand below that is a physical register by its number in the register file, which is how selection fixes a value to a
 register: it copies the value into, say, rcx before a shift by `cl`, and the allocator sees the fixed register at the copy.
@@ -6119,8 +6198,8 @@ a call. A leaf with no slots, no spill and no call that names neither `rbp` nor 
 those registers and its epilogue pops them. `encodeMachineFunction` writes an allocated function into a code unit, laid out
 by a `BlockLayout` (`branches.maxon`): a block that only jumps on is left out and every branch to it goes where its chain of
 jumps ends; the blocks that leave the path the code goes on along (exits) come after the others, and the cold blocks (those of
-IR blocks that end in a trap: a failing check's) after them, so the code that goes on runs straight on past a branch that is not
-taken. An exit is a block that ends in a return or a trap with no branch in it (an early `return`, a `throw`, a panic that is
+IR blocks that end in a trap, a failing check's, and of those that call the read door of `--sanitize`: `isColdBlock`) after them, so the
+code that goes on runs straight on past a branch that is not taken. An exit is a block that ends in a return or a trap with no branch in it (an early `return`, a `throw`, a panic that is
 not cold, the error return after a call), or that jumps only to such a block that no other branch goes to (a `throw` sets the
 error and jumps to the return), which one side of a two-way branch alone goes to, when the other side goes on (has a branch in
 it) or is longer; where both sides are such blocks of one length, or the branch is the one that closes a loop (the code after
@@ -6163,8 +6242,9 @@ into an x64 Linux executable and not run.
   loop gets a preheader; then the instructions are written in the layout's order (`writeLayout`), so that an
   instruction's index orders it as the layout does, which the walks along a block and the use lists read. Dominators and
   natural loops come from `maxon-bin/ir/graph.maxon`, the graph algorithms that
-  `ir.Flow` uses too. A block is cold when it is marked so (a failing check) or a cold block dominates it; an ordinary
-  `if` arm is not, however rarely it runs, since nothing says so.
+  `ir.Flow` uses too. A block is cold when it is marked so (a failing check, or a check of a read at its door) or a cold block dominates it;
+  an ordinary `if` arm is not, however rarely it runs, since nothing says so. A cold block comes back when it goes on to code that is not
+  cold, through cold blocks alone, as the block of a check of a read does and a failing check does not.
 - **Block parameters in memory** (`paramsToMemory`): a block with more parameters of a class than the class has registers
   could neither start with them in registers nor have an edge into it read all its arguments at its jump. The parameters
   past the registers, those whose uses weigh least by loop depth, are taken off it, each with a frame slot of its own:
@@ -6203,7 +6283,11 @@ into an x64 Linux executable and not run.
   live across a call, or one the loop's hot path reads, is bracketed instead: stored before the point and restored into
   its own register after it, which lends its register to the instructions between, so the hot path keeps it. A bracket
   whose value nothing reads after its restore (a split whose cut lies past it reloads the value at every later use) is
-  dead, and each round's analysis deletes it before the round goes on.
+  dead, and each round's analysis deletes it before the round goes on. The restore writes the value's register, so it stands after what the
+  point leaves in its fixed registers has been taken (a call's results); in a cold block that comes back it stands where no physical register
+  holds a value still to be read, so never among a call's argument copies, the call and the copies of its results, and a value read before
+  that place is not chosen. A split of a value takes back the brackets of it that the round has made in such blocks, but those before its cut
+  in the cut's own block, and in (6) such a block into which a value split in the round is live waits for the next round.
 - **A split** stores the value once, after its definition, and gives each use the cut reaches a reload (or the constant
   made again), one per block and stretch of uses, hoisted to the preheader of every loop that holds neither the cut nor
   the definition. A reload defines a new value that dominates its uses, so the function stays SSA with no new
@@ -6255,7 +6339,9 @@ register and takes the function out of SSA form; `Allocator.allocate` runs both 
   a commutative form, the other use's when that one dies (the uses are swapped); otherwise another register, never one the
   instruction reads but the dying reused operand's, and a copy of the operand before it, which pressure has counted beside
   the dying operands. The dying operand's register stays one to start in when the operand was in a window there and another
-  value has it as its home: the definition then gets a home of its own and starts in a window.
+  value has it as its home: the definition then gets a home of its own and starts in a window. Where a definition is given a
+  home and no register it may start in is free, a commutative form swaps its uses and starts in the register that the other use
+  dies in (`swapToOther`).
 - **The repair** (`repair`): when every register a value may be in is held (the count fits, but the values about it are
   confined to different sets: Hall's condition), first a breadth-first search from those registers to a free one, through
   values that die in this block, each of which may move to the next register for the rest of its life in the block and

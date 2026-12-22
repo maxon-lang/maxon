@@ -708,7 +708,7 @@ end 'pushEntryPath'
 			let owns = (__Raw.loadWord(entry, offset: wordBytes) and stringOwnedBit) != 0
 			if owns then __Raw.freeStringRoom(__Raw.loadWord(entry, offset: 0))
 		end 'each'
-		free(collectionData(entries))
+		free(__Raw.loadWord(entries, offset: arrayDataOffset))
 		free(entries)
 	end 'dropListing'
 #endif
@@ -1473,6 +1473,7 @@ let nanosPerFileTimeStep = 100 as Count
 // zero byte, which ends a path's text in every system call and so names no file, and on Windows the other control characters
 // and `<>"|?*`, the extended prefix not counted.
 function pathBytesAllowed(source Count, length Count) returns bool
+	sanitizeRange("rt.pathBytesAllowed", address: source, count: length)
 	#if os(Windows)
 		let first = extendedPrefixUnits if hasExtendedPrefixBytes(source, length: length) else 0 as Count
 	#else
@@ -1544,6 +1545,7 @@ end 'osPathFrom'
 #if os(Windows) or os(Linux) or os(macOS)
 	// writeContent writes a file whole, as osWriteTextMode and osWriteBinaryMode do, and ends the entry.
 	function writeContent(path String, data Count, length Count, executable bool, errorAddress Count)
+		sanitizeRange("rt.writeContent", address: data, count: length)
 		let osError = writeFile(path, data: data, length: length, executable: executable)
 		endWithError(errorAddress, osError: osError, table: writeFailures())
 	end 'writeContent'
@@ -1560,7 +1562,8 @@ end 'osPathFrom'
 	// osWriteBinaryModeSpan replaces a file with the count bytes of a byte array from at, a span that lies in it, as
 	// osWriteTextMode does.
 	function osWriteBinaryModeSpan(path String, content Count, at Count, count Count, executable bool, errorAddress Count)
-		let data = __Raw.wrappingAdd(__Raw.loadWord(content, offset: arrayDataOffset), right: at)
+		sanitizeRange("rt.osWriteBinaryModeSpan", address: content, count: arrayHeaderBytes)
+		let data = __Raw.wrappingAdd(collectionData(content), right: at)
 		writeContent(path, data: data, length: count, executable: executable, errorAddress: errorAddress)
 	end 'osWriteBinaryModeSpan'
 #endif
@@ -1674,7 +1677,7 @@ end 'osPathFrom'
 	// \\?\UNC\ and a share (FilePath.resolvedPhysically drops the prefix). It sets the error word with a __ManagedDirectoryError's case
 	// and gives 0 where the open is refused or the path does not fit.
 	function directoryResolve(path Count, errorAddress Count) returns Count
-		let wide = widePathOfBytes(__Raw.loadWord(path, offset: arrayDataOffset), length: __Raw.loadWord(path, offset: arrayLengthOffset))
+		let wide = widePathOfBytes(collectionData(path), length: collectionLength(path))
 		var win32 = 0 as Count
 		let handle = openLinkTarget(wide, win32Address: __Raw.addressOf(win32))
 		if handle == invalidHandle 'refused'

@@ -255,6 +255,93 @@ export type Editor
 		return b
 	end 'addBlock'
 
+	// detour cuts the blocks of f where checks leave them and come back: check i cuts the block that holds the instruction
+	// before the place cuts[i] of f's instructions, which the places are in the order of, so that the block ends there in a
+	// branch on conds[i], to a cold block of its own where it holds and to the rest of the block where it does not. The
+	// cold block's instructions are those of cold from where the one before ended to coldEnds[i], and it jumps to the rest.
+	// The pieces of each block are numbered one after another, and the cold blocks after every other, so that the code that
+	// goes on is laid out as it was.
+	export function detour(mutates self, mutates f ir.IrFunction, cuts Array with Count, conds ir.RegList, cold ir.InstrList, coldEnds Array with Count)
+		let n = f.blocks.count()
+		newID.clear()
+		var i = 0 as Count
+		var pieces = 0 as Count
+		for b in 0 upto n 'numbered'
+			newID.push(ir.blockOf(pieces))
+			pieces = table.successor(pieces)
+			let stop = f.blockAt(b).endAt
+			while i < cuts.count() and table.itemAt(cuts, at: i) <= stop 'cuts'
+				i = table.successor(i)
+				pieces = table.successor(pieces)
+			end 'cuts'
+		end 'numbered'
+		if i != cuts.count() then panic("opt: a check of {f.name} past its blocks")
+		let anchored = f.keepsSpans
+		if anchored then moves.begin(f)
+		blocks.clear()
+		// cutBy is the piece that each check's cut ends.
+		var cutBy = Array.create(0) as Array with Count
+		i = 0
+		for b in 0 upto n 'blocks'
+			let stop = f.blockAt(b).endAt
+			var first = f.blockAt(b).first
+			var params = f.blockAt(b).params
+			var paramCount = f.blockAt(b).paramCount
+			while i < cuts.count() and table.itemAt(cuts, at: i) <= stop 'cuts'
+				let cut = table.itemAt(cuts, at: i)
+				let piece = blocks.count()
+				if anchored then self.reachPiece(f, b: b, from: first, past: cut, piece: piece)
+				let span = f.spanAt(table.predecessor(cut)) if anchored else ir.noSpan
+				let branch = ir.newBranch(table.itemAt(conds, at: i), ifTrue: ir.blockOf(sum(pieces, b: i)), ifFalse: ir.blockOf(table.successor(piece)))
+				blocks.push(ir.Block.make(first, endAt: cut, params: params, paramCount: paramCount, term: ir.withSpan(branch, span: span)))
+				cutBy.push(piece)
+				first = cut
+				params = f.blockParams.count()
+				paramCount = 0
+				i = table.successor(i)
+			end 'cuts'
+			let last = blocks.count()
+			if anchored 'anchors'
+				self.reachPiece(f, b: b, from: first, past: stop, piece: last)
+				moves.close(b, block: last, to: try stop - first otherwise panic("opt: a block that ends before it starts"))
+			end 'anchors'
+			let term = self.renumberTerm(f, t: f.blockAt(b).term.clone())
+			blocks.push(ir.Block.make(first, endAt: stop, params: params, paramCount: paramCount, term: term))
+		end 'blocks'
+		for k in 0 upto f.instrs.count() 'fails'
+			self.renumberFail(f.instrs.get(k))
+		end 'fails'
+		self.appendCold(f, cuts: cuts, cutBy: cutBy, cold: cold, coldEnds: coldEnds)
+		if anchored then moves.apply(f)
+		let oldBlocks = exchange(f.blocks, value: exchange(blocks, value: ir.BlockList.create(0)))
+		blocks = oldBlocks
+	end 'detour'
+
+	// reachPiece says to the moves of the anchors that the instructions of the old block b from from up to past are in piece.
+	function reachPiece(mutates self, f ir.IrFunction, b Count, from Count, past Count, piece Count)
+		for k in from upto past 'instrs'
+			moves.reachAt(b, k: k, block: piece, to: k - from)
+		end 'instrs'
+	end 'reachPiece'
+
+	// appendCold adds the cold blocks of detour after the pieces that blocks holds, each jumping to the piece after the one
+	// its check cuts off, which cutBy gives, and their instructions at the end of f's, each with the span of the check.
+	function appendCold(mutates self, mutates f ir.IrFunction, cuts Array with Count, cutBy Array with Count, cold ir.InstrList, coldEnds Array with Count)
+		var from = 0 as Count
+		for i in 0 upto cuts.count() 'cuts'
+			let first = f.instrs.count()
+			let span = f.spanAt(table.predecessor(table.itemAt(cuts, at: i))) if f.keepsSpans else ir.noSpan
+			let past = table.itemAt(coldEnds, at: i)
+			for k in from upto past 'instrs'
+				f.instrs.push((try cold.get(k) otherwise panic("opt: a cold instruction past the list")).clone())
+				ir.pushSpan(f, span: span)
+			end 'instrs'
+			let back = ir.blockOf(table.successor(table.itemAt(cutBy, at: i)))
+			blocks.push(ir.Block.make(first, endAt: f.instrs.count(), params: f.blockParams.count(), paramCount: 0, term: ir.withSpan(ir.newJump(back), span: span)))
+			from = past
+		end 'cuts'
+	end 'appendCold'
+
 	// extendEdge makes edge i of edges pass the arguments it passed and then more.
 	export function extendEdge(mutates self, mutates f ir.IrFunction, i Count, more ir.RegList)
 		let at = f.args.count()

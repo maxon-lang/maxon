@@ -1,0 +1,123 @@
+// What --sanitize adds to the routines: the test of what each reads, and the call of the read door where it holds the fill.
+
+let copyOfBytes = "copy of bytes"
+
+let dropOfInterfaceValue = "drop of an interface value"
+
+// writtenRoutine is the routine that the test names name, written for the architecture a, with the checks of --sanitize
+// where sanitizes says.
+function writtenRoutine(a ast.TargetArch, name String, sanitizes bool) returns CodeUnit
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.routine)
+	u.defineFunction(name, instance: true)
+	if name == copyOfBytes 'copy'
+		copyPlain(u, a: a, sanitizes: sanitizes, elementBytes: 1)
+	end 'copy' else 'drop'
+		dropInterfaceValue(u, a: a, sanitizes: sanitizes)
+	end 'drop'
+	return u
+end 'writtenRoutine'
+
+// doorCalls is how many steps of the unit's routines name the read door.
+function doorCalls(u CodeUnit) returns Count
+	var calls = 0 as Count
+	for step in u.steps 'steps'
+		let named = match consumes routineSymbolOf(step.op) 'named'
+			some(symbol) gives symbol == ir.rtSymbol(ir.Rt.rtSanitizeRead)
+			none gives false
+		end 'named'
+		if named then calls = table.successor(calls)
+	end 'steps'
+	return calls
+end 'doorCalls'
+
+// byteLoads is how many steps of the unit's routines load a byte, which only the test of a buffer of bytes does.
+function byteLoads(u CodeUnit) returns Count
+	var loads = 0 as Count
+	for step in u.steps 'steps'
+		if keptOpOf(step.op).tag == RoutineOpTag.loadByte then loads = table.successor(loads)
+	end 'steps'
+	return loads
+end 'byteLoads'
+
+function expectChecks(u CodeUnit, label String, calls Count, bytes Count, sites Count)
+	if doorCalls(u) != calls then panic("{label}: {doorCalls(u)} calls of the read door, not {calls}")
+	if byteLoads(u) != bytes then panic("{label}: {byteLoads(u)} loads of a byte, not {bytes}")
+	var named = 0 as Count
+	for def in u.dataSymbols 'symbols'
+		if def.symbol.startsWith("site ") then named = table.successor(named)
+	end 'symbols'
+	if named != sites then panic("{label}: {named} sites in the data, not {sites}")
+end 'expectChecks'
+
+test 'a routine of a plain build has no trace of the checks of --sanitize, and one of a sanitized build tests each thing it reads'
+	for a in [ast.TargetArch.x64, ast.TargetArch.arm64, ast.TargetArch.wasm32] 'targets'
+		expectChecks(writtenRoutine(a, name: copyOfBytes, sanitizes: false), label: "a plain copy", calls: 0, bytes: 0, sites: 0)
+		expectChecks(writtenRoutine(a, name: dropOfInterfaceValue, sanitizes: false), label: "a plain drop", calls: 0, bytes: 0, sites: 0)
+		// A copy of an array reads its box and then its buffer, a routine's two tests sharing one site.
+		expectChecks(writtenRoutine(a, name: copyOfBytes, sanitizes: true), label: "a sanitized copy", calls: 2, bytes: 1, sites: 1)
+		expectChecks(writtenRoutine(a, name: dropOfInterfaceValue, sanitizes: true), label: "a sanitized drop", calls: 1, bytes: 0, sites: 1)
+	end 'targets'
+end 'a routine of a plain build has no trace of the checks of --sanitize, and one of a sanitized build tests each thing it reads'
+
+// emittedRoutine is the routine of a kind of the type ty of p, written for p's target.
+function emittedRoutine(mutates p ast.Project, kind RoutineKind, ty ast.TypeID) returns CodeUnit
+	var unrecorded = ast.TargetReads.none()
+	var ms = ast.lendProject(p)
+	var u = CodeUnit.new()
+	emitRoutine(u, a: p.targetReadBy(unrecorded).arch, p: p, ms: ms, routine: TypeRoutine.make(kind, ty: ty, symbol: "the routine"))
+	ast.giveBack(p, ms: ms)
+	return u
+end 'emittedRoutine'
+
+function instanceType(mutates p ast.Project, origin ast.TypeID, args ast.TypeIDList) returns ast.TypeID
+	var ms = ast.lendProject(p)
+	let ty = ast.instantiateType(ms.types, reads: p.types, origin: origin, args: args)
+	ast.giveBack(p, ms: ms)
+	return ty
+end 'instanceType'
+
+// UnplantedRoutine is a routine that no plant of the driver's can give a freed box.
+type UnplantedRoutine
+	var label as String
+	var unit as CodeUnit
+
+	static function make(consumes label String, consumes unit CodeUnit) returns UnplantedRoutine
+		return UnplantedRoutine{label: label, unit: unit}
+	end 'make'
+end 'UnplantedRoutine'
+
+typealias UnplantedRoutines = Array with UnplantedRoutine
+
+function unplantedRoutines(a ast.TargetArch, system ast.TargetSystem, sanitizes bool) returns UnplantedRoutines
+	var p = ir.irProject(target: ast.Target.make(a, system: system))
+	p.switches.sanitizes = sanitizes
+	let record = ir.plainRecord(p, name: "Held", fields: ast.TypeIDList from [p.builtins.stringTy])
+	let cases = ast.CaseInfoList from [ir.caseOf("text", payload: ast.TypeIDList from [p.builtins.stringTy]), ir.caseOf("number", payload: ast.TypeIDList from [p.builtins.countTy])]
+	let choice = ir.unionOf(p, name: "Choice", cases: cases, noncopyable: false)
+	let view = instanceType(p, origin: p.builtins.arrayViewOrigin, args: ast.TypeIDList from [p.builtins.countTy])
+	let promise = instanceType(p, origin: p.builtins.promiseOrigin, args: ast.TypeIDList from [p.builtins.stringTy, p.builtins.arithmeticErrorTy])
+	var native = CodeUnit.new()
+	native.beginSection(SectionKind.routine)
+	native.defineFunction("drop of a record with a native drop", instance: true)
+	dropNativeRecord(native, a: a, sanitizes: sanitizes, entry: ir.Rt.rtPagesDrop)
+	var routines = UnplantedRoutines.create(0)
+	routines.push(UnplantedRoutine.make("the copy of a record into a place", unit: emittedRoutine(p, kind: RoutineKind.copyIntoRoutine, ty: record)))
+	routines.push(UnplantedRoutine.make("the copy of a union into a place", unit: emittedRoutine(p, kind: RoutineKind.copyIntoRoutine, ty: choice)))
+	routines.push(UnplantedRoutine.make("the copy of a view", unit: emittedRoutine(p, kind: RoutineKind.copyRoutine, ty: view)))
+	routines.push(UnplantedRoutine.make("the drop of a record with a native drop", unit: native))
+	// The drop of a promise reads nothing itself: the test is in the settle routine written beside it.
+	routines.push(UnplantedRoutine.make("the settle of a promise of a String", unit: emittedRoutine(p, kind: RoutineKind.dropRoutine, ty: promise)))
+	return routines
+end 'unplantedRoutines'
+
+test 'a copy into a place, a copy of a view, a native drop and a settle of a String test what they read under --sanitize alone'
+	for a in [ast.TargetArch.x64, ast.TargetArch.arm64] 'targets'
+		for routine in unplantedRoutines(a, system: ast.TargetSystem.linux, sanitizes: false) 'plain'
+			expectChecks(routine.unit, label: "{routine.label}, plain", calls: 0, bytes: 0, sites: 0)
+		end 'plain'
+		for routine in unplantedRoutines(a, system: ast.TargetSystem.linux, sanitizes: true) 'sanitized'
+			expectChecks(routine.unit, label: "{routine.label}, sanitized", calls: 1, bytes: 0, sites: 1)
+		end 'sanitized'
+	end 'targets'
+end 'a copy into a place, a copy of a view, a native drop and a settle of a String test what they read under --sanitize alone'

@@ -47,10 +47,7 @@ let casesMark = "CASES"
 // probeRun is the run of source built as a test of the runtime named name, with --sanitize where sanitizes says, with MAXON_SANITIZE
 // set to options where it is not empty.
 function probeRun(name String, source String, sanitizes bool, options String) returns ProgramOutput
-	var made = TestDirectory.make("sanitizeheap", of: "{name}-{sanitizes}")
-	var switches = ast.RuntimeSwitches.none()
-	switches.sanitizes = sanitizes
-	_ = switchedProbe(made, name: name, source: source, switches: switches, what: "sanitize heap")
+	var made = sanitizedProbe(name, source: source, sanitizes: sanitizes)
 	var environment = StringArray.create(0)
 	if not options.isEmpty() then environment.push("{ir.sanitizeVariable}{assignedValueSeparator}{options}")
 	let out = ranProgram(stagedExecutable(made.path, name: name, target: hostTarget()), environment: environment, arguments: StringArray.create(0), what: "sanitize heap: {name}")
@@ -178,12 +175,100 @@ test 'HeapStats figures of a run that frees 1000 boxes are the same plain and sa
 	table.assertEqStr(sanitized.stdout, expected: plain.stdout.clone(), label: "HeapStats of the sanitized run")
 end 'HeapStats figures of a run that frees 1000 boxes are the same plain and sanitized'
 
+// lastWordSource frees a box of BYTES and reads at OFFSET in it, the door's call that compiled code of a sanitized build makes.
+let lastWordSource = "function main() returns ExitCode\n\tlet box = alloc(BYTES)\n\tfree(box)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(box, right: OFFSET))\n\treturn 0\nend 'main'\n"
+
+// straddlingReadSource reads the last word of a freed box of 3072 bytes that lies across two pages.
+let straddlingReadSource = "function main() returns ExitCode\n\tvar box = alloc(3000)\n\tvar tries = 0 as Count\n\twhile __Raw.wrappingAdd(box and pageMask, right: 3064) < pageBytes 'straddle'\n\t\tbox = alloc(3000)\n\t\ttries = __Raw.wrappingAdd(tries, right: 1)\n\t\tif tries == 64 then panic(\"no box lies across two pages\")\n\tend 'straddle'\n\tfree(box)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(box, right: 3064))\n\treturn 0\nend 'main'\n"
+
+// grownReadSource grows a large box in place and reads, after its free, in the part it gained. The hole it leaves below a kept
+// page takes what the sanitizer allocates for the box, so the pages after the box's run stay free.
+let grownReadSource = "function main() returns ExitCode\n\t_ = alloc(8)\n\tlet hole = keep(65536)\n\t_ = keep(8192)\n\tunkeep(hole, bytes: 65536)\n\tlet box = allocUnzeroed(200000)\n\tlet grown = grownBox(box, held: 200000, kept: 8, bytes: 400000)\n\tif grown != box then panic(\"the box did not grow in place\")\n\tfree(grown)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(grown, right: 399992))\n\treturn 0\nend 'main'\n"
+
+// keptRunReadSource frees a large box, pushes it out of the quarantine into the heap's kept runs, is given its run again for a
+// box of another size, and reads that one after its free.
+let keptRunReadSource = "function main() returns ExitCode\n\tlet first = alloc(40000)\n\tfree(first)\n\tfree(alloc(16000))\n\tlet again = alloc(34000)\n\tif again != first then panic(\"the kept run was not given again\")\n\tfree(again)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(again, right: 33000))\n\treturn 0\nend 'main'\n"
+
+// returnedRunReadSource frees a large box whose run goes back to the page heap, allocates small boxes until one lies on a page
+// that was the run's after its first, and reads that one after its free.
+let returnedRunReadSource = "function main() returns ExitCode\n\tlet big = alloc(600000)\n\tfree(big)\n\tvar box = alloc(3000)\n\tvar tries = 0 as Count\n\twhile box < __Raw.wrappingAdd(big, right: pageBytes) or box >= __Raw.wrappingAdd(big, right: 600000) 'land'\n\t\tbox = alloc(3000)\n\t\ttries = __Raw.wrappingAdd(tries, right: 1)\n\t\tif tries == 4000 then panic(\"no box lands in the run that was given back\")\n\tend 'land'\n\tfree(box)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(box, right: 8))\n\treturn 0\nend 'main'\n"
+
+// outgrownReadSource keeps the address of an array's elements while the array outgrows the room its box holds, prints what the
+// room then holds and reads it.
+let outgrownReadSource = "function main() returns ExitCode\n\tlet array = arrayRoom(4, elementBytes: wordBytes)\n\tlet lent = collectionData(array)\n\t__Raw.storeWord(lent, offset: 24, value: 7)\n\tarrayReserve(array, count: 100)\n\twriteText(__Raw.stdoutAddress(), text: itoa(__Raw.loadWord(lent, offset: 24), unsigned: true))\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(lent, right: 24))\n\treturn 0\nend 'main'\n"
+
+// unfreedReadSource reads what no door reports: live boxes full of the poison, a freed box's neighbour and the words beside the
+// freed box, the words and the new buffer of an array that outgrew its room, a constant, a frame, and addresses outside the heap.
+let unfreedReadSource = "let text = \"????????\"\n\nfunction main() returns ExitCode\n\tlet small = alloc(8192)\n\tfillWords(small, bytes: 8192, word: poisonedWord)\n\tsanitizeRead(\"the probe\", address: small)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(small, right: 8191))\n\tlet large = alloc(40000)\n\tfillWords(large, bytes: 40000, word: poisonedWord)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(large, right: 8000))\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(large, right: 20000))\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(large, right: 39999))\n\tlet first = alloc(40)\n\tlet neighbour = alloc(40)\n\tfree(first)\n\tfillWords(neighbour, bytes: 40, word: poisonedWord)\n\tsanitizeRead(\"the probe\", address: neighbour)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(neighbour, right: 32))\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(first, right: 40))\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingSub(first, right: 8))\n\tlet array = arrayRoom(4, elementBytes: wordBytes)\n\tarrayReserve(array, count: 100)\n\tsanitizeRead(\"the probe\", address: array)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(array, right: 16))\n\tsanitizeRead(\"the probe\", address: collectionData(array))\n\tsanitizeRead(\"the probe\", address: __Raw.stringBytes(text))\n\tsanitizeRead(\"the probe\", address: __Raw.frameBuffer(16))\n\tsanitizeRead(\"the probe\", address: 0)\n\tsanitizeRead(\"the probe\", address: pageBytes)\n\tsanitizeRead(\"the probe\", address: mapAddressLimit)\n\tsanitizeRead(\"the probe\", address: 0xFFFFFFFFFFFFFFFF)\n\tfree(small)\n\tfree(large)\n\tfree(neighbour)\n\tfree(collectionData(array))\n\tfree(array)\n\twriteText(__Raw.stdoutAddress(), text: \"ran\")\n\treturn 0\nend 'main'\n"
+
+// releasedReadSource reads boxes that have left the quarantine, and the box that an outgrown array's slot is given to next.
+let releasedReadSource = "function main() returns ExitCode\n\tlet box = alloc(40)\n\tfree(box)\n\tsanitizeRead(\"the probe\", address: box)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(box, right: 32))\n\tlet large = alloc(40000)\n\tfree(large)\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(large, right: 20000))\n\tlet array = arrayRoom(4, elementBytes: wordBytes)\n\tarrayReserve(array, count: 100)\n\tfree(collectionData(array))\n\tfree(array)\n\tlet again = alloc(56)\n\tif again != array then panic(\"the array's slot was not given again\")\n\tsanitizeRead(\"the probe\", address: __Raw.wrappingAdd(again, right: 32))\n\tfree(again)\n\twriteText(__Raw.stdoutAddress(), text: \"ran\")\n\treturn 0\nend 'main'\n"
+
+let bytesMark = "BYTES"
+
+let offsetMark = "OFFSET"
+
+// outgrownReadText is the detail of a read of the room that an array left when it grew, which has no free to name.
+let outgrownReadText = "a read of the room that array left when it grew: no free made it, so only the box's allocation follows\n"
+
+// expectFreedRead holds the sanitized run of a probe that reads a freed box, a record of the runtime's, to the report of that
+// read, with where the box was freed and allocated.
+function expectFreedRead(name String, source String, options String)
+	expectReport(probeRun(name, source: source, sanitizes: true, options: options), name: name, start: "sanitizer: use after free at the probe: a read of a freed record\n", sections: bothSections())
+end 'expectFreedRead'
+
+// readingAt is lastWordSource of a box of bytes read at offset.
+function readingAt(bytes String, offset String) returns String
+	return lastWordSource.replace(bytesMark, with: bytes).replace(offsetMark, with: offset)
+end 'readingAt'
+
+test 'a read of the last word of a freed small box is a use after free, in a small class and in the largest'
+	expectFreedRead("last-byte-small", source: readingAt("40", offset: "39"), options: "")
+	expectFreedRead("last-word-small", source: readingAt("8192", offset: "8184"), options: "")
+end 'a read of the last word of a freed small box is a use after free, in a small class and in the largest'
+
+test 'a read on the second page of a freed small box that lies across two pages is a use after free'
+	expectFreedRead("straddling-read", source: straddlingReadSource, options: "")
+end 'a read on the second page of a freed small box that lies across two pages is a use after free'
+
+test 'a read in a freed large box is a use after free, on its first page, past it and at its last word'
+	expectFreedRead("large-first-page", source: readingAt("40000", offset: "8000"), options: "")
+	expectFreedRead("large-inner", source: readingAt("40000", offset: "20000"), options: "")
+	expectFreedRead("large-last-word", source: readingAt("40000", offset: "__Raw.wrappingSub(boxCapacity(box), right: 8)"), options: "")
+end 'a read in a freed large box is a use after free, on its first page, past it and at its last word'
+
+test 'a read in the part that a large box gained by growing in place is a use after free once the box is freed'
+	expectFreedRead("grown-read", source: grownReadSource, options: "")
+end 'a read in the part that a large box gained by growing in place is a use after free once the box is freed'
+
+test 'a large box given a kept run again is read as itself past its first page'
+	expectFreedRead("kept-run-read", source: keptRunReadSource, options: "quarantine=50000")
+end 'a large box given a kept run again is read as itself past its first page'
+
+test 'a box made on the pages of a large box whose run went back to the page heap is read as itself'
+	expectFreedRead("returned-run-read", source: returnedRunReadSource, options: "quarantine=100000")
+end 'a box made on the pages of a large box whose run went back to the page heap is read as itself'
+
+test 'a read of the room that an array left in its box when it grew finds it poisoned and is a use after free with the allocation alone'
+	let out = probeRun("outgrown-read", source: outgrownReadSource, sanitizes: true, options: "")
+	expectReport(out, name: "a read of an outgrown room", start: "sanitizer: use after free at the probe: {outgrownReadText}allocated at (diag_base=0x", sections: StringArray.create(0))
+	table.assertEqStr(out.stdout, expected: poisonedWordText, label: "a word of the room after the array grew")
+end 'a read of the room that an array left in its box when it grew finds it poisoned and is a use after free with the allocation alone'
+
+test 'a read of what was not freed is no report: a live box full of the poison, what lies beside a freed box, a constant, a frame and no address of the heap'
+	expectClean(probeRun("unfreed-read", source: unfreedReadSource, sanitizes: true, options: ""), name: "reads of what was not freed", printed: ranText)
+end 'a read of what was not freed is no report: a live box full of the poison, what lies beside a freed box, a constant, a frame and no address of the heap'
+
+test 'a read of a box that has left the quarantine is no report, and no mark of an outgrown room outlives its slot'
+	expectClean(probeRun("released-read", source: releasedReadSource, sanitizes: true, options: "quarantine=0"), name: "reads of released boxes", printed: ranText)
+end 'a read of a box that has left the quarantine is no report, and no mark of an outgrown room outlives its slot'
+
 // carriedSource allocates, frees, freezes, shares and leaks, so a plain build of it reaches every door of the heap layer.
 let carriedSource = "function main() returns ExitCode\n\tfree(alloc(40))\n\tlet frozen = frozenFreeze(0)\n\t_ = share(frozen)\n\t_ = alloc(24)\n\treturn 0\nend 'main'\n"
 
 // sanitizerSymbols are the heap layer's functions as the IR's calls name them: the hooks, their settled forms and the entries
 // that the code of a build given --sanitize calls.
-let sanitizerSymbols = ["sanitizeAtPages", "sanitizeMakeRoot", "sanitizeAllocated", "sanitizeRecordAlloc", "sanitizeKind", "sanitizeKindTag", "sanitizeFree", "sanitizeFreeTaken", "sanitizeResized", "sanitizeResize", "sanitizeRunFreed", "sanitizeClearRun", "sanitizeHold", "sanitizeHoldLive", "sanitizeAtStart", "sanitizeReadOptions", "sanitizeLeaks", "sanitizeLeakReport", "sanitizeLiveAtEnd", "sanitizeProgramRuns", "sanitizeFreeLog", "sanitizeLiveReport", "sanitizeShare", "sanitizeRelease", "sanitizeFreeString", "allocTyped"]
+let sanitizerSymbols = ["sanitizeAtPages", "sanitizeMakeRoot", "sanitizeAllocated", "sanitizeRecordAlloc", "sanitizeKind", "sanitizeKindTag", "sanitizeFree", "sanitizeFreeTaken", "sanitizeResized", "sanitizeResize", "sanitizeRunFreed", "sanitizeClearRun", "sanitizeHold", "sanitizeHoldLive", "sanitizeAtStart", "sanitizeReadOptions", "sanitizeLeaks", "sanitizeLeakReport", "sanitizeLiveAtEnd", "sanitizeProgramRuns", "sanitizeFreeLog", "sanitizeLiveReport", "sanitizeShare", "sanitizeRelease", "sanitizeFreeString", "allocTyped", "sanitizeOutgrown", "sanitizeOutgrownRoom", "sanitizeRead", "sanitizeRange", "sanitizeText", "sanitizeElements"]
 
 test 'a plain build carries no call of the heap layer, and one given --sanitize calls the free door at each free'
 	var plainMade = TestDirectory.make("sanitizeheap", of: "carried-plain")
@@ -329,3 +414,205 @@ test 'the boxes the runtime makes for CommandLine.args are logged by their kinds
 	let out = loggedProgram("args", source: argsSource, arguments: arguments)
 	table.assertEqStr(out.stderr, expected: "sanitizer free: string\nsanitizer free: String {Strconv.quote(out.stdout)}\nsanitizer free: array buffer\nsanitizer free: array\n", label: "the free log of the args program")
 end 'the boxes the runtime makes for CommandLine.args are logged by their kinds: the room of a short argument, the String of a long one, the array'
+
+// scratchOfFreedBufferSource drops a scratch array whose buffer is freed already, which the drop asks for and frees.
+let scratchOfFreedBufferSource = "function main() returns ExitCode\n\tlet bytes = newScratch()\n\tfreeUncounted(collectionData(bytes))\n\tfreeScratch(bytes)\n\treturn 0\nend 'main'\n"
+
+test 'a scratch array dropped after its buffer was freed is a double free and no read'
+	expectReport(probeRun("scratch-of-freed-buffer", source: scratchOfFreedBufferSource, sanitizes: true, options: ""), name: "a buffer freed twice by a drop", start: "sanitizer: double free at rt.freeUncounted: ", sections: bothSections())
+end 'a scratch array dropped after its buffer was freed is a double free and no read'
+
+// FreedRead is a routine of the runtime that reads a range for the program, given a freed source: the statement that runs it
+// and the routine its report names.
+type FreedRead
+	var name as String
+	var statement as String
+	var routine as String
+
+	static function make(consumes name String, consumes statement String, consumes routine String) returns FreedRead
+		return FreedRead{name: name, statement: statement, routine: routine}
+	end 'make'
+end 'FreedRead'
+
+typealias FreedReads = Array with FreedRead
+
+function freedReads() returns FreedReads
+	var reads = FreedReads.create(0)
+	reads.push(FreedRead.make("a short copy", statement: "_ = concat(freedText(), right: live)", routine: "copyForward"))
+	reads.push(FreedRead.make("a long copy", statement: "_ = concat(freedTextOf(100), right: live)", routine: "copyBytes"))
+	reads.push(FreedRead.make("an interpolation part", statement: "_ = \"<\{freedText()\}>\"", routine: "copyForward"))
+	reads.push(FreedRead.make("a compare of the left side", statement: "_ = streq(freedText(), right: live)", routine: "bytesEqual"))
+	reads.push(FreedRead.make("a compare of the right side", statement: "_ = streq(live, right: freedText())", routine: "bytesEqual"))
+	reads.push(FreedRead.make("a character order of the left side", statement: "_ = charCompare(freedText(), right: live)", routine: "charCompare"))
+	reads.push(FreedRead.make("a character order of the right side", statement: "_ = charCompare(live, right: freedText())", routine: "charCompare"))
+	reads.push(FreedRead.make("a code point of a character", statement: "_ = charCodepoint(freedText())", routine: "charCodepoint"))
+	reads.push(FreedRead.make("a hash of a text", statement: "_ = hashStringBytes(freedText(), at: 0, count: 40, seed: 7)", routine: "hashSpanByTier"))
+	reads.push(FreedRead.make("a search in a text", statement: "_ = stringFind(freedText(), needle: \"xy\", from: 0)", routine: "stringFind"))
+	reads.push(FreedRead.make("a search for a needle", statement: "_ = stringFind(live, needle: freedText(), from: 0)", routine: "stringFind"))
+	reads.push(FreedRead.make("a search from the end", statement: "_ = stringFindLast(freedText(), needle: \"xy\")", routine: "bytesEqual"))
+	reads.push(FreedRead.make("an affix test", statement: "_ = stringHasAffix(freedText(), affix: \"xy\", atEnd: true)", routine: "bytesEqual"))
+	reads.push(FreedRead.make("a grapheme count", statement: "_ = stringCount(freedText())", routine: "strGraphemeEnd"))
+	reads.push(FreedRead.make("a code point at a position", statement: "_ = stringCodePointAt(freedText(), bytePos: 3)", routine: "stringCodePointAt"))
+	reads.push(FreedRead.make("a code point after a position", statement: "_ = stringCodePointNext(freedText(), bytePos: 3)", routine: "stringCodePointNext"))
+	reads.push(FreedRead.make("a code point count", statement: "_ = stringCodePointCount(freedText())", routine: "stringCodePointCount"))
+	reads.push(FreedRead.make("an ASCII test", statement: "_ = stringIsAscii(freedText())", routine: "stringIsAscii"))
+	reads.push(FreedRead.make("a single byte grapheme test", statement: "_ = stringSingleByteGraphemes(freedText())", routine: "stringSingleByteGraphemes"))
+	reads.push(FreedRead.make("a case mapping", statement: "_ = stringMapCase(freedText(), upper: true)", routine: "stringMapCase"))
+	reads.push(FreedRead.make("a quoted format", statement: "_ = formatQuoted(freedText(), single: false, width: 0)", routine: "formatQuoted"))
+	reads.push(FreedRead.make("a cstring", statement: "_ = stringFromCString(stringCStr(freedText()))", routine: "cstringLength"))
+	reads.push(FreedRead.make("a byte of a text", statement: "_ = stringByteAt(freedText(), index: 3)", routine: "stringByteAt"))
+	reads.push(FreedRead.make("a short view", statement: "_ = stringView(freedText(), from: 4, length: 5)", routine: "inlineOfBytes"))
+	reads.push(FreedRead.make("a path from text", statement: "_ = osPathFrom(freedText(), errorAddress: error)", routine: "pathBytesAllowed"))
+	reads.push(FreedRead.make("a path to the system", statement: "_ = cPathOf(freedText())", routine: "bytesHoldNul"))
+	reads.push(FreedRead.make("a panic message", statement: "panicWith(freedText())", routine: "panicWith"))
+	reads.push(FreedRead.make("a panic message of the program", statement: "panicAt(\"here\", message: freedText())", routine: "panicAt"))
+	reads.push(FreedRead.make("a console write", statement: "write(0, text: freedText())", routine: "writeSlotBlocking"))
+	reads.push(FreedRead.make("a file write of a text", statement: "osWriteTextMode(path, content: freedText(), executable: false, errorAddress: error)", routine: "writeContent"))
+	reads.push(FreedRead.make("a pipe write", statement: "_ = writeAllThrough(alloc(64), offset: 0, address: __Raw.stringFirstWord(freedText()), length: 40, most: 40, deadline: eventNoDeadline)", routine: "writeAllThrough"))
+	reads.push(FreedRead.make("an array appended", statement: "bytesAppend(liveBytes, other: freedBytes())", routine: "collectionLength"))
+	reads.push(FreedRead.make("a span appended", statement: "arrayAppendSpan(liveBytes, other: freedBytes(), start: 0, count: 4, elementBytes: 1)", routine: "arrayAppendSpan"))
+	reads.push(FreedRead.make("a span made a text", statement: "_ = bytesToStringSpan(freedBytes(), at: 0, count: 5)", routine: "bytesToStringSpan"))
+	reads.push(FreedRead.make("an insert", statement: "bytesInsert(freedBytes(), index: 0, value: 1)", routine: "collectionLength"))
+	reads.push(FreedRead.make("a remove", statement: "_ = bytesRemove(freedBytes(), index: 0)", routine: "collectionLength"))
+	reads.push(FreedRead.make("a word of an array", statement: "_ = bytesReadWord(freedBytes(), at: 0, width: 8, bigEndian: false, errorAddress: error)", routine: "collectionLength"))
+	reads.push(FreedRead.make("a word written in an array", statement: "bytesWriteWord(freedBytes(), at: 0, word: 1, width: 8)", routine: "bytesWriteWord"))
+	reads.push(FreedRead.make("a capacity of an array", statement: "_ = arrayCapacity(freedBytes())", routine: "arrayCapacity"))
+	reads.push(FreedRead.make("a reserve", statement: "bytesReserve(freedBytes(), count: 8)", routine: "arrayCapacity"))
+	reads.push(FreedRead.make("a hash of an array", statement: "_ = hashBytes(freedBytes(), at: 0, count: 8, seed: 7)", routine: "collectionLength"))
+	reads.push(FreedRead.make("a crypto input", statement: "sha256Blocks(bytesNewWithZeros(32), data: freedBytes(), dataAt: 0, blocks: 0)", routine: "collectionLength"))
+	reads.push(FreedRead.make("a socket write", statement: "_ = socketSendFrom(alloc(64), buffer: freedBytes(), at: 0, count: 8, errorAddress: error)", routine: "collectionLength"))
+	reads.push(FreedRead.make("a file write of an array", statement: "_ = fileWrite(alloc(64), buffer: freedBytes(), errorAddress: error)", routine: "collectionLength"))
+	reads.push(FreedRead.make("a file write of a span", statement: "osWriteBinaryModeSpan(path, content: freedBytes(), at: 0, count: 8, executable: false, errorAddress: error)", routine: "osWriteBinaryModeSpan"))
+	reads.push(FreedRead.make("a console write of an array", statement: "osWriteStandard(0, bytes: freedBytes())", routine: "collectionData"))
+	reads.push(FreedRead.make("a buffer address of a freed array", statement: "_ = collectionData(freedArray())", routine: "collectionData"))
+	reads.push(FreedRead.make("a view count of a freed array", statement: "_ = serviceViewCount(freedArray())", routine: "collectionLength"))
+	reads.push(FreedRead.make("a freed frozen value", statement: "_ = frozenGet(freedFrozen())", routine: "frozenGet"))
+	reads.push(FreedRead.make("the arguments of a run in a freed array", statement: "_ = holdsNul(\"x\", arguments: freedArray(), directory: \"y\")", routine: "collectionLength"))
+	reads.push(FreedRead.make("a pop of a freed buffer", statement: "_ = arrayPop(bufferFreedWords())", routine: "collectionData"))
+	reads.push(FreedRead.make("a removal of the last element of a freed buffer", statement: "_ = arrayRemove(bufferFreedWords(), index: 3)", routine: "collectionData"))
+	reads.push(FreedRead.make("a removal of the last byte of a freed buffer", statement: "_ = bytesRemove(bufferFreedBytes(), index: 39)", routine: "collectionData"))
+	reads.push(FreedRead.make("an insert with spare room in a freed buffer", statement: "bytesInsert(bufferFreedBytes(), index: 10, value: 1)", routine: "collectionData"))
+	reads.push(FreedRead.make("an awaited promise in a freed buffer", statement: "_ = awaitedAt(bufferFreedWords(), promise: 0, index: 1)", routine: "collectionData"))
+	reads.push(FreedRead.make("a message of a view in a freed buffer", statement: "_ = viewRecord(bufferFreedWords(), index: 1)", routine: "collectionData"))
+	reads.push(FreedRead.make("a byte of a freed buffer", statement: "_ = bytesGet(bufferFreedBytes(), index: 3)", routine: "collectionData"))
+	reads.push(FreedRead.make("an ordered word of a freed buffer", statement: "_ = bytesReadWord(bufferFreedBytes(), at: 0, width: 8, bigEndian: false, errorAddress: error)", routine: "collectionData"))
+	reads.push(FreedRead.make("a widened hash of a freed buffer", statement: "_ = hashWidenedBytes(bufferFreedBytes(), seed: 7)", routine: "collectionData"))
+	reads.push(FreedRead.make("an AES key in a freed buffer", statement: "aesExpandKey(bytesNewWithZeros(352), key: bufferFreedOf(16))", routine: "collectionData"))
+	reads.push(FreedRead.make("an AES block in a freed buffer", statement: "aesEncryptBlock(bytesNewWithZeros(16), outputAt: 0, schedule: bytesNewWithZeros(352), input: bufferFreedBytes(), inputAt: 0)", routine: "collectionData"))
+	reads.push(FreedRead.make("an AES schedule in a freed buffer", statement: "aesEncryptBlock(bytesNewWithZeros(16), outputAt: 0, schedule: bufferFreedOf(352), input: bytesNewWithZeros(16), inputAt: 0)", routine: "collectionData"))
+	reads.push(FreedRead.make("SHA-256 blocks in a freed buffer", statement: "sha256Blocks(bytesNewWithZeros(32), data: bufferFreedOf(64), dataAt: 0, blocks: 1)", routine: "collectionData"))
+	reads.push(FreedRead.make("a SHA-256 state in a freed buffer", statement: "sha256Blocks(bufferFreedOf(32), data: bytesNewWithZeros(64), dataAt: 0, blocks: 1)", routine: "collectionData"))
+	reads.push(FreedRead.make("SHA-1 blocks in a freed buffer", statement: "sha1Blocks(bytesNewWithZeros(20), data: bufferFreedOf(64), dataAt: 0, blocks: 1)", routine: "collectionData"))
+	reads.push(FreedRead.make("SHA-512 blocks in a freed buffer", statement: "sha512Blocks(bytesNewWithZeros(64), data: bufferFreedOf(128), dataAt: 0, blocks: 1)", routine: "collectionData"))
+	reads.push(FreedRead.make("ChaCha20 data in a freed buffer", statement: "chacha20XorSpans(bytesNewWithZeros(64), outputAt: 0, key: bytesNewWithZeros(32), keyAt: 0, keyCount: 32, nonce: bytesNewWithZeros(12), nonceAt: 0, nonceCount: 12, counter: 1, data: bufferFreedBytes(), dataAt: 0, dataCount: 40)", routine: "collectionData"))
+	reads.push(FreedRead.make("a ChaCha20 key in a freed buffer", statement: "chacha20XorSpans(bytesNewWithZeros(64), outputAt: 0, key: bufferFreedOf(32), keyAt: 0, keyCount: 32, nonce: bytesNewWithZeros(12), nonceAt: 0, nonceCount: 12, counter: 1, data: bytesNewWithZeros(40), dataAt: 0, dataCount: 40)", routine: "collectionData"))
+	reads.push(FreedRead.make("a ChaCha20 range in a freed buffer", statement: "chacha20XorRangeSpans(bufferFreedBytes(), from: 0, until: 40, key: bytesNewWithZeros(32), keyAt: 0, keyCount: 32, nonce: bytesNewWithZeros(12), nonceAt: 0, nonceCount: 12, counter: 1)", routine: "collectionData"))
+	reads.push(FreedRead.make("AES-CTR blocks in a freed buffer", statement: "aesCtrXor(bufferFreedBytes(), bufferAt: 0, schedule: bytesNewWithZeros(352), counterBlock: bytesNewWithZeros(16), counterOffset: 0, blocks: 1)", routine: "collectionData"))
+	reads.push(FreedRead.make("an AES-GCM schedule in a freed buffer", statement: "aesGcmInitSpans(bytesNewWithZeros(432), schedule: bufferFreedOf(352), scheduleAt: 0, scheduleCount: 352)", routine: "collectionData"))
+	reads.push(FreedRead.make("AES-GCM plain text in a freed buffer", statement: "aesGcmSealSpans(bytesNewWithZeros(56), outputAt: 0, keyBlock: bytesNewWithZeros(432), nonce: bytesNewWithZeros(12), nonceAt: 0, nonceCount: 12, additionalData: bytesNewWithZeros(0), additionalAt: 0, additionalCount: 0, plaintext: bufferFreedBytes(), plaintextAt: 0, plaintextCount: 40)", routine: "collectionData"))
+	reads.push(FreedRead.make("a socket send from a freed buffer", statement: "_ = socketSendFrom(alloc(64), buffer: bufferFreedBytes(), at: 0, count: 8, errorAddress: error)", routine: "collectionData"))
+	reads.push(FreedRead.make("a pair send from a freed first buffer", statement: "_ = socketSendPair(alloc(64), first: bufferFreedBytes(), at: 0, second: liveBytes, errorAddress: error)", routine: "collectionData"))
+	reads.push(FreedRead.make("a pair send from a freed second buffer", statement: "_ = socketSendPair(alloc(64), first: liveBytes, at: 0, second: bufferFreedBytes(), errorAddress: error)", routine: "collectionData"))
+	reads.push(FreedRead.make("a datagram from a freed buffer", statement: "_ = socketSendTo(alloc(64), buffer: bufferFreedBytes(), at: 0, count: 8, address: bytesNewWithZeros(4), port: 1, errorAddress: error)", routine: "collectionData"))
+	reads.push(FreedRead.make("a datagram to an address in a freed buffer", statement: "_ = socketSendTo(alloc(64), buffer: liveBytes, at: 0, count: 8, address: bufferFreedOf(4), port: 1, errorAddress: error)", routine: "collectionData"))
+	reads.push(FreedRead.make("a send that does not wait from a freed buffer", statement: "_ = socketTrySend(alloc(64), buffer: bufferFreedBytes(), at: 0, count: 8, errorAddress: error)", routine: "collectionData"))
+	reads.push(FreedRead.make("an environment block in a freed buffer", statement: "_ = environmentIsWhole(bufferFreedBytes())", routine: "collectionData"))
+	reads.push(FreedRead.make("an argument blob in a freed buffer", statement: "_ = spawnRefusal(bufferFreedBytes(), argc: 1, cwd: \"\", env: 0, envInherit: 1, stdinKind: 0, stdinData: \"\", stdoutKind: 0, stdoutData: \"\", stderrKind: 0, stderrData: \"\", flags: 0, stdinLength: 0)", routine: "collectionData"))
+	reads.push(FreedRead.make("an argument in a freed buffer", statement: "_ = argumentAt(bufferFreedStrings(), index: 0)", routine: "collectionData"))
+	reads.push(FreedRead.make("the arguments of a run in a freed buffer", statement: "_ = holdsNul(\"x\", arguments: bufferFreedStrings(), directory: \"y\")", routine: "collectionData"))
+	reads.push(FreedRead.make("trust roots made from a freed buffer", statement: "_ = rootsBuild(bufferFreedBytes(), failure: 0)", routine: "collectionData"))
+	reads.push(FreedRead.make("a trust root subject in a freed buffer", statement: "findRootOfFreedSubject()", routine: "collectionData"))
+	return reads
+end 'freedReads'
+
+// freedSources makes the texts and the byte arrays that have been freed.
+let freedSources = "function freeArray(array Count)\n\tlet buffer = __Raw.loadWord(array, offset: arrayDataOffset)\n\tif buffer != noBox and not heldInBox(array, buffer: buffer) then free(buffer)\n\tfree(array)\nend 'freeArray'\n\nfunction freedTextOf(length Count) returns String\n\tlet room = alloc(length)\n\tfillBytes(room, count: length, value: 0x61)\n\tlet text = viewOf(room, length: length, ascii: false)\n\tfree(room)\n\treturn text\nend 'freedTextOf'\n\nfunction freedText() returns String\n\treturn freedTextOf(40)\nend 'freedText'\n\nfunction freedBytes() returns Count\n\tlet bytes = bytesNewWith(40)\n\tbytesFill(bytes, count: 40, value: 0x61)\n\tfreeArray(bytes)\n\treturn bytes\nend 'freedBytes'\n\nfunction bytesNewWithZeros(length Count) returns Count\n\tlet bytes = bytesNewWith(length)\n\tbytesFill(bytes, count: length, value: 0)\n\treturn bytes\nend 'bytesNewWithZeros'\n\nfunction bufferFreedOf(length Count) returns Count\n\tlet bytes = bytesNew()\n\tbytesReserve(bytes, count: __Raw.wrappingAdd(length, right: 24))\n\tbytesFill(bytes, count: length, value: 0x61)\n\tfree(collectionData(bytes))\n\treturn bytes\nend 'bufferFreedOf'\n\nfunction bufferFreedBytes() returns Count\n\treturn bufferFreedOf(40)\nend 'bufferFreedBytes'\n\nfunction bufferFreedWords() returns Count\n\tlet array = arrayNew()\n\tarrayReserve(array, count: 8)\n\tarrayFill(array, count: 4, word: 0x61)\n\tfree(collectionData(array))\n\treturn array\nend 'bufferFreedWords'\n\nfunction bufferFreedStrings() returns Count\n\tlet array = arrayNew()\n\tstringsReserve(array, count: 4)\n\tstringsFill(array, count: 2)\n\tfree(collectionData(array))\n\treturn array\nend 'bufferFreedStrings'\n\nfunction freedArray() returns Count\n\tlet array = arrayNewWith(4, elementBytes: wordBytes)\n\tarrayFill(array, count: 4, word: 0x61)\n\tfreeArray(array)\n\treturn array\nend 'freedArray'\n\nfunction freedFrozen() returns Count\n\tlet box = frozenFreeze(7)\n\t__Raw.storeWord(box, offset: frozenCountOffset, value: 0)\n\tfree(box)\n\treturn box\nend 'freedFrozen'\n\n// findRootOfFreedSubject loads one certificate of an empty subject and looks a freed subject up.\nfunction findRootOfFreedSubject()\n\tlet der = bytesNew()\n\tbytesAppendWord(der, word: 15, width: 8, bigEndian: false)\n\tfor byte in [0x30, 0x0D, 0x30, 0x0B, 0x02, 0x01, 0x01, 0x30, 0x00, 0x30, 0x00, 0x30, 0x00, 0x30, 0x00] 'bytes'\n\t\tbytesFill(der, count: 1, value: byte as Byte)\n\tend 'bytes'\n\t_ = systemRootsLoad(der, failure: 0)\n\t_ = systemRootsFind(bytesNew(), subject: bufferFreedOf(2))\nend 'findRootOfFreedSubject'\n"
+
+let freedReadHead = "function main() returns ExitCode\n\tlet args = CommandLine.args()\n\tlet which = try args.get(1) otherwise panic(\"no case\")\n\tlet path = try args.get(2) otherwise panic(\"no path\")\n\tlet live = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n\tlet liveBytes = bytesNewWith(40)\n\tbytesFill(liveBytes, count: 40, value: 0x61)\n\tlet error = __Raw.frameBuffer(16)\n"
+
+let freedReadTail = "\twriteText(__Raw.stdoutAddress(), text: \"ran past the read\")\n\treturn 0\nend 'main'\n"
+
+// freedReadSource is one program that runs the read its first argument names; its second is a path it may write.
+function freedReadSource(reads FreedReads) returns String
+	var source = freedReadHead.clone()
+	for read in reads 'cases'
+		source = "{source}\tif which == \"{read.name}\" then {read.statement}\n"
+	end 'cases'
+	return "{source}{freedReadTail}\n{freedSources}"
+end 'freedReadSource'
+
+// sanitizedProbe builds source as a test of the runtime with --sanitize where sanitizes says, in a directory of its own.
+function sanitizedProbe(name String, source String, sanitizes bool) returns TestDirectory
+	var made = TestDirectory.make("sanitizeheap", of: "{name}-{sanitizes}")
+	var switches = ast.RuntimeSwitches.none()
+	switches.sanitizes = sanitizes
+	_ = switchedProbe(made, name: name, source: source, switches: switches, what: "sanitize heap")
+	return made
+end 'sanitizedProbe'
+
+// probeOf runs the probe name built in made with arguments, and then a path in made that it may write.
+function probeOf(made TestDirectory, name String, arguments StringArray) returns ProgramOutput
+	var given = arguments.clone()
+	given.push(FilePath.joinedSpelling(made.path, name: probeFileName))
+	return ranProgram(stagedExecutable(made.path, name: name, target: hostTarget()), environment: StringArray.create(0), arguments: given, what: "sanitize heap: {name}")
+end 'probeOf'
+
+let probeFileName = "written"
+
+test 'each routine of the runtime that reads a range for the program reports a freed one at its own site'
+	let reads = freedReads()
+	var made = sanitizedProbe("freed-reads", source: freedReadSource(reads), sanitizes: true)
+	var wrong = ""
+	for read in reads 'cases'
+		var arguments = StringArray.create(0)
+		arguments.push(read.name.clone())
+		let out = probeOf(made, name: "freed-reads", arguments: arguments)
+		let start = "sanitizer: use after free at rt.{read.routine}: a read of a freed "
+		if target.exitCodeOf(out.status) != backend.sanitizerExitCode or not out.stderr.startsWith(start) or not out.stderr.contains(freedSection) 'other'
+			wrong = "{wrong}{read.name}: exit {target.exitCodeOf(out.status)}, {out.stdout}{firstLine(out.stderr)}\n"
+		end 'other'
+	end 'cases'
+	made.ended()
+	if not wrong.isEmpty() then panic("sanitize heap: these reads of freed memory are not reported at their routines:\n{wrong}")
+end 'each routine of the runtime that reads a range for the program reports a freed one at its own site'
+
+let freedSection = "freed at (diag_base=0x"
+
+function firstLine(text String) returns String
+	for line in text.lines() 'first'
+		return line.clone()
+	end 'first'
+	return ""
+end 'firstLine'
+
+// liveReadSource runs the routines of freedReads over live text and arrays full of the poison's byte.
+let liveReadSource = "function freeArray(array Count)\n\tlet buffer = __Raw.loadWord(array, offset: arrayDataOffset)\n\tif buffer != noBox and not heldInBox(array, buffer: buffer) then free(buffer)\n\tfree(array)\nend 'freeArray'\n\nfunction main() returns ExitCode\n\tlet args = CommandLine.args()\n\tlet path = try args.get(1) otherwise panic(\"no path\")\n\tlet room = alloc(100)\n\tfillBytes(room, count: 100, value: 0x3F)\n\tlet text = viewOf(room, length: 100, ascii: false)\n\tlet short = viewOf(room, length: 40, ascii: false)\n\tlet marks = \"????????????????????????????????????????\"\n\tlet error = __Raw.frameBuffer(16)\n\tsay(stringLength(concat(short, right: short)))\n\tsay(stringLength(concat(text, right: text)))\n\tsay(stringLength(\"<\{short\}>\"))\n\tsayWhether(streq(short, right: marks))\n\tsayWhether(streq(marks, right: short))\n\tsay(charCompare(short, right: marks))\n\tsay(charCodepoint(short))\n\tsayWhether(hashStringBytes(short, at: 0, count: 40, seed: 7) == hashStringBytes(marks, at: 0, count: 40, seed: 7))\n\tsay(stringFind(text, needle: \"??\", from: 3))\n\tsay(stringFind(marks, needle: short, from: 0))\n\tsay(stringCount(short))\n\tsay(stringCodePointAt(short, bytePos: 3))\n\tsay(stringCodePointNext(short, bytePos: 3))\n\tsay(stringCodePointCount(short))\n\tsayWhether(stringIsAscii(short))\n\tsayWhether(stringSingleByteGraphemes(short))\n\tsay(stringLength(stringMapCase(short, upper: true)))\n\tsay(stringLength(formatQuoted(short, single: false, width: 0)))\n\tsay(stringLength(stringFromCString(stringCStr(short))))\n\tsay(stringByteAt(short, index: 3) as Count)\n\tsay(stringLength(stringView(text, from: 4, length: 5)))\n\t#if os(Windows)\n\t\tsayWhether(not pathBytesAllowed(__Raw.stringBytes(short), length: 40))\n\t#else\n\t\tsayWhether(pathBytesAllowed(__Raw.stringBytes(short), length: 40))\n\t#endif\n\tlet cpath = cPathOf(short)\n\tsay(__Raw.loadByte(cpath, offset: 39) as Count)\n\tfreeUncounted(cpath)\n\tlet bytes = bytesNewWith(40)\n\tbytesFill(bytes, count: 40, value: 0x3F)\n\tbytesAppend(bytes, other: bytes)\n\tbytesInsert(bytes, index: 0, value: 0x3F)\n\tsay(bytesRemove(bytes, index: 0) as Count)\n\tsay(bytesLength(bytes))\n\tbytesReserve(bytes, count: 8)\n\tsayWhether(arrayCapacity(bytes) >= 80)\n\tsayWhether(bytesReadWord(bytes, at: 0, width: 8, bigEndian: false, errorAddress: error) == poisonedWord)\n\tbytesWriteWord(bytes, at: 0, word: poisonedWord, width: 8)\n\tlet other = bytesNew()\n\tarrayAppendSpan(other, other: bytes, start: 0, count: 4, elementBytes: 1)\n\tsay(bytesLength(other))\n\tsay(stringLength(bytesToStringSpan(bytes, at: 0, count: 5)))\n\tsayWhether(hashBytes(bytes, at: 0, count: 40, seed: 7) == hashStringBytes(short, at: 0, count: 40, seed: 7))\n\tlet state = bytesNewWith(32)\n\tbytesFill(state, count: 32, value: 0x3F)\n\tsha256Blocks(state, data: bytes, dataAt: 0, blocks: 1)\n\tsayWhether(bytesGet(state, index: 0) == 0x3F)\n\twrite(0, text: short)\n\tosWriteStandard(0, bytes: other)\n\twrite(0, text: \" \")\n\tosWriteTextMode(path, content: text, executable: false, errorAddress: error)\n\tsay(stringLength(osReadText(path, errorAddress: error)))\n\tosWriteBinaryModeSpan(path, content: bytes, at: 4, count: 60, executable: false, errorAddress: error)\n\tsay(stringLength(osReadText(path, errorAddress: error)))\n\tlet name = bytesNew()\n\tbytesAppendStr(name, text: path)\n\tlet file = fileOpen(name, how: openToWrite, errorAddress: error)\n\tsay(fileWrite(file, buffer: bytes, errorAddress: error))\n\tfileClose(file, errorAddress: error)\n\tlet none = bytesNew()\n\tsay(stringLength(bytesToStringSpan(none, at: 0, count: 0)))\n\tlet marked = bytesNewWith(100)\n\tbytesFill(marked, count: 63, value: 0x3F)\n\tsay(bytesGet(marked, index: 62) as Count)\n\tfreeArray(marked)\n\tfreeArray(none)\n\tfreeArray(name)\n\tfreeArray(state)\n\tfreeArray(other)\n\tfreeArray(bytes)\n\tfree(room)\n\treturn 0\nend 'main'\n\nfunction say(n Count)\n\twriteText(__Raw.stdoutAddress(), text: itoa(n, unsigned: true))\n\twriteText(__Raw.stdoutAddress(), text: \" \")\nend 'say'\n\nfunction sayWhether(it bool)\n\tsay(1 if it else 0)\nend 'sayWhether'\n"
+
+// livePrinted is what liveReadSource prints: the figures of the calls, and the text and the array it writes to the console.
+let livePrinted = "80 200 42 1 1 1 63 1 4 1 40 63 5 40 1 1 40 42 40 63 5 1 63 63 80 1 1 4 5 1 0 ???????????????????????????????????????????? 100 60 80 0 63 "
+
+test 'the routines that read a range report nothing over live text full of the poison, and give what a plain build gives'
+	var none = StringArray.create(0)
+	for sanitizes in [false, true] 'builds'
+		var made = sanitizedProbe("live-reads", source: liveReadSource, sanitizes: sanitizes)
+		let out = probeOf(made, name: "live-reads", arguments: none)
+		made.ended()
+		expectClean(out, name: "reads of live text, sanitized {sanitizes}", printed: livePrinted)
+	end 'builds'
+end 'the routines that read a range report nothing over live text full of the poison, and give what a plain build gives'
+
+// livePanicSource panics with a live message full of the poison's byte.
+let livePanicSource = "function main() returns ExitCode\n\tlet room = alloc(40)\n\tfillBytes(room, count: 40, value: 0x3F)\n\tpanicWith(viewOf(room, length: 40, ascii: false))\n\treturn 0\nend 'main'\n"
+
+test 'a panic with a live message full of the poison is the panic, not a report'
+	let out = probeRun("live-panic", source: livePanicSource, sanitizes: true, options: "")
+	if target.exitCodeOf(out.status) != backend.fatalExitCode or not out.stderr.startsWith("panic: ????") then panic("sanitize heap: a panic with a live message of the poison ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+end 'a panic with a live message full of the poison is the panic, not a report'
+
+// twiceFreedStringSource frees the bytes of a String twice, which the free log quotes at each.
+let twiceFreedStringSource = "function main() returns ExitCode\n\tlet bytes = alloc(40)\n\tfillBytes(bytes, count: 40, value: 0x61)\n\tlet word = __Raw.stringSecondWord(viewOf(bytes, length: 40, ascii: false))\n\tsanitizeFreeString(bytes, word: word)\n\tsanitizeFreeString(bytes, word: word)\n\treturn 0\nend 'main'\n"
+
+test 'a String freed twice with the free log on is a double free, though the log reads its freed bytes'
+	let out = probeRun("twice-freed-string", source: twiceFreedStringSource, sanitizes: true, options: freeLogOption)
+	if target.exitCodeOf(out.status) != backend.sanitizerExitCode or not out.stderr.contains("\nsanitizer: double free at rt.free: ") then panic("sanitize heap: a String freed twice with the free log on ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+end 'a String freed twice with the free log on is a double free, though the log reads its freed bytes'

@@ -383,6 +383,118 @@ function testSpillCallInLoop(mutates p ast.Project)
 	_ = runSpilledLoop(p, label: "callkept", shape: kept, spills: 1, reloads: 1, hotSpills: 0, hotReloads: 1, restores: 0)
 end 'testSpillCallInLoop'
 
+// DoorShape is a counted loop whose body makes two tests, each of which may leave for a cold block that calls with words
+// arguments and comes back, as a check of --sanitize does at its door. The updates of the accumulators after the first
+// early ones stand between the two tests, and each cold block reads held values of its own, made before the loop, and the
+// first reads accumulators.
+type DoorShape
+	var accs as Count
+	var words as Count
+	var early as Count
+	var reads as Count
+	var held as Count
+
+	static function make(accs Count, words Count, early Count, reads Count, held Count) returns DoorShape
+		return DoorShape{accs: accs, words: words, early: early, reads: reads, held: held}
+	end 'make'
+end 'DoorShape'
+
+// mirDoorLoop's blocks are the entry, the loop's header, the body up to the first test, between the tests, the latch,
+// the exit and the two cold blocks.
+function mirDoorLoop(symbol String, shape DoorShape) returns MirFunction
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
+	let header = 1 as MBlockID
+	let between = 3 as MBlockID
+	let latch = 4 as MBlockID
+	let exit = 5 as MBlockID
+	let coldFirst = 6 as MBlockID
+	let coldSecond = 7 as MBlockID
+	var first = MRegList.create(0)
+	var second = MRegList.create(0)
+	for _ in 0 upto shape.held 'held'
+		first.push(mirValue(fn, n: coldUseValue))
+		second.push(mirValue(fn, n: coldUseValue))
+	end 'held'
+	let bound = mirValue(fn, n: spillIterations as FullRangeInt)
+	var args = MRegList.create(0)
+	args.push(mirConst(fn, value: 0))
+	for j in 0 upto shape.accs 'start'
+		args.push(mirValue(fn, n: accStart(j)))
+	end 'start'
+	let head = CountedEntry.enter(fn, target: header, args: args)
+	let i = head.counter
+	mirSplitOnReg(fn, value: i, bound: bound, cond: MCond.greaterEqual, target: exit, other: 2 as MBlockID)
+	let bit = mirDef(fn, form: chooseAndRegImm(coldEvery), b: i, c: noMReg, imm: coldEvery as FullRangeInt)
+	mirSplitOnImm(fn, value: bit, imm: 0, cond: MCond.notEqual, target: coldFirst, other: between)
+	var current = head.accs.clone()
+	for j in 0 upto shape.accs 'update'
+		if j == shape.early then mirSplitOnImm(fn, value: bit, imm: 0, cond: MCond.notEqual, target: coldSecond, other: latch)
+		let next = nextAcc(j, accs: shape.accs)
+		let half = mirSar(fn, src: try current.get(next) otherwise panic("current: index out of range"))
+		let sum = mirAdd(fn, left: try current.get(j) otherwise panic("current: index out of range"), right: half)
+		try current.set(j, value: sum) otherwise panic("current: index out of range")
+	end 'update'
+	let step = mirAddImm(fn, left: i, imm: 1)
+	mirJump(fn, target: header, args: mirListFrom(MRegList from [step], rest: current, start: 0))
+	_ = fn.startBlock()
+	var total = mirConst(fn, value: 0)
+	for j in 0 upto shape.accs 'sum'
+		total = mirAdd(fn, left: total, right: try head.accs.get(j) otherwise panic("accs: index out of range"))
+	end 'sum'
+	mirReturnMasked(fn, value: total)
+	for j in 0 upto shape.reads 'reads'
+		let acc = try head.accs.get(j) otherwise panic("accs: index out of range")
+		first.push(acc)
+		second.push(acc)
+	end 'reads'
+	mirDoorBlock(fn, at: coldFirst, read: first, words: shape.words, back: between)
+	mirDoorBlock(fn, at: coldSecond, read: second, words: shape.words, back: latch)
+	fn.endBlock()
+	return fn
+end 'mirDoorLoop'
+
+function mirDoorBlock(mutates fn MirFunction, at MBlockID, read MRegList, words Count, back MBlockID)
+	_ = fn.startBlock()
+	fn.blockAt(at as Count).likelihood = Likelihood.cold
+	var sum = try read.get(0) otherwise panic("read: index out of range")
+	for j in 1 upto read.count() 'reads'
+		sum = mirAdd(fn, left: sum, right: read.get(j))
+	end 'reads'
+	var args = 0 as RegMask
+	for w in 0 upto words 'words'
+		let v = mirAddImm(fn, left: sum, imm: 1)
+		mirCopyIn(fn, dst: x64InternalArg(w), src: v)
+		args = args or backend.regMaskOf(backend.x64InternalArg(w))
+	end 'words'
+	let callee = fn.addSymbol(mirDoubleSymbol, addend: 0)
+	fn.emit(newCall(X64Form.callRel32, a: noMReg, ref: MRef.symbol, aux: callee, argRegs: args))
+	mirJump(fn, target: back, args: MRegList.create(0))
+end 'mirDoorBlock'
+
+// runDoorLoop spills a door shape, holds it to the pressure of its convention, and runs it: the calls leave its
+// accumulators as they were.
+function runDoorLoop(mutates p ast.Project, label String, shape DoorShape, keepsNothing bool)
+	let entry = addFunction(p, name: "main", errTy: ast.noType)
+	var fn = mirDoorLoop(ast.funcLinkName(p, fid: entry), shape: shape)
+	var convs = Conventions.make(ast.Target.windowsX64())
+	if keepsNothing then convs = Conventions.keeping(ast.Target.windowsX64(), calleeSaved: 0)
+	_ = spillUnder(label, fn: fn, convs: convs, rule: HotLoops.spill)
+	expectFits(label, fn: fn, convs: convs)
+	var a = accStarts(shape.accs)
+	for _ in 0 upto spillIterations 'iterations'
+		mixRound(a)
+	end 'iterations'
+	runSpilledMir(p, fns: [fn, mirDouble()], entry: entry, name: "minimaxon_spill_{label}.exe", expectedCode: exitOf(sumFrom(0, a: a)))
+end 'runDoorLoop'
+
+// A cold block that comes back restores what it moved out only past the registers its own call has fixed. The held values
+// of the last shape leave an addition no register but the one its second operand dies in.
+function testSpillCheckedLoop(mutates p ast.Project)
+	runDoorLoop(p, label: "checks", shape: DoorShape.make(9, words: 1, early: 3, reads: 2, held: 0), keepsNothing: false)
+	runDoorLoop(p, label: "checkskept", shape: DoorShape.make(9, words: 3, early: 0, reads: 1, held: 0), keepsNothing: true)
+	runDoorLoop(p, label: "checksheld", shape: DoorShape.make(3, words: 1, early: 2, reads: 2, held: 3), keepsNothing: true)
+end 'testSpillCheckedLoop'
+
 function testSpillRefusal(mutates p ast.Project)
 	// Sixteen accumulators, the counter and the bound are eighteen, and the half makes nineteen at the worst point,
 	// five over x64's fourteen. An accumulator in memory still needs a register where it is read and where it is
@@ -800,6 +912,7 @@ test 'spilling'
 	testSpillIdleAcrossLoop(p)
 	testSpillColdUse(p)
 	testSpillCallInLoop(p)
+	testSpillCheckedLoop(p)
 	testSpillRefusal(p)
 	testSpillNested(p)
 	testSpillValueInTwoSlots(p)

@@ -51,6 +51,12 @@ let ownerLeaves = -1 as FullRangeInt
 
 let lastOwner = 1 as Imm32
 
+// What a freed box starts with in a build given --sanitize, whose free doors fill the box with runtime/heap.maxon's
+// poisonedByte, as a word and as a byte.
+let freedWord = 0x0101010101010101 * (poisonByte as FullRangeInt)
+
+let freedByte = poisonByte as Imm32
+
 export enum RoutineKind
 	dropRoutine = 0
 	copyRoutine = 1
@@ -339,6 +345,97 @@ function emitRoutines(p ast.Project, mutates ms ast.ModuleState, routines TypeRo
 	return u
 end 'emitRoutines'
 
+// ReadAhead is what a routine is about to read of the box whose address its frame holds at slot: the box itself, or the
+// buffer whose address the box holds at offset.
+union ReadAhead
+	box(slot Imm32)
+	buffer(slot Imm32, offset Imm32)
+end 'ReadAhead'
+
+// FirstRead is how much of what a routine reads ahead its test compares: the first word, or of a buffer of bytes, which may
+// hold less than a word, the first byte.
+enum FirstRead
+	word
+	byte
+end 'FirstRead'
+
+// testFreed writes, in a routine of a build given --sanitize, the test of what the routine is about to read, before it
+// reads any of it: a freed box holds the fill from its start, so only where the start holds it is the read door asked
+// (runtime/sanitize.maxon's sanitizeRead), which reports a freed box by the routine's name and returns for a live one.
+// The door and the test leave no register as it was, so what the routine holds then is in its frame. After it the work
+// register holds the box's address again, which every path to the routine's reads leaves there.
+function testFreed(mutates u CodeUnit, a ast.TargetArch, sanitizes bool, ahead ReadAhead, first FirstRead)
+	if not sanitizes then return
+	let live = u.asm.newLabel()
+	loadAhead(u, a: a, into: rSecond, ahead: ahead)
+	match first 'width'
+		word then branchUnlessFreedWord(u, a: a, at: rSecond, label: live)
+		byte then branchUnlessFreedByte(u, a: a, at: rSecond, label: live)
+	end 'width'
+	// The third argument's register may be the work register, so the site is read out of it first.
+	RoutineOp.address(rWork, symbol: u.routineSite()).emit(u, a: a)
+	RoutineOp.load(rArg, base: rWork, disp: stringBytesOffset).emit(u, a: a)
+	RoutineOp.load(rArgWord, base: rWork, disp: stringWordOffset).emit(u, a: a)
+	loadAhead(u, a: a, into: rArgThird, ahead: ahead)
+	RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtSanitizeRead)).emit(u, a: a)
+	RoutineOp.bind(live).emit(u, a: a)
+	RoutineOp.load(rWork, base: rFrame, disp: aheadSlot(ahead)).emit(u, a: a)
+end 'testFreed'
+
+// branchUnlessFreedWord goes to label unless the word at the address in at is that of a freed box.
+function branchUnlessFreedWord(mutates u CodeUnit, a ast.TargetArch, at RoutineReg, label LabelID)
+	RoutineOp.load(rThird, base: at, disp: 0).emit(u, a: a)
+	RoutineOp.moveImm(rWork, imm: freedWord).emit(u, a: a)
+	RoutineOp.branchCompare(MCond.notEqual, left: rThird, right: rWork, label: label).emit(u, a: a)
+end 'branchUnlessFreedWord'
+
+// branchUnlessFreedByte is branchUnlessFreedWord of one byte.
+function branchUnlessFreedByte(mutates u CodeUnit, a ast.TargetArch, at RoutineReg, label LabelID)
+	RoutineOp.loadByte(rThird, base: at).emit(u, a: a)
+	RoutineOp.branchCompareImm(MCond.notEqual, left: rThird, imm: freedByte, label: label).emit(u, a: a)
+end 'branchUnlessFreedByte'
+
+// loadAhead loads into into the address of what ahead names.
+function loadAhead(mutates u CodeUnit, a ast.TargetArch, into RoutineReg, ahead ReadAhead)
+	RoutineOp.load(into, base: rFrame, disp: aheadSlot(ahead)).emit(u, a: a)
+	match ahead 'what'
+		box(_) then return
+		buffer(_, offset) then RoutineOp.load(into, base: into, disp: offset).emit(u, a: a)
+	end 'what'
+end 'loadAhead'
+
+// aheadSlot is where the frame holds the address of the box of ahead.
+function aheadSlot(ahead ReadAhead) returns Imm32
+	return match ahead 'from'
+		box(slot) gives slot
+		buffer(slot, _) gives slot
+	end 'from'
+end 'aheadSlot'
+
+// testArgumentFreed is testFreed of the box that the routine's argument is, before its first read of it.
+function testArgumentFreed(mutates u CodeUnit, a ast.TargetArch, sanitizes bool)
+	testFreed(u, a: a, sanitizes: sanitizes, ahead: ReadAhead.box(routineArg), first: FirstRead.word)
+end 'testArgumentFreed'
+
+// testFreedUnlessNone is testFreed in a routine of a build given --sanitize, passed by where count holds 0: the routine
+// then reads nothing of what ahead names.
+function testFreedUnlessNone(mutates u CodeUnit, a ast.TargetArch, count RoutineReg, ahead ReadAhead, first FirstRead)
+	let none = u.asm.newLabel()
+	RoutineOp.branchTest(MCond.equal, left: count, right: count, label: none).emit(u, a: a)
+	testFreed(u, a: a, sanitizes: true, ahead: ahead, first: first)
+	RoutineOp.bind(none).emit(u, a: a)
+end 'testFreedUnlessNone'
+
+// testElementsFreed is testFreed of the buffer of the array box that the routine's argument is, where the box's length says
+// that it holds an element, which the routine reads. It follows testArgumentFreed, which leaves the box in the work
+// register for the path past an empty array.
+function testElementsFreed(mutates u CodeUnit, a ast.TargetArch, sanitizes bool, first FirstRead)
+	if not sanitizes then return
+	RoutineOp.load(rSecond, base: rFrame, disp: routineArg).emit(u, a: a)
+	RoutineOp.load(rThird, base: rSecond, disp: arrayLengthOffset).emit(u, a: a)
+	testFreedUnlessNone(u, a: a, count: rThird, ahead: ReadAhead.buffer(routineArg, offset: arrayDataOffset), first: first)
+end 'testElementsFreed'
+
 // routineCall calls the routine of a type with the value in the work register, and leaves a copy's result there. A routine that has
 // not been asked for yet is queued.
 function routineCall(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, kind RoutineKind, ty ast.TypeID)
@@ -541,7 +638,7 @@ function emitDrop(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates m
 	match shape 'shape'
 		stringValue then dropString(u, a: a, checks: p.checksStrings, sanitizes: p.switches.sanitizes)
 		cstring then dropNothing(u, a: a)
-		nativeRecord then dropNativeRecord(u, a: a, entry: ir.nativeDropEntry(ir.recordNativeDrop(ms.types, reads: p.types, t: ty)))
+		nativeRecord then dropNativeRecord(u, a: a, sanitizes: p.switches.sanitizes, entry: ir.nativeDropEntry(ir.recordNativeDrop(ms.types, reads: p.types, t: ty)))
 		record then dropRecord(u, a: a, p: p, ms: ms, ty: ty)
 		boxedUnion then dropUnion(u, a: a, p: p, ms: ms, ty: ty)
 		nullUnion then panic("routines: a union held in the null form is dropped as its payload (RoutineSet.symbol)")
@@ -549,7 +646,7 @@ function emitDrop(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates m
 		array then dropArrayByElement(u, a: a, p: p, ms: ms, ty: ty)
 		groups then dropArray(u, a: a, p: p, ms: ms, ty: ty)
 		closure then dropClosure(u, a: a, p: p)
-		interfaceValue then dropInterfaceValue(u, a: a)
+		interfaceValue then dropInterfaceValue(u, a: a, sanitizes: p.switches.sanitizes)
 		frozen then dropFrozen(u, a: a, p: p, ms: ms, ty: ty)
 		serviceRecord then dropServiceRecord(u, a: a, p: p, ms: ms, ty: ty)
 		cursor or
@@ -751,7 +848,7 @@ end 'keepPartWord'
 // dropArrayByElement drops an array by how its buffer keeps an element: a buffer of bytes holds nothing to drop.
 function dropArrayByElement(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	match elementWay(p, ms: ms, ty: ty) 'way'
-		heldPacked then dropBytes(u, a: a)
+		heldPacked then dropBytes(u, a: a, sanitizes: p.switches.sanitizes)
 		heldInline(_) then dropArray(u, a: a, p: p, ms: ms, ty: ty)
 		heldString or
 		heldWord or
@@ -766,7 +863,7 @@ end 'dropArrayByElement'
 function copyArrayByElement(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let bytes = ir.plainElementBytes(ms.types, reads: p.types, b: p.builtins, t: elementType(ms.types, reads: p.types, array: ty))
 	if bytes > 0 'plain'
-		copyPlain(u, a: a, elementBytes: bytes)
+		copyPlain(u, a: a, sanitizes: p.switches.sanitizes, elementBytes: bytes)
 		return
 	end 'plain'
 	copyArray(u, a: a, p: p, ms: ms, ty: ty)
@@ -804,6 +901,8 @@ function settlePromise(mutates u CodeUnit, a ast.TargetArch, p ast.Project, muta
 	let result = ast.promiseResult(ms.types, reads: p.types, t: ty)
 	let errTy = ast.promiseError(ms.types, reads: p.types, t: ty)
 	let managed = ast.holdsManaged(ms.types, reads: p.types, t: result)
+	// A String's box is made whether or not the function threw, so it is dropped before the two ways part.
+	let boxed = ast.heldAsString(ms.types, reads: p.types, t: result)
 	routinePrologue(u, a: a, locals: 2)
 	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
 	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncDropWait)
@@ -816,6 +915,7 @@ function settlePromise(mutates u CodeUnit, a ast.TargetArch, p ast.Project, muta
 		RoutineOp.store(rFrame, disp: routineLocal0, src: rWork).emit(u, a: a)
 		RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
 		callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncTake)
+		if boxed then dropResult(u, a: a, p: p, ms: ms, ty: result)
 		let returned = branchOnWordAt(u, a: a, reg: rSecond, base: rFrame, disp: routineLocal0, cond: MCond.equal)
 		if ir.errorOwned(ms.types, reads: p.types, t: errTy) 'unionError'
 			let errBox = ir.errorBoxType(ms, p: p, t: errTy)
@@ -824,19 +924,19 @@ function settlePromise(mutates u CodeUnit, a ast.TargetArch, p ast.Project, muta
 		end 'unionError'
 		RoutineOp.jump(done).emit(u, a: a)
 		RoutineOp.bind(returned).emit(u, a: a)
-		if managed then dropResult(u, a: a, p: p, ms: ms, ty: result)
+		if managed and not boxed then dropResult(u, a: a, p: p, ms: ms, ty: result)
 	end 'throws'
 	RoutineOp.bind(done).emit(u, a: a)
 	rEpilogue(u, a: a)
 end 'settlePromise'
 
 // dropDeferredReply is the drop of a Reply that no answer consumed, which fails its sender's await with
-// ReplyStopped.serviceStopped (rt.reply.drop, rt.reply.dropString for a String, whose await takes its words out of a box),
-// which does nothing for one whose sender dropped the reply, as it holds no cell.
+// ReplyStopped.serviceStopped (rt.reply.drop, rt.reply.dropString for a value held as a String, whose await takes its words
+// out of a box), which does nothing for one whose sender dropped the reply, as it holds no cell.
 function dropDeferredReply(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.ModuleState, ty ast.TypeID)
 	let done = beginNonEmpty(u, a: a, locals: 0)
 	let value = try ast.typeArgsOf(ms.types, reads: p.types, t: ty).get(0) otherwise panic("typeArgsOf: index out of range")
-	let entry = ir.Rt.rtReplyDropString if ast.typeKind(ms.types, reads: p.types, t: value) == ast.TypeKind.primString else ir.Rt.rtReplyDrop
+	let entry = ir.Rt.rtReplyDropString if ast.heldAsString(ms.types, reads: p.types, t: value) else ir.Rt.rtReplyDrop
 	callRuntimeWithWork(u, a: a, entry: entry)
 	RoutineOp.bind(done).emit(u, a: a)
 	rEpilogue(u, a: a)
@@ -1054,6 +1154,7 @@ end 'storeCopy'
 
 function dropRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let done = beginNonEmpty(u, a: a, locals: 0)
+	testArgumentFreed(u, a: a, sanitizes: p.switches.sanitizes)
 	if ir.staticErrorBox(ms.types, reads: p.types, box: ty) then branchOnStaticErrorBox(u, a: a, p: p, ms: ms, box: ty, label: done)
 	var offsets = project.CountList.create(0)
 	var types = ast.TypeIDList.create(0)
@@ -1111,8 +1212,9 @@ end 'jumpWithArguments'
 // last-owner drop of a __ManagedPages or a __ManagedHandle: the runtime's entry releases what the box still holds (it reads
 // the record's words, and finds nothing where a release left the first 0), and then the box is given back. Its fields are
 // words, which hold nothing else to drop.
-function dropNativeRecord(mutates u CodeUnit, a ast.TargetArch, entry ir.Rt)
+function dropNativeRecord(mutates u CodeUnit, a ast.TargetArch, sanitizes bool, entry ir.Rt)
 	let done = beginNonEmpty(u, a: a, locals: 0)
+	testArgumentFreed(u, a: a, sanitizes: sanitizes)
 	callRuntimeWithWork(u, a: a, entry: entry)
 	endDrop(u, a: a, done: done)
 end 'dropNativeRecord'
@@ -1130,6 +1232,7 @@ function copyBorrowingBox(mutates u CodeUnit, a ast.TargetArch, p ast.Project, m
 	var words = ir.viewWords
 	if ast.typeKind(ms.types, reads: p.types, t: ty) == ast.TypeKind.builtinCursor then words = ir.cursorWords(p, ms: ms, t: ty)
 	routinePrologue(u, a: a, locals: 1)
+	testArgumentFreed(u, a: a, sanitizes: p.switches.sanitizes)
 	allocateKept(u, a: a, p: p, ms: ms, bytes: ir.boxBytes(words, tagged: false), kind: ir.recordBoxKind, ty: ty)
 	for i in 0 upto words 'words'
 		copyWord(u, a: a, p: p, ms: ms, offset: ir.fieldOffset(i, tagged: false), ty: p.builtins.countTy)
@@ -1304,8 +1407,10 @@ end 'freeBuffer'
 // and its capacity the source's length of elementBytes each (rt.array.room), which it keeps in the local at headerDisp and
 // leaves in the work register. Its room is not zeroed: the routine writes every byte of it before it returns the box, and
 // nothing that drops reaches the box before then.
-function beginArrayCopy(mutates u CodeUnit, a ast.TargetArch, locals Count, elementBytes Count, headerDisp Imm32)
+function beginArrayCopy(mutates u CodeUnit, a ast.TargetArch, sanitizes bool, locals Count, elementBytes Count, headerDisp Imm32, first FirstRead)
 	routinePrologue(u, a: a, locals: locals)
+	testArgumentFreed(u, a: a, sanitizes: sanitizes)
+	testElementsFreed(u, a: a, sanitizes: sanitizes, first: first)
 	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
 	RoutineOp.load(rArg, base: rWork, disp: arrayLengthOffset).emit(u, a: a)
 	RoutineOp.moveImm(rArgWord, imm: try elementBytes as FullRangeInt otherwise panic("routines: an element past memory")).emit(u, a: a)
@@ -1325,8 +1430,10 @@ end 'endArrayCopy'
 // buffer and the header.
 function dropArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let done = beginNonEmpty(u, a: a, locals: 1)
+	testArgumentFreed(u, a: a, sanitizes: p.switches.sanitizes)
 	let columns = ArrayColumns.make(p, ms: ms, ty: ty)
 	if anyManagedColumn(ms.types, reads: p.types, columns: columns.types) 'managed'
+		testElementsFreed(u, a: a, sanitizes: p.switches.sanitizes, first: FirstRead.word)
 		let out = u.asm.newLabel()
 		let top = beginIndexLoop(u, a: a, indexDisp: routineLocal0, perLength: lengthWords(ms.types, reads: p.types, ty: ty, stride: columns.stride), out: out)
 		for j in 0 upto columns.types.count() 'columns'
@@ -1486,8 +1593,9 @@ end 'passBoxedValue'
 
 // dropInterfaceValue drops the value the box holds by the entry of its table that drops it, and frees the box. Every
 // interface type has this one routine, since the table knows the type of the value.
-function dropInterfaceValue(mutates u CodeUnit, a ast.TargetArch)
+function dropInterfaceValue(mutates u CodeUnit, a ast.TargetArch, sanitizes bool)
 	let done = beginNonEmpty(u, a: a, locals: 0)
+	testArgumentFreed(u, a: a, sanitizes: sanitizes)
 	RoutineOp.load(rSecond, base: rFrame, disp: routineArg).emit(u, a: a)
 	passBoxedValue(u, a: a, entry: tableDropEntry)
 	RoutineOp.callRegister(rWork).emit(u, a: a)
@@ -1498,6 +1606,7 @@ end 'dropInterfaceValue'
 // makes.
 function copyInterfaceValue(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.ModuleState)
 	routinePrologue(u, a: a, locals: 1)
+	testArgumentFreed(u, a: a, sanitizes: p.switches.sanitizes)
 	allocateKept(u, a: a, p: p, ms: ms, bytes: ifaceBoxBytes, kind: ir.interfaceValueBoxKind, ty: ast.noType)
 	RoutineOp.load(rSecond, base: rFrame, disp: routineArg).emit(u, a: a)
 	RoutineOp.load(rThird, base: rSecond, disp: imm32Of(ifaceTableOffset)).emit(u, a: a)
@@ -2133,6 +2242,7 @@ function dropResult(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 	let none = u.asm.newLabel()
 	RoutineOp.branchTest(MCond.equal, left: rWork, right: rWork, label: none).emit(u, a: a)
 	RoutineOp.store(rFrame, disp: routineLocal1, src: rWork).emit(u, a: a)
+	testFreed(u, a: a, sanitizes: p.switches.sanitizes, ahead: ReadAhead.box(routineLocal1), first: FirstRead.word)
 	dropValueAt(u, a: a, p: p, ms: ms, base: rWork, offset: 0, ty: ty)
 	RoutineOp.load(rWork, base: rFrame, disp: routineLocal1).emit(u, a: a)
 	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtFree)
@@ -2339,8 +2449,9 @@ function copyWords(mutates u CodeUnit, a ast.TargetArch)
 	routineReturn(u, a: a)
 end 'copyWords'
 
-function dropBytes(mutates u CodeUnit, a ast.TargetArch)
+function dropBytes(mutates u CodeUnit, a ast.TargetArch, sanitizes bool)
 	let done = beginNonEmpty(u, a: a, locals: 0)
+	testArgumentFreed(u, a: a, sanitizes: sanitizes)
 	freeBuffer(u, a: a)
 	endDrop(u, a: a, done: done)
 end 'dropBytes'
@@ -2359,6 +2470,7 @@ end 'copyWord'
 function copyRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, into bool)
 	let fields = ir.fieldsOf(ms.types, reads: p.types, owner: ty)
 	beginCopy(u, a: a, into: into)
+	if fields > 0 then testArgumentFreed(u, a: a, sanitizes: p.switches.sanitizes)
 	let shared = u.asm.newLabel()
 	let ofData = ir.staticErrorBox(ms.types, reads: p.types, box: ty)
 	if ofData then branchOnStaticErrorBox(u, a: a, p: p, ms: ms, box: ty, label: shared)
@@ -2442,6 +2554,7 @@ end 'copiesPayloads'
 function copyUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, into bool)
 	let done = u.asm.newLabel()
 	beginCopy(u, a: a, into: into)
+	testArgumentFreed(u, a: a, sanitizes: p.switches.sanitizes)
 	let cases = ir.casesOf(ms.types, reads: p.types, owner: ty)
 	for i in 0 upto cases 'cases'
 		let payload = ir.payloadsOf(ms.types, reads: p.types, owner: ty, caseIndex: i)
@@ -2535,7 +2648,7 @@ function copyArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 	let columns = ArrayColumns.make(p, ms: ms, ty: ty)
 	let perLength = lengthWords(ms.types, reads: p.types, ty: ty, stride: columns.stride)
 	let elementBytes = try perLength * wordBytes otherwise panic("routines: an element past memory")
-	beginArrayCopy(u, a: a, locals: 4, elementBytes: elementBytes, headerDisp: header)
+	beginArrayCopy(u, a: a, sanitizes: p.switches.sanitizes, locals: 4, elementBytes: elementBytes, headerDisp: header, first: FirstRead.word)
 	let top = beginIndexLoop(u, a: a, indexDisp: index, perLength: perLength, out: done)
 	for j in 0 upto columns.types.count() 'columns'
 		if copyForwards(u, p: p, ms: ms, ty: columns.types.get(j)) 'forwards'
@@ -2579,6 +2692,7 @@ function copyString(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.
 	routinePrologue(u, a: a, locals: 2)
 	RoutineOp.store(rFrame, disp: routineLocal0, src: rArgWord).emit(u, a: a)
 	skipUnlessWordHas(u, a: a, word: rArgWord, bits: RoutineKind.copyRoutine.stringBits(), done: shared)
+	testStringBytesFreed(u, a: a, sanitizes: p.switches.sanitizes)
 	if p.checksStrings then checkAsciiBit(u, a: a)
 	skipUnlessBits(u, a: a, bits: stringViewBit, done: owned)
 	RoutineOp.moveImm(rWork, imm: stringViewBit - stringOwnedBit).emit(u, a: a)
@@ -2602,6 +2716,15 @@ function copyString(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.
 	returnString(u, a: a, firstDisp: routineArg)
 end 'copyString'
 
+// testStringBytesFreed is testFreed of the bytes of the String that copyString's argument and first local hold, where it
+// has a byte to copy.
+function testStringBytesFreed(mutates u CodeUnit, a ast.TargetArch, sanitizes bool)
+	if not sanitizes then return
+	RoutineOp.load(rWork, base: rFrame, disp: routineLocal0).emit(u, a: a)
+	RoutineOp.shrImm(rWork, shift: stringLengthShift).emit(u, a: a)
+	testFreedUnlessNone(u, a: a, count: rWork, ahead: ReadAhead.box(routineArg), first: FirstRead.byte)
+end 'testStringBytesFreed'
+
 // returnString returns copyString's String: its first word from the frame at firstDisp, its second from the first local.
 function returnString(mutates u CodeUnit, a ast.TargetArch, firstDisp Imm32)
 	RoutineOp.load(rWork, base: rFrame, disp: firstDisp).emit(u, a: a)
@@ -2611,10 +2734,10 @@ end 'returnString'
 
 // copyPlain is a copy of an array whose elements are copied as their bytes, elementBytes each (ir.plainElementBytes): a
 // box with room for exactly the length (beginArrayCopy) and the source's bytes in one copy, which an empty array skips.
-function copyPlain(mutates u CodeUnit, a ast.TargetArch, elementBytes Count)
+function copyPlain(mutates u CodeUnit, a ast.TargetArch, sanitizes bool, elementBytes Count)
 	let header = routineLocal0
 	let done = u.asm.newLabel()
-	beginArrayCopy(u, a: a, locals: 1, elementBytes: elementBytes, headerDisp: header)
+	beginArrayCopy(u, a: a, sanitizes: sanitizes, locals: 1, elementBytes: elementBytes, headerDisp: header, first: FirstRead.byte)
 	RoutineOp.load(rSecond, base: rWork, disp: arrayLengthOffset).emit(u, a: a)
 	RoutineOp.branchTest(MCond.equal, left: rSecond, right: rSecond, label: done).emit(u, a: a)
 	scaleBy(u, a: a, value: rSecond, scratch: rThird, factor: elementBytes)

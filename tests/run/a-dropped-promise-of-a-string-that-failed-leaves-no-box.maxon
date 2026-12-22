@@ -1,0 +1,141 @@
+// A promise of a String is dropped where its function or its message failed: a coroutine's, one of an array that an
+// awaitAny read, and a reply's whose handler threw, whose Reply was dropped unanswered or whose message a stopNow left
+// unhandled. A String that was given owns its bytes or is a literal, and a Character and a union held as a String are
+// given as a String is. A cancel and an await of such a promise take it too.
+// schedules: 6
+//> coroutines 10 10
+//> taken failed made 7, failed, failed
+//> replies 20
+typealias Num = int(0 to u64.max)
+
+enum Bad implements Error
+	bad
+
+	function message() returns String
+		return "bad"
+	end 'message'
+end 'Bad'
+
+export union Tag
+	blank
+	named(text String)
+end 'Tag'
+
+function made(n Num) returns String throws Bad
+	if n mod 2 == 0 then throw Bad.bad
+	return "made {n}"
+end 'made'
+
+function written(n Num) returns String throws Bad
+	if n mod 2 == 0 then throw Bad.bad
+	return "written"
+end 'written'
+
+function letter(n Num) returns Character throws Bad
+	if n mod 2 == 0 then throw Bad.bad
+	return 'l'
+end 'letter'
+
+function tag(n Num) returns Tag throws Bad
+	if n mod 2 == 0 then throw Bad.bad
+	return Tag.named("tag {n}")
+end 'tag'
+
+typealias Made = Array with Promise with (String, Bad)
+
+typealias Written = Array with Promise with (String, Bad)
+
+typealias Letters = Array with Promise with (Character, Bad)
+
+typealias Tags = Array with Promise with (Tag, Bad)
+
+// Each array is dropped as the function returns, with the coroutines that have finished and those that have not started.
+function drop(waits bool) returns Count
+	var texts = Made.create(0)
+	var literals = Written.create(0)
+	var letters = Letters.create(0)
+	var tags = Tags.create(0)
+	for n in 0 upto 10 'start'
+		texts.push(async made(n))
+		literals.push(async written(n))
+		letters.push(async letter(n))
+		tags.push(async tag(n))
+	end 'start'
+	if waits then _ = texts.awaitAny()
+	if waits then sleep(1)
+	if literals.count() != texts.count() or letters.count() != texts.count() or tags.count() != texts.count() then panic("an array is short")
+	return texts.count()
+end 'drop'
+
+function taken() returns String
+	var cancelled = async made(8)
+	cancelled.cancel()
+	var ran = async made(9)
+	sleep(1)
+	ran.cancel()
+	let first = async made(6)
+	let second = async made(7)
+	let third = async written(4)
+	let failed = try await first otherwise "failed"
+	let returned = try await second otherwise "failed"
+	let literal = try await third otherwise "failed"
+	return "{failed} {returned}, {literal}, {try await async written(2) otherwise "failed"}"
+end 'taken'
+
+typealias Waiting = Array with Reply with String
+
+service Speaker implements StopsNow
+	var waiting as Waiting
+
+	static function create() returns Self
+		return Self{waiting: Waiting.create(0)}
+	end 'create'
+
+	export function say(n Num) returns String throws Bad
+		return try made(n)
+	end 'say'
+
+	export function park(mutates self) returns String throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		return
+	end 'park'
+
+	export function hold()
+		sleep(50)
+	end 'hold'
+end 'Speaker'
+
+typealias Said = Array with Promise with (String, Speaker.say.awaitError)
+
+typealias Parked = Array with Promise with (String, Speaker.park.awaitError)
+
+function replies() returns Count
+	var said = Said.create(0)
+	var parked = Parked.create(0)
+	let speaker = spawn Speaker.create()
+	for n in 0 upto 10 'run'
+		said.push(try speaker.say(n) otherwise panic("a running service takes the send"))
+		parked.push(try speaker.park() otherwise panic("a running service takes the send"))
+	end 'run'
+	// The messages sent after the one that sleeps wait behind it, so the stop leaves them unhandled.
+	try speaker.hold() otherwise panic("a running service takes the send")
+	for n in 0 upto 10 'queued'
+		said.push(try speaker.say(n) otherwise panic("a running service takes the send"))
+		parked.push(try speaker.park() otherwise panic("a running service takes the send"))
+	end 'queued'
+	sleep(5)
+	speaker.handle.stopNow()
+	speaker.wait()
+	if parked.count() != said.count() then panic("an array is short")
+	return said.count()
+end 'replies'
+
+function main() returns ExitCode
+	print("coroutines {drop(false)} {drop(true)}\n")
+	print("taken {taken()}\n")
+	print("replies {replies()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

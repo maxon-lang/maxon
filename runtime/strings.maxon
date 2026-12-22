@@ -294,6 +294,7 @@ end 'stringLength'
 function stringByteAt(text String, index Count) returns Byte
 	if index >= __Raw.stringLength(text) then panic("string byte position out of bounds")
 	if isInline(text) then return inlineByte(text, index: index)
+	sanitizeRange("rt.stringByteAt", address: __Raw.wrappingAdd(__Raw.stringFirstWord(text), right: index), count: byteBytes)
 	return __Raw.loadByte(__Raw.stringFirstWord(text), offset: index)
 end 'stringByteAt'
 
@@ -382,9 +383,10 @@ let longCopyBytes = 64 as Count
 
 // copyBytes copies count bytes from source to target, places that do not overlap: a long copy with the copy routines' copy
 // (__Raw.copyBytes), a short one with copyForward. The count is above 0: a caller that may have nothing to copy decides so
-// with an if of its own and skips the whole step, and copyBytes checks nothing.
+// with an if of its own and skips the whole step, and copyBytes does not test it.
 function copyBytes(source Count, target Count, count Count)
 	if count > longCopyBytes 'long'
+		sanitizeRange("rt.copyBytes", address: source, count: count)
 		__Raw.copyBytes(source, target: target, count: count)
 		return
 	end 'long'
@@ -394,6 +396,7 @@ end 'copyBytes'
 // copyForward copies a word at a time and then the bytes left over, first first, so that a target below the source may
 // overlap it: each word is read before the target that overlaps it is written.
 function copyForward(source Count, target Count, count Count)
+	sanitizeRange("rt.copyForward", address: source, count: count)
 	var at = 0 as Count
 	while __Raw.wrappingAdd(at, right: wordBytes) <= count 'words'
 		__Raw.storeWord(target, offset: at, value: __Raw.loadWord(source, offset: at))
@@ -413,6 +416,7 @@ end 'stringCStr'
 // cstringLength is the count of a cstring's bytes before its first zero byte, its text. A cstring is the two words of the
 // String it was made of, so its length bounds the walk, and a zero byte inside it ends the text there.
 function cstringLength(cs String) returns Count
+	sanitizeText("rt.cstringLength", text: cs)
 	let bytes = __Raw.stringBytes(cs)
 	let size = __Raw.stringLength(cs)
 	var length = 0 as Count
@@ -455,6 +459,7 @@ end 'cStringOfBytes'
 
 // bytesHoldNul is whether the length bytes at an address hold a NUL, which ends the text that a system's call reads.
 function bytesHoldNul(bytes Count, length Count) returns bool
+	sanitizeRange("rt.bytesHoldNul", address: bytes, count: length)
 	var i = 0 as Count
 	while i < length 'bytes'
 		if __Raw.loadByte(bytes, offset: i) == 0 then return true

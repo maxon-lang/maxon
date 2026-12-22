@@ -253,11 +253,14 @@ type MirGraph
 	var preheader as Array with Count
 	// cold is whether a block runs only when a cold block has run: it is cold or a cold block dominates it.
 	var cold as Array with bool
+	// back is whether a cold block goes back to code that is not cold, through cold blocks alone, as a check of --sanitize
+	// that calls its door does and a failing check, which stops the program, does not.
+	var back as Array with bool
 	// blockAt is the block of each instruction of the function.
 	var blockAt as Array with Count
 
 	static function new() returns MirGraph
-		return MirGraph{graph: ir.Graph.new(), loops: ir.GraphLoops.new(), preheader: Array.create(0), cold: Array.create(0), blockAt: Array.create(0)}
+		return MirGraph{graph: ir.Graph.new(), loops: ir.GraphLoops.new(), preheader: Array.create(0), cold: Array.create(0), back: Array.create(0), blockAt: Array.create(0)}
 	end 'new'
 
 	function blockCount() returns Count
@@ -277,6 +280,7 @@ type MirGraph
 		graph.build(blocks)
 		loops.find(graph)
 		self.findCold(fn)
+		self.findBack()
 		self.findPreheaders()
 		self.locate(fn)
 	end 'build'
@@ -300,6 +304,27 @@ type MirGraph
 			try cold.set(b, value: fn.blockAt(b).likelihood == Likelihood.cold or (i > 0 and (try cold.get(graph.idomAt(b)) otherwise panic("cold: index out of range")))) otherwise panic("cold: index out of range")
 		end 'each'
 	end 'findCold'
+
+	function findBack(mutates self)
+		ir.resetFlags(back, n: cold.count())
+		var changed = true
+		while changed 'passes'
+			changed = false
+			var i = graph.order.count()
+			while i > 0 'each'
+				i = i - 1
+				let b = graph.orderAt(i)
+				if (try back.get(b) otherwise panic("back: index out of range")) or not self.coldAt(b) then continue 'each'
+				for e in graph.succ.rowStart(b) upto graph.succ.rowEnd(b) 'succs'
+					let s = graph.succ.entryAt(e)
+					if self.coldAt(s) and not (try back.get(s) otherwise panic("back: index out of range")) then continue 'succs'
+					try back.set(b, value: true) otherwise panic("back: index out of range")
+					changed = true
+					break 'succs'
+				end 'succs'
+			end 'each'
+		end 'passes'
+	end 'findBack'
 
 	// findPreheaders finds the preheader of each loop that has one, and its header where it has none.
 	function findPreheaders(mutates self)
@@ -332,6 +357,10 @@ type MirGraph
 	function coldAt(at Count) returns borrowed bool
 		return try cold.get(at) otherwise panic("MirGraph.cold: an index past the end")
 	end 'coldAt'
+
+	function comesBackAt(at Count) returns borrowed bool
+		return try back.get(at) otherwise panic("MirGraph.back: an index past the end")
+	end 'comesBackAt'
 
 	function preheaderAt(at Count) returns borrowed Count
 		return try preheader.get(at) otherwise panic("MirGraph.preheader: an index past the end")

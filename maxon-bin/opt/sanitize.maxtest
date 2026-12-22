@@ -50,7 +50,7 @@ type SiteFunction
 	static function start(mutates p ast.Project, string bool) returns SiteFunction
 		var b = ir.BpFn.new(p)
 		let block = b.block()
-		let collection = loadedCollection(b, block: block, kind: ir.IrKind.kindString if string else ir.IrKind.kindManaged)
+		let collection = paramOf(b, block: block, kind: ir.IrKind.kindString if string else ir.IrKind.kindManaged, param: 0)
 		let index = b.loadedParam(block, param: 1)
 		var data = ir.noReg
 		if string 'string'
@@ -72,12 +72,12 @@ type SiteFunction
 	end 'sanitized'
 end 'SiteFunction'
 
-// loadedCollection is a register of kind that block loads the function's first parameter into.
-function loadedCollection(mutates b ir.BpFn, block ir.BlockID, kind ir.IrKind) returns ir.Reg
-	let collection = b.b.f.newReg(kind)
-	b.b.emit(block, i: ir.newLoadParam(collection, param: 0))
-	return collection
-end 'loadedCollection'
+// paramOf is a register of kind that block loads the function's parameter at index param into.
+function paramOf(mutates b ir.BpFn, block ir.BlockID, kind ir.IrKind, param Count) returns ir.Reg
+	let r = b.b.f.newReg(kind)
+	b.b.emit(block, i: ir.newLoadParam(r, param: param))
+	return r
+end 'paramOf'
 
 // sanitizedOf is the function b built, which has a place for a check, as the sanitizer leaves it, held to the verifier's rules
 // for IR the optimizer left.
@@ -89,12 +89,11 @@ function sanitizedOf(mutates b ir.BpFn, p ast.Project, label String) returns ir.
 	return f
 end 'sanitizedOf'
 
-// testsCalling is where the Bounds of the first block of f are whose fail block calls the report door symbol.
+// testsCalling is where the Bounds of f are whose fail block calls the report door symbol.
 function testsCalling(f ir.IrFunction, symbol ir.Rt) returns Array with Count
 	var at = Array.create(0) as Array with Count
-	let own = try f.blocks.get(0) otherwise panic("a function with no block")
-	for k in own.first upto own.endAt 'instrs'
-		let x = try f.instrs.get(k) otherwise panic("a block past the instructions")
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k).clone()
 		if x.op != ir.Opcode.opBounds then continue 'instrs'
 		let fail = try f.blocks.get(ir.blockIndex(ir.boundsFail(x))) otherwise panic("a Bounds that fails to no block")
 		for t in fail.first upto fail.endAt 'trap'
@@ -185,7 +184,7 @@ type ProvenCase
 		var b = ir.BpFn.new(p)
 		let block = b.block()
 		var args = ir.RegList.create(0)
-		args.push(loadedCollection(b, block: block, kind: ir.IrKind.kindManaged))
+		args.push(paramOf(b, block: block, kind: ir.IrKind.kindManaged, param: 0))
 		for i in 0 upto words 'words'
 			args.push(b.loadedParam(block, param: table.successor(i)))
 		end 'words'
@@ -302,3 +301,458 @@ function expectSlotTest(f ir.IrFunction, op ir.Opcode, symbol ir.Rt, read ir.Reg
 	let reported = reportedAccess(f, test: test, label: label)
 	if reported != ir.accessName(access) then panic("{label}: the test reports {reported}, not {ir.accessName(access)}")
 end 'expectSlotTest'
+
+// Read is a read of memory that may be the heap's, of each kind the sanitizer tests: an instruction's own read, or one that
+// the code of an operation makes of a box or a place it is given.
+enum Read
+	field
+	stringField
+	taggedField
+	address
+	byteAddress
+	raw8
+	raw16
+	raw32
+	raw64
+	acquired
+	vector
+	moved
+	atomicSum
+	atomicSwap
+	atomicCompare
+	length
+	buffer
+	element
+	stringElement
+	byte
+	word16
+	word64
+	frozen
+	droppedPlace
+	calledValue
+	calledMethod
+	testedType
+	recordAddress
+	byteWrite
+end 'Read'
+
+// ExpectedAddress is the address that the check of a read passes the door.
+union ExpectedAddress
+	// register: the address the read reads.
+	register(r ir.Reg)
+	// field: an offset from a box.
+	field(base ir.Reg, offset Count)
+	// element: the place of an element of a buffer at an index plus a displacement.
+	element(data ir.Reg, index ir.Reg, shift Count, disp ir.Word)
+end 'ExpectedAddress'
+
+// ReadBuilt is a function that makes one read, as the sanitizer leaves it: the instruction that reads, the width it reads
+// and the address the door is to be given.
+type ReadBuilt
+	var p as ast.Project
+	var f as ir.IrFunction
+	var load as Count
+	var width as ir.RawWidth
+	var address as ExpectedAddress
+
+	static function of(consumes p ast.Project, consumes f ir.IrFunction, load Count, width ir.RawWidth, consumes address ExpectedAddress) returns ReadBuilt
+		return ReadBuilt{p: p, f: f, load: load, width: width, address: address}
+	end 'of'
+end 'ReadBuilt'
+
+// used ends block in an instruction that reads the value r, where r is of a kind that a return does not give, and a return.
+function used(mutates b ir.BpFn, block ir.BlockID, r ir.Reg)
+	let kind = b.b.f.regAt(ir.regIndex(r))
+	var result = r
+	if kind == ir.IrKind.kindString 'text'
+		result = b.b.f.newReg(ir.IrKind.kindScalar)
+		b.b.emit(block, i: ir.newStrWord(result, src: r))
+	end 'text' else if kind == ir.IrKind.kindTagged 'tagged'
+		result = b.b.f.newReg(ir.IrKind.kindScalar)
+		b.b.emit(block, i: ir.newWordTag(result, word: r))
+	end 'tagged' else if kind == ir.IrKind.kindVector 'vector'
+		result = b.b.f.newReg(ir.IrKind.kindScalar)
+		b.b.emit(block, i: ir.newVecWord(result, src: r, lane: 1))
+	end 'vector'
+	b.b.terminate(block, t: ir.newRet(result))
+end 'used'
+
+// kindRead is the kind of the value that read gives.
+function kindRead(read Read) returns ir.IrKind
+	return match read 'read'
+		stringField or
+		stringElement gives ir.IrKind.kindString
+		taggedField gives ir.IrKind.kindTagged
+		vector gives ir.IrKind.kindVector
+		field or
+		address or
+		byteAddress or
+		raw8 or
+		raw16 or
+		raw32 or
+		raw64 or
+		acquired or
+		moved or
+		atomicSum or
+		atomicSwap or
+		atomicCompare or
+		length or
+		buffer or
+		element or
+		byte or
+		word16 or
+		word64 or
+		frozen or
+		droppedPlace or
+		calledValue or
+		calledMethod or
+		testedType or
+		recordAddress or
+		byteWrite gives ir.IrKind.kindScalar
+	end 'read'
+end 'kindRead'
+
+// widthRead is how many bits read reads of what it tests.
+function widthRead(read Read) returns ir.RawWidth
+	return match read 'read'
+		byteAddress or
+		raw8 or
+		byte gives ir.RawWidth.width8
+		raw16 or
+		word16 gives ir.RawWidth.width16
+		raw32 gives ir.RawWidth.width32
+		field or
+		stringField or
+		taggedField or
+		address or
+		raw64 or
+		acquired or
+		vector or
+		moved or
+		atomicSum or
+		atomicSwap or
+		atomicCompare or
+		length or
+		buffer or
+		element or
+		stringElement or
+		word64 or
+		frozen or
+		droppedPlace or
+		calledValue or
+		calledMethod or
+		testedType or
+		recordAddress or
+		byteWrite gives ir.RawWidth.width64
+	end 'read'
+end 'widthRead'
+
+// testedOp is the instruction that loads what the check of read tests: the read's own, or the one the sanitizer puts before an
+// operation whose code loads the word itself.
+function testedOp(read Read) returns ir.Opcode
+	return match read 'read'
+		field or
+		stringField or
+		taggedField or
+		calledValue or
+		calledMethod or
+		testedType or
+		recordAddress or
+		byteWrite gives ir.Opcode.opLoadField
+		address or
+		droppedPlace gives ir.Opcode.opLoadAt
+		byteAddress gives ir.Opcode.opLoadByteAt
+		raw8 or
+		raw16 or
+		raw32 or
+		raw64 gives ir.Opcode.opLoadRaw
+		acquired gives ir.Opcode.opLoadAcquire
+		vector gives ir.Opcode.opVecLoad
+		moved gives ir.Opcode.opMoveAt
+		atomicSum gives ir.Opcode.opAtomicAdd
+		atomicSwap gives ir.Opcode.opAtomicExchange
+		atomicCompare gives ir.Opcode.opCompareExchange
+		length gives ir.Opcode.opLength
+		buffer gives ir.Opcode.opBuffer
+		element or
+		stringElement gives ir.Opcode.opElemAt
+		byte gives ir.Opcode.opByteAt
+		word16 or
+		word64 gives ir.Opcode.opWordAt
+		frozen gives ir.Opcode.opCallRuntime
+	end 'read'
+end 'testedOp'
+
+// callIn ends block's instructions in a call of the runtime entry symbol on args, which gives dst.
+function callIn(mutates b ir.BpFn, block ir.BlockID, dst ir.Reg, symbol ir.Rt, args ir.RegList)
+	let call = b.b.callRuntime(dst, symbol: symbol, args: args, routine: ast.noFunc, proven: false)
+	b.b.emit(block, i: call)
+end 'callIn'
+
+// wordRegister is a new register of f for a word that no one owns.
+function wordRegister(mutates f ir.IrFunction) returns ir.Reg
+	return f.newReg(ir.IrKind.kindScalar)
+end 'wordRegister'
+
+// stringTypeIn is the place of the String's type in f's types, put there.
+function stringTypeIn(mutates f ir.IrFunction, p ast.Project) returns ir.Index
+	let at = ir.indexOf(f.types.count())
+	f.types.push(p.builtins.stringTy)
+	return at
+end 'stringTypeIn'
+
+// argumentsOf are regs put in f's arguments, and where they start.
+function argumentsOf(mutates f ir.IrFunction, regs ir.RegList) returns ir.Reg
+	let start = ir.regOf(f.args.count())
+	for r in regs 'regs'
+		f.args.push(r)
+	end 'regs'
+	return start
+end 'argumentsOf'
+
+// readBuilt is the function of one block that makes read, from a box, an address and an index it loads from its parameters,
+// and uses what it read.
+function readBuilt(read Read) returns ReadBuilt
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let block = b.block()
+	let box = paramOf(b, block: block, kind: ir.IrKind.kindManaged, param: 0)
+	let at = paramOf(b, block: block, kind: ir.IrKind.kindScalar, param: 1)
+	let index = paramOf(b, block: block, kind: ir.IrKind.kindScalar, param: 2)
+	let data = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(block, i: ir.newBuffer(data, src: box))
+	let value = b.b.f.newReg(kindRead(read))
+	var result = value
+	var address = ExpectedAddress.register(at)
+	if read == Read.field or read == Read.stringField or read == Read.taggedField 'field'
+		b.b.emit(block, i: ir.newLoadField(value, obj: box, offset: 8))
+		address = ExpectedAddress.field(box, offset: 8)
+	end 'field' else if read == Read.address 'word'
+		b.b.emit(block, i: ir.newLoadAt(value, addr: at, filled: false))
+	end 'word' else if read == Read.byteAddress 'byteWord'
+		b.b.emit(block, i: ir.newLoadByteAt(value, addr: at))
+	end 'byteWord' else if read == Read.raw8 or read == Read.raw16 or read == Read.raw32 or read == Read.raw64 'raw'
+		b.b.emit(block, i: ir.newLoadRaw(value, addr: at, width: widthRead(read)))
+	end 'raw' else if read == Read.acquired 'acquired'
+		b.b.emit(block, i: ir.newLoadAcquire(value, addr: at))
+	end 'acquired' else if read == Read.vector 'vector'
+		b.b.emit(block, i: ir.newVecLoad(value, addr: at))
+	end 'vector' else if read == Read.moved 'moved'
+		b.b.emit(block, i: ir.newMoveAt(value, addr: at))
+	end 'moved' else if read == Read.atomicSum 'sum'
+		b.b.emit(block, i: ir.newAtomicAdd(value, addr: at, src: index))
+	end 'sum' else if read == Read.atomicSwap 'swap'
+		b.b.emit(block, i: ir.newAtomicExchange(value, addr: at, src: index))
+	end 'swap' else if read == Read.atomicCompare 'compare'
+		let start = argumentsOf(b.b.f, regs: [at, index, index])
+		b.b.emit(block, i: ir.newCompareExchange(value, argsStart: start, argsCount: ir.regOf(3)))
+	end 'compare' else if read == Read.length 'length'
+		b.b.emit(block, i: ir.newLength(value, src: box, of: ir.Collection.collectionArray))
+		address = ExpectedAddress.field(box, offset: ir.arrayLengthOffset)
+	end 'length' else if read == Read.buffer 'buffer'
+		result = data
+		address = ExpectedAddress.field(box, offset: ir.arrayDataOffset)
+	end 'buffer' else if read == Read.element or read == Read.stringElement 'element'
+		let shift = ir.wordElementShift if read == Read.element else ir.stringElementShift
+		let disp = 3 as ir.Word if read == Read.element else ir.noDisplacement
+		b.b.emit(block, i: ir.newElemAt(value, data: data, index: index, shift: shift, disp: disp, filled: false))
+		address = ExpectedAddress.element(data, index: index, shift: shift, disp: disp)
+	end 'element' else if read == Read.byte 'byte'
+		b.b.emit(block, i: ir.newByteAt(value, data: data, index: index, disp: 1))
+		address = ExpectedAddress.element(data, index: index, shift: ir.byteElementShift, disp: 1)
+	end 'byte' else if read == Read.word16 or read == Read.word64 'words'
+		b.b.emit(block, i: ir.newWordAt(value, data: data, index: index, width: widthRead(read), disp: ir.noDisplacement))
+		address = ExpectedAddress.element(data, index: index, shift: ir.byteElementShift, disp: ir.noDisplacement)
+	end 'words' else if read == Read.frozen 'frozen'
+		callIn(b, block: block, dst: value, symbol: ir.Rt.rtFrozenGet, args: [box])
+		address = ExpectedAddress.field(box, offset: ir.frozenValueOffset)
+	end 'frozen' else if read == Read.droppedPlace 'dropped'
+		let ty = stringTypeIn(b.b.f, p: p)
+		b.b.emit(block, i: ir.newDropAt(at, ty: ty))
+		result = ir.noReg
+	end 'dropped' else if read == Read.calledValue 'closure'
+		let start = argumentsOf(b.b.f, regs: [box])
+		b.b.emit(block, i: ir.newCallValue(value, argsStart: start, argsCount: ir.regOf(1), floatResult: false, ownedResult: false))
+		address = ExpectedAddress.field(box, offset: 0)
+	end 'closure' else if read == Read.calledMethod 'method'
+		let start = argumentsOf(b.b.f, regs: [box])
+		b.b.emit(block, i: ir.newCallWitness(value, recv: ir.ReceiverConv.receiverLent, slot: 0, argsStart: start, argsCount: ir.regOf(1), errReg: ir.noReg, floatResult: false, lends: false, ownedResult: false, fallible: false))
+		address = ExpectedAddress.field(box, offset: 0)
+	end 'method' else if read == Read.testedType 'typeTest'
+		let ty = stringTypeIn(b.b.f, p: p)
+		b.b.emit(block, i: ir.newIsType(value, src: box, ty: ty))
+		address = ExpectedAddress.field(box, offset: 0)
+	end 'typeTest' else if read == Read.recordAddress 'record'
+		let bytes = b.konst(block, value: 16)
+		callIn(b, block: block, dst: value, symbol: ir.Rt.rtRecsElem, args: [box, index, bytes])
+		address = ExpectedAddress.field(box, offset: ir.arrayLengthOffset)
+	end 'record' else if read == Read.byteWrite 'write'
+		callIn(b, block: block, dst: ir.noReg, symbol: ir.Rt.rtBytesSet, args: [box, index, at])
+		address = ExpectedAddress.field(box, offset: ir.arrayLengthOffset)
+		result = ir.noReg
+	end 'write' else 'none'
+		panic("no function makes the read {read.name}")
+	end 'none'
+	if result == ir.noReg 'none'
+		b.returnsConstant(block, value: 0)
+	end 'none' else 'used'
+		used(b, block: block, r: result)
+	end 'used'
+	let f = sanitizedOf(b, p: p, label: read.name)
+	// An operation whose code loads a word itself is preceded by a load of it.
+	let load = accessAt(f, op: testedOp(read), label: read.name)
+	return ReadBuilt.of(p, f: f, load: load, width: widthRead(read), address: address)
+end 'readBuilt'
+
+// freedFill is the word of width bits that a load of a freed box's bytes gives.
+function freedFill(width ir.RawWidth) returns ir.Word
+	return match width 'width'
+		width8 gives 0x3F as ir.Word
+		width16 gives 0x3F3F as ir.Word
+		width32 gives 0x3F3F3F3F as ir.Word
+		width64 gives 0x3F3F3F3F3F3F3F3F as ir.Word
+	end 'width'
+end 'freedFill'
+
+// blockHolding is the block of f that holds instruction k.
+function blockHolding(f ir.IrFunction, k Count, label String) returns Count
+	for b in 0 upto f.blocks.count() 'blocks'
+		if k >= f.blockAt(b).first and k < f.blockAt(b).endAt then return b
+	end 'blocks'
+	panic("{label}: no block holds instruction {k}")
+end 'blockHolding'
+
+// definitionIn is the instruction of block b of f that defines r.
+function definitionIn(f ir.IrFunction, b Count, r ir.Reg, label String) returns ir.Instr
+	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+		if f.instrAt(k).dst == r then return f.instrAt(k).clone()
+	end 'instrs'
+	panic("{label}: b{b} does not define %{r}:\n{f.name}")
+end 'definitionIn'
+
+// Checked is the check of a read: the cold block that calls the door, and the address it passes.
+type Checked
+	var cold as Count
+	var address as ir.Reg
+
+	static function of(cold Count, address ir.Reg) returns Checked
+		return Checked{cold: cold, address: address}
+	end 'of'
+end 'Checked'
+
+// expectReadTested holds f to a test of what the instruction load read, raw and width bits wide, against the freed fill
+// before any other use of it: the branch that ends its block, whose cold side calls the door and jumps back to the side
+// that goes on.
+function expectReadTested(p ast.Project, f ir.IrFunction, load Count, width ir.RawWidth, label String) returns Checked
+	let b = blockHolding(f, k: load, label: label)
+	let value = f.instrAt(load).dst
+	var word = value
+	var reads = ir.RegList.create(0)
+	for k in table.successor(load) upto f.blockAt(b).endAt 'after'
+		let x = f.instrAt(k).clone()
+		reads.clear()
+		ir.instrReads(f, x: x, out: reads)
+		if not reads.contains(value) then continue 'after'
+		let view = x.op == ir.Opcode.opStrPtr or x.op == ir.Opcode.opUntagWord or (x.op == ir.Opcode.opVecWord and ir.vecWordLane(x) == 0)
+		if view 'first'
+			word = x.dst
+		end 'first' else if x.op != ir.Opcode.opCmp 'use'
+			panic("{label}: {ir.opcodeName(x.op)} reads the value before its test:\n{orderedText(p, f: f)}")
+		end 'use'
+	end 'after'
+	let t = f.blockAt(b).term.clone()
+	if t.kind != ir.TermKind.termBranch then panic("{label}: the block of the read does not end in the test of it:\n{orderedText(p, f: f)}")
+	let cmp = definitionIn(f, b: b, r: ir.branchCond(t), label: label)
+	if cmp.op != ir.Opcode.opCmp or ir.cmpOp(cmp) != ir.CmpOp.cmpEq or ir.cmpLeft(cmp) != word then panic("{label}: the branch after the read is no test of what it read for equality:\n{orderedText(p, f: f)}")
+	let fill = definitionIn(f, b: b, r: ir.cmpRight(cmp), label: label)
+	if fill.op != ir.Opcode.opConst or ir.constValue(fill) != freedFill(width) then panic("{label}: what was read is not tested against the fill of its width:\n{orderedText(p, f: f)}")
+	let cold = ir.blockIndex(ir.branchIfTrue(t))
+	let back = f.blockAt(cold).term.clone()
+	if back.kind != ir.TermKind.termJump or ir.jumpTarget(back) != ir.branchIfFalse(t) then panic("{label}: the cold block does not go back to the code after the read:\n{orderedText(p, f: f)}")
+	for k in f.blockAt(cold).first upto f.blockAt(cold).endAt 'cold'
+		let x = f.instrAt(k).clone()
+		if x.op == ir.Opcode.opCallRuntime and ir.callRuntimeSymbol(x) == ir.Rt.rtSanitizeRead 'door'
+			if ir.callRuntimeArgsCount(x) != 2 then panic("{label}: the door is not given a site and an address")
+			return Checked.of(cold, address: f.argAt(table.successor(ir.callRuntimeArgsStart(x))))
+		end 'door'
+	end 'cold'
+	panic("{label}: the cold block of the test does not call the door:\n{orderedText(p, f: f)}")
+end 'expectReadTested'
+
+// expectAddress holds the address that the check passes the door to address, made where it is made at all in the cold block.
+function expectAddress(p ast.Project, f ir.IrFunction, checked Checked, address ExpectedAddress, label String)
+	match address 'address'
+		register(r) then expectRegister(p, f: f, checked: checked, r: r, label: label)
+		field(base, offset) then expectFieldAddress(p, f: f, checked: checked, base: base, offset: offset, label: label)
+		element(data, index, shift, disp) then expectElementAddress(p, f: f, checked: checked, data: data, index: index, shift: shift, disp: disp, label: label)
+	end 'address'
+end 'expectAddress'
+
+function expectRegister(p ast.Project, f ir.IrFunction, checked Checked, r ir.Reg, label String)
+	if checked.address != r then panic("{label}: the door is not given the address read:\n{orderedText(p, f: f)}")
+end 'expectRegister'
+
+function expectFieldAddress(p ast.Project, f ir.IrFunction, checked Checked, base ir.Reg, offset Count, label String)
+	let x = definitionIn(f, b: checked.cold, r: checked.address, label: label)
+	if x.op != ir.Opcode.opFieldAddr or ir.fieldAddrObj(x) != base or ir.fieldAddrOffset(x) != offset then panic("{label}: the door is not given the address of the field read:\n{orderedText(p, f: f)}")
+end 'expectFieldAddress'
+
+function expectElementAddress(p ast.Project, f ir.IrFunction, checked Checked, data ir.Reg, index ir.Reg, shift Count, disp ir.Word, label String)
+	let x = definitionIn(f, b: checked.cold, r: checked.address, label: label)
+	if x.op != ir.Opcode.opElemAddrAt or ir.elemAddrAtData(x) != data or ir.elemAddrAtIndex(x) != index or ir.elemAddrAtShift(x) != shift or ir.elemAddrAtDisp(x) != disp then panic("{label}: the door is not given the address of the element read:\n{orderedText(p, f: f)}")
+end 'expectElementAddress'
+
+test 'the sanitizer tests what each kind of read read against the freed fill before its first use, and its cold block returns to the code'
+	for read in Read.allCases 'reads'
+		let built = readBuilt(read)
+		let checked = expectReadTested(built.p, f: built.f, load: built.load, width: built.width, label: read.name)
+		expectAddress(built.p, f: built.f, checked: checked, address: built.address, label: read.name)
+	end 'reads'
+end 'the sanitizer tests what each kind of read read against the freed fill before its first use, and its cold block returns to the code'
+
+// The length that the test of an index reads is tested before that test uses it.
+test 'the sanitizer tests the length it reads for the test of an index before that test'
+	var p = ir.irProject()
+	var element = SiteFunction.start(p, string: false)
+	let read = ir.newElemAt(element.result, data: element.data, index: element.index, shift: ir.wordElementShift, disp: ir.noDisplacement, filled: false)
+	let f = element.sanitized(p, x: read, label: "length")
+	let length = accessAt(f, op: ir.Opcode.opLength, label: "length")
+	_ = expectReadTested(p, f: f, load: length, width: ir.RawWidth.width64, label: "length")
+	if expectOutsideTest(f, op: ir.Opcode.opElemAt, label: "length") < length then panic("length: the index is tested before the length is read")
+end 'the sanitizer tests the length it reads for the test of an index before that test'
+
+// A read of the frame, of a global or of a literal's bytes is no read of the heap, and has no test.
+test 'the sanitizer tests no read of the frame, of a global or of a literal s bytes'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let block = b.block()
+	let slot = b.b.f.newSlot(ir.IrKind.kindScalar)
+	let slotAt = wordRegister(b.b.f)
+	b.b.emit(block, i: ir.newSlotAddr(slotAt, slot: slot))
+	let fromSlot = wordRegister(b.b.f)
+	b.b.emit(block, i: ir.newLoadAt(fromSlot, addr: slotAt, filled: false))
+	let global = wordRegister(b.b.f)
+	b.b.emit(block, i: ir.newGlobalAddr(global, symbol: ir.Rt.rtHeap))
+	let past = wordRegister(b.b.f)
+	b.b.emit(block, i: ir.newFieldAddr(past, obj: global, offset: 8))
+	let fromGlobal = wordRegister(b.b.f)
+	b.b.emit(block, i: ir.newLoadByteAt(fromGlobal, addr: past))
+	let area = wordRegister(b.b.f)
+	let box = b.b.f.newFrameBox()
+	b.b.emit(block, i: ir.newFrameArea(area, words: 2, box: box))
+	let fromArea = wordRegister(b.b.f)
+	b.b.emit(block, i: ir.newLoadField(fromArea, obj: area, offset: 8))
+	let text = b.b.f.newReg(ir.IrKind.kindString)
+	let literal = b.b.str(text, text: "literal")
+	b.b.emit(block, i: literal)
+	let bytes = b.stringBytes(block, src: text)
+	let index = paramOf(b, block: block, kind: ir.IrKind.kindScalar, param: 1)
+	let fromLiteral = wordRegister(b.b.f)
+	b.b.emit(block, i: ir.newByteAt(fromLiteral, data: bytes, index: index, disp: ir.noDisplacement))
+	b.b.terminate(block, t: ir.newRet(fromLiteral))
+	let f = sanitizedOf(b, p: p, label: "outside the heap")
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k).clone()
+		if x.op == ir.Opcode.opCallRuntime and ir.callRuntimeSymbol(x) == ir.Rt.rtSanitizeRead then panic("a read outside the heap is tested:\n{orderedText(p, f: f)}")
+	end 'instrs'
+end 'the sanitizer tests no read of the frame, of a global or of a literal s bytes'

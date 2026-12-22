@@ -10,7 +10,8 @@
 // A proven call that no expansion made a load is tested by what the checker proved of it, which its entry's proven column
 // says (ir.provenAccess), as the interpreter's requireProven tests it. A failed test goes to a block of its own after the
 // function's, which calls the report door (runtime/sanitize.maxon), as the expansion's checks fail to theirs
-// (expand.maxon): a test that passes costs a compare and a branch.
+// (expand.maxon): a test that passes costs a compare and a branch. What each read gave is then tested too, by a test that
+// comes back to the code (sanitizereads.maxon).
 
 // noSource is the source of a register that no Buffer or StrBytes defines.
 let noSource = ir.noReg
@@ -26,15 +27,24 @@ export type Sanitizer
 	var rw as Rewriting
 	// place is where the access being tested is, which its report names (accessPlace).
 	var place as String
+	var reads as ReadChecks
 
 	export static function new() returns Sanitizer
-		return Sanitizer{source: ir.RegList.create(0), sourceOf: Array.create(0), tables: Array.create(0), made: ir.InstrList.create(0), rw: Rewriting.new(), place: ""}
+		return Sanitizer{source: ir.RegList.create(0), sourceOf: Array.create(0), tables: Array.create(0), made: ir.InstrList.create(0), rw: Rewriting.new(), place: "", reads: ReadChecks.new()}
 	end 'new'
 
 	// sanitize writes the checks of f, a function of the module of p that ms holds, and says whether it had a place for one.
+	// The checks of the accesses come first: what they read is then checked with the rest of the reads (sanitizereads.maxon).
 	export function sanitize(mutates self, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState) returns bool
-		if not holdsSite(f) then return false
 		let name = ir.irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
+		let accesses = holdsSite(f)
+		if accesses then self.testAccesses(f, p: p, name: name)
+		let read = reads.test(f, p: p, name: name)
+		return accesses or read
+	end 'sanitize'
+
+	// testAccesses writes the checks of the accesses of f, whose symbol is name.
+	function testAccesses(mutates self, mutates f ir.IrFunction, p ast.Project, name String)
 		self.findSources(f)
 		var old = rw.begin(f)
 		for x in old.drain() 'instrs'
@@ -53,8 +63,7 @@ export type Sanitizer
 			rw.next(f)
 		end 'instrs'
 		rw.finish(f, old: old)
-		return true
-	end 'sanitize'
+	end 'testAccesses'
 
 	// findSources finds, by register of f, the collection each Buffer and StrBytes addresses, and each Datum.
 	function findSources(mutates self, f ir.IrFunction)

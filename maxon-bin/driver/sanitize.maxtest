@@ -19,6 +19,8 @@ let indexPanic = "index out of range"
 
 let sizePanic = ir.arraySizeOverflows
 
+let nilAccessPanic = "panic: nil pointer or invalid memory access"
+
 // emptySlotSource reads each element, which a loop takes to be filled, only to compare its length, which an emptied slot, the empty
 // String's words, gives as 0.
 let emptySlotSource = "typealias Names = Array with String\n\nfunction main() returns ExitCode\n\tvar names = Names.create(0)\n\tfor _ in 0 upto 4 'fill'\n\t\tnames.push(\"ab\")\n\tend 'fill'\n\tfor name in names 'each'\n\t\tif name.byteLength() > 100 then print(\"long\\n\")\n\tend 'each'\n\tprint(\"\{names.count()\}\\n\")\n\treturn 0\nend 'main'\n"
@@ -162,6 +164,13 @@ function interpretedRun(compiled CompiledProgram) returns interp.Outcome
 	return interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, seed: interp.seedOf(0), wantFrees: false, races: true, stdin: "", hash: HashPins.forRun().forInterpreter())
 end 'interpretedRun'
 
+// interpretedViolationOf is the first violation the interpreter finds in the IR of compiled as lowered, which must find one.
+function interpretedViolationOf(compiled CompiledProgram, name String) returns String
+	let out = interpretedRun(compiled)
+	if out.violations.count() == 0 then panic("sanitize: the interpreter finds no violation in {name}: {out.stderr}")
+	return out.violations.get(0).text.clone()
+end 'interpretedViolationOf'
+
 // interpretedViolation is the first violation the interpreter finds in the IR of compiled as lowered, which must be an access
 // left unchecked.
 function interpretedViolation(compiled CompiledProgram, name String) returns String
@@ -195,6 +204,9 @@ let itemSource = "type Item\n\tvar text as String\n\tvar n as Count\n\n\tstatic 
 // before the copy, so that no plant has the program read a freed box.
 let frozenSource = "type Item\n\tvar n as Count\n\n\tstatic function make(n Count) returns Item\n\t\treturn Item\{n: n\}\n\tend 'make'\nend 'Item'\n\nfunction main() returns ExitCode\n\tlet kept = freeze(Item.make(5))\n\tlet first = kept.n\n\tlet more = kept.clone()\n\tprint(\"\{first\}\\n\")\n\treturn 0\nend 'main'\n"
 
+// unionSource keeps a union with a String in a box and reads it before its drop.
+let unionSource = "union Held\n\tempty\n\ttext(value String, n Count)\nend 'Held'\n\nfunction held() returns Held\n\treturn Held.text(\"text held in a box of its own \{1\}\", n: 5)\nend 'held'\n\nfunction countOf(h Held) returns Count\n\treturn match h 'h'\n\t\tempty gives 0\n\t\ttext(_, n) gives n\n\tend 'h'\nend 'countOf'\n\nfunction main() returns ExitCode\n\tlet h = held()\n\tprint(\"\{countOf(h)\}\\n\")\n\treturn 0\nend 'main'\n"
+
 function heapPlantSource(plant HeapPlant) returns String
 	return match plant 'plant'
 		doubleDrop or
@@ -203,6 +215,7 @@ function heapPlantSource(plant HeapPlant) returns String
 		copyAfterDrop or
 		releaseTwice or
 		retypedDrop gives frozenSource
+		unionDoubleDrop gives unionSource
 	end 'plant'
 end 'heapPlantSource'
 
@@ -210,7 +223,8 @@ end 'heapPlantSource'
 function heapViolation(plant HeapPlant) returns Count
 	return match plant 'plant'
 		doubleDrop or
-		releaseTwice gives ir.doubleFreeViolation
+		releaseTwice or
+		unionDoubleDrop gives ir.doubleFreeViolation
 		copyAfterDrop or
 		storeAfterDrop gives ir.useAfterFreeViolation
 		retypedDrop gives ir.countWrongViolation
@@ -231,7 +245,8 @@ end 'HeapSaid'
 
 function heapSaid(plant HeapPlant) returns HeapSaid
 	return match plant 'plant'
-		doubleDrop gives HeapSaid.of("rt.free", detail: " was already freed")
+		doubleDrop or
+		unionDoubleDrop gives HeapSaid.of("rt.free", detail: " was already freed")
 		releaseTwice gives HeapSaid.of("rt.release", detail: "a release of a freed ")
 		copyAfterDrop gives HeapSaid.of("rt.share", detail: "a share of a freed ")
 		storeAfterDrop gives HeapSaid.of("the end of the program", detail: "a write to a freed Item after it was freed")
@@ -246,7 +261,8 @@ function heapFreedBefore(plant HeapPlant) returns bool
 		doubleDrop or
 		copyAfterDrop or
 		storeAfterDrop or
-		releaseTwice gives true
+		releaseTwice or
+		unionDoubleDrop gives true
 		retypedDrop or
 		droppedDrop gives false
 	end 'plant'
@@ -271,7 +287,8 @@ function interpretedFinds(plant HeapPlant) returns bool
 		copyAfterDrop or
 		storeAfterDrop or
 		releaseTwice or
-		droppedDrop gives true
+		droppedDrop or
+		unionDoubleDrop gives true
 		retypedDrop gives false
 	end 'plant'
 end 'interpretedFinds'
@@ -292,8 +309,8 @@ end 'interpretedHeap'
 // plainHeapPlanted holds the plain build of plant, the program name in made, to what it does: it prints printed, what it prints
 // unplanted, and ends with exit 0, or where the program's count of allocations at its end is not 0, which its own check finds
 // (backend.leakExitCode): a box never freed (droppedDrop, and retypedDrop, which frees the frozen box and not its content)
-// leaves it above 0, and a box freed twice (doubleDrop, and copyAfterDrop, whose copy makes a freed box's count 1, so that
-// the drop of the copy frees it again) below it, as a plain build counts each free.
+// leaves it above 0, and a box freed twice (doubleDrop, unionDoubleDrop, and copyAfterDrop, whose copy makes a freed box's
+// count 1, so that the drop of the copy frees it again) below it, as a plain build counts each free.
 function plainHeapPlanted(made TestDirectory, name String, plant HeapPlant, printed String)
 	match plant 'plant'
 		storeAfterDrop or
@@ -301,7 +318,8 @@ function plainHeapPlanted(made TestDirectory, name String, plant HeapPlant, prin
 		doubleDrop or
 		copyAfterDrop or
 		retypedDrop or
-		droppedDrop then leakStopped(made, name: name)
+		droppedDrop or
+		unionDoubleDrop then leakStopped(made, name: name)
 	end 'plant'
 end 'plainHeapPlanted'
 
@@ -333,6 +351,192 @@ test 'a heap plant is silent or stopped by its own leak check in a plain build, 
 	end 'plants'
 	made.ended()
 end 'a heap plant is silent or stopped by its own leak check in a plain build, reported as one kind by a sanitized build whether it counts its allocations or not, and by the interpreter except where it drops by the box'
+
+// textReadSource reads a byte of a String that it built, which a box of its own holds, and elementReadFreedSource an element
+// of an array whose elements a box of their own holds.
+let textReadSource = "function main() returns ExitCode\n\tlet text = \"text held in a box of its own \{1\}\"\n\tif 0 < text.byteLength() then print(\"\{text.byteAt(0)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let elementReadFreedSource = "typealias Counts = Array with Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create(64)\n\tcounts.truncate(0)\n\tcounts.push(7)\n\tif 0 < counts.count() then print(\"\{counts.get(0)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// fieldReadSource reads a field past a record's first word, of a record that the store before it keeps in a box, and
+// lentReadSource an element of an array in its own room, which a push after the read outgrows.
+let fieldReadSource = "type Item\n\tvar text as String\n\tvar n as Count\n\n\tstatic function make(consumes text String, n Count) returns Item\n\t\treturn Item\{text: text, n: n\}\n\tend 'make'\nend 'Item'\n\nfunction main() returns ExitCode\n\tvar item = Item.make(\"text held in a box of its own \{1\}\", n: 5)\n\titem.n = 7\n\tprint(\"\{item.n\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let lentReadSource = "typealias Counts = Array with Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create(2)\n\tcounts.truncate(0)\n\tcounts.push(7)\n\tcounts.push(11)\n\tif 1 < counts.count() 'read'\n\t\tprint(\"\{counts.get(1)\}\\n\")\n\t\tcounts.push(13)\n\tend 'read'\n\treturn 0\nend 'main'\n"
+
+// textCopySource, elementsCopySource, recordCopySource and unionCopySource clone a String, an array, a record and a union
+// that they built, and print nothing that the clone holds but its length, so that a plain build prints the same where the
+// value was freed before the clone. recordDropSource drops a record with a String, which stays boxed, at its end.
+let textCopySource = "function main() returns ExitCode\n\tlet text = \"text held in a box of its own \{1\}\"\n\tlet copy = text.clone()\n\tprint(\"\{copy.byteLength()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let elementsCopySource = "typealias Counts = Array with Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create(64)\n\tcounts.truncate(0)\n\tcounts.push(7)\n\tlet copy = counts.clone()\n\tprint(\"\{copy.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let recordCopySource = "type Item\n\tvar text as String\n\tvar n as Count\n\n\tstatic function make(consumes text String, n Count) returns Item\n\t\treturn Item\{text: text, n: n\}\n\tend 'make'\nend 'Item'\n\nfunction main() returns ExitCode\n\tlet item = Item.make(\"text held in a box of its own \{1\}\", n: 5)\n\tlet copy = item.clone()\n\tprint(\"cloned\\n\")\n\treturn 0\nend 'main'\n"
+
+let unionCopySource = "union Held\n\tempty\n\ttext(value String, n Count)\nend 'Held'\n\nfunction held() returns Held\n\treturn Held.text(\"text held in a box of its own \{1\}\", n: 5)\nend 'held'\n\nfunction main() returns ExitCode\n\tlet h = held()\n\tlet copy = h.clone()\n\tprint(\"cloned\\n\")\n\treturn 0\nend 'main'\n"
+
+let recordDropSource = fieldReadSource
+
+// interfaceCopySource clones a value of an interface, bytesDropSource drops an array of bytes, and bufferDropSource an array
+// of Strings that are literals, so that a plain build drops nothing through the buffer that the plant frees.
+let interfaceCopySource = "interface Named extends Copyable\n\tfunction size() returns Count\nend 'Named'\n\ntype Item implements Named\n\tvar n as Count\n\n\tstatic function make(n Count) returns Item\n\t\treturn Item\{n: n\}\n\tend 'make'\n\n\texport function size() returns Count\n\t\treturn self.n\n\tend 'size'\nend 'Item'\n\nfunction held() returns Named\n\treturn Item.make(5)\nend 'held'\n\nfunction main() returns ExitCode\n\tlet item = held()\n\tlet copy = item.clone()\n\tprint(\"cloned\\n\")\n\treturn 0\nend 'main'\n"
+
+let bytesDropSource = "function main() returns ExitCode\n\tvar bytes = ByteArray.create(64)\n\tbytes.truncate(0)\n\tbytes.push(7)\n\tprint(\"\{bytes.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let bufferDropSource = "typealias Names = Array with String\n\nfunction main() returns ExitCode\n\tvar names = Names.create(0)\n\tfor _ in 0 upto 64 'fill'\n\t\tnames.push(\"kept\")\n\tend 'fill'\n\tprint(\"\{names.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+function freedReadProgram(plant FreedReadPlant) returns String
+	return match plant 'plant'
+		textByte gives textReadSource
+		element gives elementReadFreedSource
+		field gives fieldReadSource
+		lentElement gives lentReadSource
+		textCopy gives textCopySource
+		elementsCopy or
+		bufferCopy gives elementsCopySource
+		recordCopy gives recordCopySource
+		unionCopy gives unionCopySource
+		recordDrop gives recordDropSource
+		interfaceCopy gives interfaceCopySource
+		arrayDrop gives elementReadFreedSource
+		bytesDrop gives bytesDropSource
+		bufferDrop gives bufferDropSource
+	end 'plant'
+end 'freedReadProgram'
+
+// FreedReadSaid is what the reports of a plant of a read say: the place that a sanitized build's report names in its first
+// line, what follows it and the sections that follow the line, and the kind the interpreter reports, which takes an address
+// lent into an array that grew for a stale borrow, the array's own room being no freed box, and a second drop for a double
+// free. The interpreter has no buffer of an array apart from its box to free, so it says nothing of those plants.
+type FreedReadSaid
+	var site as String
+	var detail as String
+	var sections as StringArray
+	var interpreted as Option with Count
+
+	static function of(site String, detail String, consumes sections StringArray, interpreted Option with Count) returns FreedReadSaid
+		return FreedReadSaid{site: site.clone(), detail: detail.clone(), sections: sections, interpreted: interpreted.clone()}
+	end 'of'
+
+	// freedBox is what is said of a read at site of a freed box, which was freed and allocated.
+	static function freedBox(site String, detail String, interpreted Option with Count) returns FreedReadSaid
+		return FreedReadSaid.of(site, detail: detail, sections: ["freed at (diag_base=0x", "allocated at (diag_base=0x"], interpreted: interpreted)
+	end 'freedBox'
+end 'FreedReadSaid'
+
+function freedReadSaid(plant FreedReadPlant) returns FreedReadSaid
+	return match plant 'plant'
+		textByte or
+		element or
+		field gives FreedReadSaid.freedBox(plantedFunction, detail: ": a read of a freed ", interpreted: Option.some(ir.useAfterFreeViolation))
+		lentElement gives FreedReadSaid.of(plantedFunction, detail: ": a read of the room that ", sections: ["allocated at (diag_base=0x"], interpreted: Option.some(ir.staleBorrowViolation))
+		textCopy gives FreedReadSaid.freedBox("copy String", detail: ": a read of a freed string", interpreted: Option.some(ir.useAfterFreeViolation))
+		elementsCopy gives FreedReadSaid.freedBox("copy stdlib::Array with Count=int(0 to 18446744073709551615)", detail: ": a read of a freed array", interpreted: Option.some(ir.useAfterFreeViolation))
+		recordCopy gives FreedReadSaid.freedBox("copy export::Item", detail: ": a read of a freed Item", interpreted: Option.some(ir.useAfterFreeViolation))
+		unionCopy gives FreedReadSaid.freedBox("copy export::Held", detail: ": a read of a freed Held", interpreted: Option.some(ir.useAfterFreeViolation))
+		recordDrop gives FreedReadSaid.freedBox("drop export::Item", detail: ": a read of a freed Item", interpreted: Option.some(ir.doubleFreeViolation))
+		bufferCopy gives FreedReadSaid.freedBox("copy stdlib::Array with Count=int(0 to 18446744073709551615)", detail: ": a read of a freed array buffer", interpreted: Option.none)
+		interfaceCopy gives FreedReadSaid.freedBox("copy export::Named", detail: ": a read of a freed Item", interpreted: Option.some(ir.useAfterFreeViolation))
+		arrayDrop gives FreedReadSaid.freedBox("drop stdlib::Array with Count=int(0 to 18446744073709551615)", detail: ": a read of a freed array", interpreted: Option.some(ir.doubleFreeViolation))
+		bytesDrop gives FreedReadSaid.freedBox("drop stdlib::Array with Byte=int(0 to 255)", detail: ": a read of a freed byte array", interpreted: Option.some(ir.doubleFreeViolation))
+		bufferDrop gives FreedReadSaid.freedBox("drop stdlib::Array with String", detail: ": a read of a freed array buffer", interpreted: Option.none)
+	end 'plant'
+end 'freedReadSaid'
+
+// plainFreedReadPlanted holds the plain build of plant, the program name in made, to what it does: it prints printed, what
+// it prints unplanted, and ends with exit 0, but where the plant frees a box twice, which its count of allocations finds at
+// its end (backend.leakExitCode) and a build that counts none does not, and where the copy calls through the freed box.
+function plainFreedReadPlanted(made TestDirectory, name String, plain SharedRuntime, plant FreedReadPlant, printed String)
+	match plant 'plant'
+		textByte or
+		element or
+		field or
+		lentElement or
+		textCopy or
+		elementsCopy or
+		recordCopy or
+		unionCopy then table.assertEqStr(cleanRun(made, name: name), expected: printed, label: "what a plain build of {plant.name} prints planted")
+		interfaceCopy then entryStopped(made, name: name, panicking: nilAccessPanic)
+		recordDrop or
+		bufferCopy or
+		arrayDrop or
+		bytesDrop or
+		bufferDrop then plainTwiceFreed(made, name: name, plain: plain, plant: plant, printed: printed)
+	end 'plant'
+end 'plainFreedReadPlanted'
+
+// plainTwiceFreed is plainFreedReadPlanted of a plant that frees a box twice.
+function plainTwiceFreed(made TestDirectory, name String, plain SharedRuntime, plant FreedReadPlant, printed String)
+	leakStopped(made, name: name)
+	_ = uncountedBuild(plain, made: made, name: "{name}-uncounted", source: freedReadProgram(plant), plant: Option.some(Plant.freedReadPlant(plant)))
+	table.assertEqStr(cleanRun(made, name: "{name}-uncounted"), expected: printed, label: "what a plain build of {plant.name} that counts no allocations prints planted")
+end 'plainTwiceFreed'
+
+// interpretedFreedRead holds the interpreter's run of planted, the program of plant, to a first violation of the kind.
+function interpretedFreedRead(planted CompiledProgram, plant FreedReadPlant, kind Count)
+	let violation = interpretedViolationOf(planted, name: "{plant.name}-planted")
+	let found = "{interpretedViolationStart}{ir.violationName(kind)} in function {plantedFunction}"
+	if not violation.startsWith(found) then panic("sanitize: the interpreter reports `{violation}` of {plant.name}, not one that starts `{found}`")
+end 'interpretedFreedRead'
+
+test 'a read of a freed box is silent in a plain build and reported as a use after free by a sanitized build, and by the interpreter except as a stale borrow where the box was not freed'
+	var made = TestDirectory.make("sanitize", of: "freedreads")
+	let plain = runtimeSanitizing(made, sanitizes: false)
+	let sanitized = runtimeSanitizing(made, sanitizes: true)
+	for plant in FreedReadPlant.allCases 'plants'
+		let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: plant.name, source: freedReadProgram(plant), plant: Plant.freedReadPlant(plant))
+		plainFreedReadPlanted(made, name: "{plant.name}-planted", plain: plain, plant: plant, printed: printed)
+		let said = freedReadSaid(plant)
+		let report = reportText(made, name: "{plant.name}-caught")
+		let expected = "{sanitizerReportStart}{ir.violationName(ir.useAfterFreeViolation)}{sanitizerSiteStart}{said.site}{said.detail}"
+		if not report.startsWith(expected) then panic("sanitize: a sanitized build of {plant.name} reports `{report}`, not one that starts `{expected}`")
+		for section in said.sections 'sections'
+			if not report.contains(section) then panic("sanitize: the report of {plant.name} has no `{section}`: {report}")
+		end 'sections'
+		match said.interpreted 'interpreter'
+			some(kind) then interpretedFreedRead(planted, plant: plant, kind: kind)
+			none then continue 'plants'
+		end 'interpreter'
+	end 'plants'
+	made.ended()
+end 'a read of a freed box is silent in a plain build and reported as a use after free by a sanitized build, and by the interpreter except as a stale borrow where the box was not freed'
+
+// liveFillSource clones and drops a String, a byte array, an array and a record whose first byte or word is the fill of a
+// freed box, so that their routines ask the read door, which returns, and go on with what they hold.
+let liveFillSource = "typealias Counts = Array with Count\n\ntype Marked\n\tvar mark as Count\n\tvar text as String\n\n\tstatic function make(mark Count, consumes text String) returns Marked\n\t\treturn Marked\{mark: mark, text: text\}\n\tend 'make'\nend 'Marked'\n\nfunction main() returns ExitCode\n\tlet text = \"????????????????????????????????????????\{1\}\"\n\tlet more = text.clone()\n\tvar bytes = text.toByteArray()\n\tbytes.push(63)\n\tlet kept = bytes.clone()\n\tvar counts = Counts.create(4)\n\tcounts.truncate(0)\n\tcounts.push(0x3F3F3F3F3F3F3F3F)\n\tcounts.push(7)\n\tlet copies = counts.clone()\n\tvar item = Marked.make(5, text: text.clone())\n\titem.mark = 0x3F3F3F3F3F3F3F3F\n\tlet other = item.clone()\n\tprint(\"\{more\}\\n\{kept.count()\} \{try kept.get(0) otherwise 0\}\\n\{try copies.get(0) otherwise 0\} \{try copies.get(1) otherwise 0\}\\n\{other.mark\} \{other.text\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a sanitized build clones and drops live values that hold the fill of a freed box as the plain build does'
+	var made = TestDirectory.make("sanitize", of: "livefill")
+	_ = plantedBuild(runtimeSanitizing(made, sanitizes: false), made: made, name: "live-plain", source: liveFillSource, plant: Option.none, debugInfo: false)
+	_ = plantedBuild(runtimeSanitizing(made, sanitizes: true), made: made, name: "live-checked", source: liveFillSource, plant: Option.none, debugInfo: false)
+	table.assertEqStr(cleanRun(made, name: "live-checked"), expected: cleanRun(made, name: "live-plain"), label: "what a sanitized build prints of clones of live values that hold the fill")
+	made.ended()
+end 'a sanitized build clones and drops live values that hold the fill of a freed box as the plain build does'
+
+// orderSource reads two Strings a byte at a time in one loop, which the checks of --sanitize give two cold blocks that
+// call their door and come back, with what the loop holds live across both.
+let orderSource = "typealias Result = int(0 to 2)\n\nfunction order(ours String, other String) returns Result\n\tvar shorter = ours.byteLength()\n\tif other.byteLength() < shorter then shorter = other.byteLength()\n\tfor i in 0 upto shorter 'bytes'\n\t\tlet mine = ours.byteAt(i)\n\t\tlet theirByte = other.byteAt(i)\n\t\tif mine < theirByte then return 0\n\t\tif mine > theirByte then return 2\n\tend 'bytes'\n\tif ours.byteLength() < other.byteLength() then return 0\n\tif ours.byteLength() > other.byteLength() then return 2\n\treturn 1\nend 'order'\n\nfunction main() returns ExitCode\n\tlet ordered = order(\"a text with a ? in it\", other: \"a text with a ? in it, and more\")\n\tprint(\"\{ordered\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a sanitized build of a loop with two checks that call the door and come back runs as the plain build does'
+	var made = TestDirectory.make("sanitize", of: "coldchecks")
+	let plain = runtimeSanitizing(made, sanitizes: false)
+	let sanitized = runtimeSanitizing(made, sanitizes: true)
+	_ = plantedBuild(plain, made: made, name: "order-plain", source: orderSource, plant: Option.none, debugInfo: false)
+	_ = plantedBuild(sanitized, made: made, name: "order-checked", source: orderSource, plant: Option.none, debugInfo: false)
+	table.assertEqStr(cleanRun(made, name: "order-checked"), expected: cleanRun(made, name: "order-plain"), label: "what a sanitized build prints of a loop whose live text holds the fill's byte")
+	made.ended()
+end 'a sanitized build of a loop with two checks that call the door and come back runs as the plain build does'
+
+// listenSource builds the library's choice of an address, in which the spiller splits values that it has also moved out
+// around the call of a cold block.
+let listenSource = "function main() returns ExitCode\n\tlet listener = try TcpListener.bind(\"127.0.0.1\", port: 0) otherwise return 1\n\ttry listener.close() otherwise return 2\n\treturn 0\nend 'main'\n"
+
+test 'a sanitized build of a program that listens is built and runs clean'
+	var made = TestDirectory.make("sanitize", of: "listen")
+	_ = plantedBuild(runtimeSanitizing(made, sanitizes: true), made: made, name: "listen", source: listenSource, plant: Option.none, debugInfo: false)
+	_ = cleanRun(made, name: "listen")
+	made.ended()
+end 'a sanitized build of a program that listens is built and runs clean'
 
 // keptOnEarlyExitPath is a program whose statement keeps what a lent try's fallback makes, and leaves the statement before it
 // makes its value, by a continue and by a break.
@@ -481,7 +685,7 @@ let calleeModule = "lib"
 let calleeFunction = "second"
 
 // reportDoors are the entries of the runtime that a failed check of --sanitize calls.
-let reportDoors = [ir.Rt.rtSanitizeOutside, ir.Rt.rtSanitizeEmpty, ir.Rt.rtSanitizeEmptyAddress]
+let reportDoors = [ir.Rt.rtSanitizeOutside, ir.Rt.rtSanitizeEmpty, ir.Rt.rtSanitizeEmptyAddress, ir.Rt.rtSanitizeRead]
 
 // StagedProgram is the program of callerSource and calleeSource compiled through the stages of a compile, whose run keeps
 // what each module's inline and emit made, and the text of its IR.
@@ -667,7 +871,8 @@ end 'loweredFault'
 function plantFault(plant HeapPlant) returns String
 	return match plant 'plant'
 		doubleDrop or
-		releaseTwice gives "gives is taken again: "
+		releaseTwice or
+		unionDoubleDrop gives "gives is taken again: "
 		droppedDrop gives "gives is owned by slot 0 and never taken: "
 		copyAfterDrop or
 		storeAfterDrop or

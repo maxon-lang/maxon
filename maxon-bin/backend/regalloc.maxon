@@ -601,8 +601,8 @@ type Colourer
 	// and the definition may be in it, or of its other use when that one dies and the form commutes; otherwise another
 	// register, into which a copy before the instruction puts the operand, never the register of another operand,
 	// which the instruction still reads: where no use the definition may share dies (sharesDying), spilling left a
-	// register for it beside the dying ones. The dying reused operand's register stays one the definition may start
-	// in when another value has it as its home (the operand was in a window there): the definition then takes a home
+	// register for it beside the dying ones. The register of a dying use the definition may share stays one it may
+	// start in when another value has it as its home (the use was in a window there): the definition then takes a home
 	// of its own and starts in a window in that register, which spilling counted as the one the definition shares.
 	function colourReuse(mutates self, mutates fn MirFunction, v Count, b Count, k Count, useMask RegMask)
 		let operand = vregIndex(fn.instrAt(k).b)
@@ -618,6 +618,8 @@ type Colourer
 			shared = maskOfCount(try loc.get(operand) otherwise panic("backend: an operand past the function's registers"))
 		end 'dying'
 		self.colourAt(fn, v: v, b: b, k: k, avail: allocatable(arch, class: fn.classAt(v)) and not (useMask and not shared), reads: useMask, operand: indexOfCount(operand), atEntry: false)
+		// Started in the other use's register, the uses swapped (swapToOther).
+		if self.commutedAt(k) then return
 		let from = try loc.get(operand) otherwise panic("loc: index out of range")
 		if (try loc.get(v) otherwise panic("loc: index out of range")) != from 'copy'
 			let r = try loc.get(v) otherwise panic("loc: index out of range")
@@ -722,7 +724,9 @@ type Colourer
 		try reg.set(v, value: h) otherwise panic("reg: index out of range")
 		try coloured.set(v, value: true) otherwise panic("coloured: index out of range")
 		homes = homes or maskOfCount(h)
-		let suits = allocatable(arch, class: class) and avail and not busy and not (try physAfter.get(k) otherwise panic("physAfter: index out of range")) and not (try written.get(k) otherwise panic("written: index out of range")) and not lent
+		let taken = busy or (try physAfter.get(k) otherwise panic("physAfter: index out of range")) or (try written.get(k) otherwise panic("written: index out of range")) or lent
+		var suits = allocatable(arch, class: class) and avail and not taken
+		if suits == 0 and not atEntry then suits = self.swapToOther(fn, k: k, free: allocatable(arch, class: class) and not taken)
 		if atEntry or maskHas(suits, number: regNumOfCount(h)) 'home'
 			self.occupy(v, r: h)
 		end 'home' else 'window'
@@ -737,6 +741,19 @@ type Colourer
 		end 'window'
 		self.flag(v)
 	end 'homeElsewhere'
+
+	// swapToOther is the register of free that the other use of the two-address instruction at k dies in, its uses then
+	// swapped: where the form commutes, the definition may share that one too (sharesDying), though the use it reuses
+	// lives on. It is no register where there is none such.
+	function swapToOther(mutates self, fn MirFunction, k Count, free RegMask) returns RegMask
+		let x = fn.instrAt(k)
+		if x.kind != MKind.target or not reuses(x) or not commutes(x) or not isVirtual(x.b) or not isVirtual(x.c) then return 0
+		let other = vregIndex(x.c)
+		if not self.dyingAt(other, k: k) then return 0
+		let shared = maskOfCount(try loc.get(other) otherwise panic("loc: index out of range")) and free
+		if shared != 0 then try commuted.set(k, value: true) otherwise panic("commuted: index out of range")
+		return shared
+	end 'swapToOther'
 
 	// choose is the register v takes of the free ones: its fixed register, a partner's register, a partner's fixed
 	// register, then the lowest caller-saved one that the values defined in its life do not want.
