@@ -15,6 +15,10 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- On Windows, `Directory.list` returns an empty array for an empty drive root even when Windows supplies no dot
+  entries. In 0.6.0 it threw `DirectoryListError.notFound` in that case.
+  Fix: check `isEmpty()` on the returned array to detect an empty root.
+
 - A service declares no message (an `export` or `public` instance method) named `stopped`, `notifyStopped`, `post`,
   `mostQueued` or `isStopRequested` (`E3973`). Each names a built-in method of every handle, which a call through a handle
   finds in place of the message; `isStopRequested()` is new, and says whether a service was asked to stop. 0.6.0 compiled

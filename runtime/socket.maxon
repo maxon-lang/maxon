@@ -12,8 +12,9 @@
 // ended at once (EINPROGRESS) waits for the socket to be writable, then asks how the connect went (connectOutcome): on Linux and
 // macOS it reads the pending error (SO_ERROR) and, where there is none, asks for the peer (getpeername) before it says the socket is
 // connected, as Go's netFD.connect does, since a wake of the event queue may come before the connect has ended; on Windows the connect
-// is ConnectEx's, as Go's is, and its OVERLAPPED says (windows_socket.maxon). The socket is registered after its connect is started,
-// and a listener after its listen, as Go's are.
+// is ConnectEx's and its OVERLAPPED holds the result. A listener is registered after listen and a dialling socket after starting
+// its connect. On Windows Go's netFD.connect registers first to receive ConnectEx's completion on the completion port. Here the
+// port receives the AFD poll's completion instead, and a poll started after the socket became writable reports it at once.
 //
 // A listener has a backlog of 128, as maxon's has, binds a port that a connection still holds in TIME_WAIT, as Go's does
 // (listenerOptions: SO_REUSEADDR on Linux and macOS, nothing on Windows, which binds so by itself), and one of IPv6's wildcard,
@@ -366,25 +367,18 @@ end 'armedWordOf'
 		let attempt = connectAttemptMake()
 		let started = connectCall(fd, name: name, length: sockaddrBytes(length), attempt: attempt, datagram: datagram)
 		freeUncounted(name)
-		var pending = false
-		if failed(started) 'unconnected'
-			let errno = errnoOf(started)
-			if errno == einprogress or errno == ealready or errno == eintr 'inProgress'
-				pending = true
-			end 'inProgress' else 'refused'
-				if errno != eisconn 'failedConnect'
-					closeConnecting(fd, attempt: attempt)
-					failWith(errorAddress, errorCase: socketConnectFailed)
-					return 0
-				end 'failedConnect'
-			end 'refused'
-		end 'unconnected'
+		let errno = connectError(started)
+		if errno != 0 and errno != einprogress 'refused'
+			closeConnecting(fd, attempt: attempt)
+			failWith(errorAddress, errorCase: socketConnectFailed)
+			return 0
+		end 'refused'
 		let socket = socketOf(fd, attempt: attempt)
 		if socket == 0 'unregistered'
 			failWith(errorAddress, errorCase: socketConnectFailed)
 			return 0
 		end 'unregistered'
-		if pending 'wait'
+		if errno == einprogress 'wait'
 			let failure = connectEnded(socket, deadline: deadline, attempt: attempt)
 			connectAttemptEnd(fd, attempt: attempt)
 			if failure != 0 'ended'
@@ -401,6 +395,14 @@ end 'armedWordOf'
 		return socket
 	end 'socketConnect'
 
+	function connectError(result Count) returns Count
+		if result == 0 then return 0
+		let errno = errnoOf(result)
+		if errno == eisconn then return 0
+		if errno == ealready or errno == eintr then return einprogress
+		return errno
+	end 'connectError'
+
 	// connectEnded waits for the connect of a socket that is in progress to end, until a deadline, and gives 0 once it is
 	// connected, or 1 plus the case it failed with: Go's netFD.connect after its first call.
 	function connectEnded(socket Count, deadline Count, attempt Count) returns Count
@@ -410,11 +412,9 @@ end 'armedWordOf'
 			let status = eventWait(entry, mode: eventWrite, deadline: deadline)
 			if status == eventExpired then return __Raw.wrappingAdd(socketTimedOutCase, right: 1)
 			if status != eventReady then return __Raw.wrappingAdd(socketConnectFailed, right: 1)
-			let pending = connectOutcome(fd, attempt: attempt)
+			let pending = connectError(connectOutcome(fd, attempt: attempt))
 			if pending == 0 then return 0
-			if pending != einprogress and pending != ealready and pending != eintr 'refused'
-				return __Raw.wrappingAdd(socketConnectFailed, right: 1)
-			end 'refused'
+			if pending != einprogress then return __Raw.wrappingAdd(socketConnectFailed, right: 1)
 		end 'wait'
 		panic("connectEnded's loop left without a return")
 	end 'connectEnded'
@@ -847,15 +847,13 @@ end 'armedWordOf'
 		function connectAttemptEnd(fd Count, attempt Count)
 		end 'connectAttemptEnd'
 
-		// connectOutcome is how a connect that was in progress went once the socket was writable: 0 where it is connected, EINPROGRESS
-		// where it is not yet, and otherwise the error it failed with. The event queue may wake the wait before the connect has ended,
+		// connectOutcome gives 0 or -errno, as connectCall does. The event queue may wake the wait before the connect has ended,
 		// so a socket with no error pending is connected only once it has a peer.
 		function connectOutcome(fd Count, attempt Count) returns Count
 			let pending = pendingError(fd)
-			if pending == eisconn then return 0
-			if pending != 0 then return pending
+			if pending != 0 then return __Raw.wrappingSub(0, right: pending)
 			if connectedToPeer(fd) then return 0
-			return einprogress
+			return __Raw.wrappingSub(0, right: einprogress)
 		end 'connectOutcome'
 	#endif
 
