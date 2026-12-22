@@ -88,6 +88,10 @@ release's version as its heading when the release is cut.
 - `resize(n)` on an array that holds keys of a table beside it, in the record that owns both, is `E3057`: it fills the array
   with zeros, keys that the table never gave. 0.6.0 compiled these programs, and an access by such a key read past the table.
   Fix: shorten the array with `truncate(n)`, or push keys that the table gave.
+- A number written where the owner of a table holds keys of it (`t.kids.push(0)`, `t.kids = [0, 1]`, `t.root = Option.some(9)`)
+  is proven to be one of the table's as any stored key is, and is `E3057` where the table is not known to have the element.
+  0.6.0 compiled these programs, and an access by such a key read past the table.
+  Fix: store the key that the table's `push` gave, or convert the number with `try t.items.check(n)`.
 - `Type from "text"` where the type's `init` takes a parameter of another type than `String` is `E3005`. 0.6.0 compiled
   these programs, and `init` was given the address of the text as its value.
   Fix: declare `static function init(value String) returns Self`, and make the value from the text there.

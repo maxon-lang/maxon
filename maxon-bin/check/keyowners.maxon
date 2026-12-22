@@ -375,13 +375,15 @@ end 'StoreProof'
 // it knows every one is (rule 2 of the owners): a value that holds none, a read out of the same owner, a key below the table's
 // count, a run that ends at or below it, and literals, union cases, a copy of a read and a static factory that returns a literal
 // whose parts are so, and a let bound to such a value, whose parts are judged where they are lets themselves (StoreProof.followed).
-// Anything else that holds a key, a var of a record among them, is unproven.
-function unprovenStored(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, proof StoreProof) returns ast.NodeID
+// Anything else that holds a key, a var of a record among them, is unproven. place is the type of the part that e is stored in: a
+// number, and what is written of numbers alone, has no type that says it is a key, and is one where the part holds keys.
+function unprovenStored(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, place ast.TypeID, proof StoreProof) returns ast.NodeID
 	if e == 0 then return e
 	let viewed = viewedValue(r, ms: ms, e: e)
-	if viewed != e then return unprovenStored(r, p: p, ms: ms, e: viewed, proof: proof)
-	let t = typeOf(r, e: e)
-	if not holdsKey(p, ms: ms, t: t, key: proof.key) then return 0 as ast.NodeID
+	if viewed != e then return unprovenStored(r, p: p, ms: ms, e: viewed, place: place, proof: proof)
+	let own = typeOf(r, e: e)
+	let t = own if holdsKey(p, ms: ms, t: own, key: proof.key) else place
+	if t != own and (t == ast.noType or not holdsKey(p, ms: ms, t: t, key: proof.key)) then return 0 as ast.NodeID
 	let current = not proof.followed or isLetName(r, ms: ms, e: uncast(ms.tree(), e: e))
 	if current and readsSameTable(r, p: p, ms: ms, e: e, proof: proof) then return 0 as ast.NodeID
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
@@ -397,9 +399,9 @@ function unprovenStored(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	let tree = ms.tree()
 	let k = tree.kindOf(e)
 	if k == ast.NodeKind.condExpr 'cond'
-		let first = unprovenStored(r, p: p, ms: ms, e: ast.condExprThen(tree, id: e), proof: proof)
+		let first = unprovenStored(r, p: p, ms: ms, e: ast.condExprThen(tree, id: e), place: t, proof: proof)
 		if first != 0 then return first
-		return unprovenStored(r, p: p, ms: ms, e: ast.condExprElse(tree, id: e), proof: proof)
+		return unprovenStored(r, p: p, ms: ms, e: ast.condExprElse(tree, id: e), place: t, proof: proof)
 	end 'cond'
 	if k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr 'literal'
 		let ordered = (try r.typing.structLits.get(e as Count) otherwise panic("ranges: a record literal with no record of its fields")).ordered.clone()
@@ -408,7 +410,7 @@ function unprovenStored(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 				if fieldHoldsKey(p, ms: ms, t: content, i: i as Count, key: proof.key) then return e
 				continue 'fields'
 			end 'defaulted'
-			let bad = unprovenStored(r, p: p, ms: ms, e: value, proof: proof)
+			let bad = unprovenStored(r, p: p, ms: ms, e: value, place: heldFieldType(p, ms: ms, t: content, i: i as Count), proof: proof)
 			if bad != 0 then return bad
 		end 'fields'
 		return 0 as ast.NodeID
@@ -417,16 +419,16 @@ function unprovenStored(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 		for lists in 0 upto 2 'lists'
 			let ref = ast.collectionLitExprElemsRef(tree, id: e) if lists == 0 else ast.collectionLitExprValuesRef(tree, id: e)
 			for i in 0 upto tree.listLen(ref) 'each'
-				let bad = unprovenStored(r, p: p, ms: ms, e: tree.listAt(ref, index: i) as ast.NodeID, proof: proof)
+				let bad = unprovenStored(r, p: p, ms: ms, e: tree.listAt(ref, index: i) as ast.NodeID, place: heldArgument(p, ms: ms, t: content, i: lists as Count), proof: proof)
 				if bad != 0 then return bad
 			end 'each'
 		end 'lists'
 		return 0 as ast.NodeID
 	end 'collection'
 	if k == ast.NodeKind.memberExpr and rangeMemberKind(r, e: e) == ast.MemberKind.memberUnionCase then return 0 as ast.NodeID
-	if k == ast.NodeKind.callExpr then return unprovenStoredCall(r, p: p, ms: ms, e: e, proof: proof)
+	if k == ast.NodeKind.callExpr then return unprovenStoredCall(r, p: p, ms: ms, e: e, place: content, proof: proof)
 	let bound = letValue(r, ms: ms, e: e)
-	if bound != 0 then return unprovenStored(r, p: p, ms: ms, e: bound, proof: proof.throughLet())
+	if bound != 0 then return unprovenStored(r, p: p, ms: ms, e: bound, place: t, proof: proof.throughLet())
 	return e
 end 'unprovenStored'
 
@@ -468,14 +470,15 @@ function readsSameTable(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeI
 end 'readsSameTable'
 
 // unprovenStoredCall is unprovenStored of a call: a case of a union, whose payloads are judged, an empty table or array, and a
-// static factory that returns a record literal, which is that literal with the arguments written in.
-function unprovenStoredCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, proof StoreProof) returns ast.NodeID
+// static factory that returns a record literal, which is that literal with the arguments written in. place is the type that the
+// call's value is stored as, read through a frozen value.
+function unprovenStoredCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, place ast.TypeID, proof StoreProof) returns ast.NodeID
 	var slot as Count
 	if not r.typing.calls.find(e as Count, slot: slot) then return e
 	let info = r.typing.calls.valueAt(slot).clone()
 	if info.kind == ast.CallKind.callUnionCtor 'case'
-		for value in info.ordered 'payloads'
-			let bad = unprovenStored(r, p: p, ms: ms, e: value, proof: proof)
+		for (i, value) in info.ordered.enumerated() 'payloads'
+			let bad = unprovenStored(r, p: p, ms: ms, e: value, place: heldPayloadType(p, ms: ms, t: place, at: info.unionCase, i: i as Count, key: proof.key), proof: proof)
 			if bad != 0 then return bad
 		end 'payloads'
 		return 0 as ast.NodeID
@@ -523,7 +526,7 @@ function unprovenLiteral(mutates r Ranges, p ast.Project, ms ast.ModuleState, at
 			let param = name.clone() if value == 0 else ast.nameExprName(at, id: value).clone()
 			let arg = factoryArgument(entry, info: info, name: param)
 			if arg == 0 then return e
-			let bad = unprovenStored(r, p: p, ms: ms, e: arg, proof: proof)
+			let bad = unprovenStored(r, p: p, ms: ms, e: arg, place: ty, proof: proof)
 			if bad != 0 then return bad
 			continue 'inits'
 		end 'param'
@@ -552,6 +555,28 @@ function isBareCase(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String
 		none gives false
 	end 'case'
 end 'isBareCase'
+
+// heldFieldType is the type of the field i of the record or the tuple t, a tuple's being its type argument, or none past its fields.
+function heldFieldType(p ast.Project, ms ast.ModuleState, t ast.TypeID, i Count) returns ast.TypeID
+	if ast.isTupleType(ms.types, reads: p.types, t: t) then return heldArgument(p, ms: ms, t: t, i: i)
+	if i >= ast.typeEntry(ms.types, reads: p.types, t: t).fields.count() then return ast.noType
+	return ast.typeEntry(ms.types, reads: p.types, t: t).fieldAt(i).ty
+end 'heldFieldType'
+
+// heldArgument is the type argument i of the collection t, its element's or its value's type, or none past its arguments.
+function heldArgument(p ast.Project, ms ast.ModuleState, t ast.TypeID, i Count) returns ast.TypeID
+	if i >= ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() then return ast.noType
+	return ast.typeArgAt(ms.types, reads: p.types, t: t, index: i)
+end 'heldArgument'
+
+// heldPayloadType is the type of the payload i of the case at of the union t. The ranges make no type, so a payload declared as an
+// instance over the union's parameters (Array with T) is taken for the key itself, which judges the most of it.
+function heldPayloadType(p ast.Project, ms ast.ModuleState, t ast.TypeID, at Count, i Count, key ast.TypeID) returns ast.TypeID
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.unionTy then return ast.noType
+	let declared = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).caseAt(at).payloadAt(i).ty
+	let bound = ast.boundType(ms.types, reads: p.types, owner: t, declared: declared)
+	return key if ast.mentionsTypeParam(ms.types, reads: p.types, t: bound) else bound
+end 'heldPayloadType'
 
 // fieldHoldsKey is whether the field i of the record t can hold a key of the type key.
 function fieldHoldsKey(p ast.Project, ms ast.ModuleState, t ast.TypeID, i Count, key ast.TypeID) returns bool
@@ -604,7 +629,7 @@ function rangeCheckStore(mutates r Ranges, p ast.Project, ms ast.ModuleState, s 
 		end 'table'
 		if not holdsKey(p, ms: ms, t: ty, key: w.key) then continue 'keys'
 		let proof = StoreProof.make(w.key, table: tablePlaceOf(r, p: p, ms: ms, h: w.h, f: w.table), inclusive: false, since: since)
-		let bad = unprovenStored(r, p: p, ms: ms, e: value, proof: proof)
+		let bad = unprovenStored(r, p: p, ms: ms, e: value, place: ty, proof: proof)
 		if bad != 0 'unproven'
 			rangeRaiseUnproven(r, p: p, ms: ms, node: s, w: w, what: "the assignment to '{exprText(ms.tree(), e: target)}'", bad: bad)
 			return
@@ -716,7 +741,7 @@ function rangeCheckLiteral(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 			if g as Count == f then continue 'fields'
 			let fieldTy = (try fields.get(g) otherwise panic("ranges: a field past its record's")).ty
 			if not holdsKey(p, ms: ms, t: fieldTy, key: key) then continue 'fields'
-			let bad = e if value == 0 else unprovenStored(r, p: p, ms: ms, e: value, proof: proof)
+			let bad = e if value == 0 else unprovenStored(r, p: p, ms: ms, e: value, place: fieldTy, proof: proof)
 			if bad != 0 'unproven'
 				rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: "'{exprText(ms.tree(), e: e)}' makes an owner of a table of '{nameOfType(p, ms: ms, t: key)}' whose field '{(try fields.get(g) otherwise panic("ranges: a field past its record's")).name}' holds a key the range analysis does not know is below the count of its table '{(try fields.get(f) otherwise panic("ranges: a field past its record's")).name}' here: an owner holds only keys of its table, so give the field no key yet, as 'Option.none', and store one after the push that gives it")
 				return
@@ -824,12 +849,13 @@ end 'rangeCheckGiven'
 // the store into given does not prove.
 function unprovenArguments(mutates r Ranges, p ast.Project, ms ast.ModuleState, info ast.CallInfo, receiver ast.NodeID, given ast.NodeID, proof StoreProof) returns ast.NodeID
 	if receiver != 0 and receiver != given 'receiver'
-		let bad = unprovenStored(r, p: p, ms: ms, e: receiver, proof: proof)
+		let bad = unprovenStored(r, p: p, ms: ms, e: receiver, place: ast.noType, proof: proof)
 		if bad != 0 then return bad
 	end 'receiver'
-	for arg in info.ordered 'args'
+	for (i, arg) in info.ordered.enumerated() 'args'
 		if arg == 0 or arg == given then continue 'args'
-		let bad = unprovenStored(r, p: p, ms: ms, e: arg, proof: proof)
+		let taken = info.paramSpecAt(i as Count).ty if i < info.paramSpecs.count() else ast.noType
+		let bad = unprovenStored(r, p: p, ms: ms, e: arg, place: taken, proof: proof)
 		if bad != 0 then return bad
 	end 'args'
 	return 0 as ast.NodeID
