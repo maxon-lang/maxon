@@ -37,8 +37,8 @@ function giveFlag(mutates vm Vm, x ir.Instr, b bool)
 end 'giveFlag'
 
 // giveCell gives the value that a place holds.
-function giveCell(mutates vm Vm, x ir.Instr, c Count) throws Halt
-	try copyToReg(vm, dst: result(x), c: c)
+function giveCell(mutates vm Vm, f ir.IrFunction, x ir.Instr, c Count, what String) throws Halt
+	try copyToReg(vm, f: f, dst: result(x), c: c, what: what)
 end 'giveCell'
 
 // addressOf is the address of an element, valid until its structure changes.
@@ -367,7 +367,7 @@ end 'functionOf'
 
 function entryFrozenGet(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = try shared(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindFrozen, what: "reading a frozen value")
-	try giveCell(vm, x: x, c: vm.h.field(o, i: 0))
+	try giveCell(vm, f: f, x: x, c: vm.h.field(o, i: 0), what: "reading a frozen value")
 end 'entryFrozenGet'
 
 function entryShare(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -403,8 +403,8 @@ function moveIn(mutates vm Vm, f ir.IrFunction, holder Count, src ir.Reg, what S
 end 'moveIn'
 
 // moveOutOfCollection gives an element to the caller and empties its place.
-function moveOutOfCollection(mutates vm Vm, x ir.Instr, c Count, what String) throws Halt
-	try giveCell(vm, x: x, c: c)
+function moveOutOfCollection(mutates vm Vm, f ir.IrFunction, x ir.Instr, c Count, what String) throws Halt
+	try giveCell(vm, f: f, x: x, c: c, what: what)
 	_ = try release(vm, c: c, what: what)
 end 'moveOutOfCollection'
 
@@ -576,7 +576,7 @@ function byteCell(mutates vm Vm, b Count, i Count) returns Count
 end 'byteCell'
 
 // execElemLoad reads an element, as a LoadAt reads through the address that ElemAddr gives.
-function execElemLoad(mutates vm Vm, x ir.Instr) throws Halt
+function execElemLoad(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = ir.accessName(ir.AccessKind.elementRead)
 	let c = try elementCell(vm, arr: ir.elemLoadArr(x), index: ir.elemLoadIndex(x), what: what)
 	if ir.elemLoadFilled(x) 'filled'
@@ -584,7 +584,7 @@ function execElemLoad(mutates vm Vm, x ir.Instr) throws Halt
 	end 'filled'
 	if vm.tracking then try requireReachableCell(vm, c: c, what: what)
 	raceCell(vm, c: c, write: false)
-	try copyToReg(vm, dst: x.dst, c: c)
+	try copyToReg(vm, f: f, dst: x.dst, c: c, what: what)
 end 'execElemLoad'
 
 // execLoadByte reads a byte of a byte array or of a string, as entryBytesGet and entryStrByteAt do in range.
@@ -664,7 +664,7 @@ function removeCell(mutates vm Vm, f ir.IrFunction, x ir.Instr, removal Removal)
 	let (a, i) = try changedElement(vm, f: f, x: x, kind: kindArray, access: ir.AccessKind.remove)
 	let e = try vm.h.elementAt(vm.h.oDataAt(a)).remove(i) otherwise panic("interp: an element that was there is gone")
 	match removal 'removal'
-		movedOut then try moveOutOfCollection(vm, x: x, c: e, what: "the remove")
+		movedOut then try moveOutOfCollection(vm, f: f, x: x, c: e, what: "the remove")
 		boxFreed then try dropCell(vm, c: e)
 		foundEmpty then try requireMovedOut(vm, c: e)
 	end 'removal'
@@ -699,7 +699,7 @@ function entryArrayPop(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if vm.h.elementAt(data).count() == 0 then throw outsideAccess(vm, f: f, x: x, what: ir.accessName(ir.AccessKind.pop), index: 0, count: 0)
 	try restructure(vm, o: a)
 	let e = try vm.h.elementAt(data).pop() otherwise panic("interp: an element that was there is gone")
-	try moveOutOfCollection(vm, x: x, c: e, what: "the pop")
+	try moveOutOfCollection(vm, f: f, x: x, c: e, what: "the pop")
 	vm.h.givePlaceUp(a, c: e)
 end 'entryArrayPop'
 
@@ -729,7 +729,7 @@ end 'entryStrsFill'
 // element's words; an address of the element is that box, whose words the code copies in and out.
 function entryRecsElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let element = try indexedElement(vm, f: f, x: x)
-	try giveCell(vm, x: x, c: element)
+	try giveCell(vm, f: f, x: x, c: element, what: ir.accessName(ir.AccessKind.elementAddress))
 end 'entryRecsElem'
 
 // entryRecsOpen puts a cell at an index, which may be the length, that owns a new box of the element's words, 0, and gives
@@ -738,7 +738,7 @@ function entryRecsOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.insertion, what: "an insert")
 	let e = try openRecord(vm, a: a, i: i, words: recordWords(vm, f: f, x: x))
 	growCapacity(vm, a: a)
-	try giveCell(vm, x: x, c: e)
+	try giveCell(vm, f: f, x: x, c: e, what: "an insert")
 end 'entryRecsOpen'
 
 // recordBytes is the bytes of an element of an array of records, which are argument 2.
@@ -890,14 +890,10 @@ function entryBytesElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	giveAddress(vm, x: x, c: c)
 end 'entryBytesElem'
 
-// lowByte is the byte a word holds in its low 8 bits.
-function lowByte(n ir.Word) returns Byte
-	return (ir.bitsOfWord(n) and 255) as Byte
-end 'lowByte'
-
 function entryBytesSet(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (b, i) = try changedElement(vm, f: f, x: x, kind: kindBytes, access: ir.AccessKind.byteWrite)
-	storeBufferByte(vm, data: vm.h.oDataAt(b), at: i, value: lowByte(argNum(vm, f: f, x: x, i: 2)))
+	let byte = try storedByte(vm, b: b, n: argNum(vm, f: f, x: x, i: 2), what: ir.accessName(ir.AccessKind.byteWrite))
+	storeBufferByte(vm, data: vm.h.oDataAt(b), at: i, value: byte)
 end 'entryBytesSet'
 
 // storeBufferByte writes a byte at an index of the buffer data, which the caller checked is inside it.
@@ -925,8 +921,9 @@ end 'entryBytesWriteWord'
 
 function entryBytesInsert(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.insertion, what: "an insert")
+	let byte = try storedByte(vm, b: b, n: argNum(vm, f: f, x: x, i: 2), what: "an insert")
 	try restructure(vm, o: b)
-	vm.h.bufferAt(vm.h.oDataAt(b)).insert(i, value: lowByte(argNum(vm, f: f, x: x, i: 2)))
+	vm.h.bufferAt(vm.h.oDataAt(b)).insert(i, value: byte)
 	growCapacity(vm, a: b)
 end 'entryBytesInsert'
 
@@ -956,8 +953,9 @@ end 'appendBytes'
 function entryBytesFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (b, count) = try fillTarget(vm, f: f, x: x, kind: kindBytes, elementBytes: byteElementBytes)
 	if count == 0 then return
+	let byte = try storedByte(vm, b: b, n: argNum(vm, f: f, x: x, i: 2), what: "a fill")
 	try restructure(vm, o: b)
-	appendBytes(vm, b: b, more: ByteArray.filled(count, value: lowByte(argNum(vm, f: f, x: x, i: 2))))
+	appendBytes(vm, b: b, more: ByteArray.filled(count, value: byte))
 end 'entryBytesFill'
 
 // appendTarget is the array or byte array that argument 0 is, with which of the two it is.
@@ -1093,10 +1091,15 @@ function copyObject(mutates vm Vm, o Count) returns Count throws Halt
 		try requireLender(vm, view: o, what: "copied")
 		return newString(vm, text: vm.h.textAt(data).clone())
 	end 'string'
-	if kind == kindBytes then return newBytesCopy(vm, buf: vm.h.bufferAt(data).clone())
+	if kind == kindBytes 'bytes'
+		let out = newBytesCopy(vm, buf: vm.h.bufferAt(data).clone())
+		vm.h.setType(out, m: vm.h.oTypeAt(o))
+		return out
+	end 'bytes'
 	if kind == kindBox 'box'
 		let size = vm.h.oSizeAt(o)
 		let out = newBox(vm, words: size)
+		vm.h.setType(out, m: vm.h.oTypeAt(o))
 		// A frame area lends every element of its tuple, whose copy owns a copy of each, as the tuple's copy routine makes.
 		let owns = vm.h.oFrameAreaAt(o)
 		for i in 0 upto size 'fields'
@@ -1113,6 +1116,7 @@ function copyObject(mutates vm Vm, o Count) returns Count throws Halt
 	end 'box'
 	if kind == kindArray 'array'
 		let out = newArrayRoom(vm, count: vm.h.elementAt(data).count())
+		vm.h.setType(out, m: vm.h.oTypeAt(o))
 		for i in 0 upto vm.h.elementAt(data).count() 'elements'
 			let dst = vm.h.newCell(out)
 			let source = try vm.h.elementAt(data).get(i) otherwise panic("elementAt: index out of range")

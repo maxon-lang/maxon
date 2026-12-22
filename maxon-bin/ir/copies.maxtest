@@ -1,28 +1,6 @@
-function plainRecord(mutates p ast.Project, consumes name String, fields ast.TypeIDList) returns ast.TypeID
-	var entry = ast.TypeEntry.make(ast.TypeKind.record, name: name)
-	for i in 0 upto fields.count() 'fields'
-		entry.addField("f{i}", ty: fields.get(i), isVar: true, exported: true)
-	end 'fields'
-	return allocRootType(p, entry: entry)
-end 'plainRecord'
-
-function unionOf(mutates p ast.Project, consumes name String, consumes cases ast.CaseInfoList, noncopyable bool) returns ast.TypeID
-	var entry = ast.TypeEntry.make(ast.TypeKind.unionTy, name: name)
-	entry.cases = cases
-	entry.isNoncopyable = noncopyable
-	return allocRootType(p, entry: entry)
-end 'unionOf'
-
 function typeParam(mutates p ast.Project, consumes name String) returns ast.TypeID
 	return allocRootType(p, entry: ast.TypeEntry.make(ast.TypeKind.typeParam, name: name))
 end 'typeParam'
-
-function instance(mutates p ast.Project, origin ast.TypeID, args ast.TypeIDList) returns ast.TypeID
-	var ms = ast.lendProject(p)
-	let t = ast.instantiateType(ms.types, reads: p.types, origin: origin, args: args)
-	ast.giveBack(p, ms: ms)
-	return t
-end 'instance'
 
 // Kinds are the declared types that the cases share: a noncopyable record, and generic records and unions over the type
 // parameters they declare.
@@ -42,12 +20,9 @@ type Kinds
 		cellEntry.typeParams.push(param)
 		cellEntry.addField("value", ty: param, isVar: true, exported: true)
 		let cell = allocRootType(p, entry: cellEntry)
-		var optionCases = ast.CaseInfoList.create(0)
-		optionCases.push(caseOf("some", payload: ast.TypeIDList from [param]))
-		optionCases.push(caseOf("none", payload: ast.TypeIDList.create(0)))
 		var optionEntry = ast.TypeEntry.make(ast.TypeKind.unionTy, name: "Option")
 		optionEntry.typeParams.push(param)
-		optionEntry.cases = optionCases
+		optionEntry.cases = optionCases(param)
 		let option = allocRootType(p, entry: optionEntry)
 		let key = typeParam(p, name: "K")
 		let value = typeParam(p, name: "V")
@@ -173,12 +148,12 @@ test 'an instance of a generic type is Copyable as its arguments make it'
 	var p = irProject()
 	let kinds = Kinds.make(p)
 	var cases = CopyCases.create(0)
-	cases.push(CopyCase.make("Cell with String", ty: instance(p, origin: kinds.cell, args: ast.TypeIDList from [p.builtins.stringTy]), copies: true))
-	cases.push(CopyCase.make("Cell with Lone", ty: instance(p, origin: kinds.cell, args: ast.TypeIDList from [kinds.lone]), copies: false))
-	cases.push(CopyCase.make("Option with String", ty: instance(p, origin: kinds.option, args: ast.TypeIDList from [p.builtins.stringTy]), copies: true))
-	cases.push(CopyCase.make("Option with Lone", ty: instance(p, origin: kinds.option, args: ast.TypeIDList from [kinds.lone]), copies: false))
-	cases.push(CopyCase.make("Map with (String, Count)", ty: instance(p, origin: kinds.map, args: ast.TypeIDList from [p.builtins.stringTy, p.builtins.countTy]), copies: true))
-	cases.push(CopyCase.make("Map with (String, Lone)", ty: instance(p, origin: kinds.map, args: ast.TypeIDList from [p.builtins.stringTy, kinds.lone]), copies: false))
+	cases.push(CopyCase.make("Cell with String", ty: instanceOf(p, origin: kinds.cell, args: ast.TypeIDList from [p.builtins.stringTy]), copies: true))
+	cases.push(CopyCase.make("Cell with Lone", ty: instanceOf(p, origin: kinds.cell, args: ast.TypeIDList from [kinds.lone]), copies: false))
+	cases.push(CopyCase.make("Option with String", ty: instanceOf(p, origin: kinds.option, args: ast.TypeIDList from [p.builtins.stringTy]), copies: true))
+	cases.push(CopyCase.make("Option with Lone", ty: instanceOf(p, origin: kinds.option, args: ast.TypeIDList from [kinds.lone]), copies: false))
+	cases.push(CopyCase.make("Map with (String, Count)", ty: instanceOf(p, origin: kinds.map, args: ast.TypeIDList from [p.builtins.stringTy, p.builtins.countTy]), copies: true))
+	cases.push(CopyCase.make("Map with (String, Lone)", ty: instanceOf(p, origin: kinds.map, args: ast.TypeIDList from [p.builtins.stringTy, kinds.lone]), copies: false))
 	expectCases(p, cases: cases)
 end 'an instance of a generic type is Copyable as its arguments make it'
 

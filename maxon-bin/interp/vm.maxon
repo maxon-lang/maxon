@@ -183,12 +183,21 @@ type Program
 	var typeWords as table.IntMap with Count
 	var wordsByLink as table.StringMap with Count
 	var tableCopies as BoolList
+	// places are the word maps of the boxes that the program makes, and tableMaps the map of the box of each table and fnCaptureMap
+	// that of the closure of each function that is a closure's body.
+	var places as PlaceMaps
+	var tableMaps as project.CountList
+	var fnCaptureMap as project.CountList
+	// roles are the roles of the words that cross into each function, from its fnFirstRole on: its parameter words', that of the
+	// result it lends, and those of its captures.
+	var roles as RoleList
+	var fnFirstRole as project.CountList
 	var infos as Infos
 	var infoBuilt as BoolList
 	var mainFn as Count
 
 	static function new() returns Program
-		var p = Program{symbols: ast.StringList.create(0), fnSlots: project.CountList.create(0), fnRegs: project.CountList.create(0), fnFrameBoxes: project.CountList.create(0), fnAccesses: Array.create(0), fnChildren: CountLists.create(0), fnTakesClosure: BoolList.create(0), fnCaptureOwned: Array.create(0), fnHasReceiver: BoolList.create(0), fnPlacesResult: BoolList.create(0), fnHolder: Array.create(0), fnHook: BoolList.create(0), fnHookKey: ast.StringList.create(0), fnEndsState: BoolList.create(0), fnLendsResult: BoolList.create(0), fnWaitName: ast.StringList.create(0), fnByFunc: table.IntMap.new(), tables: table.StringMap.new(), tableMethods: CountLists.create(0), tableSources: ir.WitnessTableList.create(0), wordIdentities: ast.StringList.create(0), tableTypes: project.CountList.create(0), typeWords: table.IntMap.new(), wordsByLink: table.StringMap.new(), tableCopies: BoolList.create(0), infos: Infos.create(0), infoBuilt: BoolList.create(0), mainFn: 0}
+		var p = Program{symbols: ast.StringList.create(0), fnSlots: project.CountList.create(0), fnRegs: project.CountList.create(0), fnFrameBoxes: project.CountList.create(0), fnAccesses: Array.create(0), fnChildren: CountLists.create(0), fnTakesClosure: BoolList.create(0), fnCaptureOwned: Array.create(0), fnHasReceiver: BoolList.create(0), fnPlacesResult: BoolList.create(0), fnHolder: Array.create(0), fnHook: BoolList.create(0), fnHookKey: ast.StringList.create(0), fnEndsState: BoolList.create(0), fnLendsResult: BoolList.create(0), fnWaitName: ast.StringList.create(0), fnByFunc: table.IntMap.new(), tables: table.StringMap.new(), tableMethods: CountLists.create(0), tableSources: ir.WitnessTableList.create(0), wordIdentities: ast.StringList.create(0), tableTypes: project.CountList.create(0), typeWords: table.IntMap.new(), wordsByLink: table.StringMap.new(), tableCopies: BoolList.create(0), places: PlaceMaps.new(), tableMaps: project.CountList.create(0), fnCaptureMap: project.CountList.create(0), roles: RoleList.create(0), fnFirstRole: project.CountList.create(0), infos: Infos.create(0), infoBuilt: BoolList.create(0), mainFn: 0}
 		p.add("", slots: 0, regs: 0, frameBoxes: 0, accesses: ir.ParamAccessList.create(0))
 		return p
 	end 'new'
@@ -211,6 +220,8 @@ type Program
 		fnLendsResult.push(false)
 		fnEndsState.push(false)
 		fnWaitName.push("")
+		fnCaptureMap.push(untyped)
+		fnFirstRole.push(0)
 		infos.push(Info.new(0))
 		infoBuilt.push(false)
 	end 'add'
@@ -218,6 +229,22 @@ type Program
 	function fnCaptureOwnedAt(at Count) returns borrowed BoolList
 		return try fnCaptureOwned.get(at) otherwise panic("Program.fnCaptureOwned: an index past the end")
 	end 'fnCaptureOwnedAt'
+
+	// roleAt is the role of the word word that crosses into the function at.
+	function roleAt(at Count, word Count) returns borrowed Role
+		let first = try fnFirstRole.get(at) otherwise panic("Program.fnFirstRole: an index past the end")
+		let place = try first + word otherwise panic("interp: a role past memory")
+		return try roles.get(place) otherwise panic("Program.roles: an index past the end")
+	end 'roleAt'
+
+	// captureRole is the place of the role of the capture at index among those of the closure's body at.
+	function captureRole(at Count, index Count) returns Count
+		return try fnParamsAt(at) + 1 + index otherwise panic("interp: a role past memory")
+	end 'captureRole'
+
+	function fnCaptureMapAt(at Count) returns borrowed Count
+		return try fnCaptureMap.get(at) otherwise panic("Program.fnCaptureMap: an index past the end")
+	end 'fnCaptureMapAt'
 
 	function fnChildrenAt(at Count) returns borrowed project.CountList
 		return try fnChildren.get(at) otherwise panic("Program.fnChildren: an index past the end")

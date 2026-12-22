@@ -1,0 +1,143 @@
+// placeText is a place as a line of a test's table says it.
+function placeText(place Place) returns String
+	let text = "{place.at}+{place.words} {place.valueText()}"
+	if place.inByte then return "{text}, in a byte"
+	return text
+end 'placeText'
+
+function expectMap(label String, map WordMap, words Count, want ast.StringList)
+	if map.faults.count() > 0 then panic("{label}: {map.faults.get(0)}")
+	if map.words != words then panic("{label}: a map of {map.words} words, not {words}")
+	var got = ""
+	for place in map.places 'places'
+		got = "{got}{placeText(place)}\n"
+	end 'places'
+	var text = ""
+	for line in want 'lines'
+		text = "{text}{line}\n"
+	end 'lines'
+	if got != text then panic("{label}: the places are\n{got}but they should be\n{text}")
+end 'expectMap'
+
+// onlyMap is the one map of a box of the type t.
+function onlyMap(p ast.Project, mutates tt ast.TypeSlot, t ast.TypeID) returns WordMap
+	return match consumes boxMap(tt, reads: p.types, b: p.builtins, t: t) 'map'
+		oneMap(map) gives map
+		caseMaps(_) gives panic("a box with a map for each case")
+	end 'map'
+end 'onlyMap'
+
+// expectBox holds the one map of a box of the type t to words words and the places want.
+function expectBox(label String, p ast.Project, t ast.TypeID, words Count, want ast.StringList)
+	var tt = ast.TypeSlot.scratch()
+	expectMap(label, map: onlyMap(p, tt: tt, t: t), words: words, want: want)
+end 'expectBox'
+
+// expectElement holds the map of an element of the type t to one place, want.
+function expectElement(label String, p ast.Project, t ast.TypeID, words Count, want String)
+	var tt = ast.TypeSlot.scratch()
+	let map = valueMap(tt, reads: p.types, b: p.builtins, t: t, holder: Holder.inElement)
+	expectMap(label, map: map, words: words, want: ast.StringList from [want.clone()])
+end 'expectElement'
+
+function score(mutates p ast.Project) returns ast.TypeID
+	return rangeType(p, name: "Score", low: ast.I128.zero(), high: ast.I128.fromCount(10))
+end 'score'
+
+// expectOption holds the map of an element of a union, of a case that carries payload and one that carries nothing, to one place.
+function expectOption(label String, mutates p ast.Project, payload ast.TypeID, words Count, want String)
+	let t = unionOf(p, name: "Option", cases: optionCases(payload), noncopyable: false)
+	expectElement(label, p: p, t: t, words: words, want: want)
+end 'expectOption'
+
+test 'a record maps each field to its words, and a record held in place to its fields'
+	var p = irProject()
+	let bounded = score(p)
+	let point = plainRecord(p, name: "Point", fields: ast.TypeIDList from [p.builtins.fullRangeFloatTy, bounded])
+	let children = arrayType(p, element: p.builtins.stringTy)
+	let color = enumType(p, name: "Color", count: 3)
+	let unit = plainRecord(p, name: "Unit", fields: ast.TypeIDList.create(0))
+	let t = plainRecord(p, name: "Holder", fields: ast.TypeIDList from [p.builtins.stringTy, point, p.builtins.boolTy, color, children, p.builtins.countTy])
+	var want = ast.StringList.create(0)
+	want.push("0+2 a String")
+	want.push("2+2 a record's words")
+	want.push("2+1 a float")
+	want.push("3+1 an integer from 0 to 10, in a byte")
+	want.push("4+1 a bool from 0 to 1")
+	want.push("5+1 a case index from 0 to 2, in a byte")
+	want.push("6+1 the address of a box")
+	want.push("7+1 an integer from 0 to 18446744073709551615")
+	expectBox("a record", p: p, t: t, words: 8, want: want)
+	expectBox("a record of no fields", p: p, t: unit, words: 1, want: ast.StringList from ["0+1 a word"])
+end 'a record maps each field to its words, and a record held in place to its fields'
+
+test 'a union held in a box has a map for each case, whose first word is the case index'
+	var p = irProject()
+	let bounded = score(p)
+	var cases = ast.CaseInfoList.create(0)
+	cases.push(caseOf("named", payload: ast.TypeIDList from [p.builtins.stringTy, bounded]))
+	cases.push(caseOf("sized", payload: ast.TypeIDList from [p.builtins.fullRangeFloatTy, p.builtins.fullRangeFloatTy]))
+	cases.push(caseOf("empty", payload: ast.TypeIDList.create(0)))
+	let t = unionOf(p, name: "Shape", cases: cases, noncopyable: false)
+	var tt = ast.TypeSlot.scratch()
+	let maps = match consumes boxMap(tt, reads: p.types, b: p.builtins, t: t) 'map'
+		oneMap(_) gives panic("a boxed union with one map")
+		caseMaps(maps) gives maps
+	end 'map'
+	if maps.count() != 3 then panic("{maps.count()} maps of 3 cases")
+	let tag = "0+1 a case index from 0 to 2"
+	expectMap("named", map: maps.get(0), words: 4, want: ast.StringList from [tag.clone(), "1+2 a String", "3+1 an integer from 0 to 10, in a byte"])
+	expectMap("sized", map: maps.get(1), words: 3, want: ast.StringList from [tag.clone(), "1+1 a float", "2+1 a float"])
+	expectMap("empty", map: maps.get(2), words: 2, want: ast.StringList from [tag.clone()])
+end 'a union held in a box has a map for each case, whose first word is the case index'
+
+test 'a union held as its payload has a place that admits its niche'
+	var p = irProject()
+	let bounded = score(p)
+	let color = enumType(p, name: "Color", count: 3)
+	let node = allocRootType(p, entry: countRecordEntry(p, name: "Node"))
+	let flag = p.builtins.boolTy
+	let text = p.builtins.stringTy
+	expectOption("a number", p: p, payload: bounded, words: 1, want: "0+1 an integer from -1 to 10")
+	expectOption("a bool", p: p, payload: flag, words: 1, want: "0+1 a bool from 0 to 2")
+	expectOption("an enum", p: p, payload: color, words: 1, want: "0+1 a case index from 0 to 3")
+	expectOption("a String", p: p, payload: text, words: 2, want: "0+2 a String")
+	expectOption("a box", p: p, payload: node, words: 1, want: "0+1 the address of a box")
+end 'a union held as its payload has a place that admits its niche'
+
+test 'an instance has the places of its arguments'
+	var p = irProject()
+	let kinds = Kinds.make(p)
+	let cell = instanceOf(p, origin: kinds.cell, args: ast.TypeIDList from [p.builtins.stringTy])
+	expectBox("a cell of a String", p: p, t: cell, words: 2, want: ast.StringList from ["0+2 a String"])
+	let map = instanceOf(p, origin: kinds.map, args: ast.TypeIDList from [p.builtins.stringTy, p.builtins.countTy])
+	var tt = ast.TypeSlot.scratch()
+	let found = onlyMap(p, tt: tt, t: map)
+	if found.places.count() != 2 then panic("a map of {found.places.count()} places")
+	let element = ast.typeArgAt(tt, reads: p.types, t: found.places.get(1).ty, index: 0)
+	if element != p.builtins.countTy then panic("the values of a map to Count are of {ast.typeName(tt, reads: p.types, t: element)}")
+	if not hasLayout(tt, reads: p.types, b: p.builtins, t: map) then panic("an instance over types has no layout")
+	if hasLayout(tt, reads: p.types, b: p.builtins, t: kinds.map) then panic("a generic type has a layout")
+	let open = arrayType(p, element: kinds.param)
+	if hasLayout(tt, reads: p.types, b: p.builtins, t: open) then panic("an instance over a type parameter has a layout")
+end 'an instance has the places of its arguments'
+
+test 'a cursor and a view borrow what they walk'
+	var p = irProject()
+	let elements = ast.TypeIDList from [p.builtins.stringTy]
+	let count = "an integer from 0 to 18446744073709551615"
+	let walker = instanceOf(p, origin: p.builtins.managedMemoryCursorOrigin, args: elements)
+	let view = instanceOf(p, origin: p.builtins.arrayViewOrigin, args: elements)
+	expectBox("a buffer's cursor", p: p, t: walker, words: 2, want: ast.StringList from ["0+1 the address of an array it borrows", "1+1 {count}"])
+	expectBox("a String's cursor", p: p, t: p.builtins.stringCursorTy, words: 4, want: ast.StringList from ["0+2 a String", "2+1 {count}", "3+1 {count}"])
+	expectBox("a view", p: p, t: view, words: 3, want: ast.StringList from ["0+1 the address of an array it borrows", "1+1 {count}", "2+1 {count}"])
+end 'a cursor and a view borrow what they walk'
+
+// No layout that is sound shows a fault, so the predicate is asked itself.
+test 'a member that takes other words than its layout leaves it is a fault'
+	if memberFault(1, words: 2, next: 3).isSome() then panic("a member that fills its words is a fault")
+	let overlap = memberFault(1, words: 2, next: 2).clone().unwrap()
+	if overlap != "takes 2 words from word 1 on, and what follows it starts at word 2" then panic("{overlap}")
+	let gap = memberFault(1, words: 1, next: 3).clone().unwrap()
+	if gap != "takes 1 words from word 1 on, and what follows it starts only at word 3" then panic("{gap}")
+end 'a member that takes other words than its layout leaves it is a fault'

@@ -29,6 +29,52 @@ export function caseOf(consumes name String, payload ast.TypeIDList) returns ast
 	return ast.CaseInfo.make(name, payload: fields, hasRaw: false, rawValue: ast.I128.zero())
 end 'caseOf'
 
+// plainRecord is a record named name that the root module declares, of a field f0, f1, ... of each of the types.
+export function plainRecord(mutates p ast.Project, consumes name String, fields ast.TypeIDList) returns ast.TypeID
+	var entry = ast.TypeEntry.make(ast.TypeKind.record, name: name)
+	for i in 0 upto fields.count() 'fields'
+		entry.addField("f{i}", ty: fields.get(i), isVar: true, exported: true)
+	end 'fields'
+	return allocRootType(p, entry: entry)
+end 'plainRecord'
+
+// optionCases are the cases of an Option of payload: one that carries it and one that carries nothing.
+function optionCases(payload ast.TypeID) returns ast.CaseInfoList
+	return ast.CaseInfoList from [caseOf("some", payload: ast.TypeIDList from [payload]), caseOf("none", payload: ast.TypeIDList.create(0))]
+end 'optionCases'
+
+// unionOf is a union named name that the root module declares, of the cases.
+export function unionOf(mutates p ast.Project, consumes name String, consumes cases ast.CaseInfoList, noncopyable bool) returns ast.TypeID
+	var entry = ast.TypeEntry.make(ast.TypeKind.unionTy, name: name)
+	entry.cases = cases
+	entry.isNoncopyable = noncopyable
+	return allocRootType(p, entry: entry)
+end 'unionOf'
+
+// instanceOf is the generic type origin at the arguments args.
+function instanceOf(mutates p ast.Project, origin ast.TypeID, args ast.TypeIDList) returns ast.TypeID
+	var ms = ast.lendProject(p)
+	let t = ast.instantiateType(ms.types, reads: p.types, origin: origin, args: args)
+	ast.giveBack(p, ms: ms)
+	return t
+end 'instanceOf'
+
+// rangeType is a ranged integer named name that the root module declares, from low to high.
+export function rangeType(mutates p ast.Project, consumes name String, low ast.I128, high ast.I128) returns ast.TypeID
+	var entry = ast.TypeEntry.make(ast.TypeKind.intRange, name: name)
+	entry.setRange(ast.TargetRange.single(low.clone(), hi: high.clone()))
+	return allocRootType(p, entry: entry)
+end 'rangeType'
+
+// enumType is an enum named name that the root module declares, of count cases.
+function enumType(mutates p ast.Project, consumes name String, count Count) returns ast.TypeID
+	var entry = ast.TypeEntry.make(ast.TypeKind.enumTy, name: name)
+	for i in 0 upto count 'cases'
+		entry.cases.push(caseOf("c{i}", payload: ast.TypeIDList.create(0)))
+	end 'cases'
+	return allocRootType(p, entry: entry)
+end 'enumType'
+
 // arrayType is the array of element, instantiated in p.
 export function arrayType(mutates p ast.Project, element ast.TypeID) returns ast.TypeID
 	var shared = ast.lendProject(p)

@@ -32,7 +32,7 @@ end 'addFunction'
 // addTables indexes the tables of the interface values that a function and the bodies in it make, once each, with the
 // function of each method, which every module that boxes such a value has lowered, and the types that its casts out of an
 // interface value ask for.
-function addTables(mutates prog Program, p ast.Project, f ir.IrFunction)
+function addTables(mutates prog Program, mutates tt ast.TypeSlot, p ast.Project, f ir.IrFunction)
 	for i in 0 upto f.tables.count() 'tables'
 		if not prog.tables.has(f.tables.get(i).symbol) 'new'
 			var methods = project.CountList.create(0)
@@ -45,6 +45,9 @@ function addTables(mutates prog Program, p ast.Project, f ir.IrFunction)
 			prog.tableSources.push(f.tables.get(i).clone())
 			let word = typeWordOf(prog, p: p, t: f.tables.get(i).concrete)
 			prog.tableTypes.push(word)
+			let concrete = f.tables.get(i).concrete
+			let boxed = "an interface value of {ast.typeName(tt, reads: p.types, t: concrete)}"
+			prog.tableMaps.push(prog.places.addHolder(tt, p: p, name: boxed, header: boxValueWord, types: ast.TypeIDList from [concrete], stride: ir.ifaceBoxBytes / wordBytes - boxValueWord))
 			var types = ast.TypeSlot.none()
 			prog.tableCopies.push(ast.isCopyable(types, reads: p.types, copyable: p.builtins.copyableTy, t: f.tables.get(i).iface))
 		end 'new' else 'known'
@@ -55,7 +58,7 @@ function addTables(mutates prog Program, p ast.Project, f ir.IrFunction)
 		if x.op == ir.Opcode.opIsType then _ = typeWordOf(prog, p: p, t: ir.isTypeTy(f, x: x))
 	end 'casts'
 	for b in 0 upto f.bodies.count() 'bodies'
-		addTables(prog, p: p, f: f.bodies.get(b))
+		addTables(prog, tt: tt, p: p, f: f.bodies.get(b))
 	end 'bodies'
 end 'addTables'
 
@@ -118,11 +121,17 @@ function prepareProgram(mutates prog Program, mutates paths CountLists, p ast.Pr
 			addFunction(prog, paths: paths, p: p, f: modules.get(m).get(k), path: path, accesses: ir.paramAccesses(ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: decl))
 		end 'functions'
 	end 'modules'
+	var tt = ast.TypeSlot.scratch()
 	for m in 0 upto modules.count() 'tableModules'
-		for tableFunction in modules.get(m) 'tableFunctions'
-			addTables(prog, p: p, f: tableFunction)
+		for k in 0 upto modules.get(m).count() 'tableFunctions'
+			addTables(prog, tt: tt, p: p, f: modules.get(m).get(k))
 		end 'tableFunctions'
 	end 'tableModules'
+	for fi in 1 upto prog.symbols.count() 'placed'
+		let path = try paths.get(fi) otherwise panic("paths: index out of range")
+		// A body is met with the function that it is in.
+		if path.count() == 2 then addPlaceMaps(prog, tt: tt, p: p, f: try modules.get(path.get(0)).get(path.get(1)) otherwise panic("modules: index out of range"), fi: fi)
+	end 'placed'
 	prog.mainFn = try prog.fnByFunc.get(entry as Count) otherwise panic("interp: main has no IR")
 	try prog.fnWaitName.set(prog.mainFn, value: ir.mainWaitName.clone()) otherwise panic("Program.fnWaitName: an index past the end")
 end 'prepareProgram'
@@ -260,6 +269,15 @@ function liveAtMainEnd(mutates vm Vm)
 	vm.violations.push(Violation.make(leak, fn: 0, block: 0, instr: 0, message: message))
 end 'liveAtMainEnd'
 
+// layoutFaults are what the word maps of the program's types found wrong with their layouts. The run goes on past them, and holds the
+// boxes of such a type to nothing.
+function layoutFaults(mutates vm Vm)
+	for i in 0 upto vm.prog.places.faults.count() 'faults'
+		let fault = try vm.prog.places.faults.get(i) otherwise panic("PlaceMaps.faults: an index past the end")
+		vm.violations.push(Violation.make(mistypedPlace, fn: 0, block: 0, instr: 0, message: "{fault}"))
+	end 'faults'
+end 'layoutFaults'
+
 // leaks are the values still live when the program has ended, which no owner freed.
 function leaks(mutates vm Vm)
 	var count = 0 as Count
@@ -315,7 +333,7 @@ end 'codeAt'
 
 // violationText is a violation as a report writes it, with the function, the block, the instruction and what happened.
 function violationText(p ast.Project, modules backend.FunctionLists, paths CountLists, vm Vm, v Violation) returns String
-	var place = "the end of the program"
+	var place = "the end of the program" if v.kind != mistypedPlace else "the layouts of the program's types"
 	var code = ""
 	if v.fn != 0 'placed'
 		let name = vm.prog.symbolAt(v.fn).clone()
@@ -387,6 +405,7 @@ export function runChecked(p ast.Project, modules backend.FunctionLists, entry a
 	var vm = Vm.new(prog, limit: stepLimit, argv: programArgv(p), seed: seed, stdin: stdin.toByteArray(), machine: Machine.starting(targetOf(p), rootSeed: seed))
 	vm.race.enabled = races
 	vm.hash.pinning = hash.clone()
+	layoutFaults(vm)
 	var job = Interp.new(vm)
 	executeProcess(job, p: p, modules: modules, paths: paths)
 	finishProcess(job.m.vm)

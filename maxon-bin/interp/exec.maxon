@@ -3,8 +3,10 @@ function slotCell(vm Vm, slot Count) returns Count
 	return try vm.slotBase + slot otherwise panic("interp: a slot past memory")
 end 'slotCell'
 
-// copyToReg gives a register the value that a cell holds, and whether its word lends what it names.
-function copyToReg(mutates vm Vm, dst ir.Reg, c Count) throws Halt
+// copyToReg gives a register the value that a place holds, which must be of what the register is for, and whether its word lends what
+// it names.
+function copyToReg(mutates vm Vm, f ir.IrFunction, dst ir.Reg, c Count, what String) throws Halt
+	try requireReads(vm, f: f, dst: dst, c: c, what: what)
 	try requirePlaceHeld(vm, c: c, what: "a read")
 	vm.setWordsAt(vm.regAt(dst), n: vm.h.cellWords.nAt(c), w: vm.h.cellWords.rAt(c), lent: vm.h.cellWords.lentAt(c))
 end 'copyToReg'
@@ -17,8 +19,9 @@ function copyFromReg(mutates vm Vm, c Count, src ir.Reg)
 end 'copyFromReg'
 
 // lendToCell gives a cell the object a register holds, which must be live, as a borrow that the cell does not own.
-function lendToCell(mutates vm Vm, c Count, src ir.Reg, what String) throws Halt
+function lendToCell(mutates vm Vm, f ir.IrFunction, c Count, src ir.Reg, what String) throws Halt
 	_ = try live(vm, o: vm.ref(src), what: what)
+	try requireWrites(vm, f: f, src: src, c: c, what: what)
 	putWords(vm, c: c, at: vm.regAt(src), lent: true)
 end 'lendToCell'
 
@@ -62,7 +65,7 @@ function execLoadSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	raceCell(vm, c: c, write: false)
 	try requirePlaceHeld(vm, c: c, what: "a read")
 	if holdsObject(f.slotAt(slot)) then _ = try live(vm, o: vm.h.refOf(c), what: "a read of the slot")
-	try copyToReg(vm, dst: x.dst, c: c)
+	try copyToReg(vm, f: f, dst: x.dst, c: c, what: "a read of the slot")
 end 'execLoadSlot'
 
 function execStoreSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -74,7 +77,7 @@ function execStoreSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		return
 	end 'scalar'
 	if ir.storeSlotBorrow(x) 'borrow'
-		try lendToCell(vm, c: c, src: src, what: "a binding")
+		try lendToCell(vm, f: f, c: c, src: src, what: "a binding")
 		return
 	end 'borrow'
 	try changed(vm, c: c, o: 0)
@@ -116,10 +119,11 @@ function fieldOf(mutates vm Vm, obj ir.Reg, offset Count, what String) returns C
 	return vm.h.field(o, i: offset / wordBytes)
 end 'fieldOf'
 
-function execLoadField(mutates vm Vm, x ir.Instr) throws Halt
-	let c = try fieldOf(vm, obj: ir.loadFieldObj(x), offset: ir.loadFieldOffset(x), what: "a field read")
+function execLoadField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let what = "a field read"
+	let c = try fieldOf(vm, obj: ir.loadFieldObj(x), offset: ir.loadFieldOffset(x), what: what)
 	raceCell(vm, c: c, write: false)
-	try copyToReg(vm, dst: x.dst, c: c)
+	try copyToReg(vm, f: f, dst: x.dst, c: c, what: what)
 end 'execLoadField'
 
 function execStoreField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -127,14 +131,16 @@ function execStoreField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	raceCell(vm, c: c, write: true)
 	try changed(vm, c: c, o: 0)
 	if ir.storeFieldBorrow(x) 'lends'
-		try lendToCell(vm, c: c, src: ir.storeFieldSrc(x), what: "a value a field borrows")
+		try lendToCell(vm, f: f, c: c, src: ir.storeFieldSrc(x), what: "a value a field borrows")
 		return
 	end 'lends'
 	try store(vm, f: f, c: c, src: ir.storeFieldSrc(x), what: "the field store")
 end 'execStoreField'
 
 function execFieldAddr(mutates vm Vm, x ir.Instr) throws Halt
-	let c = try fieldOf(vm, obj: ir.fieldAddrObj(x), offset: ir.fieldAddrOffset(x), what: "taking the address of a field")
+	let what = "taking the address of a field"
+	let c = try fieldOf(vm, obj: ir.fieldAddrObj(x), offset: ir.fieldAddrOffset(x), what: what)
+	try requireAddressed(vm, c: c, what: what)
 	let version = vm.h.oVersionAt(vm.h.cellHolderAt(c))
 	vm.setAddress(x.dst, c: c, version: version)
 end 'execFieldAddr'
@@ -180,15 +186,19 @@ function target(mutates vm Vm, addr ir.Reg, what String) returns Count throws Ha
 	return a
 end 'target'
 
-function execLoadAt(mutates vm Vm, x ir.Instr) throws Halt
-	let c = try target(vm, addr: ir.loadAtAddr(x), what: "a read through an address")
+function execLoadAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let what = "a read through an address"
+	let c = try target(vm, addr: ir.loadAtAddr(x), what: what)
+	try requireWord(vm, c: c, what: what)
 	raceCell(vm, c: c, write: false)
 	if ir.loadAtFilled(x) then try requireFilledCell(vm, c: c, what: ir.accessName(ir.AccessKind.elementReadThroughAddress))
-	try copyToReg(vm, dst: x.dst, c: c)
+	try copyToReg(vm, f: f, dst: x.dst, c: c, what: what)
 end 'execLoadAt'
 
 function execStoreAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let c = try target(vm, addr: ir.storeAtAddr(x), what: "a write through an address")
+	let what = "a write through an address"
+	let c = try target(vm, addr: ir.storeAtAddr(x), what: what)
+	try requireWord(vm, c: c, what: what)
 	raceCell(vm, c: c, write: true)
 	try changed(vm, c: c, o: 0)
 	try store(vm, f: f, c: c, src: ir.storeAtSrc(x), what: "the store")
@@ -196,29 +206,36 @@ end 'execStoreAt'
 
 // execLoadByteAt reads a place of a byte-sized type that a call lent (ir.lentInByte): a byte of a byte array's buffer, which
 // byteCell made a cell for, or a cell that holds the value, all of which the byte holds, since it is from 0 to 255.
-function execLoadByteAt(mutates vm Vm, x ir.Instr) throws Halt
-	let c = try target(vm, addr: ir.loadByteAtAddr(x), what: "a read through an address")
+function execLoadByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let what = "a read of a byte through an address"
+	let c = try target(vm, addr: ir.loadByteAtAddr(x), what: what)
 	raceCell(vm, c: c, write: false)
 	let holder = vm.h.cellHolderAt(c)
 	if holder != 0 and vm.h.oKindAt(holder) == kindBytes 'buffer'
 		vm.setNum(x.dst, n: (try vm.h.bufferAt(vm.h.oDataAt(holder)).get(vm.h.cellIndexAt(c)) otherwise panic("bufferAt: index out of range")) as ir.Word)
 		return
 	end 'buffer'
-	try copyToReg(vm, dst: x.dst, c: c)
+	try requireByteSized(vm, c: c, what: what)
+	try copyToReg(vm, f: f, dst: x.dst, c: c, what: what)
 end 'execLoadByteAt'
 
 // execStoreByteAt writes the low byte of a word to a place of a byte-sized type that a call lent, as execLoadByteAt reads
 // it.
 function execStoreByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let c = try target(vm, addr: ir.storeByteAtAddr(x), what: "a write through an address")
+	let what = "a write of a byte through an address"
+	let c = try target(vm, addr: ir.storeByteAtAddr(x), what: what)
+	let n = vm.num(ir.storeByteAtSrc(x))
 	raceCell(vm, c: c, write: true)
 	let holder = vm.h.cellHolderAt(c)
 	if holder != 0 and vm.h.oKindAt(holder) == kindBytes 'buffer'
 		let data = vm.h.oDataAt(holder)
 		let cell = vm.h.cellIndexAt(c)
-		try vm.h.buffers.get(data).set(cell, value: lowByte(vm.num(ir.storeByteAtSrc(x)))) otherwise panic("Heap.buffers: an index past the end")
+		let byte = try storedByte(vm, b: holder, n: n, what: what)
+		try vm.h.buffers.get(data).set(cell, value: byte) otherwise panic("Heap.buffers: an index past the end")
 		return
 	end 'buffer'
+	try requireByteSized(vm, c: c, what: what)
+	_ = try storedByte(vm, b: 0, n: n, what: what)
 	try changed(vm, c: c, o: 0)
 	try store(vm, f: f, c: c, src: ir.storeByteAtSrc(x), what: "the store")
 end 'execStoreByteAt'
@@ -284,10 +301,11 @@ function execGuard(mutates vm Vm, x ir.Instr)
 	if not ir.evalGuard(ir.guardKind(x), a: vm.num(x.a), bound: ir.guardBound(x)) then vm.failTo = x.c as ir.Word
 end 'execGuard'
 
-function execAlloc(mutates vm Vm, x ir.Instr)
+function execAlloc(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	var words = (ir.allocBytes(x) / wordBytes) as Count
 	if words == 0 then words = 1
 	let o = newBox(vm, words: words)
+	try giveBoxMap(vm, o: o, m: vm.prog.places.boxMapOf(ir.allocTy(f, x: x)), what: "an allocation")
 	if ir.allocHasDrop(x) then vm.nativeBoxes.insert(o, value: ir.allocDrop(x).unwrap())
 	vm.setRef(x.dst, o: o)
 end 'execAlloc'
@@ -319,6 +337,7 @@ function execCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	end 'vacant'
 	let o = try live(vm, o: vm.ref(ir.copySrc(x)), what: "a copy")
 	let copy = try copyObject(vm, o: o)
+	try giveCopyType(vm, o: copy, t: ir.copyTy(f, x: x), what: "a copy")
 	let key = keyOf(vm, f: f, r: ir.copySrc(x))
 	vm.setWords(x.dst, n: key, w: handleWord(copy))
 end 'execCopy'
@@ -330,37 +349,39 @@ function execDropSlot(mutates vm Vm, x ir.Instr) throws Halt
 end 'execDropSlot'
 
 function execDropAt(mutates vm Vm, x ir.Instr) throws Halt
-	let c = try target(vm, addr: ir.dropAtAddr(x), what: "a drop through an address")
+	let what = "a drop through an address"
+	let c = try target(vm, addr: ir.dropAtAddr(x), what: what)
+	try requireOwning(vm, c: c, what: what)
 	raceCell(vm, c: c, write: true)
 	try dropCell(vm, c: c)
 end 'execDropAt'
 
 // moveOut reads the value of a place that owns one and leaves the place empty: the value is in flight until whatever receives
 // it takes it.
-function moveOut(mutates vm Vm, c Count, dst ir.Reg, what String) throws Halt
+function moveOut(mutates vm Vm, f ir.IrFunction, c Count, dst ir.Reg, what String) throws Halt
 	try requirePlaceHeld(vm, c: c, what: what)
 	if vm.h.refOf(c) == 0 'empty'
 		throw violation(vm, kind: movedUse, message: "{what}, which holds no value: it was moved out already or never assigned")
 	end 'empty'
-	try handOver(vm, c: c, dst: dst, what: what)
+	try handOver(vm, f: f, c: c, dst: dst, what: what)
 end 'moveOut'
 
 // handOver gives the value that the place c owns to the register dst, and leaves c with none.
-function handOver(mutates vm Vm, c Count, dst ir.Reg, what String) throws Halt
+function handOver(mutates vm Vm, f ir.IrFunction, c Count, dst ir.Reg, what String) throws Halt
 	raceCell(vm, c: c, write: true)
 	try changed(vm, c: c, o: 0)
-	try copyToReg(vm, dst: dst, c: c)
+	try copyToReg(vm, f: f, dst: dst, c: c, what: what)
 	_ = try release(vm, c: c, what: what)
 end 'handOver'
 
-function execMoveSlot(mutates vm Vm, x ir.Instr) throws Halt
+function execMoveSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let c = slotCell(vm, slot: ir.moveSlotSlot(x))
-	try moveOut(vm, c: c, dst: x.dst, what: "a move out of the slot")
+	try moveOut(vm, f: f, c: c, dst: x.dst, what: "a move out of the slot")
 end 'execMoveSlot'
 
-function execMoveAt(mutates vm Vm, x ir.Instr) throws Halt
+function execMoveAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let c = try target(vm, addr: ir.moveAtAddr(x), what: "a move through an address")
-	try moveOut(vm, c: c, dst: x.dst, what: "a move out of the place")
+	try moveOut(vm, f: f, c: c, dst: x.dst, what: "a move out of the place")
 end 'execMoveAt'
 
 // execTakeAt gives the value that the register read from the place to the result, and leaves the place to the write that
@@ -375,7 +396,7 @@ function execTakeAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		throw violation(vm, kind: ownership, message: "{what}: {cellText(vm, c: c)} does not hold the value the register read")
 	end 'other'
 	if o == 0 and not holdsVacant(vm, f: f, r: src) then throw violation(vm, kind: movedUse, message: "{what}, which holds no value: it was moved out already or never assigned")
-	try handOver(vm, c: c, dst: x.dst, what: what)
+	try handOver(vm, f: f, c: c, dst: x.dst, what: what)
 	vm.h.cellWords.take(c)
 end 'execTakeAt'
 
@@ -496,6 +517,9 @@ function passArguments(mutates vm Vm, f ir.IrFunction, callee Count, start Count
 		try checkArgument(vm, f: f, callee: callee, i: index, r: r)
 	end 'args'
 	try requireDisjoint(vm, callee: callee, count: vm.argN.count())
+	for word in 0 upto vm.argR.count() 'roles'
+		try requireCrossing(vm, fn: callee, word: word, r: vm.argRAt(word))
+	end 'roles'
 end 'passArguments'
 
 // enterCall passes the arguments of the pool from start + from up to start + count after the arguments already passed and
@@ -535,14 +559,17 @@ function execClosure(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let owned = vm.prog.fnCaptureOwnedAt(body).clone()
 	let site = vm.site()
 	let o = vm.h.newClosure(body, captures: count, owned: owned.clone(), site: site)
+	vm.h.setType(o, m: vm.prog.fnCaptureMapAt(body))
 	for i in 0 upto count 'captures'
 		let r = f.argAt(try start + i otherwise panic("interp: a capture past the pool"))
 		let c = vm.h.field(o, i: captureWord(i))
+		try requireCrossing(vm, fn: body, word: vm.prog.captureRole(body, index: i), r: vm.regRAt(vm.regAt(r)))
 		if (try owned.get(i) otherwise panic("owned: index out of range")) 'owned'
 			try store(vm, f: f, c: c, src: r, what: "the capture of a closure")
 		end 'owned' else if isManaged(f, r: r) 'borrowed'
-			try lendToCell(vm, c: c, src: r, what: "a value a closure borrows")
+			try lendToCell(vm, f: f, c: c, src: r, what: "a value a closure borrows")
 		end 'borrowed' else 'scalar'
+			try requireWrites(vm, f: f, src: r, c: c, what: "the capture of a closure")
 			copyFromReg(vm, c: c, src: r)
 		end 'scalar'
 	end 'captures'
@@ -568,6 +595,7 @@ let boxValueWord = (ir.ifaceValueOffset / wordBytes) as Count
 function setBoxTable(mutates vm Vm, o Count, t ir.WitnessTable)
 	let index = try vm.prog.tables.get(t.symbol) otherwise panic("interp: the table {t.symbol} was not indexed")
 	vm.h.cellWords.set(vm.h.field(o, i: boxTableWord), n: try index as ir.Word otherwise panic("interp: a table past a word"), r: 0, lent: false)
+	vm.h.setType(o, m: try vm.prog.tableMaps.get(index) otherwise panic("Program.tableMaps: an index past the end"))
 	let copies = try vm.prog.tableCopies.get(index) otherwise panic("Program.tableCopies: an index past the end")
 	try vm.h.oTrapsCopy.set(o, value: not copies) otherwise panic("Heap.oTrapsCopy: an index past the end")
 end 'setBoxTable'
@@ -594,7 +622,9 @@ function execFrameBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	end 'first'
 	let o = try vm.fr.boxAt(vm.top).get(at) otherwise panic("boxAt: index out of range")
 	setBoxTable(vm, o: o, t: ir.frameBoxTable(f, x: x))
-	copyFromReg(vm, c: vm.h.field(o, i: boxValueWord), src: src)
+	let c = vm.h.field(o, i: boxValueWord)
+	try requireWrites(vm, f: f, src: src, c: c, what: "a value that an interface value borrows")
+	copyFromReg(vm, c: c, src: src)
 	vm.setRef(x.dst, o: o)
 end 'execFrameBox'
 

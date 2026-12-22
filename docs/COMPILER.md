@@ -4520,6 +4520,14 @@ computes each answer from the declarations, so a change of layout is a change of
 and payloads are walked once per type in a task, which keeps them in its module's type slot (`ast.TypeSlot.recordWords` and
 `caseWords`), so a box of n members asked of each costs n, not n².
 
+**The word map** (`maxon-bin/ir/wordmap.maxon`) is that table read back, word by word: `ir.boxMap` gives the places of a box of a
+type (of each case, for a union held in a box) and `ir.valueMap` those of one value in a holder, each place its words, what it
+holds (`ir.PlaceKind`), the bounds of an integer, a bool or a case with its niche, whether a call that is lent it reads it by the
+byte, and its type. It applies the owner's type arguments to a member all the way down, asks `ir.holding` how the member is held
+then, and holds the table to it: a member that takes other words than its offsets leave it is a fault of the map, so where a map has
+none no two of its places meet. The instances that this makes go in a type slot of the caller's own (`ast.TypeSlot.scratch`). The
+interpreter checks the boxes of a run against it (see "The interpreter").
+
 A union is held as its form says (`ast.UnionForm`): where no case carries a payload, as its case index, a word like an enum's;
 where one case carries one integer, enum or bool that has a niche and the only other case carries nothing (`Option with
 Count`, an Option of a slot key, `Option with bool`), as that payload, with the niche standing for the other case (a `Count`'s
@@ -5156,8 +5164,8 @@ nothing.
 `maxon-bin/interp` runs the IR of a whole program, with the primitives written in Maxon (an array; a frozen value and a service's record, with
 their counts) and a simulated scheduler of
 behaviours, and tracks the heap as the memory model describes it. It is for tests and development: it is never part of a
-compiled program, and the driver reaches it only from `maxon interp`, the test runner and `fuzz`. It has no types; it works
-from the shape of the values and from the drops the IR says. `maxon interp <path>` lowers the project as a build does, with no
+compiled program, and the driver reaches it only from `maxon interp`, the test runner and `fuzz`. It takes ownership from the
+shape of the values and from the drops the IR says, and what a word of a box is from the box's type. `maxon interp <path>` lowers the project as a build does, with no
 runtime module, and runs it (`maxon-bin/driver/interp.maxon`); the program's
 output and exit code are its own, a violation exits with 4 and a program that outlives the step limit with 5.
 
@@ -5192,12 +5200,38 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   appended to, which the native append does in place and may move the bytes of, a stale borrow. The copy of a view is a
   String of its own, as the native copy copies the bytes.
   A freed object keeps its row, for the report of a use after the free.
+- **Typed places** (`placetypes.maxon`). An object has the type that the IR gives it: a box that of its `alloc` or of the `copy`
+  that made it, an interface value that of its table, a closure what its body captures, and an array the elements of the first
+  typed place that held it, or of its `copy`. The word map of each such type (`ir.boxMap`) is computed once, as the program is
+  prepared. An address carries no type: the place it names has it, through its
+  holder, so it survives a call, a slot, a closure and a coroutine. (`maxon-bin/ir` gives an `alloc` the type at the instance's
+  arguments, never the type parameter that the body names.) Every read, write and drop of a place is held to its row at one
+  door each (`requireReads`, `requireWrites`, `requireOwning`): the register is of the kind that the place holds, a scalar lies in the
+  bounds of the place's type (a niche is one word more; an element of an array may be 0 too, a slot that was emptied; a read is not held to them, so a zeroed or moved-out place is legal), one
+  byte is read or written only of a byte-sized type and a write of it stores 0 to 255, a word is never read or written at a byte of a
+  buffer, and no address names the second word of a String, which the interpreter keeps in the cell of the first. The payload of a
+  union is that of the case whose index the box holds at the access. An `alloc` has the words of its type, and the box of a union
+  those of the case that is stored in it. A layout that gives a member other words than its value takes is reported before the run, and the
+  boxes of that type are then held to nothing.
+  A word that crosses a boundary is held to what the declaration says of it (`Role`, `requireCrossing`): each argument of a `call`, a
+  `callvalue`, a `callwitness` (its receiver too) and an `async`, each capture of a `closure`, and what a function that lends its result
+  returns. The address of a place is held to the row of the declared type, the address of a record's words to its rows one by
+  one (through the slot of a variable that holds it, for a parameter that changes it), an array to its elements and a box whose type is known to the
+  declared type's map. A word through which the value is changed or owned (`mutates`, `sets`, `consumes`, a capture by address,
+  a place lent by its address) must be of the declared bounds themselves, and one that is only read of bounds within them, so
+  a record of narrower fields may be lent to a let. An array that has no type yet takes the elements of the parameter that it is given to.
+  A place is compared by how it holds a value, never by the name of its type, so two
+  typealiases of one range are one. What has no type is held to none of it: a slot, a frame area, a constant, a box that an entry of the runtime makes (a message's, a
+  part of a parallel loop), an array that no typed place has held, a scalar that a call passes by value, and a declared type that names a type parameter (a
+  closure's in the body of an instance) or an erased argument. The IR says nothing of integers against floats where a value is
+  read, so an integer place read as a float is not seen.
 - **Violations**, each reported with the function, the block, the instruction and what happened: a use after free, a double free,
   a leak (a value still live when the program ends, or a slot that owns a value when its function returns), use of a moved value
   (a slot that was moved out of or never assigned, read again), a value with two owners or one that is freed or returned while
   another owner holds it, a stale borrow (an element's address used after its structure changed), exclusivity (two argument
   words that reach one place where the callee changes or owns what one of them reaches, or a change to a place that a borrow a
-  call is still waiting to use reaches), a proven access out of range, a read of an empty slot, and three that only threads can break (below). A violation in a program the checker
+  call is still waiting to use reaches), a proven access out of range, a read of an empty slot, a mistyped place (an access that is not of
+  what its place holds, or a layout that disagrees with itself), and three that only threads can break (below). A violation in a program the checker
   accepted is a hole in the checker or in lowering. It stops the run; a leak is found at the end. A caller that judges a
   run takes the violations as data, each a kind and its text (`Outcome.violations`), and matches the kind.
 - **Exclusivity** at a call is decided by each word's access, from the one description of a function's parameter words

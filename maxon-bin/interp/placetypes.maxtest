@@ -1,0 +1,457 @@
+// Accesses of places whose types the IR gives (placetypes.maxon), each a program of hand-made IR: what lowering writes is right,
+// so only such a program breaks a rule.
+
+let secondWord = 8 as Count
+
+let thirdWord = 16 as Count
+
+// BoxShape is the type of the box of a trial.
+enum BoxShape
+	// holder is a record of a String and an integer from 0 to 10, and pair one of the integer and then the String.
+	holder
+	pair
+	// flags is a record of a bool and a String, and wide one of a Count and a String.
+	flags
+	wide
+	// either is a union held in a box: a case of a String and a Count, and one of a float and a String.
+	either
+	// point is a record of the integer and a float, which a variable holds in place, and grid one of an integer from 0 to 100 and a
+	// float.
+	point
+	grid
+	// numbers, distances, floats and bytes are records of an array and a String: of integers from 0 to 1000 under two names, of
+	// floats and of bytes.
+	numbers
+	distances
+	floats
+	bytes
+end 'BoxShape'
+
+// Trial is a program whose main makes a box and accesses it. others are the functions that main calls.
+type Trial
+	var p as ast.Project
+	var b as Fn
+	var box as ir.Reg
+	var others as ir.IrFunctionList
+
+	// of is a trial of a box of the shape, of words words.
+	static function of(shape BoxShape, words Count) returns Trial
+		var p = ir.irProject()
+		var b = Fn.main(p)
+		let box = boxOf(p, b: b, shape: shape, words: words)
+		return Trial{p: p, b: b, box: box, others: ir.IrFunctionList.create(0)}
+	end 'of'
+
+	function store(mutates self, offset Count, v ir.Reg)
+		b.emit(ir.newStoreField(box, offset: offset, src: v, borrow: false))
+	end 'store'
+
+	function storeNumber(mutates self, offset Count, n ir.Word)
+		let v = b.konst(n)
+		self.store(offset, v: v)
+	end 'storeNumber'
+
+	function storeText(mutates self, offset Count)
+		let text = b.reg(ir.IrKind.kindString)
+		let made = b.b.str(text, text: "ab")
+		b.emit(made)
+		self.store(offset, v: text)
+	end 'storeText'
+
+	// storeArray stores a new array of the word n in the first word, and gives it.
+	function storeArray(mutates self, n ir.Word) returns ir.Reg
+		let array = b.arrayOfWord(n)
+		self.store(0, v: array)
+		return array
+	end 'storeArray'
+
+	function load(mutates self, offset Count, kind ir.IrKind) returns ir.Reg
+		let v = b.reg(kind)
+		b.emit(ir.newLoadField(v, obj: box, offset: offset))
+		return v
+	end 'load'
+
+	function address(mutates self, offset Count) returns ir.Reg
+		let at = b.reg(ir.IrKind.kindScalar)
+		b.emit(ir.newFieldAddr(at, obj: box, offset: offset))
+		return at
+	end 'address'
+
+	// byteAddress is the address of the first byte of a new byte array, which is the first word's.
+	function byteAddress(mutates self) returns ir.Reg
+		let bytes = b.runtime(ir.Rt.rtBytesNew, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+		self.store(0, v: bytes)
+		let zero = b.konst(0)
+		let seven = b.konst(7)
+		_ = b.runtime(ir.Rt.rtBytesInsert, kind: ir.IrKind.kindScalar, args: regs3(bytes, b: zero, c: seven))
+		let at = b.reg(ir.IrKind.kindScalar)
+		b.emit(ir.newElemAddr(at, arr: bytes, index: zero, shift: 0))
+		return at
+	end 'byteAddress'
+
+	function loadByte(mutates self, at ir.Reg) returns ir.Reg
+		let v = b.reg(ir.IrKind.kindScalar)
+		b.emit(ir.newLoadByteAt(v, addr: at))
+		return v
+	end 'loadByte'
+
+	function storeByte(mutates self, at ir.Reg, n ir.Word)
+		let v = b.konst(n)
+		b.emit(ir.newStoreByteAt(at, src: v))
+	end 'storeByte'
+
+	// moveArrayTo moves the array in the first word to that of a new box of the shape, which is the trial's from then on.
+	function moveArrayTo(mutates self, shape BoxShape)
+		let at = self.address(0)
+		let moved = b.reg(ir.IrKind.kindManaged)
+		b.emit(ir.newMoveAt(moved, addr: at))
+		b.drop(box)
+		box = boxOf(p, b: b, shape: shape, words: 3)
+		self.store(0, v: moved)
+	end 'moveArrayTo'
+
+	// expect drops the box at the end of main and requires the run to report a mistyped place with the fragments does and holds.
+	function expect(mutates self, does String, holds String)
+		b.drop(box)
+		expectViolation(does, out: runWith(p, main: b.idle(), others: others, seed: 0, wantFrees: false), kind: "mistyped place", fragments: ast.StringList from [does.clone(), holds.clone()])
+	end 'expect'
+
+	// expectReadAs is expect after a read of the word at the offset as one of the kind.
+	function expectReadAs(mutates self, offset Count, kind ir.IrKind, does String, holds String)
+		_ = self.load(offset, kind: kind)
+		self.expect(does, holds: holds)
+	end 'expectReadAs'
+
+	// expectSound is expect of a run that breaks no rule and exits with the number in v.
+	function expectSound(mutates self, label String, v ir.Reg, exit ir.Word)
+		b.drop(box)
+		expectClean(label, out: runWith(p, main: b.ret(v), others: others, seed: 0, wantFrees: false), exit: exit)
+	end 'expectSound'
+
+	// pass calls a new function, of one parameter of the type ty by the convention conv, that does nothing, with v.
+	function pass(mutates self, v ir.Reg, ty ast.TypeID, conv ast.Convention)
+		let callee = signature(p, ty: ty, conv: conv, lends: false)
+		var body = Fn.of(p, decl: callee)
+		others.push(body.idle())
+		b.call(callee, args: ir.regs1(v))
+	end 'pass'
+
+	// lend calls a new function that takes the address of the box's word at the offset and lends it as a place of the type ty.
+	function lend(mutates self, offset Count, ty ast.TypeID)
+		let callee = signature(p, ty: ty, conv: ast.Convention.convLet, lends: true)
+		var body = Fn.of(p, decl: callee)
+		let given = body.param(0, kind: ir.IrKind.kindManaged)
+		let at = body.reg(ir.IrKind.kindScalar)
+		body.emit(ir.newFieldAddr(at, obj: given, offset: offset))
+		others.push(body.ret(at))
+		b.call(callee, args: ir.regs1(box))
+	end 'lend'
+end 'Trial'
+
+// signature is a function of one parameter by the convention conv: of the type ty, or, where it lends a place of that type, of a
+// record.
+function signature(mutates p ast.Project, ty ast.TypeID, conv ast.Convention, lends bool) returns ast.FuncID
+	var entry = ir.interpEntry(p, name: "callee", convs: ir.convs0())
+	let taken = p.builtins.erasedTy if lends else ty
+	entry.addParam(ast.ParamSpec.make("p0", ty: taken, conv: conv))
+	entry.paramTypes.push(taken)
+	if lends 'lends'
+		entry.result = ast.ResultConv.resultBorrowed
+		entry.retTy = ty
+	end 'lends'
+	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+end 'signature'
+
+function boxOf(mutates p ast.Project, mutates b Fn, shape BoxShape, words Count) returns ir.Reg
+	let ty = typeOf(p, shape: shape)
+	let box = b.reg(ir.IrKind.kindManaged)
+	let made = b.b.alloc(box, bytes: ir.wordOffset(words), ty: ty, drop: 0)
+	b.emit(made)
+	return box
+end 'boxOf'
+
+function typeOf(mutates p ast.Project, shape BoxShape) returns ast.TypeID
+	if shape == BoxShape.either then return shapeUnion(p)
+	let score = rangeTo(p, high: 10, name: "Score")
+	let first = match shape 'first'
+		holder gives p.builtins.stringTy
+		pair or
+		point gives score
+		grid gives rangeTo(p, high: 100, name: "Hundred")
+		flags gives p.builtins.boolTy
+		wide gives p.builtins.countTy
+		either gives panic("a union has no first field")
+		numbers gives arrayTo(p, name: "Wide")
+		distances gives arrayTo(p, name: "Distance")
+		floats gives arrayOf(p, float: true)
+		bytes gives arrayOf(p, float: false)
+	end 'first'
+	var second = p.builtins.stringTy
+	if shape == BoxShape.holder then second = score
+	if shape == BoxShape.point or shape == BoxShape.grid then second = p.builtins.fullRangeFloatTy
+	return ir.plainRecord(p, name: "Holder", fields: ast.TypeIDList from [first, second])
+end 'typeOf'
+
+function shapeUnion(mutates p ast.Project) returns ast.TypeID
+	let named = ir.caseOf("named", payload: ast.TypeIDList from [p.builtins.stringTy, p.builtins.countTy])
+	let sized = ir.caseOf("sized", payload: ast.TypeIDList from [p.builtins.fullRangeFloatTy, p.builtins.stringTy])
+	return ir.unionOf(p, name: "Shape", cases: ast.CaseInfoList from [named, sized], noncopyable: false)
+end 'shapeUnion'
+
+function rangeTo(mutates p ast.Project, high Count, consumes name String) returns ast.TypeID
+	return ir.rangeType(p, name: name, low: ast.I128.zero(), high: ast.I128.fromCount(high))
+end 'rangeTo'
+
+// arrayTo is an array of integers from 0 to 1000 of the typealias name.
+function arrayTo(mutates p ast.Project, consumes name String) returns ast.TypeID
+	let element = rangeTo(p, high: 1000, name: name)
+	return ir.arrayType(p, element: element)
+end 'arrayTo'
+
+// arrayOf is an array of floats or of bytes.
+function arrayOf(mutates p ast.Project, float bool) returns ast.TypeID
+	let element = p.builtins.fullRangeFloatTy if float else p.builtins.byteTy
+	return ir.arrayType(p, element: element)
+end 'arrayOf'
+
+// expectStored is Trial.expect of a box whose first word is given the number n.
+function expectStored(shape BoxShape, words Count, n ir.Word, does String, holds String)
+	var t = Trial.of(shape, words: words)
+	t.storeNumber(0, n: n)
+	t.expect(does, holds: holds)
+end 'expectStored'
+
+test 'a byte of a buffer is not read or written as a word'
+	var read = Trial.of(BoxShape.bytes, words: 3)
+	let from = read.byteAddress()
+	_ = read.b.loadAt(from, kind: ir.IrKind.kindScalar)
+	read.expect("a read through an address is of a word", holds: "at a byte of ")
+	var write = Trial.of(BoxShape.bytes, words: 3)
+	let to = write.byteAddress()
+	write.b.emit(ir.newStoreAt(to, src: write.box))
+	write.expect("a write through an address is of a word", holds: "at a byte of ")
+end 'a byte of a buffer is not read or written as a word'
+
+// Native code writes the low byte of the word.
+test 'a write of one byte writes a byte'
+	var buffer = Trial.of(BoxShape.bytes, words: 3)
+	let first = buffer.byteAddress()
+	buffer.storeByte(first, n: 300)
+	buffer.expect("writes 300 as one byte", holds: "")
+	var field = Trial.of(BoxShape.pair, words: 3)
+	let at = field.address(0)
+	field.storeByte(at, n: 11)
+	field.expect("writes 11 at word 0 of record", holds: "an integer from 0 to 10")
+end 'a write of one byte writes a byte'
+
+test 'one byte is read only of a place of a byte-sized type'
+	var t = Trial.of(BoxShape.wide, words: 3)
+	let at = t.address(0)
+	_ = t.loadByte(at)
+	t.expect("reaches one byte at word 0", holds: "an integer from 0 to 18446744073709551615")
+end 'one byte is read only of a place of a byte-sized type'
+
+test 'a place takes no scalar out of the bounds of its type'
+	var number = Trial.of(BoxShape.holder, words: 3)
+	let at = number.address(thirdWord)
+	let past = number.b.konst(50)
+	number.b.emit(ir.newStoreAt(at, src: past))
+	number.expect("the store writes 50 at word 2 of record", holds: "where Holder has an integer from 0 to 10")
+	expectStored(BoxShape.flags, words: 3, n: 2, does: "the field store writes 2 at word 0", holds: "a bool from 0 to 1")
+end 'a place takes no scalar out of the bounds of its type'
+
+test 'a String takes the two words of its place'
+	var over = Trial.of(BoxShape.holder, words: 3)
+	over.storeText(0)
+	over.storeNumber(secondWord, n: 7)
+	over.expect("the field store writes a scalar word at word 1", holds: "where Holder has the second word of a String")
+	var inside = Trial.of(BoxShape.holder, words: 3)
+	_ = inside.address(secondWord)
+	inside.expect("taking the address of a field", holds: "the second word of a String")
+	var narrow = Trial.of(BoxShape.holder, words: 3)
+	narrow.b.drop(narrow.box)
+	narrow.box = narrow.b.alloc(1)
+	narrow.storeText(0)
+	narrow.expect("the field store writes a String at the last word of record", holds: "")
+end 'a String takes the two words of its place'
+
+test 'a place is read and dropped as the kind of value it holds'
+	var read = Trial.of(BoxShape.holder, words: 3)
+	read.expectReadAs(thirdWord, kind: ir.IrKind.kindManaged, does: "a field read reads a managed word at word 2", holds: "an integer from 0 to 10")
+	var drop = Trial.of(BoxShape.holder, words: 3)
+	let at = drop.address(thirdWord)
+	let dropped = drop.b.b.dropAt(at, ty: drop.b.stringTy)
+	drop.b.emit(dropped)
+	drop.expect("a drop through an address drops it at word 2", holds: "an integer from 0 to 10")
+end 'a place is read and dropped as the kind of value it holds'
+
+test 'an allocation has the words of its type'
+	var record = Trial.of(BoxShape.holder, words: 2)
+	record.expect("an allocation makes 2 words for Holder", holds: "which takes 3")
+	expectStored(BoxShape.either, words: 3, n: 0, does: "makes a box of 3 words case 0 of Shape", holds: "which takes 4")
+end 'an allocation has the words of its type'
+
+test 'a payload is read as the case that the box holds'
+	var other = Trial.of(BoxShape.either, words: 4)
+	other.storeNumber(0, n: 1)
+	other.expectReadAs(secondWord, kind: ir.IrKind.kindString, does: "a field read reads a string word at word 1", holds: "where case 1 of Shape has a float")
+	expectStored(BoxShape.either, words: 4, n: 2, does: "writes 2 at word 0", holds: "a case index from 0 to 1")
+end 'a payload is read as the case that the box holds'
+
+test 'an array has the elements of the place that held it first'
+	var moved = Trial.of(BoxShape.numbers, words: 3)
+	_ = moved.storeArray(5)
+	moved.moveArrayTo(BoxShape.floats)
+	moved.expect("whose elements are Wide", holds: "where a place holds an array of ")
+	var grown = Trial.of(BoxShape.numbers, words: 3)
+	let array = grown.storeArray(5)
+	let past = grown.b.konst(1001)
+	grown.b.insertFront(array, v: past)
+	grown.expect("the insert writes 1001 at an element of array", holds: "where Wide has an integer from 0 to 1000")
+	var packed = Trial.of(BoxShape.bytes, words: 3)
+	_ = packed.storeArray(5)
+	packed.expect("the field store has array", holds: "where a place holds an array of ")
+end 'an array has the elements of the place that held it first'
+
+// captureIn makes a closure of a body that captures v, an integer from 0 to high, and drops it.
+function captureIn(mutates t Trial, v ir.Reg, high Count)
+	var body = Fn.new(t.p, name: "body", convs: ir.convs0())
+	var made = body.idle()
+	made.captureTypes.push(rangeTo(t.p, high: high, name: "Captured"))
+	made.captureOwned.push(false)
+	let at = t.b.b.body(made)
+	let closure = t.b.reg(ir.IrKind.kindManaged)
+	let instr = t.b.b.closureInstr(closure, body: at, captures: ir.regs1(v))
+	t.b.emit(instr)
+	t.b.drop(closure)
+end 'captureIn'
+
+test 'a closure holds what its body captures'
+	var value = Trial.of(BoxShape.holder, words: 3)
+	let past = value.b.konst(11)
+	captureIn(value, v: past, high: 10)
+	value.expect("the capture of a closure writes 11", holds: "an integer from 0 to 10")
+	var place = Trial.of(BoxShape.holder, words: 3)
+	let at = place.address(thirdWord)
+	captureIn(place, v: at, high: 100)
+	place.expect("capture 0 of the closure body gives, as an integer from 0 to 100", holds: "where Holder has an integer from 0 to 10")
+end 'a closure holds what its body captures'
+
+// expectPassed is Trial.expect of a call that is given the address of an integer from 0 to 10 as a parameter of the type ty.
+function expectPassed(mutates t Trial, ty ast.TypeID, conv ast.Convention, holds String)
+	let at = t.address(thirdWord)
+	t.pass(at, ty: ty, conv: conv)
+	t.expect("argument 0 of the call to callee gives, as ", holds: holds)
+end 'expectPassed'
+
+test 'a call is given a place of the type of its parameter'
+	var float = Trial.of(BoxShape.holder, words: 3)
+	let floats = float.p.builtins.fullRangeFloatTy
+	expectPassed(float, ty: floats, conv: ast.Convention.convMutates, holds: "a float, what is at word 2 of record")
+	var wide = Trial.of(BoxShape.holder, words: 3)
+	let hundred = rangeTo(wide.p, high: 100, name: "Hundred")
+	expectPassed(wide, ty: hundred, conv: ast.Convention.convMutates, holds: "an integer from 0 to 100, what is at word 2 of record")
+	var narrow = Trial.of(BoxShape.holder, words: 3)
+	let five = rangeTo(narrow.p, high: 5, name: "Five")
+	expectPassed(narrow, ty: five, conv: ast.Convention.convLet, holds: "where Holder has an integer from 0 to 10")
+	// The byte array is in no typed place, so nothing but its kind says what it holds.
+	var byte = Trial.of(BoxShape.holder, words: 3)
+	byte.b.drop(byte.box)
+	byte.box = byte.b.alloc(1)
+	let first = byte.byteAddress()
+	byte.pass(first, ty: byte.p.builtins.countTy, conv: ast.Convention.convMutates)
+	byte.expect("argument 0 of the call to callee is a byte of ", holds: "where its type has an integer from 0 to 18446744073709551615")
+end 'a call is given a place of the type of its parameter'
+
+test 'a call that owns or changes a box or an array is given one of its type'
+	var box = Trial.of(BoxShape.pair, words: 3)
+	let flags = typeOf(box.p, shape: BoxShape.flags)
+	box.pass(box.box, ty: flags, conv: ast.Convention.convMutates)
+	box.expect("argument 0 of the call to callee is record", holds: "a box of Holder, where its type is Holder")
+	var array = Trial.of(BoxShape.numbers, words: 3)
+	let numbers = array.storeArray(5)
+	let floats = arrayOf(array.p, float: true)
+	array.pass(numbers, ty: floats, conv: ast.Convention.convLet)
+	array.expect("argument 0 of the call to callee has array", holds: "whose elements are Wide")
+end 'a call that owns or changes a box or an array is given one of its type'
+
+// passPoint is a trial whose main gives a call that takes a grid the words of a point from the offset on: their address to a let
+// parameter, and that of a variable that holds it to any other.
+function passPoint(conv ast.Convention, offset Count) returns Trial
+	var t = Trial.of(BoxShape.point, words: 2)
+	let words = t.address(offset)
+	let grid = typeOf(t.p, shape: BoxShape.grid)
+	if conv == ast.Convention.convLet 'lent'
+		t.pass(words, ty: grid, conv: conv)
+		return t
+	end 'lent'
+	let s = t.b.slot(ir.IrKind.kindScalar)
+	t.b.store(s, v: words)
+	let variable = t.b.addr(s)
+	t.pass(variable, ty: grid, conv: conv)
+	return t
+end 'passPoint'
+
+test 'the words of a record held in place cross as each of its fields does'
+	var changed = passPoint(ast.Convention.convMutates, offset: 0)
+	changed.expect("argument 0 of the call to callee gives, as an integer from 0 to 100, what is at word 0", holds: "where Holder has an integer from 0 to 10")
+	var past = passPoint(ast.Convention.convLet, offset: secondWord)
+	past.expect("argument 0 of the call to callee gives, as an integer from 0 to 100, what is at word 1", holds: "where Holder has a float")
+	var lent = passPoint(ast.Convention.convLet, offset: 0)
+	let zero = lent.b.konst(0)
+	lent.expectSound("a let of a record of wider fields", v: zero, exit: 0)
+end 'the words of a record held in place cross as each of its fields does'
+
+test 'a function lends a place of the type of its result'
+	var t = Trial.of(BoxShape.holder, words: 3)
+	let hundred = rangeTo(t.p, high: 100, name: "Hundred")
+	t.lend(thirdWord, ty: hundred)
+	t.expect("the place that callee lends gives, as an integer from 0 to 100", holds: "where Holder has an integer from 0 to 10")
+end 'a function lends a place of the type of its result'
+
+test 'a sound crossing breaks no rule'
+	var t = Trial.of(BoxShape.holder, words: 3)
+	let at = t.address(thirdWord)
+	let hundred = rangeTo(t.p, high: 100, name: "Hundred")
+	t.pass(at, ty: hundred, conv: ast.Convention.convLet)
+	let same = rangeTo(t.p, high: 10, name: "Points")
+	t.pass(at, ty: same, conv: ast.Convention.convMutates)
+	t.lend(thirdWord, ty: same)
+	captureIn(t, v: at, high: 10)
+	let whole = typeOf(t.p, shape: BoxShape.holder)
+	t.pass(t.box, ty: whole, conv: ast.Convention.convMutates)
+	let zero = t.b.konst(0)
+	t.expectSound("a let of a wider range, and two names of one range", v: zero, exit: 0)
+end 'a sound crossing breaks no rule'
+
+test 'a sound access of each place breaks no rule'
+	var array = Trial.of(BoxShape.numbers, words: 3)
+	_ = array.storeArray(5)
+	array.moveArrayTo(BoxShape.distances)
+	let zero = array.b.konst(0)
+	array.expectSound("an array between two names of one representation", v: zero, exit: 0)
+	var payload = Trial.of(BoxShape.either, words: 4)
+	payload.storeNumber(0, n: 0)
+	payload.storeText(secondWord)
+	payload.storeNumber(24, n: 6)
+	_ = payload.load(secondWord, kind: ir.IrKind.kindString)
+	let count = payload.load(24, kind: ir.IrKind.kindScalar)
+	payload.expectSound("a payload after its case index", v: count, exit: 6)
+	var field = Trial.of(BoxShape.pair, words: 3)
+	_ = field.load(0, kind: ir.IrKind.kindScalar)
+	let at = field.address(0)
+	field.storeByte(at, n: 9)
+	_ = field.b.loadAt(at, kind: ir.IrKind.kindScalar)
+	let byte = field.loadByte(at)
+	field.expectSound("a zeroed field and one byte of a word that holds a byte-sized value", v: byte, exit: 9)
+end 'a sound access of each place breaks no rule'
+
+// The word map's own test holds the fault of a layout, which no sound layout shows a run.
+test 'a fault of a layout is a violation of no instruction'
+	var prog = Program.new()
+	prog.places.faults.push("field 'a' takes 2 words")
+	var vm = Vm.new(prog, limit: 1, argv: ast.StringList.create(0), seed: 0, stdin: ByteArray.create(0), machine: Machine.starting(ast.Target.host(), rootSeed: 0))
+	layoutFaults(vm)
+	let text = violationText(ir.irProject(), modules: backend.FunctionLists.create(0), paths: CountLists.create(0), vm: vm, v: vm.violationAt(0))
+	if text != "memory-model violation: mistyped place in the layouts of the program's types: field 'a' takes 2 words" then panic("{text}")
+end 'a fault of a layout is a violation of no instruction'
