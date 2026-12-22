@@ -1044,6 +1044,9 @@ export type FuncEntry
 	// other function.
 	export var adapts as FuncID
 	export var widenedFrom as TypeID
+	// widenedIn is, for a widening stub, the module whose code widens the value: the table of the function's result is by the
+	// conformance that module sees, which the function's own module may not see.
+	export var widenedIn as diag.ModuleID
 	export var byteParams as ParamIndexList
 	// refused is whether an error that halts refused the function's signature, so that its entry may lack what the declaration
 	// writes: a call of it is a consequence of that error.
@@ -1070,7 +1073,7 @@ export type FuncEntry
 	end 'selfMarked'
 
 	export static function make(consumes name String, consumes visibility String, module diag.ModuleID, nodeID NodeID) returns FuncEntry
-		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, deferredTy: noType, deferredErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, byteParams: ParamIndexList.create(0), refused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
+		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, deferredTy: noType, deferredErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedIn: diag.stdlibID, byteParams: ParamIndexList.create(0), refused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
 	end 'make'
 
 	export function addParam(mutates self, consumes spec ParamSpec)
@@ -4329,22 +4332,20 @@ end 'stubBehaviour'
 
 // widenStub is the function that the table of a value widened to an interface (Widening) calls for the requirement that
 // method meets: it takes what method takes, as method does, and puts the value of the type from that method gives in a value
-// of heldAt, with the table named heldTable, which it gives. Its name tells it apart by the table it boxes with.
-export function widenStub(mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, module diag.ModuleID, method FuncID, owner TypeID, from TypeID, heldAt TypeID, heldTable String) returns FuncID
-	let name = "{funcEntry(ft, funcReads: funcReads, f: method).name} widened by {heldTable}"
-	let stub = adapterStub(ft, funcReads: funcReads, tt: tt, reads: reads, module: module, method: method, owner: owner, key: "widen;{method};{owner};{heldTable}", name: name)
+// of heldAt, with the table named heldTable, by the conformance that the module widenedIn sees, which it gives. Its name tells
+// it apart by the table it boxes with.
+export function widenStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, widenedIn diag.ModuleID, method FuncID, owner TypeID, from TypeID, heldAt TypeID, heldTable String) returns FuncID
+	let stub = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: method, owner: owner, does: "widened by {heldTable}")
 	ft.openEntry(stub).widenedFrom = from
+	ft.openEntry(stub).widenedIn = widenedIn
 	ft.openEntry(stub).retTy = heldAt
 	return stub
 end 'widenStub'
 
 // loadStub is the function that a table calls for a requirement that gives a value where method, which meets it, lends
-// its place by address: it takes what method takes, as method does, and gives the value in that place as a borrow. Its
-// name holds method's whole link name, since extensions of two modules may each give one type a method of one name, and
-// the link keeps one definition of a name.
-export function loadStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, module diag.ModuleID, method FuncID, owner TypeID) returns FuncID
-	let name = "{funcLinkNameIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: method)} lent by value"
-	let stub = adapterStub(ft, funcReads: funcReads, tt: tt, reads: reads, module: module, method: method, owner: owner, key: "load;{method};{owner}", name: name)
+// its place by address: it takes what method takes, as method does, and gives the value in that place as a borrow.
+export function loadStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, method FuncID, owner TypeID) returns FuncID
+	let stub = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: method, owner: owner, does: "lent by value")
 	ft.openEntry(stub).result = ResultConv.resultBorrowed
 	return stub
 end 'loadStub'
@@ -4353,20 +4354,22 @@ end 'loadStub'
 // parameters at byteParams a place one byte wide that a method lends (ir.lentInByte): it is given the address of the byte,
 // gives f a word that holds it, and stores the word's byte back once f returns or throws. The word lies in the
 // coroutine's own frame, so it lives while the coroutine is suspended, and a coroutine cancelled before it starts writes nothing.
-export function byteStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, module diag.ModuleID, f FuncID, byteParams ParamIndexList) returns FuncID
-	let places = "{byteParams.joined(separator: ",")}"
-	let name = "{funcLinkNameIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: f)} given the bytes {places}"
+export function byteStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, f FuncID, byteParams ParamIndexList) returns FuncID
 	let takesCount = funcEntry(ft, funcReads: funcReads, f: f).facts.takesCount
-	let stub = adapterStub(ft, funcReads: funcReads, tt: tt, reads: reads, module: module, method: f, owner: funcEntry(ft, funcReads: funcReads, f: f).ownerTy, key: "bytes;{f};{places}", name: name)
+	let owner = funcEntry(ft, funcReads: funcReads, f: f).ownerTy
+	let stub = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: f, owner: owner, does: "given the bytes {byteParams.joined(separator: ",")}")
 	ft.openEntry(stub).byteParams = byteParams.clone()
 	ft.openEntry(stub).facts.takesCount = takesCount
 	return stub
 end 'byteStub'
 
-// adapterStub is the stub named name that is called in place of method: it takes what method takes, as method does, and
-// throws and gives what method does, but for what its caller sets. There is one for each key in the slot of the module whose
-// stage asks for it, which boxes the value, as an instance is.
-function adapterStub(mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, module diag.ModuleID, method FuncID, owner TypeID, consumes key String, consumes name String) returns FuncID
+// adapterStub is the stub that is called on a value of owner in place of method and does what does says besides: it takes what
+// method takes, as method does, and throws and gives what method does, but for what its caller sets. There is one for each in
+// the slot of the module whose stage asks for it, as an instance is. Every module that needs it makes it and the link keeps one
+// definition of its name, so the name says all that tells two stubs apart and nothing of who makes it: method's whole link name,
+// since extensions of two modules may each give one type a method of one name, and method's module as the stub's.
+function adapterStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, method FuncID, owner TypeID, does String) returns FuncID
+	let key = "adapt;{method};{owner};{does}"
 	var slot as Count
 	if ft.instCache.find(key, slot: slot) then return ft.instCache.valueAt(slot)
 	let m = funcEntry(ft, funcReads: funcReads, f: method).clone()
@@ -4374,7 +4377,8 @@ function adapterStub(mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSl
 	if m.genericOrigin != noFunc 'instance'
 		generics = cloneTypeArgs(funcEntry(ft, funcReads: funcReads, f: m.genericOrigin).generics)
 	end 'instance'
-	var stub = FuncEntry.make(name, visibility: "export", module: module, nodeID: 0 as NodeID)
+	let name = "{funcLinkNameIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: method)} {does}"
+	var stub = FuncEntry.make(name, visibility: "export", module: m.module, nodeID: 0 as NodeID)
 	stub.hasReceiver = m.hasReceiver
 	stub.selfConv = m.selfConv
 	stub.ownerTy = owner

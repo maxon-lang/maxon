@@ -28,7 +28,9 @@ release's version as its heading when the release is cut.
   Fix: cast to the type the value was made with, in one more `try ... as` where it may be of either.
 - A value put in the interfaces of two modules that share a name, the extensions of two such interfaces by one module, and a generic
   function given an integer or a float typealias of one name and range by two modules that each declare the conformance that it
-  calls, each run the method of their own. In 0.6.0 the second of the two ran the first's, or crashed.
+  calls, each run the method of their own. So does a value that two modules put in an interface value that holds a method's result
+  at an interface (`Bag with (Integer, Cursor with Integer)`), where each declares the result's conformance to it. In 0.6.0 the
+  second of the two ran the first's, or crashed.
   Fix: where a program counted on the first one's method, call that one.
 - On Windows, `Directory.list` returns an empty array for an empty drive root even when Windows supplies no dot
   entries. In 0.6.0 it threw `DirectoryListError.notFound` in that case.

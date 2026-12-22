@@ -2616,6 +2616,7 @@ other:
 | a lookup of an enum by raw value | `export::Op.fromRawValue(Count=int(0 to 18446744073709551615))`, with the type of its argument, as a module makes one for each |
 | a type | `export::Counter`, `export::Box with (geometry::Shape, Count=int(0 to 18446744073709551615))`, `stdlib::FixedArray with 3 Int=int(...)`, an instance of an interface `export::Source with String`, a float range `export::Ratio=float(...)`, a bit pattern `Octet=bits(8)`, a function type `export::Handler=function(let Count=int(...)) Count=int(...)`, after its typealias where that makes it a type of its own, with `mutating ` before `function` where it mutates its captures; a type argument at a position the generic never reads is `erased` (`export::Probe with erased`) |
 | a drop or copy routine | `drop export::Counter`, `copy stdlib::Array with export::Tree`, and `copy into export::Tree`, which copies a value of a type on a cycle into a place |
+| a stub that is called in place of a function | `export::Shelf.peek lent by value` (a load stub), `export::UpBag.createIterator widened by table export::UpCursor as export::Cursor with Integer by export` (a widening stub), `kinds::put[Small=int(0 to 200)] given the bytes 0` (a byte stub, with the places of its parameters): the function's link name and what the stub does besides, never the module that makes it |
 | the table of an interface value | `table export::Square as shapes::Shape by export`, with the module of the conformance after `by`, and after `using` the module of each conformance it carries, as an instance's has them, where one is not of the module its type argument's link name says (`table stdlib::Array with shapes::Meter as Stringable by export using export`) |
 | the word that names a type at run time | `type export::Square` |
 | a constant of the data section | `const export::Table`, `const export::Pt.ORIGIN`, `raw export::Op.add` |
@@ -4887,11 +4888,13 @@ interface requires, its own and then those of the interfaces it extends (`ast.re
 routine or the method, so calling the entry is calling it with the arguments as they are. The program is closed, so no
 table is made at run time: every module that boxes a value with a conformance writes the table in its unit, and the link
 keeps one, as it does an instance. The table of a value widened to an interface instance (see "Interface values" in SUBSET.md, "Associated types held at an
-interface") ends its link name with `widened`, since it calls a stub, named for the table it boxes the result with, where the conformance's own table calls the method. Where a method
+interface") ends its link name with `widened` and, in parentheses, the names of the tables that its stubs box the results with and of those that these hold in turn, each once,
+since it calls a **widening stub** (`ast.widenStub`) where the conformance's own table calls the method. Where a method
 lends by address and its requirement gives the value (a `let` receiver's lend of a place in `self`), the table's entry is
 a **load stub** (`ast.loadStub`), which calls the method and gives the value at the address as a borrow, loading it only
 after a failure is passed on: a call through a table cannot know which method it runs, while a call that does, through a
-bound or a `for`'s protocol call, loads the value itself. Both stubs are lowered by `ir.lowerAdapterStub`. A box that owns a
+bound or a `for`'s protocol call, loads the value itself. Both stubs are lowered by `ir.lowerAdapterStub`, are of the module of
+the function they call and are named for it (`ast.adapterStub`), so every module that makes one makes the same. A box that owns a
 frozen value has the table of the frozen type (`table stdlib::frozen with export::Square as shapes::Shape by export`): its
 drop entry is the frozen value's drop routine, which lowers the count, its copy entry shares it, the entry that names its
 type names `frozen with T`, and each method entry jumps to a routine of its own (`frozen receiver <n> <table>`) that loads

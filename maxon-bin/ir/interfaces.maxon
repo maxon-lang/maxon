@@ -6,8 +6,10 @@
 // kind.
 let tableWord = "table"
 
-// widenedWord ends the link name of the table of a value widened to an interface instance (ast.Widening), which tells it from the
-// table of a conformance to that instance.
+// widenedWord follows, in the link name of the table of a value widened to an interface instance (ast.Widening), what the name
+// of a table of a conformance to that instance would be. The names of the tables that its stubs box their results with, and of
+// those that these hold in turn, follow it in parentheses, each once: two modules may each see a conformance of their own for a
+// result, and one module sees one for a type and an interface, so the names tell the tables whole.
 let widenedWord = "widened"
 
 // standsForInterface is whether a value of the type t, with the code's type parameters bound, is an interface value
@@ -16,14 +18,18 @@ function standsForInterface(p ast.Project, ms ast.ModuleState, t ast.TypeID) ret
 	return ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy
 end 'standsForInterface'
 
+typealias StringLists = Array with ast.StringList
+
 // HeldTables are the link names of the tables that the stubs of one table, and of those tables in turn, box what they give with
-// (widenedMethod): two requirements may give one type, held at one interface, at every level.
+// (widenedMethod): two requirements may give one type, held at one interface, at every level. names has, for each of symbols,
+// the names in the parentheses of its link name and its own without them.
 type HeldTables
 	var asked as ast.BoundsAsked
 	var symbols as ast.StringList
+	var names as StringLists
 
 	static function new() returns Self
-		return Self{asked: ast.BoundsAsked.new(), symbols: ast.StringList.create(0)}
+		return Self{asked: ast.BoundsAsked.new(), symbols: ast.StringList.create(0), names: StringLists.create(0)}
 	end 'new'
 end 'HeldTables'
 
@@ -36,11 +42,13 @@ end 'HeldTables'
 // value's and whose methods are those of the type it holds, each called with the contents read out of it.
 function witnessTable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, iface ast.TypeID, lent bool, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates errs diag.ErrorList) returns Option with WitnessTable
 	var held = HeldTables.new()
-	return witnessTableHolding(p, ms: ms, module: module, site: site, src: src, iface: iface, lent: lent, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, held: held, errs: errs)
+	var names = ast.StringList.create(0)
+	return witnessTableHolding(p, ms: ms, module: module, site: site, src: src, iface: iface, lent: lent, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, held: held, names: names, errs: errs)
 end 'witnessTable'
 
-// witnessTableHolding is witnessTable where held has the tables that were made on the way.
-function witnessTableHolding(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, iface ast.TypeID, lent bool, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates held HeldTables, mutates errs diag.ErrorList) returns Option with WitnessTable
+// witnessTableHolding is witnessTable where held has the tables that were made on the way, and names, empty before, gets the
+// table's own as HeldTables has them.
+function witnessTableHolding(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, iface ast.TypeID, lent bool, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates held HeldTables, mutates names ast.StringList, mutates errs diag.ErrorList) returns Option with WitnessTable
 	let applied = ast.substituteType(ms.types, reads: p.types, t: src, params: bindParams, args: bindArgs)
 	let concrete = ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: applied))
 	var boxedTy = concrete
@@ -74,31 +82,28 @@ function witnessTableHolding(p ast.Project, mutates ms ast.ModuleState, module d
 	for i in 0 upto reqs.count() 'methods'
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: reqs.get(i).sig).name.clone()
 		var method as ast.FuncID
-		match consumes tableMethod(p, ms: ms, module: module, site: site, concrete: concrete, name: name, witness: witness, widened: widened, index: i, held: held, errs: errs) 'method'
+		match consumes tableMethod(p, ms: ms, module: module, site: site, concrete: concrete, name: name, witness: witness, widened: widened, index: i, held: held, names: names, errs: errs) 'method'
 			some(fid) then method = fid
 			none then return Option.none
 		end 'method'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).intrinsic != ast.Intrinsic.intrNone 'builtin'
-			pushInstanceError(p, module: module, site: site, code: diag.errUnsupported, message: "Unsupported: an interface value of a '{ast.typeName(ms.types, reads: p.types, t: concrete)}', whose '{name}' is built in, has no code to call through its table; call it on the value, or through a bound of a type parameter", errs: errs)
-			return Option.none
-		end 'builtin'
-		if ast.defers(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)) 'deferring'
-			pushInstanceError(p, module: module, site: site, code: diag.errUnsupported, message: "Unsupported: an interface value of a '{ast.typeName(ms.types, reads: p.types, t: concrete)}', whose '{name}' defers its reply, which only a send runs: send it through a handle of the service, a '{ast.typeName(ms.types, reads: p.types, t: concrete)}.handle' or the interface's handle", errs: errs)
-			return Option.none
-		end 'deferring'
 		// A call through the table cannot know which method it runs, so the table holds what gives the requirement's form.
 		let given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).retTy
 		let asked = lendsByAddressIn(p, ms: ms, f: reqs.get(i).sig)
 		if lendsAsAddress(p, ms: ms, target: method, t: given) 'address'
-			if not asked then method = ast.loadStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: module, method: method, owner: concrete)
+			if not asked then method = ast.loadStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, method: method, owner: concrete)
 		end 'address' else if asked and not ast.isTupleType(ms.types, reads: p.types, t: given) 'value'
 			panic("lower: '{name}' gives a value where its requirement lends a place to be changed (check.meetsResult)")
 		end 'value'
 		methods.push(method)
 	end 'methods'
 	var symbol = "{tableWord} {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: boxedTy)} as {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: wanted)} by {ast.moduleLinkPath(p, modID: conformance)}{ast.carriedSuffix(p, tt: ms.types, reads: p.types, ws: witness)}"
-	if widened.isSome() then symbol = "{symbol} {widenedWord}"
-	return Option.some(WitnessTable.make(symbol, concrete: boxedTy, iface: wanted, methods: methods))
+	var full = symbol.clone()
+	if widened.isSome() 'widened'
+		symbol = "{symbol} {widenedWord}"
+		full = "{symbol} ({names.joined(separator: ", ")})"
+	end 'widened'
+	names.push(symbol)
+	return Option.some(WitnessTable.make(full, concrete: boxedTy, iface: wanted, methods: methods))
 end 'witnessTableHolding'
 
 // widenedOrRefused is how a value of concrete, which no declaration the module sees says implements wanted, is widened to
@@ -112,34 +117,74 @@ function widenedOrRefused(p ast.Project, mutates ms ast.ModuleState, module diag
 end 'widenedOrRefused'
 
 // tableMethod is the method in place index of the table of a value of concrete, which the conformance's method name meets:
-// that method, or where the value is widened and the requirement's result boxed, the stub that boxes it. It is none after
-// it refused one.
-function tableMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, concrete ast.TypeID, name String, witness ast.WitnessList, widened Option with ast.Widening, index Count, mutates held HeldTables, mutates errs diag.ErrorList) returns Option with ast.FuncID
+// that method, or where the value is widened and the requirement's result boxed, the stub that boxes it, and names gets the
+// names of the tables it boxes it with. It is none after it refused one.
+function tableMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, concrete ast.TypeID, name String, witness ast.WitnessList, widened Option with ast.Widening, index Count, mutates held HeldTables, mutates names ast.StringList, mutates errs diag.ErrorList) returns Option with ast.FuncID
 	let found = witnessFor(p, ms: ms, module: module, site: site, recv: concrete, name: name, witness: witness, errs: errs)
-	if not found.isSome() or not widened.isSome() then return found
+	if not found.isSome() then return found
+	if not hasCodeForTable(p, ms: ms, module: module, site: site, concrete: concrete, name: name, method: found.clone().unwrap(), errs: errs) then return Option.none
+	if not widened.isSome() then return found
 	let w = widened.clone().unwrap()
 	let from = try w.from.get(index) otherwise panic("lower: a widening has no result for the requirement {index}")
 	if from == ast.noType then return found
 	let heldAt = try w.heldAt.get(index) otherwise panic("lower: a widening has no interface for the requirement {index}")
-	return widenedMethod(p, ms: ms, module: module, site: site, method: found.unwrap(), concrete: concrete, from: from, heldAt: heldAt, held: held, errs: errs)
+	return widenedMethod(p, ms: ms, module: module, site: site, method: found.unwrap(), concrete: concrete, from: from, heldAt: heldAt, held: held, names: names, errs: errs)
 end 'tableMethod'
 
+// hasCodeForTable is whether method, which meets the requirement name of a value of concrete, has code that a table can call,
+// after it refused one that has none.
+function hasCodeForTable(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, concrete ast.TypeID, name String, method ast.FuncID, mutates errs diag.ErrorList) returns bool
+	let conformer = ast.typeName(ms.types, reads: p.types, t: concrete)
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).intrinsic != ast.Intrinsic.intrNone 'builtin'
+		pushInstanceError(p, module: module, site: site, code: diag.errUnsupported, message: "Unsupported: an interface value of a '{conformer}', whose '{name}' is built in, has no code to call through its table; call it on the value, or through a bound of a type parameter", errs: errs)
+		return false
+	end 'builtin'
+	if ast.defers(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)) 'deferring'
+		pushInstanceError(p, module: module, site: site, code: diag.errUnsupported, message: "Unsupported: an interface value of a '{conformer}', whose '{name}' defers its reply, which only a send runs: send it through a handle of the service, a '{conformer}.handle' or the interface's handle", errs: errs)
+		return false
+	end 'deferring'
+	return true
+end 'hasCodeForTable'
+
 // widenedMethod is the stub that a table of a value widened to an interface calls for method, which gives a value of the
-// type from that the table puts in a value of heldAt (ast.widenStub), or none after it refused the table of that box.
-function widenedMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, method ast.FuncID, concrete ast.TypeID, from ast.TypeID, heldAt ast.TypeID, mutates held HeldTables, mutates errs diag.ErrorList) returns Option with ast.FuncID
+// type from that the table puts in a value of heldAt (ast.widenStub), or none after it refused the table of that box. names
+// gets each name of that table and of those it holds that it lacks.
+function widenedMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, method ast.FuncID, concrete ast.TypeID, from ast.TypeID, heldAt ast.TypeID, mutates held HeldTables, mutates names ast.StringList, mutates errs diag.ErrorList) returns Option with ast.FuncID
 	var known = held.asked.answerOf(ast.AskedFor.table, t: from, iface: heldAt)
 	if not known.isSome() 'unmade'
 		let unbound = ast.TypeIDList.create(0)
-		match consumes witnessTableHolding(p, ms: ms, module: module, site: site, src: from, iface: heldAt, lent: false, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), held: held, errs: errs) 'made'
+		var own = ast.StringList.create(0)
+		match consumes witnessTableHolding(p, ms: ms, module: module, site: site, src: from, iface: heldAt, lent: false, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), held: held, names: own, errs: errs) 'made'
 			some(t) then held.symbols.push(t.symbol)
 			none then return Option.none
 		end 'made'
+		held.names.push(own)
 		let at = table.predecessor(held.symbols.count())
 		held.asked.note(ast.AskedFor.table, t: from, iface: heldAt, answer: at)
 		known = Option.some(at)
 	end 'unmade'
-	return Option.some(ast.widenStub(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: module, method: method, owner: concrete, from: from, heldAt: heldAt, heldTable: table.itemAt(held.symbols, at: known.unwrap())))
+	let at = known.unwrap()
+	for name in table.itemAt(held.names, at: at) 'names'
+		if not names.contains(name) then names.push(name.clone())
+	end 'names'
+	return Option.some(ast.widenStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, widenedIn: module, method: method, owner: concrete, from: from, heldAt: heldAt, heldTable: table.itemAt(held.symbols, at: at)))
 end 'widenedMethod'
+
+// resultTable is the table that a value of the type from is boxed with to be a value of heldAt, both concrete, where code of
+// module widens the value whose method gives it, at site, or none after it refused the conformance.
+function resultTable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, from ast.TypeID, heldAt ast.TypeID, mutates errs diag.ErrorList) returns Option with WitnessTable
+	let unbound = ast.TypeIDList.create(0)
+	return witnessTable(p, ms: ms, module: module, site: site, src: from, iface: heldAt, lent: false, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), errs: errs)
+end 'resultTable'
+
+// widenedTable is the table that the widening stub stub boxes its function's result with, which was made to name the stub.
+function widenedTable(p ast.Project, mutates ms ast.ModuleState, stub ast.FuncEntry) returns WitnessTable
+	var refused = diag.ErrorList.create(0)
+	return match consumes resultTable(p, ms: ms, module: stub.widenedIn, site: 0 as ast.NodeID, from: stub.widenedFrom, heldAt: stub.retTy, errs: refused) 'table'
+		some(t) gives t
+		none gives panic("ir: the table that '{stub.name}' is named for was refused")
+	end 'table'
+end 'widenedTable'
 
 // tableOfBox is the table that lowering boxes the value of e with, which the module's instances were found for.
 function tableOfBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, src ast.TypeID, iface ast.TypeID, lent bool) returns WitnessTable
@@ -199,12 +244,17 @@ end 'boxConsumed'
 // boxInterface is a new interface value of iface that holds value v of the type ty, which moves in.
 function boxInterface(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, ty ast.TypeID, iface ast.TypeID) returns Reg
 	let table = tableOfBox(l, p: p, ms: ms, e: e, src: ty, iface: iface, lent: false)
+	return boxWith(l, p: p, ms: ms, t: table, v: v, ty: ty)
+end 'boxInterface'
+
+// boxWith is a new box of the table t that holds value v of the type ty, which moves in.
+function boxWith(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, consumes t WitnessTable, v Reg, ty ast.TypeID) returns Reg
 	let box = newReg(l, kind: IrKind.kindManaged)
 	let held = boxed(l, p: p, ms: ms, v: v, t: ty)
-	let instr = l.b.box(box, t: table, src: held)
+	let instr = l.b.box(box, t: t, src: held)
 	emit(l, i: instr)
 	return box
-end 'boxInterface'
+end 'boxWith'
 
 // lentHandle is the handle that the owner of a service in a place lends where a handle of the service is expected, of the type
 // handle, or an interface handle iface: the owner's own word where the handle is only borrowed, and else a new handle, which
@@ -363,7 +413,9 @@ function lowerAdapterStub(p ast.Project, mutates ms ast.ModuleState, fn ast.Func
 		// Only after the failure is passed on: a method that failed gave no address.
 		result = lentValueAt(l, p: p, ms: ms, addr: v, t: stub.retTy)
 	end 'load' else 'box'
-		result = boxInterface(l, p: p, ms: ms, e: 0 as ast.NodeID, v: v, ty: from, iface: stub.retTy)
+		let made = widenedTable(p, ms: ms, stub: stub)
+		let checked = checkedTable(l, p: p, ms: ms, t: made)
+		result = boxWith(l, p: p, ms: ms, t: checked, v: v, ty: from)
 	end 'box'
 	return finishStub(l, p: p, ms: ms, fn: fn, result: result, instances: instances)
 end 'lowerAdapterStub'
