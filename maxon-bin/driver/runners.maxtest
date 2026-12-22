@@ -172,8 +172,8 @@ let reachedLine = "reached"
 
 let endedLine = "ended"
 
-// The most bytes of a line that comes to such a listener.
-let lineMost = 16
+// The most bytes of a line that comes to such a listener, the id of a process before it included (HeldSource.runtimeTest).
+let lineMost = 64
 
 // HeldSignal is how a held run's program says it has reached its point.
 union HeldSignal
@@ -201,9 +201,16 @@ function markerWrite(marker String) returns String
 	return "try File.writeText(try FilePath.from(\"{marker}\") otherwise panic(\"no marker path\"), content: \"\") otherwise panic(\"no marker\")"
 end 'markerWrite'
 
-// reachedToken stands in the source of a held run's program where it says its point is reached, one tab deep: heldRun puts the
-// statements that its signal calls for there (reachedStatements).
+// reachedToken stands in the source of a held run's program where it says its point is reached, one tab deep: heldExecutable puts the
+// statements that its signal calls for there (reachedStatements, runtimeReachedStatements).
 let reachedToken = "@reached@"
+
+// HeldSource is the source of a held run's program: an ordinary program, or a test of the runtime, which waits for a state of the
+// runtime that no program sees and is compiled with the corpus's support files of the runtime (runtimeSupport).
+union HeldSource
+	program(source String)
+	runtimeTest(source String)
+end 'HeldSource'
 
 // reachedStatements are the statements that say the program's point is reached to a test that holds signal, in a program that
 // runner runs.
@@ -213,6 +220,21 @@ function reachedStatements(signal HeldSignal, runner TargetRunner) returns Strin
 		marker(path) gives markerWrite(programPath(path, runner: runner))
 	end 'signal'
 end 'reachedStatements'
+
+// runtimeReachedStatements are reachedStatements in a test of the runtime.
+function runtimeReachedStatements(signal HeldSignal, runner TargetRunner) returns String
+	return match signal 'signal'
+		connection(listener) gives "tellTest(\"{listener.port()}\", line: \"{reachedLine}\")"
+		marker(path) gives "var refused = 0 as Count\n\tlet marker = bytesNew()\n\tbytesAppendStr(marker, text: \"{programPath(path, runner: runner)}\")\n\tlet file = fileOpen(marker, how: openToWrite, errorAddress: __Raw.addressOf(refused))\n\tif refused != 0 then panic(\"no marker\")\n\tfileClose(file, errorAddress: __Raw.addressOf(refused))\n\tdropBytes(marker)"
+	end 'signal'
+end 'runtimeReachedStatements'
+
+// runtimeSupport is the text of the corpus's support files of the runtime that a held run's test of the runtime calls. It lies outside
+// the corpus, where a directive names none.
+function runtimeSupport() returns String
+	let support = FilePath.joinedSpelling(FilePath.joinedSpelling(homeTests(), name: project.supportDirName), name: "runtime")
+	return "{readText(FilePath.joinedSpelling(support, name: "members{sourceExtension}"))}\n{readText(FilePath.joinedSpelling(support, name: "watches{sourceExtension}"))}"
+end 'runtimeSupport'
 
 // stallSource prints to each stream, says its point is reached as its last act, and then sleeps far past table.toolDeadlineMs.
 function stallSource() returns String
@@ -265,7 +287,7 @@ function connectionCame(consumes listener TcpListener) returns (bool, HeldSignal
 	end 'unreached'
 	let said = try program.readSome(lineMost) otherwise panic("runners: the program of the held run said nothing")
 	try program.close() otherwise ignore
-	return (String.from(said).trim() == reachedLine, HeldSignal.connection(listening))
+	return (String.from(said).trim().endsWith(reachedLine), HeldSignal.connection(listening))
 end 'connectionCame'
 
 // signalEnded closes what signal holds, once the run that told it has been awaited.
@@ -329,15 +351,28 @@ function wslHost() returns Option with LinuxHost
 	end 'runner'
 end 'wslHost'
 
+// heldExecutable compiles source as name in held for target, its reachedToken replaced by what tells a test that holds signal, and gives
+// the executable's path.
+function heldExecutable(held TestDirectory, name String, source HeldSource, signal HeldSignal, what String, target ast.Target, runner TargetRunner) returns String
+	return match source 'source'
+		program(text) gives compileSource(prepareSharedRuntime(target, given: held.process.options(project.findHome())), dir: held.path, name: name, source: text.replace(reachedToken, with: reachedStatements(signal, runner: runner)), target: target, what: what)
+		runtimeTest(text) gives heldRuntimeTest(held, name: name, source: text.replace(reachedToken, with: runtimeReachedStatements(signal, runner: runner)), what: what, target: target)
+	end 'source'
+end 'heldExecutable'
+
+// heldRuntimeTest compiles source, a test of the runtime, with runtimeSupport as name in held for target, and gives the executable's path.
+function heldRuntimeTest(held TestDirectory, name String, source String, what String, target ast.Target) returns String
+	_ = switchedProbe(held, name: name, source: "{source}\n{runtimeSupport()}", switches: ast.RuntimeSwitches.none(), what: what, target: target)
+	return stagedExecutable(held.path, name: name, target: target)
+end 'heldRuntimeTest'
+
 // heldRun compiles source as name in made, a temporary directory of its own, for target, runs it through runner with environment
 // and input until its program has said at its reachedToken that its point is reached, and the run is ended then, and removes the
 // directory.
-function heldRun(name String, source String, consumes made TestDirectory, environment StringArray, input StandardInput, what String, target ast.Target, runner TargetRunner) returns ExecutableRun
+function heldRun(name String, source HeldSource, consumes made TestDirectory, environment StringArray, input StandardInput, what String, target ast.Target, runner TargetRunner) returns ExecutableRun
 	var held = made
-	let shared = prepareSharedRuntime(target, given: held.process.options(project.findHome()))
 	let signal = heldSignalFor(runner, root: held.root)
-	let reached = reachedStatements(signal, runner: runner)
-	let exe = compileSource(shared, dir: held.path, name: name, source: source.replace(reachedToken, with: reached), target: target, what: what)
+	let exe = heldExecutable(held, name: name, source: source, signal: signal, what: what, target: target, runner: runner)
 	let runEnd = spawn RunEnd.create()
 	let asking = runEnd.handle
 	let running = async runTelling(exe, runner: runner, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: input, deadlineMs: table.toolDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.some(runEnd.handle), endedTo: endedPort(signal))
@@ -374,7 +409,7 @@ end 'timedOutOf'
 
 test 'a program that outlives its deadline is reported with what it wrote until it was ended'
 	let made = TestDirectory.make(runnerUse, of: "stall")
-	let report = timedOutOf(heldRun("stall", source: stallSource(), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the stalling program", target: hostTarget(), runner: TargetRunner.native), what: "the stalling program")
+	let report = timedOutOf(heldRun("stall", source: HeldSource.program(stallSource()), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the stalling program", target: hostTarget(), runner: TargetRunner.native), what: "the stalling program")
 	for wanted in ["timed out: ", "stderr: on the error stream", "\nmaxon: SIGQUIT: runtime state\n", "\ngreen thread 0x", "maxon: SIGQUIT: end of runtime state", "stdout:\nbefore the stall"] 'wanted'
 		if not findText(report, needle: wanted).isSome() then panic("runners: the report of a stalled program holds no `{wanted}`: {report}")
 	end 'wanted'
@@ -399,15 +434,22 @@ end 'requireDump'
 
 test 'a program parked at its deadline is reported with the dump of its runtime state'
 	let made = TestDirectory.make(runnerUse, of: "parked")
-	let report = timedOutOf(heldRun("parked", source: acceptSource(), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the parked program", target: hostTarget(), runner: TargetRunner.native), what: "the parked program")
+	let report = timedOutOf(heldRun("parked", source: HeldSource.program(acceptSource()), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the parked program", target: hostTarget(), runner: TargetRunner.native), what: "the parked program")
 	requireDump(report, route: "by the runner")
 end 'a program parked at its deadline is reported with the dump of its runtime state'
 
-// childWaitSource starts itself as a child that sleeps far past table.toolDeadlineMs and waits for it, and says its point is reached
-// as acceptSource does: main's first wait after it starts the coroutine is the park on the child's end, which nothing ends.
+// childWaitSource is a test of the runtime that starts itself as a streaming child, which sleeps far past table.toolDeadlineMs, and waits
+// for it, as StreamingSubprocess.wait does. That wait parks main on the run's progress entry: the child's own entry is waited on by the
+// green thread that watches the exit, which the spawn starts and main's park says nothing of. So a green thread of its own waits for both
+// parks, which nothing ends, before it says the point is reached.
 function childWaitSource() returns String
-	return "function markParked()\n\t{reachedToken}\nend 'markParked'\n\nfunction main() returns ExitCode\n\tif CommandLine.args().count() > 1 'child'\n\t\tsleep(60000)\n\t\treturn 0\n\tend 'child'\n\tlet own = try Process.executablePath() otherwise return 1\n\tvar arguments = StringArray.create(0)\n\targuments.push(\"child\")\n\tvar child = try StreamingSubprocess.spawn(Executable.path(own), arguments: arguments) otherwise return 1\n\tlet marking = async markParked()\n\t_ = try child.wait() otherwise 0\n\tawait marking\n\treturn 0\nend 'main'\n"
+	return "function main() returns ExitCode\n\tif streq(ownArgument(1), right: \"child\") 'child'\n\t\tgreenSleep(60000 * nanosPerMilli)\n\t\treturn 0\n\tend 'child'\n\ttestHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)\n\tlet blob = bytesNew()\n\ttoken(blob, text: ownPath())\n\ttoken(blob, text: \"child\")\n\tlet child = subprocessSpawnStreaming(blob, argc: 2, cwd: \"\", flags: 0, env: 0, envInherit: spawnEnvironmentParent)\n\tif child == noHandle then panic(\"the child did not start\")\n\tlet teller = greenSpawn(__Raw.codeAddress(\"tellOnceParked\"))\n\tgreenSetArgument(teller, index: 0, value: childWait(childHold(child)))\n\tgreenReady(teller)\n\t_ = subprocessWaitExit(child, ms: 0)\n\treturn 1\nend 'main'\n\nfunction tellOnceParked(g Count) returns Count\n\tlet wait = greenArgument(g, index: 0)\n\tawaitReadWaits(entryOfKey(exitKeyOf(wait)))\n\tawaitReadWaits(entryOfWord(wait, offset: waitProgressKeyOffset))\n\t{reachedToken}\n\treturn 0\nend 'tellOnceParked'\n"
 end 'childWaitSource'
+
+// streamingSource waits for a streaming child, itself.
+function streamingSource() returns String
+	return "function main() returns ExitCode\n\tif CommandLine.args().count() > 1 then return 0\n\tlet own = try Process.executablePath() otherwise return 1\n\tvar child = try StreamingSubprocess.spawn(Executable.path(own), arguments: [\"child\"]) otherwise return 1\n\t_ = try child.wait() otherwise 0\n\treturn 0\nend 'main'\n"
+end 'streamingSource'
 
 // childWaitWords is what the dump of a program of a target says of the entry of a child that runs, which on Linux is the relay of its
 // reaper: a poll of it says only that no end is there unread.
@@ -420,18 +462,33 @@ function childWaitWords(target ast.Target) returns String
 	end 'system'
 end 'childWaitWords'
 
+// childEntryWaiter is what the dump says of the entry of a child before the address of the green thread that waits on it.
+let childEntryWaiter = ": process, read green thread 0x"
+
 // requireChildDump holds the report of a program of a target that the deadline ended while it was parked on its child's end to the
 // dump of its runtime state: the line of the child's entry with what a look at the child found, and the line of the green thread
 // parked on it with how long it has waited.
 function requireChildDump(report String, target ast.Target, route String)
-	for wanted in ["maxon: SIGQUIT: runtime state\n", ": process, read green thread 0x", childWaitWords(target), " waiting, id ", ", parked ", " ns ago or less:", "maxon: SIGQUIT: end of runtime state"] 'wanted'
+	for wanted in ["maxon: SIGQUIT: runtime state\n", childEntryWaiter, childWaitWords(target), " waiting, id ", ", parked ", " ns ago or less:", "maxon: SIGQUIT: end of runtime state"] 'wanted'
 		if not findText(report, needle: wanted).isSome() then panic("runners: the report of a program parked on its child at its deadline, run {route}, holds no `{wanted}`: {report}")
 	end 'wanted'
+	let waiter = betweenTexts(report, start: childEntryWaiter, stop: ",")
+	let line = "\ngreen thread 0x{waiter} waiting, id "
+	if not findText(report, needle: line).isSome() then panic("runners: the report of a program parked on its child at its deadline, run {route}, holds no `{line}`, of the green thread that waits on the child's entry: {report}")
+	let parked = betweenTexts(report, start: line, stop: "\n")
+	if not parked.contains(", parked ") or not parked.endsWith(" ns ago or less:") then panic("runners: the green thread that waits on the child's entry, run {route}, is not said to have parked: {report}")
 end 'requireChildDump'
+
+// betweenTexts is what follows the first start in text, which holds it, up to the next stop, or to the end where none comes.
+function betweenTexts(text String, start String, stop String) returns String
+	let parts = text.split(start)
+	let rest = (try parts.get(1) otherwise panic("runners: a text holds no `{start}`: {text}")).split(stop)
+	return (try rest.first() otherwise panic("runners: a text splits into no part")).clone()
+end 'betweenTexts'
 
 test 'a program parked on its child at its deadline is reported with the child running and how long it parked'
 	let made = TestDirectory.make(runnerUse, of: "child-parked")
-	let report = timedOutOf(heldRun("childparked", source: childWaitSource(), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the program parked on its child", target: hostTarget(), runner: TargetRunner.native), what: "the program parked on its child")
+	let report = timedOutOf(heldRun("childparked", source: HeldSource.runtimeTest(childWaitSource()), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the program parked on its child", target: hostTarget(), runner: TargetRunner.native), what: "the program parked on its child")
 	requireChildDump(report, target: hostTarget(), route: "by the runner")
 end 'a program parked on its child at its deadline is reported with the child running and how long it parked'
 
@@ -440,7 +497,7 @@ test 'a Linux program parked on its child at its deadline is reported through WS
 	if not host.isSome() then return
 	let linux = host.unwrap()
 	let made = TestDirectory.make(runnerUse, of: "wsl-child-parked")
-	let report = timedOutOf(heldRun("wsl-child-parked", source: childWaitSource(), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the Linux program parked on its child", target: linux.target, runner: linux.runner), what: "the Linux program parked on its child")
+	let report = timedOutOf(heldRun("wsl-child-parked", source: HeldSource.runtimeTest(childWaitSource()), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the Linux program parked on its child", target: linux.target, runner: linux.runner), what: "the Linux program parked on its child")
 	requireChildDump(report, target: linux.target, route: "through WSL")
 end 'a Linux program parked on its child at its deadline is reported through WSL with the child and how long it parked'
 
@@ -470,7 +527,7 @@ end 'requireRunDeadline'
 test 'a program whose link starts a process of the host has the long deadline, and one that starts none the short'
 	var made = TestDirectory.make(runnerUse, of: "run-deadline")
 	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome()))
-	requireRunDeadline(shared, made: made, name: "streams", source: childWaitSource(), startsHostProcess: true)
+	requireRunDeadline(shared, made: made, name: "streams", source: streamingSource(), startsHostProcess: true)
 	requireRunDeadline(shared, made: made, name: "collects", source: runSubprocessSource(), startsHostProcess: true)
 	requireRunDeadline(shared, made: made, name: "listens", source: acceptSource(), startsHostProcess: false)
 	made.ended()
@@ -480,7 +537,7 @@ test 'a fed program parked at its deadline is reported with the dump of its runt
 	let made = TestDirectory.make(runnerUse, of: "fed-parked")
 	var environment = StringArray.create(0)
 	environment.push("{ir.maxProcsVariable}=2")
-	let run = heldRun("parked", source: acceptSource(), made: made, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), what: "the parked program", target: hostTarget(), runner: TargetRunner.native)
+	let run = heldRun("parked", source: HeldSource.program(acceptSource()), made: made, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), what: "the parked program", target: hostTarget(), runner: TargetRunner.native)
 	let report = timedOutOf(run, what: "the fed parked program")
 	requireDump(report, route: "with a fed standard input")
 	if not findText(report, needle: "{ir.maxProcsVariable}=2").isSome() then panic("runners: the report of a fed program names no worker count of its environment: {report}")
@@ -493,7 +550,7 @@ test 'a Linux program parked at its deadline is reported through WSL with the du
 	if not host.isSome() then return
 	let linux = host.unwrap()
 	let made = TestDirectory.make(runnerUse, of: "wsl-parked")
-	let report = timedOutOf(heldRun("wsl-parked", source: acceptSource(), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the parked Linux program", target: linux.target, runner: linux.runner), what: "the parked Linux program")
+	let report = timedOutOf(heldRun("wsl-parked", source: HeldSource.program(acceptSource()), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the parked Linux program", target: linux.target, runner: linux.runner), what: "the parked Linux program")
 	requireDump(report, route: "through WSL")
 end 'a Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
 
@@ -504,7 +561,7 @@ test 'a fed Linux program parked at its deadline is reported through WSL with th
 	let made = TestDirectory.make(runnerUse, of: "wsl-fed-parked")
 	var environment = StringArray.create(0)
 	environment.push("{ir.maxProcsVariable}=2")
-	let run = heldRun("wsl-fed-parked", source: acceptSource(), made: made, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), what: "the parked Linux program", target: linux.target, runner: linux.runner)
+	let run = heldRun("wsl-fed-parked", source: HeldSource.program(acceptSource()), made: made, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), what: "the parked Linux program", target: linux.target, runner: linux.runner)
 	let report = timedOutOf(run, what: "the fed parked Linux program")
 	requireDump(report, route: "through WSL with a fed standard input")
 end 'a fed Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
@@ -939,7 +996,7 @@ test 'a Linux program that times out leaving a sleeper in its own group leaves n
 	var answers = try probe.takeStdout() otherwise panic("runners: the probe's output cannot be taken")
 	if lineOf(answers, what: "probe") != "ready" then panic("runners: the probe did not say it is ready")
 	let source = groupSleeperSource(programPath(pidFile, runner: linux.runner))
-	_ = timedOutOf(heldRun("wsl-group", source: source, made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the Linux program that leaves a sleeper in its own group", target: linux.target, runner: linux.runner), what: "the Linux program that leaves a sleeper in its own group")
+	_ = timedOutOf(heldRun("wsl-group", source: HeldSource.program(source), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the Linux program that leaves a sleeper in its own group", target: linux.target, runner: linux.runner), what: "the Linux program that leaves a sleeper in its own group")
 	try probe.writeStdinLine("look") otherwise panic("runners: the probe cannot be told to look")
 	let sleeperAnswer = lineOf(answers, what: "probe's answer for the sleeper")
 	let controlAnswer = lineOf(answers, what: "probe's answer for the control")
@@ -1010,7 +1067,7 @@ test 'a program that answers the ask for its dump late is reported with its answ
 	if not host.isSome() then return
 	let linux = host.unwrap()
 	let made = TestDirectory.make(runnerUse, of: "late")
-	let run = heldRun("late", source: lateSource(), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the late program", target: linux.target, runner: linux.runner)
+	let run = heldRun("late", source: HeldSource.program(lateSource()), made: made, environment: StringArray.create(0), input: StandardInput.text(""), what: "the late program", target: linux.target, runner: linux.runner)
 	let report = timedOutOf(run, what: "the late program")
 	if not findText(report, needle: "stderr: answered late").isSome() then panic("runners: the report of a program that answered late holds no answer: {report}")
 end 'a program that answers the ask for its dump late is reported with its answer'
