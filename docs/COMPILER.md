@@ -2562,6 +2562,18 @@ as `Box with Count` is one type wherever it is written: its handle is the hash o
 are hashed by their name and bounds. A function, a method and an instance of a generic function are `FuncEntry`s in the
 `FuncTable`; an instance is interned in the slot of the module that asks for it, by its origin, arguments and conformances. Declare fills them in; every later phase reads them.
 
+**The conformances of an instance.** An instance is given a conformance for each bound of its type parameters, and each carries
+the ones that its own methods meet their bounds by (see "Extensions" in SUBSET.md). `FuncEntry.witnesses` lists each once
+(`ast.Witness`, `maxon-bin/ast/witnesses.maxon`), after those it carries, which it names by their places in the list, each with the
+bound it meets (`ast.MetBound`); the last entry is the instance's own code, which carries the ones its bounds are met by. Two
+conformances are one where the type argument, the instance of the interface, the module that decided it and everything they carry are
+the same: a type that two type arguments of one type reach is in the list once where both ways to it were decided alike, and once for
+each way that was not. So the list grows with the types a type argument is made of, not with the ways to reach them, and so do the
+key and the link name of an instance, which walk it from the last entry in the order of the bounds and name a conformance reached
+again by its step in that walk. `ast.WitnessBuild` makes one for an instance or a table (`ir.decideWitness`). What the check and the
+lookup of a conformance ask of the types of a type argument on their way is likewise asked once in one question
+(`ast.BoundsAsked`), and no answer outlives its question, since a stage may still be filing the module's own extensions.
+
 ### Allocation
 
 In compiled Maxon a record, a union held in a box and the bytes a `String` owns are heap allocations and an `Array` holds
@@ -2598,13 +2610,13 @@ other:
 | a function | `geometry::area`, `export::helper`, `app::main` |
 | a method | `export::Counter.inc`, `(export::Box with stdlib::Count).make` |
 | an instance of a generic function | `export::swap[stdlib::Count, export::Counter]` |
-| an instance given a conformance of another module than the one its type argument's link name says, or one that carries such a conformance | `lib::describe[shapes::Meter] using app`, the module of each conformance after `using`, each followed by those it carries |
+| an instance given a conformance of another module than the one its type argument's link name says, or one that carries such a conformance | `lib::describe[shapes::Meter] using app`, the module of each conformance after `using`, each followed by those it carries; one that carries some and was named before is `#` and its place among the names, from 1 (`using lib, app, app, #1`) |
 | an instance of a method that an extension of an interface adds | `app::extension shapes::Shape.doubled[export::Square]`, by the extension's module and the interface, never the type's name |
 | a member of an extension of a primitive family (every member of one of `int`, a static of one of `float` or `bool`) | `stdlib.text.parsable::extension Self of <family>.fromString`, its `Self` followed by the link name of the type that names the family |
 | a lookup of an enum by raw value | `export::Op.fromRawValue(Count=int(0 to 18446744073709551615))`, with the type of its argument, as a module makes one for each |
 | a type | `export::Counter`, `export::Box with (geometry::Shape, Count=int(0 to 18446744073709551615))`, `stdlib::FixedArray with 3 Int=int(...)`, an instance of an interface `export::Source with String`, a float range `export::Ratio=float(...)`, a bit pattern `Octet=bits(8)`, a function type `export::Handler=function(let Count=int(...)) Count=int(...)`, after its typealias where that makes it a type of its own, with `mutating ` before `function` where it mutates its captures; a type argument at a position the generic never reads is `erased` (`export::Probe with erased`) |
 | a drop or copy routine | `drop export::Counter`, `copy stdlib::Array with export::Tree`, and `copy into export::Tree`, which copies a value of a type on a cycle into a place |
-| the table of an interface value | `table export::Square as shapes::Shape by export`, with the module of the conformance after `by`, and after `using` the module of each conformance it carries where one is not of the module its type argument's link name says (`table stdlib::Array with shapes::Meter as Stringable by export using export`) |
+| the table of an interface value | `table export::Square as shapes::Shape by export`, with the module of the conformance after `by`, and after `using` the module of each conformance it carries, as an instance's has them, where one is not of the module its type argument's link name says (`table stdlib::Array with shapes::Meter as Stringable by export using export`) |
 | the word that names a type at run time | `type export::Square` |
 | a constant of the data section | `const export::Table`, `const export::Pt.ORIGIN`, `raw export::Op.add` |
 | a runtime entry or global | `runtime::alloc` (the link name of the runtime function that defines the entry), `rt.entry` and `g.heap` (what the entry stub and the linker define) |

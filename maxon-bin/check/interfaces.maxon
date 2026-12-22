@@ -190,35 +190,34 @@ end 'frozenHoldable'
 // and, where iface extends Copyable, is copied; it refuses the value where it may not, with the bound that fn, the function
 // whose body puts it there, needs where a type parameter is all that lacks the capability.
 function holdable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at diag.U32, src ast.TypeID, iface ast.TypeID, fn ast.FuncID, mutates errs diag.ErrorList) returns bool
-	let ifaceName = nameOfType(p, ms: ms, t: iface)
-	let srcName = nameOfType(p, ms: ms, t: src)
 	if holdsBorrow(p, ms: ms, t: src) 'borrows'
-		checkFail(c.modID, off: at, code: diag.errBorrowEscapes, msg: "a value of '{srcName}' holds a borrow, so it cannot be put in a '{ifaceName}' value, which owns what it holds and may outlive what it borrows; pass it where a '{srcName}' is taken", errs: errs)
+		let srcName = nameOfType(p, ms: ms, t: src)
+		checkFail(c.modID, off: at, code: diag.errBorrowEscapes, msg: "a value of '{srcName}' holds a borrow, so it cannot be put in a '{nameOfType(p, ms: ms, t: iface)}' value, which owns what it holds and may outlive what it borrows; pass it where a '{srcName}' is taken", errs: errs)
 		return false
 	end 'borrows'
 	if not ast.mentionsTypeParam(ms.types, reads: p.types, t: src) 'judged'
 		let refusal = ast.unsendable(ms.types, reads: p.types, t: src)
 		if refusal.isSome() 'refused'
 			let why = refusal.unwrap()
-			checkFail(c.modID, off: at, code: ast.boxRefusalCode(why), msg: ast.boxCrossingText(srcName, iface: ifaceName, why: why), errs: errs)
+			checkFail(c.modID, off: at, code: ast.boxRefusalCode(why), msg: ast.boxCrossingText(nameOfType(p, ms: ms, t: src), iface: nameOfType(p, ms: ms, t: iface), why: why), errs: errs)
 			return false
 		end 'refused'
 	end 'judged'
-	if refusesLackingCap(c, p: p, ms: ms, at: at, src: src, srcName: srcName, ifaceName: ifaceName, copies: false, fn: fn, errs: errs) then return false
+	if refusesLackingCap(c, p: p, ms: ms, at: at, src: src, iface: iface, copies: false, fn: fn, errs: errs) then return false
 	if ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.copyableTy) 'copyable'
-		if refusesLackingCap(c, p: p, ms: ms, at: at, src: src, srcName: srcName, ifaceName: ifaceName, copies: true, fn: fn, errs: errs) then return false
+		if refusesLackingCap(c, p: p, ms: ms, at: at, src: src, iface: iface, copies: true, fn: fn, errs: errs) then return false
 	end 'copyable'
 	return true
 end 'holdable'
 
-// refusesLackingCap refuses, at at, a value of src put in a value of the interface ifaceName where it is not Copyable, where
+// refusesLackingCap refuses, at at, a value of src put in a value of iface where it is not Copyable, where
 // copies, or not Droppable, with the bound that fn needs where a type parameter is all that lacks it, and is whether it did.
-function refusesLackingCap(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at diag.U32, src ast.TypeID, srcName String, ifaceName String, copies bool, fn ast.FuncID, mutates errs diag.ErrorList) returns bool
+function refusesLackingCap(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at diag.U32, src ast.TypeID, iface ast.TypeID, copies bool, fn ast.FuncID, mutates errs diag.ErrorList) returns bool
 	let lacking = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.of(copies), t: src)
 	if not lacking.missing then return false
 	let capName = capabilityName(copies)
 	let holds = "which every value of is Copyable" if copies else "which drops what it holds"
-	checkFailFixed(c.modID, off: at, code: lackCode(lacking, copies: copies), msg: "a value of '{srcName}' cannot be put in a '{ifaceName}' value, {holds}: {lackWhyText(p, ms: ms, info: lacking, capName: capName)}; {lackFixText(p, ms: ms, info: lacking, capName: capName)}", fix: lackBoundFix(p, ms: ms, fn: fn, info: lacking, capName: capName), errs: errs)
+	checkFailFixed(c.modID, off: at, code: lackCode(lacking, copies: copies), msg: "a value of '{nameOfType(p, ms: ms, t: src)}' cannot be put in a '{nameOfType(p, ms: ms, t: iface)}' value, {holds}: {lackWhyText(p, ms: ms, info: lacking, capName: capName)}; {lackFixText(p, ms: ms, info: lacking, capName: capName)}", fix: lackBoundFix(p, ms: ms, fn: fn, info: lacking, capName: capName), errs: errs)
 	return true
 end 'refusesLackingCap'
 
@@ -227,50 +226,52 @@ end 'refusesLackingCap'
 function verifyBoxes(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, boxes PendingBoxList, mutates errs diag.ErrorList)
 	for i in 0 upto boxes.count() 'each'
 		c.boundedFn = boxes.get(i).withinFn
-		requireBoxConforms(c, p: p, ms: ms, box: boxes.get(i), errs: errs)
+		var asked = ast.BoundsAsked.new()
+		requireBoxConforms(c, p: p, ms: ms, box: boxes.get(i), asked: asked, errs: errs)
 	end 'each'
 end 'verifyBoxes'
 
-function requireBoxConforms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, mutates errs diag.ErrorList)
+// requireBoxConforms checks the value of box, or one that a value it is widened by gives in its place, which asked are the questions
+// about.
+function requireBoxConforms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
 	let src = box.src
-	let ifaceName = spelled(c, p: p, ms: ms, iface: box.iface)
 	if isFrozenType(p, ms: ms, t: src) 'frozen'
 		// A frozen value lent to a let parameter is boxed with the table of the type it holds, by its conformance.
-		requireBoxConforms(c, p: p, ms: ms, box: PendingBox.make(box.off, src: ast.contentType(ms.types, reads: p.types, t: src), iface: box.iface, withinFn: box.withinFn, rootFn: box.rootFn, code: box.code.clone(), refusal: box.refusal.clone()), errs: errs)
+		requireBoxConforms(c, p: p, ms: ms, box: PendingBox.make(box.off, src: ast.contentType(ms.types, reads: p.types, t: src), iface: box.iface, withinFn: box.withinFn, rootFn: box.rootFn, code: box.code.clone(), refusal: box.refusal.clone()), asked: asked, errs: errs)
 		return
 	end 'frozen'
 	if typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.typeParam) 'parameter'
 		if not boundsExtend(p, ms: ms, bounds: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: src), iface: box.iface) 'unbounded'
 			let name = nameOfType(p, ms: ms, t: src)
-			failUnlessRefused(c, p: p, ms: ms, t: src, off: box.off, code: box.code.clone(), msg: "{box.refusal}: the type parameter '{name}' is not known to implement it; add the bound '{name} implements {ifaceName}'", fix: diag.Fix.none(), errs: errs)
+			failUnlessRefused(c, p: p, ms: ms, t: src, off: box.off, code: box.code.clone(), msg: "{box.refusal}: the type parameter '{name}' is not known to implement it; add the bound '{name} implements {spelled(c, p: p, ms: ms, iface: box.iface)}'", fix: diag.Fix.none(), errs: errs)
 		end 'unbounded'
 		return
 	end 'parameter'
-	match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: src, iface: box.iface) 'source'
-		found(conformance) then requireBoxedInstance(c, p: p, ms: ms, box: box, conditions: conformance.conditions, errs: errs)
-		ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: box.off, subject: nameOfType(p, ms: ms, t: src), ifaceName: ifaceName, first: first, second: second, what: "the interface it is put in", fix: "put it in an instance that names one binding, '{reachedName(c, p: p, ms: ms, conformance: first)}'", errs: errs)
-		absent then requireWidened(c, p: p, ms: ms, box: box, errs: errs)
+	match consumes ast.conformanceSourceAsking(p, ms: ms, from: c.modID, t: src, iface: box.iface, asked: asked) 'source'
+		found(conformance) then requireBoxedInstance(c, p: p, ms: ms, box: box, conditions: conformance.conditions, asked: asked, errs: errs)
+		ambiguous(first, second) then failTwoConformances(c, p: p, ms: ms, off: box.off, t: src, iface: box.iface, first: first, second: second, what: "the interface it is put in", naming: "put it in an instance that names one binding, '", errs: errs)
+		absent then requireWidened(c, p: p, ms: ms, box: box, asked: asked, errs: errs)
 	end 'source'
 end 'requireBoxConforms'
 
 // requireBoxedInstance checks the value of box, whose type a declaration says implements the interface under conditions, at the
 // instance it is: where it is an integer type, the members of the extension of the integers that gives it the interface meet it
 // with their `Self` bound to it (instanceWitnessLack).
-function requireBoxedInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, conditions ast.ParamBoundList, mutates errs diag.ErrorList)
+function requireBoxedInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, conditions ast.ParamBoundList, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
 	let lack = instanceWitnessLack(c, p: p, ms: ms, arg: box.src, iface: box.iface)
 	if lack.isSome() 'lacks'
 		checkFail(c.modID, off: box.off, code: box.code.clone(), msg: "{box.refusal}: {lack.unwrap()}", errs: errs)
 		return
 	end 'lacks'
-	requireParamConditions(c, p: p, ms: ms, off: box.off, arg: box.src, conditions: conditions, inFn: box.rootFn, errs: errs)
+	requireParamConditionsAsking(c, p: p, ms: ms, off: box.off, arg: box.src, conditions: conditions, inFn: box.rootFn, asked: asked, errs: errs)
 end 'requireBoxedInstance'
 
 // requireWidened checks a value put in an interface value that no declaration says its type implements: its type binds the
 // interface's associated types otherwise, and is widened to it (ast.widening), each value its methods give for a held one
 // being put in a value of the interface it is held at, which must be able to hold it.
-function requireWidened(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, mutates errs diag.ErrorList)
-	match consumes ast.widening(p, ms: ms, from: c.modID, t: box.src, iface: box.iface) 'widened'
-		some(w) then requireHoldable(c, p: p, ms: ms, box: box, widening: w, errs: errs)
+function requireWidened(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
+	match consumes ast.widening(p, ms: ms, from: c.modID, t: box.src, iface: box.iface, asked: asked) 'widened'
+		some(w) then requireHoldable(c, p: p, ms: ms, box: box, widening: w, asked: asked, errs: errs)
 		none then refuseWidening(c, p: p, ms: ms, box: box, errs: errs)
 	end 'widened'
 end 'requireWidened'
@@ -305,15 +306,18 @@ function refuseDisagreement(mutates c Checker, p ast.Project, ms ast.ModuleState
 end 'refuseDisagreement'
 
 // requireHoldable checks the value of box, widened by widening: the conditions of the conformance it is widened by, and each
-// value its methods give for a held associated type, which is put in a value of the interface it is held at.
-function requireHoldable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, widening ast.Widening, mutates errs diag.ErrorList)
-	requireParamConditions(c, p: p, ms: ms, off: box.off, arg: box.src, conditions: widening.source.conditions, inFn: box.rootFn, errs: errs)
+// value its methods give for a held associated type, which is put in a value of the interface it is held at. One that asked holds was
+// held to it is not held again, as in requireInstanceBound.
+function requireHoldable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, widening ast.Widening, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
+	requireParamConditionsAsking(c, p: p, ms: ms, off: box.off, arg: box.src, conditions: widening.source.conditions, inFn: box.rootFn, asked: asked, errs: errs)
 	for i in 0 upto widening.from.count() 'each'
 		let from = widening.from.get(i)
 		let heldAt = try widening.heldAt.get(i) otherwise panic("check: a widening's interfaces past their count")
 		if from == ast.noType then continue 'each'
 		if not holdable(c, p: p, ms: ms, at: box.off, src: from, iface: heldAt, fn: box.rootFn, errs: errs) then return
-		requireBoxConforms(c, p: p, ms: ms, box: PendingBox.make(box.off, src: from, iface: heldAt, withinFn: box.withinFn, rootFn: box.rootFn, code: box.code.clone(), refusal: box.refusal.clone()), errs: errs)
+		if asked.answerOf(ast.AskedFor.boxed, t: from, iface: heldAt).isSome() then continue 'each'
+		if ast.isApplied(ms.types, reads: p.types, t: heldAt) then asked.note(ast.AskedFor.boxed, t: from, iface: heldAt, answer: 1)
+		requireBoxConforms(c, p: p, ms: ms, box: PendingBox.make(box.off, src: from, iface: heldAt, withinFn: box.withinFn, rootFn: box.rootFn, code: box.code.clone(), refusal: box.refusal.clone()), asked: asked, errs: errs)
 	end 'each'
 end 'requireHoldable'
 

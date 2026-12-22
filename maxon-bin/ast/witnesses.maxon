@@ -1,0 +1,288 @@
+// The conformances by which the bounds of the code of an instance are met (docs/COMPILER.md, "The conformances of an instance"): the
+// instance is given them by the code that makes it, and hands them on to what its own code reaches.
+
+// A Witness is a conformance that an instance is given: argTy, the type argument, implements ifaceTy, the instance of the
+// interface that the bound asks of it, by a declaration of module (the type's own module for its body), whose view the methods
+// that meet the bound are looked up in, so that two instances given conformances of different modules are two instances. It
+// carries the conformances those methods meet their own bounds by, on the type arguments of argTy, as the code that bound it
+// decided them. The four together say which conformance it is: two ways to one type argument may be decided by two modules.
+export type Witness
+	export var argTy as TypeID
+	export var ifaceTy as TypeID
+	export var module as diag.ModuleID
+	export var carries as MetBoundList
+
+	export static function make(argTy TypeID, ifaceTy TypeID, module diag.ModuleID, consumes carries MetBoundList) returns Witness
+		return Witness{argTy: argTy, ifaceTy: ifaceTy, module: module, carries: carries}
+	end 'make'
+
+	// ofCode stands for code of module, which is given a conformance for each of its bounds and is itself none.
+	export static function ofCode(module diag.ModuleID, consumes carries MetBoundList) returns Witness
+		return Witness.make(noType, ifaceTy: noType, module: module, carries: carries)
+	end 'ofCode'
+
+	function isSame(other Witness) returns bool
+		if argTy != other.argTy or ifaceTy != other.ifaceTy or module != other.module or carries.count() != other.carries.count() then return false
+		for (i, met) in carries.enumerated() 'each'
+			let its = try other.carries.get(i as Count) otherwise panic("ast: a witness that carries fewer than it counts")
+			if met.paramTy != its.paramTy or met.ifaceTy != its.ifaceTy or met.at != its.at then return false
+		end 'each'
+		return true
+	end 'isSame'
+end 'Witness'
+
+// A MetBound is a bound of a type parameter, as the declaration that bounds it writes both, and the place in the list of the
+// conformance that meets it.
+export type MetBound
+	export var paramTy as TypeID
+	export var ifaceTy as TypeID
+	export var at as Count
+
+	export static function make(paramTy TypeID, ifaceTy TypeID, at Count) returns MetBound
+		return MetBound{paramTy: paramTy, ifaceTy: ifaceTy, at: at}
+	end 'make'
+end 'MetBound'
+
+export typealias MetBoundList = Array with MetBound
+
+// WitnessList is one conformance, or the code of an instance (Witness.ofCode), with every conformance it reaches: each once,
+// after those it carries, so that the one the list is of is its last. Code with no bounds has an empty list.
+export typealias WitnessList = Array with Witness
+
+export function witnessAt(ws WitnessList, at Count) returns borrowed Witness
+	return try ws.get(at) otherwise panic("ast: a witness past the end of its list")
+end 'witnessAt'
+
+export function lastWitness(ws WitnessList) returns Count
+	return try ws.count() - 1 otherwise panic("ast: a list of no witness has no last one")
+end 'lastWitness'
+
+// boundsMet are the bounds that the last of ws, code or a conformance, meets by the conformances it carries.
+export function boundsMet(ws WitnessList) returns MetBoundList
+	if ws.count() == 0 then return MetBoundList.create(0)
+	return witnessAt(ws, at: lastWitness(ws)).carries.clone()
+end 'boundsMet'
+
+// WitnessBuild is a WitnessList as one decision after another fills it, for one instance or one table: the code it is made for
+// was given one list of conformances, enclosing, and one module decides them all.
+export type WitnessBuild
+	var list as WitnessList
+	// copied is, for each place of enclosing that was copied to the list, one more than its place there, and 0 for any other.
+	var copied as table.Places
+	export var asked as BoundsAsked
+
+	export static function new() returns Self
+		return Self{list: WitnessList.create(0), copied: table.Places.create(0), asked: BoundsAsked.new()}
+	end 'new'
+
+	// add is the place in the list of the conformance w, one that the list holds already where it is the same.
+	export function add(mutates self, consumes w Witness) returns Count
+		for (place, held) in list.enumerated() 'held'
+			if held.isSame(w) then return place as Count
+		end 'held'
+		let at = list.count()
+		list.push(w)
+		return at
+	end 'add'
+
+	// noteCarrying notes that arg, which the code writes as written, meets writtenIface by the conformance at `at` of the list, where
+	// that one carries others, which another way to arg would decide again.
+	export function noteCarrying(mutates self, arg TypeID, writtenIface TypeID, written TypeID, at Count)
+		if witnessAt(list, at: at).carries.count() > 0 then asked.note(AskedFor.witness, t: arg, iface: writtenIface, by: written, answer: at)
+	end 'noteCarrying'
+
+	// copy is the place in the list of the conformance at `at` of enclosing, with those it carries.
+	export function copy(mutates self, enclosing WitnessList, at Count) returns Count
+		if copied.count() == 0 then table.resetCounts(copied, n: enclosing.count())
+		let held = table.itemAt(copied, at: at)
+		if held > 0 then return table.predecessor(held)
+		let given = witnessAt(enclosing, at: at)
+		let place = add(Witness.make(given.argTy, ifaceTy: given.ifaceTy, module: given.module, carries: copyCarried(enclosing, at: at)))
+		table.setItemAt(copied, at: at, value: table.successor(place))
+		return place
+	end 'copy'
+
+	// copyCarried are the bounds that the conformance at `at` of enclosing carries conformances for, each copied to the list.
+	export function copyCarried(mutates self, enclosing WitnessList, at Count) returns MetBoundList
+		var carries = MetBoundList.create(0)
+		for met in witnessAt(enclosing, at: at).carries 'carried'
+			carries.push(MetBound.make(met.paramTy, ifaceTy: met.ifaceTy, at: copy(enclosing, at: met.at)))
+		end 'carried'
+		return carries
+	end 'copyCarried'
+
+	// built is the list, which is of the conformance added last.
+	export function built(consumes self) returns WitnessList
+		return self.list
+	end 'built'
+
+	// builtFor is the list of the code of module that meets its bounds by carries.
+	export function builtFor(consumes self, module diag.ModuleID, consumes carries MetBoundList) returns WitnessList
+		var ws = self.list
+		ws.push(Witness.ofCode(module, carries: carries))
+		return ws
+	end 'builtFor'
+end 'WitnessBuild'
+
+// witnessOf is the conformance at `at` of ws as a list of its own.
+export function witnessOf(ws WitnessList, at Count) returns WitnessList
+	var build = WitnessBuild.new()
+	_ = build.copy(ws, at: at)
+	return build.built()
+end 'witnessOf'
+
+// AskedFor is what a row of BoundsAsked answers of a type and an interface.
+export enum AskedFor
+	// implements is whether a declaration that the module sees says the type implements the interface, 1 or 0.
+	implements
+	// bound is that the type was held to the bound, of the type parameter by.
+	bound
+	// boxes is whether a value of the type may be put in a value of the interface, 1 or 0.
+	boxes
+	// boxed is that a value of the type was held to what one put in a value of the interface must be.
+	boxed
+	// table is the place, in ir's HeldTables, of the table of a value of the type put in a value of the interface.
+	table
+	// witness is the place in a WitnessBuild of the conformance that meets the bound, where the code writes the type as by.
+	witness
+end 'AskedFor'
+
+// BoundsAsked are the bounds that one outermost question asked of types on its way, each with its answer, so that a type that
+// several type arguments of one type reach is asked once: those of a type or an interface with type arguments, since the answer
+// for any other asks nothing further. An answer holds for the declarations that the module asking saw where it was made, and a
+// stage may still be filing its own, so none outlives its question.
+export type BoundsAsked
+	var rows as AskedRows
+	// latest is the map, from its first row on, from a type to one more than the place of its last row: most questions ask
+	// nothing on their way, and make none.
+	var latest as Array with table.IntMap with Count
+
+	export static function new() returns Self
+		return Self{rows: AskedRows.create(0), latest: Array.create(0)}
+	end 'new'
+
+	export function answerOf(what AskedFor, t TypeID, iface TypeID, by TypeID = noType) returns Option with Count
+		if latest.count() == 0 then return Option.none
+		var past = table.itemAt(latest, at: 0).getOr(t as Count, fallback: 0)
+		while past > 0 'rows'
+			let row = table.itemAt(rows, at: past - 1)
+			if row.what == what and row.iface == iface and row.by == by then return Option.some(row.answer)
+			past = row.before
+		end 'rows'
+		return Option.none
+	end 'answerOf'
+
+	export function note(mutates self, what AskedFor, t TypeID, iface TypeID, by TypeID = noType, answer Count)
+		if latest.count() == 0 then latest.push(table.IntMap.new())
+		let before = table.itemAt(latest, at: 0).getOr(t as Count, fallback: 0)
+		rows.push(AskedRow.make(what, iface: iface, by: by, answer: answer, before: before))
+		latest.get(0).insert(t as Count, value: rows.count())
+	end 'note'
+end 'BoundsAsked'
+
+// isApplied is whether t has type arguments, through which a question of it asks others.
+export function isApplied(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return typeEntry(tt, reads: reads, t: t).typeArgs.count() > 0
+end 'isApplied'
+
+type AskedRow
+	let what as AskedFor
+	let iface as TypeID
+	let by as TypeID
+	let answer as Count
+	// before is one more than the place of the row before it of its type, or 0.
+	let before as Count
+
+	static function make(what AskedFor, iface TypeID, by TypeID, answer Count, before Count) returns Self
+		return Self{what: what, iface: iface, by: by, answer: answer, before: before}
+	end 'make'
+end 'AskedRow'
+
+typealias AskedRows = Array with AskedRow
+
+// A Reach is a step of the walk of the conformances that one carries (reachesOf): the conformance at `at` of the list, whose own
+// follow it, or where again is not 0, one that carries some and that the walk reached before, as its step of that number, from 1.
+type Reach
+	var at as Count
+	var again as Count
+
+	static function make(at Count, again Count) returns Self
+		return Self{at: at, again: again}
+	end 'make'
+end 'Reach'
+
+typealias Reaches = Array with Reach
+
+// reachesOf are the conformances that the last of ws carries, each followed by those it carries in turn, in the order of the
+// bounds they meet, whatever order the list was filled in: what names an instance is made from it.
+function reachesOf(ws WitnessList) returns Reaches
+	var out = Reaches.create(0)
+	if ws.count() == 0 then return out
+	var stepOf = table.Places.create(0)
+	table.resetCounts(stepOf, n: ws.count())
+	reachFrom(ws, at: lastWitness(ws), stepOf: stepOf, out: out)
+	return out
+end 'reachesOf'
+
+function reachFrom(ws WitnessList, at Count, mutates stepOf table.Places, mutates out Reaches)
+	for met in witnessAt(ws, at: at).carries 'carried'
+		let again = table.itemAt(stepOf, at: met.at)
+		out.push(Reach.make(met.at, again: again))
+		if again > 0 or witnessAt(ws, at: met.at).carries.count() == 0 then continue 'carried'
+		table.setItemAt(stepOf, at: met.at, value: out.count())
+		reachFrom(ws, at: met.at, stepOf: stepOf, out: out)
+	end 'carried'
+end 'reachFrom'
+
+// againMark begins the number of the step at which a walk of conformances reached one before (Reach.again).
+let againMark = "#"
+
+// witnessKey tells apart the instances of one generic at one list of type arguments by the conformances they were given.
+function witnessKey(ws WitnessList) returns String
+	var b = ByteArray.create(0)
+	for reach in reachesOf(ws) 'each'
+		if reach.again > 0 'again'
+			b.append(";{againMark}{reach.again}".toByteArray())
+			continue 'each'
+		end 'again'
+		let w = witnessAt(ws, at: reach.at)
+		b.append(";{w.module}/{w.carries.count()}".toByteArray())
+	end 'each'
+	return String.from(b)
+end 'witnessKey'
+
+// witnessLinkWord starts the modules of the conformances in the link name of an instance.
+let witnessLinkWord = "using"
+
+// carriedSuffix tells apart, in a link name and in the IR, the instances of one generic at the same type arguments that were given
+// conformances of different modules, and the tables of one type for one interface by one module's conformance that carries such
+// ones: ws are those of the instance, or of the table's conformance. It is empty where each one that the last of ws reaches is
+// in the module that its type argument's link name says, and else names the module of each, in the order of reachesOf.
+export function carriedSuffix(p Project, tt TypeSlot, reads TypeTable, ws WitnessList) returns String
+	if not carriesForeign(tt, reads: reads, ws: ws) then return ""
+	var paths = StringList.create(0)
+	for reach in reachesOf(ws) 'each'
+		if reach.again > 0 'again'
+			paths.push("{againMark}{reach.again}")
+			continue 'each'
+		end 'again'
+		paths.push(moduleLinkPath(p, modID: witnessAt(ws, at: reach.at).module))
+	end 'each'
+	return " {witnessLinkWord} {paths.joined(separator: ", ")}"
+end 'carriedSuffix'
+
+// carriesForeign is whether one of the conformances that the last of ws reaches is of a module other than the one its type
+// argument's link name says, or that name says none.
+function carriesForeign(tt TypeSlot, reads TypeTable, ws WitnessList) returns bool
+	if ws.count() == 0 then return false
+	for at in 0 upto lastWitness(ws) 'carried'
+		let w = witnessAt(ws, at: at)
+		if not saysModule(tt, reads: reads, t: w.argTy, module: w.module) then return true
+	end 'carried'
+	return false
+end 'carriesForeign'
+
+// witnessSuffix is the carriedSuffix of the instance fid.
+export function witnessSuffix(p Project, tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, fid FuncID) returns String
+	return carriedSuffix(p, tt: tt, reads: reads, ws: funcEntry(ft, funcReads: funcReads, f: fid).witnesses)
+end 'witnessSuffix'

@@ -336,7 +336,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	// A method a parameter of which an error refused may meet the requirement once it is mended: its error is the one
 	// reported.
 	if m != ast.noFunc and refusesAParameter(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params) then return true
-	// The instance a conformance is met for carries the conformances its conditions name and no others (ir.appendCarried), so
+	// The instance a conformance is met for carries the conformances its conditions name and no others (ir.meetCarried), so
 	// the method's 'where' may ask no more than they and the type's declaration give: a call through the bound sees the
 	// requirement alone.
 	if m != ast.noFunc and not conditionsImply(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: site), own: own, conditions: conditions, method: m, errs: errs) 'unmet'
@@ -990,11 +990,16 @@ end 'sameArgument'
 
 // requireConforms checks one type argument against one bound of its parameter, which the body of inFn gives.
 function requireConforms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates errs diag.ErrorList)
-	let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
+	var asked = ast.BoundsAsked.new()
+	requireConformsAsking(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, inFn: inFn, asked: asked, errs: errs)
+end 'requireConforms'
+
+// requireConformsAsking is requireConforms as one of the questions that one instance asks of what it is made of (asked).
+function requireConformsAsking(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
 	if iface == p.builtins.awaitableTy and not typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) 'awaitable'
 		// Awaitable is a promise's alone: a type has it by being one, and no declaration says it implements it.
 		if not ast.hasTypeKind(ms.types, reads: p.types, t: arg, kind: ast.TypeKind.builtinPromise) 'notPromise'
-			checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "{names.subject} must be Awaitable, but only a promise is: use a 'Promise with ...' here", errs: errs)
+			checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "{BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface).subject} must be Awaitable, but only a promise is: use a 'Promise with ...' here", errs: errs)
 		end 'notPromise'
 		return
 	end 'awaitable'
@@ -1003,12 +1008,15 @@ function requireConforms(mutates c Checker, p ast.Project, mutates ms ast.Module
 		// there where what it gives is (partLacks), and a promise of its own in a local is must-use.
 		let copies = iface == p.builtins.copyableTy
 		let lacking = partLacks(c, p: p, ms: ms, need: ast.CapNeed.of(copies), t: arg)
-		if lacking.missing then failLackedCapability(c, p: p, ms: ms, off: off, names: names, arg: arg, param: param, lacking: lacking, capName: names.iface, extended: "", inFn: inFn, errs: errs)
+		if lacking.missing 'lacked'
+			let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
+			failLackedCapability(c, p: p, ms: ms, off: off, names: names, arg: arg, param: param, lacking: lacking, capName: names.iface, extended: "", inFn: inFn, errs: errs)
+		end 'lacked'
 		return
 	end 'structural'
-	if not typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) and refusesLackedCapability(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, inFn: inFn, errs: errs) then return
-	requireConformance(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, inFn: inFn, errs: errs)
-end 'requireConforms'
+	if not typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) and refusesLackedCapability(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, inFn: inFn, asked: asked, errs: errs) then return
+	requireConformance(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, inFn: inFn, asked: asked, errs: errs)
+end 'requireConformsAsking'
 
 // boundFixText is lackFixText for a type argument for param that lacks a capability, as code of the module from is told:
 // where param is a promise's own result or error, the value is the one its await gives, which is ended there; where it is
@@ -1028,10 +1036,10 @@ end 'boundFixText'
 // Droppable and arg lacks it, and is whether it did: the capability is judged on the argument's own parts, whatever a
 // conformance of it says. A conformance whose declaration conditionsGiveCapabilities did not let pass was judged there
 // (requireCapabilities), so a use of it reports nothing again.
-function refusesLackedCapability(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates errs diag.ErrorList) returns bool
+function refusesLackedCapability(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList) returns bool
 	let copies = ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.copyableTy)
 	if not copies and not ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.droppableTy) then return false
-	let judgedHere = match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: arg, iface: iface) 'source'
+	let judgedHere = match consumes ast.conformanceSourceAsking(p, ms: ms, from: c.modID, t: arg, iface: iface, asked: asked) 'source'
 		found(conformance) gives conditionsGiveCapabilities(p, ms: ms, nt: arg, iface: iface, conditions: conformance.conditions)
 		ambiguous(_, _) gives false
 		absent gives false
@@ -1078,46 +1086,52 @@ type BoundNames
 	end 'of'
 end 'BoundNames'
 
+// failBound refuses the type argument arg for param, which must implement iface: kind is the words before its name, and why the rest.
+function failBound(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, arg ast.TypeID, param ast.TypeID, iface ast.TypeID, kind String, why String, mutates errs diag.ErrorList)
+	let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
+	checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "{kind}'{names.arg}' must be {names.iface} for '{names.param}'{why}", errs: errs)
+end 'failBound'
+
 // requireConformance is requireConforms past the capabilities, which a frozen value has whatever it holds: its contents are
 // judged by the bounds that the type they are meets.
-function requireConformance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates errs diag.ErrorList)
-	let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
+function requireConformance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
 	if isFrozenType(p, ms: ms, t: arg) 'frozen'
 		// A frozen value meets the bounds that the type it holds meets, as maxon's immutable data keeps its type: a call
 		// through the bound runs that type's method on the contents (ir.resolveTarget), which only reads them.
 		let refusal = frozenRefusal(p, ms: ms, iface: iface)
 		if refusal.isSome() 'mutating'
 			let why = refusal.unwrap()
-			checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{names.arg}' must be {names.iface} for '{names.param}', and a frozen value meets it only where a call through the bound reads its contents, but {why}, and the contents of a frozen value are immutable and shared: pass an owned value, 'thaw(...)', or bound the parameter by an interface whose requirements read their receiver", errs: errs)
+			failBound(c, p: p, ms: ms, off: off, arg: arg, param: param, iface: iface, kind: "", why: ", and a frozen value meets it only where a call through the bound reads its contents, but {why}, and the contents of a frozen value are immutable and shared: pass an owned value, 'thaw(...)', or bound the parameter by an interface whose requirements read their receiver", errs: errs)
 			return
 		end 'mutating'
-		requireConformance(c, p: p, ms: ms, off: off, arg: ast.contentType(ms.types, reads: p.types, t: arg), iface: iface, param: param, inFn: inFn, errs: errs)
+		requireConformance(c, p: p, ms: ms, off: off, arg: ast.contentType(ms.types, reads: p.types, t: arg), iface: iface, param: param, inFn: inFn, asked: asked, errs: errs)
 		return
 	end 'frozen'
 	if typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.interfaceTy) 'interfaceValue'
 		// A value of an interface meets a bound of that interface: a call through the bound runs the method of the value it
 		// holds, through its table. Of another interface, even one it extends, it has no table.
 		if not ast.sameType(ms.types, reads: p.types, a: arg, b: iface) 'other'
-			checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "the interface value type '{names.arg}' must be {names.iface} for '{names.param}', but a value of an interface meets a bound of that interface alone: pass a value of a type that implements {names.iface}, or put it in a {names.iface} value", errs: errs)
+			failBound(c, p: p, ms: ms, off: off, arg: arg, param: param, iface: iface, kind: "the interface value type ", why: ", but a value of an interface meets a bound of that interface alone: pass a value of a type that implements {ast.typeEntry(ms.types, reads: p.types, t: iface).name}, or put it in a {ast.typeEntry(ms.types, reads: p.types, t: iface).name} value", errs: errs)
 		end 'other'
 		return
 	end 'interfaceValue'
 	if ast.isIntegerSelf(ms.types, reads: p.types, t: arg) 'ofIntegers'
 		// Every integer type is an instance of it, so it meets the bounds that the integers meet.
-		requireConforms(c, p: p, ms: ms, off: off, arg: memberHolder(p, ms: ms, t: arg), iface: iface, param: param, inFn: inFn, errs: errs)
+		requireConformsAsking(c, p: p, ms: ms, off: off, arg: memberHolder(p, ms: ms, t: arg), iface: iface, param: param, inFn: inFn, asked: asked, errs: errs)
 		return
 	end 'ofIntegers'
 	if typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) 'parameter'
 		if not boundsExtend(p, ms: ms, bounds: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: arg), iface: iface) 'unbounded'
+			let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
 			failUnlessRefused(c, p: p, ms: ms, t: arg, off: off, code: diag.errBoundNotMet, msg: "the type parameter '{names.arg}' is not known to be {names.iface}, which the type argument for '{names.param}' must be: add the bound, '{names.arg} implements {names.iface}'", fix: paramBoundFix(p, ms: ms, fn: inFn, param: arg, bound: names.iface), errs: errs)
 		end 'unbounded'
 		return
 	end 'parameter'
 	if arg != ast.noType and (typeIsNominal(ms.types, reads: p.types, t: arg) or ast.extensionKey(p, ms: ms, t: arg).isSome()) 'implementable'
-		requireDeclared(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, inFn: inFn, errs: errs)
+		requireDeclared(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, inFn: inFn, asked: asked, errs: errs)
 		return
 	end 'implementable'
-	checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{names.arg}' must be {names.iface} for '{names.param}', but only a type, enum or union implements an interface", errs: errs)
+	failBound(c, p: p, ms: ms, off: off, arg: arg, param: param, iface: iface, kind: "", why: ", but only a type, enum or union implements an interface", errs: errs)
 end 'requireConformance'
 
 // boundsExtend is whether one of the bounds is the interface iface or extends it.
@@ -1129,13 +1143,13 @@ function boundsExtend(p ast.Project, ms ast.ModuleState, bounds ast.TypeIDList, 
 end 'boundsExtend'
 
 // requireDeclared refuses a nominal type argument whose declaration does not say it implements the interface.
-function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates errs diag.ErrorList)
+function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
 	let orig = ast.originOf(ms.types, reads: p.types, t: arg)
-	let lookup = ast.conformanceSource(p, ms: ms, from: c.modID, t: arg, iface: iface)
+	let lookup = ast.conformanceSourceAsking(p, ms: ms, from: c.modID, t: arg, iface: iface, asked: asked)
 	if not lookup.isAbsent() 'seen'
 		match consumes lookup 'source'
-			found(conformance) then requireBoundInstance(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, conditions: conformance.conditions, inFn: inFn, errs: errs)
-			ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: off, subject: nameOfType(p, ms: ms, t: arg), ifaceName: spelled(c, p: p, ms: ms, iface: iface), first: first, second: second, what: "the bound", fix: "bound '{nameOfType(p, ms: ms, t: param)}' at one binding, '{nameOfType(p, ms: ms, t: param)} implements {reachedName(c, p: p, ms: ms, conformance: first)}'", errs: errs)
+			found(conformance) then requireBoundInstance(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, conditions: conformance.conditions, inFn: inFn, asked: asked, errs: errs)
+			ambiguous(first, second) then failTwoConformances(c, p: p, ms: ms, off: off, t: arg, iface: iface, first: first, second: second, what: "the bound", naming: "bound '{nameOfType(p, ms: ms, t: param)}' at one binding, '{nameOfType(p, ms: ms, t: param)} implements ", errs: errs)
 			absent then panic("check: a conformance that was seen is absent")
 		end 'source'
 		return
@@ -1166,14 +1180,13 @@ end 'requireDeclared'
 // requireBoundInstance checks the type argument arg, which a declaration says implements iface under conditions, at the instance
 // it is: where it is an integer type, the members of the extension of the integers that gives it iface meet it with their
 // `Self` bound to arg (instanceWitnessLack), and the conditions hold.
-function requireBoundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, conditions ast.ParamBoundList, inFn ast.FuncID, mutates errs diag.ErrorList)
+function requireBoundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, conditions ast.ParamBoundList, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
 	let lack = instanceWitnessLack(c, p: p, ms: ms, arg: arg, iface: iface)
 	if lack.isSome() 'lacks'
-		let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
-		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{names.arg}' must be {names.iface} for '{names.param}', but {lack.unwrap()}", errs: errs)
+		failBound(c, p: p, ms: ms, off: off, arg: arg, param: param, iface: iface, kind: "", why: ", but {lack.unwrap()}", errs: errs)
 		return
 	end 'lacks'
-	requireParamConditions(c, p: p, ms: ms, off: off, arg: arg, conditions: conditions, inFn: inFn, errs: errs)
+	requireParamConditionsAsking(c, p: p, ms: ms, off: off, arg: arg, conditions: conditions, inFn: inFn, asked: asked, errs: errs)
 end 'requireBoundInstance'
 
 // unseenConformanceText is the refusal of the nominal type argument arg for param, which must implement iface, where the module
@@ -1219,26 +1232,35 @@ function authorsModule(p ast.Project, module diag.ModuleID) returns bool
 end 'authorsModule'
 
 // requireParamConditions holds each bound whose conformance a conformance of the instance arg under conditions carries
-// (ast.carriedBounds) where it is decided, as the instance it is met for is given them there (ir.appendCarried): the bounds of
+// (ast.carriedBounds) where it is decided, as the instance it is met for is given them there (ir.meetCarried): the bounds of
 // the declaration of arg's type, which the code that wrote the type met where it saw other declarations, and the conditions,
 // which ast.conformanceSource takes a type parameter to meet. A call of a method on arg is decided where it is written, with
 // no conditions (queueInstanceBounds).
 function requireParamConditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, conditions ast.ParamBoundList, inFn ast.FuncID, mutates errs diag.ErrorList)
-	// A capability carries no conformance (ast.addCarried), so the instance is judged on each one its conditions ask.
-	for condition in conditions 'capabilities'
-		if p.builtins.isCapability(condition.ifaceTy) then requireInstanceBound(c, p: p, ms: ms, off: off, arg: arg, bound: condition, inFn: inFn, errs: errs)
-	end 'capabilities'
-	for bound in ast.carriedBounds(p, tt: ms.types, reads: p.types, owner: ast.originOf(ms.types, reads: p.types, t: arg), conditions: conditions) 'each'
-		requireInstanceBound(c, p: p, ms: ms, off: off, arg: arg, bound: bound, inFn: inFn, errs: errs)
-	end 'each'
+	var asked = ast.BoundsAsked.new()
+	requireParamConditionsAsking(c, p: p, ms: ms, off: off, arg: arg, conditions: conditions, inFn: inFn, asked: asked, errs: errs)
 end 'requireParamConditions'
 
-// requireInstanceBound holds bound, on a type parameter of the declaration of arg's type, at the instance arg.
-function requireInstanceBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, bound ast.ParamBound, inFn ast.FuncID, mutates errs diag.ErrorList)
+function requireParamConditionsAsking(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, conditions ast.ParamBoundList, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
+	// A capability carries no conformance (ast.addCarried), so the instance is judged on each one its conditions ask.
+	for condition in conditions 'capabilities'
+		if p.builtins.isCapability(condition.ifaceTy) then requireInstanceBound(c, p: p, ms: ms, off: off, arg: arg, bound: condition, inFn: inFn, asked: asked, errs: errs)
+	end 'capabilities'
+	for bound in ast.carriedBounds(p, tt: ms.types, reads: p.types, owner: ast.originOf(ms.types, reads: p.types, t: arg), conditions: conditions) 'each'
+		requireInstanceBound(c, p: p, ms: ms, off: off, arg: arg, bound: bound, inFn: inFn, asked: asked, errs: errs)
+	end 'each'
+end 'requireParamConditionsAsking'
+
+// requireInstanceBound holds bound, on a type parameter of the declaration of arg's type, at the instance arg. A type argument that
+// asked holds was held to it is not held again: a second refusal would say at off what the first did, of which diag.sortErrors
+// keeps one.
+function requireInstanceBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, bound ast.ParamBound, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
 	let held = ast.atInstance(ms.types, reads: p.types, instance: arg, t: bound.paramTy)
 	if held == p.builtins.erasedTy then return
 	let want = ast.atInstance(ms.types, reads: p.types, instance: arg, t: bound.ifaceTy)
-	requireConforms(c, p: p, ms: ms, off: off, arg: held, iface: want, param: bound.paramTy, inFn: inFn, errs: errs)
+	if asked.answerOf(ast.AskedFor.bound, t: held, iface: want, by: bound.paramTy).isSome() then return
+	if ast.isApplied(ms.types, reads: p.types, t: held) then asked.note(ast.AskedFor.bound, t: held, iface: want, by: bound.paramTy, answer: 1)
+	requireConformsAsking(c, p: p, ms: ms, off: off, arg: held, iface: want, param: bound.paramTy, inFn: inFn, asked: asked, errs: errs)
 end 'requireInstanceBound'
 
 // bindsAs is whether one of the bindings that the declarations seen give is the instance iface.
@@ -1262,6 +1284,12 @@ end 'reachedName'
 function failAmbiguousConformance(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, subject String, ifaceName String, first ast.Conformance, second ast.Conformance, what String, fix String, mutates errs diag.ErrorList)
 	checkFail(c.modID, off: off, code: diag.errAmbiguousConformance, msg: ast.ambiguousConformanceText(p, ms: ms, from: c.modID, subject: subject, ifaceName: ifaceName, first: first, second: second, what: what, fix: fix), errs: errs)
 end 'failAmbiguousConformance'
+
+// failTwoConformances is failAmbiguousConformance of t to iface, as this module spells both, where naming says how to write the
+// binding that follows it.
+function failTwoConformances(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, iface ast.TypeID, first ast.Conformance, second ast.Conformance, what String, naming String, mutates errs diag.ErrorList)
+	failAmbiguousConformance(c, p: p, ms: ms, off: off, subject: nameOfType(p, ms: ms, t: t), ifaceName: spelled(c, p: p, ms: ms, iface: iface), first: first, second: second, what: what, fix: "{naming}{reachedName(c, p: p, ms: ms, conformance: first)}'", errs: errs)
+end 'failTwoConformances'
 
 // failBindingDisagrees refuses a type argument whose declarations implement the bound's interface, but bind one of its
 // associated types otherwise than the bound says: each binding the declarations give is named.

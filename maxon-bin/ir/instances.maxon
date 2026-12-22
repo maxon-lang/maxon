@@ -94,9 +94,7 @@ function resolveTarget(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.method).name.clone()
 		let param = ast.contentType(ms.types, reads: p.types, t: info.receiverTy)
 		let at = passedWitness(p, ms: ms, enclosing: bindWitnesses, param: param, iface: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.method).ownerTy)
-		var witness = ast.WitnessList.create(0)
-		appendWitness(witness, ws: bindWitnesses, at: at, paramTy: param, declared: (try bindWitnesses.get(at) otherwise panic("bindWitnesses: index out of range")).ifaceTy)
-		return witnessFor(p, ms: ms, module: module, site: site, recv: recv, name: name, witness: witness, errs: errs)
+		return witnessFor(p, ms: ms, module: module, site: site, recv: recv, name: name, witness: ast.witnessOf(bindWitnesses, at: at), errs: errs)
 	end 'bound'
 	panic("call kind {info.kind.name} has no function to resolve")
 end 'resolveTarget'
@@ -151,33 +149,32 @@ function logSinkWriter(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 	var witness = ast.WitnessList.create(0)
 	if ast.typeKind(ms.types, reads: p.types, t: written) == ast.TypeKind.typeParam 'passed'
 		let at = passedWitness(p, ms: ms, enclosing: bindWitnesses, param: written, iface: requiringInterface(p, ms: ms, enclosing: bindWitnesses, param: written, name: ast.logWriteMethod))
-		appendWitness(witness, ws: bindWitnesses, at: at, paramTy: written, declared: (try bindWitnesses.get(at) otherwise panic("bindWitnesses: index out of range")).ifaceTy)
-	end 'passed' else if not appendCodeWitness(p, ms: ms, module: module, site: site, view: module, written: written, arg: writer, enclosing: bindWitnesses, out: witness, errs: errs) 'refused'
-		return Option.none
-	end 'refused'
+		witness = ast.witnessOf(bindWitnesses, at: at)
+	end 'passed' else 'called'
+		let called = codeWitness(p, ms: ms, module: module, site: site, view: module, written: written, arg: writer, enclosing: bindWitnesses, errs: errs)
+		if not called.isSome() then return Option.none
+		witness = called.unwrap()
+	end 'called'
 	return witnessFor(p, ms: ms, module: module, site: site, recv: writer, name: ast.logWriteMethod, witness: witness, errs: errs)
 end 'logSinkWriter'
 
 // requiringInterface is the interface of the first conformance that the code around a call was given for its type parameter
 // param whose interface requires a method of that name.
 function requiringInterface(p ast.Project, ms ast.ModuleState, enclosing ast.WitnessList, param ast.TypeID, name String) returns ast.TypeID
-	var at = 0 as Count
-	while at < enclosing.count() 'each'
-		let given = enclosing.get(at).clone()
+	for given in ast.boundsMet(enclosing) 'each'
 		if given.paramTy == param and ast.requirementsNamed(ms.types, reads: p.types, iface: given.ifaceTy, name: name).count() > 0 then return given.ifaceTy
-		at = ast.nextWitness(enclosing, at: at)
 	end 'each'
 	panic("no conformance was given for {ast.typeName(ms.types, reads: p.types, t: param)} to an interface that requires '{name}'")
 end 'requiringInterface'
 
-// witnessFor is the method of that name that a call on a value of the type recv runs by the conformance witness, first in its
+// witnessFor is the method of that name that a call on a value of the type recv runs by the conformance witness, last in its
 // list, which carries the rest: the method that the module of the conformance looks up (ast.methodLookup), a built-in one as
 // it is, since a call through the bound lowers it in place (lowerBuiltinWitness), and any other at its instance for recv. That
 // instance meets its bounds on recv's arguments by the conformances the witness carries, and one that an extension of an
 // interface adds meets its bound on the type that implements the interface by the witness itself, so neither is decided again
 // where the call is.
 function witnessFor(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, recv ast.TypeID, name String, witness ast.WitnessList, mutates errs diag.ErrorList) returns Option with ast.FuncID
-	let conformance = (try witness.get(0) otherwise panic("witnessFor: a witness of no conformance")).module
+	let conformance = ast.witnessAt(witness, at: ast.lastWitness(witness)).module
 	let method = match consumes ast.methodLookup(p, ms: ms, from: conformance, t: recv, name: name) 'lookup'
 		found(fid) gives fid
 		absent gives panic("the conformance of {ast.typeName(ms.types, reads: p.types, t: recv)} in {ast.describeModule(p, modID: conformance)} has no method '{name}'")
@@ -186,10 +183,6 @@ function witnessFor(p ast.Project, mutates ms ast.ModuleState, module diag.Modul
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).intrinsic != ast.Intrinsic.intrNone then return Option.some(method)
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics)
 	if generics.count() == 0 then return Option.some(method)
-	var given = ast.WitnessList.create(0)
-	for i in 1 upto witness.count() 'carried'
-		given.push(witness.get(i).clone())
-	end 'carried'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType 'ofInterface'
 		let args = match consumes ast.seenExtensionArgs(p, ms: ms, from: conformance, recv: recv, fid: method) 'bound'
 			some(a) gives a
@@ -207,159 +200,153 @@ function witnessFor(p ast.Project, mutates ms ast.ModuleState, module diag.Modul
 			end 'bound'
 		end 'declared'
 		try written.set(0, value: implementer) otherwise panic("ir: an interface extension's method has no type argument for its implementer")
-		appendWitness(given, ws: witness, at: 0, paramTy: implementer, declared: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface)
+		var met = ast.boundsMet(witness)
+		met.push(ast.MetBound.make(implementer, ifaceTy: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface, at: ast.lastWitness(witness)))
+		var given = witness.clone()
+		given.push(ast.Witness.ofCode(conformance, carries: met))
 		return instantiateWith(p, ms: ms, module: module, site: site, view: conformance, origin: method, written: written, args: args, enclosing: given, errs: errs)
 	end 'ofInterface'
 	if ast.familyOfSelf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).ownerTy) != ast.noType 'ofFamily'
 		// A member of an extension of a primitive family is generic over its `Self`, which the conformance binds to the conformer.
 		var bound = ast.TypeIDList.create(0)
 		bound.push(ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: recv))
-		return instantiateWith(p, ms: ms, module: module, site: site, view: conformance, origin: method, written: generics, args: bound, enclosing: given, errs: errs)
+		return instantiateWith(p, ms: ms, module: module, site: site, view: conformance, origin: method, written: generics, args: bound, enclosing: witness, errs: errs)
 	end 'ofFamily'
 	let declared = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: recv)).typeParams)
-	return instantiateWith(p, ms: ms, module: module, site: site, view: conformance, origin: method, written: declared, args: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: recv).typeArgs), enclosing: given, errs: errs)
+	return instantiateWith(p, ms: ms, module: module, site: site, view: conformance, origin: method, written: declared, args: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: recv).typeArgs), enclosing: witness, errs: errs)
 end 'witnessFor'
 
-// passedWitness is where, among the conformances that the code around a call was given, the one for its type parameter param
-// to an interface that is iface or extends it starts.
+// passedWitness is the place, in the list of the conformances that the code around a call was given, of the one for its type
+// parameter param to an interface that is iface or extends it.
 function passedWitness(p ast.Project, ms ast.ModuleState, enclosing ast.WitnessList, param ast.TypeID, iface ast.TypeID) returns Count
 	let want = ast.originOf(ms.types, reads: p.types, t: iface)
-	var at = 0 as Count
-	while at < enclosing.count() 'each'
-		let given = enclosing.get(at).clone()
-		if given.paramTy == param and ast.reachesInterface(ms.types, reads: p.types, have: given.ifaceTy, want: want) then return at
-		at = ast.nextWitness(enclosing, at: at)
+	for given in ast.boundsMet(enclosing) 'each'
+		if given.paramTy == param and ast.reachesInterface(ms.types, reads: p.types, have: given.ifaceTy, want: want) then return given.at
 	end 'each'
 	panic("no conformance was given for {ast.typeName(ms.types, reads: p.types, t: param)} implements {ast.typeName(ms.types, reads: p.types, t: iface)}")
 end 'passedWitness'
 
-// appendWitness appends to out the conformance at `at` of ws, as the one given for the bound of paramTy to declared, then the
-// conformances it carries.
-function appendWitness(mutates out ast.WitnessList, ws ast.WitnessList, at Count, paramTy ast.TypeID, declared ast.TypeID)
-	var root = (try ws.get(at) otherwise panic("ws: index out of range")).clone()
-	root.paramTy = paramTy
-	root.ifaceTy = declared
-	out.push(root)
-	for j in table.successor(at) upto ast.nextWitness(ws, at: at) 'carried'
-		out.push((try ws.get(j) otherwise panic("ws: index out of range")).clone())
-	end 'carried'
-end 'appendWitness'
-
-// A Decision is what decideWitness made of a bound: a conformance it appended, none that the module sees, or a refusal it
-// reported.
-enum Decision
-	decisionMet
-	decisionAbsent
-	decisionRefused
+// A Decision is what decideWitness made of a bound: the place of the conformance that meets it in the list being built, none that
+// the module sees, or a refusal it reported.
+union Decision
+	met(at Count)
+	absent
+	refused
 end 'Decision'
 
 // decideWitness is the one judge of the conformance by which a type argument meets a bound, wherever an instance is given one:
-// arg, written as written in code whose type parameters the conformances enclosing were given for, meets the bound of paramTy
-// to declared, which is iface with the code's type parameters bound and writtenIface as written. It appends to out the
+// arg, written as written in code whose type parameters the conformances enclosing were given for, meets iface, which is the
+// bound with the code's type parameters bound and writtenIface as written. It adds to build the
 // conformance that code was given where written is a type parameter, which travels on with what it carries; a value of an
-// interface's own; and for any other type the declaration that the module view sees, then what it carries (appendCarried).
+// interface's own; and for any other type the declaration that the module view sees, with what it carries (declaredWitness).
 // The view is the module of the code, or for the code of a conformance's method, the module of the conformance, whose
 // declaration bound the type written there (check.conditionsImply); a refusal is reported at site in module. A conformance
 // travels with its binding: what the instance reaches through it meets its bounds by what was decided here, so where a later
 // call is written changes nothing.
-function decideWitness(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, paramTy ast.TypeID, declared ast.TypeID, written ast.TypeID, arg ast.TypeID, writtenIface ast.TypeID, iface ast.TypeID, enclosing ast.WitnessList, mutates out ast.WitnessList, mutates errs diag.ErrorList) returns Decision
+function decideWitness(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, written ast.TypeID, arg ast.TypeID, writtenIface ast.TypeID, iface ast.TypeID, enclosing ast.WitnessList, mutates build ast.WitnessBuild, mutates errs diag.ErrorList) returns Decision
 	// A frozen value meets a bound by the conformance of the type it holds (check.requireConforms). The `Self` of an extension
 	// of the integers is given no conformance: the integer type it is bound to meets the bound by its own.
 	var content = ast.contentType(ms.types, reads: p.types, t: written)
 	if ast.isIntegerSelf(ms.types, reads: p.types, t: content) then content = ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: arg))
 	if ast.typeKind(ms.types, reads: p.types, t: content) == ast.TypeKind.typeParam 'passed'
-		appendWitness(out, ws: enclosing, at: passedWitness(p, ms: ms, enclosing: enclosing, param: content, iface: writtenIface), paramTy: paramTy, declared: declared)
-		return Decision.decisionMet
+		let from = passedWitness(p, ms: ms, enclosing: enclosing, param: content, iface: writtenIface)
+		let carries = build.copyCarried(enclosing, at: from)
+		return Decision.met(build.add(ast.Witness.make(arg, ifaceTy: iface, module: ast.witnessAt(enclosing, at: from).module, carries: carries)))
 	end 'passed'
 	let held = ast.contentType(ms.types, reads: p.types, t: arg)
 	if standsForInterface(p, ms: ms, t: held) 'interfaceValue'
 		// A value of the interface meets the bound by its own table, which every call through the bound uses.
-		out.push(ast.Witness.make(paramTy, ifaceTy: declared, module: ast.declaringModuleIn(ms.types, reads: p.types, t: held)))
-		return Decision.decisionMet
+		return Decision.met(build.add(ast.Witness.make(arg, ifaceTy: iface, module: ast.declaringModuleIn(ms.types, reads: p.types, t: held), carries: ast.MetBoundList.create(0))))
 	end 'interfaceValue'
-	match consumes ast.conformanceSource(p, ms: ms, from: view, t: content, iface: writtenIface) 'source'
-		found(c) then return appendDeclared(p, ms: ms, module: module, site: site, view: view, paramTy: paramTy, declared: declared, written: content, arg: arg, conformance: c, enclosing: enclosing, out: out, errs: errs)
+	let known = build.asked.answerOf(ast.AskedFor.witness, t: arg, iface: writtenIface, by: content)
+	if known.isSome() then return Decision.met(known.unwrap())
+	var decided = Decision.refused
+	match consumes ast.conformanceSourceAsking(p, ms: ms, from: view, t: content, iface: writtenIface, asked: build.asked) 'source'
+		found(c) then decided = declaredWitness(p, ms: ms, module: module, site: site, view: view, written: content, arg: arg, iface: iface, conformance: c, enclosing: enclosing, build: build, errs: errs)
 		ambiguous(first, second) then pushInstanceError(p, module: module, site: site, code: diag.errAmbiguousConformance, message: ast.ambiguousConformanceText(p, ms: ms, from: view, subject: ast.typeName(ms.types, reads: p.types, t: arg), ifaceName: ast.typeName(ms.types, reads: p.types, t: iface), first: first, second: second, what: "the bound", fix: "bound the type parameter at one binding"), errs: errs)
-		absent then return Decision.decisionAbsent
+		absent then return Decision.absent
 	end 'source'
-	return Decision.decisionRefused
+	match decided 'decided'
+		met(at) then build.noteCarrying(arg, writtenIface: writtenIface, written: content, at: at)
+		absent then break
+		refused then break
+	end 'decided'
+	return decided
 end 'decideWitness'
 
-// appendDeclared appends to out the conformance by which arg, written as written, meets the bound of paramTy to declared by
-// the declaration conformance, then what it carries (appendCarried).
-function appendDeclared(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, paramTy ast.TypeID, declared ast.TypeID, written ast.TypeID, arg ast.TypeID, conformance ast.Conformance, enclosing ast.WitnessList, mutates out ast.WitnessList, mutates errs diag.ErrorList) returns Decision
-	let at = out.count()
-	out.push(ast.Witness.make(paramTy, ifaceTy: declared, module: conformance.module))
-	if appendCarried(p, ms: ms, module: module, site: site, view: view, at: at, written: written, arg: arg, conditions: conformance.conditions, enclosing: enclosing, out: out, errs: errs) then return Decision.decisionMet
-	return Decision.decisionRefused
-end 'appendDeclared'
+// declaredWitness adds to build the conformance by which arg, written as written, implements iface by the declaration
+// conformance, after those it carries (meetCarried).
+function declaredWitness(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, written ast.TypeID, arg ast.TypeID, iface ast.TypeID, conformance ast.Conformance, enclosing ast.WitnessList, mutates build ast.WitnessBuild, mutates errs diag.ErrorList) returns Decision
+	var carries = ast.MetBoundList.create(0)
+	if not meetCarried(p, ms: ms, module: module, site: site, view: view, written: written, arg: arg, conditions: conformance.conditions, enclosing: enclosing, build: build, met: carries, errs: errs) then return Decision.refused
+	return Decision.met(build.add(ast.Witness.make(arg, ifaceTy: iface, module: conformance.module, carries: carries)))
+end 'declaredWitness'
 
-// appendCodeWitness appends to out the conformance by which the code of module at site calls a method on a value of the type
-// arg, written as written in view, which is the type's own: no declaration's but the module's, carrying the conformances the
-// bounds of the type's declaration are met by in view, the module that bound the instance (appendCarried). It is false after
+// codeWitness is the conformance by which the code of module at site calls a method on a value of the type arg, written as
+// written in view, which is the type's own: no declaration's but the module's, carrying the conformances the
+// bounds of the type's declaration are met by in view, the module that bound the instance (meetCarried). It is none after
 // it refused one.
-function appendCodeWitness(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, written ast.TypeID, arg ast.TypeID, enclosing ast.WitnessList, mutates out ast.WitnessList, mutates errs diag.ErrorList) returns bool
-	let at = out.count()
-	out.push(ast.Witness.make(ast.noType, ifaceTy: ast.noType, module: module))
-	return appendCarried(p, ms: ms, module: module, site: site, view: view, at: at, written: ast.contentType(ms.types, reads: p.types, t: written), arg: arg, conditions: ast.ParamBoundList.create(0), enclosing: enclosing, out: out, errs: errs)
-end 'appendCodeWitness'
+function codeWitness(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, written ast.TypeID, arg ast.TypeID, enclosing ast.WitnessList, mutates errs diag.ErrorList) returns Option with ast.WitnessList
+	var build = ast.WitnessBuild.new()
+	var carries = ast.MetBoundList.create(0)
+	if not meetCarried(p, ms: ms, module: module, site: site, view: view, written: ast.contentType(ms.types, reads: p.types, t: written), arg: arg, conditions: ast.ParamBoundList.create(0), enclosing: enclosing, build: build, met: carries, errs: errs) then return Option.none
+	return Option.some(build.builtFor(module, carries: carries))
+end 'codeWitness'
 
-// appendCarried appends to out, after the conformance at `at` by which arg, written as written, implements an interface under
-// conditions, the conformances it carries: for each bound that the declaration of arg's type puts on its parameters, and each
-// of the conditions, the one by which the type argument there meets it, decided where the conformance itself was
-// (decideWitness): one for each of ast.carriedBounds. It is false after it refused one.
-function appendCarried(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, at Count, written ast.TypeID, arg ast.TypeID, conditions ast.ParamBoundList, enclosing ast.WitnessList, mutates out ast.WitnessList, mutates errs diag.ErrorList) returns bool
+// meetCarried adds to build, for a conformance by which arg, written as written, implements an interface under
+// conditions, the conformances it carries, and to met the bounds they meet: for each bound that the declaration of arg's type
+// puts on its parameters, and each of the conditions, the one by which the type argument there meets it, decided where the
+// conformance itself was (decideWitness): one for each of ast.carriedBounds. It is false after it refused one.
+function meetCarried(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, written ast.TypeID, arg ast.TypeID, conditions ast.ParamBoundList, enclosing ast.WitnessList, mutates build ast.WitnessBuild, mutates met ast.MetBoundList, mutates errs diag.ErrorList) returns bool
 	let applied = ast.contentType(ms.types, reads: p.types, t: arg)
 	let owner = ast.originOf(ms.types, reads: p.types, t: written)
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: owner).typeParams)
 	let bounds = ast.carriedBounds(p, tt: ms.types, reads: p.types, owner: owner, conditions: conditions)
 	let writtenArgs = ast.typeArgsOf(ms.types, reads: p.types, t: written)
 	let appliedArgs = ast.typeArgsOf(ms.types, reads: p.types, t: applied)
-	if not meetBounds(p, ms: ms, module: module, site: site, view: view, bounds: bounds, params: params, written: writtenArgs, args: appliedArgs, enclosing: enclosing, out: out, errs: errs) then return false
-	try out.set(at, value: carrying(out, at: at)) otherwise panic("out: index out of range")
-	return true
-end 'appendCarried'
+	return meetBounds(p, ms: ms, module: module, site: site, view: view, bounds: bounds, params: params, written: writtenArgs, args: appliedArgs, enclosing: enclosing, build: build, met: met, errs: errs)
+end 'meetCarried'
 
-// meetBounds appends to out the conformance of each of bounds (meetBound), in order. It is false after it refused one.
-function meetBounds(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, bounds ast.ParamBoundList, params ast.TypeIDList, written ast.TypeIDList, args ast.TypeIDList, enclosing ast.WitnessList, mutates out ast.WitnessList, mutates errs diag.ErrorList) returns bool
+// meetBounds adds to build the conformance of each of bounds (meetBound), in order. It is false after it refused one.
+function meetBounds(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, bounds ast.ParamBoundList, params ast.TypeIDList, written ast.TypeIDList, args ast.TypeIDList, enclosing ast.WitnessList, mutates build ast.WitnessBuild, mutates met ast.MetBoundList, mutates errs diag.ErrorList) returns bool
 	for bound in bounds 'each'
-		if not meetBound(p, ms: ms, module: module, site: site, view: view, bound: bound, params: params, written: written, args: args, enclosing: enclosing, out: out, errs: errs) then return false
+		if not meetBound(p, ms: ms, module: module, site: site, view: view, bound: bound, params: params, written: written, args: args, enclosing: enclosing, build: build, met: met, errs: errs) then return false
 	end 'each'
 	return true
 end 'meetBounds'
 
-// meetBound appends to out the conformance by which the argument in args of the type parameter that bound bounds, written in
-// written, meets it (decideWitness). The check held each such bound where view decides it (check.requireParamConditions), so
-// view sees a declaration that meets it. An erased argument is at a position its function does not read (ast.instanceArgs,
-// requireErasable), so no call goes through its bounds. It is false after it refused one.
-function meetBound(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, bound ast.ParamBound, params ast.TypeIDList, written ast.TypeIDList, args ast.TypeIDList, enclosing ast.WitnessList, mutates out ast.WitnessList, mutates errs diag.ErrorList) returns bool
+// meetBound adds to build the conformance by which the argument in args of the type parameter that bound bounds, written in
+// written, meets it (decideWitness), and to met the bound it meets. The check held each such bound where view decides it
+// (check.requireParamConditions), so view sees a declaration that meets it. An erased argument is at a position its function does
+// not read (ast.instanceArgs, requireErasable), so no call goes through its bounds. It is false after it refused one.
+function meetBound(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, bound ast.ParamBound, params ast.TypeIDList, written ast.TypeIDList, args ast.TypeIDList, enclosing ast.WitnessList, mutates build ast.WitnessBuild, mutates met ast.MetBoundList, mutates errs diag.ErrorList) returns bool
 	let gi = indexOfParam(params, param: bound.paramTy)
 	let arg = try args.get(gi) otherwise panic("meetBound: no argument for a bound parameter")
 	if arg == p.builtins.erasedTy then return true
 	let writtenIface = ast.substituteType(ms.types, reads: p.types, t: bound.ifaceTy, params: params, args: written)
 	let iface = ast.substituteType(ms.types, reads: p.types, t: bound.ifaceTy, params: params, args: args)
-	let decided = decideWitness(p, ms: ms, module: module, site: site, view: view, paramTy: bound.paramTy, declared: bound.ifaceTy, written: try written.get(gi) otherwise panic("meetBound: no written argument for a bound parameter"), arg: arg, writtenIface: writtenIface, iface: iface, enclosing: enclosing, out: out, errs: errs)
-	if decided == Decision.decisionAbsent then panic("ir: '{ast.typeName(ms.types, reads: p.types, t: arg)}' meets {ast.typeName(ms.types, reads: p.types, t: iface)} by no declaration that {ast.describeModule(p, modID: view)} sees, which the check holds where the conformance is decided")
-	return decided == Decision.decisionMet
+	match decideWitness(p, ms: ms, module: module, site: site, view: view, written: try written.get(gi) otherwise panic("meetBound: no written argument for a bound parameter"), arg: arg, writtenIface: writtenIface, iface: iface, enclosing: enclosing, build: build, errs: errs) 'decided'
+		met(at) then met.push(ast.MetBound.make(bound.paramTy, ifaceTy: bound.ifaceTy, at: at))
+		absent then panic("ir: '{ast.typeName(ms.types, reads: p.types, t: arg)}' meets {ast.typeName(ms.types, reads: p.types, t: iface)} by no declaration that {ast.describeModule(p, modID: view)} sees, which the check holds where the conformance is decided")
+		refused then return false
+	end 'decided'
+	return true
 end 'meetBound'
-
-// carrying is the conformance at `at` of ws with the span of those after it, which it carries.
-function carrying(ws ast.WitnessList, at Count) returns ast.Witness
-	var w = (try ws.get(at) otherwise panic("ws: index out of range")).clone()
-	w.span = try ws.count() - at - 1 otherwise panic("ws: a span below its conformance")
-	return w
-end 'carrying'
 
 // instantiateWith is the instance of the generic origin at args, written as written by the call at site in the code of module,
 // given a conformance for each of its bounds (meetBound). It is none after it refused a conformance the module sees twice.
 function instantiateWith(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, origin ast.FuncID, written ast.TypeIDList, args ast.TypeIDList, enclosing ast.WitnessList, mutates errs diag.ErrorList) returns Option with ast.FuncID
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
 	let keyed = ast.instanceArgs(p, ms: ms, ownModule: module, own: p.typingAt(ast.modIndex(module)).facts, origin: origin, args: args)
+	let bounds = ast.boundSlots(p, ms: ms, fn: origin)
 	var witnesses = ast.WitnessList.create(0)
-	if not meetBounds(p, ms: ms, module: module, site: site, view: view, bounds: ast.boundSlots(p, ms: ms, fn: origin), params: generics, written: written, args: keyed, enclosing: enclosing, out: witnesses, errs: errs) then return Option.none
-	if not requireOneConformance(p, ms: ms, module: module, site: site, origin: origin, args: keyed, witnesses: witnesses, errs: errs) 'diamond'
-		return Option.none
-	end 'diamond'
+	if bounds.count() > 0 'bounded'
+		var build = ast.WitnessBuild.new()
+		var met = ast.MetBoundList.create(0)
+		if not meetBounds(p, ms: ms, module: module, site: site, view: view, bounds: bounds, params: generics, written: written, args: keyed, enclosing: enclosing, build: build, met: met, errs: errs) then return Option.none
+		witnesses = build.builtFor(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module, carries: met)
+		if not requireOneConformance(p, ms: ms, module: module, site: site, origin: origin, args: keyed, witnesses: witnesses, errs: errs) then return Option.none
+	end 'bounded'
 	return Option.some(ast.instantiateFunc(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, origin: origin, args: keyed, witnesses: witnesses))
 end 'instantiateWith'
 
@@ -368,21 +355,20 @@ end 'instantiateWith'
 // methods each of those modules sees, and no order chooses between them.
 function requireOneConformance(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, origin ast.FuncID, args ast.TypeIDList, witnesses ast.WitnessList, mutates errs diag.ErrorList) returns bool
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
-	var i = 0 as Count
-	while i < witnesses.count() 'later'
-		let b = witnesses.get(i).clone()
-		var j = 0 as Count
-		while j < i 'earlier'
-			let a = witnesses.get(j).clone()
-			if a.paramTy == b.paramTy and a.module != b.module and sharesInterface(ms.types, reads: p.types, a: a.ifaceTy, b: b.ifaceTy) 'diamond'
+	let given = ast.boundsMet(witnesses)
+	for i in 0 upto given.count() 'later'
+		let b = given.get(i)
+		for j in 0 upto i 'earlier'
+			let a = given.get(j)
+			let ofA = ast.witnessAt(witnesses, at: a.at).module
+			let ofB = ast.witnessAt(witnesses, at: b.at).module
+			if a.paramTy == b.paramTy and ofA != ofB and sharesInterface(ms.types, reads: p.types, a: a.ifaceTy, b: b.ifaceTy) 'diamond'
 				let argName = ast.typeName(ms.types, reads: p.types, t: try args.get(indexOfParam(generics, param: a.paramTy)) otherwise panic("args: index out of range"))
-				let message = "'{argName}' meets the bounds {ast.typeName(ms.types, reads: p.types, t: a.ifaceTy)} and {ast.typeName(ms.types, reads: p.types, t: b.ifaceTy)} of '{ast.typeName(ms.types, reads: p.types, t: a.paramTy)}' in '{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: origin)}' by conformances of two modules, {ast.describeModule(p, modID: a.module)} and {ast.describeModule(p, modID: b.module)}, and both bounds extend one interface, whose methods each of them gives: declare both conformances in one module"
+				let message = "'{argName}' meets the bounds {ast.typeName(ms.types, reads: p.types, t: a.ifaceTy)} and {ast.typeName(ms.types, reads: p.types, t: b.ifaceTy)} of '{ast.typeName(ms.types, reads: p.types, t: a.paramTy)}' in '{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: origin)}' by conformances of two modules, {ast.describeModule(p, modID: ofA)} and {ast.describeModule(p, modID: ofB)}, and both bounds extend one interface, whose methods each of them gives: declare both conformances in one module"
 				pushInstanceError(p, module: module, site: site, code: diag.errAmbiguousConformance, message: message, errs: errs)
 				return false
 			end 'diamond'
-			j = ast.nextWitness(witnesses, at: j)
 		end 'earlier'
-		i = ast.nextWitness(witnesses, at: i)
 	end 'later'
 	return true
 end 'requireOneConformance'

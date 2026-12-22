@@ -16,6 +16,17 @@ function standsForInterface(p ast.Project, ms ast.ModuleState, t ast.TypeID) ret
 	return ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy
 end 'standsForInterface'
 
+// HeldTables are the link names of the tables that the stubs of one table, and of those tables in turn, box what they give with
+// (widenedMethod): two requirements may give one type, held at one interface, at every level.
+type HeldTables
+	var asked as ast.BoundsAsked
+	var symbols as ast.StringList
+
+	static function new() returns Self
+		return Self{asked: ast.BoundsAsked.new(), symbols: ast.StringList.create(0)}
+	end 'new'
+end 'HeldTables'
+
 // witnessTable is the table that a value of the type src, written at site in the code of module, is boxed with to be a
 // value of iface, with the code's type parameters bound, by the conformance decideWitness gives it, whose link name names what
 // it carries where that differs. It is none after it refused a conformance that the module
@@ -24,6 +35,12 @@ end 'standsForInterface'
 // owns is boxed with a table of its own, of the frozen type (holdsFrozen), whose drop and copy entries are the frozen
 // value's and whose methods are those of the type it holds, each called with the contents read out of it.
 function witnessTable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, iface ast.TypeID, lent bool, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates errs diag.ErrorList) returns Option with WitnessTable
+	var held = HeldTables.new()
+	return witnessTableHolding(p, ms: ms, module: module, site: site, src: src, iface: iface, lent: lent, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, held: held, errs: errs)
+end 'witnessTable'
+
+// witnessTableHolding is witnessTable where held has the tables that were made on the way.
+function witnessTableHolding(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, iface ast.TypeID, lent bool, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates held HeldTables, mutates errs diag.ErrorList) returns Option with WitnessTable
 	let applied = ast.substituteType(ms.types, reads: p.types, t: src, params: bindParams, args: bindArgs)
 	let concrete = ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: applied))
 	var boxedTy = concrete
@@ -32,27 +49,32 @@ function witnessTable(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 	if ast.isInterfaceHandle(ms.types, reads: p.types, t: wanted) 'handle'
 		return handleTable(p, ms: ms, module: module, site: site, concrete: concrete, wanted: wanted, errs: errs)
 	end 'handle'
-	var witness = ast.WitnessList.create(0)
+	var build = ast.WitnessBuild.new()
 	var widened as Option with ast.Widening
 	widened = Option.none
 	let written = ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: src))
 	let mark = errs.count()
-	match decideWitness(p, ms: ms, module: module, site: site, view: module, paramTy: ast.noType, declared: ast.noType, written: written, arg: concrete, writtenIface: iface, iface: wanted, enclosing: bindWitnesses, out: witness, errs: errs) 'decided'
-		decisionMet then break
-		decisionRefused then return Option.none
-		decisionAbsent then widened = widenedOrRefused(p, ms: ms, module: module, site: site, concrete: concrete, wanted: wanted, errs: errs)
+	match decideWitness(p, ms: ms, module: module, site: site, view: module, written: written, arg: concrete, writtenIface: iface, iface: wanted, enclosing: bindWitnesses, build: build, errs: errs) 'decided'
+		met(_) then break
+		refused then return Option.none
+		absent then widened = widenedOrRefused(p, ms: ms, module: module, site: site, concrete: concrete, wanted: wanted, asked: held.asked, errs: errs)
 	end 'decided'
 	if errs.count() > mark then return Option.none
-	if widened.isSome() and appendDeclared(p, ms: ms, module: module, site: site, view: module, paramTy: ast.noType, declared: ast.noType, written: written, arg: concrete, conformance: widened.clone().unwrap().source, enclosing: bindWitnesses, out: witness, errs: errs) != Decision.decisionMet 'unwidened'
-		return Option.none
-	end 'unwidened'
-	let conformance = (try witness.get(0) otherwise panic("lower: a table of no conformance")).module
+	if widened.isSome() 'byWidening'
+		match declaredWitness(p, ms: ms, module: module, site: site, view: module, written: written, arg: concrete, iface: wanted, conformance: widened.clone().unwrap().source, enclosing: bindWitnesses, build: build, errs: errs) 'decided'
+			met(_) then break
+			refused then return Option.none
+			absent then panic("lower: a widening by a declaration that is absent")
+		end 'decided'
+	end 'byWidening'
+	let witness = build.built()
+	let conformance = ast.witnessAt(witness, at: ast.lastWitness(witness)).module
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: wanted)
 	var methods = ast.FuncIDList.create(0)
 	for i in 0 upto reqs.count() 'methods'
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: reqs.get(i).sig).name.clone()
 		var method as ast.FuncID
-		match consumes tableMethod(p, ms: ms, module: module, site: site, concrete: concrete, name: name, witness: witness, widened: widened, index: i, errs: errs) 'method'
+		match consumes tableMethod(p, ms: ms, module: module, site: site, concrete: concrete, name: name, witness: witness, widened: widened, index: i, held: held, errs: errs) 'method'
 			some(fid) then method = fid
 			none then return Option.none
 		end 'method'
@@ -74,15 +96,15 @@ function witnessTable(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 		end 'value'
 		methods.push(method)
 	end 'methods'
-	var symbol = "{tableWord} {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: boxedTy)} as {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: wanted)} by {ast.moduleLinkPath(p, modID: conformance)}{ast.carriedSuffix(p, tt: ms.types, reads: p.types, ws: witness, at: 0, arg: concrete)}"
+	var symbol = "{tableWord} {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: boxedTy)} as {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: wanted)} by {ast.moduleLinkPath(p, modID: conformance)}{ast.carriedSuffix(p, tt: ms.types, reads: p.types, ws: witness)}"
 	if widened.isSome() then symbol = "{symbol} {widenedWord}"
 	return Option.some(WitnessTable.make(symbol, concrete: boxedTy, iface: wanted, methods: methods))
-end 'witnessTable'
+end 'witnessTableHolding'
 
 // widenedOrRefused is how a value of concrete, which no declaration the module sees says implements wanted, is widened to
 // it, or none after it refused the conformance.
-function widenedOrRefused(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, concrete ast.TypeID, wanted ast.TypeID, mutates errs diag.ErrorList) returns Option with ast.Widening
-	let widened = ast.widening(p, ms: ms, from: module, t: concrete, iface: wanted)
+function widenedOrRefused(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, concrete ast.TypeID, wanted ast.TypeID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList) returns Option with ast.Widening
+	let widened = ast.widening(p, ms: ms, from: module, t: concrete, iface: wanted, asked: asked)
 	if not widened.isSome() 'refused'
 		pushInstanceError(p, module: module, site: site, code: diag.errTypeMismatch, message: diag.notConforming(ast.typeName(ms.types, reads: p.types, t: concrete), iface: ast.typeName(ms.types, reads: p.types, t: wanted)), errs: errs)
 	end 'refused'
@@ -92,24 +114,31 @@ end 'widenedOrRefused'
 // tableMethod is the method in place index of the table of a value of concrete, which the conformance's method name meets:
 // that method, or where the value is widened and the requirement's result boxed, the stub that boxes it. It is none after
 // it refused one.
-function tableMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, concrete ast.TypeID, name String, witness ast.WitnessList, widened Option with ast.Widening, index Count, mutates errs diag.ErrorList) returns Option with ast.FuncID
+function tableMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, concrete ast.TypeID, name String, witness ast.WitnessList, widened Option with ast.Widening, index Count, mutates held HeldTables, mutates errs diag.ErrorList) returns Option with ast.FuncID
 	let found = witnessFor(p, ms: ms, module: module, site: site, recv: concrete, name: name, witness: witness, errs: errs)
 	if not found.isSome() or not widened.isSome() then return found
 	let w = widened.clone().unwrap()
 	let from = try w.from.get(index) otherwise panic("lower: a widening has no result for the requirement {index}")
 	if from == ast.noType then return found
 	let heldAt = try w.heldAt.get(index) otherwise panic("lower: a widening has no interface for the requirement {index}")
-	return widenedMethod(p, ms: ms, module: module, site: site, method: found.unwrap(), concrete: concrete, from: from, heldAt: heldAt, errs: errs)
+	return widenedMethod(p, ms: ms, module: module, site: site, method: found.unwrap(), concrete: concrete, from: from, heldAt: heldAt, held: held, errs: errs)
 end 'tableMethod'
 
 // widenedMethod is the stub that a table of a value widened to an interface calls for method, which gives a value of the
 // type from that the table puts in a value of heldAt (ast.widenStub), or none after it refused the table of that box.
-function widenedMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, method ast.FuncID, concrete ast.TypeID, from ast.TypeID, heldAt ast.TypeID, mutates errs diag.ErrorList) returns Option with ast.FuncID
-	let unbound = ast.TypeIDList.create(0)
-	return match consumes witnessTable(p, ms: ms, module: module, site: site, src: from, iface: heldAt, lent: false, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), errs: errs) 'held'
-		some(t) gives Option.some(ast.widenStub(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: module, method: method, owner: concrete, from: from, heldAt: heldAt, heldTable: t.symbol))
-		none gives Option.none
-	end 'held'
+function widenedMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, method ast.FuncID, concrete ast.TypeID, from ast.TypeID, heldAt ast.TypeID, mutates held HeldTables, mutates errs diag.ErrorList) returns Option with ast.FuncID
+	var known = held.asked.answerOf(ast.AskedFor.table, t: from, iface: heldAt)
+	if not known.isSome() 'unmade'
+		let unbound = ast.TypeIDList.create(0)
+		match consumes witnessTableHolding(p, ms: ms, module: module, site: site, src: from, iface: heldAt, lent: false, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), held: held, errs: errs) 'made'
+			some(t) then held.symbols.push(t.symbol)
+			none then return Option.none
+		end 'made'
+		let at = table.predecessor(held.symbols.count())
+		held.asked.note(ast.AskedFor.table, t: from, iface: heldAt, answer: at)
+		known = Option.some(at)
+	end 'unmade'
+	return Option.some(ast.widenStub(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: module, method: method, owner: concrete, from: from, heldAt: heldAt, heldTable: table.itemAt(held.symbols, at: known.unwrap())))
 end 'widenedMethod'
 
 // tableOfBox is the table that lowering boxes the value of e with, which the module's instances were found for.

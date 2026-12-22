@@ -1,0 +1,72 @@
+// The conformances that an instance of nested type arguments is given, and what the check asks to find them: a type that two type
+// arguments of one type reach is one conformance and one question, where every way to it would double at each level.
+
+let leafSource = "typealias Small = int(0 to 9)\n\ninterface Named\n\tfunction label() returns Small\nend 'Named'\n\ntype Leaf implements Named\n\tvar n as Small\n\n\tstatic function make() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'make'\n\n\tfunction label() returns Small\n\t\treturn n\n\tend 'label'\nend 'Leaf'\n"
+
+let pairSource = "\ntype Pair uses A, B\n\tvar a as A\n\tvar b as B\n\n\tstatic function of(consumes a A, consumes b B) returns Self\n\t\treturn Self\{a: a, b: b\}\n\tend 'of'\nend 'Pair'\n\nextension Pair implements Named where A implements Named, B implements Named\n\tfunction label() returns Small\n\t\treturn a.label() if a.label() > b.label() else b.label()\n\tend 'label'\nend 'Pair'\n\nfunction shown(x T) uses T returns Small where T implements Named\n\treturn x.label()\nend 'shown'\n"
+
+// nestedPairs is a program that gives shown a Pair of two of one type, levels levels deep.
+function nestedPairs(levels Count) returns String
+	var text = "{leafSource}{pairSource}\nfunction v0() returns Leaf\n\treturn Leaf.make()\nend 'v0'\n"
+	var part = "Leaf"
+	for level in 1 to levels 'levels'
+		text = "{text}\ntypealias P{level} = Pair with ({part}, {part})\n\nfunction v{level}() returns P{level}\n\treturn P{level}.of(v{level - 1}(), b: v{level - 1}())\nend 'v{level}'\n"
+		part = "P{level}"
+	end 'levels'
+	return "{text}\nfunction main() returns ExitCode\n\tprint(\"\{shown(v{levels}())\}\")\n\treturn 0\nend 'main'\n"
+end 'nestedPairs'
+
+let twoSource = "\ninterface Two uses E, F\n\tfunction first() returns E\n\tfunction second() returns F\nend 'Two'\n"
+
+// nestedWidenings is a program that puts a value in an interface whose two associated types its type binds to one type, held at
+// one interface, levels levels deep.
+function nestedWidenings(levels Count) returns String
+	var text = "{leafSource}{twoSource}"
+	var part = "Leaf"
+	var held = "Named"
+	for level in 1 to levels 'levels'
+		text = "{text}\ntype T{level} implements Two with ({part}, {part})\n\tstatic function make() returns Self\n\t\treturn Self\{\}\n\tend 'make'\n\n\tfunction first() returns {part}\n\t\treturn {part}.make()\n\tend 'first'\n\n\tfunction second() returns {part}\n\t\treturn {part}.make()\n\tend 'second'\nend 'T{level}'\n\ntypealias I{level} = Two with ({held}, {held})\n"
+		part = "T{level}"
+		held = "I{level}"
+	end 'levels'
+	return "{text}\nfunction main() returns ExitCode\n\tlet x = {part}.make() as {held}\n\t_ = x.first()\n\treturn 0\nend 'main'\n"
+end 'nestedWidenings'
+
+test 'an instance is given each conformance of its nested type argument once'
+	let levels = 10 as Count
+	var made = TestDirectory.make("witnesses", of: "nested")
+	let compiled = loweredForInterpreter(made, file: FilePath.joinedSpelling(made.path, name: "nested.maxon"), source: nestedPairs(levels), what: "witnesses")
+	made.ended()
+	let ms = ast.ModuleState.ofProject()
+	let given = ast.funcEntry(ms.funcs, funcReads: compiled.p.funcs, f: loweredFunction(compiled, name: "shown").decl).witnesses.count()
+	// One for each level, Leaf's, and the code of shown.
+	if given != levels + 2 then panic("witnesses: shown is given a list of {given} for a type argument of {levels} levels, not {levels + 2}")
+end 'an instance is given each conformance of its nested type argument once'
+
+// checkAllocations is how many allocations the check of the program source, written in work under name, made.
+function checkAllocations(work TestDirectory, name String, source String) returns Count
+	let dir = FilePath.joinedSpelling(work.path, name: name)
+	try Directory.createAll(FilePath.init(dir)) otherwise panic("the directory {dir} cannot be made")
+	writeSource(FilePath.joinedSpelling(dir, name: "main.maxon"), text: source)
+	return allocationsOf(work, dir: dir, output: "")
+end 'checkAllocations'
+
+// nestingGrowth is how many times the allocations of a program nested four levels deep, which are nearly all the library's, one
+// nested twelve deep may make. The nest's own part doubles at each level where every way to a type is asked again, to about 30
+// times; the names of its types, which the check of a call spells out, leave it below 2.
+let nestingGrowth = 3 as Count
+
+test 'the check of a nested type argument asks each type of it once'
+	var work = TestDirectory.make("witnesses", of: "asked")
+	_ = checkAllocations(work, name: "warm", source: nestedPairs(4))
+	let four = checkAllocations(work, name: "pairs4", source: nestedPairs(4))
+	let eight = checkAllocations(work, name: "pairs8", source: nestedPairs(8))
+	let twelve = checkAllocations(work, name: "pairs12", source: nestedPairs(12))
+	let first = try eight - four otherwise panic("witnesses: a nest of eight levels allocates less than one of four")
+	let second = try twelve - eight otherwise panic("witnesses: a nest of twelve levels allocates less than one of eight")
+	if second > first * 3 / 2 then panic("witnesses: four more levels of nesting cost {first} allocations, and the four after them {second}")
+	let shallow = checkAllocations(work, name: "widened4", source: nestedWidenings(4))
+	let deep = checkAllocations(work, name: "widened12", source: nestedWidenings(12))
+	work.ended()
+	if deep > shallow * nestingGrowth then panic("witnesses: a value widened four levels deep costs {shallow} allocations, and one widened twelve deep {deep}")
+end 'the check of a nested type argument asks each type of it once'

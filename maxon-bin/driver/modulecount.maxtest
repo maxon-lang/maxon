@@ -44,14 +44,19 @@ end 'the check of a project allocates linearly in its count of modules'
 function compileAllocations(work TestDirectory, count Count, output bool) returns FullRangeFloat
 	let dir = FilePath.joinedSpelling(work.path, name: "modules{count}")
 	writeModules(dir, count: count)
-	let exe = stagedExecutable(work.path, name: "out{count}", target: hostTarget()) if output else ""
+	return allocationsOf(work, dir: dir, output: stagedExecutable(work.path, name: "out{count}", target: hostTarget()) if output else "") as FullRangeFloat
+end 'compileAllocations'
+
+// allocationsOf is how many allocations the compile of the project in dir made, to the executable output, or its check where output
+// is empty.
+function allocationsOf(work TestDirectory, dir String, output String) returns Count
 	var errs = diag.ErrorList.create(0)
 	let before = HeapStats.allocationsMade()
-	compileProject(dir, output: exe, options: work.process.options(checkoutHome()), errs: errs)
+	compileProject(dir, output: output, options: work.process.options(checkoutHome()), errs: errs)
 	let made = try HeapStats.allocationsMade() - before otherwise panic("the heap's count of allocations fell")
-	if errs.count() > 0 then panic("the project of {count} modules does not compile: {formattedErrors(errs)}")
-	return made as FullRangeFloat
-end 'compileAllocations'
+	if errs.count() > 0 then panic("the project in {dir} does not compile: {formattedErrors(errs)}")
+	return made
+end 'allocationsOf'
 
 // writeModules writes a project of a root and count modules, each in a directory of its own and declaring one function.
 function writeModules(dir String, count Count)

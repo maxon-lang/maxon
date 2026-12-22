@@ -544,6 +544,27 @@ function storeArrayOfMemberRef(mutates w table.CacheWriter, v Array with MemberR
 	end 'items'
 end 'storeArrayOfMemberRef'
 
+function storeArrayOfMetBound(mutates w table.CacheWriter, v Array with MetBound)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeMetBound(w, v: item)
+	end 'items'
+end 'storeArrayOfMetBound'
+
+function loadArrayOfMetBound(mutates r table.CacheReader) returns Array with MetBound
+	let n = r.items()
+	var a as Array with MetBound
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(24, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 24 otherwise panic("cache: a place past memory")
+		a.push(MetBound.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfMetBound'
+
 function storeArrayOfMethodRef(mutates w table.CacheWriter, v Array with MethodRef)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -801,11 +822,8 @@ function loadArrayOfWitness(mutates r table.CacheReader) returns Array with Witn
 	var a as Array with Witness
 	a = Array.create(0)
 	a.reserve(n)
-	let first = r.block(32, count: n)
-	if r.broken then return a
-	for i in 0 upto n 'items'
-		let at = try first + i * 32 otherwise panic("cache: a place past memory")
-		a.push(Witness.cacheLoadAt(r, at: at))
+	for _ in 0 upto n 'items'
+		a.push(Witness.cacheLoad(r))
 	end 'items'
 	return a
 end 'loadArrayOfWitness'
@@ -3012,6 +3030,21 @@ function storeMemberRef(mutates w table.CacheWriter, v MemberRef)
 	storeTypeMember(w, v: v.named)
 end 'storeMemberRef'
 
+function storeMetBound(mutates w table.CacheWriter, v MetBound)
+	w.word64(v.paramTy as Word64)
+	w.word64(v.ifaceTy as Word64)
+	w.word64(v.at as Word64)
+end 'storeMetBound'
+
+extension MetBound
+	static function cacheLoadAt(r table.CacheReader, at Count) returns MetBound
+		let theParamTy = try (r.word64At(at, offset: 0) as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theIfaceTy = try (r.word64At(at, offset: 8) as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theAt = r.word64At(at, offset: 16) as Count
+		return MetBound{paramTy: theParamTy, ifaceTy: theIfaceTy, at: theAt}
+	end 'cacheLoadAt'
+end 'MetBound'
+
 function storeMethodRef(mutates w table.CacheWriter, v MethodRef)
 	w.text(v.name)
 	w.word64(v.func as Word64)
@@ -3588,20 +3621,20 @@ function storeUnboundName(mutates w table.CacheWriter, v UnboundName)
 end 'storeUnboundName'
 
 function storeWitness(mutates w table.CacheWriter, v Witness)
-	w.word64(v.paramTy as Word64)
+	w.word64(v.argTy as Word64)
 	w.word64(v.ifaceTy as Word64)
 	w.word64(v.module as Word64)
-	w.word64(v.span as Word64)
+	storeArrayOfMetBound(w, v: v.carries)
 end 'storeWitness'
 
 extension Witness
-	static function cacheLoadAt(r table.CacheReader, at Count) returns Witness
-		let theParamTy = try (r.word64At(at, offset: 0) as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		let theIfaceTy = try (r.word64At(at, offset: 8) as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		let theModule = try (r.int64At(at, offset: 16) as diag.ModuleID) otherwise panic("cache: a stored diag.ModuleID is out of its range")
-		let theSpan = r.word64At(at, offset: 24) as Count
-		return Witness{paramTy: theParamTy, ifaceTy: theIfaceTy, module: theModule, span: theSpan}
-	end 'cacheLoadAt'
+	static function cacheLoad(mutates r table.CacheReader) returns Witness
+		let theArgTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theIfaceTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theModule = try (r.int64() as diag.ModuleID) otherwise panic("cache: a stored diag.ModuleID is out of its range")
+		let theCarries = loadArrayOfMetBound(r)
+		return Witness{argTy: theArgTy, ifaceTy: theIfaceTy, module: theModule, carries: theCarries}
+	end 'cacheLoad'
 end 'Witness'
 
 function basisModuleBasis(v ModuleBasis) returns table.Digest

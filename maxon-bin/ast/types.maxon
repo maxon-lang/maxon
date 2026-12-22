@@ -522,31 +522,6 @@ end 'ConformanceHead'
 
 typealias ConformanceHeadList = Array with ConformanceHead
 
-// A Witness is the conformance that an instance of a generic function uses for one bound of its type parameters: the
-// parameter and the interface as the generic declares them, and the module whose declaration says the type argument
-// implements it (the type's own module for its body). The methods that meet the bound are those that module sees, so
-// two instances given conformances of different modules are two instances. It carries the conformances those methods
-// meet their own bounds by, on the type argument's own arguments, as the code that bound it decided them: the span
-// entries after it in its list, each with the ones it carries in turn, whose parameter is one of the type's declaration.
-export type Witness
-	export var paramTy as TypeID
-	export var ifaceTy as TypeID
-	export var module as diag.ModuleID
-	export var span as Count
-
-	export static function make(paramTy TypeID, ifaceTy TypeID, module diag.ModuleID) returns Witness
-		return Witness{paramTy: paramTy, ifaceTy: ifaceTy, module: module, span: 0}
-	end 'make'
-end 'Witness'
-
-export typealias WitnessList = Array with Witness
-
-// nextWitness is where the conformance after the one at `at` of ws starts, past those it carries.
-export function nextWitness(ws WitnessList, at Count) returns Count
-	let span = (try ws.get(at) otherwise panic("nextWitness: an index past the end")).span
-	return try at + 1 + span otherwise panic("nextWitness: a witness past a count")
-end 'nextWitness'
-
 // SystemBounds is the bounds an integer type has on each system.
 export typealias SystemBounds = function(TargetSystem) returns IntBounds
 
@@ -1044,7 +1019,8 @@ export type FuncEntry
 	export var deferredErrTy as TypeID
 	export var genericOrigin as FuncID
 	export var typeArgs as TypeIDList
-	// witnesses are, on an instance, the conformances it was given for the bounds of its type parameters.
+	// witnesses are, on an instance, its code (Witness.ofCode) with the conformances it was given for the bounds of its type
+	// parameters.
 	export var witnesses as WitnessList
 	export var intrinsic as Intrinsic
 	export var linkName as String
@@ -1155,10 +1131,6 @@ export type FuncEntry
 	function typeArgAt(at Count) returns borrowed TypeID
 		return try typeArgs.get(at) otherwise panic("FuncEntry.typeArgs: an index past the end")
 	end 'typeArgAt'
-
-	function witnessAt(at Count) returns borrowed Witness
-		return try witnesses.get(at) otherwise panic("FuncEntry.witnesses: an index past the end")
-	end 'witnessAt'
 end 'FuncEntry'
 
 typealias FuncEntryList = Array with FuncEntry
@@ -2163,14 +2135,9 @@ function instanceKey(origin TypeID, args TypeIDList) returns String
 	return String.from(b)
 end 'instanceKey'
 
-// funcInstanceKey is instanceKey with the modules of the conformances an instance of a function is given, and of those they
-// carry.
+// funcInstanceKey is instanceKey with the conformances an instance of a function is given.
 function funcInstanceKey(origin FuncID, args TypeIDList, witnesses WitnessList) returns String
-	var b = instanceKey(origin as TypeID, args: args).toByteArray()
-	for i in 0 upto witnesses.count() 'each'
-		b.append(";{witnesses.get(i).module}/{witnesses.get(i).span}".toByteArray())
-	end 'each'
-	return String.from(b)
+	return "{instanceKey(origin as TypeID, args: args)}{witnessKey(witnesses)}"
 end 'funcInstanceKey'
 
 export function instantiateType(mutates tt TypeSlot, reads TypeTable, origin TypeID, args TypeIDList) returns TypeID
