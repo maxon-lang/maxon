@@ -1,0 +1,130 @@
+// The reply of a requirement that lends, reached from generic code, a closure, a parallel loop, a try block, a match, an
+// operator, a default, a message of another service and a conditional.
+typealias Score = int(0 to 1000)
+
+typealias Ask = function(Score) returns Score
+
+typealias Names = Array with String
+
+enum Level
+	low
+	high
+end 'Level'
+
+interface Reads
+	function top() returns borrowed Score
+	function level(names Names, by Score) returns borrowed Level
+end 'Reads'
+
+interface Shape
+	function side() returns borrowed Score
+end 'Shape'
+
+service Depot implements Reads, Shape
+	var stock as Score
+
+	static function create(n Score) returns Self
+		return Self{stock: n}
+	end 'create'
+
+	export function top() returns Score
+		return self.stock
+	end 'top'
+
+	export function level(names Names, by Score = 3) returns Level
+		return Level.high if names.count() == 2 and by == 3 else Level.low
+	end 'level'
+
+	export function side() returns Score
+		return self.stock
+	end 'side'
+end 'Depot'
+
+service Relay
+	var next as Reads.handle
+
+	static function create(next Reads.handle) returns Self
+		return Self{next: next.clone()}
+	end 'create'
+
+	export function poke()
+		_ = try self.next.top() otherwise panic("send")
+	end 'poke'
+end 'Relay'
+
+type Plain implements Shape
+	var s as Score
+
+	static function create() returns Self
+		return Self{s: 6}
+	end 'create'
+
+	function side() returns borrowed Score
+		return self.s
+	end 'side'
+end 'Plain'
+
+type Keeper
+	var h as Reads.handle
+
+	static function create(h Reads.handle) returns Self
+		return Self{h: h.clone()}
+	end 'create'
+
+	function read() returns Score
+		return try await self.h.top() otherwise 0
+	end 'read'
+end 'Keeper'
+
+function sideOf(t T) uses T returns Score where T implements Shape
+	return t.side()
+end 'sideOf'
+
+function both(t T, h Shape.handle) uses T returns Score where T implements Shape
+	let own = t.side()
+	let sent = try h.side() otherwise panic("send")
+	return try own + t.side() + await sent otherwise 0
+end 'both'
+
+function block(i Reads.handle) returns Score
+	var got = 0 as Score
+	try 'sends'
+		got = await try i.top()
+		let p = try i.top()
+		got = try got + await p otherwise 0
+	end 'sends' otherwise 'failed'
+		return 1
+	end 'failed'
+	return got
+end 'block'
+
+function main() returns ExitCode
+	let depot = spawn Depot.create(7)
+	let i = depot.handle as Reads.handle
+	let k = Keeper.create(i)
+	print("{k.read()} {sideOf(Plain.create())} {both(Plain.create(), h: depot.handle)} {block(i)}\n")
+	let c = i.clone()
+	let ask = function(n Score) returns Score gives try n + (try await c.top() otherwise 0) otherwise 0
+	print("{ask(1)}\n")
+	let lv = try await i.level(["a".clone(), "b".clone()], by: 3) otherwise Level.low
+	match lv 'lv'
+		low then print("low\n")
+		high then print("high\n")
+	end 'lv'
+	let more = (try await i.top() otherwise 0) > 3 and (try await i.top() otherwise 0) == 7
+	print("{more} {(try await i.top() otherwise 0) if more else 2}\n")
+	let r = spawn Relay.create(i.clone())
+	try r.poke() otherwise panic("s")
+	r.handle.shutdown()
+	r.wait()
+	depot.handle.shutdown()
+	depot.wait()
+	return 0
+end 'main'
+
+//> 7 6 19 14
+//> 8
+//> high
+//> true 7
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,168 @@
+// The reply of a requirement that lends is used each way a promise is: awaited, returned, passed, kept in a field and in an
+// array, cancelled, discarded, and sent through an owner or a stopped service.
+typealias Score = int(0 to 1000)
+
+typealias Pending = Promise with Score
+
+typealias Pendings = Array with Pending
+
+typealias Handles = Array with Reads.handle
+
+enum Color
+	red
+	green
+end 'Color'
+
+enum Bad implements Error
+	empty
+end 'Bad'
+
+interface Reads
+	function top() returns borrowed Score
+	function color(by Score) returns borrowed Color
+	function flag() returns borrowed bool
+	function risky(ok bool) returns borrowed Score throws Bad
+	function named(s String) returns borrowed Score
+end 'Reads'
+
+interface More extends Reads
+	function extra() returns borrowed Score
+end 'More'
+
+service Depot implements More
+	var stock as Score
+
+	static function create(n Score) returns Self
+		return Self{stock: n}
+	end 'create'
+
+	export function top() returns Score
+		return self.stock
+	end 'top'
+
+	export function extra() returns Score
+		return try self.stock + 100 otherwise 0
+	end 'extra'
+
+	export function color(by Score) returns Color
+		if by > 3 then return Color.green
+		return Color.red
+	end 'color'
+
+	export function flag() returns bool
+		return self.stock > 3
+	end 'flag'
+
+	export function risky(ok bool) returns Score throws Bad
+		if not ok then throw Bad.empty
+		return self.stock
+	end 'risky'
+
+	export function named(s String) returns Score
+		return try s.byteLength() as Score otherwise 0
+	end 'named'
+end 'Depot'
+
+type Box
+	export var p as Pending
+
+	static function create(consumes p Pending) returns Self
+		return Self{p: p}
+	end 'create'
+
+	function open(consumes self) returns Score
+		return await self.p
+	end 'open'
+end 'Box'
+
+function give(i Reads.handle) returns Pending
+	return try i.top() otherwise panic("send")
+end 'give'
+
+function later(i Reads.handle) returns Score
+	return try await i.top() otherwise 0
+end 'later'
+
+function sumAll(i Reads.handle) returns Score throws SendError
+	let a = await try i.top()
+	let b = try await i.top()
+	return try a + b otherwise 0
+end 'sumAll'
+
+function takeIt(consumes p Pending) returns Score
+	return await p
+end 'takeIt'
+
+function lend(s Score) returns Score
+	return s
+end 'lend'
+
+function anyOf(i Reads.handle) returns Score
+	var ps = Pendings.create(0)
+	ps.push(give(i))
+	ps.push(try i.top() otherwise panic("send"))
+	var sum = 0 as Score
+	while ps.count() > 0 'all'
+		let at = ps.awaitAny()
+		let p = try ps.remove(at) otherwise panic("at")
+		sum = try sum + await p otherwise 0
+	end 'all'
+	return sum
+end 'anyOf'
+
+function main() returns ExitCode
+	let depot = spawn Depot.create(7)
+	let i = depot.handle as Reads.handle
+	let m = depot.handle as More.handle
+	print("direct {try await i.top() otherwise 0} own {try await depot.top() otherwise 0} more {try await m.top() otherwise 0} {try await m.extra() otherwise 0}\n")
+	let p = give(i)
+	print("given {await p}\n")
+	let b = Box.create(give(i))
+	print("box {b.open()}\n")
+	print("sum {try sumAll(i) otherwise 0} taken {takeIt(give(i))} any {anyOf(i)}\n")
+	let c = give(i)
+	c.cancel()
+	try i.top().cancel() otherwise ignore
+	let c2 = try i.top() otherwise panic("send")
+	c2.cancel()
+	_ = try i.named("temp {p1()}") otherwise panic("s")
+	print("named {try await i.named("temp {p1()}") otherwise 0}\n")
+	let col = try await i.color(4) otherwise Color.red
+	print("{col} {col == Color.green}\n")
+	let fl = try await i.flag() otherwise false
+	if fl then print("flag\n")
+	let lit = try await i.flag() otherwise false
+	if lit then print("flag2\n")
+	print("{try await i.risky(true) otherwise 1} {try await i.risky(false) otherwise 2}\n")
+	let r = try await i.risky(true) otherwise panic("x")
+	var acc = 1 as Score
+	acc = try acc + r otherwise 0
+	acc = try acc + (try await i.top() otherwise 0) otherwise 0
+	print("{acc} {lend(try await i.top() otherwise 0)}\n")
+	let co = async later(i)
+	print("async {await co}\n")
+	try await i.risky(false) otherwise ignore
+	depot.handle.shutdown()
+	depot.wait()
+	print("stopped {try await i.top() otherwise 99}\n")
+	return 0
+end 'main'
+
+function p1() returns Score
+	return 1
+end 'p1'
+
+//> direct 7 own 7 more 7 107
+//> given 7
+//> box 7
+//> sum 14 taken 7 any 14
+//> named 6
+//> green true
+//> flag
+//> flag2
+//> 7 2
+//> 15 7
+//> async 7
+//> stopped 99
+
+// unsupported-targets: wasm32-wasi

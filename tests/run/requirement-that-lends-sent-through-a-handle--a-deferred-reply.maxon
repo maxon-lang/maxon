@@ -1,0 +1,68 @@
+// A requirement that lends and may fail, met by a message that defers its reply: kept, awaited late, dropped, and stopped.
+typealias Digit = int(0 to 9)
+
+typealias Held = Array with Reply with Digit
+
+typealias Replies = Promise with (Digit, ReplyStopped)
+
+typealias Many = Array with Promise with (Digit, ReplyStopped)
+
+interface Asks
+	function digit(mutates self) returns Digit throws ReplyStopped
+	function now() returns borrowed Digit throws ReplyStopped
+	function peek() returns borrowed Digit
+end 'Asks'
+
+service Now implements Asks
+	var held as Held
+
+	static function create() returns Self
+		return Self{held: Held.create(0)}
+	end 'create'
+
+	export function digit(mutates self) returns Digit throws ReplyStopped
+		let r = reply.later()
+		self.held.push(r)
+		return
+	end 'digit'
+
+	export function now() returns Digit throws ReplyStopped
+		let r = reply.later()
+		r.answer(4)
+		return
+	end 'now'
+
+	export function peek() returns Digit
+		return 8
+	end 'peek'
+end 'Now'
+
+function main() returns ExitCode
+	let d = spawn Now.create()
+	let a = d.handle as Asks.handle
+	let first = try a.now() otherwise panic("s")
+	let stuck = try a.digit() otherwise panic("s")
+	print("{try await a.now() otherwise 0} {try await first otherwise 1}\n")
+	_ = try a.now() otherwise panic("s")
+	var many = Many.create(0)
+	many.push(try a.now() otherwise panic("s"))
+	many.push(try a.now() otherwise panic("s"))
+	let at = many.awaitAny()
+	let one = try many.remove(at) otherwise panic("m")
+	print("{try await one otherwise 0}\n")
+	let c = a.clone()
+	print("{try await c.peek() otherwise 0}\n")
+	a.shutdown()
+	try await stuck otherwise (e) 'failed'
+		print("stuck stopped\n")
+	end 'failed'
+	d.wait()
+	return 0
+end 'main'
+
+//> 4 4
+//> 4
+//> 8
+//> stuck stopped
+
+// unsupported-targets: wasm32-wasi

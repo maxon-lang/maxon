@@ -1,0 +1,105 @@
+// A requirement that lends is sent to a generic service that conforms by an extension.
+typealias Score = int(0 to 1000)
+
+typealias Digit = int(0 to 9)
+
+typealias Word32 = bits(32)
+
+typealias Parked = Array with Reply with Digit
+
+interface Base
+	function top() returns borrowed Score
+end 'Base'
+
+interface Reads2 extends Base
+	function digit() returns borrowed Digit
+	function word() returns borrowed Word32
+	function byThrow(mutates self, ok bool) returns Digit throws ReplyStopped
+end 'Reads2'
+
+extension Reads2
+	function twice(by Score) returns Score
+		return try self.top() * by otherwise 0
+	end 'twice'
+end 'Reads2'
+
+interface Plain
+	function digit() returns borrowed Digit
+	function plain() returns borrowed Digit
+end 'Plain'
+
+service Depot uses T
+	var stock as Score
+	var held as T
+
+	static function create(consumes t T, n Score) returns Self
+		return Self{stock: n, held: t}
+	end 'create'
+
+	export function top() returns Score
+		return self.stock
+	end 'top'
+
+	export function digit() returns Digit
+		return 3
+	end 'digit'
+
+	export function word() returns Word32
+		return 0xFFFFFFFF
+	end 'word'
+end 'Depot'
+
+extension Depot implements Base
+	function raw() returns Score
+		return self.twice(1)
+	end 'raw'
+
+	function twice(by Score) returns Score
+		return try self.stock * by otherwise 0
+	end 'twice'
+end 'Depot'
+
+service Late implements Reads2
+	var parked as Parked
+
+	static function create() returns Self
+		return Self{parked: Parked.create(0)}
+	end 'create'
+
+	export function top() returns Score
+		return self.twice(1)
+	end 'top'
+
+	export function digit() returns Digit
+		return 4
+	end 'digit'
+
+	export function word() returns Word32
+		return 0xFFFFFFFF
+	end 'word'
+
+	export function byThrow(mutates self, ok bool) returns Digit throws ReplyStopped
+		let r = reply.later()
+		self.parked.push(r)
+		return
+	end 'byThrow'
+end 'Late'
+
+typealias DS = Depot with String
+
+function direct(b Base) returns Score
+	return b.top()
+end 'direct'
+
+function main() returns ExitCode
+	let d = spawn DS.create("heap string held by the state", n: 12)
+	let b = d.handle as Base.handle
+	print("{try await b.top() otherwise 0}\n")
+	d.handle.shutdown()
+	d.wait()
+	return 0
+end 'main'
+
+//> 12
+
+// unsupported-targets: wasm32-wasi

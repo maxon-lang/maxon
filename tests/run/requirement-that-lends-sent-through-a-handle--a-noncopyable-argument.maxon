@@ -1,0 +1,57 @@
+// A requirement that lends takes a value that cannot be dropped: a failed send gives it back, and the reply is owned.
+typealias Score = int(0 to 1000)
+
+export type Token is noncopyable
+	export var n as String
+
+	export static function create(n String) returns Self
+		return Self{n: n.clone()}
+	end 'create'
+
+	export function finish(destructs self)
+		print("end {self.n}\n")
+	end 'finish'
+end 'Token'
+
+export interface Takes
+	function take(consumes t Token) returns borrowed Score
+end 'Takes'
+
+service Depot implements Takes
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes t Token) returns Score
+		t.finish()
+		return 7
+	end 'take'
+end 'Depot'
+
+function ask(h Takes.handle) returns Score
+	let p = try h.take(Token.create("a heap string of the token")) otherwise (e) 'failed'
+		match consumes e 'why'
+			serviceStopped(t) then t.finish()
+			cancelled(t) then t.finish()
+		end 'why'
+		return 1
+	end 'failed'
+	return await p
+end 'ask'
+
+function main() returns ExitCode
+	let d = spawn Depot.create()
+	let h = d.handle as Takes.handle
+	print("{ask(h)}\n")
+	h.shutdown()
+	d.wait()
+	print("{ask(h)}\n")
+	return 0
+end 'main'
+
+//> end a heap string of the token
+//> 7
+//> end a heap string of the token
+//> 1
+
+// unsupported-targets: wasm32-wasi

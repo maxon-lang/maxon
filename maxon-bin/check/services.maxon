@@ -34,7 +34,7 @@ function checkSpawn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		recordTypedCall(c, p: p, ms: ms, call: call)
 		c.partyWaitNow = true
 	end 'throws' else 'onService'
-		movesEveryArgument(info)
+		crossToService(info)
 		info.body = serviceBody(c, p: p, ms: ms, node: e)
 		c.typing.calls.insert(call as Count, value: info)
 		// The factory runs on the service, but the defaults of the arguments the spawn leaves out run here, as its arguments do.
@@ -48,9 +48,11 @@ function refuseSpawnTarget(c Checker, p ast.Project, ms ast.ModuleState, e ast.N
 	failAt(c, p: p, ms: ms, node: e, code: diag.errSpawnTarget, msg: "`spawn` starts a `service` through a static factory of the service that returns it, as 'spawn Calc.create()'; '{exprText(ms.tree(), e: ast.spawnExprCall(ms.tree(), id: e))}' is not one", errs: errs)
 end 'refuseSpawnTarget'
 
-// movesEveryArgument makes each parameter of a call that runs on a service take its argument, which moves in: the
-// behaviour that calls the function owns it, and drops what a let parameter only borrowed once the function returns.
-function movesEveryArgument(mutates info ast.CallInfo)
+// crossToService makes the record of a call that of one that runs on a service. Each parameter takes its argument, which
+// moves in: the behaviour that calls the function owns it, and drops what a let parameter only borrowed once the function
+// returns. A reply moves out, so a send's is owned by its sender, whatever the requirement it is sent by lends; a spawn's
+// factory keeps what it declares, since one that lends has no state to give the service (E3901).
+function crossToService(mutates info ast.CallInfo)
 	var moved = ast.ParamSpecList.create(0)
 	for i in 0 upto info.paramSpecs.count() 'specs'
 		var spec = info.paramSpecs.get(i).clone()
@@ -59,7 +61,8 @@ function movesEveryArgument(mutates info ast.CallInfo)
 	end 'specs'
 	info.paramSpecs = moved
 	info.selfConv = ast.Convention.convLet
-end 'movesEveryArgument'
+	if info.kind == ast.CallKind.callSend then info.result = ast.ResultConv.resultOwned
+end 'crossToService'
 
 // serviceBody is the function of the behaviour that runs a factory or a message on the service, numbered with the bodies of
 // the behaviours of the function being checked.
@@ -123,7 +126,7 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	if result == ast.noType then return ast.noType
 	var info = (try c.typing.calls.get(call as Count) otherwise panic("check: a send was typed without a record of what it calls")).clone()
 	if not requireNoFrozenContents(c, p: p, ms: ms, call: call, info: info, errs: errs) then return ast.noType
-	movesEveryArgument(info)
+	crossToService(info)
 	info.receiverTy = handle
 	info.failure = ast.sendErrorOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, handler: method, args: info.typeArgs)
 	info.body = serviceBody(c, p: p, ms: ms, node: call)

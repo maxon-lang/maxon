@@ -1,0 +1,77 @@
+// The reply to a send through an interface's handle belongs to the one who awaits it, also where the requirement returns a
+// borrowed place: awaited at once, bound and awaited later, or discarded, whichever service is behind the handle, and where
+// the requirement names an associated type that is bound to a scalar.
+typealias Score = int(0 to 1000)
+
+interface Reads
+	function top() returns borrowed Score
+end 'Reads'
+
+interface Holds uses Item
+	function held() returns borrowed Item
+end 'Holds'
+
+service Depot implements Reads, Holds with Score
+	var stock as Score
+
+	static function create() returns Self
+		return Self{stock: 5}
+	end 'create'
+
+	export function top() returns Score
+		return self.stock
+	end 'top'
+
+	export function held() returns Score
+		return try self.stock + 1 otherwise 0
+	end 'held'
+end 'Depot'
+
+service Shop implements Reads
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function top() returns Score
+		return 9
+	end 'top'
+end 'Shop'
+
+function ask(i Reads.handle) returns Score
+	return try await i.top() otherwise 0
+end 'ask'
+
+function askLater(i Reads.handle) returns Score
+	let first = try i.top() otherwise panic("a running service takes the send")
+	let second = try i.top() otherwise panic("a running service takes the send")
+	let late = await second
+	return try late + await first otherwise 0
+end 'askLater'
+
+function discard(i Reads.handle)
+	_ = try i.top() otherwise panic("a running service takes the send")
+end 'discard'
+
+function askHeld(i Holds.handle with Score) returns Score
+	return try await i.held() otherwise 0
+end 'askHeld'
+
+function main() returns ExitCode
+	let depot = spawn Depot.create()
+	let shop = spawn Shop.create()
+	print("{ask(depot.handle)} {ask(shop.handle)}\n")
+	print("{askLater(depot.handle)} {askLater(shop.handle)}\n")
+	discard(depot.handle)
+	print("{askHeld(depot.handle)}\n")
+	depot.handle.shutdown()
+	shop.handle.shutdown()
+	depot.wait()
+	shop.wait()
+	return 0
+end 'main'
+
+//> 5 9
+//> 10 18
+//> 6
+
+// unsupported-targets: wasm32-wasi

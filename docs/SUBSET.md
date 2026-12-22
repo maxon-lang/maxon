@@ -763,7 +763,8 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   has none of, so only a method that lends one meets it; declare the method `returns borrowed`, or the requirement
   without `borrowed`. A call through it, on a value of a type parameter or of the interface, is a
   projection as a direct call is (`check.requirementCall` gives every such call the requirement's result), so it borrows
-  the receiver and the lent arguments for as long as the caller uses the place. A requirement that lends may throw, as a
+  the receiver and the lent arguments for as long as the caller uses the place. A send of it through an interface's handle
+  lends nothing: the reply is a value of the sender's own (see "Interface handles"). A requirement that lends may throw, as a
   function may.
 - **Its call is a projection**, under the rules of an element (see "Primitives"), through one notion of a place in
   the checker (`projectionOf` and `lentPaths`, `maxon-bin/check/paths.maxon`) and in lowering (`ast.isStorage`): read, the
@@ -3705,7 +3706,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   requirement of `I` is a send of the service's message of that name (`E3136` for any other name), whose arguments move, which
   fails with what a send of the requirement does, `SendError` or the requirement's own error that holds the arguments
   ("A requirement's send error" above), and whose reply, where the requirement returns or throws, is a promise of what the requirement
-  returns and throws. The handle of an interface with associated types is at the binding its `with` writes: `Sink.handle with
+  returns and throws. The one who awaits the reply owns it, also where the requirement `returns borrowed`, since a reply moves out of
+  the service (`check.crossToService`). The handle of an interface with associated types is at the binding its `with` writes: `Sink.handle with
   Amount` is the handle at `Sink with Amount`, its `with` judged as every written `with` is (`E2055` on an interface that
   declares no `uses`, `E2056` for a count other than its associated types'), a service's handle becomes one only where its type
   implements the interface at that binding (`E3005`), and a send of a requirement that names an associated type takes and
