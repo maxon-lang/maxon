@@ -1,6 +1,6 @@
 // The debug info of an executable, the `.mxdbg` sidecar beside it (docs/COMPILER.md, "Debug info"), from the lines of its code that the
 // link described: its files, its functions and their frames, its line table, its types (debugtypes.maxon) and each function's
-// locals, its inline sites and the code under each, the constant data its locals name, the runtime's globals a reader reads, and the layout figures by which a reader finds its code and reads the runtime's records (mxdbg.contractFigures). Each row's span is placed in its file here, from the module's text, so the units and the
+// locals and held elements, its inline sites and the code under each, the constant data its locals name, the runtime's globals a reader reads, and the layout figures by which a reader finds its code and reads the runtime's records (mxdbg.contractFigures). Each row's span is placed in its file here, from the module's text, so the units and the
 // link carry offsets only.
 
 // compilerStamp is the compiler a sidecar says wrote it.
@@ -27,6 +27,7 @@ function sidecarBytes(p ast.Project, lines CodeLines) returns ByteArray
 	let shown = DisplayNames.of(p)
 	var r = 0 as Count
 	var local = 0 as Count
+	var held = 0 as Count
 	for f in 0 upto lines.functions.count() 'functions'
 		while r < lines.rowOffsets.count() and lines.rowOffsets.get(r) < lines.startAt(f) 'before'
 			r = r + 1
@@ -40,10 +41,15 @@ function sidecarBytes(p ast.Project, lines CodeLines) returns ByteArray
 			writeLocal(w, types: lines.types.types, ids: ids, local: lines.locals.get(local))
 			local = local + 1
 		end 'locals'
+		while held < lines.held.count() and lines.held.get(held).start < lines.endAt(f) 'held'
+			writeHeld(w, held: lines.held.get(held))
+			held = held + 1
+		end 'held'
 	end 'functions'
 	if local != lines.locals.count() 'apart'
 		panic("backend: the debug info's locals from {local} of {lines.locals.count()} are not in the order of their functions")
 	end 'apart'
+	if held != lines.held.count() then panic("backend: the debug info's held elements from {held} of {lines.held.count()} are not in the order of the code")
 	var covered = CoveredSpans.new()
 	// writeRows notes the first live row of each point's span, which writeCoverage reads.
 	writeRows(w, p: p, shells: shells, lines: lines, firstFile: firstFile, covered: covered)
@@ -94,6 +100,12 @@ function writeLocal(mutates w mxdbg.MxdbgWriter, types UnitDebugTypes, ids proje
 	if local.kind == mxdbg.MxdbgLocKind.constant and local.inData then flags = flags or mxdbg.MxdbgLocalFlagConstantWords
 	w.addLocal(local.name, locKind: local.kind, locValue: local.value, typeId: idOf(ids, at: local.ty), scopeStart: mxdbg.mxdbgWord(local.start), scopeEnd: mxdbg.mxdbgWord(local.stop), flags: flags, site: sidecarSite(local.body), pieceOffset: piece)
 end 'writeLocal'
+
+// writeHeld adds a held element of the function added last.
+function writeHeld(mutates w mxdbg.MxdbgWriter, held DebugHeld)
+	let flags = mxdbg.MxdbgLocalFlagConstantWords if held.element.kind == mxdbg.MxdbgLocKind.constant and held.element.inData else 0 as mxdbg.MxdbgIndex
+	w.addHeld(mxdbg.mxdbgWord(held.start), codeEnd: mxdbg.mxdbgWord(held.stop), baseKind: held.base.kind, baseValue: held.base.value, offset: mxdbg.mxdbgWord(held.offset), elementKind: held.element.kind, elementValue: held.element.value, elementFlags: flags)
+end 'writeHeld'
 
 // sidecarSite is the description's site, ownBody or s + 1 for its inline site s, as the sidecar names it.
 function sidecarSite(site Count) returns mxdbg.MxdbgIndex

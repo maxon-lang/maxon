@@ -169,8 +169,23 @@ function writeLines(u CodeUnit, mutates w table.ByteWriter, modules UnitModules)
 		w.count(local.body)
 		w.count(local.piece)
 	end 'locals'
+	w.count(u.debugHeld.count())
+	for held in u.debugHeld 'held'
+		w.count(held.start)
+		w.count(held.stop)
+		w.count(held.offset)
+		writeFold(w, fold: held.base)
+		writeFold(w, fold: held.element)
+	end 'held'
 	writeData(w, data: u.debugData)
 end 'writeLines'
+
+// writeFold writes where a held record says a word is.
+function writeFold(mutates w table.ByteWriter, fold LocalFold)
+	w.count(mxdbg.mxdbgLocKindWord(fold.kind) as Count)
+	writeFigure(w, figure: fold.value)
+	w.flag(fold.inData)
+end 'writeFold'
 
 // figureBias moves a location's figure, signed in 32 bits, into what a count holds.
 let figureBias = 2147483648 as FullRangeInt
@@ -336,10 +351,7 @@ function readLines(mutates u CodeUnit, mutates r table.ByteReader, modules UnitM
 	for _ in 0 upto r.items() 'locals'
 		let name = r.text()
 		let ty = r.count()
-		let kind = match consumes mxdbg.mxdbgLocKindOf(mxdbg.mxdbgWord(r.count())) 'kind'
-			some(known) gives known
-			none gives panic("backend: a kept local of a location kind the sidecar has not")
-		end 'kind'
+		let kind = readLocKind(r)
 		let value = readFigure(r)
 		let inData = r.flag()
 		let start = r.count()
@@ -349,8 +361,28 @@ function readLines(mutates u CodeUnit, mutates r table.ByteReader, modules UnitM
 		let body = r.count()
 		u.debugLocals.push(DebugLocal.make(name, ty: ty, kind: kind, value: value, inData: inData, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: r.count()))
 	end 'locals'
+	for _ in 0 upto r.items() 'held'
+		let start = r.count()
+		let stop = r.count()
+		let offset = r.count()
+		let base = readFold(r)
+		u.debugHeld.push(DebugHeld.make(start, stop: stop, offset: offset, base: base, element: readFold(r)))
+	end 'held'
 	readData(r, data: u.debugData)
 end 'readLines'
+
+function readLocKind(mutates r table.ByteReader) returns mxdbg.MxdbgLocKind
+	return match consumes mxdbg.mxdbgLocKindOf(mxdbg.mxdbgWord(r.count())) 'kind'
+		some(known) gives known
+		none gives panic("backend: a kept record of a location kind the sidecar has not")
+	end 'kind'
+end 'readLocKind'
+
+function readFold(mutates r table.ByteReader) returns LocalFold
+	let kind = readLocKind(r)
+	let value = readFigure(r)
+	return LocalFold.make(kind, value: value, inData: r.flag())
+end 'readFold'
 
 function readSymbols(mutates r table.ByteReader) returns SymbolDefList
 	var defs = SymbolDefList.create(0)

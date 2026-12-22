@@ -428,6 +428,7 @@ type Verifier
 		end 'spans'
 		var slots = SuccessorVisitor.new()
 		self.checkPlaces(f)
+		self.checkHeldBases(f)
 		for i in 0 upto f.debug.count() 'anchors'
 			let entry = f.debugAt(i)
 			if entry.kind == DebugKind.debugLocal and entry.piece != noPiece 'piece'
@@ -438,6 +439,10 @@ type Verifier
 			if entry.kind == DebugKind.debugValue and entry.slot != noBinding 'transientSlot'
 				self.problem("debug value {i} still names slot {entry.slot}")
 			end 'transientSlot'
+			if entry.kind == DebugKind.debugHeld then self.checkHeld(f, i: i)
+			if entry.released and (entry.kind != DebugKind.debugEnd or entry.binding >= f.debug.count() or f.debugAt(entry.binding).kind != DebugKind.debugHeld) 'release'
+				self.problem("debug entry {i} releases no held word")
+			end 'release'
 			if not entry.anchored() or entry.block == noAnchor then continue 'anchors'
 			let b = f.debugAt(i).block
 			let length = (try f.blockAt(b).endAt - f.blockAt(b).first otherwise panic("ir: a block that ends before it starts")) if b < f.blocks.count() else 0
@@ -489,6 +494,39 @@ type Verifier
 			if table.itemAt(constant, at: regIndex(r)) != notConstant then self.problem("debug value {i} has the constant %{r} for the address of its place")
 		end 'definitions'
 	end 'checkPlaces'
+
+	// checkHeld checks that the held binding i is a buffer's address or an element of one, its place in the buffer a
+	// multiple of a word.
+	function checkHeld(mutates self, f IrFunction, i Count)
+		let entry = f.debugAt(i)
+		if entry.param != noBinding or entry.byRef then self.problem("held entry {i} is a parameter")
+		if entry.piece == noPiece 'base'
+			if entry.binding != noBinding or entry.slot != noBinding then self.problem("held entry {i} is a buffer's address in a slot or of another buffer")
+			return
+		end 'base'
+		if entry.piece mod wordBytes != 0 then self.problem("held element {i} is at offset {entry.piece}, not a multiple of {wordBytes}")
+		if entry.binding >= i or f.debugAt(entry.binding).kind != DebugKind.debugHeld or f.debugAt(entry.binding).piece != noPiece 'buffer'
+			self.problem("held element {i} is of no buffer's entry before it")
+		end 'buffer'
+	end 'checkHeld'
+
+	// checkHeldBases checks that a held buffer's address is defined to a register that is no constant: a buffer that a loop
+	// writes is in memory, and the debugger reads its address from a register or a slot.
+	function checkHeldBases(mutates self, f IrFunction)
+		var constant = Array.create(0) as Array with Count
+		for i in 0 upto f.debug.count() 'definitions'
+			let entry = f.debugAt(i)
+			if entry.kind != DebugKind.debugValue then continue 'definitions'
+			let base = f.debugAt(entry.binding)
+			if base.kind != DebugKind.debugHeld or base.piece != noPiece then continue 'definitions'
+			if entry.reg == noReg 'slot'
+				self.problem("debug value {i} defines a held buffer's address in no register")
+				continue 'definitions'
+			end 'slot'
+			if constant.count() == 0 then constantDefinitions(f, defAt: constant)
+			if table.itemAt(constant, at: regIndex(entry.reg)) != notConstant then self.problem("debug value {i} has the constant %{entry.reg} for a held buffer's address")
+		end 'definitions'
+	end 'checkHeldBases'
 
 	// checkTagged checks that each tagged word an operation reads is at a place taggedReadsFrom gives it.
 	function checkTagged(mutates self, f IrFunction)

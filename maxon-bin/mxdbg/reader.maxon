@@ -2,6 +2,9 @@
 // layout of format.maxon and refuses one whose magic, version or tables are not that, and the accessors read the records
 // where they are, by index.
 
+// MxdbgIndexes are records of a table of a sidecar, by their place in it.
+export typealias MxdbgIndexes = Array with Count
+
 // MxdbgParse is a sidecar read, or why it was refused.
 export union MxdbgParse
 	read(reader MxdbgReader)
@@ -49,6 +52,7 @@ export type MxdbgReader
 	export var types as MxdbgTable
 	export var fields as MxdbgTable
 	export var locals as MxdbgTable
+	export var held as MxdbgTable
 	export var sites as MxdbgTable
 	export var ranges as MxdbgTable
 	export var figures as MxdbgTable
@@ -63,9 +67,9 @@ export type MxdbgReader
 		if version != MxdbgFormatVersion 'version'
 			return MxdbgParse.refused("it is version {version} of the format, and this compiler reads version {MxdbgFormatVersion}")
 		end 'version'
-		var r = MxdbgReader{image: ByteArray.create(0), pool: MxdbgTable.make(readDword(image, offset: MxdbgOffStringPoolOff) as Count, count: readDword(image, offset: MxdbgOffStringPoolSize) as Count, stride: byteStride), files: tableAt(image, at: MxdbgOffFileTableOff, stride: MxdbgFileEntrySize), funcs: tableAt(image, at: MxdbgOffFuncTableOff, stride: MxdbgFuncEntrySize), lines: tableAt(image, at: MxdbgOffLineTableOff, stride: MxdbgLineEntrySize), types: tableAt(image, at: MxdbgOffTypeTableOff, stride: MxdbgTypeEntrySize), fields: tableAt(image, at: MxdbgOffFieldTableOff, stride: MxdbgFieldEntrySize), locals: tableAt(image, at: MxdbgOffLocalTableOff, stride: MxdbgLocalEntrySize), sites: tableAt(image, at: MxdbgOffInlineSiteTableOff, stride: MxdbgInlineSiteEntrySize), ranges: tableAt(image, at: MxdbgOffInlineRangeTableOff, stride: MxdbgInlineRangeEntrySize), figures: tableAt(image, at: MxdbgOffLayoutTableOff, stride: MxdbgLayoutEntrySize), consts: tableAt(image, at: MxdbgOffConstTableOff, stride: MxdbgConstEntrySize), globals: tableAt(image, at: MxdbgOffGlobalTableOff, stride: MxdbgGlobalEntrySize), coverage: tableAt(image, at: MxdbgOffCovTableOff, stride: MxdbgCovEntrySize)}
+		var r = MxdbgReader{image: ByteArray.create(0), pool: MxdbgTable.make(readDword(image, offset: MxdbgOffStringPoolOff) as Count, count: readDword(image, offset: MxdbgOffStringPoolSize) as Count, stride: byteStride), files: tableAt(image, at: MxdbgOffFileTableOff, stride: MxdbgFileEntrySize), funcs: tableAt(image, at: MxdbgOffFuncTableOff, stride: MxdbgFuncEntrySize), lines: tableAt(image, at: MxdbgOffLineTableOff, stride: MxdbgLineEntrySize), types: tableAt(image, at: MxdbgOffTypeTableOff, stride: MxdbgTypeEntrySize), fields: tableAt(image, at: MxdbgOffFieldTableOff, stride: MxdbgFieldEntrySize), locals: tableAt(image, at: MxdbgOffLocalTableOff, stride: MxdbgLocalEntrySize), held: tableAt(image, at: MxdbgOffHeldTableOff, stride: MxdbgHeldEntrySize), sites: tableAt(image, at: MxdbgOffInlineSiteTableOff, stride: MxdbgInlineSiteEntrySize), ranges: tableAt(image, at: MxdbgOffInlineRangeTableOff, stride: MxdbgInlineRangeEntrySize), figures: tableAt(image, at: MxdbgOffLayoutTableOff, stride: MxdbgLayoutEntrySize), consts: tableAt(image, at: MxdbgOffConstTableOff, stride: MxdbgConstEntrySize), globals: tableAt(image, at: MxdbgOffGlobalTableOff, stride: MxdbgGlobalEntrySize), coverage: tableAt(image, at: MxdbgOffCovTableOff, stride: MxdbgCovEntrySize)}
 		let size = image.count()
-		if not fits(r.pool, size: size) or not fits(r.files, size: size) or not fits(r.funcs, size: size) or not fits(r.lines, size: size) or not fits(r.types, size: size) or not fits(r.fields, size: size) or not fits(r.locals, size: size) or not fits(r.sites, size: size) or not fits(r.ranges, size: size) or not fits(r.figures, size: size) or not fits(r.consts, size: size) or not fits(r.globals, size: size) or not fits(r.coverage, size: size) 'past'
+		if not fits(r.pool, size: size) or not fits(r.files, size: size) or not fits(r.funcs, size: size) or not fits(r.lines, size: size) or not fits(r.types, size: size) or not fits(r.fields, size: size) or not fits(r.locals, size: size) or not fits(r.held, size: size) or not fits(r.sites, size: size) or not fits(r.ranges, size: size) or not fits(r.figures, size: size) or not fits(r.consts, size: size) or not fits(r.globals, size: size) or not fits(r.coverage, size: size) 'past'
 			return MxdbgParse.refused("a table reaches past the end of the file")
 		end 'past'
 		r.image = image
@@ -98,7 +102,7 @@ export type MxdbgReader
 			let kind = r.word(r.locals, i: i, field: MxdbgLocalLocKind)
 			if not mxdbgLocKindOf(kind).isSome() then return MxdbgParse.refused("local {i} names location kind {kind}, which version {MxdbgFormatVersion} of the format does not have")
 			let flags = r.word(r.locals, i: i, field: MxdbgLocalFlags)
-			match consumes mxdbgConstantLocalRefusal(i, kindWord: kind, flags: flags, figure: r.word(r.locals, i: i, field: MxdbgLocalLocValue), words: r.consts.count) 'data'
+			match consumes mxdbgConstantRefusal("local {i}", kindWord: kind, flags: flags, figure: r.word(r.locals, i: i, field: MxdbgLocalLocValue), words: r.consts.count) 'data'
 				some(reason) then return MxdbgParse.refused(reason)
 				none then break
 			end 'data'
@@ -107,6 +111,15 @@ export type MxdbgReader
 				none then break
 			end 'piece'
 		end 'locals'
+		var heldStart = 0 as MxdbgIndex
+		for i in 0 upto r.held.count 'held'
+			let words = MxdbgHeldWords.make(r.word(r.held, i: i, field: MxdbgHeldCodeStart), codeEnd: r.word(r.held, i: i, field: MxdbgHeldCodeEnd), baseKind: r.word(r.held, i: i, field: MxdbgHeldBaseKind), offset: r.word(r.held, i: i, field: MxdbgHeldOffset), elementKind: r.word(r.held, i: i, field: MxdbgHeldElementKind), elementValue: r.word(r.held, i: i, field: MxdbgHeldElementValue), elementFlags: r.word(r.held, i: i, field: MxdbgHeldElementFlags))
+			match consumes mxdbgHeldRefusal(i, held: words, startBefore: heldStart, words: r.consts.count) 'record'
+				some(reason) then return MxdbgParse.refused(reason)
+				none then break
+			end 'record'
+			heldStart = words.codeStart
+		end 'held'
 		for i in 0 upto r.sites.count 'sites'
 			let parent = r.word(r.sites, i: i, field: MxdbgInlineSiteParent)
 			if parent != MxdbgNoInlineSite and parent as Count >= i 'parent'
@@ -240,6 +253,10 @@ export type MxdbgReader
 		return locals.count
 	end 'localCount'
 
+	export function heldCount() returns Count
+		return held.count
+	end 'heldCount'
+
 	// localKind is the location kind of local i, which parse holds to one it knows.
 	export function localKind(i Count) returns MxdbgLocKind
 		return match consumes mxdbgLocKindOf(self.word(locals, i: i, field: MxdbgLocalLocKind)) 'kind'
@@ -248,14 +265,50 @@ export type MxdbgReader
 		end 'kind'
 	end 'localKind'
 
-	// constantValue is the word a Constant local i is: its figure, sign-extended, or the constant words at it.
+	// constantValue is the word a Constant local i is.
 	export function constantValue(i Count) returns Option with Count
-		let raw = self.word(locals, i: i, field: MxdbgLocalLocValue)
-		if (self.word(locals, i: i, field: MxdbgLocalFlags) and MxdbgLocalFlagConstantWords) != 0 then return self.constantWord(raw as Count)
+		return self.constantOf(self.word(locals, i: i, field: MxdbgLocalLocValue), flags: self.word(locals, i: i, field: MxdbgLocalFlags))
+	end 'constantValue'
+
+	// heldConstant is the word the Constant value of held element i is.
+	export function heldConstant(i Count) returns Option with Count
+		return self.constantOf(self.word(held, i: i, field: MxdbgHeldElementValue), flags: self.word(held, i: i, field: MxdbgHeldElementFlags))
+	end 'heldConstant'
+
+	// constantOf is the word a Constant of the figure and the flags is: its figure, sign-extended, or the constant words at it.
+	function constantOf(raw MxdbgIndex, flags MxdbgIndex) returns Option with Count
+		if (flags and MxdbgLocalFlagConstantWords) != 0 then return self.constantWord(raw as Count)
 		let figure = raw as Count
 		if figure >= figureSignBit then return Option.some(figure or figureHighBits)
 		return Option.some(figure)
-	end 'constantValue'
+	end 'constantOf'
+
+	// heldBaseKind and heldElementKind are the location kinds of held element i, which parse holds to those it knows.
+	export function heldBaseKind(i Count) returns MxdbgLocKind
+		return match consumes mxdbgHeldBaseKindOf(self.word(held, i: i, field: MxdbgHeldBaseKind)) 'kind'
+			some(kind) gives kind
+			none gives panic("MxdbgReader.heldBaseKind: held element {i} names a kind that parse refuses")
+		end 'kind'
+	end 'heldBaseKind'
+
+	export function heldElementKind(i Count) returns MxdbgLocKind
+		return match consumes mxdbgHeldElementKindOf(self.word(held, i: i, field: MxdbgHeldElementKind)) 'kind'
+			some(kind) gives kind
+			none gives panic("MxdbgReader.heldElementKind: held element {i} names a kind that parse refuses")
+		end 'kind'
+	end 'heldElementKind'
+
+	// heldAt are the held elements over the code offset in function f, in their order.
+	export function heldAt(f Count, offset Count) returns MxdbgIndexes
+		let start = self.word(funcs, i: f, field: MxdbgFuncCodeStart) as Count
+		let first = 0 as Count if start == 0 else self.firstAbove(held, field: MxdbgHeldCodeStart, offset: table.predecessor(start), lo: 0, hi: held.count)
+		let past = self.firstAbove(held, field: MxdbgHeldCodeStart, offset: offset, lo: first, hi: held.count)
+		var over = MxdbgIndexes.create(0)
+		for i in first upto past 'records'
+			if self.word(held, i: i, field: MxdbgHeldCodeEnd) as Count > offset then over.push(i)
+		end 'records'
+		return over
+	end 'heldAt'
 
 	// constantAddress is the word a ConstantAddress local i is.
 	export function constantAddress(i Count) returns Count

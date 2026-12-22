@@ -30,6 +30,7 @@ export enum DebugKind
 	debugValue
 	debugEnd
 	debugHeldElsewhere
+	debugHeld
 end 'DebugKind'
 
 // DebugEntry is an entry of the list: for debugSite, the callee and the span of the call, whose origin's site is the site the
@@ -49,7 +50,11 @@ end 'DebugKind'
 // around it and its own declared before it (declareLocal), or noBinding for a local no scope declares, which no end of
 // scopes ends. debugHeldElsewhere is a debugLocal another function holds: a parallel loop's variables and body locals,
 // which the loop's chunk holds and names, and in the chunk, the locals of the function around it that the chunk neither
-// reads nor stores.
+// reads nor stores. debugHeld is a word of the program that something else holds than its memory, which the debugger shows
+// as it is held: the address of an array's buffer (piece noPiece), or an element of it piece bytes past it, of the buffer's
+// entry (binding), in the slot it is held in until SSA construction. It is defined and ended as a local is, and its memory
+// is not current from its first definition or end until it is released (a debugEnd with released), whatever its definitions
+// say in between.
 export type DebugEntry
 	export var kind as DebugKind
 	export var callee as ast.FuncID
@@ -69,15 +74,21 @@ export type DebugEntry
 	export var piece as Count
 	export var joined as bool
 	export var awaiting as bool
+	export var released as bool
 
 	// unset is an entry of the kind whose fields say nothing, which each kind's constructor sets its own of.
 	static function unset(kind DebugKind) returns DebugEntry
-		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, joined: false, awaiting: false}
+		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, joined: false, awaiting: false, released: false}
 	end 'unset'
 
 	export function anchored() returns bool
 		return kind == DebugKind.debugValue or kind == DebugKind.debugEnd
 	end 'anchored'
+
+	// isBinding is whether the entry is a name that definitions and ends give a value.
+	export function isBinding() returns bool
+		return kind == DebugKind.debugLocal or kind == DebugKind.debugHeld
+	end 'isBinding'
 
 	// holdsRegister is whether the entry is a definition that gives its binding a register's value.
 	export function holdsRegister() returns bool
@@ -114,6 +125,14 @@ export type DebugEntry
 		return entry
 	end 'local'
 
+	export static function held(slot Count, piece Count, binding Count) returns DebugEntry
+		var entry = DebugEntry.unset(DebugKind.debugHeld)
+		entry.slot = slot
+		entry.piece = piece
+		entry.binding = binding
+		return entry
+	end 'held'
+
 	export static function value(binding Count, reg Reg, block Count, offset Count) returns DebugEntry
 		var entry = DebugEntry.unset(DebugKind.debugValue)
 		entry.binding = binding
@@ -130,6 +149,13 @@ export type DebugEntry
 		entry.offset = offset
 		return entry
 	end 'valueEnd'
+
+	// release is the place past which the memory of the word that binding holds is current again.
+	export static function release(binding Count, block Count, offset Count) returns DebugEntry
+		var entry = DebugEntry.valueEnd(binding, block: block, offset: offset)
+		entry.released = true
+		return entry
+	end 'release'
 
 	// awaited is the place that binding holds no value from until something gives it one: its declaration with none, and the
 	// entry of a function that takes it by sets, whose caller's place holds what was there before.
@@ -185,7 +211,7 @@ export function slotNames(f IrFunction, mutates names SlotNames)
 	end 'slots'
 	for i in 0 upto f.debug.count() 'entries'
 		let slot = f.debug.get(i).slot
-		if f.debug.get(i).kind == DebugKind.debugLocal and slot != noBinding and slot < names.count() and table.itemAt(names, at: slot) == noBinding then names.set(slot, value: i)
+		if f.debug.get(i).isBinding() and slot != noBinding and slot < names.count() and table.itemAt(names, at: slot) == noBinding then names.set(slot, value: i)
 	end 'entries'
 end 'slotNames'
 
@@ -944,6 +970,7 @@ export type PastAnchors
 		carried.edge = edge
 		if joined then carried.join()
 		carried.awaiting = f.debugAt(i).awaiting
+		carried.released = exact and f.debugAt(i).released
 		pushDebug(f, entry: carried)
 		self.index(f, i: table.predecessor(f.debug.count()))
 	end 'carry'
@@ -1112,8 +1139,9 @@ export function remapEdges(mutates f IrFunction, b Count, old Term, new Term)
 			f.debug.get(i).block = noAnchor
 			f.debug.get(i).edge = noAnchor
 		end 'gone' else if into < was 'merged'
-			// The edge now also takes paths that never took the old one: what it defined is known on none of them.
-			if f.debugAt(i).kind == DebugKind.debugValue and f.debugAt(i).reg != noReg 'unknown'
+			// The edge now also takes paths that never took the old one: what it defined is known on none of them, and what it
+			// released is released on none of them.
+			if (f.debugAt(i).kind == DebugKind.debugValue and f.debugAt(i).reg != noReg) or f.debugAt(i).released 'unknown'
 				let ended = DebugEntry.valueEnd(f.debugAt(i).binding, block: b, offset: f.debugAt(i).offset)
 				f.debug.set(i, value: ended)
 			end 'unknown'
@@ -1202,7 +1230,7 @@ end 'moveAnchors'
 export function reslot(mutates f IrFunction, promoted Array with bool, kept Array with Count)
 	for i in 0 upto f.debug.count() 'entries'
 		let slot = f.debug.get(i).slot
-		if f.debug.get(i).kind == DebugKind.debugLocal and slot != noBinding and slot < promoted.count() 'slotted'
+		if f.debug.get(i).isBinding() and slot != noBinding and slot < promoted.count() 'slotted'
 			if promoted.get(slot) 'promoted'
 				f.debug.get(i).slot = noBinding
 			end 'promoted' else 'stays'
@@ -1377,13 +1405,20 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 	var carried = CarriedBindings.create(0)
 	var awaits = Array.create(callee.debug.count()) as Array with bool
 	for i in 0 upto callee.debug.count() 'locals'
-		if callee.debugAt(i).kind != DebugKind.debugLocal 'other'
+		if not callee.debugAt(i).isBinding() 'other'
 			carried.push(noBinding)
 			continue 'locals'
 		end 'other'
 		carried.push(f.debug.count())
 		var slot = noBinding
 		if callee.debugAt(i).slot != noBinding then slot = try at.slots + callee.debugAt(i).slot otherwise panic("ir: a slot past memory")
+		if callee.debugAt(i).kind == DebugKind.debugHeld 'held'
+			// Its memory is held wherever the code of the copy goes, in no body's scope.
+			var held = DebugEntry.held(slot, piece: callee.debugAt(i).piece, binding: noBinding)
+			if callee.debugAt(i).binding != noBinding then held.binding = carriedBinding(carried, binding: callee.debugAt(i).binding)
+			f.debug.push(held)
+			continue 'locals'
+		end 'held'
 		let body = movedSite(callee.debugAt(i).body, siteBase: copy.site, copySite: copy.site)
 		var local = DebugEntry.local(callee.debugAt(i).name.clone(), ty: callee.debugAt(i).ty, param: noBinding, slot: slot, byRef: callee.debugAt(i).byRef, body: body)
 		local.depth = callee.debugAt(i).depth

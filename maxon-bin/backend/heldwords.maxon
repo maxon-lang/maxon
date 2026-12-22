@@ -1,0 +1,384 @@
+// The held elements of a function (ir.DebugKind.debugHeld), words of an array's buffer that a loop holds out of memory, as
+// the sidecar records them. Where an element's memory is not current is read from its entries alone (findStretches): from
+// each definition or end of it to the next release, along every path, whatever its values say. Over that code, where its
+// buffer's address and its value are comes from the records the locals' harvest makes of them as of any binding (add), and
+// a word none of those says anything of is optimized out, so that the debugger never reads it from memory.
+
+// DebugHeld is a held element over a stretch of a unit's code, from start up to stop: offset bytes into the buffer whose
+// address is base, its word is element. A figure that is inData is an offset into CodeUnit.debugData.
+export type DebugHeld
+	export var start as Count
+	export var stop as Count
+	export var offset as Count
+	export var base as LocalFold
+	export var element as LocalFold
+
+	static function make(start Count, stop Count, offset Count, consumes base LocalFold, consumes element LocalFold) returns DebugHeld
+		return DebugHeld{start: start, stop: stop, offset: offset, base: base, element: element}
+	end 'make'
+end 'DebugHeld'
+
+export typealias DebugHeldList = Array with DebugHeld
+
+typealias HeldFolds = Array with LocalFold
+
+// noElement is what ends a chain of the elements of one buffer and offset, and noBaseRegister a buffer's address that no
+// definition names a register for.
+let noElement = 4294967295 as Count
+
+// regStride puts an element's offset past every register's number in the key of its buffer and offset.
+let regStride = 4294967296 as Count
+
+type HeldHarvest
+	// Each stretch of an element's memory that is not current, in a block of the coloured function, by its binding.
+	var stretchBinding as project.CountList
+	var stretchBlock as project.CountList
+	var stretchLo as project.CountList
+	var stretchHi as project.CountList
+	// The records of the held bindings over the placed code.
+	var pieceBinding as project.CountList
+	var pieceStart as project.CountList
+	var pieceStop as project.CountList
+	var pieceFold as HeldFolds
+	// By block, mark where the binding being walked reaches its start (inStamp) and where it has entries of its own
+	// (ownStamp), the first of those and the one past the last; the blocks reached and those to go on from.
+	var inStamp as project.CountList
+	var ownStamp as project.CountList
+	var ownFirst as project.CountList
+	var ownPast as project.CountList
+	var entered as project.CountList
+	var work as project.CountList
+	var mark as Count
+
+	static function new() returns HeldHarvest
+		return HeldHarvest{stretchBinding: project.CountList.create(0), stretchBlock: project.CountList.create(0), stretchLo: project.CountList.create(0), stretchHi: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceStart: project.CountList.create(0), pieceStop: project.CountList.create(0), pieceFold: HeldFolds.create(0), inStamp: project.CountList.create(0), ownStamp: project.CountList.create(0), ownFirst: project.CountList.create(0), ownPast: project.CountList.create(0), entered: project.CountList.create(0), work: project.CountList.create(0), mark: 0}
+	end 'new'
+
+	// add keeps a record of where the held binding is over the code from start up to stop.
+	function add(mutates self, binding Count, consumes held LocalFold, start Count, stop Count)
+		pieceBinding.push(binding)
+		pieceStart.push(start)
+		pieceStop.push(stop)
+		pieceFold.push(held)
+	end 'add'
+
+	// findStretches finds, for each element f's list holds, the stretches of fn's blocks where its memory is not current:
+	// forward from each of its entries that is no release to the next release, along every successor. events lists each
+	// binding's anchored entries in the order they take effect, a block's together.
+	function findStretches(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, events table.Csr)
+		stretchBinding.clear()
+		stretchBlock.clear()
+		stretchLo.clear()
+		stretchHi.clear()
+		pieceBinding.clear()
+		pieceStart.clear()
+		pieceStop.clear()
+		pieceFold.clear()
+		let blockCount = fn.blocks.count()
+		while inStamp.count() < blockCount 'grow'
+			inStamp.push(0)
+			ownStamp.push(0)
+			ownFirst.push(0)
+			ownPast.push(0)
+		end 'grow'
+		for h in 0 upto f.debug.count() 'elements'
+			if isHeldElement(f, i: h) then self.walkElement(f, fn: fn, s: s, events: events, h: h)
+		end 'elements'
+	end 'findStretches'
+
+	function walkElement(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, events table.Csr, h Count)
+		mark = table.successor(mark)
+		entered.clear()
+		work.clear()
+		let first = events.rowStart(h)
+		let past = events.rowEnd(h)
+		markOwnBlocks(fn, events: events, row: h, mark: mark, stamp: ownStamp, first: ownFirst, past: ownPast)
+		for e in first upto past 'seeds'
+			let i = events.entryAt(e)
+			let b = table.itemAt(fn.anchorBlock, at: i)
+			if table.successor(e) == table.itemAt(ownPast, at: b) and not f.debugAt(i).released then self.enterAfter(s, b: b)
+		end 'seeds'
+		while work.count() > 0 'walk'
+			self.enterAfter(s, b: work.pop())
+		end 'walk'
+		for e in first upto past 'walked'
+			let b = table.itemAt(fn.anchorBlock, at: events.entryAt(e))
+			if table.itemAt(ownFirst, at: b) == e then self.cutBlock(f, fn: fn, events: events, h: h, b: b)
+		end 'walked'
+		for n in 0 upto entered.count() 'through'
+			let b = table.itemAt(entered, at: n)
+			if table.itemAt(ownStamp, at: b) != mark then self.addStretch(h, b: b, lo: fn.blockAt(b).first, hi: fn.blockAt(b).endAt)
+		end 'through'
+	end 'walkElement'
+
+	// enterAfter marks the start of each successor of b as reached, and queues one that has no entry of its own.
+	function enterAfter(mutates self, s Spiller, b Count)
+		for x in s.graph.graph.succ.rowStart(b) upto s.graph.graph.succ.rowEnd(b) 'succs'
+			let u = s.graph.graph.succ.entryAt(x)
+			if table.itemAt(inStamp, at: u) == mark then continue 'succs'
+			table.setItemAt(inStamp, at: u, value: mark)
+			entered.push(u)
+			if table.itemAt(ownStamp, at: u) != mark then work.push(u)
+		end 'succs'
+	end 'enterAfter'
+
+	// cutBlock adds the stretches of h in block b, which has entries of h.
+	function cutBlock(mutates self, f ir.IrFunction, fn MirFunction, events table.Csr, h Count, b Count)
+		let first = fn.blockAt(b).first
+		var open = table.itemAt(inStamp, at: b) == mark
+		var from = first
+		for e in table.itemAt(ownFirst, at: b) upto table.itemAt(ownPast, at: b) 'entries'
+			let i = events.entryAt(e)
+			let at = try first + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+			if f.debugAt(i).released 'released'
+				if open then self.addStretch(h, b: b, lo: from, hi: at)
+				open = false
+			end 'released' else if not open 'opens'
+				open = true
+				from = at
+			end 'opens'
+		end 'entries'
+		if open then self.addStretch(h, b: b, lo: from, hi: fn.blockAt(b).endAt)
+	end 'cutBlock'
+
+	function addStretch(mutates self, binding Count, b Count, lo Count, hi Count)
+		if hi <= lo then return
+		stretchBinding.push(binding)
+		stretchBlock.push(b)
+		stretchLo.push(lo)
+		stretchHi.push(hi)
+	end 'addStretch'
+
+	// finish adds to u the records of f's held elements over the code as lay placed it, in the order of the code.
+	function finish(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout)
+		if stretchBinding.count() == 0 then return
+		let nodes = f.debug.count()
+		// The nops that align a loop's head run on the way into it: what holds from the head holds over them.
+		let padded = paddedStarts(fn, lay: lay)
+		var slot as Count
+		for p in 0 upto pieceStart.count() 'padded'
+			if padded.find(pieceStart.get(p), slot: slot) then pieceStart.set(p, value: padded.valueAt(slot))
+		end 'padded'
+		let pieces = rowsInOrder(pieceBinding, starts: pieceStart, nodes: nodes)
+		var placedBinding = project.CountList.create(0)
+		var placedStart = project.CountList.create(0)
+		var placedStop = project.CountList.create(0)
+		for i in 0 upto stretchBinding.count() 'stretches'
+			var start as Count
+			var stop as Count
+			if not placeStretch(fn, lay: lay, b: table.itemAt(stretchBlock, at: i), lo: table.itemAt(stretchLo, at: i), hi: table.itemAt(stretchHi, at: i), start: start, stop: stop) then continue 'stretches'
+			placedBinding.push(table.itemAt(stretchBinding, at: i))
+			placedStart.push(padded.valueAt(slot) if padded.find(start, slot: slot) else start)
+			placedStop.push(stop)
+		end 'stretches'
+		let stretches = rowsInOrder(placedBinding, starts: placedStart, nodes: nodes)
+		let registers = baseRegisters(f)
+		// The elements of one buffer and offset, each chained to the one before it: an earlier one is of a loop of a copy
+		// inside the loop of a later one, whose own record of the word holds only where the earlier one's does not.
+		var lastOfKey = table.IntMap.new() as table.IntMap with Count
+		var earlier = project.CountList.filled(nodes, value: noElement)
+		var spans = Array.create(0) as Array with HeldSpans
+		var spanOf = project.CountList.filled(nodes, value: noElement)
+		var records = DebugHeldList.create(0)
+		for h in 0 upto nodes 'elements'
+			if not isHeldElement(f, i: h) then continue 'elements'
+			var own = HeldSpans.merged(stretches, row: h, starts: placedStart, stops: placedStop)
+			let base = f.debugAt(h).binding
+			let register = table.itemAt(registers, at: base)
+			if register != noElement 'chained'
+				let key = try f.debugAt(h).piece * regStride + register otherwise panic("backend: a held element past a count")
+				if lastOfKey.find(key, slot: slot) then table.setItemAt(earlier, at: h, value: lastOfKey.valueAt(slot))
+				lastOfKey.insert(key, value: h)
+				var inner = table.itemAt(earlier, at: h)
+				while inner != noElement 'inner'
+					own.subtract(try spans.get(table.itemAt(spanOf, at: inner)) otherwise panic("backend: a held element with no stretches"))
+					inner = table.itemAt(earlier, at: inner)
+				end 'inner'
+			end 'chained'
+			self.cut(records, f: f, pieces: pieces, h: h, spans: own)
+			table.setItemAt(spanOf, at: h, value: spans.count())
+			spans.push(own)
+		end 'elements'
+		var order = project.CountList.create(0)
+		var starts = project.CountList.create(0)
+		for r in records 'records'
+			starts.push(r.start)
+		end 'records'
+		var scratch = project.CountList.create(0)
+		var tally = project.CountList.create(0)
+		orderByCount(order, counts: starts, moved: scratch, tally: tally)
+		for i in order 'ordered'
+			u.debugHeld.push((try records.get(i) otherwise panic("backend: a held record past the list")).clone())
+		end 'ordered'
+	end 'finish'
+
+	// cut adds to records the records of the element h over its spans: each stretch over which the record of its buffer's
+	// address and that of its value are one place each, optimized out where none says.
+	function cut(mutates records DebugHeldList, f ir.IrFunction, pieces table.Csr, h Count, spans HeldSpans)
+		let element = f.debugAt(h)
+		var base = PieceCursor.of(pieces, row: element.binding)
+		var value = PieceCursor.of(pieces, row: h)
+		for i in 0 upto spans.starts.count() 'spans'
+			var at = spans.starts.get(i)
+			let stop = table.itemAt(spans.stops, at: i)
+			while at < stop 'records'
+				var next = stop
+				let address = self.pieceAt(base, pieces: pieces, at: at, next: next)
+				let word = self.pieceAt(value, pieces: pieces, at: at, next: next)
+				pushHeld(records, start: at, stop: next, offset: element.piece, base: address, element: word)
+				at = next
+			end 'records'
+		end 'spans'
+	end 'cut'
+
+	// pieceAt is where the cursor's record at the code offset at says its binding is, optimized out where none holds there,
+	// and takes next no further than where that changes.
+	function pieceAt(mutates cursor PieceCursor, pieces table.Csr, at Count, mutates next Count) returns LocalFold
+		while cursor.at < cursor.past and table.itemAt(pieceStop, at: pieces.entryAt(cursor.at)) <= at 'behind'
+			cursor.at = table.successor(cursor.at)
+		end 'behind'
+		if cursor.at < cursor.past 'ahead'
+			let p = pieces.entryAt(cursor.at)
+			let start = table.itemAt(pieceStart, at: p)
+			if start <= at 'holds'
+				next = min(next, table.itemAt(pieceStop, at: p))
+				return (try pieceFold.get(p) otherwise panic("backend: a held piece past the list")).clone()
+			end 'holds'
+			next = min(next, start)
+		end 'ahead'
+		return LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false)
+	end 'pieceAt'
+end 'HeldHarvest'
+
+// markOwnBlocks stamps with mark each block that the entries of the row of events are anchored in, and keeps there the first
+// of them and the one past the last.
+function markOwnBlocks(fn MirFunction, events table.Csr, row Count, mark Count, mutates stamp project.CountList, mutates first project.CountList, mutates past project.CountList)
+	for e in events.rowStart(row) upto events.rowEnd(row) 'own'
+		let b = table.itemAt(fn.anchorBlock, at: events.entryAt(e))
+		if table.itemAt(stamp, at: b) != mark 'first'
+			table.setItemAt(stamp, at: b, value: mark)
+			table.setItemAt(first, at: b, value: e)
+		end 'first'
+		table.setItemAt(past, at: b, value: table.successor(e))
+	end 'own'
+end 'markOwnBlocks'
+
+// PieceCursor is the place a walk of one binding's records is at, and the one past its last.
+type PieceCursor
+	var at as Count
+	var past as Count
+
+	static function of(pieces table.Csr, row Count) returns PieceCursor
+		return PieceCursor{at: pieces.rowStart(row), past: pieces.rowEnd(row)}
+	end 'of'
+end 'PieceCursor'
+
+// HeldSpans are stretches of code, apart and ascending.
+type HeldSpans
+	var starts as project.CountList
+	var stops as project.CountList
+
+	// merged are the stretches of the row of rows, which lists them in the order they start, joined where they meet.
+	static function merged(rows table.Csr, row Count, starts project.CountList, stops project.CountList) returns HeldSpans
+		var spans = HeldSpans{starts: project.CountList.create(0), stops: project.CountList.create(0)}
+		for e in rows.rowStart(row) upto rows.rowEnd(row) 'stretches'
+			let i = rows.entryAt(e)
+			spans.join(table.itemAt(starts, at: i), stop: table.itemAt(stops, at: i))
+		end 'stretches'
+		return spans
+	end 'merged'
+
+	// join adds a stretch that starts no earlier than the last.
+	function join(mutates self, start Count, stop Count)
+		let n = stops.count()
+		if n > 0 and table.itemAt(stops, at: table.predecessor(n)) >= start 'meets'
+			if stop > table.itemAt(stops, at: table.predecessor(n)) then table.setItemAt(stops, at: table.predecessor(n), value: stop)
+			return
+		end 'meets'
+		starts.push(start)
+		stops.push(stop)
+	end 'join'
+
+	// subtract takes the stretches of other out of these.
+	function subtract(mutates self, other HeldSpans)
+		var left = HeldSpans{starts: project.CountList.create(0), stops: project.CountList.create(0)}
+		for i in 0 upto starts.count() 'own'
+			var from = starts.get(i)
+			let stop = table.itemAt(stops, at: i)
+			for j in 0 upto other.starts.count() 'taken'
+				let low = other.starts.get(j)
+				let high = table.itemAt(other.stops, at: j)
+				if high <= from or low >= stop then continue 'taken'
+				if low > from then left.join(from, stop: low)
+				from = high
+			end 'taken'
+			if from < stop then left.join(from, stop: stop)
+		end 'own'
+		starts = left.starts.clone()
+		stops = left.stops.clone()
+	end 'subtract'
+end 'HeldSpans'
+
+// isHeldElement is whether entry i of f's debug list is a held element's.
+function isHeldElement(f ir.IrFunction, i Count) returns bool
+	return f.debugAt(i).kind == ir.DebugKind.debugHeld and f.debugAt(i).piece != ir.noPiece
+end 'isHeldElement'
+
+// paddedStarts is, by the offset where the code of a block starts past padding after the block laid out before it, where
+// that block's code ends.
+function paddedStarts(fn MirFunction, lay BlockLayout) returns table.IntMap with Count
+	var padded = table.IntMap.new() as table.IntMap with Count
+	var past = Option.none as Option with Count
+	for pos in 0 upto lay.order.count() 'blocks'
+		let b = lay.orderAt(pos) as Count
+		let first = fn.blockAt(b).first
+		if lay.codeEndAt(b) == notPlaced or first >= fn.blockAt(b).endAt then continue 'blocks'
+		let start = lay.codeAtAt(first)
+		if start == notPlaced then continue 'blocks'
+		if past.isSome() and start > past.clone().unwrap() then padded.insert(start, value: past.clone().unwrap())
+		past = Option.some(lay.codeEndAt(b))
+	end 'blocks'
+	return padded
+end 'paddedStarts'
+
+// rowsInOrder lists, by each item's binding among nodes, the items in the order they start.
+function rowsInOrder(bindings project.CountList, starts project.CountList, nodes Count) returns table.Csr
+	var order = project.CountList.create(0)
+	var scratch = project.CountList.create(0)
+	var tally = project.CountList.create(0)
+	orderByCount(order, counts: starts, moved: scratch, tally: tally)
+	var keys = project.CountList.create(0)
+	for i in order 'keys'
+		keys.push(table.itemAt(bindings, at: i))
+	end 'keys'
+	var rows = table.Csr.new()
+	rows.build(keys, targets: order, nodes: nodes)
+	return rows
+end 'rowsInOrder'
+
+// baseRegisters is, by entry of f's debug list that is a held buffer's address, the register one of its definitions names, and
+// noElement for every other entry.
+function baseRegisters(f ir.IrFunction) returns project.CountList
+	var registers = project.CountList.filled(f.debug.count(), value: noElement)
+	for i in 0 upto f.debug.count() 'definitions'
+		let entry = f.debugAt(i)
+		if not entry.holdsRegister() then continue 'definitions'
+		let base = f.debugAt(entry.binding)
+		if base.kind == ir.DebugKind.debugHeld and base.piece == ir.noPiece then table.setItemAt(registers, at: entry.binding, value: ir.regIndex(entry.reg) as Count)
+	end 'definitions'
+	return registers
+end 'baseRegisters'
+
+// pushHeld adds to records the element at offset over the code from start up to stop, or takes the last on to stop where it
+// is the same and goes on into it.
+function pushHeld(mutates records DebugHeldList, start Count, stop Count, offset Count, consumes base LocalFold, consumes element LocalFold)
+	let n = records.count()
+	if n > 0 'extends'
+		let last = try records.get(table.predecessor(n)) otherwise panic("backend: a held record past the list")
+		if last.stop == start and last.offset == offset and last.base.equals(base) and last.element.equals(element) 'same'
+			(try records.get(table.predecessor(n)) otherwise panic("backend: a held record past the list")).stop = stop
+			return
+		end 'same'
+	end 'extends'
+	records.push(DebugHeld.make(start, stop: stop, offset: offset, base: base, element: element))
+end 'pushHeld'

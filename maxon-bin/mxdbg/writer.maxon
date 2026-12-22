@@ -59,6 +59,15 @@ export type MxdbgWriter
 	var covBranchCols as Words
 	var covOwners as Words
 	var covFlags as Words
+	// held elements: the code each holds over, where its buffer's address is, its offset in the buffer and where its value is.
+	var heldStarts as Words
+	var heldEnds as Words
+	var heldBaseKinds as Words
+	var heldBaseValues as Figures
+	var heldOffsets as Words
+	var heldElementKinds as Words
+	var heldElementValues as Figures
+	var heldElementFlags as Words
 	// locals and types are the tables of the locals, the types and their fields (MxdbgLocalColumns, MxdbgTypeColumns).
 	var locals as MxdbgLocalColumns
 	var types as MxdbgTypeColumns
@@ -68,7 +77,7 @@ export type MxdbgWriter
 		nameOffs.push(0)
 		var nameLens = Words.create(0)
 		nameLens.push(0)
-		return MxdbgWriter{stringPool: ByteArray.create(0), interned: table.StringMap.new(), nameOffs: nameOffs, nameLens: nameLens, fileNames: Words.create(0), funcNames: Words.create(0), funcStarts: Words.create(0), funcEnds: Words.create(0), funcPrologues: Words.create(0), funcFrames: Words.create(0), funcParams: Words.create(0), funcDisplayNames: Words.create(0), funcOrigins: Words.create(0), lineOffsets: Words.create(0), lineFiles: Words.create(0), lineLines: Words.create(0), lineCols: Words.create(0), lineFlags: Words.create(0), siteNames: Words.create(0), siteParents: Words.create(0), siteFiles: Words.create(0), siteLines: Words.create(0), siteCols: Words.create(0), siteOrigins: Words.create(0), rangeStarts: Words.create(0), rangeEnds: Words.create(0), rangeSites: Words.create(0), figureNames: Words.create(0), figures: Figures.create(0), constWords: Figures.create(0), globalNames: Words.create(0), globalOffsets: Words.create(0), globalBytes: Words.create(0), imageBase: 0, covCodes: Words.create(0), covFiles: Words.create(0), covLines: Words.create(0), covCols: Words.create(0), covBranchLines: Words.create(0), covBranchCols: Words.create(0), covOwners: Words.create(0), covFlags: Words.create(0), locals: MxdbgLocalColumns.create(), types: MxdbgTypeColumns.create()}
+		return MxdbgWriter{stringPool: ByteArray.create(0), interned: table.StringMap.new(), nameOffs: nameOffs, nameLens: nameLens, fileNames: Words.create(0), funcNames: Words.create(0), funcStarts: Words.create(0), funcEnds: Words.create(0), funcPrologues: Words.create(0), funcFrames: Words.create(0), funcParams: Words.create(0), funcDisplayNames: Words.create(0), funcOrigins: Words.create(0), lineOffsets: Words.create(0), lineFiles: Words.create(0), lineLines: Words.create(0), lineCols: Words.create(0), lineFlags: Words.create(0), siteNames: Words.create(0), siteParents: Words.create(0), siteFiles: Words.create(0), siteLines: Words.create(0), siteCols: Words.create(0), siteOrigins: Words.create(0), rangeStarts: Words.create(0), rangeEnds: Words.create(0), rangeSites: Words.create(0), figureNames: Words.create(0), figures: Figures.create(0), constWords: Figures.create(0), globalNames: Words.create(0), globalOffsets: Words.create(0), globalBytes: Words.create(0), imageBase: 0, covCodes: Words.create(0), covFiles: Words.create(0), covLines: Words.create(0), covCols: Words.create(0), covBranchLines: Words.create(0), covBranchCols: Words.create(0), covOwners: Words.create(0), covFlags: Words.create(0), heldStarts: Words.create(0), heldEnds: Words.create(0), heldBaseKinds: Words.create(0), heldBaseValues: Figures.create(0), heldOffsets: Words.create(0), heldElementKinds: Words.create(0), heldElementValues: Figures.create(0), heldElementFlags: Words.create(0), locals: MxdbgLocalColumns.create(), types: MxdbgTypeColumns.create()}
 	end 'create'
 
 	// intern is the index of the name text: the empty one writes nothing to the pool.
@@ -128,6 +137,24 @@ export type MxdbgWriter
 		locals.localSites.push(site)
 		locals.localPieces.push(pieceOffset)
 	end 'addLocal'
+
+	// addHeld adds a held element of the function added last, whose code it holds over. The records are added in the order
+	// of where their code starts, which the reader searches them in.
+	export function addHeld(mutates self, codeStart MxdbgIndex, codeEnd MxdbgIndex, baseKind MxdbgLocKind, baseValue MxdbgRecordFigure, offset MxdbgIndex, elementKind MxdbgLocKind, elementValue MxdbgRecordFigure, elementFlags MxdbgIndex)
+		if funcNames.count() == 0 then panic("MxdbgWriter.addHeld: a held element was added before any function")
+		let f = table.predecessor(funcNames.count())
+		if codeStart < (try funcStarts.get(f) otherwise panic("funcStarts: index out of range")) or codeEnd > (try funcEnds.get(f) otherwise panic("funcEnds: index out of range")) 'outside'
+			panic("MxdbgWriter.addHeld: a held element over [{codeStart}, {codeEnd}) reaches outside the code of its function, {f}")
+		end 'outside'
+		heldStarts.push(codeStart)
+		heldEnds.push(codeEnd)
+		heldBaseKinds.push(mxdbgLocKindWord(baseKind))
+		heldBaseValues.push(baseValue)
+		heldOffsets.push(offset)
+		heldElementKinds.push(mxdbgLocKindWord(elementKind))
+		heldElementValues.push(elementValue)
+		heldElementFlags.push(elementFlags)
+	end 'addHeld'
 
 	// addType registers a type; its id is its place, which a field or a local names it by.
 	export function addType(mutates self, name String, kind MxdbgIndex, size MxdbgIndex, align MxdbgIndex, elementTypeId MxdbgIndex, flags MxdbgIndex)
@@ -242,7 +269,8 @@ export type MxdbgWriter
 		let typeTableOff = after(lineTableOff, stride: MxdbgLineEntrySize, count: lineOffsets.count())
 		let fieldTableOff = after(typeTableOff, stride: MxdbgTypeEntrySize, count: types.typeNames.count())
 		let localTableOff = after(fieldTableOff, stride: MxdbgFieldEntrySize, count: types.fieldNames.count())
-		let covTableOff = after(localTableOff, stride: MxdbgLocalEntrySize, count: locals.localNames.count())
+		let heldTableOff = after(localTableOff, stride: MxdbgLocalEntrySize, count: locals.localNames.count())
+		let covTableOff = after(heldTableOff, stride: MxdbgHeldEntrySize, count: heldStarts.count())
 		let inlineSiteTableOff = after(covTableOff, stride: MxdbgCovEntrySize, count: covCodes.count())
 		let inlineRangeTableOff = after(inlineSiteTableOff, stride: MxdbgInlineSiteEntrySize, count: siteNames.count())
 		let constTableOff = after(inlineRangeTableOff, stride: MxdbgInlineRangeEntrySize, count: rangeStarts.count())
@@ -266,6 +294,7 @@ export type MxdbgWriter
 		self.patchTable(buf, at: MxdbgOffTypeTableOff, offset: typeTableOff, count: types.typeNames.count())
 		self.patchTable(buf, at: MxdbgOffFieldTableOff, offset: fieldTableOff, count: types.fieldNames.count())
 		self.patchTable(buf, at: MxdbgOffLocalTableOff, offset: localTableOff, count: locals.localNames.count())
+		self.patchTable(buf, at: MxdbgOffHeldTableOff, offset: heldTableOff, count: heldStarts.count())
 		self.patchTable(buf, at: MxdbgOffCovTableOff, offset: covTableOff, count: covCodes.count())
 		self.patchTable(buf, at: MxdbgOffInlineSiteTableOff, offset: inlineSiteTableOff, count: siteNames.count())
 		self.patchTable(buf, at: MxdbgOffInlineRangeTableOff, offset: inlineRangeTableOff, count: rangeStarts.count())
@@ -304,6 +333,7 @@ export type MxdbgWriter
 		self.writeRecords(buf, stride: MxdbgLineEntrySize, count: lineOffsets.count(), names: Option.none, fields: [MxdbgLineCodeOffset, MxdbgLineFileId, MxdbgLineLine, MxdbgLineCol, MxdbgLineFlags], columns: [lineOffsets.clone(), lineFiles.clone(), lineLines.clone(), lineCols.clone(), lineFlags.clone()])
 		self.writeTypes(buf)
 		self.writeLocals(buf)
+		self.writeRecords(buf, stride: MxdbgHeldEntrySize, count: heldStarts.count(), names: Option.none, fields: [MxdbgHeldCodeStart, MxdbgHeldCodeEnd, MxdbgHeldBaseKind, MxdbgHeldBaseValue, MxdbgHeldOffset, MxdbgHeldElementKind, MxdbgHeldElementValue, MxdbgHeldElementFlags], columns: [heldStarts.clone(), heldEnds.clone(), heldBaseKinds.clone(), figureWords(heldBaseValues), heldOffsets.clone(), heldElementKinds.clone(), figureWords(heldElementValues), heldElementFlags.clone()])
 		self.writeRecords(buf, stride: MxdbgCovEntrySize, count: covCodes.count(), names: Option.none, fields: [MxdbgCovCodeOffset, MxdbgCovFileId, MxdbgCovLine, MxdbgCovCol, MxdbgCovBranchLine, MxdbgCovBranchCol, MxdbgCovOwnerNameOff, MxdbgCovOwnerNameLen, MxdbgCovFlags], columns: [covCodes.clone(), covFiles.clone(), covLines.clone(), covCols.clone(), covBranchLines.clone(), covBranchCols.clone(), remapped(covOwners, through: nameOffs), remapped(covOwners, through: nameLens), covFlags.clone()])
 		self.writeRecords(buf, stride: MxdbgInlineSiteEntrySize, count: siteNames.count(), names: Option.some(siteNames.clone()), fields: [MxdbgInlineSiteParent, MxdbgInlineSiteCallFileId, MxdbgInlineSiteCallLine, MxdbgInlineSiteCallCol, MxdbgInlineSiteOrigin], columns: [siteParents.clone(), siteFiles.clone(), siteLines.clone(), siteCols.clone(), siteOrigins.clone()])
 		self.writeRecords(buf, stride: MxdbgInlineRangeEntrySize, count: rangeStarts.count(), names: Option.none, fields: [MxdbgInlineRangeCodeStart, MxdbgInlineRangeCodeEnd, MxdbgInlineRangeSite], columns: [rangeStarts.clone(), rangeEnds.clone(), rangeSites.clone()])
@@ -379,7 +409,7 @@ export type MxdbgWriter
 				if locals.localStartAt(k) >= locals.localEndAt(k) or locals.localStartAt(k) < (try funcStarts.get(i) otherwise panic("funcStarts: index out of range")) or locals.localEndAt(k) > (try funcEnds.get(i) otherwise panic("funcEnds: index out of range")) 'outside'
 					panic("MxdbgWriter: local {k} holds over code that is empty or outside that of its function, {i}")
 				end 'outside'
-				match consumes mxdbgConstantLocalRefusal(k, kindWord: locals.localKindAt(k), flags: locals.localFlagAt(k), figure: mxdbgFigureWord(locals.localValueAt(k)), words: constWords.count()) 'data'
+				match consumes mxdbgConstantRefusal("local {k}", kindWord: locals.localKindAt(k), flags: locals.localFlagAt(k), figure: mxdbgFigureWord(locals.localValueAt(k)), words: constWords.count()) 'data'
 					some(reason) then panic("MxdbgWriter: {reason}")
 					none then break
 				end 'data'
@@ -406,6 +436,19 @@ export type MxdbgWriter
 			end 'fieldType'
 		end 'fields'
 	end 'requireLocalsAndTypes'
+
+	// requireHeld holds the held elements to what the reader holds them to.
+	function requireHeld()
+		var start = 0 as MxdbgIndex
+		for i in 0 upto heldStarts.count() 'held'
+			let words = MxdbgHeldWords.make(heldStarts.get(i), codeEnd: try heldEnds.get(i) otherwise panic("heldEnds: index out of range"), baseKind: try heldBaseKinds.get(i) otherwise panic("heldBaseKinds: index out of range"), offset: try heldOffsets.get(i) otherwise panic("heldOffsets: index out of range"), elementKind: try heldElementKinds.get(i) otherwise panic("heldElementKinds: index out of range"), elementValue: mxdbgFigureWord(try heldElementValues.get(i) otherwise panic("heldElementValues: index out of range")), elementFlags: try heldElementFlags.get(i) otherwise panic("heldElementFlags: index out of range"))
+			match consumes mxdbgHeldRefusal(i, held: words, startBefore: start, words: constWords.count()) 'record'
+				some(reason) then panic("MxdbgWriter: {reason}")
+				none then break
+			end 'record'
+			start = words.codeStart
+		end 'held'
+	end 'requireHeld'
 
 	// patchTable writes a section's offset and count into the header slots from at.
 	function patchTable(mutates buf ByteArray, at Count, offset Count, count Count)
@@ -437,6 +480,7 @@ export type MxdbgWriter
 			end 'noSuchFile'
 		end 'sites'
 		self.requireLocalsAndTypes()
+		self.requireHeld()
 		for i in 0 upto covFiles.count() 'points'
 			if covFiles.get(i) as Count >= fileNames.count() 'noSuchFile'
 				panic("MxdbgWriter: coverage point {i} is in file {covFiles.get(i)}, past the {fileNames.count()} files")

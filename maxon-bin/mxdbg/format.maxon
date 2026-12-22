@@ -5,8 +5,8 @@
 // run lines, locals, types, coverage, fields, and the sections lines, types, fields, locals, coverage.
 //
 // minimaxon writes this version's layout whole and fills the sections it describes (docs/COMPILER.md, "Debug info"): the header,
-// the files, the functions, the line table, the types and their fields, the locals, the inline sites and their code ranges,
-// the constant data, the globals and the layout figures, and a coverage build's points.
+// the files, the functions, the line table, the types and their fields, the locals, the held elements, the inline sites and
+// their code ranges, the constant data, the globals and the layout figures, and a coverage build's points.
 
 // MXDBG and three zero bytes, so that the header stays 4- and 8-byte aligned. A reader that does not see them refuses the file.
 let MxdbgMagicByte0 = 77 as Byte
@@ -92,7 +92,9 @@ let MxdbgOffCompilerOff = 152 as Count
 
 let MxdbgOffCompilerLen = 156 as Count
 
-let MxdbgHeaderSize = 160 as Count
+let MxdbgOffHeldTableOff = 160 as Count
+
+let MxdbgHeaderSize = 168 as Count
 
 // Every record that names itself starts with the slice of the string pool that holds its name: its offset, then its length.
 let MxdbgRecordNameOff = 0 as Count
@@ -110,6 +112,27 @@ let MxdbgTypeEntrySize = 36 as Count
 let MxdbgFieldEntrySize = 16 as Count
 
 let MxdbgLocalEntrySize = 40 as Count
+
+// A held element is a word of the program that something else holds over some code, so that the word in memory is not the
+// program's value there: the code, where the address of the buffer it is in is, the word's offset in the buffer, and where the
+// value is. The records are in the order of where their code starts, and none reaches past its function's code.
+let MxdbgHeldEntrySize = 32 as Count
+
+export let MxdbgHeldCodeStart = 0 as Count
+
+export let MxdbgHeldCodeEnd = 4 as Count
+
+let MxdbgHeldBaseKind = 8 as Count
+
+export let MxdbgHeldBaseValue = 12 as Count
+
+export let MxdbgHeldOffset = 16 as Count
+
+let MxdbgHeldElementKind = 20 as Count
+
+export let MxdbgHeldElementValue = 24 as Count
+
+let MxdbgHeldElementFlags = 28 as Count
 
 // A coverage point's record is the point whose counter has its index in the .mxcov image: the code of the first row that
 // carries its span (0 when none does), its place, the place of the branch it is an arm of (0 and 0 for a statement), the
@@ -467,18 +490,78 @@ export function mxdbgHoldsConstantWords(kindWord MxdbgIndex, flags MxdbgIndex) r
 	return kindWord == mxdbgLocKindWord(MxdbgLocKind.constant) and (flags and MxdbgLocalFlagConstantWords) != 0
 end 'mxdbgHoldsConstantWords'
 
-// mxdbgConstantLocalRefusal is why the local record at index i, of the kind word, the flags and the figure's word, names
-// constant data that a table of words constant words does not hold, or none.
-function mxdbgConstantLocalRefusal(i Count, kindWord MxdbgIndex, flags MxdbgIndex, figure MxdbgIndex, words Count) returns Option with String
+// mxdbgConstantRefusal is why the record that a reader calls record, of the kind word, the flags and the figure's word,
+// names constant data that a table of words constant words does not hold, or none.
+function mxdbgConstantRefusal(record String, kindWord MxdbgIndex, flags MxdbgIndex, figure MxdbgIndex, words Count) returns Option with String
 	let bytes = try words * MxdbgConstEntrySize otherwise panic("mxdbg: constant words past memory")
 	if mxdbgHoldsConstantWords(kindWord, flags: flags) and (figure as Count) + machineWordBytes > bytes 'word'
-		return Option.some("local {i} names a constant word past the constant table")
+		return Option.some("{record} names a constant word past the constant table")
 	end 'word'
 	if kindWord == mxdbgLocKindWord(MxdbgLocKind.constantAddress) and figure as Count >= bytes 'address'
-		return Option.some("local {i} names a constant address past the constant table")
+		return Option.some("{record} names a constant address past the constant table")
 	end 'address'
 	return Option.none
-end 'mxdbgConstantLocalRefusal'
+end 'mxdbgConstantRefusal'
+
+// mxdbgHeldBaseKindOf is the location kind of the address of a held element's buffer written as the word, or none for a word
+// that is none of those.
+function mxdbgHeldBaseKindOf(word MxdbgIndex) returns Option with MxdbgLocKind
+	return match consumes mxdbgLocKindOf(word) 'kind'
+		some(kind) gives match kind 'held'
+			stackSlot or
+			register or
+			optimizedOut gives Option.some(kind)
+			constant or
+			constantAddress gives Option.none
+		end 'held'
+		none gives Option.none
+	end 'kind'
+end 'mxdbgHeldBaseKindOf'
+
+// mxdbgHeldElementKindOf is the location kind of a held element's value written as the word, or none for a word that is none
+// of those.
+function mxdbgHeldElementKindOf(word MxdbgIndex) returns Option with MxdbgLocKind
+	return match consumes mxdbgLocKindOf(word) 'kind'
+		some(kind) gives match kind 'held'
+			stackSlot or
+			register or
+			constant or
+			optimizedOut gives Option.some(kind)
+			constantAddress gives Option.none
+		end 'held'
+		none gives Option.none
+	end 'kind'
+end 'mxdbgHeldElementKindOf'
+
+// MxdbgHeldWords is a held-element record as its words, which the reader and the writer hold to mxdbgHeldRefusal.
+type MxdbgHeldWords
+	var codeStart as MxdbgIndex
+	var codeEnd as MxdbgIndex
+	var baseKind as MxdbgIndex
+	var offset as MxdbgIndex
+	var elementKind as MxdbgIndex
+	var elementValue as MxdbgIndex
+	var elementFlags as MxdbgIndex
+
+	static function make(codeStart MxdbgIndex, codeEnd MxdbgIndex, baseKind MxdbgIndex, offset MxdbgIndex, elementKind MxdbgIndex, elementValue MxdbgIndex, elementFlags MxdbgIndex) returns MxdbgHeldWords
+		return MxdbgHeldWords{codeStart: codeStart, codeEnd: codeEnd, baseKind: baseKind, offset: offset, elementKind: elementKind, elementValue: elementValue, elementFlags: elementFlags}
+	end 'make'
+end 'MxdbgHeldWords'
+
+// mxdbgHeldRefusal is why the held-element record at index i, after records whose code starts no later than startBefore, is
+// invalid beside a table of words constant words, or none.
+function mxdbgHeldRefusal(i Count, held MxdbgHeldWords, startBefore MxdbgIndex, words Count) returns Option with String
+	let record = "held element {i}"
+	if held.codeStart >= held.codeEnd then return Option.some("{record} holds over no code")
+	if held.codeStart < startBefore then return Option.some("{record} starts before the one before it, and the records are in the order of the code")
+	if not mxdbgHeldBaseKindOf(held.baseKind).isSome() then return Option.some("{record} names location kind {held.baseKind} for the address of its buffer, which none is")
+	if (held.offset as Count) mod machineWordBytes != 0 then return Option.some("{record} has offset {held.offset}, which is not a multiple of {machineWordBytes}")
+	if not mxdbgHeldElementKindOf(held.elementKind).isSome() then return Option.some("{record} names location kind {held.elementKind} for its value, which none is")
+	if held.elementFlags != 0 and (held.elementFlags != MxdbgLocalFlagConstantWords or held.elementKind != mxdbgLocKindWord(MxdbgLocKind.constant)) 'flags'
+		return Option.some("{record} has flags {held.elementFlags} that its value cannot carry")
+	end 'flags'
+	return mxdbgConstantRefusal(record, kindWord: held.elementKind, flags: held.elementFlags, figure: held.elementValue, words: words)
+end 'mxdbgHeldRefusal'
 
 export let MxdbgLineCodeOffset = 0 as Count
 

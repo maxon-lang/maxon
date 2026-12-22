@@ -12,10 +12,17 @@
 //   segment that runs on every iteration before any way out, so the first iteration reads or writes it at that address
 //   anyway.
 // - A way out that is a failure would end the program, and the loop has none, so every way out writes the elements back.
+//
+// The memory of an element the loop writes is not current from its slot's first value to its write-back, so a build that
+// writes debug info holds each in the debug list (ir.DebugKind.debugHeld): the buffer's address, the element's offset in it
+// and its slot, released past the store that writes it back.
 
 // maxPromotedElements is the most elements one loop keeps in slots: a loop over more keeps them in memory, where its
 // accesses cost no more than the spills of so many registers.
 let maxPromotedElements = 32 as Count
+
+// maxElementOffset is how far into its buffer an element a slot keeps may be: what the debug info names a held element by.
+let maxElementOffset = 4294967295 as Count
 
 export type ElementSlots
 	// promoted is how many elements the pass kept in slots, over every function it was given.
@@ -35,12 +42,15 @@ export type ElementSlots
 	// By instruction of the loop: the element plus 1 it reads (an ElemAt) or writes (a StoreAt), or 0.
 	var accessOf as Array with Count
 	var accesses as Array with Count
+	// By element, the debug entry of its held word where the build writes debug info, and the buffer's address's.
+	var heldAt as Array with Count
+	var heldBase as Count
 	var params as ir.RegList
 	// noMoves marks no segment: no guard moved out of a loop here (mustRunSeg).
 	var noMoves as Array with Count
 
 	export static function new() returns ElementSlots
-		return ElementSlots{promoted: 0, editor: Editor.new(), index: Array.create(0), slot: Array.create(0), written: Array.create(0), readsFilled: Array.create(0), mustRun: Array.create(0), data: ir.noReg, shift: 0, preheader: 0, accessOf: Array.create(0), accesses: Array.create(0), params: ir.RegList.create(0), noMoves: Array.create(0)}
+		return ElementSlots{promoted: 0, editor: Editor.new(), index: Array.create(0), slot: Array.create(0), written: Array.create(0), readsFilled: Array.create(0), mustRun: Array.create(0), data: ir.noReg, shift: 0, preheader: 0, accessOf: Array.create(0), accesses: Array.create(0), heldAt: Array.create(0), heldBase: ir.noBinding, params: ir.RegList.create(0), noMoves: Array.create(0)}
 	end 'new'
 
 	// promote keeps the elements of the loops of f in slots where it may, and gives whether it did. f is in SSA form and
@@ -133,6 +143,7 @@ export type ElementSlots
 		end 'another'
 		let def = try analysis.flow.defs.instrAt(ir.regIndex(i)) as Count otherwise panic("opt: a constant with no definition")
 		let n = ir.constValue(f.instrAt(def))
+		if n < 0 or n > (maxElementOffset shr sh) as ir.Word then return false
 		var e = index.count()
 		for j in 0 upto index.count() 'known'
 			if index.get(j) == n 'same'
@@ -161,9 +172,13 @@ export type ElementSlots
 	function rewrite(mutates self, mutates f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts)
 		for i in 0 upto index.count() 'slots'
 			try slot.set(i, value: f.newSlot(ir.IrKind.kindScalar)) otherwise panic("slot: index out of range")
-			let v = self.elementAt(f, b: preheader, e: i, address: false)
-			editor.append(preheader, x: ir.newStoreSlot(try slot.get(i) otherwise panic("slot: index out of range"), src: v, borrow: false), span: ir.noSpan)
 		end 'slots'
+		if f.keepsSpans then self.holdElements(f)
+		for i in 0 upto index.count() 'reads'
+			let v = self.elementAt(f, b: preheader, e: i, address: false)
+			if i == 0 and f.keepsSpans then ir.holdIn(f, binding: heldBase, r: data, block: preheader, offset: editor.appendedEnd(f, b: preheader))
+			editor.append(preheader, x: ir.newStoreSlot(try slot.get(i) otherwise panic("slot: index out of range"), src: v, borrow: false), span: ir.noSpan)
+		end 'reads'
 		for a in 0 upto accesses.count() 'accesses'
 			let k = accesses.get(a)
 			let e = table.predecessor(try accessOf.get(k) otherwise panic("accessOf: index out of range"))
@@ -183,6 +198,21 @@ export type ElementSlots
 		promoted = sum(promoted, b: index.count())
 	end 'rewrite'
 
+	// holdElements adds to f's debug list the held words of the loop's buffer's address and of each element it writes,
+	// by its slot.
+	function holdElements(mutates self, mutates f ir.IrFunction)
+		heldBase = f.debug.count()
+		f.debug.push(ir.DebugEntry.held(ir.noBinding, piece: ir.noPiece, binding: ir.noBinding))
+		heldAt.clear()
+		for e in 0 upto index.count() 'elements'
+			heldAt.push(ir.noBinding)
+			if not (try written.get(e) otherwise panic("written: index out of range")) then continue 'elements'
+			let offset = try (index.get(e) shl shift) as Count otherwise panic("opt: an element before its buffer")
+			try heldAt.set(e, value: f.debug.count()) otherwise panic("heldAt: index out of range")
+			f.debug.push(ir.DebugEntry.held(try slot.get(e) otherwise panic("slot: index out of range"), piece: offset, binding: heldBase))
+		end 'elements'
+	end 'holdElements'
+
 	// writeBackOnExits sends each edge of block b's terminator that leaves loop l through a block of its own that stores
 	// every element the loop writes from its slot.
 	function writeBackOnExits(mutates self, mutates f ir.IrFunction, b Count, l Count, analysis Analysis, facts LoopFacts)
@@ -199,8 +229,10 @@ export type ElementSlots
 					let v = f.newReg(ir.IrKind.kindScalar)
 					editor.append(out, x: ir.newLoadSlot(v, slot: try slot.get(e) otherwise panic("slot: index out of range")), span: ir.noSpan)
 					editor.append(out, x: ir.newStoreAt(addr, src: v), span: ir.noSpan)
+					if f.keepsSpans then f.debug.push(ir.DebugEntry.release(table.itemAt(heldAt, at: e), block: out, offset: editor.appendedEnd(f, b: out)))
 				end 'written'
 			end 'elements'
+			if f.keepsSpans then f.debug.push(ir.DebugEntry.release(heldBase, block: out, offset: editor.appendedEnd(f, b: out)))
 			try editor.edges.out.set(i, value: ir.blockOf(out)) otherwise panic("SuccessorVisitor.out: an index past the end")
 			try editor.edges.argsCount.set(i, value: 0) otherwise panic("SuccessorVisitor.argsCount: an index past the end")
 			any = true

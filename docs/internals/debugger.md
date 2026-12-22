@@ -84,6 +84,12 @@ its entry. A local's word is read from the register or the frame slot its record
 sidecar's constant words. A known value that is an address (of a long String literal's bytes, of a constant's box) is a
 constant address, which is none of the program's: every value is read by `recordedBytes`, which serves a constant address from
 the sidecar's constant data and every other address from the program, and the value is rendered by its type.
+A loop that keeps an array's elements in registers has not written them to the buffer yet, so the sidecar's held elements
+records name the buffer's address and each word of it at the stopped code. The session builds that overlay once per thread
+view, from the frames its walk marks as stopped where their registers are (no call lies inside such a loop, so no other
+frame is in one), and `recordedBytes` reads a covered word from the register, the slot or the constant of its record and
+never from memory. A record that says the word is optimized out makes the element so; one that cannot tell the address of
+the buffer hides every word at its offset in every array, since the debugger cannot tell which array it was.
 The rendering is eager and bounded: an array shows its first 32 elements, a
 String the whole characters of its first 256 bytes, and a value 8 values below the one asked for that has parts of its own is marked `too-deep` and not
 opened, so a chain in the program's memory costs neither a deep recursion nor a large tree. A path (`print a.b.c`) is rendered
