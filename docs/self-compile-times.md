@@ -1194,6 +1194,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 08:14:55 | 72a06713 | A refused capture and a value a failure would drop say why their type cannot be dropped | 329470 | 5547 | 6231 | 6195 | 14511460 | 1322.3 | 1383.1 | eric-pc x64-windows | C2 +4.5% since 313895cd, Cached +15.0% since 42bc844c | 3957 | 88959 | 0.5 | 1.2 | 1.6 | 14725 | — |
 | 2026-12-22 08:16:29 | 145534ae | Keep uses of abandoned types and literal factories from adding errors | 329488 | 5557 | 6276 | 6209 | 14512420 | 1339.5 | 1397.8 | eric-pc x64-windows | C2 +4.8% since 313895cd, Cached +15.6% since 42bc844c | 3978 | 88959 | 1.9 | 1.3 | 2.2 | 14649 | — |
 | 2026-12-22 08:36:17 | e25a3e3d | A send after a service owner's shutdown names the whole rewrite, and maxon fix offers it as a choice | 329543 | 5566 | 6202 | 6238 | 14516196 | 1324.1 | 1380.7 | eric-pc x64-windows | C2 +5.2% since 313895cd, Cached +16.0% since 42bc844c | 3994 | 88959 | 1.9 | 1.8 | 0.7 | 14706 | — |
+| 2026-12-22 08:44:41 | d8af0971 | A test that fails with an error that owns heap frees it | 329543 | 5604 | 6208 | 6180 | 14515684 | 1325.6 | 1383.5 | eric-pc x64-windows | C2 +4.2% since 313895cd, Cached +15.4% since 42bc844c | 3971 | 88959 | 0.8 | 2.1 | 1.7 | 14632 | — |
 
 ## Accepted rises
 
@@ -1560,6 +1561,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 08:14:55 | 72a06713 | eric-pc x64-windows | 6 | 78136675 | 10760.8 | 12296 | 1149.2 | 2.022 | 2.19 | 1.86 | — | 58722936 | 2.027 |
 | 2026-12-22 08:16:29 | 145534ae | eric-pc x64-windows | 6 | 78136675 | 10760.8 | 12265 | 1149.2 | 2.022 | 2.11 | 1.86 | — | 58722936 | 2.027 |
 | 2026-12-22 08:36:17 | e25a3e3d | eric-pc x64-windows | 6 | 78136675 | 10764.7 | 12156 | 1149.3 | 2.022 | 2.04 | 1.84 | — | 58722936 | 2.027 |
+| 2026-12-22 08:44:41 | d8af0971 | eric-pc x64-windows | 6 | 78136675 | 10764.7 | 12390 | 1147.6 | 2.022 | 2.29 | 1.87 | — | 58722936 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
