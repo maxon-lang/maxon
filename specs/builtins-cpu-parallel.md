@@ -17,52 +17,24 @@ declares. This spec pins two QUERIES:
 | `__Builtins.cpuCount()` | how many logical CPUs the OS reports for this MACHINE, as an `int`, never below 1 |
 | `__Builtins.schedMaxActiveWorkers()` | the high-water mark of concurrently-active green-thread worker Ms this PROCESS has had, as an `int`, never below 1 |
 
-Both take no arguments. Their one caller in the repository is `tools/scripts/multicore-stress/alloc-torture.maxon`,
-the multi-core validation harness, which prints both so its driver can sweep the core-count clamp (`cpucount=`) and
-see that more than one core actually ran the work (`workers=`).
+Both take no arguments. The multicore stress harness reports the processor count as `cpucount=` and the
+number of worker machines the scheduler started as `workers=`. A worker counts even if it finds no work.
 
-They read as a pair and they are NOT the same kind of question:
+### When another worker starts
 
-- `cpuCount` asks the MACHINE how parallel a run COULD be. It is an OS call.
-- `schedMaxActiveWorkers` asks this compiler's own SCHEDULER how parallel a run WAS. It is a property of the
-  emitted runtime and reaches no OS.
+An `async` call queues a coroutine on the caller's strand. No worker can take it from that queue. When
+the caller parks in `await`, the next member becomes the strand holder. The scheduler puts that member
+in the processor's `runnext` slot and can wake a worker for an idle processor. On its last round a thief
+can take the runnable holder from that slot. The strand still runs one member at a time.
 
-### `schedMaxActiveWorkers` for an `async` program is 1 UNTIL ITS GREEN THREAD REACHES THE SCHEDULER
-
-⚖ **An `async` call creates a COROUTINE of the calling green thread**, which is never put on a run queue, so a
-coroutine never gives a worker M anything to take. A second machine comes from the system monitor, or from the
-program's own green thread asking to be put behind everyone:
-
-- **Preemption.** The monitor preempts a green thread that has held its processor for 10 ms and puts it on the
-  global queue behind every other runnable green thread (`sched-preempt.md`). It may resume on another OS thread.
-- **A retake.** A kernel call long enough for the monitor to retake its processor hands that processor to a new M
-  when no processor is idle and no M is looking for work (Go's `handoffp`, `sched-syscall-handoff.md`).
-- **An overdue timer.** The monitor starts a machine on an idle processor for a timer no running machine will fire
-  in time.
-- **A `Scheduler.yield()` with no sibling coroutine to run** puts the green thread on the global queue the way a
-  preemption does (`scheduler-yield.md`).
-
-Each of these counts in `Scheduler.counters()`. ⇒ **An `async`-only program that never yields alone and never
-parks on a timer or a child reads 1 exactly when the monitor's counters read 0**, and that conditional, not a bare
-`workers == 1` a descheduled run can break, is what the case below asserts.
-
-⛔ **IT IS NOT 1 IN EVERY PROGRAM.** A program that spawns services publishes real green threads to a processor's
-ring, wakes worker Ms and reads this intrinsic above 1. The cases below are programs that start no service and
-their subject is that half.
-
-⚠ **THE SYSTEM MONITOR IS NOT A WORKER M.** It reads per-machine state and hands a stuck processor on; it never
-RUNS a green thread and it never adopts a processor.
+The two-processor case below observes the worker started by this handoff. A program can also wake workers
+for service work, for a processor retaken from a blocking call or for an overdue timer. The monitor itself
+never runs a green thread and does not count as a worker.
 
 ### What the compiler answers for `alloc-torture.maxon`
 
-`tools/scripts/multicore-stress/alloc-torture.maxon` is the one program in the repository that calls both
-intrinsics. It prints `aggregate=205500`, `workers=1` and the host's `cpucount=`, and exits 42. The `aggregate=`
-row is the harness's own determinism signal.
-
-⛔ **`workers=1` IS NOT A CONSEQUENCE OF THE PROCESSOR COUNT.** The compiler defaults to the machine's count, so
-this program builds one processor per logical CPU. **The `workers=` row is 1 anyway**, because this program's work
-is `async` and an `async` frame is a coroutine of its caller, and because its run is too short for the monitor to
-preempt its green thread.
+`tools/scripts/multicore-stress/alloc-torture.maxon` queues its coroutines before awaiting their results.
+Its harness checks `aggregate=205500` and exit code 42 across processor counts. The worker count can vary.
 
 ### `cpuCount` returns the count of ACTIVE logical processors, ALL groups
 
@@ -352,7 +324,7 @@ end 'main'
 <!-- test: builtins-cpu-parallel.sched-max-active-workers-is-two-under-async-at-two-processors -->
 <!-- tier: stdlib -->
 <!-- procs: 2 -->
-**A COROUTINE'S START WAKES A WORKER M FOR AN IDLE PROCESSOR, AS GO'S `wakep` DOES, AND THE COUNTER SAYS SO.** A
+**The handoff at `await` wakes a worker for an idle processor, as Go's `wakep` does.** A
 program that starts two coroutines, runs them and awaits them reads two concurrently-active worker Ms at two
 processors: the ready of the first coroutine finds the second processor idle and starts a machine for it, and the
 counter is the high-water mark of machines started, so the start counts whether or not that machine ever finds work.

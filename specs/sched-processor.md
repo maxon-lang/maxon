@@ -29,28 +29,21 @@ machine does not occupy a processor, and a processor can sit idle with no machin
 ⚠ **A MACHINE BUSY INSIDE A BLOCKING KERNEL CALL IS THE OTHER HALF**, and `sched-syscall-handoff.md` owns it: the
 monitor retakes its processor and hands it to another machine, or parks it on the same idle-P list.
 
-### Everything `async` creates runs on one machine at a time — and `spawn` is what makes a second worth starting
+### A strand runs on one machine at a time
 
-⚖ **AN `async f(…)` CALL DOES NOT CREATE A GREEN THREAD.** It creates a COROUTINE of the green thread that called
-it, which joins that green thread's strand and runs only on the machine holding the strand: `sched-runqueue.md` is
-where that is stated in full. **A coroutine is never a token on a run queue**, so an `async`-only program publishes
-one token, `main`'s, and a program whose only green thread is `main` needs a second M only when the system monitor
-steps in: a preemption, a retake from a kernel call, or an overdue timer (`builtins-cpu-parallel.md` pins that
-exactly).
+An `async` call creates a coroutine on the caller's strand. While the caller holds the strand, the coroutine
+waits in the strand's private queue. When the caller parks in `await`, it hands the strand to the next member.
+Making that member runnable can wake a worker on an idle processor (`builtins-cpu-parallel.md`). That worker
+can steal the new holder from the first processor's `runnext` slot (`sched-runqueue.md`). The strand can
+change machines at a handoff, and only its holder runs program code.
 
-⛔ **THAT IS A STATEMENT ABOUT `async`, NOT ABOUT THE PROCESS.** **`spawn` creates real green threads**, which is
-exactly what a ring, a steal and a worker loop schedule, and **the default is the machine's processor count**
-(`sched-default-procs.md`). An ordinary build therefore has one P per processor, and whether a second M starts is
-decided by the WORK and an idle processor: a service program runs on several, and an `async`-only program
-publishes no coroutine to one.
+A service started by `spawn` has independent work that can run in parallel with the caller's strand.
 
 ⭐ `tools/scripts/multicore-stress/pin-matrix.sh` drives the `multicore-stress` programs across
 `MAXON_MAX_PROCS ∈ {1, 2, 7, 12}` and at the default.
 
-⛔ **A SPEC CASE SETS THE KNOB WITH A MARKER.** `<!-- procs: N -->` sets it (`sched-default-procs.md` owns the
-marker), and a case that carries NO marker runs at the machine's count. A case without a `procs:` marker makes a
-claim about its SUBJECT: it measures a coroutine, and an `async` coroutine is published to its owner green thread's
-own queue and is never stolen, so its answer cannot depend on how many processors exist.
+A spec case sets the processor count with `<!-- procs: N -->`. Without that marker the program inherits
+the runner's environment and uses the available processor count by default (`sched-default-procs.md`).
 
 ### The running green thread and the system stack belong to the M
 
@@ -67,9 +60,9 @@ the thread that is EXECUTING:
 
 ### A started coroutine is PUBLISHED LAST, and that ordering is load-bearing
 
-An async call writes its arguments into the coroutine and only then queues it. A coroutine queued before its
-arguments exist could be run by a machine while the caller is still storing them, and the callee would read the
-allocator's zeros: a wrong sum, not a crash. Publishing last removes that window rather than narrowing it.
+An async call writes all its arguments into the coroutine before `asyncStart` queues it on the caller's strand.
+The coroutine becomes runnable when it receives the strand. Even if another machine takes it at that handoff,
+it must see every argument the caller stored.
 
 ## Tests
 

@@ -1,0 +1,104 @@
+// A coroutine waits in the strand FIFO until its caller parks. Hold the caller's processor at that park so another
+// processor gets the first chance to take the new strand holder from runnext. With one processor the caller's
+// machine runs the child itself.
+// with: runtime/threads
+//> the coroutine ran once with the strand and gave main its result
+
+let childResult = 73 as Count
+
+let liveRootOffset = 0 as Count
+
+let liveChildOffset = 8 as Count
+
+let childMachineOffset = 16 as Count
+
+let liveRunsOffset = 24 as Count
+
+let liveThiefReadyOffset = 32 as Count
+
+let liveChildQueuedOffset = 40 as Count
+
+let liveProbedOffset = 48 as Count
+
+let liveRecordBytes = 56 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let state = keep(liveRecordBytes)
+	let root = greenCurrent()
+	let owner = __Raw.threadContext()
+	let child = asyncNew(__Raw.codeAddress("liveChild"))
+	greenSetArgument(child, index: 0, value: state)
+	__Raw.storeWord(state, offset: liveRootOffset, value: root)
+	__Raw.storeWord(state, offset: liveChildOffset, value: child)
+	let steals = procCount(scheduler) > 1
+	if steals 'twoMachines'
+		let thief = startTestThread(scheduler, code: __Raw.codeAddress("liveThief"), argument: state)
+		if thief == owner then panic("the thief started on main's machine")
+		notesleep(state, offset: liveThiefReadyOffset)
+	end 'twoMachines' else 'alone'
+		__Raw.storeRelease(state, offset: childMachineOffset, value: owner)
+	end 'alone'
+	asyncStart(child)
+	if steals 'probe'
+		notewakeup(state, offset: liveChildQueuedOffset)
+		notesleep(state, offset: liveProbedOffset)
+	end 'probe'
+	if not runqEmpty(__Raw.loadWord(owner, offset: contextProcOffset)) then panic("the child entered the run queue before main awaited it")
+	if __Raw.loadWord(root, offset: greenStrandHolderOffset) != root then panic("main lost its strand before awaiting")
+	let result = asyncAwait(child)
+	if result != childResult then panic("main did not receive the coroutine's result")
+	if __Raw.loadWord(root, offset: greenStrandHolderOffset) != root then panic("main resumed without its strand")
+	if __Raw.loadAcquire(state, offset: liveRunsOffset) != 1 then panic("the coroutine did not run exactly once")
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	write(standardOutputStream, text: "the coroutine ran once with the strand and gave main its result\n")
+	return 0
+end 'main'
+
+function liveThief(context Count) returns Count
+	let scheduler = schedulerOf(context)
+	let state = testThreadArgument(context)
+	__Raw.storeWord(context, offset: contextHashOffset, value: noBox)
+	let root = __Raw.loadWord(state, offset: liveRootOffset)
+	let child = __Raw.loadWord(state, offset: liveChildOffset)
+	__Raw.storeRelease(state, offset: childMachineOffset, value: context)
+	setThreadIdentity(context)
+	lock(scheduler, offset: schedLockOffset)
+	let proc = idleProcGet(scheduler)
+	unlock(scheduler, offset: schedLockOffset)
+	if proc == noProc then panic("no idle processor for the thief")
+	acquireProc(context, proc: proc)
+	markSpinning(context, scheduler: scheduler)
+	notewakeup(state, offset: liveThiefReadyOffset)
+	notesleep(state, offset: liveChildQueuedOffset)
+	if stealWork(context, proc: proc) != noGreen then panic("the live thief took a coroutine before main awaited it")
+	if procSum(scheduler, offset: procStealsOffset) != 0 then panic("the scheduler counted a steal before the release")
+	// Main reports its park under this lock before its processor can take the child back.
+	lock(scheduler, offset: schedHoldLockOffset)
+	notewakeup(state, offset: liveProbedOffset)
+	while __Raw.loadAcquire(root, offset: greenStatusOffset) != greenWaiting 'park'
+		__Raw.spinPause()
+	end 'park'
+	let stolen = stealWork(context, proc: proc)
+	unlock(scheduler, offset: schedHoldLockOffset)
+	if stolen != child then panic("the live thief did not take the coroutine published by main's await")
+	if procSum(scheduler, offset: procStealsOffset) != 1 then panic("main's await did not lead to one steal")
+	stopSpinning(context, scheduler: scheduler)
+	execute(context, entry: stolen, inherit: false)
+	scheduleLoop(context)
+	panic("the thief's scheduler returned")
+end 'liveThief'
+
+function liveChild(g Count) returns Count
+	let state = greenArgument(g, index: 0)
+	let root = __Raw.loadWord(state, offset: liveRootOffset)
+	let machine = __Raw.loadAcquire(state, offset: childMachineOffset)
+	if __Raw.threadContext() != machine then panic("the coroutine ran on the wrong machine")
+	if __Raw.loadAcquire(root, offset: greenStatusOffset) != greenWaiting then panic("main ran beside the coroutine")
+	if __Raw.loadWord(root, offset: greenStrandHolderOffset) != g then panic("the coroutine ran without its strand")
+	if __Raw.atomicAdd(state, offset: liveRunsOffset, value: 1) != 0 then panic("the coroutine ran twice")
+	return childResult
+end 'liveChild'
+
+// unsupported-targets: wasm32-wasi

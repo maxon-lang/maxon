@@ -9,27 +9,19 @@ category: system
 
 ## Documentation
 
-⚖ **AN `async f(…)` CALL DOES NOT CREATE A GREEN THREAD.** *"async is not supposed to create a new green thread. It
-allows a function to yield the current green thread while waiting for a blocking operation."* What it creates is a
-**COROUTINE** of the green thread that called it, and the whole of the scheduler a Maxon program can reach follows
-from that one sentence:
+An `async` call starts a coroutine on its caller's strand. The runtime represents the root and each
+coroutine as green threads. A coroutine that starts another coroutine shares the same strand with it.
+A service started by `spawn` can run independently of the caller.
 
-| | |
-|---|---|
-| **a coroutine** | what `async f(…)` creates. It is OWNED by one green thread, joins that green thread's STRAND, and runs only on the machine holding the strand. A coroutine started by a coroutine belongs to the SAME green thread, so the relation is transitive and every coroutine `async` ever creates, at any nesting, has exactly one owner. |
-| **a green thread** | a unit the P/M scheduler may hand to any OS thread. `main` is one, and **`spawn` is the producer of every other** (a spawned SERVICE is a green thread). A green thread's owner is ITSELF, which is what closes the chain above. |
+**Only one member of a strand executes program code at a time, regardless of the worker count.**
+The strand can move between machines. Every reference-count change of a box happens on the machine running that box's
+strand, one machine at a time, and sees every write the previous machine made.
 
-⇒ **only one green thread can hold references to a box at a time, and that is a language guarantee rather than a
-thread count.** A strand runs on at most one machine at a time, and it moves between machines only as its owner's
-token. So every reference-count change of a box happens on the machine running that box's strand, one machine at a
-time, and sees every write the previous machine made.
-
-**The strand queue** is a FIFO on the owning green thread, holding whichever members of the strand are runnable. A
-run queue never holds a member: it holds the strand's OWNER as a token, and the machine that pops the token becomes
-the strand's one executor and runs members off the strand queue until it is empty. A readied coroutine joins the
-back and a readied owner the FRONT, so a strand runs its owner first when the owner is ready. Whoever completes a
-wait readies the waiter onto the queue: another machine firing a timer, answering a reply, or draining the poller
-for a finished pipe read. No other strand's traffic, and none of the scheduler's, meets the strand's own lock.
+**The strand queue** is a private FIFO on the owning green thread. A newly started coroutine joins its tail,
+as does a member that wakes from a wait and finds the strand held. When the holder yields, parks or finishes,
+it passes the strand to the first waiting member. The scheduler can then run that member on another machine.
+Work stealing takes entries from a processor's run queue. Members still waiting in the strand FIFO are outside
+that queue.
 
 **A yield goes to the TAIL**, which is the whole content of *"let someone else have a turn"*. The other choice lets
 a thousand yields from one green thread leave a sibling that has never run still unrun, and the tail is what
@@ -37,26 +29,19 @@ refuses it.
 
 ### The green-thread run-queue hierarchy — and every green-thread program reaches it
 
-The run queue is Go's three tiers. What they schedule is strand TOKENS: a green thread standing for itself and
-every coroutine it owns. Every green-thread program reaches them with `main`'s own token. `async` never adds a
-token; a `spawn` does, so a program that spawns services puts many through all three:
+The scheduler uses Go's local run queues, global run queue and work stealing. Every green-thread program
+reaches them with `main`'s first runnable entry. An `async` call adds a coroutine to its existing strand. A
+`spawn` introduces an independent service whose runnable work can be scheduled alongside that strand:
 
 | Tier | What it is |
 |---|---|
-| **the per-P ring** | a fixed ring of slots on the processor, which the owning machine pushes to and takes from, and which any thief takes from the head by compare-and-swap |
+| **the per-P run queue** | a fixed ring and a `runnext` slot on the processor. The owning machine uses both. A thief takes from the head of the ring by compare-and-swap and can take `runnext` on its last stealing round |
 | **the global queue** | a FIFO under the scheduler's lock |
 | **stealing** | rounds that visit every other active processor once from a random start, grabbing HALF a victim's ring into the thief's own |
 
-⛔ **A SECOND MACHINE IS STARTED BY A PUBLISHED TOKEN AND AN IDLE PROCESSOR TO RUN IT ON.** A worker is started when
-a token is published: a `spawn`, or a strand readied while no machine held it. An `async`-only program has one
-token, `main`'s: its coroutines are readied onto `main`'s strand, and the machine that fires a timer or reaps a
-child for a strand runs that strand's token itself and then pays the wake the ready owed, as Go's `wakep` does,
-which starts a machine only on an idle processor. So a program whose only green thread is `main` keeps one M at one
-processor, and above one it may reach a second that has only `main`'s token to run.
-
-⭐ **A `spawn` IS WHAT ADDS TOKENS** (`specs/services.md`). It publishes the new green thread's token to a
-processor's ring, which is exactly what a ring, a steal and a worker loop are for, so the cases at the END of this
-file, which run services, are where the tiers carry more than `main`'s one token.
+Publishing work can wake a machine for an idle processor. A strand handoff can publish its new holder in
+`runnext`, and a thief can take that entry and run the strand on another machine. Runnable service work adds
+independent entries that can fill the ring and execute in parallel, as in the service cases below.
 
 ### A dropped coroutine in the queue is skipped, not run
 
@@ -348,19 +333,10 @@ pingpong-done
 ```
 
 <!-- test: sched-runqueue.a-yield-hands-the-processor-to-a-never-run-sibling -->
-**THE TAIL, AND THE ARM THAT DOES NOT DECIDE IT.** A yield parks the yielder and the strand runner places
-it: behind whatever its strand already has runnable, or — with nothing else runnable — at the back of its
-strand queue with the strand's token on the GLOBAL queue (`a-yield-goes-behind-the-global-queue`).
-`yielder` yields a thousand times while `sibling` has never run, and this case pins the half of that which
-decides whether `sibling` ever gets a turn:
-
-• **the TAIL** — a yielder placed at the strand queue's FRONT would be handed straight back on the next
-  pop, a thousand times over, and a sibling that had never run would still be unrun. It is the tail that
-  lets `sibling` in.
-• **not the arm** — both arms append the yielder behind `sibling`; the arm decides only whether the strand
-  also goes behind the global queue, which nothing in this program can see.
-
-It reads the order of two lines: `sibling` prints before the yielder finishes.
+A yield with a waiting strand member appends the yielder to the private FIFO and publishes the new holder
+on the global run queue. The FIFO order gives `sibling` a turn before `yielder` finishes a thousand yields.
+The order between work in the processor's run queue and a lone yielder is covered by
+`a-yield-goes-behind-the-global-queue`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 function yielder() returns Integer
@@ -537,7 +513,7 @@ stack and **0** when the drop renounces it.
 
 ⛔⛔ **THE `Scheduler.yield()` AT THE TOP OF THE MEASURED LOOP IS A SYNCHRONISATION POINT, NOT A PAUSE — WITHOUT
 IT THIS NUMBER RACES THE RECLAIM AND VARIES BY LANE.** The renounced sleeper is readied onto MAIN's strand
-queue, and a coroutine is never stolen off a strand (the case above pins exactly that), so a yield puts `main`
+queue. Only a strand handoff can take it from there, so a yield puts `main`
 BEHIND it in one FIFO and the thread has run to completion by the time `main` is scheduled again. That is what
 makes the free list's contents a FACT at every spawn below rather than a question about when a machine got
 round to it. Without it the reading differs by lane, because the spawns and the reclaims interleave
@@ -669,19 +645,16 @@ total=1000 stillParked=1000 bounded=true
 0
 ```
 
-<!-- test: sched-runqueue.no-coroutine-is-ever-stolen -->
-**THE STEAL COUNTER, AND WHAT IT READS BY CONSTRUCTION.** `Scheduler.counters().steals` sums
-every processor's steal counter, so it is the only way a Maxon program can
-observe that work stealing happened at all. A coroutine is never a token on a run queue — it waits on its
-green thread's strand queue, which only the machine holding the strand reads — so **no coroutine is ever
-stolen at any processor count**. The one token this program publishes to a ring is `main`'s, at bring-up,
-before the system monitor could have started a second machine; after that `main` never parks, and a
-preemption puts it on the global queue, which a machine takes from without stealing. So this reads 0
-everywhere, not just at the one processor a spec case gets.
+<!-- test: sched-runqueue.a-coroutine-waiting-on-the-strand-cannot-be-stolen -->
+<!-- procs: 2 -->
+`Scheduler.counters().steals` sums successful steals across processors. At startup `main` enters its first
+processor's `runnext` without waking a worker. Preemption puts `main` on the global queue and leaves it
+holding the strand. `async` puts `work` in the private strand FIFO, so the count is exactly zero while
+`main` still holds the strand, even with a second processor available.
 
-⚠ **WHAT THE CASE PINS IS THE QUERY.** The builtin and the per-P
-counters it reads all answer. `multicore-stress/pin-matrix.sh`, which can raise
-`MAXON_MAX_PROCS`, is where the zero becomes a measurement of the pin.
+The sample comes before `await`. When `main` parks, it hands the strand to `work` and publishes it in
+`runnext`. Another processor may legitimately steal that runnable entry. The awaited value checks that
+the coroutine completes after the handoff.
 ```maxon
 function work(v Integer) returns Integer
 	return v
@@ -689,8 +662,9 @@ end 'work'
 
 function main() returns ExitCode
 	let p = async work(5)
+	let steals = Scheduler.counters().steals
 	let r = await p
-	print("r={r} steals={Scheduler.counters().steals}")
+	print("r={r} steals={steals}")
 	return 0
 end 'main'
 
@@ -717,12 +691,10 @@ strand queue, resume slot and holder word. A ready lost there hangs the round. A
 two machines at once, gives a wrong total. The answer is fixed: every round adds `r`, the spinner's sum and
 1, and every poke is counted once.
 
-✅ **IT IS A CONTROL: ANY SOUND STRAND PROTOCOL PASSES IT, AND IT HOLDS THIS ONE TO ITS ANSWERS.** A strand
-that has coroutines guards its queue with a lock of its own. A readier pushes and then claims the holder
-word by compare-and-swap under that lock. The releaser takes no lock: it finds the queue empty, frees the
-holder with an atomic add, and re-reads the queue head with an acquire load, claiming the strand back if a
-member arrived. A yielder is placed under the strand lock, and takes the scheduler's lock only to put the
-strand's token on the global queue (`queueGlobal`). `a-timer-readies-a-coroutine-while-its-sibling-runs-at-one-processor` is its twin at one
+The strand lock protects both the FIFO and the holder. A member that resumes from a wait claims a free
+strand or joins the FIFO. A release picks the next holder under that lock and readies it after unlocking.
+A yield appends the yielder while choosing the next holder, then publishes that holder to the global run
+queue. `a-timer-readies-a-coroutine-while-its-sibling-runs-at-one-processor` exercises the same handoff at one
 processor.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1222,8 +1194,8 @@ A yield that hands off to nobody at all — one that asks only about its owner's
 so it runs ahead of it, which the global queue's tail never does. **Under the last two sabotages every other case in this file stays GREEN, `a-yield-hands-the-processor-to-a-never-run-sibling`
 included**: that one discriminates the FRONT of a queue from its TAIL, which a single FIFO can express,
 and is blind to RING-versus-GLOBAL, which only a green thread has two tiers to have. The publish this case
-guards is the strand's publish of its token when a yielder's strand has nothing else
-runnable (`strandYield`, which puts the token on the global queue through `queueGlobal`).
+guards is the yielder's publication to the global queue when its strand has no other member ready to run
+(`greenYield` and `queueGlobal`).
 
 ⚠ **EACH SPAWNEE'S HANDLE IS DROPPED BEFORE IT HAS RUN, AND THAT IS THE POINT AT WHICH IT IS STILL QUEUED.**
 A drop closes the mailbox, and a closed mailbox DRAINS what is already in it — so the message survives
@@ -1384,19 +1356,10 @@ latestPos=1 kickedPos=2 yPos=3
 
 <!-- test: sched-runqueue.nothing-is-stolen-on-one-processor -->
 <!-- procs: 1 -->
-**THE STEAL COUNTER, AND THE ONE ANSWER A SPEC CAN PIN — the SERVICE twin of
-`no-coroutine-is-ever-stolen` above, and the reason the two are different cases.** That one reads 0
-because a coroutine is never a token on a run queue, and the one token its program publishes, `main`'s,
-never has a second machine to take it. This one reads 0 for the opposite reason: twelve services and twelve
-hundred messages DO fill a ring and the steal rounds ARE reached — there is simply nobody to steal from at
-one processor. That is what makes the `steals > 0` reading in `multicore-stress/pin-matrix.sh` a
-measurement rather than a number that is always there.
-
-⭐ **AT TWELVE PROCESSORS IT GOES RED AND ITS TWIN STAYS GREEN — which is the whole reason these are two
-cases.** Run at twelve processors, so that there IS somebody to steal from, this case reads
-`done=1200 steals=1062` or thereabouts — while `no-coroutine-is-ever-stolen` above **passes unchanged**,
-because a coroutine is never a token a thief can take, at any processor count. One change, two opposite
-answers, each the one its case claims.
+The service case reads the steal counter after all twelve services answer. Runnable service work goes
+on the processor's run queue. With one processor, a steal round has no other run queue to take work from.
+The coroutine case samples the counter while work is still in its private strand FIFO. The multicore
+stress matrix exercises successful steals of published service work.
 
 ⛔⛔ **THE TALLY IS IN `self` AND NOT IN A MODULE-LEVEL `var`, WHICH `green-thread-globals.md` REFUSES.**
 `done = done + 1` on a module-level word inside `Work.go` would be a load, an add and a store on a word twelve
@@ -1408,10 +1371,6 @@ arrives only after the 100 `go`s queued ahead of it, so the awaits ARE the drain
 up and print a short number that looked like a lost message, while here a lost message shows as a short sum
 and nothing else can produce one.
 
-⚠ **AND IT CARRIES `<!-- procs: 1 -->`, WHICH ITS NAME IMPLIES.**
-`steals=0` is a claim about ONE processor and is false at any other count — at twelve it reads
-`steals=1062`. The `done=1200` half is processor-independent; the `steals=0` half is not, and
-pinning the count is what keeps it the assertion its name makes.
 ```maxon
 typealias WorkHandleArray = Array with Work.owner
 
