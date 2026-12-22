@@ -1248,6 +1248,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 16:59:45 | 4b3d7bd3 | The test of the freed-read plants fails on Windows, whose fault outside the program is no panic | 342645 | 5678 | 6556 | 6511 | 15273060 | 1376.9 | 1437.6 | eric-pc x64-windows | C2 +6.3% since 313895cd, Cached +16.9% since 42bc844c, Lint +56.9% since b297a20e | 4157 | 89738 | 1.4 | 0.4 | 1.8 | 23637 | — |
 | 2026-12-22 17:04:14 | 912f8848 | A compiler that dies on one program of the corpus ended the whole run | 343518 | 5793 | 6498 | 6508 | 15310052 | 1387.3 | 1451.2 | eric-pc x64-windows | C2 +6.0% since 313895cd, Cached +17.3% since 42bc844c, Lint +57.8% since b297a20e | 4179 | 89738 | 0.9 | 1.4 | 1.2 | 23816 | — |
 | 2026-12-22 17:13:39 | a7370afc | check --tests checks again only what its files of tests can change | 343946 | 5762 | 6517 | 6503 | 15324516 | 1392.6 | 1454.8 | eric-pc x64-windows | C2 +5.9% since 313895cd, Cached +18.1% since 42bc844c, Lint +2.8% since b297a20e | 4212 | 89738 | 1.1 | 1.2 | 2.4 | 15530 | — |
+| 2026-12-22 17:26:39 | d9da7852 | Generic code widens a value by its caller's conformance, and a table's name says which part each table is of | 344038 | 5718 | 6591 | 6530 | 15327012 | 1395.4 | 1457.0 | eric-pc x64-windows | C2 +6.3% since 313895cd, Cached +16.6% since 42bc844c, Lint +2.3% since b297a20e | 4161 | 89738 | 0.8 | 0.8 | 0.6 | 15468 | — |
 
 ## Accepted rises
 
@@ -1668,6 +1669,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 16:59:45 | 4b3d7bd3 | eric-pc x64-windows | 6 | 76811911 | 10830.2 | 12531 | 1147.2 | 2.023 | 2.13 | 1.85 | — | 56602964 | 2.029 |
 | 2026-12-22 17:04:14 | 912f8848 | eric-pc x64-windows | 6 | 76811972 | 10830.2 | 12718 | 1153.6 | 2.023 | 2.09 | 1.85 | — | 56602996 | 2.029 |
 | 2026-12-22 17:13:39 | a7370afc | eric-pc x64-windows | 6 | 76900350 | 10833.1 | 12781 | 1150.0 | 2.023 | 1.77 | 1.79 | — | 56675011 | 2.029 |
+| 2026-12-22 17:26:39 | d9da7852 | eric-pc x64-windows | 6 | 76920274 | 10834.3 | 12468 | 1157.3 | 2.023 | 2.16 | 1.86 | — | 56684732 | 2.029 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
