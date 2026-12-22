@@ -369,7 +369,8 @@ export type Definitions
 		for i in 0 upto f.debug.count() 'entries'
 			next.push(noDefinition)
 			if (f.debugAt(i).kind != DebugKind.debugValue and not f.debugAt(i).awaiting and not f.debugAt(i).endsScopes()) or f.debugAt(i).block == noAnchor then continue 'entries'
-			let place = placeIn(firstPlace, block: f.debugAt(i).block, offset: f.debugAt(i).offset)
+			let offset = f.debugAt(i).offset if f.debugAt(i).edge == noAnchor else ownCount(f, b: f.debugAt(i).block)
+			let place = placeIn(firstPlace, block: f.debugAt(i).block, offset: offset)
 			table.setItemAt(next, at: i, value: table.itemAt(head, at: place))
 			table.setItemAt(head, at: place, value: i)
 		end 'entries'
@@ -448,9 +449,11 @@ export type AnchorMoves
 	var keys as Array with Count
 	var order as Array with Count
 	var taken as Array with bool
+	// By old block: whether the pass drops the jump that ends it (dropJump).
+	var jumpDropped as Array with bool
 
 	export static function new() returns AnchorMoves
-		return AnchorMoves{oldFirst: Array.create(0), laidAs: Array.create(0), firstPlace: Array.create(0), toBlock: Array.create(0), toOffset: Array.create(0), entries: 0, rankBase: Array.create(0), ranks: 0, lastRank: Array.create(0), movedAt: Array.create(0), keys: Array.create(0), order: Array.create(0), taken: Array.create(0)}
+		return AnchorMoves{oldFirst: Array.create(0), laidAs: Array.create(0), firstPlace: Array.create(0), toBlock: Array.create(0), toOffset: Array.create(0), entries: 0, rankBase: Array.create(0), ranks: 0, lastRank: Array.create(0), movedAt: Array.create(0), keys: Array.create(0), order: Array.create(0), taken: Array.create(0), jumpDropped: Array.create(0)}
 	end 'new'
 
 	// begin readies the moves of f's blocks and debug entries as they are, each place unreached.
@@ -474,8 +477,15 @@ export type AnchorMoves
 			toOffset.push(0)
 		end 'places'
 		table.resetCounts(rankBase, n: f.blocks.count())
+		resetFlags(jumpDropped, n: f.blocks.count())
 		ranks = 0
 	end 'begin'
+
+	// dropJump says that the pass lays the block that the jump of the old block b enters right behind what b holds, so what
+	// happens on the jump's edge happens where b's instructions end.
+	export function dropJump(mutates self, b Count)
+		table.setItemAt(jumpDropped, at: b, value: true)
+	end 'dropJump'
 
 	// reach says that what the pass lays for the instruction at offset of the old block b starts at offset to of block.
 	export function reach(mutates self, b Count, offset Count, block Count, to Count)
@@ -524,7 +534,17 @@ export type AnchorMoves
 		for i in 0 upto entries 'entries'
 			if i >= f.debug.count() then panic("ir: an anchor past the debug list")
 			if not f.debugAt(i).anchored() or f.debugAt(i).block == noAnchor then continue 'entries'
-			let rank = try table.itemAt(rankBase, at: f.debugAt(i).block) + f.debugAt(i).offset otherwise panic("ir: an anchor past memory")
+			// Of one place, what happened on a jump that goes comes after the rest.
+			var offJump = 0 as Count
+			let old = f.debugAt(i).block
+			if f.debugAt(i).edge != noAnchor and table.itemAt(jumpDropped, at: old) 'offJump'
+				var entry = f.debugAt(i).clone()
+				entry.edge = noAnchor
+				entry.offset = try self.endPlace(old) - table.itemAt(firstPlace, at: old) otherwise panic("ir: a block that ends before it starts")
+				f.debug.set(i, value: entry)
+				offJump = 1
+			end 'offJump'
+			let rank = try (table.itemAt(rankBase, at: old) + f.debugAt(i).offset) * 2 + offJump otherwise panic("ir: an anchor past memory")
 			self.move(f.debug.get(i))
 			let block = f.debugAt(i).block
 			if block == noAnchor then continue 'entries'
@@ -561,8 +581,9 @@ export type AnchorMoves
 			entry.block = table.itemAt(laidAs, at: b)
 			return
 		end 'whole'
-		let place = try table.itemAt(firstPlace, at: b) + entry.offset otherwise panic("ir: an anchor past memory")
 		let last = self.endPlace(b)
+		// What happens on an edge goes where the terminator goes, the end of what the block is laid as.
+		let place = (try table.itemAt(firstPlace, at: b) + entry.offset otherwise panic("ir: an anchor past memory")) if entry.edge == noAnchor else last
 		if place > last 'appended'
 			let past = place - last
 			entry.block = table.itemAt(toBlock, at: last)
@@ -680,10 +701,10 @@ export type PastAnchors
 
 	// carryPast anchors at offset of block a copy of each entry anchored in the block past that happens on the way out of it
 	// by the edge in slot leftBy of its terminator: the block's own, then that edge's alone, and none of its other edges'. It
-	// is for an edge that ran that way and runs through that place instead, on every path through it or, at the end of a
-	// block whose other edges never ran past, on the edge in slot edge (DebugEntry.edge) alone; the edge passed past the
-	// argsCount arguments of f.args from argsStart, so a definition gives what the edge passes for each of past's parameters
-	// its register is.
+	// is for an edge that ran that way and runs through that place instead, on every path through it (edge noAnchor) or, at
+	// the end of a block, on the edge in slot edge (DebugEntry.edge) alone, once the block's terminator has run; the edge
+	// passed past the argsCount arguments of f.args from argsStart, so a definition gives what the edge passes for each of
+	// past's parameters its register is.
 	export function carryPast(mutates self, mutates f IrFunction, past Count, leftBy Count, block Count, offset Count, edge Count, argsStart Count, argsCount Count)
 		for onTheEdge in [false, true] 'parts'
 			var i = self.firstIn(past)
@@ -814,13 +835,16 @@ export type PastAnchors
 				end 'kept'
 			end 'params'
 		end 'edges'
-		self.dropEdgeAnchors(f, b: b, kept: kept)
+		self.dropOtherEdges(f, b: b, kept: kept)
 		if split.count() == 0 and slotted.count() == 0 then return
 		var at = b
 		var offset = ownCount(f, b: b)
+		// What is said at the end of b is said once the branch ran, on the kept edge.
+		var edge = kept
 		if joins != lands 'past'
 			at = lands
 			offset = 0
+			edge = noAnchor
 			self.markOpening(f, block: lands)
 		end 'past' else 'direct'
 			scopesEnded.clear()
@@ -831,13 +855,15 @@ export type PastAnchors
 			let binding = f.debugAt(i).binding
 			if self.marked(binding) or endedBy(f, ends: scopesEnded, binding: binding) or split.contains(binding) then continue 'slots'
 			self.markBinding(binding)
-			self.carry(f, i: i, block: at, offset: offset, edge: noAnchor, exact: false, reg: noReg, joined: false)
+			self.carry(f, i: i, block: at, offset: offset, edge: edge, exact: false, reg: noReg, joined: false)
 		end 'slots'
 		for n in 0 upto split.count() 'split'
 			let binding = table.itemAt(split, at: n)
 			if self.marked(binding) or endedBy(f, ends: scopesEnded, binding: binding) then continue 'split'
 			self.markBinding(binding)
-			f.debug.push(DebugEntry.valueEnd(binding, block: at, offset: offset))
+			var ended = DebugEntry.valueEnd(binding, block: at, offset: offset)
+			ended.edge = edge
+			pushDebug(f, entry: ended)
 			self.index(f, i: table.predecessor(f.debug.count()))
 		end 'split'
 	end 'joinPaths'
@@ -928,17 +954,18 @@ export type PastAnchors
 		if not ended and not split.contains(binding) then split.push(binding)
 	end 'splitOn'
 
-	// dropEdgeAnchors leaves what block b's terminator did on one edge alone to the edge in slot kept, on every path through b.
-	function dropEdgeAnchors(mutates self, mutates f IrFunction, b Count, kept Count)
+	// dropOtherEdges drops what block b's terminator did on an edge alone but the one in slot kept, which every path through b
+	// takes from here on (TermEdges).
+	function dropOtherEdges(mutates self, mutates f IrFunction, b Count, kept Count)
 		listChain(next, first: self.firstIn(b), out: listed)
 		for i in listed 'entries'
-			if f.debugAt(i).block != b or f.debugAt(i).edge == noAnchor then continue 'entries'
+			if f.debugAt(i).block != b or f.debugAt(i).edge == noAnchor or f.debugAt(i).edge == kept then continue 'entries'
 			var entry = f.debugAt(i).clone()
-			if entry.edge != kept then entry.block = noAnchor
+			entry.block = noAnchor
 			entry.edge = noAnchor
 			try f.debug.set(i, value: entry) otherwise panic("ir: an anchored entry past the debug list")
 		end 'entries'
-	end 'dropEdgeAnchors'
+	end 'dropOtherEdges'
 
 	function marked(binding Count) returns bool
 		return binding < stamps.count() and table.itemAt(stamps, at: binding) == mark
@@ -1080,11 +1107,13 @@ export let falseSlot = 1 as Count
 
 // TermEdges is how a new terminator's edges stand to the old one's: edge for edge in the same slots (moved, or with other
 // arguments), a branch's two edges each in the other's slot, which the blocks they enter would not tell apart where both
-// enter one, or new edges, which the old ones become by the block they enter.
+// enter one, new edges, which the old ones become by the block they enter, or a jump that runs for every old edge, whose
+// paths the pass has settled (PastAnchors.joinPaths): what still happens on one of them happens on the jump's.
 export enum TermEdges
 	sameSlots
 	swappedSlots
 	byTarget
+	joinedSlots
 end 'TermEdges'
 
 // replaceTerm makes t the terminator of block b of f, at the span of the one it replaces where keepSpan says so. Every pass
@@ -1100,6 +1129,7 @@ export function replaceTerm(mutates f IrFunction, b Count, consumes t Term, edge
 		sameSlots then break
 		swappedSlots then swapEdgeSlots(f, b: b)
 		byTarget then remapEdges(f, b: b, old: f.blockAt(b).term.clone(), new: t)
+		joinedSlots then joinEdgeSlots(f, b: b)
 	end 'edges'
 	f.blockAt(b).term = withSpan(t, span: span)
 end 'replaceTerm'
@@ -1115,6 +1145,28 @@ function swapEdgeSlots(mutates f IrFunction, b Count)
 	end 'entries'
 end 'swapEdgeSlots'
 
+// joinEdgeSlots puts each entry anchored on an edge of block b's terminator on the one edge of the jump that replaces it.
+function joinEdgeSlots(mutates f IrFunction, b Count)
+	for i in f.edgeEntries 'entries'
+		var entry = f.debugAt(i).clone()
+		if entry.block != b or entry.edge == noAnchor then continue 'entries'
+		entry.edge = jumpSlot
+		try f.debug.set(i, value: entry) otherwise panic("ir: an edge entry past the debug list")
+	end 'entries'
+end 'joinEdgeSlots'
+
+// leaveJump makes what happened on the jump that ended block b happen where b's instructions end, ahead of the terminator
+// that replaces the jump.
+function leaveJump(mutates f IrFunction, b Count)
+	for i in f.edgeEntries 'entries'
+		var entry = f.debugAt(i).clone()
+		if entry.block != b or entry.edge == noAnchor then continue 'entries'
+		entry.edge = noAnchor
+		entry.offset = ownCount(f, b: b)
+		try f.debug.set(i, value: entry) otherwise panic("ir: an edge entry past the debug list")
+	end 'entries'
+end 'leaveJump'
+
 // remapEdges renames the slots of the entries anchored in block b on one edge alone as replaceTerm's byTarget says, for a
 // terminator new of b in place of old. It is apart from replaceTerm for a pass whose block b's terminator is held outside f
 // while it lays f out again (CallExpander), where old is.
@@ -1127,6 +1179,11 @@ export function remapEdges(mutates f IrFunction, b Count, old Term, new Term)
 	// A pass gives most blocks a terminator with the same edges, and its slots then stay: only a change of edges pays for
 	// the walk of the whole debug list.
 	if sameEdges(before, after: after) or not onEdgeOf(f, b: b) then return
+	if old.kind == TermKind.termJump 'jumped'
+		// A jump that goes elsewhere is the same jump, and what ran past it still did.
+		if new.kind != TermKind.termJump then leaveJump(f, b: b)
+		return
+	end 'jumped'
 	for e in 0 upto f.edgeEntries.count() 'entries'
 		let i = table.itemAt(f.edgeEntries, at: e)
 		if i >= f.debug.count() then panic("ir: edge entry {i} past the debug list of {panicName(f)}")
@@ -1145,12 +1202,12 @@ export function remapEdges(mutates f IrFunction, b Count, old Term, new Term)
 				let ended = DebugEntry.valueEnd(f.debugAt(i).binding, block: b, offset: f.debugAt(i).offset)
 				f.debug.set(i, value: ended)
 			end 'unknown'
-			f.debug.get(i).edge = slotEntering(after, target: target, rank: 0) if after.out.count() > 1 else noAnchor
+			f.debug.get(i).edge = slotEntering(after, target: target, rank: 0)
 		end 'merged' else if into > was 'split'
 			panic("ir: b{b} of {panicName(f)} enters b{blockIndex(target)} by more edges than before, one of which an entry happens on")
 		end 'split' else 'kept'
 			let rank = entering(before, target: target, upTo: slot)
-			f.debug.get(i).edge = slotEntering(after, target: target, rank: rank) if after.out.count() > 1 else noAnchor
+			f.debug.get(i).edge = slotEntering(after, target: target, rank: rank)
 		end 'kept'
 	end 'entries'
 end 'remapEdges'
@@ -1217,6 +1274,18 @@ function passedFor(f IrFunction, past Count, r Reg, argsStart Count, argsCount C
 	end 'params'
 	return r
 end 'passedFor'
+
+// dropUnrun drops what block b of f defines and ends past its first ran instructions and on the edges of its terminator,
+// none of which ever run.
+export function dropUnrun(mutates f IrFunction, b Count, ran Count)
+	for i in 0 upto f.debug.count() 'entries'
+		var entry = f.debugAt(i).clone()
+		if not entry.anchored() or entry.block != b or (entry.offset <= ran and entry.edge == noAnchor) then continue 'entries'
+		entry.block = noAnchor
+		entry.edge = noAnchor
+		f.debug.set(i, value: entry)
+	end 'entries'
+end 'dropUnrun'
 
 // moveAnchors anchors in block `to` each entry anchored in block `from`, whose instructions it now holds.
 export function moveAnchors(mutates f IrFunction, from Count, to Count)

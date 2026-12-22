@@ -1,0 +1,58 @@
+// Where the edges of a function leave their blocks, for the harvests of its debug info: a check that fails leaves from the
+// middle of its block, so what the block does past it has not happened on that edge.
+
+// leavesAtEnd is the place of an edge that leaves at its block's end, past everything the block does.
+let leavesAtEnd = 4294967295 as Count
+
+// BlockExits is, by entry of the graph's successor lists and of its predecessor lists, the instruction its edge leaves its
+// block at, or leavesAtEnd; and by block, whether any of its edges leaves before its end. What takes effect at or before
+// that instruction has happened on the edge, and nothing after it.
+type BlockExits
+	export var bySucc as project.CountList
+	export var byPred as project.CountList
+	var early as BoolList
+	// How many of each block's predecessor entries are placed, while find walks the edges.
+	var placed as project.CountList
+
+	static function new() returns BlockExits
+		return BlockExits{bySucc: project.CountList.create(0), byPred: project.CountList.create(0), early: BoolList.create(0), placed: project.CountList.create(0)}
+	end 'new'
+
+	function leavesEarly(b Count) returns bool
+		return table.itemAt(early, at: b)
+	end 'leavesEarly'
+
+	// find finds the places of the edges of fn, whose graph graph is: a block's edges are the ones its branches take, in the
+	// order of its instructions.
+	function find(mutates self, fn MirFunction, graph ir.Graph)
+		let blocks = fn.blocks.count()
+		ir.resetFlags(early, n: blocks)
+		table.resetCounts(placed, n: blocks)
+		var edges = 0 as Count
+		for b in 0 upto blocks 'count'
+			edges = try edges + (graph.succ.rowEnd(b) - graph.succ.rowStart(b)) otherwise panic("backend: edges past memory")
+		end 'count'
+		table.resetCounts(bySucc, n: edges)
+		table.resetCounts(byPred, n: edges)
+		for b in 0 upto blocks 'blocks'
+			var x = graph.succ.rowStart(b)
+			let endAt = fn.blockAt(b).endAt
+			for k in fn.blockAt(b).first upto endAt 'instrs'
+				if fn.instrAt(k).ref != MRef.edge then continue 'instrs'
+				if x >= graph.succ.rowEnd(b) then panic("backend: block {b} of {fn.symbol} branches by more edges than its graph holds")
+				let target = graph.succ.entryAt(x)
+				var at = leavesAtEnd
+				if k != table.predecessor(endAt) 'early'
+					at = k
+					try early.set(b, value: true) otherwise panic("backend: a block past the function's")
+				end 'early'
+				table.setItemAt(bySucc, at: x, value: at)
+				let p = try graph.pred.rowStart(target) + table.itemAt(placed, at: target) otherwise panic("backend: edges past memory")
+				table.setItemAt(byPred, at: p, value: at)
+				table.countUp(placed, at: target)
+				x = table.successor(x)
+			end 'instrs'
+			if x != graph.succ.rowEnd(b) then panic("backend: block {b} of {fn.symbol} branches by fewer edges than its graph holds")
+		end 'blocks'
+	end 'find'
+end 'BlockExits'

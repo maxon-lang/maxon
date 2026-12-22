@@ -915,13 +915,16 @@ type MirPlaces
 			let placed = f.debugAt(i).anchored() and b != ir.noAnchor
 			var edge = ir.noAnchor
 			var at = 0 as Count
-			if placed and f.debugAt(i).edge != ir.noAnchor 'onEdge'
+			let onEdge = placed and f.debugAt(i).edge != ir.noAnchor
+			// A jump's one edge is taken by the jump itself, so what happens on it happens past the jump's code.
+			let jumps = placed and f.blockAt(b).term.kind == ir.TermKind.termJump
+			if onEdge and not jumps 'onEdge'
 				at = try table.itemAt(slotFirst, at: b) + f.debugAt(i).edge otherwise panic("backend: a slot past memory")
 				edge = table.itemAt(slotEdge, at: at)
 				if edge == twoMachineEdges then panic("backend: entry {i} of {ir.panicName(f)} happens on one of two edges of b{b} that selection cannot tell apart")
 			end 'onEdge'
 			// Selection writes no edge for a slot that its terminator never takes.
-			if not placed or (f.debugAt(i).edge != ir.noAnchor and edge == noMachineEdge) 'none'
+			if not placed or (onEdge and not jumps and edge == noMachineEdge) 'none'
 				fn.anchorBlock.push(ir.noAnchor)
 				fn.anchorOffset.push(0)
 				fn.anchorEdge.push(ir.noAnchor)
@@ -930,7 +933,7 @@ type MirPlaces
 			end 'none'
 			fn.anchorEdge.push(edge)
 			let offset = f.debugAt(i).offset
-			if edge != ir.noAnchor 'onItsEdge'
+			if onEdge 'onItsEdge'
 				fn.anchorRank.push(lastRank)
 			end 'onItsEdge' else if f.debugAt(i).joined and offset == 0 'entering'
 				fn.anchorRank.push(joinedEntryRank)
@@ -941,7 +944,7 @@ type MirPlaces
 			if edge != ir.noAnchor 'edge'
 				fn.anchorBlock.push(table.itemAt(slotBlock, at: at))
 				fn.anchorOffset.push(table.itemAt(slotOffset, at: at))
-			end 'edge' else if self.happensAfterJump(f, i: i) 'jumped'
+			end 'edge' else if jumps and (onEdge or self.endsAfterJump(f, i: i)) 'jumped'
 				fn.anchorBlock.push(table.itemAt(afterBlock, at: b))
 				fn.anchorOffset.push(table.itemAt(afterOffset, at: b))
 			end 'jumped' else if k >= f.blockAt(b).endAt 'end'
@@ -961,14 +964,13 @@ type MirPlaces
 		end 'entries'
 	end 'findHeld'
 
-	// happensAfterJump is whether entry i of f's debug list is an end of the scopes that its block's jump leaves, which
-	// takes effect once the jump's code has run: a stop on a `break` still has the locals it leaves. An end that another
+	// endsAfterJump is whether entry i of f's debug list, in a block that jumps, is an end of the scopes that the jump leaves,
+	// which takes effect once the jump's code has run: a stop on a `break` still has the locals it leaves. An end that another
 	// entry at the block's end follows stays before the jump's code, ahead of what that entry says.
-	function happensAfterJump(f ir.IrFunction, i Count) returns bool
+	function endsAfterJump(f ir.IrFunction, i Count) returns bool
 		if not atBlockEnd(f, i: i) or not f.debugAt(i).endsScopes() then return false
-		let b = f.debugAt(i).block
-		return f.blockAt(b).term.kind == ir.TermKind.termJump and i >= table.itemAt(heldTo, at: b)
-	end 'happensAfterJump'
+		return i >= table.itemAt(heldTo, at: f.debugAt(i).block)
+	end 'endsAfterJump'
 end 'MirPlaces'
 
 // atBlockEnd is whether entry i of f's debug list happens where its block's instructions end, on whichever edge it leaves.
