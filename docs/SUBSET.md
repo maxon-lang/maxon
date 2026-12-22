@@ -1485,9 +1485,11 @@ end 'wrap'
   order that has it, at the first call in its walk that asks for the too deep instance. That is
   the recursive call inside the generic whenever the growth is in one call, the case that one error covers however many modules use it.
   The check's walk of what a message, a factory or a finish runs, at each call's type arguments (the bullet "Holders never
-  wait"), stops at the same call and raises the same error there. Its walk from such a root that has a type parameter (a
-  message of a generic service, a method of a generic type that meets a requirement), and its walk of every function of the
-  module, for what the module publishes, stop there silently: such a root runs only as an instance, which the finder builds
+  wait"), looks past such a call instead of refusing it: it takes the function called at its own type parameters, so a wait on
+  another party that it reaches there is `E3221`, whichever modules the program is split into, and `E3906` is left for a program
+  the check refused for nothing else. A function's published facts hold apart what it reaches only past such a call
+  (`CallFacts.past`). The walk from a root that has a type parameter (a message of a generic service, a method of a generic type
+  that meets a requirement) stops there silently: such a root runs only as an instance, which the finder builds
   and refuses there, so a generic that grows its type argument and that nothing calls or instantiates is accepted.
 
 ### Interface values

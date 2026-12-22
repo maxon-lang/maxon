@@ -122,7 +122,7 @@ end 'publishedEntry'
 // function the publication settled, reached at type arguments that nest nesting levels deep, not at all where the walk takes it
 // (WaitWalk.takesSettled), as sendsReached does.
 function entriesReached(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, args ast.TypeIDList, nesting ast.TypeNesting, entered ast.NodeID, mutates walk WaitWalk)
-	if not visitsFirst(c, p: p, ms: ms, f: f, args: args, nesting: nesting, walk: walk) then return
+	if not visitsFirst(c, p: p, ms: ms, f: f, args: args, nesting: nesting, entered: entered, walk: walk) then return
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module != c.modID then walk.meets(publishedEntry(p, ms: ms, f: f))
 	_ = successorsOf(c, p: p, ms: ms, fid: f, given: args, entered: entered, walk: walk)
 end 'entriesReached'
@@ -141,7 +141,8 @@ end 'storedEntriesReached'
 // (reachWitness); one for a type that stays a type parameter is left for the publication as a call through a bound is, and the
 // publication of what a function may wait for keeps the requirements of a type that mentions its own type parameters as boxed bound
 // calls, which a call that binds them follows. Any other walk takes the box as no call, since it judges a call through an
-// interface an unknown.
+// interface an unknown. One that a publication meets only past a call nested too deep, whose
+// type may nest without end, is kept by what its methods run of the type parameters judged (keepPastBoxes).
 function reachBox(c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, at ast.NodeID, generics ast.TypeIDList, place ast.FuncID, given ast.TypeIDList, mutates walk WaitWalk) returns ast.Waiting
 	let held = boundType(p, ms: ms, t: src, generics: generics, given: given)
 	let requirements = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
@@ -158,6 +159,10 @@ end 'reachBox'
 // keepBoxedBounds leaves, in the walk for a publication, a box of a type that mentions the type parameters the walk judges (its
 // roots): each requirement of the interface is a boxed bound call of that type, which the callers of the function bind.
 function keepBoxedBounds(p ast.Project, ms ast.ModuleState, held ast.TypeID, requirements ast.RequirementList, mutates walk WaitWalk)
+	if walk.settles 'past'
+		walk.boxes = true
+		return
+	end 'past'
 	var mentioned = false
 	for root in walk.roots 'roots'
 		if ast.mentionsType(ms.types, reads: p.types, t: held, target: root) then mentioned = true
@@ -197,20 +202,21 @@ end 'publishTargetReach'
 // stages it is the one that meets the target's refusals.
 function verifyTargetReach(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, mutates errs diag.ErrorList)
 	if p.moduleAt(c.modIdx).tier.isLibrary or p.moduleAt(c.modIdx).tier.isRuntime or p.moduleAt(c.modIdx).tier.addsUsesOnly or not targetMissesEntries(c, p: p) then return
-	var walk = takeWalk(c, goal: WalkGoal.firstEntry, from: WalkFrom.everyFunction)
+	var walk = takeWalk(c, goal: WalkGoal.firstEntry, looksPast: false)
 	var refused = BoolIntMap.new()
+	var past = PastGraph.make(WalkGoal.firstEntry)
 	for f in functions 'functions'
 		var slot as Count
 		if not c.waits.find(f as Count, slot: slot) then continue 'functions'
 		let fact = c.waits.valueAt(slot).clone()
-		refuseCrossings(c, p: p, ms: ms, fact: fact, generics: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).generics), walk: walk, refused: refused, errs: errs)
+		refuseCrossings(c, p: p, ms: ms, fact: fact, generics: genericsOf(p, ms: ms, f: f), walk: walk, past: past, refused: refused, errs: errs)
 	end 'functions'
 	let stored = c.storedCode.clone()
 	for code in stored 'stored'
 		var slot as Count
 		if not c.storedWaits.find(code.node as Count, slot: slot) then continue 'stored'
 		let fact = c.storedWaits.valueAt(slot).clone()
-		refuseCrossings(c, p: p, ms: ms, fact: fact, generics: code.params.clone(), walk: walk, refused: refused, errs: errs)
+		refuseCrossings(c, p: p, ms: ms, fact: fact, generics: code.params.clone(), walk: walk, past: past, refused: refused, errs: errs)
 	end 'stored'
 	giveWalk(c, walk: walk)
 	refuseServices(c, p: p, ms: ms, refused: refused, errs: errs)
@@ -227,13 +233,14 @@ end 'refuseServices'
 
 // refuseCrossings refuses each edge of fact, in source order, that lowers to an entry the target lacks, its type parameters
 // generics.
-function refuseCrossings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, generics ast.TypeIDList, mutates walk WaitWalk, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+function refuseCrossings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, generics ast.TypeIDList, mutates walk WaitWalk, mutates past PastGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+	walk.looksPast = generics.count() == 0
 	for edge in fact.calls 'edges'
 		match edge 'edge'
 			entry(symbol, at, construct) then refuseEntry(c, p: p, ms: ms, at: at, construct: construct, symbol: symbol, refused: refused, errs: errs)
-			call(callee, args, at) then refuseCall(c, p: p, ms: ms, callee: callee, args: args, at: at, generics: generics, walk: walk, refused: refused, errs: errs)
-			stored(code, at) then refuseStored(c, p: p, ms: ms, code: code, at: at, generics: generics, walk: walk, refused: refused, errs: errs)
-			boxed(src, iface, at) then refuseBox(c, p: p, ms: ms, src: src, iface: iface, at: at, generics: generics, walk: walk, refused: refused, errs: errs)
+			call(callee, args, at) then refuseCall(c, p: p, ms: ms, callee: callee, args: args, at: at, generics: generics, walk: walk, past: past, refused: refused, errs: errs)
+			stored(code, at) then refuseStored(c, p: p, ms: ms, code: code, at: at, generics: generics, walk: walk, past: past, refused: refused, errs: errs)
+			boxed(src, iface, at) then refuseBox(c, p: p, ms: ms, src: src, iface: iface, at: at, generics: generics, walk: walk, past: past, refused: refused, errs: errs)
 		end 'edge'
 	end 'edges'
 end 'refuseCrossings'
@@ -242,37 +249,38 @@ end 'refuseCrossings'
 // lacks, or a function of a module of the program, given the type arguments args, that reaches one in the library by a type
 // argument's witness, as a call through a bound or the box of a value of a type parameter does at an instance: what such a function
 // reaches of its own it is refused for where it does, and no generic body holds what its type arguments bring.
-function refuseCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee ast.FuncID, args ast.TypeIDList, at ast.NodeID, generics ast.TypeIDList, mutates walk WaitWalk, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+function refuseCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee ast.FuncID, args ast.TypeIDList, at ast.NodeID, generics ast.TypeIDList, mutates walk WaitWalk, mutates past PastGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
 	let library = crossesIntoLibrary(c, p: p, ms: ms, callee: callee)
 	if not library and (args.count() == 0 or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).module == diag.stdlibID) then return
 	walk.begin(generics)
 	walk.witnessOnly = not library
 	_ = reach(c, p: p, ms: ms, fn: callee, args: args, at: at, walk: walk)
-	refuseMet(c, p: p, ms: ms, at: at, construct: Construct.call, walk: walk, refused: refused, errs: errs)
+	refuseMet(c, p: p, ms: ms, at: at, construct: Construct.call, walk: walk, past: past, refused: refused, errs: errs)
 end 'refuseCall'
 
 // refuseBox refuses the node at, which puts a value of the type src in a value of the interface iface, where the witness of the
 // one for the other holds a method of the library that reaches an entry the target lacks: the interface value is called wherever
 // it goes, and each method of the witness is in the program.
-function refuseBox(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, at ast.NodeID, generics ast.TypeIDList, mutates walk WaitWalk, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+function refuseBox(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, at ast.NodeID, generics ast.TypeIDList, mutates walk WaitWalk, mutates past PastGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
 	walk.begin(generics)
 	walk.witnessOnly = true
 	_ = reachBox(c, p: p, ms: ms, src: src, iface: iface, at: at, generics: generics, place: ast.noFunc, given: ast.TypeIDList.create(0), walk: walk)
-	refuseMet(c, p: p, ms: ms, at: at, construct: Construct.boxed, walk: walk, refused: refused, errs: errs)
+	refuseMet(c, p: p, ms: ms, at: at, construct: Construct.boxed, walk: walk, past: past, refused: refused, errs: errs)
 end 'refuseBox'
 
 // refuseStored refuses the node at where it runs stored code of the library (a parameter's default, a constant) that reaches an
 // entry the target lacks.
-function refuseStored(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, at ast.NodeID, generics ast.TypeIDList, mutates walk WaitWalk, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+function refuseStored(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, at ast.NodeID, generics ast.TypeIDList, mutates walk WaitWalk, mutates past PastGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
 	if code.module == c.modID or not ast.isLibraryModule(p, modID: code.module) then return
 	walk.begin(generics)
 	_ = followStored(c, p: p, ms: ms, code: code, args: code.args, at: at, walk: walk)
-	refuseMet(c, p: p, ms: ms, at: at, construct: Construct.call, walk: walk, refused: refused, errs: errs)
+	refuseMet(c, p: p, ms: ms, at: at, construct: Construct.call, walk: walk, past: past, refused: refused, errs: errs)
 end 'refuseStored'
 
-// refuseMet refuses the call at the node at for the entry the walk met, where it met one.
-function refuseMet(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, construct Construct, walk WaitWalk, mutates refused BoolIntMap, mutates errs diag.ErrorList)
-	if walk.metEntry.isSome() then refuseEntry(c, p: p, ms: ms, at: at, construct: construct, symbol: walk.metEntry.clone().unwrap(), refused: refused, errs: errs)
+// refuseMet refuses the call at the node at for the entry the walk met, where it met one, past the calls it left too (pastEntry).
+function refuseMet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, construct Construct, mutates walk WaitWalk, mutates past PastGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+	let met = walk.metEntry.clone() if walk.metEntry.isSome() else pastEntry(c, p: p, ms: ms, graph: past, walk: walk)
+	if met.isSome() then refuseEntry(c, p: p, ms: ms, at: at, construct: construct, symbol: met.unwrap(), refused: refused, errs: errs)
 end 'refuseMet'
 
 // crossesIntoLibrary is whether a call of callee goes from a module outside the library into a function of the library.

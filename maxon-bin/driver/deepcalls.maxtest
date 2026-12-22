@@ -1,0 +1,52 @@
+// What the check of generic functions that call each other at a type that grows costs: what each reaches past the calls that nest
+// too deep for an instance to be made is found once, whoever calls it, so the check is linear in their count.
+
+let deepSource = "typealias Tag = int(0 to 1000000)\n\ninterface Tap\n\tfunction tap() returns Tag\nend 'Tap'\n\ntype Wrap uses T\n\tvar inner as T\n\n\tstatic function make(consumes inner T) returns Self\n\t\treturn Self\{inner: inner\}\n\tend 'make'\nend 'Wrap'\n\nextension Wrap implements Tap where T implements Tap\n\tfunction tap() returns Tag\n\t\treturn self.inner.tap()\n\tend 'tap'\nend 'Wrap'\n\ntype Quiet implements Tap\n\tvar n as Tag\n\n\tstatic function make() returns Self\n\t\treturn Self\{n: 2\}\n\tend 'make'\n\n\tfunction tap() returns Tag\n\t\treturn 3\n\tend 'tap'\nend 'Quiet'\n"
+
+// deepRing is a program of count functions that call each other in a ring, every other one at its type argument wrapped once more,
+// and of a message that calls the first of them where asked says so, which no instance can end.
+function deepRing(count Count, asked bool) returns String
+	var text = deepSource
+	for i in 0 upto count 'functions'
+		let given = "Wrap.make(x)" if i mod 2 == 0 else "x"
+		text = "{text}\nfunction r{i}(consumes x T, n Tag) uses T returns Tag where T implements Droppable, T implements Tap\n\tif n == 0 then return x.tap()\n\treturn r{(i + 1) mod count}({given}, n: (n - 1) as Tag)\nend 'r{i}'\n"
+	end 'functions'
+	let answer = "r0(Quiet.make(), n: 3)" if asked else "1"
+	return "{text}\nservice Asker\n\tvar got as Tag\n\n\tstatic function create() returns Self\n\t\treturn Self\{got: 0\}\n\tend 'create'\n\n\texport function ask(mutates self) returns Tag\n\t\tself.got = {answer}\n\t\treturn self.got\n\tend 'ask'\nend 'Asker'\n\nfunction main() returns ExitCode\n\tlet asker = spawn Asker.create()\n\tprint(\"\{try await asker.ask() otherwise 0\}\")\n\tasker.shutdown()\n\treturn 0\nend 'main'\n"
+end 'deepRing'
+
+// deepAllocations is how many allocations the check of a deepRing of count functions, written in work, made: of a program that
+// compiles, or, where a message calls the ring, of one refused for the depth alone (E3906).
+function deepAllocations(work TestDirectory, count Count, asked bool) returns FullRangeFloat
+	if not asked then return checkAllocations(work, name: "deep{count}", source: deepRing(count, asked: false)) as FullRangeFloat
+	let dir = FilePath.joinedSpelling(work.path, name: "asked{count}")
+	try Directory.createAll(FilePath.init(dir)) otherwise panic("the directory {dir} cannot be made")
+	writeSource(FilePath.joinedSpelling(dir, name: "main.maxon"), text: deepRing(count, asked: true))
+	var errs = diag.ErrorList.create(0)
+	let made = allocationsMadeBy(work, dir: dir, output: "", errs: errs)
+	if errs.count() != 1 or errs.get(0).code != "E3906" then panic("a ring of {count} functions that a message calls is refused for more than its depth: {formattedErrors(errs)}")
+	return made as FullRangeFloat
+end 'deepAllocations'
+
+// requireLinearRing holds the growth of the allocations from twice fewest functions to four times as many to linearGrowthBound times
+// that from fewest to twice as many.
+function requireLinearRing(asked bool)
+	let fewest = 40 as Count
+	var work = TestDirectory.make("deepcalls", of: "asked" if asked else "unasked")
+	_ = deepAllocations(work, count: fewest, asked: asked)
+	let one = deepAllocations(work, count: fewest, asked: asked)
+	let two = deepAllocations(work, count: 2 * fewest, asked: asked)
+	let four = deepAllocations(work, count: 4 * fewest, asked: asked)
+	work.ended()
+	if two <= one then panic("deepcalls: the allocations did not grow from {fewest} to {2 * fewest} functions ({one}, {two})")
+	let g = (four - two) / (two - one)
+	if g > linearGrowthBound then panic("deepcalls: the allocations grow {g:.3} times as fast from {2 * fewest} to {4 * fewest} functions as from {fewest} to {2 * fewest}, past {linearGrowthBound} ({one}, {two}, {four})")
+end 'requireLinearRing'
+
+test 'generic functions that call each other ever deeper are checked linearly in their count'
+	requireLinearRing(false)
+end 'generic functions that call each other ever deeper are checked linearly in their count'
+
+test 'a message that calls into them is checked linearly in their count'
+	requireLinearRing(true)
+end 'a message that calls into them is checked linearly in their count'

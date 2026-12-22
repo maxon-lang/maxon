@@ -512,6 +512,233 @@ error E3104: specs/stdlib-loading/stdlib-loading.a-shallow-witness-claim-outrank
 error E3104: specs/stdlib-loading/stdlib-loading.a-shallow-witness-claim-outranks-a-deep-named-claim-of-equal-rank-at-a-witness-edge.maxon:45:29: 'driveKind' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
 ```
 
+<!-- test: stdlib-loading.a-bound-call-past-a-call-nested-too-deep-reaches-an-entry -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+`innermost` is called at a type that nests too deep for an instance of it to be made, and calls a method through the bound of
+its type parameter, which at `Kind` reaches a refused entry. The call of `entry` that gives it `Kind` is refused.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+// --- file: main.maxon
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+extension Wrap implements Probed where T implements Probed
+	export function probe() returns bool
+		return self.inner.probe()
+	end 'probe'
+end 'Wrap'
+
+export function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return inner(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))
+end 'entry'
+
+function inner(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return innermost(Wrap.make(Wrap.make(x)))
+end 'inner'
+
+function innermost(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return x.probe()
+end 'innermost'
+
+function main() returns ExitCode
+	if entry(Kind.only) then return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-bound-call-past-a-call-nested-too-deep-reaches-an-entry.maxon:43:5: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-bound-call-past-a-call-nested-too-deep-reaches-an-entry-from-another-module -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The program above in two modules.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+// --- file: lib/lib.maxon
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+extension Wrap implements Probed where T implements Probed
+	export function probe() returns bool
+		return self.inner.probe()
+	end 'probe'
+end 'Wrap'
+
+export function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return inner(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))
+end 'entry'
+
+function inner(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return innermost(Wrap.make(Wrap.make(x)))
+end 'inner'
+
+function innermost(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return x.probe()
+end 'innermost'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	if lib.entry(Kind.only) then return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-bound-call-past-a-call-nested-too-deep-reaches-an-entry-from-another-module.maxon:44:9: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-value-widened-past-a-call-nested-too-deep-reaches-an-entry -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+As above, where `innermost` widens the value to the interface instead, whose table holds the method.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+// --- file: main.maxon
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+extension Wrap implements Probed where T implements Probed
+	export function probe() returns bool
+		return self.inner.probe()
+	end 'probe'
+end 'Wrap'
+
+export function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return inner(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))
+end 'entry'
+
+function inner(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return innermost(Wrap.make(Wrap.make(x)))
+end 'inner'
+
+function innermost(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return drive(x)
+end 'innermost'
+
+function drive(item Probed) returns bool
+	return item.probe()
+end 'drive'
+
+function main() returns ExitCode
+	if entry(Kind.only) then return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-value-widened-past-a-call-nested-too-deep-reaches-an-entry.maxon:47:5: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-value-widened-past-a-call-nested-too-deep-reaches-an-entry-from-another-module -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The program above in two modules.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+// --- file: lib/lib.maxon
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+extension Wrap implements Probed where T implements Probed
+	export function probe() returns bool
+		return self.inner.probe()
+	end 'probe'
+end 'Wrap'
+
+export function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return inner(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))
+end 'entry'
+
+function inner(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return innermost(Wrap.make(Wrap.make(x)))
+end 'inner'
+
+function innermost(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return drive(x)
+end 'innermost'
+
+function drive(item Probed) returns bool
+	return item.probe()
+end 'drive'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	if lib.entry(Kind.only) then return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-value-widened-past-a-call-nested-too-deep-reaches-an-entry-from-another-module.maxon:48:9: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
 <!-- test: stdlib-loading.a-call-that-is-also-blamed-for-a-witness-credit-names-the-nearer-claim -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
