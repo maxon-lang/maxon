@@ -56,19 +56,30 @@ build held at once (its peak working set on Windows, its maximum resident set on
 had committed, which only Windows tells: `—` on the other hosts, and on rows before 2026-11-22. The numbers of one host are
 not those of another, even of one target: Host is the machine's name and its target (`eric-pc x64-windows`, `coordinator
 x64-windows`, `cloud x64-linux`), the name being the lowercased hostname or the value of `MAXON_SELFTIME_MACHINE` when that is
-set, and the watch compares a row only with the last five rows of its own Host cell. Watch is empty, or says which of C2's time,
-Cached ms, Peak MB and Lint ms rose, per thousand lines compiled (`maxon-bin/` lines and Library lines), over the median of that machine's last five rows that have it and Library lines (with
-at least three) by more than the wider of those rows' spread (least to most, in percent of their median) and the widest spread of the runs
-of those rows and of the row's own runs (the C2, Cached, Peak and Lint spread % columns, `—` on the rows before them; a lint is one run with no spread, so its figure is read against the earlier rows' spreads alone; `gate selftime --follow` puts it in words in the row commit's message when a second measurement confirms it); rows before 2026-12-13 were marked over a fixed 3%. Once before the series of C2's timed builds, lints and rebuilds, and again before one that is timed again, `gate selftime` waits,
+set, and the watch compares a row only with rows of its own Host cell. Watch is empty, or says which of C2's time,
+Cached ms, Peak MB and Lint ms rose past its line, per thousand lines compiled (`maxon-bin/` lines and Library lines), over the
+base of that machine: `C2 +x%` for a new rise, `C2 +x% since <commit>` for one that stands since the row of that commit. A rise goes on
+until a row is both within the base's line and more than the line below the level it rose to at that commit; a row more than the line
+above that level is a new rise. Each machine
+has a base for each of the four figures: the median of up to five rows that did not rise past the line, which does not move once it has
+five. It begins at the machine's first row with every column through Lint spread %, and again at an accepted rise ("Accepted rises"
+below) and at a control that differs from the row of its commit ("Controls"). The line is the wider of the spread of the base's rows
+(least to most, in percent of their median) and the widest spread of the runs of those rows and of the row's own runs (the C2, Cached,
+Peak and Lint spread % columns, `—` on the rows before them; a lint is one run with no spread, so its figure is read against the base
+rows' spreads alone); a base of fewer than three rows keeps the lines of the one it replaced, and a machine's first base judges
+nothing until it has three. A Watch cell is what the watch said when the row was written: a later acceptance or control rewrites none.
+The commit message of a row says a WATCH that a second measurement confirmed, a standing rise and a figure that fell past the line,
+each with the commit its base starts at and whether that is the machine's first base, an acceptance or a control.
+Rows before 2026-12-13 were marked over a fixed 3%. Once before the series of C2's timed builds, lints and rebuilds, and again before one that is timed again, `gate selftime` waits,
 in windows of a second and for at most 30 s, until the other processes' use of the machine's processors is back to this machine's
 baseline (read once a run, before the seed's build, and printed with its lines) plus a margin, and says each wait; `busy machine` marks a row whose build stayed busy through both of its attempts, and is compared with nothing; a
 Watch cell that begins `unsettled` marks a row with a build the machine did not settle before in 30 s, whose rises read as possibly
-perturbed. Neither row is counted in a later row's medians. A row without a Host cell (written by `selftime.ps1` before the
+perturbed. Neither row is in any base. A row without a Host cell (written by `selftime.ps1` before the
 column existed) or with a target alone is the coordinator's machine, and is read as `coordinator x64-windows` (or `coordinator`
 and its target). The rows up to 2026-11-29 were taken on the coordinator's machine, except the row of 134702cd, which was
 taken on `eric-pc` and whose cell was corrected. Cached ms is C2 rebuilding `maxon-bin/` with a warm build cache after one comment
 line is added to a source file of `check`, a module in the middle of the graph (the median of three, five in the rows through 2026-12-21, each after a touch of its own, in a copy
-of the tree with a cache of its own): what a change of one module costs; rows before 2026-11-29 have none. Lint ms is the wall time of C2 linting `maxon-bin/` with its tests (`lint maxon-bin --tests`), one run, timed as C2's are, and Lint spread % the spread of the runs of a row that timed several: `—` in a row of one run, which has none; rows before 2026-12-18 have neither cell, and the watch leaves them out of its history. A lint that exits other than 0 fails the measurement, which writes no row.
+of the tree with a cache of its own): what a change of one module costs; rows before 2026-11-29 have none. Lint ms is the wall time of C2 linting `maxon-bin/` with its tests (`lint maxon-bin --tests`), one run, timed as C2's are, and Lint spread % the spread of the runs of a row that timed several: `—` in a row of one run, which has none; rows before 2026-12-18 have neither cell, and the watch judges a machine only from its first row with them. A lint that exits other than 0 fails the measurement, which writes no row.
 
 | Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % | Lint ms | Lint spread % |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -1154,6 +1165,27 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 | ce5da314 | Hover says what the check holds, why a function may wait and how its parameters are called, and rename keeps a program whole | 322784 | 5684 | 6343 | 6238 | 14254244 | 1302.5 | 1362.7 | eric-pc x64-windows |  | 3848 | 88919 | 4.4 | 2.5 | 0.7 | 14244 | — |
 | 2026-12-22 | 4d0fff6d | A lent place is what the signature promises: no converted place is lent to be changed, and no value stands for a view | 322821 | 5513 | 6165 | 6032 | 14255332 | 1306.7 | 1364.5 | eric-pc x64-windows |  | 3784 | 88919 | 1.1 | 2.8 | 0.3 | 13790 | — |
 | 2026-12-22 | bc9d26bd | Every lexical and directive error leaves a module the check can go on past (#457) | 323346 | 5708 | 6389 | 6152 | 14269668 | 1310.5 | 1366.6 | eric-pc x64-windows |  | 3829 | 88919 | 0.7 | 1.2 | 0.3 | 14101 | — |
+
+## Accepted rises
+
+A row here takes a marked rise, or gain, as the machine's new level: the base of each figure named begins again at that commit's row, and the
+rows after it that agree with it fill it. `gate selftime accept --commit=<rev> --host="<machine> <target>" --figure=<name>
+[--figure=<name>...] --reason=<text>` writes the row and prints the subject of the commit that records it (`C2`, `Cached`, `Peak MB` and
+`Lint` are the figures). It takes only figures that the watch marks at the commit's own quiet row, and a commit once: add a figure to
+its row by hand.
+
+| Date | Commit | Host | Figures | Reason |
+|---|---|---|---|---|
+
+## Controls
+
+A control measures again a commit that has a row, to tell a machine that changed from code that did: `gate selftime --control
+--tree=<checkout of the commit> --commit=<rev>`. A figure that differs from the commit's row by more than the line begins its base
+again at the control; one within it changes nothing. After is the commit of the machine's last row when the control was taken, and the
+watch reads the control right after that row.
+
+| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % | Lint ms | Lint spread % | After |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|
 
 ## Growth with the size of a program
 

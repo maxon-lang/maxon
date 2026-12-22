@@ -49,10 +49,11 @@ root `AGENTS.md` says otherwise, this file wins for them.
   and deterministic, and the gate regenerates it and fails if the checked-in file differs.
 - **Speed is a requirement.** Both the compiler's own build and its compile speed must stay fast. One dedicated machine measures it:
   `gate selftime --follow` times the build of `maxon-bin/` for every commit on main (one row of `docs/self-compile-times.md`), and marks
-  `WATCH` when a figure per 1000 lines compiled (`maxon-bin/`'s and those of the runtime and library modules it builds) rose over the median
-  of this machine's last five rows (a machine is its name and target) by more than the wider of those rows' spread and the widest spread of
+  `WATCH` when a figure per 1000 lines compiled (`maxon-bin/`'s and those of the runtime and library modules it builds) rose over this
+  machine's base (a machine is its name and target) by more than the wider of the base rows' spread and the widest spread of
   the runs of those rows and the measurement's own three: C2's uncached build of `maxon-bin/`, C2's cached rebuild after a touch in one module (the Cached column),
-  the peak of C2's memory, or the wall time of C2's lint of `maxon-bin/` (one run: only the earlier rows' spread of runs counts). A landing
+  the peak of C2's memory, or the wall time of C2's lint of `maxon-bin/` (one run: only the base rows' spread of runs counts). The base
+  moves only by `gate selftime accept` or `gate selftime --control` (docs/COMPILER.md, "Tests"), so a rise stays `STANDING` until then. A landing
   times nothing, and a worker does not run `.\tools\gate.ps1 selftime`; run it by hand only when asked.
 - **The design is CPU-cache optimized.** A worker keeps a module on its core from one stage to the next while its data
   is hot, rather than sweeping every module through one phase. Data is flat and indexed by handles: small fixed-size

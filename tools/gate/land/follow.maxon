@@ -10,7 +10,7 @@ export let followFlag = "--follow"
 // pollMs is how long the follow waits before it fetches main again, once caught up or after git failed it.
 let pollMs = 60000
 
-// CommitTimer is what the follow times a commit with, which its tests script.
+// CommitTimer is what the follow times a commit with and says what the watch says through, which its tests script.
 interface CommitTimer
 	// host is the Host cell of the rows of the machine that times.
 	function host() returns String throws sys.Failure
@@ -20,6 +20,8 @@ interface CommitTimer
 	function release(mutates self, consumes held Option with FileLock)
 	// measure times the build of maxon-bin/ of the tree, a path from the repository's root, as it is checked out.
 	function measure(mutates self, tree String) returns selftime.Record throws sys.Failure
+	// say prints a line of what the watch says of a commit.
+	function say(mutates self, line String)
 end 'CommitTimer'
 
 // MachineTimer times a commit on this machine, as `gate selftime` does.
@@ -48,6 +50,10 @@ type MachineTimer implements CommitTimer
 		o.tree = tree.clone()
 		return try selftime.measure(root, o: o, table: table, log: quiet.Log.printed)
 	end 'measure'
+
+	function say(mutates self, line String)
+		print("{line}\n")
+	end 'say'
 end 'MachineTimer'
 
 // Step is what one step of the follow came to: a commit's turn taken, nothing left to time, a failure of git's that the next poll
@@ -59,14 +65,13 @@ enum Step
 	gateMoved
 end 'Step'
 
-// Judged is a measurement of a commit with what the watch says of it, and the words of a WATCH that a second measurement confirmed.
+// Judged is a measurement of a commit with what the watch says of it.
 type Judged
 	var record as selftime.Record
 	var watch as selftime.Watch
-	var confirmed as Option with String
 
 	static function make(consumes record selftime.Record, consumes watch selftime.Watch) returns Judged
-		return Judged{record: record, watch: watch, confirmed: Option.none}
+		return Judged{record: record, watch: watch}
 	end 'make'
 end 'Judged'
 
@@ -127,21 +132,28 @@ type Follower
 		return Step.timed
 	end 'step'
 
-	// measuredTwiceOnWatch measures the commit that is checked out and judges it against the rows, and on a WATCH does so once more, of
-	// which the second measurement alone is kept. It is none for a commit whose measurement failed.
+	// measuredTwiceOnWatch measures the commit that is checked out and judges it against the rows, and on a new rise does so once more,
+	// of which the second measurement alone is kept. A rise that already stands is not measured again. It is none for a commit whose
+	// measurement failed.
 	function measuredTwiceOnWatch(mutates self, mutates timer T, name String) uses T returns Option with Judged throws sys.Failure where T implements CommitTimer
-		let first = try self.attempt(timer, name: name)
-		let rose = match first 'first'
-			some(j) gives j.watch.marked()
+		var kept = try self.attempt(timer, name: name)
+		let rose = match kept 'first'
+			some(j) gives j.watch.fresh()
 			none gives false
 		end 'first'
-		if not rose then return first
-		print("WATCH at {name}: it is measured again\n")
-		let second = try self.attempt(timer, name: name)
-		match second 'second'
-			some(j) then return Option.some(confirmedBy(j, name: name))
-			none then return second
-		end 'second'
+		if rose 'again'
+			timer.say("WATCH at {name}: it is measured again")
+			kept = try self.attempt(timer, name: name)
+			match kept 'second'
+				some(j) then sayConfirmation(timer, watch: j.watch, name: name)
+				none then break
+			end 'second'
+		end 'again'
+		match kept 'standing'
+			some(j) then sayStanding(timer, watch: j.watch, name: name)
+			none then break
+		end 'standing'
+		return kept
 	end 'measuredTwiceOnWatch'
 
 	// attempt is one measurement, under a hold of the lock of its own, judged: a measurement that fails is the commit's, and a table
@@ -162,7 +174,7 @@ type Follower
 	function keep(mutates self, judged Judged) throws sys.Failure
 		try selftime.writeRow(repo.dir, table: selftime.tablePath, record: judged.record)
 		selftime.sayRecord(judged.record, watch: judged.watch)
-		try repo.commitSelfTimes(selftime.commitMessage(judged.record, confirmed: judged.confirmed))
+		try repo.commitSelfTimes(selftime.commitMessage(judged.record, watch: judged.watch))
 		self.pushPending()
 	end 'keep'
 
@@ -252,17 +264,19 @@ type Follower
 	end 'checkOut'
 end 'Follower'
 
-// confirmedBy is the second measurement of a commit whose first said WATCH, with the words of its WATCH when it says so too.
-function confirmedBy(again Judged, name String) returns Judged
-	var judged = again.clone()
-	if not again.watch.marked() 'unmarked'
-		print("WATCH not confirmed at {name}\n")
-		return judged
-	end 'unmarked'
-	print("WATCH confirmed at {name}: {again.watch.words}\n")
-	judged.confirmed = Option.some(again.watch.words.clone())
-	return judged
-end 'confirmedBy'
+// sayStanding says the rises that stand since an earlier commit, of a commit that marks no new one.
+function sayStanding(mutates timer T, watch selftime.Watch, name String) uses T where T implements CommitTimer
+	if not watch.fresh() and watch.standingRises != "" then timer.say("STANDING at {name}: {watch.standingRises}")
+end 'sayStanding'
+
+// sayConfirmation says whether the second measurement of a commit whose first said WATCH says so too.
+function sayConfirmation(mutates timer T, watch selftime.Watch, name String) uses T where T implements CommitTimer
+	if not watch.fresh() 'unrisen'
+		timer.say("WATCH not confirmed at {name}")
+		return
+	end 'unrisen'
+	timer.say("WATCH confirmed at {name}: {watch.words}")
+end 'sayConfirmation'
 
 // isWorktreeAt is whether git takes the directory, which has a .git of its own, for a worktree.
 function isWorktreeAt(tree String) returns bool

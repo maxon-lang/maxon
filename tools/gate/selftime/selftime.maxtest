@@ -2,9 +2,14 @@ typealias Records = Array with Record
 
 let tableHead = "# Self compile times\n\n| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % | Lint ms | Lint spread % |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|\n"
 
-// growthHead is what the growth table of a file begins with, up to its first row.
+// watchTables are the accepted rises and the controls of a file, both empty.
+function watchTables() returns String
+	return "\n## Accepted rises\n\n{Kind.accepted.header()}\n|---|---|---|---|---|\n\n## Controls\n\n{Kind.controls.header()}\n|---|---|---|\n"
+end 'watchTables'
+
+// growthHead is what a file holds after the rows of its builds, up to the first row of its growth table.
 function growthHead() returns String
-	return "\n## Growth with the size of a program\n\nProse above the table.\n\n{scale.growthHeader}\n{scale.growthRule}\n"
+	return "{watchTables()}\n## Growth with the size of a program\n\nProse above the table.\n\n{scale.growthHeader}\n{scale.growthRule}\n"
 end 'growthHead'
 
 function tableTail() returns String
@@ -60,11 +65,15 @@ function tableOf(history Records) returns String
 	return "{text}{tableTail()}"
 end 'tableOf'
 
+// judgedIn is what the watch says of the record against the file's text.
+function judgedIn(text String, record Record) returns Watch
+	return try watchRecord(text, record: record) otherwise (error) 'unjudged'
+		panic("the record is not judged: {error.text()}")
+	end 'unjudged'
+end 'judgedIn'
+
 function watched(record Record, history Records) returns Watch
-	let rows = try readRows(tableOf(history)) otherwise (error) 'unread'
-		panic("the table is not read: {error.text()}")
-	end 'unread'
-	return watchRecord(rows, record: record)
+	return judgedIn(tableOf(history), record: record)
 end 'watched'
 
 function repeated(r Record, times Count) returns Records
@@ -127,8 +136,7 @@ test 'a row before the Library lines column is read with none, and is compared w
 	for i in 0 upto 5 'old'
 		text = "{text}{before.replace("abc1236", with: "abc{i}")}\n"
 	end 'old'
-	let rows = try readRows("{text}{tableTail()}") otherwise panic("the table is not read")
-	let w = watchRecord(rows, record: recordOf(pc, date: "2026-12-02", commit: "abc1237", lines: 190000, c2: 4000, cached: 600))
+	let w = judgedIn("{text}{tableTail()}", record: recordOf(pc, date: "2026-12-02", commit: "abc1237", lines: 190000, c2: 4000, cached: 600))
 	if w.marked() then panic("a row is compared with rows per line of maxon-bin/ alone: {w.words}")
 end 'a row before the Library lines column is read with none, and is compared with nothing'
 
@@ -186,7 +194,7 @@ end 'spread'
 test 'a figure is marked when it rises past the spread of the rows it is compared with, per thousand lines compiled'
 	let over = watched(flat(2100), history: spread(2000))
 	if over.cell != "C2 +5.0%" then panic("the cell is \"{over.cell}\"")
-	if over.words != "WATCH: C2's build took 11.05 ms per 1000 lines, 5.0% over the median 10.53 of 5 rows, whose spread is 4.0% (the runs' 0.0%) (per 1000 lines compiled against the last rows of coordinator x64-windows; a figure is marked past the wider of their spread and the widest of their runs' and its own)" then panic("the words are {over.words}")
+	if over.words != "WATCH: C2's build took 11.05 ms per 1000 lines, 5.0% over the base 10.53 that starts at c0 (the host's first), of 5 rows, whose spread is 4.0% (the runs' 0.0%), since aaaa2100 (per 1000 lines compiled against the base of coordinator x64-windows; a figure is marked past the wider of its rows' spread and the widest of their runs' and its own)" then panic("the words are {over.words}")
 	let within = watched(flat(2070), history: spread(2000))
 	if within.marked() or within.text() != "" then panic("3.5% over rows 4% apart is marked: {within.words}")
 end 'a figure is marked when it rises past the spread of the rows it is compared with, per thousand lines compiled'
@@ -221,6 +229,8 @@ test 'a tree that grew is compared per line, never in milliseconds'
 	for r in spread(1600) 'rows'
 		var each = r.clone()
 		each.lines = 152000 - testLibraryLines
+		// Four fifths of the lines, and of the memory.
+		each.peakResident = 419430400
 		smaller.push(each)
 	end 'rows'
 	let grown = watched(flat(2000), history: smaller)
@@ -236,11 +246,12 @@ test 'the watch says nothing with fewer than three rows of the machine, and othe
 	if watched(flat(2500), history: history).marked() then panic("another machine's rows were counted")
 end 'the watch says nothing with fewer than three rows of the machine, and other machines rows are not counted'
 
-test 'only the last five rows of the machine count'
-	var history = spread(1000)
-	history.append(spread(2000))
-	if watched(flat(2050), history: history).marked() then panic("the older rows were counted")
-end 'only the last five rows of the machine count'
+test 'only the first five rows of a base count'
+	var history = spread(2000)
+	history.append(repeated(flat(2060), times: 5))
+	let w = watched(flat(2090), history: history)
+	if w.cell != "C2 +4.5%" or not w.words.contains("of 5 rows") then panic("rows past the fifth moved the base: \"{w.cell}\" {w.words}")
+end 'only the first five rows of a base count'
 
 test 'the cached rebuild is held to the same rule on the rows that have one'
 	var history = Records.create(0)
@@ -250,7 +261,7 @@ test 'the cached rebuild is held to the same rule on the rows that have one'
 	history.push(flat(2000))
 	let w = watched(recordOf(coordinator, date: "2026-11-02", commit: "y", lines: 190000, c2: 2000, cached: 530), history: history)
 	if w.cell != "Cached +5.0%" then panic("the cell is \"{w.cell}\"")
-	if not w.words.contains("the cached rebuild after a touch took 2.79 ms per 1000 lines, 5.0% over the median 2.66 of 3 rows, whose spread is 2.0%") then panic("the words are {w.words}")
+	if not w.words.contains("the cached rebuild after a touch took 2.79 ms per 1000 lines, 5.0% over the base 2.66 that starts at c0 (the host's first), of 3 rows, whose spread is 2.0%") then panic("the words are {w.words}")
 	var noisy = recordOf(coordinator, date: "2026-11-02", commit: "y", lines: 190000, c2: 2000, cached: 530)
 	noisy.spreads.cached = 5.5
 	if watched(noisy, history: history).marked() then panic("a rise inside the rebuild's own runs is marked")
@@ -267,7 +278,7 @@ test 'the peak of the memory of C2 build is held to the same rule'
 	record.peakResident = mebibytes(540)
 	let w = watched(record, history: history)
 	if w.cell != "Peak MB +8.0%" then panic("the cell is \"{w.cell}\"")
-	if not w.words.contains("the peak memory of C2's build was 2.84 MB per 1000 lines, 8.0% over the median 2.63 of 5 rows, whose spread is 3.0%") then panic("the words are {w.words}")
+	if not w.words.contains("the peak memory of C2's build was 2.84 MB per 1000 lines, 8.0% over the base 2.63 that starts at c0 (the host's first), of 5 rows, whose spread is 3.0%") then panic("the words are {w.words}")
 	record.peakResident = 0
 	if watched(record, history: history).marked() then panic("a record with no peak is marked")
 end 'the peak of the memory of C2 build is held to the same rule'
@@ -302,7 +313,7 @@ end 'lintSpreadOfRuns'
 test 'the lint of maxon-bin is held to the same rule as the other figures: a rise past the rows spread, per thousand lines, is marked'
 	let over = watched(linted("now", lint: 63000), history: lintSpread(60000))
 	if over.cell != "Lint +5.0%" then panic("the cell is \"{over.cell}\"")
-	if not over.words.contains("the lint of maxon-bin/ took 331.58 ms per 1000 lines, 5.0% over the median 315.79 of 5 rows, whose spread is 4.0% (the runs' 0.0%)") then panic("the words are {over.words}")
+	if not over.words.contains("the lint of maxon-bin/ took 331.58 ms per 1000 lines, 5.0% over the base 315.79 that starts at c0 (the host's first), of 5 rows, whose spread is 4.0% (the runs' 0.0%)") then panic("the words are {over.words}")
 	if watched(linted("now", lint: 62000), history: lintSpread(60000)).marked() then panic("a rise inside the rows' spread is marked")
 	var grown = Records.create(0)
 	for r in lintSpread(48000) 'rows'
@@ -323,31 +334,36 @@ test 'the lint is judged against the spread of the earlier rows alone, whose run
 	if not own.row().endsWith("| 63000 | — |") then panic("the row of a lint of one run is {own.row()}")
 end 'the lint is judged against the spread of the earlier rows alone, whose runs spread still counts, and never against one of its own'
 
+// tableOfOld is the head of a table with five rows of the commits old0 to old4, each the line of old0's.
+function tableOfOld(line String) returns String
+	var text = tableHead.clone()
+	for i in 0 upto 5 'old'
+		text = "{text}{line.replace("old0", with: "old{i}")}\n"
+	end 'old'
+	return text
+end 'tableOfOld'
+
 test 'a row before the Lint ms column has no cell, keeps its text, and is left out of the history'
 	let current = linted("old0", lint: 60000)
 	let old = "{try current.row().cutSuffix(" | 60000 | — |") otherwise panic("a row ends in its lint cells")} |"
 	if old.contains("60000") then panic("an old row has a lint cell: {old}")
 	let read = parseRow(old).unwrap()
 	if read.lint != 0.0 or read.spreads.lint != 0.0 then panic("an old row is read with a lint of {read.lint}")
-	var oldRows = tableHead.clone()
-	for i in 0 upto 5 'old'
-		oldRows = "{oldRows}{old.replace("old0", with: "old{i}")}\n"
-	end 'old'
+	let oldRows = tableOfOld(old)
 	var text = oldRows.clone()
 	for r in lintSpread(60000) 'new'
 		text = "{text}{r.row()}\n"
 	end 'new'
 	text = "{text}{tableTail()}"
-	let rows = try readRows(text) otherwise panic("a table of old and new rows is not read")
-	let compared = machineHistory(rows, record: linted("now", lint: 63000), of: Watched.lint)
-	if compared.count() != 5 then panic("the history of the lint has {compared.count()} rows")
-	for row in compared 'rows'
-		if row.lint == 0.0 then panic("an old row is in the history of the lint: {row.text}")
-	end 'rows'
-	if not watchRecord(rows, record: linted("now", lint: 63000)).marked() then panic("the rows that have a lint are not compared")
+	let replayed = replay(historyOf(text), host: coordinator, figure: Watched.lint)
+	if replayed.judgements.count() != 5 then panic("the lint's replay judged {replayed.judgements.count()} rows")
+	for judged in replayed.judgements 'judged'
+		if judged.commit.startsWith("old") then panic("an old row is judged for its lint: {judged.commit}")
+	end 'judged'
+	let w = judgedIn(text, record: linted("now", lint: 63000))
+	if w.cell != "Lint +5.0%" or not w.words.contains("of 5 rows") then panic("the rows that have a lint are not the base: \"{w.cell}\"")
 	let oldText = "{oldRows}{tableTail()}"
-	let before = try readRows(oldText) otherwise panic("a table of old rows is not read")
-	if watchRecord(before, record: linted("now", lint: 90000)).marked() then panic("a lint is compared with rows that have none")
+	if judgedIn(oldText, record: linted("now", lint: 90000)).marked() then panic("a lint is compared with rows that have none")
 	let inserted = withRow(oldText, record: linted("new0", lint: 60000))
 	if not inserted.contains(old.replace("old0", with: "old3")) then panic("a row of the table before the column changed:\n{inserted}")
 end 'a row before the Lint ms column has no cell, keeps its text, and is left out of the history'
@@ -385,8 +401,15 @@ test 'the machine is the lowercased hostname unless the variable names it'
 	panic("an empty name is taken as {taken}")
 end 'the machine is the lowercased hostname unless the variable names it'
 
+// silent is the watch of a row that nothing rose or fell in.
+function silent() returns Watch
+	return Watch.make("", note: "")
+end 'silent'
+
 test 'the message of a row\'s commit carries the words of a confirmed WATCH between its subject and the growth'
-	let message = commitMessage(flat(2000), confirmed: Option.some("WATCH: C2 rose"))
+	var confirmed = silent()
+	confirmed.words = "WATCH: C2 rose"
+	let message = commitMessage(flat(2000), watch: confirmed)
 	if message != "Self compile time of {flat(2000).commit}: C2 2000 ms on {flat(2000).host}\n\nWATCH: C2 rose" then panic("the commit message is\n{message}")
 end 'the message of a row\'s commit carries the words of a confirmed WATCH between its subject and the growth'
 
@@ -722,7 +745,7 @@ end 'a file with no growth table is refused whole'
 
 // expectGrowthWords checks that the commit's message says the words after its subject.
 function expectGrowthWords(record Record, words String)
-	let message = commitMessage(record, confirmed: Option.none)
+	let message = commitMessage(record, watch: silent())
 	if not message.startsWith("Self compile time of {record.commit}: C2 2000 ms on {record.host}\n\n") or not message.contains(words) then panic("the commit message is\n{message}")
 end 'expectGrowthWords'
 
@@ -734,5 +757,378 @@ test 'the message of a row\'s commit says the growth in words, whatever the verd
 	var failed = flat(2000)
 	failed.growth = GrowthOutcome.failed("a rung did not build")
 	expectGrowthWords(failed, words: "growth ladder failed: a rung did not build")
-	if commitMessage(flat(2000), confirmed: Option.none).contains("\n") then panic("the message of a record with no ladder has more than its subject")
+	if commitMessage(flat(2000), watch: silent()).contains("\n") then panic("the message of a record with no ladder has more than its subject")
 end 'the message of a row\'s commit says the growth in words, whatever the verdict: linear, bent, nondeterministic, failed or none'
+
+// historyOf is the tables of the file's text, which the test needs to be read.
+function historyOf(text String) returns History
+	return try History.read(text) otherwise (error) 'unread'
+		panic("the tables are not read: {error.text()}")
+	end 'unread'
+end 'historyOf'
+
+// named is the record under the commit.
+function named(r Record, commit String) returns Record
+	var each = r.clone()
+	each.commit = commit.clone()
+	return each
+end 'named'
+
+function withLineIn(text String, kind Kind, line String) returns String
+	return try withLine(text, kind: kind, line: line) otherwise (error) 'refused'
+		panic("the line is not written: {error.text()}")
+	end 'refused'
+end 'withLineIn'
+
+// requestOf is an acceptance of the commit on the coordinator's machine.
+function requestOf(commit String, figures StringArray, reason String) returns AcceptRequest
+	var request = try AcceptRequest.parse(["accept", "--commit={commit}", "--host={coordinator}", "--reason={reason}"]) otherwise panic("the request is not parsed")
+	request.figures = figures.clone()
+	return request
+end 'requestOf'
+
+// acceptedIn is the file's text with the rise of the figure at the commit accepted.
+function acceptedIn(text String, commit String, figure String) returns String
+	let accepted = try acceptRise(text, request: requestOf(commit, figures: [figure.clone()], reason: "wanted")) otherwise (error) 'refused'
+		panic("the rise is not accepted: {error.text()}")
+	end 'refused'
+	return accepted.text.clone()
+end 'acceptedIn'
+
+// controlledIn is the file's text with the record taken as a control.
+function controlledIn(text String, record Record) returns String
+	let controlled = try addControl(text, record: record) otherwise (error) 'refused'
+		panic("the control is not taken: {error.text()}")
+	end 'refused'
+	return controlled.text.clone()
+end 'controlledIn'
+
+// expectCell fails unless the watch's cell is the one wanted.
+function expectCell(w Watch, cell String)
+	if w.cell != cell then panic("the cell is \"{w.cell}\", want \"{cell}\": {w.text()}")
+end 'expectCell'
+
+// expectSaid fails unless the failure's text holds the words.
+function expectSaid(said String, words String)
+	if not said.contains(words) then panic("the refusal is \"{said}\", which does not say \"{words}\"")
+end 'expectSaid'
+
+// risen is spread(2000) with rows of 2200, 10% over it, after it: c5 and on.
+function risen(times Count) returns Records
+	var history = spread(2000)
+	history.append(repeated(flat(2200), times: times))
+	return history
+end 'risen'
+
+test 'a marked row stays out of the base, so the next as slow is marked standing since it'
+	let first = watched(flat(2200), history: spread(2000))
+	expectCell(first, cell: "C2 +10.0%")
+	if not first.fresh() then panic("the first rise is not new: {first.text()}")
+	let next = watched(flat(2200), history: risen(1))
+	expectCell(next, cell: "C2 +10.0% since c5")
+	if next.fresh() or next.words != "" then panic("a standing rise reads as new: {next.words}")
+	if next.standingRises != "C2 +10.0% since c5, over the base 10.53 ms per 1000 lines that starts at c0 (the host's first)" then panic("the standing rises are \"{next.standingRises}\"")
+	if not next.standing.startsWith("STANDING: {next.standingRises} (") or not next.standing.contains("gate selftime accept --commit=c5 --host=\"{coordinator}\" --figure=C2 --reason=<text>") then panic("the standing words are {next.standing}")
+	if not commitMessage(flat(2200), watch: next).contains("\n\nSTANDING: C2 +10.0% since c5") then panic("the message of the row does not say the rise stands")
+end 'a marked row stays out of the base, so the next as slow is marked standing since it'
+
+test 'an acceptance starts the base at its row, and survives the union and a re-timing of the row'
+	let base = tableOf(risen(2))
+	let accepted = acceptedIn(base, commit: "c5", figure: "C2")
+	if not accepted.contains("| 2026-11-01 | c5 | {coordinator} | C2 | wanted |") then panic("the accepted rise is not in\n{accepted}")
+	expectCell(judgedIn(accepted, record: flat(2210)), cell: "")
+	let higher = judgedIn(accepted, record: flat(2420))
+	expectCell(higher, cell: "C2 +10.0%")
+	if not higher.fresh() then panic("a rise over the accepted level is not new: {higher.text()}")
+	for sides in [[accepted.clone(), base.clone()], [base.clone(), accepted.clone()]] 'sides'
+		let ours = try sides.get(0) otherwise panic("a side")
+		let theirs = try sides.get(1) otherwise panic("a side")
+		let merged = try union(base, ours: ours, theirs: theirs) otherwise panic("not merged")
+		expectCell(judgedIn(merged, record: flat(2210)), cell: "")
+		expectCell(judgedIn(merged, record: flat(2420)), cell: "C2 +10.0%")
+	end 'sides'
+	let retimed = withRow(accepted, record: named(flat(2190), commit: "c5"))
+	expectCell(judgedIn(retimed, record: flat(2210)), cell: "")
+	expectCell(judgedIn(retimed, record: flat(2420)), cell: "C2 +10.3%")
+	// A row measured again into one that no base takes leaves the acceptance to the next row that can begin the base.
+	var busy = named(flat(2190), commit: "c5")
+	busy.watch = busyCell.clone()
+	let waiting = withRow(acceptedIn(tableOf(risen(1)), commit: "c5", figure: "C2"), record: busy)
+	expectCell(judgedIn(waiting, record: flat(2210)), cell: "C2 +10.5%")
+	expectCell(judgedIn(withRow(waiting, record: named(flat(2200), commit: "c6")), record: flat(2210)), cell: "")
+end 'an acceptance starts the base at its row, and survives the union and a re-timing of the row'
+
+test 'a base is not moved by the rows that are past its line, and a quiet row after them is not marked'
+	let history = risen(2)
+	expectCell(watched(flat(2010), history: history), cell: "")
+	let after = withRow(tableOf(history), record: named(flat(2010), commit: "c7"))
+	expectCell(judgedIn(after, record: flat(2100)), cell: "C2 +5.0%")
+end 'a base is not moved by the rows that are past its line, and a quiet row after them is not marked'
+
+test 'a control that differs by more than the line starts the base at its reading, and one within it changes nothing'
+	var history = Records.create(0)
+	for r in spread(2000) 'rows'
+		var each = r.clone()
+		each.spreads.c2 = 1.0
+		history.push(each)
+	end 'rows'
+	history.append(repeated(flat(2140), times: 2))
+	let text = tableOf(history)
+	expectCell(judgedIn(text, record: flat(2150)), cell: "C2 +7.5% since c5")
+	var moved = named(flat(2183), commit: "c4")
+	moved.spreads.c2 = 1.0
+	let after = controlledIn(text, record: moved)
+	if not after.contains("{moved.row()} c6 |") then panic("the control does not follow c6:\n{after}")
+	let w = judgedIn(after, record: flat(2150))
+	expectCell(w, cell: "")
+	if w.gain != "" then panic("a row at the control's level reads as a gain: {w.gain}")
+	let unmoved = controlledIn(text, record: named(flat(2060), commit: "c4"))
+	expectCell(judgedIn(unmoved, record: flat(2140)), cell: "C2 +7.0% since c5")
+end 'a control that differs by more than the line starts the base at its reading, and one within it changes nothing'
+
+test 'a drift of rises each within the line is marked against the pinned base'
+	var history = Records.create(0)
+	for _ in 0 upto 5 'base'
+		var each = flat(2000)
+		each.spreads.c2 = 2.5
+		history.push(each)
+	end 'base'
+	for c2 in [2010, 2020, 2030, 2040] 'drift'
+		history.push(flat(c2))
+	end 'drift'
+	expectCell(watched(flat(2060), history: history), cell: "C2 +3.0%")
+end 'a drift of rises each within the line is marked against the pinned base'
+
+test 'each figure has a base of its own'
+	var history = Records.create(0)
+	for _ in 0 upto 3 'base'
+		history.push(linted("base", lint: 60000))
+	end 'base'
+	history.push(linted("slow", lint: 72000))
+	var lower = linted("now", lint: 48000)
+	lower.c2 = nanos(2200)
+	let w = watched(lower, history: history)
+	expectCell(w, cell: "C2 +10.0%")
+	if not w.words.contains("of 4 rows") or w.words.contains("lint") then panic("the words of C2 are {w.words}")
+	if not w.gain.startsWith("GAIN: the lint of maxon-bin/ took ") or not w.gain.contains("20.0% under the base 315.79 that starts at c0 (the host's first), of 3 rows") then panic("the gain is {w.gain}")
+	expectCell(watched(linted("now", lint: 72000), history: history), cell: "Lint +20.0% since c3")
+end 'each figure has a base of its own'
+
+test 'a base of under three rows judges by the line of the one it replaced'
+	let accepted = acceptedIn(tableOf(risen(1)), commit: "c5", figure: "C2")
+	expectCell(judgedIn(accepted, record: flat(2266)), cell: "")
+	let higher = judgedIn(accepted, record: flat(2310))
+	expectCell(higher, cell: "C2 +5.0%")
+	if not higher.words.contains("of 1 row, with the 4.0% spread of the base before it") then panic("the words are {higher.words}")
+end 'a base of under three rows judges by the line of the one it replaced'
+
+test 'a re-timed row is judged at its own place, not against the base accepted after it'
+	var history = spread(2000)
+	for r in repeated(flat(2400), times: 5) 'later'
+		var each = r.clone()
+		each.date = "2026-11-02"
+		history.push(each)
+	end 'later'
+	let accepted = acceptedIn(tableOf(history), commit: "c5", figure: "C2")
+	let again = judgedIn(accepted, record: named(flat(2010), commit: "c2"))
+	expectCell(again, cell: "")
+	if again.gain != "" then panic("a re-timed row is compared with the base after it: {again.gain}")
+	expectCell(judgedIn(accepted, record: named(flat(2200), commit: "c4")), cell: "C2 +10.6%")
+	let sameDay = acceptedIn(tableOf(risen(5)), commit: "c5", figure: "C2")
+	expectCell(judgedIn(sameDay, record: named(flat(2200), commit: "c4")), cell: "C2 +10.6%")
+end 'a re-timed row is judged at its own place, not against the base accepted after it'
+
+// expectUnaccepted fails unless the acceptance of the figures at the commit is refused saying the words.
+function expectUnaccepted(text String, commit String, figures StringArray, reason String, words String)
+	_ = try acceptRise(text, request: requestOf(commit, figures: figures, reason: reason)) otherwise (error) 'refused'
+		expectSaid(error.text(), words: words)
+		return
+	end 'refused'
+	panic("an acceptance of {commit} is taken where it should say {words}")
+end 'expectUnaccepted'
+
+test 'an acceptance is refused without a reason, a known figure, a quiet marked row of the host, or a second time'
+	var history = risen(1)
+	var busy = flat(3000)
+	busy.watch = busyCell.clone()
+	history.push(busy)
+	let text = tableOf(history)
+	expectUnaccepted(text, commit: "c5", figures: ["C2"], reason: " ", words: "an acceptance needs a reason")
+	expectUnaccepted(text, commit: "c5", figures: ["Memory"], reason: "why", words: "no figure \"Memory\": the figures are C2, Cached, Peak MB, Lint")
+	expectUnaccepted(text, commit: "c5", figures: StringArray.create(0), reason: "why", words: "name the figures")
+	expectUnaccepted(text, commit: "c5", figures: ["C2", "C2"], reason: "why", words: "the figure C2 is given twice")
+	expectUnaccepted(text, commit: "c9", figures: ["C2"], reason: "why", words: "c9 has no row of {coordinator}")
+	expectUnaccepted(text, commit: "c4", figures: ["C2"], reason: "why", words: "c4 is not marked for C2 on {coordinator}")
+	expectUnaccepted(text, commit: "c6", figures: ["C2"], reason: "why", words: "busy or unsettled machine")
+	expectUnaccepted(text, commit: "c5", figures: ["Peak MB", "Lint"], reason: "why", words: "the row of c5 on {coordinator} has no Lint")
+	let once = acceptedIn(text, commit: "c5", figure: "C2")
+	expectUnaccepted(once, commit: "c5", figures: ["C2"], reason: "why", words: "c5 is already accepted on {coordinator}: \"| 2026-11-01 | c5 | {coordinator} | C2 | wanted |\"")
+end 'an acceptance is refused without a reason, a known figure, a quiet marked row of the host, or a second time'
+
+// ScriptedRevisions is a checkout whose HEAD is one commit and whose other revisions are another.
+type ScriptedRevisions implements Revisions
+	var head as String
+	var other as String
+
+	static function make(head String, other String) returns ScriptedRevisions
+		return ScriptedRevisions{head: head.clone(), other: other.clone()}
+	end 'make'
+
+	function commitOf(revision String) returns String throws sys.Failure
+		if revision == "HEAD" or revision == head then return head.clone()
+		return other.clone()
+	end 'commitOf'
+end 'ScriptedRevisions'
+
+// expectNoControl fails unless the control of the record is refused saying the words.
+function expectNoControl(text String, record Record, words String)
+	_ = try addControl(text, record: record) otherwise (error) 'refused'
+		expectSaid(error.text(), words: words)
+		return
+	end 'refused'
+	panic("a control of {record.commit} is taken where it should say {words}")
+end 'expectNoControl'
+
+test 'a control is refused for a tree not at its commit, a commit with no row or out of agreement, and a busy measurement'
+	let revisions = ScriptedRevisions.make("aaaaaaaa", other: "bbbbbbbb")
+	try requireCheckedOut(revisions, revision: "aaaaaaaa", tree: "a-tree") otherwise panic("a tree at its commit is refused")
+	var accepted = true
+	try requireCheckedOut(revisions, revision: "c4", tree: "a-tree") otherwise (error) 'elsewhere'
+		accepted = false
+		expectSaid(error.text(), words: "a-tree has aaaaaaaa checked out, not c4")
+	end 'elsewhere'
+	if accepted then panic("a tree with another commit checked out is timed under the commit's name")
+	let text = tableOf(risen(2))
+	expectNoControl(text, record: named(flat(2000), commit: "c9"), words: "c9 has no row of {coordinator}")
+	expectNoControl(text, record: named(flat(2200), commit: "c5"), words: "the newest row that can be is that of c4")
+	var busy = named(flat(2000), commit: "c4")
+	busy.busy = "other processes used a lot"
+	expectNoControl(text, record: busy, words: "nothing is written, run it again")
+	var unsettled = named(flat(2000), commit: "c4")
+	unsettled.unsettled = "the machine did not settle"
+	expectNoControl(text, record: unsettled, words: "the machine did not settle")
+	var loud = flat(2000)
+	loud.watch = busyCell.clone()
+	var history = spread(2000)
+	history.push(loud)
+	expectNoControl(tableOf(history), record: named(flat(2000), commit: "c5"), words: "the newest row that can be is that of c4")
+end 'a control is refused for a tree not at its commit, a commit with no row or out of agreement, and a busy measurement'
+
+// expectUnread fails unless the check of the file's tables refuses them saying the words.
+function expectUnread(text String, words String)
+	_ = try checkTables(text) otherwise (error) 'refused'
+		expectSaid(error.text(), words: words)
+		return
+	end 'refused'
+	panic("tables are taken that should be refused saying {words}")
+end 'expectUnread'
+
+test 'a table with an acceptance or a control of no row is refused'
+	let text = tableOf(spread(2000))
+	let date = "2026-11-01"
+	let unrowed = acceptedRow(date, commit: "c9", host: coordinator, figures: ["C2"], reason: "why")
+	expectUnread(withLineIn(text, kind: Kind.accepted, line: unrowed), words: "names c9, which has no row of {coordinator}")
+	let elsewhere = acceptedRow(date, commit: "c4", host: pc, figures: ["C2"], reason: "why")
+	expectUnread(withLineIn(text, kind: Kind.accepted, line: elsewhere), words: "names c4, which has no row of {pc}")
+	let unknown = acceptedRow(date, commit: "c4", host: coordinator, figures: ["Memory"], reason: "why")
+	expectUnread(withLineIn(text, kind: Kind.accepted, line: unknown), words: "names no figure \"Memory\"")
+	let unreasoned = acceptedRow(date, commit: "c4", host: coordinator, figures: ["C2"], reason: "")
+	expectUnread(withLineIn(text, kind: Kind.accepted, line: unreasoned), words: "has no reason")
+	expectUnread(withLineIn(text, kind: Kind.controls, line: controlRow(named(flat(2000), commit: "c4"), after: "c9")), words: "names c9, which has no row of {coordinator}")
+	expectUnread(withLineIn(text, kind: Kind.controls, line: controlRow(named(flat(2000), commit: "c9"), after: "c4")), words: "names c9, which has no row of {coordinator}")
+end 'a table with an acceptance or a control of no row is refused'
+
+test 'the union keeps two controls of one commit that follow different rows'
+	let base = tableOf(spread(2000))
+	let record = named(flat(2000), commit: "c2")
+	let ours = withLineIn(base, kind: Kind.controls, line: controlRow(record, after: "c3"))
+	let theirs = withLineIn(base, kind: Kind.controls, line: controlRow(record, after: "c4"))
+	let merged = try union(base, ours: ours, theirs: theirs) otherwise panic("not merged")
+	let controls = historyOf(merged).controls.clone()
+	if controls.count() != 2 or not merged.contains("{record.row()} c3 |\n{record.row()} c4 |") then panic("the union of two controls is\n{merged}")
+	let again = withLineIn(merged, kind: Kind.controls, line: controlRow(named(flat(2010), commit: "c2"), after: "c4"))
+	if historyOf(again).controls.count() != 2 then panic("a control measured again after one row has two rows:\n{again}")
+end 'the union keeps two controls of one commit that follow different rows'
+
+test 'a row before the Lint ms column is in no base'
+	let old = named(flat(1000), commit: "old0").row()
+	var text = tableOfOld(try old.cutSuffix(" — | — |").clone() otherwise panic("a row ends in its lint cells"))
+	for i in 0 upto 3 'new'
+		text = "{text}{named(flat(2000), commit: "new{i}").row()}\n"
+	end 'new'
+	text = "{text}{tableTail()}"
+	let replayed = replay(historyOf(text), host: coordinator, figure: Watched.c2)
+	if replayed.judgements.count() != 3 then panic("{replayed.judgements.count()} rows are judged, of 3 with the column")
+	let same = judgedIn(text, record: flat(2000))
+	expectCell(same, cell: "")
+	if same.gain != "" then panic("the old rows are a base: {same.gain}")
+	let higher = judgedIn(text, record: flat(2200))
+	expectCell(higher, cell: "C2 +10.0%")
+	if not higher.words.contains("of 3 rows") then panic("the words are {higher.words}")
+end 'a row before the Lint ms column is in no base'
+
+// perturbedAt is a record of C2's time under the Watch cell of a perturbed row.
+function perturbedAt(c2 Count, cell String) returns Record
+	var each = flat(c2)
+	each.watch = cell.clone()
+	return each
+end 'perturbedAt'
+
+test 'a busy or unsettled row between two risen rows neither ends the standing rise nor starts another'
+	var history = risen(1)
+	history.push(perturbedAt(3000, cell: busyCell))
+	history.push(perturbedAt(2000, cell: unsettledCell))
+	let next = watched(flat(2200), history: history)
+	expectCell(next, cell: "C2 +10.0% since c5")
+	if next.fresh() then panic("the rise reads as new: {next.words}")
+	var unsettled = flat(2200)
+	unsettled.unsettled = "the machine did not settle"
+	expectCell(watched(unsettled, history: risen(1)), cell: "unsettled, C2 +10.0% since c5")
+end 'a busy or unsettled row between two risen rows neither ends the standing rise nor starts another'
+
+test 'a standing rise that grows or shrinks a little is the same rise'
+	var history = risen(1)
+	history.push(flat(2230))
+	history.push(flat(2180))
+	let next = watched(flat(2240), history: history)
+	expectCell(next, cell: "C2 +12.0% since c5")
+	if next.fresh() then panic("the rise reads as new: {next.words}")
+	// A rise near the line that a row comes under, without coming down by the line, goes on.
+	var near = spread(2000)
+	near.push(flat(2100))
+	near.push(flat(2070))
+	expectCell(watched(flat(2100), history: near), cell: "C2 +5.0% since c5")
+	expectCell(watched(flat(2070), history: near), cell: "")
+	// One that comes back down ends.
+	near.push(flat(2000))
+	let again = watched(flat(2100), history: near)
+	expectCell(again, cell: "C2 +5.0%")
+	if not again.fresh() then panic("a rise after the last one ended reads as standing: {again.text()}")
+end 'a standing rise that grows or shrinks a little is the same rise'
+
+test 'a standing rise that grows past the line over its own level is a new rise'
+	expectCell(watched(flat(2280), history: risen(2)), cell: "C2 +14.0% since c5")
+	let step = watched(flat(2400), history: risen(2))
+	expectCell(step, cell: "C2 +20.0%")
+	if not step.fresh() or not step.words.contains(", since aaaa2400, a further rise over the one since c5") then panic("the words of a further step are {step.words}")
+	var history = risen(2)
+	history.push(flat(2400))
+	expectCell(watched(flat(2420), history: history), cell: "C2 +21.0% since c7")
+	// Steps that are each within the line add up.
+	var creeping = risen(1)
+	creeping.push(flat(2250))
+	let crept = watched(flat(2300), history: creeping)
+	expectCell(crept, cell: "C2 +15.0%")
+	if not crept.words.contains("a further rise over the one since c5") then panic("the words are {crept.words}")
+end 'a standing rise that grows past the line over its own level is a new rise'
+
+test 'the words name the commit that the base starts at and how it started'
+	let first = watched(flat(2200), history: spread(2000))
+	if not first.words.contains("the base 10.53 that starts at c0 (the host's first)") then panic("the words are {first.words}")
+	let accepted = judgedIn(acceptedIn(tableOf(risen(1)), commit: "c5", figure: "C2"), record: flat(2420))
+	if not accepted.words.contains("that starts at c5 (by an acceptance)") then panic("the words are {accepted.words}")
+	var history = risen(2)
+	history.push(flat(2000))
+	let controlled = judgedIn(controlledIn(tableOf(history), record: named(flat(2200), commit: "c4")), record: flat(2400))
+	if not controlled.words.contains("that starts at the control of c4 taken after c7") then panic("the words are {controlled.words}")
+end 'the words name the commit that the base starts at and how it started'

@@ -107,7 +107,7 @@ library's compile for each target, a change to `tools/gen/` or to a generator's 
 repository ships, the launchers, `tools/scripts/`, `tools/gate/` or `vscode-extension/` adds `driver tasks`, which runs every task of the
 repository's `.maxtasks` files and builds every target of its project files, each in a scratch copy of the repository. A landing times nothing: one machine set aside for it runs
 `gate selftime --follow`, which times every commit on `main`, adds a row to `docs/self-compile-times.md` and one to the same file's table of growth,
-and marks `WATCH` in the row when a figure rose past the noise of that machine's last five rows.
+and marks `WATCH` in the row when a figure rose past the noise of that machine's base, which moves only by an accepted rise or a control.
 
 ## Growth with the size of a program
 
@@ -126,8 +126,7 @@ build cache off, one process, no preemption and a fresh copy of the compiler, an
 The verdict is the difference ratio `g(r) = (f(r) - f(r-1)) / (f(r-1) - f(r-2))` of the allocations the build made, at the top two rungs, which
 cancels what the build costs at every size: a compile linear in the program gives 2.00, and the run fails above 2.05, which refuses n log n and
 a quadratic stage from about 2.5% of the growth. The two builds of a rung must make the same allocations, or the run fails as nondeterministic.
-Bytes allocated, processor time, peak memory and the time of each stage are printed and never decide; the processor time says `WATCH` when its
-ratio between the top two rungs exceeds 2.30.
+Bytes allocated, processor time, peak memory and the time of each stage are printed and never decide.
 
 ## Renewing the seed
 

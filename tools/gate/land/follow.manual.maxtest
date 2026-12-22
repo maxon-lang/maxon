@@ -4,12 +4,21 @@
 
 let testHost = "test-host x64-windows"
 
-// quietMillis is C2's time of a scripted measurement that no script names, and risenMillis one that the watch marks over it.
+// quietMillis is C2's time of a scripted measurement that no script names, and risenMillis one that the watch marks over it;
+// quietCachedMillis and risenCachedMillis are those of the cached rebuild.
 let quietMillis = 2000 as Count
 
 let risenMillis = 3000 as Count
 
+let quietCachedMillis = 500 as Count
+
+let risenCachedMillis = 750 as Count
+
 let nanosPerMilli = 1000000 as sys.Nanos
+
+function nanosOf(millis Count) returns sys.Nanos
+	return try (millis as sys.Nanos) * nanosPerMilli as sys.Nanos otherwise panic("a time past the clock")
+end 'nanosOf'
 
 // scriptedRecord is a measurement of the test's host, whose C2 took the milliseconds.
 function scriptedRecord(date String, commit String, note String, millis Count) returns selftime.Record
@@ -20,23 +29,28 @@ function scriptedRecord(date String, commit String, note String, millis Count) r
 	record.host = testHost
 	record.lines = 190000
 	record.library = 10000
-	record.c2 = try (millis as sys.Nanos) * nanosPerMilli as sys.Nanos otherwise panic("a time past the clock")
+	record.c2 = nanosOf(millis)
+	record.cached = nanosOf(quietCachedMillis)
 	return record
 end 'scriptedRecord'
 
-// ScriptedTimer times by a script: C2 takes quietMillis unless `rises` names the commit's subject, and a commit whose subject
-// `failing` names is not measured. Each script entry `subject=millis` is used once, in order.
+// ScriptedTimer times by a script: C2 takes quietMillis unless `rises` names the commit's subject, the cached rebuild takes
+// quietCachedMillis unless `cachedRises` does, and a commit whose subject `failing` names is not measured. Each script entry
+// `subject=millis` is used once, in order.
 type ScriptedTimer implements CommitTimer
 	var checkout as String
 	export var rises as StringArray
+	export var cachedRises as StringArray
 	export var failing as StringArray
 	// during is a row of the self compile times that the other checkout pushes to main while the first measurement is made.
 	export var during as Option with Repos
 	// events are the holds, the measurements and the releases, in order.
 	export var events as StringArray
+	// said are the lines of the watch that the follow says, in order.
+	export var said as StringArray
 
 	static function make(checkout String) returns ScriptedTimer
-		return ScriptedTimer{checkout: checkout.clone(), rises: StringArray.create(0), failing: StringArray.create(0), during: Option.none, events: StringArray.create(0)}
+		return ScriptedTimer{checkout: checkout.clone(), rises: StringArray.create(0), cachedRises: StringArray.create(0), failing: StringArray.create(0), during: Option.none, events: StringArray.create(0), said: StringArray.create(0)}
 	end 'make'
 
 	function host() returns String throws sys.Failure
@@ -58,9 +72,9 @@ type ScriptedTimer implements CommitTimer
 
 	function measure(mutates self, tree String) returns selftime.Record throws sys.Failure
 		let at = Repo.at(sys.inRoot(checkout, path: tree))
-		let said = (try at.out(args(["log", "-1", "--abbrev=8", "--format=%h%n%cs%n%s"]))).lines()
-		let date = try said.get(1) otherwise panic("git log says no date")
-		let subject = (try said.get(2) otherwise panic("git log says no subject")).clone()
+		let head = (try at.out(args(["log", "-1", "--abbrev=8", "--format=%h%n%cs%n%s"]))).lines()
+		let date = try head.get(1) otherwise panic("git log says no date")
+		let subject = (try head.get(2) otherwise panic("git log says no subject")).clone()
 		if (try at.currentBranch()) != "" then panic("the commit is timed on a branch")
 		events.push("measure {subject}")
 		match during 'during'
@@ -69,20 +83,15 @@ type ScriptedTimer implements CommitTimer
 		end 'during'
 		during = Option.none
 		if failing.contains(subject) then throw sys.fail("{subject} does not build\nand says more")
-		let commit = try said.get(0) otherwise panic("git log says no commit")
-		return scriptedRecord(date, commit: commit, note: subject, millis: self.scripted(subject))
+		let commit = try head.get(0) otherwise panic("git log says no commit")
+		var record = scriptedRecord(date, commit: commit, note: subject, millis: scripted(rises, subject: subject, quiet: quietMillis))
+		record.cached = nanosOf(scripted(cachedRises, subject: subject, quiet: quietCachedMillis))
+		return record
 	end 'measure'
 
-	function scripted(mutates self, subject String) returns Count
-		let prefix = "{subject}="
-		for (i, entry) in rises.clone().enumerated() 'rises'
-			let millis = try entry.cutPrefix(prefix) otherwise continue 'rises'
-			let taken = try Count.fromString(millis) otherwise panic("a script of no time: {entry}")
-			_ = try rises.remove(i) otherwise panic("a script entry that is not there")
-			return taken
-		end 'rises'
-		return quietMillis
-	end 'scripted'
+	function say(mutates self, line String)
+		said.push(line.clone())
+	end 'say'
 
 	// measured are the subjects of the commits measured, in order.
 	function measured() returns String
@@ -94,6 +103,18 @@ type ScriptedTimer implements CommitTimer
 		return subjects.joined(separator: ", ")
 	end 'measured'
 end 'ScriptedTimer'
+
+// scripted takes the script's next time of the subject, or quiet where it names none.
+function scripted(mutates script StringArray, subject String, quiet Count) returns Count
+	let prefix = "{subject}="
+	for (i, entry) in script.clone().enumerated() 'script'
+		let millis = try entry.cutPrefix(prefix) otherwise continue 'script'
+		let taken = try Count.fromString(millis) otherwise panic("a script of no time: {entry}")
+		_ = try script.remove(i) otherwise panic("a script entry that is not there")
+		return taken
+	end 'script'
+	return quiet
+end 'scripted'
 
 // commitRowIn writes a row of the table of builds in the checkout and commits it there.
 function commitRowIn(repo Repo, record selftime.Record, subject String)
@@ -257,6 +278,48 @@ test 'a WATCH that a second measurement does not confirm leaves the quiet row al
 	expectWatched(b, c2: "{quietMillis}", confirmed: false)
 	b.remove()
 end 'a WATCH that a second measurement does not confirm leaves the quiet row alone'
+
+let laterSubject = "main moves in maxon-bin/b.maxon"
+
+// abbreviatedOf is the hash of the commit of main with the subject, as its row has it.
+function abbreviatedOf(r Repos, subject String) returns String
+	return try Repo.at(r.origin).out(args(["log", "-1", "--abbrev=8", "--format=%h", "--fixed-strings", "--grep={subject}", "main"])) otherwise panic("no commit {subject}")
+end 'abbreviatedOf'
+
+// timesLater has main move once more past the commit that watched timed, and times it with nothing kept of the events before.
+function timesLater(consumes b Bench) returns Bench
+	var later = b
+	later.r.pushOther("maxon-bin/b.maxon", text: "b\n")
+	later.timer.events = StringArray.create(0)
+	later.timer.said = StringArray.create(0)
+	later.steps([Step.timed])
+	return later
+end 'timesLater'
+
+test 'a rise that stands is measured once, and the commit message and the output say since which commit'
+	let first = watched(["{movedSubject}={risenMillis}", "{movedSubject}={risenMillis}", "{laterSubject}={risenMillis}"])
+	let b = timesLater(first)
+	if b.events() != "hold, measure {laterSubject}, release" then panic("the events are {b.events()}")
+	let since = abbreviatedOf(b.r, subject: movedSubject)
+	let rise = "C2 +50.0% since {since}, over the base 10.00 ms per 1000 lines that starts at 00000001 (the host's first)"
+	let message = messageOfRow(b.r, subject: laterSubject)
+	if not message.contains("\nSTANDING: {rise}") or message.contains("\nWATCH:") then panic("the message is\n{message}")
+	let said = b.timer.said.joined(separator: "; ")
+	if said != "STANDING at {abbreviatedOf(b.r, subject: laterSubject)}: {rise}" then panic("the follow says \"{said}\"")
+	b.remove()
+end 'a rise that stands is measured once, and the commit message and the output say since which commit'
+
+test 'a row with a new rise beside a standing one is measured twice'
+	var first = watched(["{movedSubject}={risenMillis}", "{movedSubject}={risenMillis}"])
+	first.timer.rises = ["{laterSubject}={risenMillis}", "{laterSubject}={risenMillis}"]
+	first.timer.cachedRises = ["{laterSubject}={risenCachedMillis}", "{laterSubject}={risenCachedMillis}"]
+	let b = timesLater(first)
+	let once = "hold, measure {laterSubject}, release"
+	if b.events() != "{once}, {once}" then panic("the events are {b.events()}")
+	let message = messageOfRow(b.r, subject: laterSubject)
+	if not message.contains("\nWATCH: the cached rebuild after a touch took") or not message.contains("\nSTANDING: C2 +50.0% since {abbreviatedOf(b.r, subject: movedSubject)}") then panic("the message is\n{message}")
+	b.remove()
+end 'a row with a new rise beside a standing one is measured twice'
 
 test 'a commit whose measurement fails has no row and is not measured again, and the next is timed'
 	var b = Bench.start()

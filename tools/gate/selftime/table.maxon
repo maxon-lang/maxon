@@ -1,8 +1,8 @@
-// The rows of docs/self-compile-times.md that `gate selftime` writes: one row per build of maxon-bin/ measured on a machine, in the
-// table that starts at buildsHeader, and one row per ladder of programs that the compiler it built went through (`gate scale`), in the
-// table of the Growth kind. The file is append-only and every measurement adds a row to each, so two machines that measure add rows at
-// the same place and conflict: the rows of both are kept in each table, in the order of the dates of the commits they measure, and a
-// commit that one host measured twice has one row in each (union).
+// The tables of docs/self-compile-times.md that `gate selftime` writes, one of each Kind: the builds of maxon-bin/ measured on a
+// machine, the ladders of programs that the compilers built went through (`gate scale`), and what the watch is told of its bases, the
+// accepted rises and the controls. Rows are only added, or replaced by a new measurement of the same, so two machines add rows at the
+// same place and conflict: the rows of both are kept in each table, in the order of the dates of the commits they measure, one for
+// each measurement (union).
 
 // tablePath is the file of the rows, with slashes as git names it.
 export let tablePath = "docs/self-compile-times.md"
@@ -10,15 +10,22 @@ export let tablePath = "docs/self-compile-times.md"
 // buildsHeader is the header of the table of the builds, and the line that finds it. The separator row below it is not matched.
 let buildsHeader = "| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % | Lint ms | Lint spread % |"
 
+// acceptedHeader is the header of the table of the accepted rises.
+let acceptedHeader = "| Date | Commit | Host | Figures | Reason |"
+
 // Kind is a table of the file that rows go in: each is found by its header, and the rows of one are read by its own cells.
 enum Kind
 	builds
 	growth
+	accepted
+	controls
 
 	function header() returns String
 		match self 'kind'
 			builds then return buildsHeader.clone()
 			growth then return scale.growthHeader.clone()
+			accepted then return acceptedHeader.clone()
+			controls then return "{buildsHeader} After |"
 		end 'kind'
 	end 'header'
 
@@ -26,6 +33,8 @@ enum Kind
 		match self 'kind'
 			builds then return "self compile times"
 			growth then return "growth with the size of a program"
+			accepted then return "accepted rises"
+			controls then return "controls"
 		end 'kind'
 	end 'words'
 
@@ -33,17 +42,26 @@ enum Kind
 	function parse(line String) returns Option with Row
 		match self 'kind'
 			builds then return parseRow(line)
-			growth then return parseGrowthRow(line)
+			growth then return parseDatedRow(line, last: datedCellHost)
+			accepted then return parseDatedRow(line, last: acceptedCellReason)
+			controls then return parseControlRow(line)
 		end 'kind'
 	end 'parse'
 end 'Kind'
 
-// The cells of a row of the growth table that the union goes by.
-let growthCellDate = 0
+// The cells that begin a row of the growth table and of the accepted rises.
+let datedCellDate = 0
 
-let growthCellCommit = 1
+let datedCellCommit = 1
 
-let growthCellHost = 2
+let datedCellHost = 2
+
+let acceptedCellFigures = 3
+
+let acceptedCellReason = 4
+
+// figureSeparator divides the figures of an accepted rise.
+let figureSeparator = ", "
 
 // absentCell is a cell of a value that the row lacks: a compiler that did not build, a memory peak that the system does not give.
 let absentCell = "—"
@@ -89,6 +107,9 @@ let cellPeakSpread = 16
 let cellLint = 17
 
 let cellLintSpread = 18
+
+// cellAfter is the last cell of a control's row, which begins as a row of the builds does.
+let cellAfter = 19
 
 let bytesPerMegabyte = 1048576
 
@@ -242,7 +263,7 @@ function readHostCell(cell String) returns String
 	return cell.clone()
 end 'readHostCell'
 
-// Row is a row of the table as it is read: what the union and the watch go by.
+// Row is a row of a table as it is read: what the union and the watch go by.
 type Row
 	export var text as String
 	export var date as String
@@ -264,14 +285,19 @@ type Row
 	// perturbed is whether the row was measured on a busy machine (busyCell) or one that did not settle (unsettledCell), which the
 	// watch leaves out.
 	export var perturbed as bool
+	// fullWidth is whether the row has every column through Lint spread %, without which it is in no base of the watch.
+	export var fullWidth as bool
+	// after is a control's After cell, the commit of the row of the builds that the control follows, "" for any other row.
+	export var after as String
 
 	static function make(consumes text String, consumes date String, consumes commit String, consumes host String, lines Count, library Count, c2 FullRangeFloat, cached FullRangeFloat, lint FullRangeFloat, peak FullRangeFloat, consumes spreads Spreads, perturbed bool) returns Row
-		return Row{text: text, date: date, commit: commit, host: host, lines: lines, library: library, c2: c2, cached: cached, lint: lint, peak: peak, spreads: spreads, perturbed: perturbed}
+		return Row{text: text, date: date, commit: commit, host: host, lines: lines, library: library, c2: c2, cached: cached, lint: lint, peak: peak, spreads: spreads, perturbed: perturbed, fullWidth: false, after: ""}
 	end 'make'
 
-	// sameMeasurement is whether two rows are of one commit measured on one machine (the whole Host cell).
+	// sameMeasurement is whether two rows are of one commit measured on one machine (the whole Host cell) at one place: a commit's
+	// controls that follow different rows are different measurements.
 	function sameMeasurement(other Row) returns bool
-		return host == other.host and sameCommit(commit, b: other.commit)
+		return host == other.host and sameCommit(commit, b: other.commit) and after == other.after
 	end 'sameMeasurement'
 end 'Row'
 
@@ -330,20 +356,120 @@ function parseRow(line String) returns Option with Row
 	let spreads = Spreads.make(figureAt(cells, at: cellC2Spread), cached: figureAt(cells, at: cellCachedSpread), peak: figureAt(cells, at: cellPeakSpread), lint: figureAt(cells, at: cellLintSpread))
 	let watch = cells.get(cellWatch).clone() if cells.count() > cellWatch else ""
 	let perturbed = watch == busyCell or watch.startsWith(unsettledCell)
-	let row = Row.make(line.clone(), date: cells.get(cellDate).clone(), commit: cells.get(cellCommit).clone(), host: readHostCell(hostText), lines: countAt(cells, at: cellLines), library: countAt(cells, at: cellLibrary), c2: figure(cells.get(cellC2)), cached: cached, lint: figureAt(cells, at: cellLint), peak: peak, spreads: spreads, perturbed: perturbed)
+	var row = Row.make(line.clone(), date: cells.get(cellDate).clone(), commit: cells.get(cellCommit).clone(), host: readHostCell(hostText), lines: countAt(cells, at: cellLines), library: countAt(cells, at: cellLibrary), c2: figure(cells.get(cellC2)), cached: cached, lint: figureAt(cells, at: cellLint), peak: peak, spreads: spreads, perturbed: perturbed)
 	if row.date == "" or row.commit == "" then return Option.none
+	row.fullWidth = cells.count() > cellLintSpread
 	return Option.some(row)
 end 'parseRow'
 
-// parseGrowthRow reads a line of the growth table, whose rows the union and the replacement of a commit's row go by: the figures of the
-// Row that the table of builds has are 0 in it. It is none for a line that is no row.
-function parseGrowthRow(line String) returns Option with Row
+// parseControlRow reads a line of the controls, a row of the builds with its After cell.
+function parseControlRow(line String) returns Option with Row
 	let cells = cellsOf(line)
-	if cells.count() <= growthCellHost then return Option.none
-	let row = Row.make(line.clone(), date: cells.get(growthCellDate).clone(), commit: cells.get(growthCellCommit).clone(), host: cells.get(growthCellHost).clone(), lines: 0, library: 0, c2: 0.0, cached: 0.0, lint: 0.0, peak: 0.0, spreads: Spreads.none(), perturbed: false)
+	if cells.count() <= cellAfter then return Option.none
+	let after = cells.get(cellAfter).clone()
+	if after == "" then return Option.none
+	let read = parseRow(line)
+	if not read.isSome() then return Option.none
+	var control = read.unwrap()
+	control.after = after.clone()
+	return Option.some(control)
+end 'parseControlRow'
+
+// parseDatedRow reads a line of a table whose rows begin with date, commit and host and go on to the cell at last: the figures that a
+// row of the builds has are 0 in it. It is none for a line that is no row.
+function parseDatedRow(line String, last Count) returns Option with Row
+	let cells = cellsOf(line)
+	if cells.count() <= last then return Option.none
+	let date = cells.get(datedCellDate)
+	let commit = try cells.get(datedCellCommit) otherwise return Option.none
+	let host = try cells.get(datedCellHost) otherwise return Option.none
+	let row = Row.make(line.clone(), date: date.clone(), commit: commit.clone(), host: host.clone(), lines: 0, library: 0, c2: 0.0, cached: 0.0, lint: 0.0, peak: 0.0, spreads: Spreads.none(), perturbed: false)
 	if row.date == "" or row.commit == "" then return Option.none
 	return Option.some(row)
-end 'parseGrowthRow'
+end 'parseDatedRow'
+
+// controlRow is the line of the controls that holds the record, measured after the row of the builds of the commit after.
+function controlRow(record Record, after String) returns String
+	return "{record.row()} {after} {cellSeparator}"
+end 'controlRow'
+
+// acceptedRow is the line of the accepted rises that starts the base of each figure at the commit's row of the host.
+function acceptedRow(date String, commit String, host String, figures StringArray, reason String) returns String
+	let cells = [date.clone(), commit.clone(), host.clone(), figures.joined(separator: figureSeparator), plainCell(reason)]
+	return "{cellSeparator} {cells.joined(separator: " {cellSeparator} ")} {cellSeparator}"
+end 'acceptedRow'
+
+// Accepted is a row of the accepted rises.
+type Accepted
+	var row as Row
+	var figures as StringArray
+	var reason as String
+
+	static function of(row Row) returns Accepted
+		let cells = cellsOf(row.text)
+		let figures = try cells.get(acceptedCellFigures) otherwise panic("selftime: an accepted rise without its figures")
+		let reason = try cells.get(acceptedCellReason) otherwise panic("selftime: an accepted rise without its reason")
+		return Accepted{row: row.clone(), figures: figures.split(figureSeparator), reason: reason.clone()}
+	end 'of'
+end 'Accepted'
+
+typealias Acceptances = Array with Accepted
+
+// History is what the watch judges a figure by, each table in the order the file has it.
+type History
+	var builds as Rows
+	var accepted as Acceptances
+	var controls as Rows
+
+	// read reads the three tables, and fails on an accepted rise or a control that names what no row of the builds holds.
+	static function read(text String) returns History throws sys.Failure
+		var acceptances = Acceptances.create(0)
+		for row in try (try Table.find(text, kind: Kind.accepted)).parsed() 'accepted'
+			acceptances.push(Accepted.of(row))
+		end 'accepted'
+		let history = History{builds: try readRows(text), accepted: acceptances, controls: try (try Table.find(text, kind: Kind.controls)).parsed()}
+		try history.requireAcceptances()
+		try history.requireControls()
+		return history
+	end 'read'
+
+	// rowOf is the row of the builds of the host's measurement of the commit.
+	function rowOf(commit String, host String) returns Option with Row
+		for row in builds 'rows'
+			if row.host == host and sameCommit(row.commit, b: commit) then return Option.some(row.clone())
+		end 'rows'
+		return Option.none
+	end 'rowOf'
+
+	// accepts is whether the figure's rise is accepted at the row.
+	function accepts(row Row, figure Watched) returns bool
+		for each in accepted 'accepted'
+			if each.row.host == row.host and sameCommit(each.row.commit, b: row.commit) and each.figures.contains(figure.cellName()) then return true
+		end 'accepted'
+		return false
+	end 'accepts'
+
+	function requireAcceptances() throws sys.Failure
+		for each in accepted 'accepted'
+			for name in each.figures 'figures'
+				if not figureNamed(name).isSome() then throw sys.fail("the accepted rise \"{each.row.text}\" names no figure \"{name}\": the figures are {figureNames()}")
+			end 'figures'
+			if each.reason == "" then throw sys.fail("the accepted rise \"{each.row.text}\" has no reason")
+			try self.requireBuildsRow(each.row.commit, of: each.row)
+		end 'accepted'
+	end 'requireAcceptances'
+
+	function requireControls() throws sys.Failure
+		for control in controls 'controls'
+			try self.requireBuildsRow(control.commit, of: control)
+			try self.requireBuildsRow(control.after, of: control)
+		end 'controls'
+	end 'requireControls'
+
+	function requireBuildsRow(commit String, of Row) throws sys.Failure
+		if not self.rowOf(commit, host: of.host).isSome() then throw sys.fail("the row \"{of.text}\" names {commit}, which has no row of {of.host} among the builds")
+	end 'requireBuildsRow'
+end 'History'
 
 // Table is the lines of a file with the place of its table's rows: lines from first up to stop.
 type Table
@@ -389,16 +515,18 @@ function readRows(text String) returns Rows throws sys.Failure
 	return try (try Table.find(text, kind: Kind.builds)).parsed()
 end 'readRows'
 
-// checkTables fails when the text cannot take the rows of both tables: one is missing, or has a row that is not read.
+// checkTables fails when the text cannot take the rows of its tables: one is missing, has a row that is not read, or names what no row
+// of the builds holds.
 function checkTables(text String) throws sys.Failure
 	for kind in Kind.allCases 'kinds'
 		_ = try (try Table.find(text, kind: kind)).parsed()
 	end 'kinds'
+	_ = try History.read(text)
 end 'checkTables'
 
 // withRows is the text with the rows of its kind's table put in the order of the commits' dates, the order they are in when the dates are
-// equal, each commit measured on a host once, by the row that comes first: the text's lines but for the rows are as they are.
-// replacing is the one row that is to take the place of an earlier row of its commit and machine.
+// equal, one row for each measurement (Row.sameMeasurement), the one that comes first: the text's lines but for the rows are as they
+// are. replacing is the one row that is to take the place of the earlier row of its measurement, or to follow the rows of its date.
 function withRows(text String, kind Kind, replacing Option with Row) returns String throws sys.Failure
 	let table = try Table.find(text, kind: kind)
 	let read = try table.parsed()
@@ -408,17 +536,22 @@ function withRows(text String, kind Kind, replacing Option with Row) returns Str
 		some(r) then replacement.push(r.clone())
 		none then replacement.clear()
 	end 'replacing'
+	var placed = false
 	for row in read 'rows'
+		var next = row.clone()
+		// A replaced row keeps its place, which is where the watch judges it.
 		for r in replacement 'replaced'
-			if row.sameMeasurement(r) then continue 'rows'
+			if not row.sameMeasurement(r) then continue 'replaced'
+			next = r.clone()
+			placed = true
 		end 'replaced'
 		var seen = false
 		for k in kept 'kept'
-			if row.sameMeasurement(k) then seen = true
+			if next.sameMeasurement(k) then seen = true
 		end 'kept'
-		if not seen then kept.push(row.clone())
+		if not seen then kept.push(next.clone())
 	end 'rows'
-	kept.append(replacement)
+	if not placed then kept.append(replacement)
 	// A stable sort by date keeps the order of rows of one date, so that a new row follows the rows of its day.
 	var sorted = Rows.create(0)
 	for row in kept 'insert'
@@ -459,8 +592,8 @@ function withLine(text String, kind Kind, line String) returns String throws sys
 	end 'row'
 end 'withLine'
 
-// union merges the two sides of the file that both changed from base: the rows that either side added to either table and none that a
-// side deleted (rows.union), each table in the order of the dates of the commits, one row for each commit and machine. A row of main's
+// union merges the two sides of the file that both changed from base: the rows that either side added to any table and none that a
+// side deleted (rows.union), each table in the order of the dates of the commits, one row for each measurement. A row of main's
 // comes before the other side's of the same date.
 export function union(base String, ours String, theirs String) returns String throws sys.Failure
 	var merged = rows.union(base, ours: ours, theirs: theirs)

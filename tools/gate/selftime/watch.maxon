@@ -1,22 +1,32 @@
 // The watch of the self compile time. A measurement of the build of maxon-bin/ compares C2's figures, which are those of the
-// compiler that the code generator of the measured commit made, with the last rows of its own machine (the whole Host cell, never the target
+// compiler that the code generator of the measured commit made, with a base of its own machine (the whole Host cell, never the target
 // alone), and says so when one is higher: `gate selfab` compares a change's build with its parent's to within 1.5%, which cannot see a
 // slow drift over many commits, and this can. Four figures are watched: C2's build of maxon-bin/, C2's cached rebuild after a touch in
 // one module (the time an edit costs), the peak of the memory of C2's build and the wall time of C2's lint of maxon-bin/ with its
 // tests, which alone shows a lint that stops using every core. A rise of any is a WATCH and never a failure: the times are the machine's.
 //
 // Each of them grows with what the build compiles, so each is compared per thousand lines compiled (compiledLines: maxon-bin/'s, the
-// library modules it reaches and the runtime's) and never across a changed tree in absolute terms, and only with rows that have the
-// Library lines column: a row before it is per line of maxon-bin/ alone, a base of its own. A figure is marked only when it rises past the noise that the measurement shows of itself: the spread of the rows it is compared
-// with, and the widest spread of the runs of any of them or of its own (the lint, one run, has none of its own), whichever is wider. A fixed line would sit inside one machine's
-// noise and outside another's. Five runs can all fall on one side of a figure that varies from run to run (the peak of memory moves
-// with how the workers' frees and the link's page runs interleave), and so can five rows' medians: the runs of the history's rows hold
-// the noise that the record's own may not have shown.
+// library modules it reaches and the runtime's) and never across a changed tree in absolute terms.
+//
+// A machine's figure has one base, a window of up to watchRows rows that only rows within the line join: a marked row never widens it,
+// and once full it does not move, so a drift of rises that are each within the line is marked. A base starts at the machine's first
+// row with every column through Lint spread %, at an accepted rise and at a control that differs from the row of its commit. A figure
+// is marked only when it rises past the noise that the measurement shows of itself: the spread of the base's rows, and the widest
+// spread of the runs of any of them or of its own (the lint, one run, has none of its own), whichever is wider. A fixed line would sit
+// inside one machine's noise and outside another's. Five runs can all fall on one side of a figure that varies from run to run (the
+// peak of memory moves with how the workers' frees and the link's page runs interleave), and so can five rows' medians: the runs of
+// the base's rows hold the noise that the record's own may not have shown.
+//
+// A rise that stays is one rise, named by the commit of its first row: it goes on until a row is both within the base's line and past
+// the line below the rise's own level, and a row past the line above that level is a further rise, with a commit of its own.
+//
+// Every verdict comes from one replay of the table in its order (replay), which reads no Watch cell but for the mark of a perturbed row.
 
-// watchRows is how many of the machine's last rows the median is of.
+// watchRows is the most rows that a base holds.
 let watchRows = 5
 
-// watchMinRows is how many of them a host needs before the watch says anything: a median or a spread of one or two rows is noise.
+// watchMinRows is how many rows a spread is read of: a median or a spread of one or two rows is noise. A machine's first base says
+// nothing until it has them, and a later base that has fewer keeps the lines of the one it replaced.
 let watchMinRows = 3
 
 // linesPerThousand is what the lines compiled are divided by for a figure per thousand lines.
@@ -24,29 +34,51 @@ let linesPerThousand = 1000.0
 
 let percent = 100.0
 
+// lineSlack keeps a rise that equals its line within it, where the two, computed apart, differ in their last bits.
+let lineSlack = 0.000000001
+
 // Watch is what the watch says of a new row.
 export type Watch
 	// cell is the row's Watch cell, "" when nothing rose.
 	export var cell as String
-	// words say the same in a sentence, which the commit of a confirmed WATCH carries.
+	// words say the new rises in a sentence, which the commit of a confirmed WATCH carries, "" when none is new.
 	export var words as String
+	// standing says the rises that began at an earlier row, with the commands that accept them, and standingRises lists them without
+	// those; gain says the figures that fell past the line. Each is "" when there is none.
+	export var standing as String
+	export var standingRises as String
+	export var gain as String
 	// note is what the watch says of a row whatever it marks: why it is compared with nothing, or that it did not settle.
 	export var note as String
 
-	static function make(consumes cell String, consumes words String, consumes note String) returns Watch
-		return Watch{cell: cell, words: words, note: note}
+	static function make(consumes cell String, consumes note String) returns Watch
+		return Watch{cell: cell, words: "", standing: "", standingRises: "", gain: "", note: note}
 	end 'make'
 
-	export function marked() returns bool
+	// fresh is whether a figure rose that did not already stand risen.
+	export function fresh() returns bool
 		return words != ""
+	end 'fresh'
+
+	function marked() returns bool
+		return words != "" or standing != ""
 	end 'marked'
 
-	// text is what the output of `gate selftime` says of the watch: its words when the row is marked (which
-	// carry the note), the note alone when only that is to be said (a busy machine's row says why it is not compared), and nothing
-	// otherwise.
+	// paragraphs are what the watch says of the figures, each a paragraph of the row's commit message.
+	function paragraphs() returns StringArray
+		var said = StringArray.create(0)
+		for paragraph in [words.clone(), standing.clone(), gain.clone()] 'every'
+			if paragraph != "" then said.push(paragraph.clone())
+		end 'every'
+		return said
+	end 'paragraphs'
+
+	// text is what the output of `gate selftime` says of the watch: its paragraphs, and the note where the words, which carry it,
+	// are not among them.
 	export function text() returns String
-		if self.marked() then return words.clone()
-		return note.clone()
+		var said = self.paragraphs()
+		if words == "" and note != "" then said.push(note.clone())
+		return said.joined(separator: "\n")
 	end 'text'
 end 'Watch'
 
@@ -57,7 +89,7 @@ enum Watched
 	peak
 	lint
 
-	// cellName begins the figure's part of the Watch cell.
+	// cellName begins the figure's part of the Watch cell, and names it in the accepted rises and to `gate selftime accept`.
 	function cellName() returns String
 		return match self 'watched'
 			c2 gives "C2"
@@ -96,17 +128,7 @@ enum Watched
 		end 'watched'
 	end 'ofRow'
 
-	// ofRecord is the figure of the record in the unit of the row's cell, 0 where it was not measured.
-	function ofRecord(record Record) returns FullRangeFloat
-		return match self 'watched'
-			c2 gives record.millis()
-			cached gives sys.milliseconds(record.cached)
-			peak gives megabytes(record.peakResident)
-			lint gives sys.milliseconds(record.lint)
-		end 'watched'
-	end 'ofRecord'
-
-	// spreadOf is the spread of the runs of the figure (spreadPercent), of a record or of a row.
+	// spreadOf is the spread of the runs of the figure (spreadPercent).
 	function spreadOf(spreads Spreads) returns FullRangeFloat
 		return match self 'watched'
 			c2 gives spreads.c2
@@ -116,6 +138,23 @@ enum Watched
 		end 'watched'
 	end 'spreadOf'
 end 'Watched'
+
+// figureNamed is the figure whose cellName is the name.
+function figureNamed(name String) returns Option with Watched
+	for figure in Watched.allCases 'figures'
+		if figure.cellName() == name then return Option.some(figure)
+	end 'figures'
+	return Option.none
+end 'figureNamed'
+
+// figureNames lists the figures as a refusal names them.
+function figureNames() returns String
+	var names = StringArray.create(0)
+	for figure in Watched.allCases 'figures'
+		names.push(figure.cellName())
+	end 'figures'
+	return names.joined(separator: ", ")
+end 'figureNames'
 
 // percentOver is by how many percent the value is over the base.
 function percentOver(value FullRangeFloat, base FullRangeFloat) returns FullRangeFloat
@@ -138,74 +177,453 @@ function spreadPercent(values sys.Figures) returns FullRangeFloat
 	return (most - least) / sys.median(values) * percent
 end 'spreadPercent'
 
-// Findings are the cells and words that the comparisons add.
+function larger(a FullRangeFloat, b FullRangeFloat) returns FullRangeFloat
+	if a > b then return a
+	return b
+end 'larger'
+
+// Sample is a figure of one row as a base holds it: per thousand lines compiled, with the spread of its runs.
+type Sample
+	var perKiloline as FullRangeFloat
+	var runs as FullRangeFloat
+
+	static function make(perKiloline FullRangeFloat, runs FullRangeFloat) returns Sample
+		return Sample{perKiloline: perKiloline, runs: runs}
+	end 'make'
+end 'Sample'
+
+// sampleOf is none for a row without the figure, or without the Library lines, whose figures are per line of maxon-bin/ alone.
+function sampleOf(figure Watched, row Row) returns Option with Sample
+	let value = figure.ofRow(row)
+	if value == 0.0 or row.library == 0 then return Option.none
+	let perKiloline = perThousandLines(value, lines: compiledLines(row.lines, library: row.library))
+	return Option.some(Sample.make(perKiloline, runs: figure.spreadOf(row.spreads)))
+end 'sampleOf'
+
+// Outcome is what a figure came to against its line.
+enum Outcome
+	unjudged
+	within
+	rose
+	fell
+end 'Outcome'
+
+// outcomeOf judges a change in percent, of a row against its base or of a control against the row of its commit, by the line.
+function outcomeOf(change FullRangeFloat, line FullRangeFloat) returns Outcome
+	if change > line + lineSlack then return Outcome.rose
+	if change < 0.0 - line - lineSlack then return Outcome.fell
+	return Outcome.within
+end 'outcomeOf'
+
+// Origin is how a base began.
+enum Origin
+	first
+	accepted
+	control
+end 'Origin'
+
+// Start is where a base begins: the commit, how, and for a control the commit of the row that it followed.
+type Start
+	var commit as String
+	var origin as Origin
+	var after as String
+
+	static function make(commit String, origin Origin, after String) returns Start
+		return Start{commit: commit.clone(), origin: origin, after: after.clone()}
+	end 'make'
+
+	// words say where the base starts, in a figure's clause.
+	function words() returns String
+		return match self.origin 'origin'
+			first gives "starts at {commit} (the host's first)"
+			accepted gives "starts at {commit} (by an acceptance)"
+			control gives "starts at the control of {commit} taken after {after}"
+		end 'origin'
+	end 'words'
+end 'Start'
+
+// Rise is a rise that stands: the commit of its first row and that row's figure per thousand lines, its level.
+type Rise
+	var since as String
+	var level as FullRangeFloat
+
+	static function make(since String, level FullRangeFloat) returns Rise
+		return Rise{since: since.clone(), level: level}
+	end 'make'
+end 'Rise'
+
+// Judgement is what the replay says of one row's figure.
+type Judgement
+	var commit as String
+	var outcome as Outcome
+	var perKiloline as FullRangeFloat
+	// rise, level, rows and the two lines are of the base the row was judged against, 0 for an unjudged row.
+	var rise as FullRangeFloat
+	var level as FullRangeFloat
+	var rows as Count
+	var rowsLine as FullRangeFloat
+	var runsLine as FullRangeFloat
+	// start is where that base begins.
+	var start as Start
+	// since is the commit of the row that began the rise that the row's continues, none for a new rise.
+	var since as Option with String
+	// over is the commit of the standing rise that a new rise is a further step over.
+	var over as Option with String
+	// base is the base that the row is in or was judged within, none for a row in no agreement with one.
+	var base as Option with Count
+
+	static function unjudged(commit String, perKiloline FullRangeFloat, start Start) returns Judgement
+		return Judgement{commit: commit.clone(), outcome: Outcome.unjudged, perKiloline: perKiloline, rise: 0.0, level: 0.0, rows: 0, rowsLine: 0.0, runsLine: 0.0, start: start.clone(), since: Option.none, over: Option.none, base: Option.none}
+	end 'unjudged'
+
+	// line is the line that the row was judged by.
+	function line() returns FullRangeFloat
+		return larger(rowsLine, b: runsLine)
+	end 'line'
+end 'Judgement'
+
+typealias Judgements = Array with Judgement
+
+// ControlJudgement is what the replay says of one figure of a control: its change from the row of its commit, against the line.
+type ControlJudgement
+	var commit as String
+	var after as String
+	var outcome as Outcome
+	var change as FullRangeFloat
+	var line as FullRangeFloat
+
+	static function make(control Row, outcome Outcome, change FullRangeFloat, line FullRangeFloat) returns ControlJudgement
+		return ControlJudgement{commit: control.commit.clone(), after: control.after.clone(), outcome: outcome, change: change, line: line}
+	end 'make'
+end 'ControlJudgement'
+
+typealias ControlJudgements = Array with ControlJudgement
+
+// Base is what one figure of one machine is compared with, as the replay has it after the rows so far.
+type Base
+	var window as sys.Figures
+	// windowRuns is the widest spread of the runs of the window's rows.
+	var windowRuns as FullRangeFloat
+	// inheritedRows and inheritedRuns are the lines of the base that this one replaced, which it goes by while it has too few rows.
+	var inheritedRows as FullRangeFloat
+	var inheritedRuns as FullRangeFloat
+	var start as Start
+	// generation counts the bases after the machine's first.
+	var generation as Count
+	// standing is the rise that the rows so far end in.
+	var standing as Option with Rise
+	// accepting is whether an accepted rise waits for a row that can begin the base: its own, or where that row is measured again
+	// into one that no base takes, the next that can.
+	var accepting as bool
+
+	static function unstarted() returns Base
+		return Base{window: sys.Figures.create(0), windowRuns: 0.0, inheritedRows: 0.0, inheritedRuns: 0.0, start: Start.make("", origin: Origin.first, after: ""), generation: 0, standing: Option.none, accepting: false}
+	end 'unstarted'
+
+	function rowsLine() returns FullRangeFloat
+		if window.count() < watchMinRows then return inheritedRows
+		return spreadPercent(window)
+	end 'rowsLine'
+
+	// runsLine is the widest spread of the runs of the base's rows and of the reading judged, whose own is given.
+	function runsLine(own FullRangeFloat) returns FullRangeFloat
+		var line = larger(own, b: windowRuns)
+		if window.count() < watchMinRows then line = larger(line, b: inheritedRuns)
+		return line
+	end 'runsLine'
+
+	// restart replaces the base with one that begins at the sample.
+	function restart(mutates self, sample Sample, at Start)
+		inheritedRows = self.rowsLine()
+		inheritedRuns = self.runsLine(0.0)
+		var begun = sys.Figures.create(0)
+		begun.push(sample.perKiloline)
+		window = begun
+		windowRuns = sample.runs
+		start = at.clone()
+		generation = try generation + 1 otherwise panic("selftime: bases past the count")
+		standing = Option.none
+		accepting = false
+	end 'restart'
+
+	function judge(sample Sample, commit String) returns Judgement
+		var judged = Judgement.unjudged(commit, perKiloline: sample.perKiloline, start: start)
+		if start.origin == Origin.first and window.count() < watchMinRows then return judged
+		judged.level = sys.median(window)
+		judged.rise = percentOver(sample.perKiloline, base: judged.level)
+		judged.rows = window.count()
+		judged.rowsLine = self.rowsLine()
+		judged.runsLine = self.runsLine(sample.runs)
+		judged.outcome = outcomeOf(judged.rise, line: judged.line())
+		if judged.outcome != Outcome.rose or not standing.isSome() then return judged
+		let rise = standing.clone().unwrap()
+		if outcomeOf(percentOver(sample.perKiloline, base: rise.level), line: judged.line()) == Outcome.rose 'step'
+			judged.over = Option.some(rise.since.clone())
+		end 'step' else 'same'
+			judged.since = Option.some(rise.since.clone())
+		end 'same'
+		return judged
+	end 'judge'
+
+	// take judges the row's figure, and then moves the base: to the row where its rise is accepted, and else takes the row in where
+	// there is room and it is not past the line. A perturbed row is judged and moves nothing.
+	function take(mutates self, figure Watched, row Row, accepted bool) returns Option with Judgement
+		if accepted then accepting = true
+		match consumes sampleOf(figure, row: row) 'sample'
+			some(sample) then return Option.some(self.place(sample, row: row))
+			none then return Option.none
+		end 'sample'
+	end 'take'
+
+	function place(mutates self, sample Sample, row Row) returns Judgement
+		var judged = self.judge(sample, commit: row.commit)
+		if row.perturbed then return judged
+		match judged.outcome 'run'
+			rose then self.stand(judged, level: sample.perKiloline)
+			within then self.settle(sample, line: judged.line())
+			unjudged or
+			fell then standing = Option.none
+		end 'run'
+		if accepting and row.fullWidth 'accept'
+			self.restart(sample, at: Start.make(row.commit, origin: Origin.accepted, after: ""))
+			judged.base = Option.some(generation)
+			return judged
+		end 'accept'
+		let unrisen = judged.outcome == Outcome.unjudged or judged.outcome == Outcome.within
+		let joins = unrisen and row.fullWidth and window.count() < watchRows
+		if joins and window.count() == 0 then start = Start.make(row.commit, origin: Origin.first, after: "")
+		if joins 'join'
+			window.push(sample.perKiloline)
+			windowRuns = larger(windowRuns, b: sample.runs)
+		end 'join'
+		if joins or judged.outcome == Outcome.within then judged.base = Option.some(generation)
+		return judged
+	end 'place'
+
+	// stand makes a new rise, a further one over an earlier rise among them, the standing one.
+	function stand(mutates self, judged Judgement, level FullRangeFloat)
+		if not judged.since.isSome() then standing = Option.some(Rise.make(judged.commit, level: level))
+	end 'stand'
+
+	// settle ends the standing rise where a row within the base's line has also come down past the line from the rise's level.
+	function settle(mutates self, sample Sample, line FullRangeFloat)
+		if not standing.isSome() then return
+		if outcomeOf(percentOver(sample.perKiloline, base: standing.clone().unwrap().level), line: line) == Outcome.fell then standing = Option.none
+	end 'settle'
+
+	// takeControl judges a control's figure against that of the row of its commit, and begins the base at the control where they
+	// differ by more than the line: the machine moved.
+	function takeControl(mutates self, figure Watched, control Row, measured Row) returns Option with ControlJudgement
+		if control.perturbed or measured.perturbed or window.count() == 0 then return Option.none
+		let again = sampleOf(figure, row: control)
+		let original = sampleOf(figure, row: measured)
+		if not again.isSome() or not original.isSome() then return Option.none
+		return Option.some(self.weigh(again.unwrap(), original: original.unwrap(), control: control))
+	end 'takeControl'
+
+	function weigh(mutates self, again Sample, original Sample, control Row) returns ControlJudgement
+		let line = larger(self.rowsLine(), b: self.runsLine(larger(original.runs, b: again.runs)))
+		let change = percentOver(again.perKiloline, base: original.perKiloline)
+		let outcome = outcomeOf(change, line: line)
+		if outcome != Outcome.within then self.restart(again, at: Start.make(control.commit, origin: Origin.control, after: control.after))
+		return ControlJudgement.make(control, outcome: outcome, change: change, line: line)
+	end 'weigh'
+end 'Base'
+
+// Replay is what the replay of one figure of one machine came to.
+type Replay
+	var figure as Watched
+	var judgements as Judgements
+	var controls as ControlJudgements
+	// generation is that of the base after the last row.
+	var generation as Count
+
+	static function make(figure Watched, consumes judgements Judgements, consumes controls ControlJudgements, generation Count) returns Replay
+		return Replay{figure: figure, judgements: judgements, controls: controls, generation: generation}
+	end 'make'
+
+	function judgementOf(commit String) returns Option with Judgement
+		for judged in judgements 'judgements'
+			if sameCommit(judged.commit, b: commit) then return Option.some(judged.clone())
+		end 'judgements'
+		return Option.none
+	end 'judgementOf'
+
+	// agrees is whether the commit's row is in the base after the last row, or was judged within it.
+	function agrees(commit String) returns bool
+		match consumes self.judgementOf(commit) 'judged'
+			some(judged) then return judged.base.isSome() and judged.base.unwrap() == generation
+			none then return false
+		end 'judged'
+	end 'agrees'
+
+	function controlOf(commit String, after String) returns Option with ControlJudgement
+		for judged in controls 'controls'
+			if sameCommit(judged.commit, b: commit) and judged.after == after then return Option.some(judged.clone())
+		end 'controls'
+		return Option.none
+	end 'controlOf'
+end 'Replay'
+
+// replay folds the figure's base over the rows of the host in the table's order, from the first that has every column through Lint
+// spread %, each control right after the row that it follows.
+function replay(history History, host String, figure Watched) returns Replay
+	var base = Base.unstarted()
+	var judgements = Judgements.create(0)
+	var controls = ControlJudgements.create(0)
+	var begun = false
+	for row in history.builds 'rows'
+		if row.host != host then continue 'rows'
+		if row.fullWidth then begun = true
+		if not begun then continue 'rows'
+		match consumes base.take(figure, row: row, accepted: history.accepts(row, figure: figure)) 'judged'
+			some(judged) then judgements.push(judged)
+			none then break
+		end 'judged'
+		for control in history.controls 'controls'
+			if control.host != host or not sameCommit(control.after, b: row.commit) then continue 'controls'
+			let measured = history.rowOf(control.commit, host: host)
+			if not measured.isSome() then panic("selftime: a control of a commit with no row")
+			match consumes base.takeControl(figure, control: control, measured: measured.unwrap()) 'control'
+				some(judged) then controls.push(judged)
+				none then break
+			end 'control'
+		end 'controls'
+	end 'rows'
+	return Replay.make(figure, judgements: judgements, controls: controls, generation: base.generation)
+end 'replay'
+
+// Offer is the figures whose rises began at one commit, which one acceptance takes.
+type Offer
+	var commit as String
+	var figures as StringArray
+
+	static function beginning(commit String, figure String) returns Offer
+		var figures = StringArray.create(0)
+		figures.push(figure.clone())
+		return Offer{commit: commit.clone(), figures: figures}
+	end 'beginning'
+end 'Offer'
+
+typealias Offers = Array with Offer
+
+// acceptCommand is the command that accepts the rises of the figures at the commit's row of the host.
+function acceptCommand(commit String, host String, figures StringArray) returns String
+	var command = "gate selftime {acceptArgument} {commitFlag}{commit} {hostFlag}\"{host}\""
+	for figure in figures 'figures'
+		let named = "\"{figure}\"" if figure.contains(" ") else figure.clone()
+		command = "{command} {figureFlag}{named}"
+	end 'figures'
+	return "{command} {reasonFlag}<text>"
+end 'acceptCommand'
+
+// Findings are what the judgements of a record's figures add to the Watch.
 type Findings
 	var cells as StringArray
-	var words as StringArray
+	var rises as StringArray
+	var standing as StringArray
+	var offers as Offers
+	var gains as StringArray
+	var gained as StringArray
 
 	static function none() returns Findings
-		return Findings{cells: StringArray.create(0), words: StringArray.create(0)}
+		return Findings{cells: StringArray.create(0), rises: StringArray.create(0), standing: StringArray.create(0), offers: Offers.create(0), gains: StringArray.create(0), gained: StringArray.create(0)}
 	end 'none'
+
+	function add(mutates self, figure Watched, judged Judgement)
+		match judged.outcome 'outcome'
+			unjudged or
+			within then break
+			rose then self.addRise(figure, judged: judged)
+			fell then self.addGain(figure, judged: judged)
+		end 'outcome'
+	end 'add'
+
+	function addRise(mutates self, figure Watched, judged Judgement)
+		let rise = "{figure.cellName()} +{judged.rise:.1}%"
+		if not judged.since.isSome() 'new'
+			cells.push(rise.clone())
+			var clause = "{comparison(figure, judged: judged, change: judged.rise, side: "over")}, since {judged.commit}"
+			if judged.over.isSome() then clause = "{clause}, a further rise over the one since {judged.over.clone().unwrap()}"
+			rises.push(clause)
+			return
+		end 'new'
+		let since = judged.since.clone().unwrap()
+		cells.push("{rise} since {since}")
+		standing.push("{rise} since {since}, over the base {judged.level:.2} {figure.unit()} per 1000 lines that {judged.start.words()}")
+		self.offer(since, figure: figure.cellName())
+	end 'addRise'
+
+	function addGain(mutates self, figure Watched, judged Judgement)
+		gains.push(comparison(figure, judged: judged, change: 0.0 - judged.rise, side: "under"))
+		gained.push(figure.cellName())
+	end 'addGain'
+
+	function offer(mutates self, commit String, figure String)
+		for (i, each) in offers.clone().enumerated() 'offers'
+			if each.commit != commit then continue 'offers'
+			var joined = each.clone()
+			joined.figures.push(figure.clone())
+			try offers.set(i, value: joined) otherwise panic("selftime: an offer past the offers")
+			return
+		end 'offers'
+		offers.push(Offer.beginning(commit, figure: figure))
+	end 'offer'
+
+	// watch is the Watch of the record whose figures these are.
+	function watch(mutates self, record Record) returns Watch
+		var note = ""
+		if record.unsettled != "" 'unsettled'
+			cells.insert(0, value: unsettledCell.clone())
+			note = "{unsettledCell}: {record.unsettled}; the row is in no base"
+		end 'unsettled'
+		let perturbed = ", possibly perturbed" if record.unsettled != "" else ""
+		let base = "per 1000 lines compiled against the base of {record.host}"
+		var said = Watch.make(cells.joined(separator: ", "), note: note.clone())
+		if rises.count() > 0 'rises'
+			var clauses = rises.clone()
+			if note != "" then clauses.push(note.clone())
+			said.words = "WATCH{perturbed}: {clauses.joined(separator: "; ")} ({base}; a figure is marked past the wider of its rows' spread and the widest of their runs' and its own)"
+		end 'rises'
+		if standing.count() > 0 'standing'
+			var commands = StringArray.create(0)
+			for each in offers 'offers'
+				commands.push(acceptCommand(each.commit, host: record.host, figures: each.figures))
+			end 'offers'
+			said.standingRises = standing.joined(separator: "; ")
+			said.standing = "STANDING{perturbed}: {said.standingRises} ({base}; to accept a rise at the commit that began it: {commands.joined(separator: "; ")})"
+		end 'standing'
+		if gains.count() > 0 'gains'
+			said.gain = "GAIN{perturbed}: {gains.joined(separator: "; ")} ({base}; a gain stays out of the base until it is accepted: {acceptCommand(record.commit, host: record.host, figures: gained)})"
+		end 'gains'
+		return said
+	end 'watch'
 end 'Findings'
 
-// watchRecord compares each watched figure of the record with the last watchRows rows of its machine that have it (machineHistory),
-// per thousand lines compiled, against their median, and marks it when its rise is over both the spread of those rows and the
-// widest spread of the runs of the record and of those rows (Spreads). The words say which figures rose.
+// comparison is the clause of a figure that left its line, by change percent, on one side of its base.
+function comparison(figure Watched, judged Judgement, change FullRangeFloat, side String) returns String
+	let rows = "1 row" if judged.rows == 1 else "{judged.rows} rows"
+	let spread = "whose spread is {judged.rowsLine:.1}%" if judged.rows >= watchMinRows else "with the {judged.rowsLine:.1}% spread of the base before it"
+	return "{figure.words()} {judged.perKiloline:.2} {figure.unit()} per 1000 lines, {change:.1}% {side} the base {judged.level:.2} that {judged.start.words()}, of {rows}, {spread} (the runs' {judged.runsLine:.1}%)"
+end 'comparison'
+
+// watchRecord replays the table of the text with the record's row in its place, and says of each figure what the replay says of that
+// row: a new rise, one that stands since an earlier row, or a gain.
 //
-// A record measured on a busy machine is not compared: its cell is busyCell, and the rows that have it are in no history. A record with a
-// build that the machine did not settle before is compared, but its cell begins with unsettledCell, its words read as possibly
-// perturbed, and its row is in no history either.
-function watchRecord(rows Rows, record Record) returns Watch
-	if record.busy != "" then return Watch.make(busyCell.clone(), words: "", note: "{busyCell}: {record.busy}; the row is compared with nothing, and no later row is compared with it")
+// A record measured on a busy machine is not compared: its cell is busyCell, and the rows that have it are in no base. A record with a
+// build that the machine did not settle before is compared, but its cell begins with unsettledCell, what it says reads as possibly
+// perturbed, and its row is in no base either.
+function watchRecord(text String, record Record) returns Watch throws sys.Failure
+	if record.busy != "" then return Watch.make(busyCell.clone(), note: "{busyCell}: {record.busy}; the row is compared with nothing, and no later row is compared with it")
+	var probe = record.clone()
+	if record.unsettled != "" then probe.watch = unsettledCell.clone()
+	let history = try History.read(try withLine(text, kind: Kind.builds, line: probe.row()))
 	var found = Findings.none()
 	for figure in Watched.allCases 'figures'
-		watchFigure(rows, record: record, figure: figure, found: found)
+		match consumes replay(history, host: record.host, figure: figure).judgementOf(record.commit) 'judged'
+			some(judged) then found.add(figure, judged: judged)
+			none then break
+		end 'judged'
 	end 'figures'
-	var note = ""
-	if record.unsettled != "" 'unsettled'
-		found.cells.insert(0, value: unsettledCell.clone())
-		note = "{unsettledCell}: {record.unsettled}; the row is in no later median"
-	end 'unsettled'
-	if found.words.count() == 0 then return Watch.make(found.cells.joined(separator: ", "), words: "", note: note.clone())
-	if note != "" then found.words.push(note.clone())
-	let watchWord = "WATCH, possibly perturbed" if record.unsettled != "" else "WATCH"
-	let words = "{watchWord}: {found.words.joined(separator: "; ")} (per 1000 lines compiled against the last rows of {record.host}; a figure is marked past the wider of their spread and the widest of their runs' and its own)"
-	return Watch.make(found.cells.joined(separator: ", "), words: words, note: note.clone())
+	return found.watch(record)
 end 'watchRecord'
-
-// machineHistory is the last watchRows rows of the record's machine that have the figure and the Library lines, leaving out the row of the record's
-// own commit, which the record replaces, and the rows of a perturbed machine; none when fewer than watchMinRows do.
-function machineHistory(rows Rows, record Record, of Watched) returns Rows
-	var history = Rows.create(0)
-	for row in rows 'rows'
-		if row.host == record.host and not row.perturbed and row.library > 0 and of.ofRow(row) > 0.0 and not sameCommit(row.commit, b: record.commit) then history.push(row.clone())
-	end 'rows'
-	if history.count() < watchMinRows then return Rows.create(0)
-	var last = Rows.create(0)
-	for (i, row) in history.enumerated() 'last'
-		if (try i + watchRows otherwise panic("selftime: a row past the count")) >= history.count() then last.push(row.clone())
-	end 'last'
-	return last
-end 'machineHistory'
-
-// watchFigure adds the cell and words of the figure when the record's is over the line of the machine's last rows that have it.
-function watchFigure(rows Rows, record Record, figure Watched, mutates found Findings)
-	let value = figure.ofRecord(record)
-	if value == 0.0 or record.library == 0 then return
-	let history = machineHistory(rows, record: record, of: figure)
-	if history.count() == 0 then return
-	var perLine = sys.Figures.create(0)
-	var runsSpread = figure.spreadOf(record.spreads)
-	for row in history 'rows'
-		perLine.push(perThousandLines(figure.ofRow(row), lines: compiledLines(row.lines, library: row.library)))
-		let rowRuns = figure.spreadOf(row.spreads)
-		if rowRuns > runsSpread then runsSpread = rowRuns
-	end 'rows'
-	let perKiloline = perThousandLines(value, lines: compiledLines(record.lines, library: record.library))
-	let medianPer = sys.median(perLine)
-	let rise = percentOver(perKiloline, base: medianPer)
-	let rowsSpread = spreadPercent(perLine)
-	if rise <= rowsSpread or rise <= runsSpread then return
-	found.cells.push("{figure.cellName()} +{rise:.1}%")
-	found.words.push("{figure.words()} {perKiloline:.2} {figure.unit()} per 1000 lines, {rise:.1}% over the median {medianPer:.2} of {history.count()} rows, whose spread is {rowsSpread:.1}% (the runs' {runsSpread:.1}%)")
-end 'watchFigure'

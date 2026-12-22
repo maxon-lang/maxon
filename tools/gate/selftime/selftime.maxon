@@ -8,6 +8,9 @@
 // cached rebuild, each the median of timedRuns runs, and the time of C2's lint of maxon-bin/ with its tests, one run.
 // The ladder of `gate scale` that the gate's step measured of this compiler goes in the file's second table beside the row of the
 // builds; where the step's ladder is not of this compiler, C2 runs the ladder here (measureGrowth).
+//
+// The base that the watch compares a figure with moves only by `gate selftime accept`, which takes a marked rise as the new level,
+// and by `gate selftime --control`, which measures a commit that has a row again to see whether the machine moved.
 
 let treeFlag = "--tree="
 
@@ -16,6 +19,25 @@ let commitFlag = "--commit="
 let noteFlag = "--note="
 
 let tableFlag = "--table="
+
+let controlFlag = "--control"
+
+let hostFlag = "--host="
+
+let figureFlag = "--figure="
+
+let reasonFlag = "--reason="
+
+let unionArgument = "union"
+
+let acceptArgument = "accept"
+
+// taken puts what follows the flag into value, and is whether the argument has that flag.
+function taken(argument String, flag String, mutates value String) returns bool
+	let rest = try argument.cutPrefix(flag) otherwise return false
+	value = rest.clone()
+	return true
+end 'taken'
 
 // machineVariable names the machine of the rows when it is set, in place of the machine's hostname: a cloud container, whose
 // hostname is different every time, is `cloud` in every row.
@@ -64,31 +86,29 @@ export type Options
 	export var note as String
 	// table is the file the row is written to.
 	export var table as String
+	// control is whether the measurement is a control, whose row goes in the table of the controls.
+	export var control as bool
 
 	export static function defaults() returns Options
-		return Options{tree: ".", commit: "HEAD", note: "", table: tablePath.clone()}
+		return Options{tree: ".", commit: "HEAD", note: "", table: tablePath.clone(), control: false}
 	end 'defaults'
 
 	static function parse(args StringArray) returns Options throws sys.Failure
 		var o = Options.defaults()
 		for a in args 'args'
-			if a.startsWith(treeFlag) 'tree'
-				o.tree = try a.cutPrefix(treeFlag).clone() otherwise panic("the argument starts with its flag")
-			end 'tree' else if a.startsWith(commitFlag) 'commit'
-				o.commit = try a.cutPrefix(commitFlag).clone() otherwise panic("the argument starts with its flag")
-			end 'commit' else if a.startsWith(noteFlag) 'note'
-				o.note = try a.cutPrefix(noteFlag).clone() otherwise panic("the argument starts with its flag")
-			end 'note' else if a.startsWith(tableFlag) 'table'
-				o.table = try a.cutPrefix(tableFlag).clone() otherwise panic("the argument starts with its flag")
-			end 'table' else 'unknown'
-				throw sys.fail("selftime: no argument \"{a}\": it takes {treeFlag}<dir> {commitFlag}<rev> {noteFlag}<text> {tableFlag}<file>")
-			end 'unknown'
+			if taken(a, flag: treeFlag, value: o.tree) then continue 'args'
+			if taken(a, flag: commitFlag, value: o.commit) then continue 'args'
+			if taken(a, flag: noteFlag, value: o.note) then continue 'args'
+			if taken(a, flag: tableFlag, value: o.table) then continue 'args'
+			if a != controlFlag then throw sys.fail("selftime: no argument \"{a}\": it takes {treeFlag}<dir> {commitFlag}<rev> {noteFlag}<text> {tableFlag}<file> {controlFlag}")
+			o.control = true
 		end 'args'
 		return o
 	end 'parse'
 end 'Options'
 
-// run is `gate selftime`, and `gate selftime union <base> <ours> <theirs> <out>`, the merge of the table's rows in a conflict.
+// run is `gate selftime`, `gate selftime accept`, and `gate selftime union <base> <ours> <theirs> <out>`, the merge of the table's
+// rows in a conflict.
 export function run(root String, args StringArray, table hosts.Targets) returns ExitCode
 	try runCommand(root, args: args, table: table) otherwise (error) 'failed'
 		print("{error.text()}\n")
@@ -97,8 +117,17 @@ export function run(root String, args StringArray, table hosts.Targets) returns 
 	return 0
 end 'run'
 
+// changesTextAlone is whether the command only writes the table from what it holds: it builds nothing, and takes no machine lock.
+export function changesTextAlone(args StringArray) returns bool
+	return args.count() > 0 and (args.get(0) == unionArgument or args.get(0) == acceptArgument)
+end 'changesTextAlone'
+
 function runCommand(root String, args StringArray, table hosts.Targets) throws sys.Failure
-	if args.count() > 0 and args.get(0) == "union" 'union'
+	if args.count() > 0 and args.get(0) == acceptArgument 'accept'
+		try runAccept(root, args: args)
+		return
+	end 'accept'
+	if args.count() > 0 and args.get(0) == unionArgument 'union'
 		if args.count() != 5 then throw sys.fail("usage: gate selftime union <base> <ours> <theirs> <out>")
 		let base = try sys.readText(try sys.absolute(root, path: args.get(1)))
 		let ours = try sys.readText(try sys.absolute(root, path: args.get(2)))
@@ -109,6 +138,10 @@ function runCommand(root String, args StringArray, table hosts.Targets) throws s
 	let o = try Options.parse(args)
 	// The table is read before the builds, which take a while to end in a file that cannot take their row.
 	try checkTable(root, table: o.table)
+	if o.control 'control'
+		try runControl(root, o: o, table: table)
+		return
+	end 'control'
 	var record = try measure(root, o: o, table: table, log: quiet.Log.printed)
 	let watch = try judgeRecord(root, table: o.table, record: record)
 	try writeRow(root, table: o.table, record: record)
@@ -122,15 +155,12 @@ export function sayRecord(record Record, watch Watch)
 	if record.growth.words() != "" then print("{record.growth.words()}\n")
 end 'sayRecord'
 
-// commitMessage is the message of the commit that puts the rows on main: the time, the words of a WATCH that a second measurement
-// confirmed, and the growth of the ladder in words, whatever its verdict.
-export function commitMessage(record Record, confirmed Option with String) returns String
+// commitMessage is the message of the commit that puts the rows on main: the time, what the watch says of the row, whose WATCH a
+// second measurement has confirmed, and the growth of the ladder in words, whatever its verdict.
+export function commitMessage(record Record, watch Watch) returns String
 	var paragraphs = StringArray.create(0)
 	paragraphs.push("Self compile time of {record.commit}: C2 {record.c2 / sys.millisecond} ms on {record.host}")
-	match confirmed 'confirmed'
-		some(words) then paragraphs.push(words.clone())
-		none then break
-	end 'confirmed'
+	paragraphs.append(watch.paragraphs())
 	let growth = record.growth.words()
 	if growth != "" then paragraphs.push(growth)
 	return paragraphs.joined(separator: "\n\n")
@@ -151,10 +181,9 @@ end 'checkTableText'
 
 // judgeRecord marks the record by the watch against the rows of the table, a path from the repository's root, which it leaves as it is.
 export function judgeRecord(root String, table String, mutates record Record) returns Watch throws sys.Failure
-	let read = try readRows(try sys.readText(try sys.absolute(root, path: table))) otherwise (error) 'unread'
+	let watch = try watchRecord(try sys.readText(try sys.absolute(root, path: table)), record: record) otherwise (error) 'unread'
 		throw sys.fail("{table}: {error.text()}")
 	end 'unread'
-	let watch = watchRecord(read, record: record)
 	record.watch = watch.cell.clone()
 	return watch
 end 'judgeRecord'
@@ -202,6 +231,230 @@ function thisMachine() returns String throws sys.Failure
 	return try machine("", hostname: hostname)
 end 'thisMachine'
 
+// AcceptRequest is what `gate selftime accept` is asked: the commit whose row begins the base of each figure named, on the host.
+type AcceptRequest
+	var commit as String
+	var host as String
+	var figures as StringArray
+	var reason as String
+	var table as String
+
+	static function parse(args StringArray) returns AcceptRequest throws sys.Failure
+		var request = AcceptRequest{commit: "", host: "", figures: StringArray.create(0), reason: "", table: tablePath.clone()}
+		for (i, a) in args.enumerated() 'args'
+			if i == 0 then continue 'args'
+			var figure = ""
+			if taken(a, flag: figureFlag, value: figure) 'figure'
+				request.figures.push(figure.clone())
+				continue 'args'
+			end 'figure'
+			if taken(a, flag: commitFlag, value: request.commit) then continue 'args'
+			if taken(a, flag: hostFlag, value: request.host) then continue 'args'
+			if taken(a, flag: reasonFlag, value: request.reason) then continue 'args'
+			if taken(a, flag: tableFlag, value: request.table) then continue 'args'
+			throw sys.fail("selftime: no argument \"{a}\" of {acceptArgument}: it takes {commitFlag}<rev> {hostFlag}<machine and target> {figureFlag}<name> {reasonFlag}<text> {tableFlag}<file>")
+		end 'args'
+		if request.commit == "" or request.host == "" then throw sys.fail("usage: gate selftime {acceptArgument} {commitFlag}<rev> {hostFlag}<machine and target> {figureFlag}<name> [{figureFlag}<name>...] {reasonFlag}<text> [{tableFlag}<file>]")
+		return request
+	end 'parse'
+end 'AcceptRequest'
+
+// AcceptedRise is a rise that is accepted: the file's text with its row, the row, and the subject that its commit takes.
+type AcceptedRise
+	var text as String
+	var row as String
+	var subject as String
+
+	static function make(consumes text String, consumes row String, consumes subject String) returns AcceptedRise
+		return AcceptedRise{text: text, row: row, subject: subject}
+	end 'make'
+end 'AcceptedRise'
+
+typealias WatchedFigures = Array with Watched
+
+// acceptedFigures are the figures of the names, in the order of the watch.
+function acceptedFigures(names StringArray) returns WatchedFigures throws sys.Failure
+	if names.count() == 0 then throw sys.fail("selftime: name the figures that are accepted: {figureFlag}<name>, of {figureNames()}")
+	for name in names 'names'
+		if not figureNamed(name).isSome() then throw sys.fail("selftime: no figure \"{name}\": the figures are {figureNames()}")
+	end 'names'
+	var figures = WatchedFigures.create(0)
+	for figure in Watched.allCases 'figures'
+		var given = 0 as Count
+		for name in names 'given'
+			if name == figure.cellName() then given = try given + 1 otherwise panic("selftime: figures past the count")
+		end 'given'
+		if given > 1 then throw sys.fail("selftime: the figure {figure.cellName()} is given twice")
+		if given == 1 then figures.push(figure)
+	end 'figures'
+	return figures
+end 'acceptedFigures'
+
+// acceptRise writes the accepted rise of the request, whose commit is a commit's hash, into the file's text. It takes only the figures
+// that the replay marks at the commit's own quiet row, and a commit once.
+function acceptRise(text String, request AcceptRequest) returns AcceptedRise throws sys.Failure
+	if plainCell(request.reason) == "" then throw sys.fail("selftime: an acceptance needs a reason: {reasonFlag}<text>")
+	let figures = try acceptedFigures(request.figures)
+	let history = try History.read(text)
+	let found = history.rowOf(request.commit, host: request.host)
+	if not found.isSome() then throw sys.fail("selftime: {request.commit} has no row of {request.host}")
+	let row = found.unwrap()
+	let sha = row.commit.clone()
+	let host = row.host.clone()
+	if row.perturbed then throw sys.fail("selftime: the row of {sha} on {host} was measured on a busy or unsettled machine, at which no base begins")
+	for figure in figures 'has'
+		if not sampleOf(figure, row: row).isSome() then throw sys.fail("selftime: the row of {sha} on {host} has no {figure.cellName()}")
+	end 'has'
+	for each in history.accepted 'accepted'
+		if each.row.host == host and sameCommit(each.row.commit, b: sha) then throw sys.fail("selftime: {sha} is already accepted on {host}: \"{each.row.text}\": add a figure to that row by hand")
+	end 'accepted'
+	var names = StringArray.create(0)
+	for figure in figures 'marked'
+		var marked = false
+		match consumes replay(history, host: host, figure: figure).judgementOf(sha) 'judged'
+			some(judged) then marked = judged.outcome == Outcome.rose or judged.outcome == Outcome.fell
+			none then marked = false
+		end 'judged'
+		if not marked then throw sys.fail("{sha} is not marked for {figure.cellName()} on {host}")
+		names.push(figure.cellName())
+	end 'marked'
+	let line = acceptedRow(row.date, commit: sha, host: host, figures: names, reason: request.reason)
+	let updated = try withLine(text, kind: Kind.accepted, line: line)
+	return AcceptedRise.make(updated, row: line, subject: "Rise of {names.joined(separator: ", ")} at {sha} on {host} accepted: {plainCell(request.reason)}")
+end 'acceptRise'
+
+// runAccept is `gate selftime accept`, which writes the row and prints it with the subject of the commit that the caller makes.
+function runAccept(root String, args StringArray) throws sys.Failure
+	var request = try AcceptRequest.parse(args)
+	try checkTable(root, table: request.table)
+	request.commit = try TreeRevisions.at(root).commitOf(request.commit)
+	let file = try sys.absolute(root, path: request.table)
+	let accepted = try acceptRise(try sys.readText(file), request: request)
+	try sys.writeText(file, text: accepted.text)
+	print("{accepted.row}\n{accepted.subject}\n")
+end 'runAccept'
+
+typealias Replays = Array with Replay
+
+// controllable is whether the row is quiet and, for every figure it has, in the figure's base or judged within it.
+function controllable(row Row, replays Replays) returns bool
+	if row.perturbed then return false
+	var held = false
+	for each in replays 'figures'
+		if not sampleOf(each.figure, row: row).isSome() then continue 'figures'
+		if not each.agrees(row.commit) then return false
+		held = true
+	end 'figures'
+	return held
+end 'controllable'
+
+// requireControllable fails unless a control of the commit can be taken on the host, so that the row of a standing rise begins no
+// base.
+function requireControllable(text String, commit String, host String) throws sys.Failure
+	let history = try History.read(text)
+	var replays = Replays.create(0)
+	for figure in Watched.allCases 'figures'
+		replays.push(replay(history, host: host, figure: figure))
+	end 'figures'
+	let found = history.rowOf(commit, host: host)
+	if not found.isSome() then throw sys.fail("selftime: {commit} has no row of {host}: a control measures again a commit that has one")
+	if controllable(found.unwrap(), replays: replays) then return
+	var newest = Option.none as Option with String
+	for row in history.builds 'rows'
+		if row.host == host and controllable(row, replays: replays) then newest = Option.some(row.commit.clone())
+	end 'rows'
+	var offer = "no row of {host} can be controlled"
+	match newest 'newest'
+		some(sha) then offer = "the newest row that can be is that of {sha}"
+		none then break
+	end 'newest'
+	throw sys.fail("selftime: no control of {commit}: its row on {host} is not quiet and, for every figure it has, in the base or within it; {offer}")
+end 'requireControllable'
+
+// Controlled is a control that is taken: the file's text with its row, the row, and what it says of each figure.
+type Controlled
+	var text as String
+	var row as String
+	var findings as StringArray
+
+	static function make(consumes text String, consumes row String, consumes findings StringArray) returns Controlled
+		return Controlled{text: text, row: row, findings: findings}
+	end 'make'
+end 'Controlled'
+
+// addControl writes the record into the file's text as a control that follows the host's last row of the builds.
+function addControl(text String, record Record) returns Controlled throws sys.Failure
+	if record.busy != "" or record.unsettled != "" 'perturbed'
+		let why = record.busy.clone() if record.busy != "" else record.unsettled.clone()
+		throw sys.fail("selftime: the control was measured on a busy or unsettled machine ({why}): nothing is written, run it again")
+	end 'perturbed'
+	try requireControllable(text, commit: record.commit, host: record.host)
+	var after = ""
+	for row in try readRows(text) 'rows'
+		if row.host == record.host then after = row.commit.clone()
+	end 'rows'
+	let line = controlRow(record, after: after)
+	let updated = try withLine(text, kind: Kind.controls, line: line)
+	let history = try History.read(updated)
+	var findings = StringArray.create(0)
+	for figure in Watched.allCases 'figures'
+		match consumes replay(history, host: record.host, figure: figure).controlOf(record.commit, after: after) 'judged'
+			some(judged) then findings.push(controlFinding(figure, judged: judged))
+			none then findings.push("{figure.cellName()} is not compared")
+		end 'judged'
+	end 'figures'
+	return Controlled.make(updated, row: line, findings: findings)
+end 'addControl'
+
+function controlFinding(figure Watched, judged ControlJudgement) returns String
+	let sign = "+" if judged.change >= 0.0 else ""
+	let change = "{figure.cellName()} {sign}{judged.change:.1}% against the row of {judged.commit}"
+	return match judged.outcome 'outcome'
+		within gives "{change}, within the line {judged.line:.1}%: the base stays"
+		rose or
+		fell gives "{change}, past the line {judged.line:.1}%: the machine moved, and the base begins again at the control"
+		unjudged panic("selftime: a control was not judged")
+	end 'outcome'
+end 'controlFinding'
+
+// runControl is `gate selftime --control`, which refuses what it can before the builds are made.
+function runControl(root String, o Options, table hosts.Targets) throws sys.Failure
+	let tree = try sys.absolute(root, path: o.tree)
+	let revisions = TreeRevisions.at(tree)
+	try requireCheckedOut(revisions, revision: o.commit, tree: tree)
+	let file = try sys.absolute(root, path: o.table)
+	try requireControllable(try sys.readText(file), commit: try revisions.commitOf(o.commit), host: try thisHost())
+	let record = try measure(root, o: o, table: table, log: quiet.Log.printed)
+	let controlled = try addControl(try sys.readText(file), record: record)
+	try sys.writeText(file, text: controlled.text)
+	print("{controlled.row}\n{controlled.findings.joined(separator: "\n")}\n")
+	if record.growth.words() != "" then print("{record.growth.words()}\n")
+end 'runControl'
+
+// Revisions is what a checkout's git says a revision is, which the tests script.
+interface Revisions
+	function commitOf(revision String) returns String throws sys.Failure
+end 'Revisions'
+
+type TreeRevisions implements Revisions
+	var dir as String
+
+	static function at(dir String) returns TreeRevisions
+		return TreeRevisions{dir: dir.clone()}
+	end 'at'
+
+	function commitOf(revision String) returns String throws sys.Failure
+		return try sys.gitOutput(dir, args: ["rev-parse", "--verify", "{revision}^\{commit\}"])
+	end 'commitOf'
+end 'TreeRevisions'
+
+// requireCheckedOut fails unless the tree has the revision checked out: the builds are of its files as they are, and the row is under
+// the revision's name.
+function requireCheckedOut(revisions R, revision String, tree String) uses R throws sys.Failure where R implements Revisions
+	let checkedOut = try revisions.commitOf("HEAD")
+	if checkedOut != (try revisions.commitOf(revision)) then throw sys.fail("selftime: {tree} has {checkedOut} checked out, not {revision}: the builds are of the tree as it is checked out, so check out {revision} in a tree and name it with {treeFlag}<dir>")
+end 'requireCheckedOut'
+
 // measure builds maxon-bin/ of the options' tree, a path from the repository's root, with the seed, C1 and C2, and gives the record of
 // the builds: everything but the watch. The caller holds the machine's lock of the heavy commands, which the builds take every core of.
 // workPrefix names the directory of a timing run in bin/, which bindir owns.
@@ -209,6 +462,7 @@ export let workPrefix = "selftime-"
 
 export function measure(root String, o Options, table hosts.Targets, log quiet.Log) returns Record throws sys.Failure
 	let tree = try sys.absolute(root, path: o.tree)
+	try requireCheckedOut(TreeRevisions.at(tree), revision: o.commit, tree: tree)
 	var info = StringArray.create(0)
 	info.append(["log", "-1", "--abbrev=8", "--format=%h%n%cs%n%s", o.commit.clone()])
 	let said = (try sys.capture(tree, env: sys.noEnvironment(), name: "git", args: info)).lines()
