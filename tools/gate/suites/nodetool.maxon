@@ -18,12 +18,17 @@ let lockOptionalKey = "optional"
 // nodeToolOutput runs node with the arguments in the directory of the repository at root, once its node_modules/ holds what its lock
 // file locks, and gives what it wrote on its standard output; it fails naming what is missing and the command that installs it: a host
 // without Node.js or the modules fails the step, never passes it. A run that fails is reported by what the tool wrote, less its lines
-// of progress, and the advice.
-function nodeToolOutput(root String, step String, directory String, node String, args StringArray, progress Option with String, advice String) returns String throws sys.Failure
+// of progress, and the advice. A tool still running at the deadline is ended, since the gate holds the machine's lock meanwhile, and
+// overrun says what to do about it.
+function nodeToolOutput(root String, step String, directory String, node String, args StringArray, progress Option with String, advice String, deadline WaitDeadlineMs, overrun String) returns String throws sys.Failure
 	try requireInstalledAsLocked(root, step: step, directory: directory)
-	let out = try sys.ran(sys.inRoot(root, path: directory), env: sys.noEnvironment(), name: node, args: args) otherwise (error) 'unstarted'
-		throw sys.fail("{step}: {node} did not start ({error.text()}): install Node.js and put `{node}` on PATH, run `{installCommand}` in {directory}/, then run the gate again")
-	end 'unstarted'
+	let out = try sys.ranWithin(sys.inRoot(root, path: directory), env: sys.noEnvironment(), name: node, args: args, deadline: deadline) otherwise (error) 'unended'
+		match error 'why'
+			overran(said) then throw sys.fail("{said}\n{step}: `{sys.commandText(node, args: args)}` in {directory}/ was ended at its deadline: {overrun}")
+			unstarted(said) then throw sys.fail("{step}: {node} did not start ({said}): install Node.js and put `{node}` on PATH, run `{installCommand}` in {directory}/, then run the gate again")
+			failed(said) then throw sys.fail("{step}: in {directory}/: {said}")
+		end 'why'
+	end 'unended'
 	if out.succeeded then return out.standardOutput.clone()
 	throw sys.fail("{toolReport(out.output, progress: progress)}\n{step}: `{sys.commandText(node, args: args)}` in {directory}/: {out.ending}; {advice}")
 end 'nodeToolOutput'

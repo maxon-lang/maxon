@@ -1,13 +1,18 @@
 // What every command of the gate does with the system: a failure that says what went wrong, the programs it runs, the
 // files and trees it reads and writes, and the clock it times them by.
 
-// Failure is a command that cannot go on, with what it says.
+// Failure is a command that cannot go on, with what it says; unstarted is that of a program that never ran, and overran that of one
+// ended at its deadline.
 export union Failure implements Error
 	failed(message String)
+	unstarted(message String)
+	overran(message String)
 
 	export function text() returns String
 		return match self 'failure'
 			failed(message) gives message.clone()
+			unstarted(message) gives message.clone()
+			overran(message) gives message.clone()
 		end 'failure'
 	end 'text'
 end 'Failure'
@@ -102,8 +107,8 @@ export function ranInto(dir String, env EnvMap, name String, args StringArray, p
 	return try ranConfigured(dir, env: env, name: name, args: args, input: "", deadline: stepDeadlineMs, standardOutput: OutputDestination.file(try pathOf(path)))
 end 'ranInto'
 
-// ranWithin runs the program as ran does, with the input as its standard input, and fails when it has not ended within the
-// deadline, after its whole process tree is ended, naming the last lines it wrote: for a program that can hang on what it waits
+// ranWithin runs the program as ran does, with the input as its standard input, and fails, overran, when it has not ended within
+// the deadline, after its whole process tree is ended, naming the last lines it wrote: for a program that can hang on what it waits
 // for (a remote, a hook, a debuggee), which would otherwise hold the gate for good.
 export function ranWithin(dir String, env EnvMap, name String, args StringArray, deadline WaitDeadlineMs, input String = "") returns Ran throws Failure
 	return try ranConfigured(dir, env: env, name: name, args: args, input: input, deadline: deadline, standardOutput: OutputDestination.collect(keptBytes))
@@ -145,9 +150,9 @@ function ranConfigured(dir String, env EnvMap, name String, args StringArray, in
 	config.standardOutput = standardOutput
 	config.standardError = OutputDestination.collect(keptBytes)
 	if input != "" then config.standardInput = InputSource.bytes(input.clone())
-	let out = try config.run() otherwise (e) 'unstarted'
-		throw fail("{commandText(name, args: args)}: {e.displayReason()}{wroteBeforeItsEnd(e)}")
-	end 'unstarted'
+	let out = try config.run() otherwise (e) 'unended'
+		throw unended(e, command: commandText(name, args: args))
+	end 'unended'
 	if out.stdout.byteLength() >= keptBytes or out.stderr.byteLength() >= keptBytes 'cut'
 		throw fail("{commandText(name, args: args)}: it wrote {keptBytes} bytes or more to one stream, which is all the gate keeps of one, so what it wrote is cut short: read less of it, or run it with ranInto")
 	end 'cut'
@@ -157,37 +162,40 @@ end 'ranConfigured'
 // endedTailLines is how many of the last lines a program wrote a failure shows when the gate ended the program at its deadline.
 let endedTailLines = 20 as Count
 
-// wroteBeforeItsEnd is, for a run the gate ended at its deadline or whose tree would not end, the last lines the program wrote,
-// which say where it stood (the command of a debugger's session it never answered), and nothing for any other failure of a run.
+// unended is the failure of a run that gave no result, told apart by how far the program got. A run the gate ended at its
+// deadline, or whose tree would not end, is reported with the last lines the program wrote, which say where it stood (the command
+// of a debugger's session it never answered).
 #if bootstrap(true)
-	function wroteBeforeItsEnd(e MxSubprocessError) returns String
+	function unended(e MxSubprocessError, command String) returns Failure
+		let said = "{command}: {e.displayReason()}"
 		return match e 'e'
-			timeout(_, stdout, stderr) gives lastLinesWritten(stdout, stderr: stderr)
-			treeNotEnded(_, stdout, stderr, _) gives lastLinesWritten(stdout, stderr: stderr)
+			timeout(_, stdout, stderr) gives Failure.overran("{said}{lastLinesWritten(stdout, stderr: stderr)}")
+			treeNotEnded(_, stdout, stderr, _) gives Failure.overran("{said}{lastLinesWritten(stdout, stderr: stderr)}") if e.deadlineFired() else Failure.failed(said)
 			executableNotFound or
 			spawnFailed or
 			busy or
-			ioFailed or
 			detachRefused or
-			inputTooLarge or
-			statusLost gives ""
+			inputTooLarge gives Failure.unstarted(said)
+			ioFailed or
+			statusLost gives Failure.failed(said)
 		end 'e'
-	end 'wroteBeforeItsEnd'
+	end 'unended'
 #else
-	function wroteBeforeItsEnd(e MxSubprocessError) returns String
+	function unended(e MxSubprocessError, command String) returns Failure
+		let said = "{command}: {e.displayReason()}"
 		return match e 'e'
-			timeout(_, stdout, stderr) gives lastLinesWritten(stdout, stderr: stderr)
-			treeNotEnded(_, stdout, stderr, _) gives lastLinesWritten(stdout, stderr: stderr)
+			timeout(_, stdout, stderr) gives Failure.overran("{said}{lastLinesWritten(stdout, stderr: stderr)}")
+			treeNotEnded(_, stdout, stderr, _) gives Failure.overran("{said}{lastLinesWritten(stdout, stderr: stderr)}") if e.deadlineFired() else Failure.failed(said)
 			executableNotFound or
 			spawnFailed or
 			busy or
-			ioFailed or
 			detachRefused or
-			inputTooLarge or
+			inputTooLarge gives Failure.unstarted(said)
+			ioFailed or
 			statusLost or
-			outputHeld gives ""
+			outputHeld gives Failure.failed(said)
 		end 'e'
-	end 'wroteBeforeItsEnd'
+	end 'unended'
 #endif
 
 function lastLinesWritten(stdout String, stderr String) returns String
@@ -255,9 +263,9 @@ export function bytesOf(reading Reading with ByteCount) returns Count
 	end 'reading'
 end 'bytesOf'
 
-// execute runs the program as ran does, with what it wrote on the gate's standard error, and fails when it does.
-export function execute(dir String, env EnvMap, name String, args StringArray) throws Failure
-	let out = try ran(dir, env: env, name: name, args: args)
+// execute runs the program as ranWithin does, with what it wrote on the gate's standard error, and fails when it does.
+export function execute(dir String, env EnvMap, name String, args StringArray, deadline WaitDeadlineMs = stepDeadlineMs) throws Failure
+	let out = try ranWithin(dir, env: env, name: name, args: args, deadline: deadline)
 	printError(out.output)
 	if not out.succeeded then throw fail("{commandText(name, args: args)}: {out.ending}")
 end 'execute'

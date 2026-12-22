@@ -35,8 +35,13 @@ let nameKey = "name"
 
 let versionKey = "version"
 
-// vscodeCliScript prints the path of the command-line launcher of the VS Code that the extension's end-to-end suite pins.
+// vscodeCliScript prints the path of the command-line launcher of the VS Code that the extension's end-to-end suite runs,
+// downloading it first where the user's cache does not hold it.
 let vscodeCliScript = "scripts/vscode-cli.js"
+
+// vscodeDownloadDeadlineMs bounds the whole of that download: the library it uses gives up only on a server that sends nothing at
+// all, and the gate holds the machine's lock meanwhile.
+let vscodeDownloadDeadlineMs = 300000 as WaitDeadlineMs
 
 let pathVariable = "PATH"
 
@@ -326,16 +331,16 @@ type DriverRuns
 		reportTime("{file} {task}", since: started)
 	end 'runTask'
 
-	// prepareInstall has the task find the pinned VS Code as `code` and install into the copy's extensions directory.
+	// prepareInstall has the task find the suite's VS Code as `code` and install into the copy's extensions directory.
 	function prepareInstall(copy String, mutates env EnvMap, mutates args StringArray) throws sys.Failure
 		preferOffline(env)
 		env.upsert(pathVariable.clone(), value: try self.pathWithVSCode())
 		args.append([forwardedWords, extensionsDirectoryFlag, FilePath.joinedSpelling(copy, name: extensionsDirectoryName)])
 	end 'prepareInstall'
 
-	// pathWithVSCode is PATH with the directory of the pinned VS Code's command-line launcher first, so that a task finds that `code`.
+	// pathWithVSCode is PATH with the directory of the suite's VS Code's command-line launcher first, so that a task finds that `code`.
 	function pathWithVSCode() returns String throws sys.Failure
-		let cli = (try nodeToolOutput(tree.root, step: driverTasksStep, directory: extensionDirectory, node: node, args: [vscodeCliScript], progress: Option.none, advice: "it finds the VS Code that `{extensionDirectory}`'s end-to-end suite pins, downloading it once")).trim().clone()
+		let cli = (try nodeToolOutput(tree.root, step: driverTasksStep, directory: extensionDirectory, node: node, args: [vscodeCliScript], progress: Option.none, advice: "it finds the VS Code that `{extensionDirectory}`'s end-to-end suite runs, downloading it once", deadline: vscodeDownloadDeadlineMs, overrun: "it was downloading VS Code into the user's cache: run `{node} {vscodeCliScript}` in {extensionDirectory}/, which takes no lock and has no deadline, then run the gate again")).trim().clone()
 		let dir = try sys.directoryOf(cli)
 		let inherited = try Process.environmentVariable(pathVariable) otherwise ""
 		if inherited == "" then return dir

@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { runTests } from '@vscode/test-electron';
+import { cacheDirectory, vsCodeExecutable } from '../../scripts/vscodeCache';
 import { fixturesDirectory } from './fixturesDirectory';
 import { listProcesses, ListingBoundMs } from './processes';
 import { removeWhenReleased } from './processTree';
@@ -10,7 +11,6 @@ const PinnedCompilerVariable = 'MAXON_E2E_COMPILER';
 const ServerPathSetting = 'maxon.serverPath';
 const RunDeadlineSetting = 'maxon.testExplorer.runDeadlineSeconds';
 const RunDeadlineSeconds = 90;
-const VsCodeCacheDirectory = '.vscode-test';
 const WorkspaceFileName = 'maxon-e2e.code-workspace';
 
 async function main() {
@@ -37,6 +37,8 @@ async function main() {
 
         console.log(`The end-to-end suite runs against ${compiler}`);
 
+        const vscodeExecutablePath = await vsCodeExecutable(extensionDevelopmentPath);
+
         // A VS Code launched from inside another must not inherit its Electron variables:
         // `ELECTRON_RUN_AS_NODE=1` makes the test build run the workspace path as a script and
         // fail with `Cannot find module`, and the `VSCODE_*` variables point it at its parent's
@@ -62,13 +64,10 @@ async function main() {
             settings: { [RunDeadlineSetting]: RunDeadlineSeconds }
         }));
 
-        const cachePath = path.join(extensionDevelopmentPath, VsCodeCacheDirectory);
         let runFailure: unknown;
         try {
             await runTests({
-                // The library's default cache is under the working directory, so a run started elsewhere
-                // would download Code again.
-                cachePath,
+                vscodeExecutablePath,
                 extensionDevelopmentPath,
                 extensionTestsPath,
                 extensionTestsEnv: inheritedEditorEnv,
@@ -84,10 +83,11 @@ async function main() {
             console.error(err);
         }
 
-        await removeWhenReleased(userDataDir, { alsoNamed: [cachePath, compiler] });
+        await removeWhenReleased(userDataDir, { alsoNamed: [cacheDirectory(), compiler] });
 
         // A test editor or compiler still running here was left by the run's shutdown, or by the extension.
-        const left = (await listProcesses(ListingBoundMs)).filter(entry => entry.pid !== process.pid && [cachePath, compiler].some(name => entry.commandLine.includes(name)));
+        // The editor is known by this run's user-data directory: its install is every run's.
+        const left = (await listProcesses(ListingBoundMs)).filter(entry => entry.pid !== process.pid && [userDataDir, compiler].some(name => entry.commandLine.includes(name)));
         for (const entry of left) {
             console.error(`Still running after the run: ${entry.pid} (parent ${entry.parentPid}): ${entry.commandLine}`);
         }

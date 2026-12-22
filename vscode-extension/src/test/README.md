@@ -62,8 +62,10 @@ directory, so
 `processTree.ts` waits for every process that names the directory, and every descendant of one, to exit
 before `runTest.ts` removes it; a process that outlives 180 seconds (the 120 of one listing, then 60) fails the run and is named, and the
 directory is still removed. The processes waited for are those whose arguments name the directory and
-their descendants. The downloaded VS Code is cached in `vscode-extension/.vscode-test/` whatever the
-working directory.
+their descendants. The downloaded VS Code is one copy of each version for the user, outside every checkout
+(`scripts/vscodeCache.js`): `%LOCALAPPDATA%\maxon\vscode-test` on Windows, `~/Library/Caches/maxon/vscode-test` on
+macOS, and `maxon/vscode-test` under `$XDG_CACHE_HOME` or `~/.cache` on Linux. `scripts/vscode-cli.js`, which the
+gate's step `driver tasks` runs, takes it from there too.
 
 ## Fixtures
 

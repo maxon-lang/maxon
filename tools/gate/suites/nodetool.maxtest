@@ -29,15 +29,32 @@ function staged(installed String) returns String
 	return root
 end 'staged'
 
-function nodeToolFailure(installed String, node String) returns String
-	let root = staged(installed)
-	_ = try nodeToolOutput(root, step: toolStep, directory: toolDirectory, node: node, args: ["tool.js"], progress: Option.none, advice: "") otherwise (error) 'failed'
+// toolDeadlineMs is far above what a start of node takes, and short of a test that waits for good.
+let toolDeadlineMs = 10000 as WaitDeadlineMs
+
+let overrunWords = "do the next thing"
+
+// ranTool runs the staged repository's tool as a step does, and gives how it failed, "" where it did not.
+function ranTool(root String, node String) returns String
+	_ = try nodeToolOutput(root, step: toolStep, directory: toolDirectory, node: node, args: ["tool.js"], progress: Option.none, advice: "", deadline: toolDeadlineMs, overrun: overrunWords) otherwise (error) 'failed'
 		sys.removeTree(root)
 		return error.text()
 	end 'failed'
 	sys.removeTree(root)
 	return ""
+end 'ranTool'
+
+function nodeToolFailure(installed String, node String) returns String
+	return ranTool(staged(installed), node: node)
 end 'nodeToolFailure'
+
+// scriptFailure is how a step fails whose tool is the script.
+function scriptFailure(script String) returns String
+	let root = staged("1.0.0")
+	let tool = FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: toolDirectory), name: "tool.js")
+	try sys.writeText(tool, text: script) otherwise panic("no tool")
+	return ranTool(root, node: nodeProgram)
+end 'scriptFailure'
 
 test 'a node tool step fails without the installed modules'
 	let failure = nodeToolFailure("", node: nodeProgram)
@@ -55,6 +72,27 @@ test 'a node tool step fails without node'
 	let failure = nodeToolFailure("1.0.0", node: missing)
 	if not failure.contains("{missing} did not start") or not failure.contains("install Node.js") then panic("the failure says {failure}")
 end 'a node tool step fails without node'
+
+test 'a node tool that never ends is ended at its deadline, and the failure says what it last wrote and what to do'
+	let failure = scriptFailure("console.error('waiting for a server');\nsetInterval(() => \{\}, 1000);\n")
+	for said in ["timed out", "waiting for a server", "{toolStep}: `{nodeProgram} tool.js` in {toolDirectory}/ was ended at its deadline: {overrunWords}"] 'said'
+		if not failure.contains(said) then panic("the failure does not say \"{said}\": {failure}")
+	end 'said'
+end 'a node tool that never ends is ended at its deadline, and the failure says what it last wrote and what to do'
+
+test 'a node tool that ran and failed the gate is not said not to have started'
+	let failure = scriptFailure("process.stdout.write('x'.repeat(17 * 1024 * 1024));\n")
+	if not failure.startsWith("{toolStep}: in {toolDirectory}/: {nodeProgram} tool.js: it wrote ") then panic("the failure says {failure}")
+	if failure.contains("did not start") or failure.contains("install Node.js") then panic("the failure says {failure}")
+end 'a node tool that ran and failed the gate is not said not to have started'
+
+// The cache of the VS Code that the step `driver tasks` and the extension's suite run is node's to test.
+test 'the tests of the user\'s cache of VS Code pass'
+	let out = try sys.ran("../../..", env: sys.noEnvironment(), name: nodeProgram, args: ["--test", "vscode-extension/scripts/vscodeCache.test.js"]) otherwise (error) 'unstarted'
+		panic("{error.text()}")
+	end 'unstarted'
+	if not out.succeeded then panic("{out.ending}:\n{out.output}")
+end 'the tests of the user\'s cache of VS Code pass'
 
 test 'the site pages and extension types steps name themselves when their modules are not installed'
 	let root = staged("")
