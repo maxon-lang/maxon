@@ -4,16 +4,20 @@ let EndingErrorsCaseDirName = "cli-test-drops-the-error-that-ends-a-test"
 // box around a union held as its payload's word or String, and an error that an await hands on.
 let EndingErrorsTests = "typealias Amount = int(0 to 100)\n\ntypealias Names = Array with String\n\nunion Boxed implements Error\n\tplain\n\theld(text String, at Amount)\nend 'Boxed'\n\nunion Tagged implements Error\n\tnames(held Names)\n\tothers(held Names)\n\tplain\nend 'Tagged'\n\nunion Wrapped implements Error\n\tplain\n\theld(names Names)\nend 'Wrapped'\n\nunion Worded implements Error\n\tplain\n\theld(text String)\nend 'Worded'\n\nfunction boxed(n Amount) throws Boxed\n\tif n > 0 then throw Boxed.held(\"a text of its own, number \{n\}\", at: n)\nend 'boxed'\n\nfunction tagged(n Amount) throws Tagged\n\tif n > 0 then throw Tagged.others([\"a text of its own, number \{n\}\"])\nend 'tagged'\n\nfunction wrapped(n Amount) throws Wrapped\n\tif n == 0 then throw Wrapped.plain\n\tthrow Wrapped.held([\"a text of its own, number \{n\}\"])\nend 'wrapped'\n\nfunction worded(n Amount) throws Worded\n\tif n == 0 then throw Worded.plain\n\tthrow Worded.held(\"a text of its own, number \{n\}\")\nend 'worded'\n\ntest 'a box'\n\tboxed(1)\nend 'a box'\n\ntest 'a tagged word'\n\ttagged(1)\nend 'a tagged word'\n\ntest 'a word in a box'\n\twrapped(1)\nend 'a word in a box'\n\ntest 'a constant for a word in a box'\n\twrapped(0)\nend 'a constant for a word in a box'\n\ntest 'a String in a box'\n\tworded(1)\nend 'a String in a box'\n\ntest 'a constant for a String in a box'\n\tworded(0)\nend 'a constant for a String in a box'\n\ntest 'an await'\n\tlet later = async worded(1)\n\tawait later\nend 'an await'\n"
 
-// EndingErrors are the type and the case of each error, as the executable reports them to its runner.
-let EndingErrors = ["Boxed\u001fheld", "Tagged\u001fothers", "Wrapped\u001fheld", "Wrapped\u001fplain", "Worded\u001fheld", "Worded\u001fplain"]
+// EndingErrors are the type and the case of the error of each test, in the listing's order, as the executable reports them
+// to its runner.
+let EndingErrors = ["Boxed\u001fheld", "Tagged\u001fothers", "Wrapped\u001fheld", "Wrapped\u001fplain", "Worded\u001fheld", "Worded\u001fplain", "Worded\u001fheld"]
 
 test 'the executable of tests drops the error that ends a test, and leaks nothing'
 	let staged = harness.CommandCase.stagedIn(EndingErrorsCaseDirName, files: [harness.TreeFile.make(LedgerFileName, content: EndingErrorsTests)])
-	let binary = builtTestBinary(listedBuild(staged, extra: ["--verify-ir"]))
-	let ran = harness.spawnIn(Executable.path(binary.clone()), arguments: StringArray.create(0), staged: staged.tree, what: "the executable of tests")
-	try Expect.equal(ran.exitCode(), expected: BinaryFailedExit, message: "the executable exits {BinaryFailedExit} where tests failed, and with the leak's code where an error was never freed. It wrote {ran.stderr}")
-	for error in EndingErrors 'errors'
-		try Expect.contains(ran.stderr, needle: error)
-	end 'errors'
+	let listing = listedBuild(staged, extra: ["--verify-ir"])
+	let binary = builtTestBinary(listing)
+	let selections = listedTexts(listing, entry: listing.root, field: SelectKey)
+	try Expect.equal(selections.count(), expected: EndingErrors.count(), message: "the listing names a `{SelectKey}` for each test")
+	for (position, selection) in selections.enumerated() 'tests'
+		let ran = harness.spawnIn(Executable.path(binary.clone()), arguments: ["--select={selection}"], staged: staged.tree, what: "the executable of tests with --select={selection}")
+		try Expect.equal(ran.exitCode(), expected: BinaryFailedExit, message: "the executable exits {BinaryFailedExit} where its test failed, and with the leak's code where the error was never freed. It wrote {quotedErrors(ran.stderr)}")
+		try Expect.contains(quotedErrors(ran.stderr), needle: try EndingErrors.get(position) otherwise panic("a selection past the errors of the case"))
+	end 'tests'
 	staged.discard()
 end 'the executable of tests drops the error that ends a test, and leaks nothing'

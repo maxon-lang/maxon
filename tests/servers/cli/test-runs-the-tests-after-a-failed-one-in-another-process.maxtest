@@ -1,0 +1,97 @@
+let PastAFailureCaseDirName = "cli-test-runs-the-tests-after-a-failed-one-in-another-process"
+
+let PastAFailureLedger = "test 'a first balance'\n\tprint(\"ran: a first balance\\n\")\n\tExpect.equal(1 + 1, expected: 2)\nend 'a first balance'\n\ntest 'a first overdraft'\n\tprint(\"ran: a first overdraft\\n\")\n\tExpect.equal(1 + 1, expected: 3)\nend 'a first overdraft'\n\ntest 'a second balance'\n\tprint(\"ran: a second balance\\n\")\n\tExpect.equal(2 + 2, expected: 4)\nend 'a second balance'\n\ntest 'a second overdraft'\n\tprint(\"ran: a second overdraft\\n\")\n\tExpect.equal(2 + 2, expected: 5)\nend 'a second overdraft'\n\ntest 'a closing balance'\n\tprint(\"ran: a closing balance\\n\")\n\tExpect.equal(3 + 3, expected: 6)\nend 'a closing balance'\n"
+
+// The file runs alone, after the others, so a run with --bail has its count of failures before it claims this one.
+let PastAFailureLater = "// runs: alone\ntest 'a balance of a later file'\n\tprint(\"ran: a balance of a later file\\n\")\n\tExpect.equal(4 + 4, expected: 8)\nend 'a balance of a later file'\n"
+
+let LeakBeforeAFailureCaseDirName = "cli-test-reports-leaked-for-a-passing-test-that-leaks-before-one-that-fails"
+
+let StillRunningCaseDirName = "cli-test-fails-a-test-whose-coroutine-or-parallel-loop-still-runs"
+
+let LeakingClerk = "service Clerk implements Ends\n\tvar entries as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{entries: 0\}\n\tend 'create'\n\n\texport function record(mutates self)\n\t\tself.entries = try self.entries + 1 otherwise 0\n\tend 'record'\n\n\tfunction finish(consumes self)\n\t\tsleep(60000)\n\tend 'finish'\nend 'Clerk'\n\n// keepsAClerk starts a clerk and shuts it down without waiting for it. The clerk's finish waits, and a process ends at the first\n// wait after main returns, so it ends with the clerk live: a leak.\nfunction keepsAClerk()\n\tlet clerk = spawn Clerk.create()\n\ttry clerk.record() otherwise ignore\n\tclerk.shutdown()\nend 'keepsAClerk'\n"
+
+let LeakBeforeAFailureTests = "test 'a ledger whose clerk is never waited for'\n\tkeepsAClerk()\nend 'a ledger whose clerk is never waited for'\n\ntest 'an overdraft after it'\n\tExpect.equal(1 + 1, expected: 3)\nend 'an overdraft after it'\n"
+
+// StillRunningTests fails each of its tests but the last while a coroutine or the iterations of a parallel loop still run.
+let StillRunningTests = "enum Boom implements Error\n\tbang\nend 'Boom'\n\nfunction boom() throws Boom\n\tthrow Boom.bang\nend 'boom'\n\nfunction napsPastTheDeadline()\n\tsleep(600000)\nend 'napsPastTheDeadline'\n\nfunction napsInEveryIteration()\n\tparallel i in 0 upto 4 'naps'\n\t\tnapsPastTheDeadline()\n\tend 'naps'\nend 'napsInEveryIteration'\n\ntest 'fails while its coroutine sleeps'\n\tlet napping = async napsPastTheDeadline()\n\tScheduler.yield()\n\tboom()\n\tawait napping\nend 'fails while its coroutine sleeps'\n\ntest 'fails while the parallel loop of its coroutine sleeps'\n\tlet napping = async napsInEveryIteration()\n\tScheduler.yield()\n\tboom()\n\tawait napping\nend 'fails while the parallel loop of its coroutine sleeps'\n\ntest 'fails in one iteration while the others of its parallel loop run'\n\tparallel i in 0 upto 8 'iterations'\n\t\tif i == 0 then boom()\n\t\tsleep(20)\n\tend 'iterations'\nend 'fails in one iteration while the others of its parallel loop run'\n\ntest 'the test after them'\n\tExpect.equal(1 + 1, expected: 2)\nend 'the test after them'\n"
+
+// StillRunningOptions bound the case's process: a cancel that ends no sleep shows as a test that timed out.
+let StillRunningOptions = ["--timeout=5000"]
+
+let LedgerBlock = "ledger.maxtest:\n  ✓ a first balance\n  ✗ a first overdraft\n  ✓ a second balance\n  ✗ a second overdraft\n  ✓ a closing balance\n"
+
+function pastAFailureCase() returns harness.CommandCase
+	return harness.CommandCase.stagedIn(PastAFailureCaseDirName, files: [harness.TreeFile.make("ledger.maxtest", content: PastAFailureLedger), harness.TreeFile.make("later.maxtest", content: PastAFailureLater)])
+end 'pastAFailureCase'
+
+function overdraftBlock(test String, line Count, expected Count, received Count) returns String
+	return "FAIL  ledger.maxtest > {test}\n  FAIL ledger.maxtest:{line}: Expect.equal\n    expected: {expected}\n    received: {received}\n{ThrewTrailer}\n"
+end 'overdraftBlock'
+
+function overdraftBlocks() returns String
+	return "{overdraftBlock("a first overdraft", line: 8, expected: 3, received: 2)}{overdraftBlock("a second overdraft", line: 18, expected: 5, received: 4)}"
+end 'overdraftBlocks'
+
+function overdraftJson(name String, symbol String, line Count, failedAt Count, expected Count, received Count) returns String
+	return "\{\"file\":\"ledger.maxtest\",\"name\":\"{name}\",\"symbol\":\"{symbol}\",\"line\":{line},\"state\":\"failed\",\"failedAt\":\{\"file\":\"ledger.maxtest\",\"line\":{failedAt}\},\"output\":\"FAIL ledger.maxtest:{failedAt}: Expect.equal\\n  expected: {expected}\\n  received: {received}\",\"hashSeed\":\"0123456789abcdef\",\"hashTier\":\"software\"\}"
+end 'overdraftJson'
+
+function passedJson(file String, name String, symbol String, line Count) returns String
+	return "\{\"file\":\"{file}\",\"name\":\"{name}\",\"symbol\":\"{symbol}\",\"line\":{line},\"state\":\"passed\"\}"
+end 'passedJson'
+
+test 'test reports the tests after a failed one in source order, in text and in JSON'
+	let staged = pastAFailureCase()
+	let report = "later.maxtest:\n  ✓ a balance of a later file\n{LedgerBlock}\n{overdraftBlocks()} 4 pass\n 2 fail\n\n 6 tests across 2 files.\n"
+	let ran = staged.runWithEnvironment(testRunArguments(StringArray.create(0)), overrides: harness.pinnedHashOverrides())
+	harness.expectRun(ran, staged: staged.tree, exitCode: 1, stdout: report, stderr: "", tree: treeAfterTestRun(staged.files, root: ""), what: "`maxon test`")
+	let results = [passedJson("later.maxtest", name: "a balance of a later file", symbol: "__test_a_balance_of_a_later_file", line: 2), passedJson("ledger.maxtest", name: "a first balance", symbol: "__test_a_first_balance", line: 1), overdraftJson("a first overdraft", symbol: "__test_a_first_overdraft", line: 6, failedAt: 8, expected: 3, received: 2), passedJson("ledger.maxtest", name: "a second balance", symbol: "__test_a_second_balance", line: 11), overdraftJson("a second overdraft", symbol: "__test_a_second_overdraft", line: 16, failedAt: 18, expected: 5, received: 4), passedJson("ledger.maxtest", name: "a closing balance", symbol: "__test_a_closing_balance", line: 21)]
+	let document = "\{\"root\":\"<TREE>\",\"total\":6,\"passed\":4,\"failed\":2,\"files\":2,\"results\":[{results.joined(separator: ",")}]\}\n"
+	let asJson = staged.runWithEnvironment(testRunArguments([JsonFlag]), overrides: harness.pinnedHashOverrides())
+	harness.expectRun(asJson, staged: staged.tree, exitCode: 1, stdout: document, stderr: "", tree: treeAfterTestRun(staged.files, root: ""), what: "`maxon test --json`")
+	staged.expectTemporaryAreaEmpty("`maxon test`")
+	staged.discard()
+end 'test reports the tests after a failed one in source order, in text and in JSON'
+
+test 'test --bail=1 runs every test of the file that failed and claims no file after it'
+	let staged = pastAFailureCase()
+	let report = "{LedgerBlock}\n{overdraftBlocks()} 3 pass\n 2 fail\n bailed out early — the counts above describe what RAN, not what was selected\n\n 5 tests across 1 file.\n"
+	let ran = staged.runWithEnvironment(testRunArguments(["--bail=1"]), overrides: harness.pinnedHashOverrides())
+	harness.expectRun(ran, staged: staged.tree, exitCode: 1, stdout: report, stderr: "", tree: treeAfterTestRun(staged.files, root: ""), what: "`maxon test --bail=1`")
+	staged.discard()
+end 'test --bail=1 runs every test of the file that failed and claims no file after it'
+
+test 'the executable of tests stops at its first failed test'
+	let staged = pastAFailureCase()
+	let binary = builtTestBinary(listedBuild(staged, extra: StringArray.create(0)))
+	let ran = harness.spawnIn(Executable.path(binary.clone()), arguments: StringArray.create(0), staged: staged.tree, what: "the executable of tests")
+	try Expect.equal(ranLines(ran.stdout).joined(separator: ", "), expected: "{RanMarker}a balance of a later file, {RanMarker}a first balance, {RanMarker}a first overdraft", message: "no test runs after the one that failed. It wrote {quotedErrors(ran.stderr)}")
+	try Expect.equal(ran.exitCode(), expected: BinaryFailedExit, message: "the executable exits {BinaryFailedExit} where a test failed. It wrote {quotedErrors(ran.stderr)}")
+	staged.discard()
+end 'the executable of tests stops at its first failed test'
+
+test 'test reports LEAKED for a passing test that leaks before one that fails'
+	let files = [harness.TreeFile.make("clerk.maxon", content: LeakingClerk), harness.TreeFile.make("ledger.maxtest", content: LeakBeforeAFailureTests)]
+	let staged = harness.CommandCase.stagedIn(LeakBeforeAFailureCaseDirName, files: files)
+	var report = "ledger.maxtest:\n  ✗ a ledger whose clerk is never waited for         LEAKED\n  ✗ an overdraft after it\n\n"
+	report = "{report}LEAKED  ledger.maxtest > a ledger whose clerk is never waited for\n  main returned before what it started had finished; behaviours and green threads still live: 1\n{ThrewTrailer}\n"
+	report = "{report}FAIL  ledger.maxtest > an overdraft after it\n  FAIL ledger.maxtest:6: Expect.equal\n    expected: 3\n    received: 2\n{ThrewTrailer}\n"
+	report = "{report} 0 pass\n 2 fail\n\n 2 tests across 1 file.\n"
+	let ran = staged.runWithEnvironment(testRunArguments(StringArray.create(0)), overrides: harness.pinnedHashOverrides())
+	harness.expectRun(ran, staged: staged.tree, exitCode: 1, stdout: report, stderr: "", tree: treeAfterTestRun(files, root: ""), what: "`maxon test`")
+	staged.discard()
+end 'test reports LEAKED for a passing test that leaks before one that fails'
+
+test 'test fails a test whose coroutine or parallel loop still runs, and runs the tests after it'
+	let files = [harness.TreeFile.make("running.maxtest", content: StillRunningTests)]
+	let staged = harness.CommandCase.stagedIn(StillRunningCaseDirName, files: files)
+	var report = "running.maxtest:\n  ✗ fails while its coroutine sleeps\n  ✗ fails while the parallel loop of its coroutine sleeps\n  ✗ fails in one iteration while the others of its parallel loop run\n  ✓ the test after them\n\n"
+	report = "{report}{threwBlock("running.maxtest", test: "fails while its coroutine sleeps", error: "Boom.bang", line: 22)}"
+	report = "{report}{threwBlock("running.maxtest", test: "fails while the parallel loop of its coroutine sleeps", error: "Boom.bang", line: 29)}"
+	report = "{report}{threwBlock("running.maxtest", test: "fails in one iteration while the others of its parallel loop run", error: "Boom.bang", line: 35)}"
+	report = "{report} 1 pass\n 3 fail\n\n 4 tests across 1 file.\n"
+	let ran = staged.runWithEnvironment(testRunArguments(StillRunningOptions), overrides: harness.pinnedHashOverrides())
+	harness.expectRun(ran, staged: staged.tree, exitCode: 1, stdout: report, stderr: "", tree: treeAfterTestRun(files, root: ""), what: "`maxon test`")
+	staged.discard()
+end 'test fails a test whose coroutine or parallel loop still runs, and runs the tests after it'

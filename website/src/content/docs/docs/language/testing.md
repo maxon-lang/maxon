@@ -173,6 +173,12 @@ reported as such. `maxon test <file>.maxtest` runs that one file's tests, compil
 project it is in and no other file of tests: its directory's source where no `.maxproj` file or tier of the compiler's home
 states another root (see [which project a path is in](/docs/cli/project-structure/#which-project-a-path-is-in)). See the [CLI reference](/docs/cli/#commands) for its flags.
 
+A test that fails is the last that its process runs, and the tests after it run in a new one. So nothing that a failed
+test left in its process reaches another test, be it a pinned thread, a file lock, a listening socket, an environment
+variable or a running service; what it left outside the process, as a file it wrote, stays. The report is one run's all
+the same. The executable that `--list --build` writes, run directly, stops at its first failed test: run it once for
+each test, with that test's `select`.
+
 A test inside an [`#if`](/docs/language/overview/#conditional-compilation) branch that the target does not build is left out: it is
 never compiled or run, `--list` marks it `left out by #if`, and the count line counts it:
 

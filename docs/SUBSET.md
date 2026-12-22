@@ -4435,8 +4435,11 @@ scratch directory in the build directory, named by the runner's pid space and pr
 empty each other's (`RunScratch`); it is removed with that directory as the run ends, and a run that was killed leaves it for
 the next run's sweep of the scratch of runs that have ended. It sits under a `.maxonignore` marker that keeps it out of any build;
 appends to the copy of each file of tests a dispatcher, `__maxon_test_file_<n>(selection)`, which runs each selected test
-between a begin and an end marker on standard error; and writes the entry, `__maxon_test_main`, which reads `--select=` and
-calls each file's dispatcher. It compiles the staged tree with that entry (`Options.entry`; the names the compiler wrote are the
+between a begin and an end marker on standard error until one fails; and writes the entry, `__maxon_test_main`, which reads
+`--select=`, calls each file's dispatcher and exits 3 at the first that had a test fail. A failed test is the last that its
+process runs: the process owns what a test can leave (a pinned thread, a lock, a socket, an environment variable, a service),
+so its end is the one point that gives all of it back, and it is `main`'s ordinary return, which keeps the leak check. It
+compiles the staged tree with that entry (`Options.entry`; the names the compiler wrote are the
 only `__` names a file of the program may declare, `Options.minted`), and the copy of the compiler's own source is compiled as the
 compiler is (`Options.stagedFrom`). maxon puts the entry at the project's root; here it sits beside the copy of the directory's
 own files (the root only for `selftest`), because a compile of tests compiles only the modules it reaches, and the root's `main`
@@ -4444,17 +4447,17 @@ of a project such as `maxon-bin/` names every module. The dispatcher writes the 
 `__MaxonTestRun`, which every module of tests would then name and which names them. The executable is `maxon-test` beside the
 staged tree (`<dir>/.maxon/test/maxon-test` for `--list --build`, which delivers it and so builds it where it outlives the run);
 the runner starts it once for each file of tests with that file's selection and a deadline,
-reads the markers, and attributes a process that died to the test that began and never ended (CRASHED), runs the tests after it
-again in a new process, and reports a test the remaining runs never reached as DID NOT RUN and a process past its deadline as
-TIMED OUT. The executable of tests counts its allocations (`--count-allocations`), so a process that ends with a box live
+reads the markers, and attributes a process that died to the test that began and never ended (CRASHED), runs the tests that a
+process did not reach, those after a failed test or a crash, in a new process, and reports a test the remaining runs never
+reached as DID NOT RUN and a process past its deadline as TIMED OUT. The executable of tests counts its allocations (`--count-allocations`), so a process that ends with a box live
 exits with the runtime's leak code, 99 (maxon's runtime has 101); a leak names no test, so as maxon's `TestExecutor` does, the
 only test of such a process is LEAKED, and with more each test that passed is run again alone and is LEAKED when it leaks
 alone, and its report is what the process wrote outside any test, which says what leaked; a test that failed keeps its verdict, and when no test leaks alone and every one passed, every one is LEAKED, with
 maxon's report that names the tests of the process, then that text. Each launch is given a token (`--descendant-token=`, the runner's process id,
 a dash and the time), and on macOS `MAXON_TRACK_DESCENDANTS=A<token>`, which arms the runtime's end of the process groups the
 process holds once it ends (`runtime/Process.maxon`); after each test the dispatcher ends what the test left running
-(`Process.endDescendants`) and writes a frame of each, `@@maxon-spec@@!<pid> <name>`, a tab and the token, and the count in the
-test's end marker. The launch ends the process's tree the moment it sees the process exit, however it ended
+(`Process.endDescendants`; a wasm32-wasi program starts no process, so its dispatcher ends none) and writes a frame of each,
+`@@maxon-spec@@!<pid> <name>`, a tab and the token, and the count in the test's end marker. The launch ends the process's tree the moment it sees the process exit, however it ended
 (`Configuration.endsTreeAtExit`, `launch.maxon`'s `startedRun`), and names each process it ended. The runner takes the frames that
 carry this run's token out of the output (maxon's `StderrAudit`; one with no token or another run's is a child's output that a test
 echoed): a test that left a process fails with maxon's `the test left N process(es) running: ...; wait for the end of every process it starts

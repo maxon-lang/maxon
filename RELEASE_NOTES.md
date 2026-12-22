@@ -1268,6 +1268,9 @@ release's version as its heading when the release is cut.
   `E2015`. 0.6.0 compiled these programs.
   Fix: hold it in a union that has a case without it, such as `Option`, or in an `Array`; give the message the parts of
   the error, or a union of your own with a case that holds none of it.
+- The executable of tests that `maxon test --list --build` writes stops at its first failed test when it is run directly: a
+  failed test is the last that its process runs. 0.6.0 ran every selected test in one process.
+  Fix: run it once for each test, with the `select` that `maxon test --list --json` gives it.
 
 ### Added
 
