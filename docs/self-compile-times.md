@@ -1120,11 +1120,11 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | 3d59bbaf | A corpus case is linted for the targets its marker leaves, the gate compiles touched cases for wasm32-wasi, a Wasi import given the wrong words is refused, and the quit dump never stops at its own freeze | 317966 | 3236 | 3505 | 3453 | 13683628 | 1298.7 | — | joyces-macbook-pro.local arm64-macos |  | 1785 | 88360 | 1.9 | 0.9 | 1.7 | 6814 | 1.5 |
 | 2026-12-21 | 93855aef | gate selftime lints maxon-bin once, not three times | 317966 | 4768 | 5337 | 5295 | 14066724 | 1281.8 | 1336.5 | desky x64-windows |  | 2834 | 88417 | 1.3 | 1.1 | 0.5 | 12027 | — |
 | 2026-12-21 | 89d9e73d | An end of a process tree spends at most a fifth of its bound confirming stops, and kills within its deadline | 317966 | 3311 | 3527 | 3474 | 13685420 | 1299.2 | — | joyces-macbook-pro.local arm64-macos |  | 1763 | 88505 | 2.2 | 1.8 | 1.3 | 6829 | — |
-| 2026-12-21 | 2c03d079 | Isolate the standard library test entry from the modules it calls | 317979 | 6506 | 7279 | 6410 | 14067556 | 1276.0 | 1330.3 | eric-pc x64-windows | Cached +17.9%, Lint +19.7% | 3933 | 88562 | 3.9 | 3.4 | 0.4 | 14535 | — |
 | 2026-12-21 | c46b83b7 | A send that a cancelled coroutine makes fails with SendError.cancelled where backpressure would slow it | 318064 | 5430 | 5910 | 3558 | 13688748 | 1304.6 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1804 | 88542 | 0.9 | 0.8 | 0.1 | 6957 | — |
 | 2026-12-21 | 1f484794 | A cancel of a coroutine reaches the helpers of its parallel loop | 318084 | 3361 | 3529 | 3474 | 13690540 | 1302.8 | — | joyces-macbook-pro.local arm64-macos | Cached +3.7% | 1823 | 88640 | 0.3 | 1.8 | 0.8 | 6821 | — |
 | 2026-12-21 | 6c6a35e8 | The child-parked quit dump test asks for the dump once the child's end is waited on | 318335 | 4050 | 4044 | 3487 | 13700908 | 1300.5 | — | joyces-macbook-pro.local arm64-macos |  | 1801 | 88640 | 1.1 | 0.7 | 1.3 | 6739 | — |
-| 2026-12-21 | 02b4b9e7 | Hold timed-out MCP replies while the HTTP session handles other events | 318352 | 6091 | 6741 | 6714 | 14084132 | 1276.5 | 1330.5 | eric-pc x64-windows | unsettled, C2 +16.6%, Lint +24.6% | 3957 | 88697 | 1.2 | 1.0 | 1.5 | 15148 | — |
+| 2026-12-21 | 2c03d079 | Isolate the standard library test entry from the modules it calls | 317979 | 5815 | 6579 | 6277 | 14067556 | 1272.2 | 1327.0 | eric-pc x64-windows |  | 3827 | 88562 | 2.7 | 3.2 | 1.6 | 14417 | — |
+| 2026-12-21 | 02b4b9e7 | Hold timed-out MCP replies while the HTTP session handles other events | 318352 | 5853 | 6373 | 6315 | 14084132 | 1281.1 | 1335.6 | eric-pc x64-windows |  | 3835 | 88697 | 0.8 | 1.1 | 0.5 | 14359 | — |
 | 2026-12-22 | 64b359ef | Only an interface parameter its members hand out as a borrowing value may hold a borrow | 318335 | 9493 | 10629 | 9939 | 14101052 | 1258.8 | — | vm x64-linux | C2 +29.6% | 4541 | 88697 | 13.1 | 3.9 | 1.2 | 19511 | — |
 | 2026-12-22 | 75740db7 | A precondition exists only where every caller proves it | 318454 | 9557 | 9939 | 9915 | 14110524 | 1257.7 | — | vm x64-linux | Cached +24.0% | 5524 | 88697 | 3.4 | 12.6 | 1.1 | 22070 | — |
 
@@ -1404,11 +1404,11 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-21 | 3d59bbaf | joyces-macbook-pro.local arm64-macos | 6 | 70805458 | 10430.1 | 7093 | 1135.9 | 2.025 | 2.17 | 1.92 | — | 52429922 | 2.031 |
 | 2026-12-21 | 93855aef | desky x64-windows | 6 | 71198785 | 10401.0 | 11500 | 1128.6 | 2.025 | 2.22 | 1.88 | — | 52431949 | 2.031 |
 | 2026-12-21 | 89d9e73d | joyces-macbook-pro.local arm64-macos | 6 | 70838815 | 10431.1 | 7131 | 1136.5 | 2.025 | 2.40 | 1.98 | — | 52429906 | 2.031 |
-| 2026-12-21 | 2c03d079 | eric-pc x64-windows | 6 | 71210539 | 10404.6 | 13687 | 1131.1 | 2.025 | 2.15 | 1.88 | — | 52431981 | 2.031 |
 | 2026-12-21 | c46b83b7 | joyces-macbook-pro.local arm64-macos | 6 | 70844106 | 10433.2 | 8502 | 1130.7 | 2.025 | 2.71 | 2.01 | — | 52429884 | 2.031 |
 | 2026-12-21 | 1f484794 | joyces-macbook-pro.local arm64-macos | 6 | 70859736 | 10432.3 | 7339 | 1127.8 | 2.025 | 2.34 | 1.96 | — | 52429917 | 2.031 |
 | 2026-12-21 | 6c6a35e8 | joyces-macbook-pro.local arm64-macos | 6 | 71094328 | 10443.7 | 7081 | 1130.7 | 2.025 | 2.10 | 1.89 | — | 52619188 | 2.031 |
-| 2026-12-21 | 02b4b9e7 | eric-pc x64-windows | 6 | 71466702 | 10415.6 | 14093 | 1128.1 | 2.025 | 2.41 | 1.92 | — | 52621295 | 2.031 |
+| 2026-12-21 | 2c03d079 | eric-pc x64-windows | 6 | 71213456 | 10405.6 | 13531 | 1127.2 | 2.025 | 1.94 | 1.84 | — | 52432419 | 2.031 |
+| 2026-12-21 | 02b4b9e7 | eric-pc x64-windows | 6 | 71469619 | 10416.5 | 13359 | 1126.9 | 2.025 | 2.09 | 1.86 | — | 52621733 | 2.031 |
 | 2026-12-22 | 64b359ef | vm x64-linux | 6 | 71408641 | 10410.9 | 18168 | 1122.6 | 2.025 | 2.50 | 2.15 | — | 52617953 | 2.031 |
 | 2026-12-22 | 75740db7 | vm x64-linux | 6 | 71445934 | 10411.7 | 16634 | 1131.2 | 2.025 | 1.74 | 1.80 | — | 52652141 | 2.031 |
 
