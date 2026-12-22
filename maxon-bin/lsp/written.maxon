@@ -1,0 +1,543 @@
+// The names a document writes that no node's own name spells: the names a declaring node binds, the field names of a
+// struct literal, the labels of a call's arguments, the case names of patterns, type parameters, the field a message's policy
+// is held by, the parameters and fields of `requires` lines, and the type names that qualify another name. Each is a site of the declaration it names, so that hover, go to
+// definition, rename and the tokens reach it.
+
+let QualifierSeparator = "."
+
+let AnnotationByte = 64 as Byte
+
+let FunctionWord = "function"
+
+// writtenSites are those names of module that its file holds.
+function writtenSites(p ast.Project, module Count, file ModuleFile) returns NameSites
+	var sites = NameSites.create(0)
+	addBoundNames(p, module: module, file: file, into: sites)
+	let tree = share(p.moduleAt(module).tree)
+	for at in 1 upto tree.records.count() 'records'
+		let id = ast.nodeOf(at)
+		if not file.holds(tree.startOf(id) as Count) then continue 'records'
+		let kind = tree.kindOf(id)
+		if kind == ast.NodeKind.structLitExpr then addFieldNames(p, module: module, file: file, literal: id, into: sites)
+		if kind == ast.NodeKind.callExpr then addLabels(p, module: module, file: file, call: id, into: sites)
+		if kind == ast.NodeKind.matchCore then addCaseNames(p, module: module, file: file, core: id, into: sites)
+	end 'records'
+	addTypeParamNames(p, module: module, file: file, into: sites)
+	addPolicyFields(p, module: module, file: file, into: sites)
+	addPreconditionNames(p, module: module, file: file, into: sites)
+	addTypeQualifiers(p, module: module, file: file, into: sites)
+	addStaticOwners(p, module: module, file: file, into: sites)
+	return sites
+end 'writtenSites'
+
+// addName adds the site of the name that starts at start, which node writes, where the file holds it.
+function addName(tree ast.Tree, file ModuleFile, node ast.NodeID, start Count, consumes referent Referent, mutates into NameSites)
+	if not file.holds(start) then return
+	into.push(NameSite.make(node, at: start, until: ast.nameEnd(tree, at: start), referent: referent))
+end 'addName'
+
+function addBoundNames(p ast.Project, module Count, file ModuleFile, mutates into NameSites)
+	let m = p.moduleAt(module)
+	let typing = p.typingAt(module)
+	for (at, entry) in typing.locals.enumerated() 'locals'
+		var start as Count
+		match consumes localNameStart(m.tree, typing: typing, entry: entry) 'bound'
+			some(found) then start = found
+			none then continue 'locals'
+		end 'bound'
+		let local = try at as ast.LocalID otherwise panic("addBoundNames: more locals than their handles")
+		addName(m.tree, file: file, node: entry.definedAt, start: start, referent: Referent.local(m.id, local: local), into: into)
+	end 'locals'
+end 'addBoundNames'
+
+// localNameStart is where the name of entry stands in the node that declares it, for a node whose own name is not the
+// local's or that binds several; none for any other local.
+function localNameStart(tree ast.Tree, typing ast.Typing, entry ast.LocalEntry) returns Option with Count
+	if entry.definedAt == NoNode then return Option.none
+	for ref in boundNames(tree, typing: typing, entry: entry) 'names'
+		if tree.nameAt(ref) == entry.name then return ast.textStart(ref)
+	end 'names'
+	return Option.none
+end 'localNameStart'
+
+// boundNames are the references of the names among which the node that declares entry spells its own.
+function boundNames(tree ast.Tree, typing ast.Typing, entry ast.LocalEntry) returns ast.U32List
+	let at = entry.definedAt
+	let kind = tree.kindOf(at)
+	var names = ast.U32List.create(0)
+	if kind == ast.NodeKind.pattern 'arm'
+		let bindings = ast.patternBindingsRef(tree, id: at)
+		for i in 0 upto tree.listLen(bindings) 'bindings'
+			names.push(tree.listAt(bindings, index: i))
+		end 'bindings'
+	end 'arm'
+	if kind == ast.NodeKind.forStmt 'loop'
+		let vars = ast.forStmtVarsRef(tree, id: at)
+		if tree.listLen(vars) == 0 then names.push(ast.forStmtVarRef(tree, id: at))
+		for i in 0 upto tree.listLen(vars) 'vars'
+			names.push(ast.bindNameNameRef(tree, id: tree.listAt(vars, index: i) as ast.NodeID))
+		end 'vars'
+	end 'loop'
+	if kind == ast.NodeKind.ifTryStmt 'conditional'
+		// The statement declares the result and the error, which may share a name.
+		let result = typing.nodeLocals.getOr(at as Count, fallback: ast.noLocal) == entry.id
+		names.push(ast.ifTryStmtNameRef(tree, id: at) if result else ast.ifTryStmtErrNameRef(tree, id: at))
+	end 'conditional'
+	if kind == ast.NodeKind.tryStmt then names.push(ast.tryStmtBindingRef(tree, id: at))
+	if kind == ast.NodeKind.tryExpr and ast.tryBinding(tree, e: at).isSome() then names.push(ast.nameExprNameRef(tree, id: ast.tryExprValue(tree, id: at)))
+	return names
+end 'boundNames'
+
+function addFieldNames(p ast.Project, module Count, file ModuleFile, literal ast.NodeID, mutates into NameSites)
+	let tree = share(p.moduleAt(module).tree)
+	var slot as Count
+	if not p.typingAt(module).structLits.find(literal as Count, slot: slot) then return
+	let owner = p.typingAt(module).structLits.valueAt(slot).ty
+	let fields = ast.structLitExprFieldsRef(tree, id: literal)
+	for i in 0 upto tree.listLen(fields) 'fields'
+		let field = tree.listAt(fields, index: i) as ast.NodeID
+		var start as Count
+		match consumes ast.textStart(ast.structFieldNameRef(tree, id: field)) 'name'
+			some(found) then start = found
+			none then continue 'fields'
+		end 'name'
+		match consumes ast.fieldIndexOf(ast.TypeSlot.none(), reads: p.types, t: owner, name: ast.structFieldName(tree, id: field)) 'declared'
+			some(index) then addName(tree, file: file, node: field, start: start, referent: Referent.field(owner, index: index), into: into)
+			none then continue 'fields'
+		end 'declared'
+	end 'fields'
+end 'addFieldNames'
+
+function addLabels(p ast.Project, module Count, file ModuleFile, call ast.NodeID, mutates into NameSites)
+	let tree = share(p.moduleAt(module).tree)
+	var slot as Count
+	if not p.typingAt(module).calls.find(call as Count, slot: slot) then return
+	let args = ast.callExprArgsRef(tree, id: call)
+	for i in 0 upto tree.listLen(args) 'args'
+		let arg = tree.listAt(args, index: i) as ast.NodeID
+		var start as Count
+		match consumes ast.textStart(ast.argLabelRef(tree, id: arg)) 'label'
+			some(found) then start = found
+			none then continue 'args'
+		end 'label'
+		let value = ast.argValue(tree, id: arg)
+		for (place, ordered) in p.typingAt(module).calls.valueAt(slot).ordered.enumerated() 'places'
+			if ordered != value then continue 'places'
+			match consumes parameterNamed(p, info: p.typingAt(module).calls.valueAt(slot), place: place as Count) 'parameter'
+				some(referent) then addName(tree, file: file, node: arg, start: start, referent: referent, into: into)
+				none then break 'places'
+			end 'parameter'
+		end 'places'
+	end 'args'
+end 'addLabels'
+
+// parameterNamed is the parameter, or the payload, that the label of the argument at place of the call info names, none
+// where no source declares one there.
+function parameterNamed(p ast.Project, info ast.CallInfo, place Count) returns Option with Referent
+	if info.kind == ast.CallKind.callUnionCtor and info.method == ast.noFunc then return payloadNamed(p, union: info.unionTy, caseIndex: info.unionCase, place: place)
+	let called = info.signature()
+	if called == ast.noFunc then return Option.none
+	let entry = funcEntryOf(p, func: ast.funcOrigin(ast.FuncSlot.none(), funcReads: p.funcs, f: called))
+	if entry.module == diag.stdlibID or entry.nodeID == NoNode then return Option.none
+	let params = declaredParams(moduleOf(p, id: entry.module), node: entry.nodeID)
+	if place >= params.count() then return Option.none
+	let node = params.get(place)
+	return Option.some(parameterReferent(p, module: entry.module, node: node.id))
+end 'parameterNamed'
+
+// parameterReferent is the local that the parameter at node of module binds, or its declaration where no body does.
+function parameterReferent(p ast.Project, module diag.ModuleID, node ast.NodeID) returns Referent
+	for (at, local) in p.typingAt(moduleIndex(module)).locals.enumerated() 'locals'
+		if local.definedAt == node then return Referent.local(module, local: try at as ast.LocalID otherwise panic("parameterReferent: more locals than their handles"))
+	end 'locals'
+	return Referent.declaration(module, node: node)
+end 'parameterReferent'
+
+// declaredParams are the parameters of the function or the requirement that the module declares at node.
+function declaredParams(m ast.Module, node ast.NodeID) returns ast.ParamList
+	for f in functionsOf(m) 'functions'
+		if f.id == node then return f.params.clone()
+	end 'functions'
+	for decl in m.decls 'decls'
+		for sig in requirementsOf(decl) 'requirements'
+			if sig.id == node then return sig.params.clone()
+		end 'requirements'
+	end 'decls'
+	return ast.ParamList.create(0)
+end 'declaredParams'
+
+// requirementsOf are the functions an interface requires, none for any other declaration.
+function requirementsOf(decl ast.Decl) returns ast.FuncSigList
+	return match decl 'decl'
+		interfaceDecl(i) gives i.methods.clone()
+		funcDecl or
+		typeDecl or
+		enumDecl or
+		unionDecl or
+		extensionDecl or
+		constDecl or
+		aliasDecl gives ast.FuncSigList.create(0)
+	end 'decl'
+end 'requirementsOf'
+
+function payloadNamed(p ast.Project, union ast.TypeID, caseIndex Count, place Count) returns Option with Referent
+	var declared as ast.Decl
+	match consumes declOfType(p, t: union) 'declared'
+		some(found) then declared = found
+		none then return Option.none
+	end 'declared'
+	let module = typeEntryOf(p, t: union).decl.module
+	return match declared 'decl'
+		unionDecl(u) gives payloadAt(module, cases: u.cases, caseIndex: caseIndex, place: place)
+		funcDecl or
+		typeDecl or
+		enumDecl or
+		extensionDecl or
+		interfaceDecl or
+		constDecl or
+		aliasDecl gives Option.none
+	end 'decl'
+end 'payloadNamed'
+
+function payloadAt(module diag.ModuleID, cases ast.UnionCaseDeclList, caseIndex Count, place Count) returns Option with Referent
+	let declared = try cases.get(caseIndex) otherwise return Option.none
+	let field = try declared.fields.get(place) otherwise return Option.none
+	return Option.some(Referent.declaration(module, node: field.id))
+end 'payloadAt'
+
+function addCaseNames(p ast.Project, module Count, file ModuleFile, core ast.NodeID, mutates into NameSites)
+	let tree = share(p.moduleAt(module).tree)
+	let matched = p.typingAt(module).types.at(ast.matchCoreSubject(tree, id: core) as Count)
+	if matched == ast.noType then return
+	// A frozen value is matched by the cases of what it holds.
+	let subject = ast.contentType(ast.TypeSlot.none(), reads: p.types, t: matched)
+	let arms = ast.matchCoreArmsRef(tree, id: core)
+	for i in 0 upto tree.listLen(arms) 'arms'
+		let patterns = ast.matchArmPatternsRef(tree, id: tree.listAt(arms, index: i) as ast.NodeID)
+		for j in 0 upto tree.listLen(patterns) 'patterns'
+			let pattern = tree.listAt(patterns, index: j) as ast.NodeID
+			var slot as Count
+			if not p.typingAt(module).patterns.find(pattern as Count, slot: slot) then continue 'patterns'
+			if p.typingAt(module).patterns.valueAt(slot).kind != ast.PatternKind.patCase then continue 'patterns'
+			let qualified = ast.patternMemberRef(tree, id: pattern)
+			match consumes ast.textStart(ast.patternCaseNameRef(tree, id: pattern) if qualified == 0 else qualified) 'name'
+				some(start) then addName(tree, file: file, node: pattern, start: start, referent: Referent.caseOf(subject, index: p.typingAt(module).patterns.valueAt(slot).caseIdx), into: into)
+				none then continue 'patterns'
+			end 'name'
+		end 'patterns'
+	end 'arms'
+end 'addCaseNames'
+
+// addTypeParamNames adds each type parameter's declaration and each name that resolve bound to one.
+function addTypeParamNames(p ast.Project, module Count, file ModuleFile, mutates into NameSites)
+	let m = p.moduleAt(module)
+	let tree = share(m.tree)
+	let resolution = p.resolutionAt(module)
+	for param in resolution.typeParams 'declared'
+		let start = tree.startOf(param.id) as Count
+		if nameWrittenAt(tree, start: start) == param.name then addName(tree, file: file, node: param.id, start: start, referent: Referent.declaration(m.id, node: param.id), into: into)
+	end 'declared'
+	for slot in resolution.typeParamSlots.inKeyOrder() 'bound'
+		let node = try resolution.typeParamSlots.keyAt(slot) as ast.NodeID otherwise panic("addTypeParamNames: a node past the tree's")
+		var start as Count
+		match consumes typeParamUseStart(tree, id: node) 'use'
+			some(found) then start = found
+			none then continue 'bound'
+		end 'use'
+		match consumes typeParamReferent(p, module: module, param: resolution.typeParamSlots.valueAt(slot)) 'param'
+			some(referent) then addName(tree, file: file, node: node, start: start, referent: referent, into: into)
+			none then continue 'bound'
+		end 'param'
+	end 'bound'
+end 'addTypeParamNames'
+
+function typeParamUseStart(tree ast.Tree, id ast.NodeID) returns Option with Count
+	let kind = tree.kindOf(id)
+	if kind == ast.NodeKind.typeRef then return ast.textStart(ast.typeRefNameRef(tree, id: id))
+	if kind == ast.NodeKind.nameExpr then return ast.textStart(ast.nameExprNameRef(tree, id: id))
+	if kind == ast.NodeKind.constraint then return Option.some(tree.startOf(id) as Count)
+	return Option.none
+end 'typeParamUseStart'
+
+// typeParamReferent is the declaration of the type parameter at param in module's resolution. An extension takes copies of
+// its type's parameters, whose nodes stand at the name of the type it extends: each is the parameter it was copied from.
+function typeParamReferent(p ast.Project, module Count, param Count) returns Option with Referent
+	let m = p.moduleAt(module)
+	let resolution = p.resolutionAt(module)
+	let declared = try resolution.typeParams.get(param) otherwise panic("typeParamReferent: a type parameter past the resolution's")
+	if nameWrittenAt(m.tree, start: m.tree.startOf(declared.id) as Count) == declared.name then return Option.some(Referent.declaration(m.id, node: declared.id))
+	for decl in m.decls 'decls'
+		var extended as ast.ExtensionDecl
+		match consumes extensionOf(decl) 'extension'
+			some(found) then extended = found
+			none then continue 'decls'
+		end 'extension'
+		let first = resolution.extParams.getOr(extended.id as Count, fallback: resolution.typeParams.count())
+		if param < first then continue 'decls'
+		var target as ast.DeclRef
+		match consumes resolution.decls.copied(extended.target as Count) 'target'
+			some(found) then target = found
+			none then continue 'decls'
+		end 'target'
+		if target.module == diag.stdlibID then return Option.none
+		for original in moduleOf(p, id: target.module).declAt(target.ordinal as Count).declaredTypeParams() 'originals'
+			if original.name == declared.name then return Option.some(Referent.declaration(target.module, node: original.id))
+		end 'originals'
+	end 'decls'
+	return Option.none
+end 'typeParamReferent'
+
+function extensionOf(decl ast.Decl) returns Option with ast.ExtensionDecl
+	return match decl 'decl'
+		extensionDecl(found) gives Option.some(found.clone())
+		funcDecl or
+		typeDecl or
+		enumDecl or
+		unionDecl or
+		interfaceDecl or
+		constDecl or
+		aliasDecl gives Option.none
+	end 'decl'
+end 'extensionOf'
+
+function nameWrittenAt(tree ast.Tree, start Count) returns String
+	return tree.text.sliceBytes(start, endPos: ast.nameEnd(tree, at: start)).clone()
+end 'nameWrittenAt'
+
+// addPolicyFields adds the field that a message's `@policy self.field` names.
+function addPolicyFields(p ast.Project, module Count, file ModuleFile, mutates into NameSites)
+	let m = p.moduleAt(module)
+	for f in functionsOf(m) 'functions'
+		if not f.policyOfSelf then continue 'functions'
+		var func as ast.FuncID
+		match consumes m.tables.nodeFunc(f.id) 'function'
+			some(found) then func = found
+			none then continue 'functions'
+		end 'function'
+		let owner = funcEntryOf(p, func: func).ownerTy
+		var index as Count
+		match consumes ast.fieldIndexOf(ast.TypeSlot.none(), reads: p.types, t: owner, name: f.policyField) 'field'
+			some(found) then index = found
+			none then continue 'functions'
+		end 'field'
+		addName(m.tree, file: file, node: f.id, start: policyFieldStart(m.tree, id: f.id), referent: Referent.field(owner, index: index), into: into)
+	end 'functions'
+end 'addPolicyFields'
+
+// policyFieldStart is where the field stands in the `@policy self.field` above the message id: after the annotation's name,
+// the `self` and the dot.
+function policyFieldStart(tree ast.Tree, id ast.NodeID) returns Count
+	let marker = tree.startOf(id) as Count
+	let annotation = ast.skipSpace(tree, at: table.successor(marker))
+	let holder = wordAfter(tree, at: annotation)
+	let dot = wordAfter(tree, at: holder)
+	return ast.skipSpace(tree, at: table.successor(dot))
+end 'policyFieldStart'
+
+// wordAfter is where the word that follows the one at at starts.
+function wordAfter(tree ast.Tree, at Count) returns Count
+	return ast.skipSpace(tree, at: ast.wordEnd(tree.text, at: at))
+end 'wordAfter'
+
+// addPreconditionNames adds the parameters and the fields that the `requires` lines of a function, or of a requirement, name:
+// the check lowers those lines apart from the bodies, so no other record holds them.
+function addPreconditionNames(p ast.Project, module Count, file ModuleFile, mutates into NameSites)
+	let m = p.moduleAt(module)
+	for f in functionsOf(m) 'functions'
+		match consumes m.tables.nodeFunc(f.id) 'function'
+			some(func) then addLineNames(p, module: module, file: file, func: func, params: f.params, lines: f.body, into: into)
+			none then continue 'functions'
+		end 'function'
+	end 'functions'
+	for (ordinal, decl) in m.decls.enumerated() 'decls'
+		let requirements = requirementsOf(decl)
+		if requirements.count() == 0 then continue 'decls'
+		var iface as ast.TypeID
+		match m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("addPreconditionNames: too many declarations")) 'declared'
+			some(found) then iface = found
+			none then continue 'decls'
+		end 'declared'
+		for sig in requirements 'requirements'
+			let declared = try typeEntryOf(p, t: iface).findSig(sig.name) otherwise continue 'requirements'
+			addLineNames(p, module: module, file: file, func: typeEntryOf(p, t: iface).sigAt(declared).func, params: sig.params, lines: sig.requiresList, into: into)
+		end 'requirements'
+	end 'decls'
+end 'addPreconditionNames'
+
+// addLineNames adds the names of the `requires` statements that lead lines, statements of func.
+function addLineNames(p ast.Project, module Count, file ModuleFile, func ast.FuncID, params ast.ParamList, lines diag.U32, mutates into NameSites)
+	let tree = share(p.moduleAt(module).tree)
+	if lines == 0 then return
+	for i in 0 upto tree.listLen(lines) 'lines'
+		let line = tree.listAt(lines, index: i) as ast.NodeID
+		if tree.kindOf(line) != ast.NodeKind.requiresStmt then break 'lines'
+		_ = addPlaceNames(p, module: module, file: file, func: func, params: params, e: ast.requiresStmtCond(tree, id: line), into: into)
+	end 'lines'
+end 'addLineNames'
+
+// addPlaceNames adds the names that the expression e of a `requires` line of func writes, and is the type of the place that e
+// names, noType where it names none.
+function addPlaceNames(p ast.Project, module Count, file ModuleFile, func ast.FuncID, params ast.ParamList, e ast.NodeID, mutates into NameSites) returns ast.TypeID
+	let tree = share(p.moduleAt(module).tree)
+	let kind = tree.kindOf(e)
+	if kind == ast.NodeKind.binaryExpr 'compared'
+		_ = addPlaceNames(p, module: module, file: file, func: func, params: params, e: ast.binaryExprL(tree, id: e), into: into)
+		_ = addPlaceNames(p, module: module, file: file, func: func, params: params, e: ast.binaryExprR(tree, id: e), into: into)
+		return ast.noType
+	end 'compared'
+	if kind == ast.NodeKind.selfExpr then return funcEntryOf(p, func: func).ownerTy
+	if kind == ast.NodeKind.nameExpr then return addBareName(p, module: module, file: file, func: func, params: params, e: e, into: into)
+	if kind == ast.NodeKind.memberExpr 'member'
+		let holder = addPlaceNames(p, module: module, file: file, func: func, params: params, e: ast.memberExprObj(tree, id: e), into: into)
+		if holder == ast.noType then return ast.noType
+		return addPlaceField(p, tree: tree, file: file, node: e, ref: ast.memberExprNameRef(tree, id: e), owner: holder, name: ast.memberExprName(tree, id: e), into: into)
+	end 'member'
+	if kind == ast.NodeKind.callExpr 'counted'
+		let callee = ast.callExprCallee(tree, id: e)
+		if tree.kindOf(callee) == ast.NodeKind.memberExpr then _ = addPlaceNames(p, module: module, file: file, func: func, params: params, e: ast.memberExprObj(tree, id: callee), into: into)
+	end 'counted'
+	return ast.noType
+end 'addPlaceNames'
+
+// addBareName adds the site of a name that a `requires` line writes alone: a parameter of the function, or else a field of
+// its receiver. A constant is what resolve bound it to.
+function addBareName(p ast.Project, module Count, file ModuleFile, func ast.FuncID, params ast.ParamList, e ast.NodeID, mutates into NameSites) returns ast.TypeID
+	let m = p.moduleAt(module)
+	let tree = share(m.tree)
+	let entry = funcEntryOf(p, func: func)
+	let name = ast.nameExprName(tree, id: e)
+	let ref = ast.nameExprNameRef(tree, id: e)
+	for param in params 'params'
+		if param.name != name then continue 'params'
+		match consumes ast.textStart(ref) 'name'
+			some(start) then addName(tree, file: file, node: e, start: start, referent: parameterReferent(p, module: m.id, node: param.id), into: into)
+			none then return ast.noType
+		end 'name'
+		let place = try entry.paramRoster().positionOfName(name) otherwise return ast.noType
+		return entry.paramAt(place).ty
+	end 'params'
+	if not entry.hasReceiver then return ast.noType
+	return addPlaceField(p, tree: tree, file: file, node: e, ref: ref, owner: entry.ownerTy, name: name, into: into)
+end 'addBareName'
+
+// addPlaceField adds the site of the field name of owner that node writes at ref, and is the field's type.
+function addPlaceField(p ast.Project, tree ast.Tree, file ModuleFile, node ast.NodeID, ref diag.U32, owner ast.TypeID, name String, mutates into NameSites) returns ast.TypeID
+	var index as Count
+	match consumes ast.fieldIndexOf(ast.TypeSlot.none(), reads: p.types, t: owner, name: name) 'field'
+		some(found) then index = found
+		none then return ast.noType
+	end 'field'
+	match consumes ast.textStart(ref) 'name'
+		some(start) then addName(tree, file: file, node: node, start: start, referent: Referent.field(owner, index: index), into: into)
+		none then return ast.noType
+	end 'name'
+	let fields = typeEntryOf(p, t: owner).fields.clone()
+	if index >= fields.count() then return ast.noType
+	return fields.get(index).ty
+end 'addPlaceField'
+
+// addTypeQualifiers adds the names of the types that qualify a type, `Owner.member` and `Owner.message.member`, with the
+// message and the typealias they name.
+function addTypeQualifiers(p ast.Project, module Count, file ModuleFile, mutates into NameSites)
+	let tree = share(p.moduleAt(module).tree)
+	for member in p.resolutionAt(module).memberRefs 'members'
+		let qualifiers = ast.typeRefQualifierRef(tree, id: member.node)
+		let count = tree.listLen(qualifiers)
+		let message = match member.named 'named'
+			service(_, written) gives written.clone()
+			alias(_) gives ""
+		end 'named'
+		let ownerAt = try count - (1 if message.isEmpty() else 2) otherwise panic("addTypeQualifiers: a type member written with no owner")
+		match consumes declRefReferent(p, ref: member.owner) 'owner'
+			some(referent) then addQualifier(tree, file: file, node: member.node, ref: tree.listAt(qualifiers, index: ownerAt), referent: referent, into: into)
+			none then continue 'members'
+		end 'owner'
+		if not message.isEmpty() then addMessageName(p, module: module, file: file, member: member.node, owner: member.owner, message: message, into: into)
+		let word = match member.named 'word'
+			alias(written) gives written.clone()
+			service(_, _) gives ""
+		end 'word'
+		if word.isEmpty() then continue 'members'
+		match consumes memberDeclNamed(p, owner: member.owner, word: word) 'alias'
+			some(referent) then addQualifier(tree, file: file, node: member.node, ref: ast.typeRefNameRef(tree, id: member.node), referent: referent, into: into)
+			none then continue 'members'
+		end 'alias'
+	end 'members'
+end 'addTypeQualifiers'
+
+function addQualifier(tree ast.Tree, file ModuleFile, node ast.NodeID, ref diag.U32, consumes referent Referent, mutates into NameSites)
+	match consumes ast.textStart(ref) 'name'
+		some(start) then addName(tree, file: file, node: node, start: start, referent: referent, into: into)
+		none then return
+	end 'name'
+end 'addQualifier'
+
+function addMessageName(p ast.Project, module Count, file ModuleFile, member ast.NodeID, owner ast.DeclRef, message String, mutates into NameSites)
+	let tree = share(p.moduleAt(module).tree)
+	var ownerTy as ast.TypeID
+	match moduleOf(p, id: owner.module).tables.declType(owner.ordinal) 'declared'
+		some(found) then ownerTy = found
+		none then return
+	end 'declared'
+	let qualifiers = ast.typeRefQualifierRef(tree, id: member)
+	let messageAt = try tree.listLen(qualifiers) - 1 otherwise panic("addMessageName: a message written with no qualifier")
+	for method in typeEntryOf(p, t: ownerTy).methods 'methods'
+		if funcEntryOf(p, func: method.func).name != message then continue 'methods'
+		addQualifier(tree, file: file, node: member, ref: tree.listAt(qualifiers, index: messageAt), referent: Referent.function(method.func), into: into)
+		return
+	end 'methods'
+end 'addMessageName'
+
+// memberDeclNamed is the declaration of a member word of the type that owner declares, which is filed under both names.
+function memberDeclNamed(p ast.Project, owner ast.DeclRef, word String) returns Option with Referent
+	if owner.module == diag.stdlibID then return Option.none
+	let m = moduleOf(p, id: owner.module)
+	let name = "{m.declAt(owner.ordinal as Count).name()}{QualifierSeparator}{word}"
+	for decl in m.decls 'decls'
+		if decl.name() == name then return Option.some(Referent.declaration(owner.module, node: decl.nodeID()))
+	end 'decls'
+	return Option.none
+end 'memberDeclNamed'
+
+// addStaticOwners adds the type of each `Type.name` that resolve made one name of, the name of a static let of the type's
+// own body.
+function addStaticOwners(p ast.Project, module Count, file ModuleFile, mutates into NameSites)
+	let tree = share(p.moduleAt(module).tree)
+	let resolution = p.resolutionAt(module)
+	for slot in resolution.becomeNames.inKeyOrder() 'names'
+		let node = try resolution.becomeNames.keyAt(slot) as ast.NodeID otherwise panic("addStaticOwners: a node past the tree's")
+		var target as ast.DeclRef
+		match consumes resolution.decls.copied(node as Count) 'target'
+			some(found) then target = found
+			none then continue 'names'
+		end 'target'
+		var member as Count
+		match consumes ast.textStart(ast.nameExprNameRef(tree, id: node)) 'name'
+			some(found) then member = found
+			none then continue 'names'
+		end 'name'
+		let written = tree.text.sliceBytes(tree.startOf(node) as Count, endPos: member).split(QualifierSeparator)
+		let segments = written.count()
+		if segments < 2 then continue 'names'
+		let owner = written.get(segments - 2)
+		let m = moduleOf(p, id: target.module)
+		for decl in m.decls 'decls'
+			if decl.name() != owner or not decl.isType() then continue 'decls'
+			let start = try member - (owner.byteLength() + QualifierSeparator.byteLength()) otherwise panic("addStaticOwners: an owner before its member")
+			addName(tree, file: file, node: node, start: start, referent: Referent.declaration(target.module, node: decl.nodeID()), into: into)
+			break 'decls'
+		end 'decls'
+	end 'names'
+end 'addStaticOwners'
+
+// declarationNameStart is where the name that the node id declares starts, past the annotation line a method may have above
+// its header.
+function declarationNameStart(tree ast.Tree, id ast.NodeID) returns Count
+	let start = tree.startOf(id) as Count
+	if tree.text.byteAt(start) != AnnotationByte then return tree.declNameStart(id) as Count
+	var at = ast.skipSpace(tree, at: tree.lineTable.afterOf(start))
+	while tree.text.sliceBytes(at, endPos: ast.wordEnd(tree.text, at: at)) != FunctionWord 'header'
+		at = wordAfter(tree, at: at)
+	end 'header'
+	return wordAfter(tree, at: at)
+end 'declarationNameStart'

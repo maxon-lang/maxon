@@ -54,13 +54,19 @@ function referencesOf(asked Asked, read ReadAt, site NameSite, lines LineIndex) 
 		some(place) then target = place
 		none then return renamed
 	end 'place'
+	let named = nameSpelledAt(moduleOf(p, id: target.module).tree, start: target.at)
+	// The blocks that a written name opens, a declaration's own or an extension's of the type, close with the name too.
+	var written = table.IntMap.new() as table.IntMap with bool
+	let tree = share(p.moduleAt(read.file.module).tree)
 	for each in sitesOf(p, module: read.file.module, file: read.file) 'sites'
-		if namesPlace(p, referent: each.referent, place: target) then renamed.push(RenamedSpan.of(lines.spanOf(read.file.byteOf(each.at), until: read.file.byteOf(each.until)), kept: keptAfterName(p, module: read.file.module, site: each)))
+		if not namesPlace(p, referent: each.referent, place: target) then continue 'sites'
+		// A declaration also stands under other words, `Self` for a type and `Message` for a service, which stay as they are.
+		if nameSpelledAt(tree, start: each.at) != named then continue 'sites'
+		renamed.push(RenamedSpan.of(lines.spanOf(read.file.byteOf(each.at), until: read.file.byteOf(each.until)), kept: keptAfterName(p, module: read.file.module, site: each)))
+		written.insert(read.file.byteOf(each.at), value: true)
 	end 'sites'
-	if moduleIndex(target.module) != read.file.module or not read.file.holds(target.at) then return renamed
-	let declared = read.file.byteOf(target.at)
 	for block in asked.blocks() 'blocks'
-		if block.nameAt != declared then continue 'blocks'
+		if not written.has(block.nameAt) then continue 'blocks'
 		match block.closer 'closer'
 			some(at) then renamed.push(RenamedSpan.name(lines.spanOf(at, until: endOfName(at, name: block.name))))
 			none then continue 'blocks'
@@ -68,6 +74,14 @@ function referencesOf(asked Asked, read ReadAt, site NameSite, lines LineIndex) 
 	end 'blocks'
 	return renamed
 end 'referencesOf'
+
+// nameSpelledAt is the name that the text at start says: the word there, or what a literal that names a case holds.
+function nameSpelledAt(tree ast.Tree, start Count) returns String
+	if not ast.isLiteralName(tree.text, at: start) then return nameWrittenAt(tree, start: start)
+	let inside = table.successor(start)
+	let closing = try ast.nameEnd(tree, at: start) - 1 otherwise panic("nameSpelledAt: a literal ends after it starts")
+	return tree.text.sliceBytes(inside, endPos: closing).clone()
+end 'nameSpelledAt'
 
 // keptAfterName is what a rename of the name at the site leaves after the new name: for a case that its literal names, ` = ` and the
 // literal, so that the case keeps the raw value its literal was; nothing for any other name.

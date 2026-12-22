@@ -918,9 +918,9 @@ function reachedByProgram(c Compile, known Known, m Count) returns bool
 end 'reachedByProgram'
 
 // reachedLibrary are, by slot, the library modules that a program whose text writes the words written reaches: the core, which
-// is reached always, as is a module that was not scanned, each module one of whose words the program writes, and what those
-// may name, to the end. This is the one rule of what a program reaches of the library, whether the scans read the files or
-// the cache's index.
+// is reached always, as is a module that was not scanned, each module that the kept check read, each module one of whose
+// words the program writes, and what those may name, to the end. This is the one rule of what a program reaches of the
+// library, whether the scans read the files or the cache's index.
 function reachedLibrary(c Compile, known Known, written WordSet) returns Placed
 	var reached = Placed.create(0)
 	for _ in 0 upto known.count() 'none'
@@ -933,6 +933,9 @@ function reachedLibrary(c Compile, known Known, written WordSet) returns Placed
 	for forced in c.heads.modulesAt(c.options.reachesAlso) 'forced'
 		try reached.set(c.compiled.slotOf(forced), value: true) otherwise panic("driver: a module the retry reaches is no module of the compile")
 	end 'forced'
+	for read in readByKeptCheck(c) 'read'
+		try reached.set(c.compiled.slotOf(read), value: true) otherwise panic("driver: a module the kept check read is no module of the compile")
+	end 'read'
 	var slot = 0 as Count
 	for knownSlot in 0 upto known.count() 'written'
 		let product = known.at(knownSlot)
@@ -960,6 +963,20 @@ function reachedLibrary(c Compile, known Known, written WordSet) returns Placed
 	end 'closure'
 	return reached
 end 'reachedLibrary'
+
+// readByKeptCheck are the library modules this compile compiles again that the check it keeps modules of read the text of.
+// What a kept module reaches of the library is among them, and no scan of this compile reads a kept module's words to reach
+// it: left unread, a module would stand with no text against the text it had (renamedIn).
+function readByKeptCheck(c Compile) returns project.CountList
+	var read = project.CountList.create(0)
+	if not c.keeping.checks.from.isSome() then return read
+	let before = c.keeping.checks.from.clone().unwrap()
+	for slot in 0 upto c.compiled.count() 'compiled'
+		let m = c.compiled.moduleAt(slot)
+		if c.laterOf(m) and before.moduleAt(m).tree.text.byteLength() > 0 then read.push(m)
+	end 'compiled'
+	return read
+end 'readByKeptCheck'
 
 // reachNew marks reached each of the modules, and says whether any was not reached before.
 function reachNew(c Compile, mutates reached Placed, modules project.CountList) returns bool

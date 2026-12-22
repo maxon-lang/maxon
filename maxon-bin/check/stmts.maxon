@@ -461,7 +461,8 @@ end 'calleeText'
 
 // checkIfTryStmt types a conditional try: its call can fail, and what it gives is bound for the block that runs when it does
 // not, or dropped by `_`, which binds nothing and discards the result as '_ =' does. The else block runs on a failure, and
-// names the error when it asks. The error binding is keyed by the call, the binding of the result by the statement.
+// names the error when it asks. The error binding is keyed by the call, the binding of the result by the statement, which
+// declares both.
 function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
 	let call = ast.ifTryStmtCall(ms.tree(), id: s)
 	let binds = ast.ifTryStmtBinds(ms.tree(), id: s)
@@ -495,7 +496,7 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if failed == "" then requireErrorsEnded(c, p: p, ms: ms, node: call, errors: caught.errors, errs: errs)
 	if not ast.ifTryStmtHasElse(ms.tree(), id: s) then return
 	let handler = ast.ifTryStmtElseRef(ms.tree(), id: s)
-	checkHandlerScope(c, p: p, ms: ms, s: call, binding: Option.some(failed) if failed != "" else Option.none, caught: caught, body: handler, errs: errs)
+	checkHandlerScope(c, p: p, ms: ms, s: call, declaredBy: s, binding: Option.some(failed) if failed != "" else Option.none, caught: caught, body: handler, errs: errs)
 end 'checkIfTryStmt'
 
 // ifTryTargetText names what a conditional try tests, as maxon's tryTargetNoun: the callee as the call writes it, or the
@@ -1864,16 +1865,16 @@ function checkTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	end 'anonymous'
 	// maxon's terminal handler, `otherwise (e) panic(...)` or `otherwise (e) throws ...`, is one statement that reads the error or not.
 	let isBlock = ast.tryStmtHandlerLabelRef(ms.tree(), id: s) != 0
-	checkHandlerBinding(c, p: p, ms: ms, s: s, binding: binding, caught: caught, body: handler, requireMatch: isBlock, errs: errs)
+	checkHandlerBinding(c, p: p, ms: ms, s: s, declaredBy: s, binding: binding, caught: caught, body: handler, requireMatch: isBlock, errs: errs)
 	popScope(c)
 end 'checkTryStmt'
 
 // checkHandlerBinding types the body of a handler that names the error, which a try block's handler must match on and a
-// try expression's need not.
-function checkHandlerBinding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, binding String, caught Caught, body diag.U32, requireMatch bool, mutates errs diag.ErrorList)
+// try expression's need not. The error local is keyed by s and declared by the node declaredBy.
+function checkHandlerBinding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, declaredBy ast.NodeID, binding String, caught Caught, body diag.U32, requireMatch bool, mutates errs diag.ErrorList)
 	let handled = handlerError(c, p: p, ms: ms, s: s, binding: binding, caught: caught, errs: errs)
 	if handled == ast.noType then return
-	let local = declareLocal(c, p: p, ms: ms, name: binding, t: handled, isVar: false, definedAt: s, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
+	let local = declareLocal(c, p: p, ms: ms, name: binding, t: handled, isVar: false, definedAt: declaredBy, off: offsetOf(c, p: p, ms: ms, node: s), errs: errs)
 	if local == ast.noLocal then return
 	c.typing.nodeLocals.insert(s as Count, value: local)
 	c.bindings.push(TryBinding.make(local))
@@ -1885,10 +1886,10 @@ function checkHandlerBinding(mutates c Checker, p ast.Project, mutates ms ast.Mo
 end 'checkHandlerBinding'
 
 // checkHandlerScope types the body of a handler in a scope of its own, which names the error where binding holds the name.
-function checkHandlerScope(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, consumes binding Option with String, caught Caught, body diag.U32, mutates errs diag.ErrorList)
+function checkHandlerScope(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, declaredBy ast.NodeID, consumes binding Option with String, caught Caught, body diag.U32, mutates errs diag.ErrorList)
 	pushScope(c)
 	match consumes binding 'scope'
-		some(name) then checkHandlerBinding(c, p: p, ms: ms, s: s, binding: name, caught: caught, body: body, requireMatch: false, errs: errs)
+		some(name) then checkHandlerBinding(c, p: p, ms: ms, s: s, declaredBy: declaredBy, binding: name, caught: caught, body: body, requireMatch: false, errs: errs)
 		none then checkStmts(c, p: p, ms: ms, body: body, errs: errs)
 	end 'scope'
 	popScope(c)

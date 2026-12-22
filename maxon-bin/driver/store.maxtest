@@ -56,6 +56,15 @@ type EditSequence
 		return s
 	end 'start'
 
+	// checkedWithLib is a root module and a module lib that it names, checked once.
+	static function checkedWithLib(root String, lib String) returns EditSequence
+		var s = EditSequence.empty()
+		s.put("", file: "main.maxon", text: root)
+		s.put("lib", file: "a.maxon", text: lib)
+		s.step("the first check", rechecked: ",lib".split(commaText))
+		return s
+	end 'checkedWithLib'
+
 	// put makes text the file's, which it adds where the module has no such file.
 	function put(mutates self, module String, file String, text String)
 		let path = editPath(module, file: file)
@@ -234,6 +243,24 @@ test 'a check stopped before it begins leaves the store as it was, and the next 
 	s.step("the body edit checked, keeping what the first check kept", rechecked: lowAndUp.split(commaText))
 	s.ended()
 end 'a check stopped before it begins leaves the store as it was, and the next check reports what a fresh check reports'
+
+let countingMainText = "// one\nfunction main() returns ExitCode\n\treturn 0 if lib.tally() == 1 else 1\nend 'main'\n"
+
+let countingLibText = "typealias Counts = Array with Count\n\nexport function tally() returns Count\n\tvar counts = Counts.create(0)\n\tcounts.push(1)\n\treturn counts.count()\nend 'tally'\n"
+
+test 'a recheck keeps a module that uses an array where a comment of the root module changes'
+	var s = EditSequence.checkedWithLib(countingMainText, lib: countingLibText)
+	s.replace("", file: "main.maxon", was: "// one", now: "// two")
+	s.step("an edit of a comment", rechecked: [""])
+	s.ended()
+end 'a recheck keeps a module that uses an array where a comment of the root module changes'
+
+test 'a name the root module begins to give checks again a module that writes it and does not reach the root'
+	var s = EditSequence.checkedWithLib(countingMainText, lib: countingLibText)
+	s.replace("", file: "main.maxon", was: "function main()", now: "function push() returns Count\n\treturn 1\nend 'push'\n\nfunction main()")
+	s.step("a function called as a method of the array that lib pushes to", rechecked: ",lib".split(commaText))
+	s.ended()
+end 'a name the root module begins to give checks again a module that writes it and does not reach the root'
 
 let keptMainText = "function main() returns ExitCode\n\treturn 0 if shelf.shelved() == 0 else 1\nend 'main'\n"
 

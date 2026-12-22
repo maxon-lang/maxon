@@ -1,0 +1,22 @@
+// bindings-probe.maxtest — the document of the cases on the names that a declaring node binds: a pattern, a conditional
+// try, a handler, a loop, a closure's capture and a factory's field. It declares no tests.
+
+function bindingFormsSource() returns String
+	return String.from(b"typealias Tally = int(0 to 100)\n\ntypealias Counts = Array with Tally\n\ntypealias Pair = (Tally, Tally)\n\ntypealias Pairs = Array with Pair\n\ntypealias Mapper = function(Tally) returns Tally\n\nunion Slot\n\tempty\n\tholding(amount Tally, other Tally)\nend 'Slot'\n\ntype Meter\n\tvar level as Tally\n\tvar seen as Tally\n\n\tstatic function create(start Tally) returns Self\n\t\tself.level = start\n\t\tlet doubled = max(start, 1)\n\t\treturn Self{seen: doubled}\n\tend 'create'\n\n\tfunction read() returns Tally\n\t\tlet run = function(extra Tally) gives max(self.level, extra)\n\t\tlet other = function(extra Tally) gives max(seen, extra)\n\t\treturn max(run(1), other(2))\n\tend 'read'\nend 'Meter'\n\nfunction matched(slot Slot) returns Tally\n\tvar most = 0 as Tally\n\tmatch slot 'open'\n\t\tempty then most = 1\n\t\tholding(amount, other) then most = max(amount, other)\n\tend 'open'\n\treturn match slot 'value'\n\t\tempty gives most\n\t\tholding(inner, _) gives inner\n\tend 'value'\nend 'matched'\n\nfunction tried(counts Counts) returns Tally\n\tvar most = 0 as Tally\n\tif let first = try counts.get(0) 'had'\n\t\tmost = first\n\tend 'had' else (missed) 'none'\n\t\tprint(\"{missed}\\n\")\n\tend 'none'\n\ttry 'block'\n\t\tlet second = try counts.get(1)\n\t\tmost = max(most, second)\n\tend 'block' otherwise (failed) 'handle'\n\t\tmatch failed 'kind'\n\t\t\tindexOutOfBounds then most = 2\n\t\t\temptySlot then most = 3\n\t\tend 'kind'\n\tend 'handle'\n\tlet third = try counts.get(2) otherwise (wrong) 'instead'\n\t\tprint(\"{wrong}\\n\")\n\t\treturn most\n\tend 'instead'\n\treturn max(most, third)\nend 'tried'\n\nfunction parted(pairs Pairs, counts Counts) returns Tally\n\tvar most = 0 as Tally\n\tlet (low, high) = try pairs.get(0) otherwise panic(\"one\")\n\tmost = max(low, high)\n\tfor (left, right) in pairs 'tuples'\n\t\tmost = max(most, max(left, right))\n\tend 'tuples'\n\tfor (place, item) in counts.enumerated() 'numbered'\n\t\tmost = max(most, item)\n\t\tprint(\"{place}\\n\")\n\tend 'numbered'\n\tfor each in counts 'single'\n\t\tmost = max(most, each)\n\tend 'single'\n\treturn most\nend 'parted'\n\nfunction captured(base Tally) returns Tally\n\t// The floor of the sum.\n\tlet floor = max(base, 1)\n\tlet outer = function(x Tally) gives max(floor, max(x, base))\n\tlet nest = function(y Tally) gives function(z Tally) gives max(floor, max(y, z))\n\tlet inner = nest(2)\n\treturn max(outer(3), inner(4))\nend 'captured'\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create(0)\n\tcounts.push(1)\n\tvar pairs = Pairs.create(0)\n\tpairs.push((1, 2))\n\tlet meter = Meter.create(1)\n\tlet total = max(matched(Slot.holding(1, other: 2)), max(tried(counts), parted(pairs, counts: counts)))\n\treturn max(total, max(meter.read(), captured(1))) as ExitCode\nend 'main'\n")
+end 'bindingFormsSource'
+
+// renamedDocument is source with the rename at the position applied.
+function renamedDocument(source String, line LspCoordinate, character LspCoordinate, newName String) returns String throws TestFailure
+	var client = LspClient.start()
+	if let edits = try renameEditsAt(client, source: source, line: line, character: character, newName: newName) 'renamed'
+		client.release()
+		if let text = try appliedEdits(source, edits: edits) 'applied'
+			return text
+		end 'applied' else (e) 'unapplied'
+			try Expect.fail("the edits of the rename do not apply to the document: {e.explained()}")
+		end 'unapplied'
+	end 'renamed' else (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "renaming in the document did not complete")
+	end 'failed'
+	panic("renamedDocument: every failure throws")
+end 'renamedDocument'
