@@ -57,20 +57,20 @@ type ScriptedTimer implements CommitTimer
 		return testHost.clone()
 	end 'host'
 
-	function hold(mutates self) returns Option with FileLock throws sys.Failure
+	function hold(mutates self) returns sys.MachineHold throws sys.Failure
 		events.push("hold")
-		return Option.none
+		return sys.MachineHold.none()
 	end 'hold'
 
-	function release(mutates self, consumes held Option with FileLock)
+	function release(mutates self, consumes held sys.MachineHold)
 		// The rows are written and pushed after the lock is given up.
 		let changed = try Repo.at(checkout).trackedChanges() otherwise panic("no status")
 		if changed != "" then panic("the table is written under the lock: {changed}")
 		events.push("release")
-		sys.releaseMachineLock(held)
+		held.release()
 	end 'release'
 
-	function measure(mutates self, tree String) returns selftime.Record throws sys.Failure
+	function measure(mutates self, tree String, mutates _held sys.MachineHold) returns selftime.Record throws sys.Failure
 		let at = Repo.at(sys.inRoot(checkout, path: tree))
 		let head = (try at.out(args(["log", "-1", "--abbrev=8", "--format=%h%n%cs%n%s"]))).lines()
 		let date = try head.get(1) otherwise panic("git log says no date")

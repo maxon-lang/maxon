@@ -337,7 +337,7 @@ type Landing
 
 	// underMachine takes the machine's lock of the heavy commands for a check, counting the time it waits for it as a wait of the
 	// clock: a landing holds it only while it runs one, so that its fetches, rebases and pushes hold up no other gate.
-	function underMachine(mutates self) returns Option with FileLock throws sys.Failure
+	function underMachine(mutates self) returns sys.MachineHold throws sys.Failure
 		let start = sys.now()
 		let held = try sys.holdMachineLock()
 		clock.waited(sys.since(start))
@@ -359,20 +359,20 @@ type Landing
 		check.mainCINote(repo.dir)
 		var since = ""
 		var run = try over.run(repo.dir, since: since, table: table) otherwise (error) 'unchanged'
-			sys.releaseMachineLock(held)
+			held.release()
 			throw error
 		end 'unchanged'
 		let before = try check.cleanKey(repo.dir, since: since) otherwise (error) 'unkeyed'
-			sys.releaseMachineLock(held)
+			held.release()
 			throw error
 		end 'unkeyed'
 		let steps = try check.planned(run, since: since) otherwise (error) 'unplanned'
-			sys.releaseMachineLock(held)
+			held.release()
 			throw error
 		end 'unplanned'
 		let ranVerdict = self.ranSteps(run, steps: steps)
 		let verdict = check.failureRecorded(repo.dir, before: before, since: since, skipped: Option.none, verdict: ranVerdict)
-		sys.releaseMachineLock(held)
+		held.release()
 		match verdict 'verdict'
 			passed then break
 			failed(why) then throw sys.fail(why)
@@ -408,10 +408,10 @@ type Landing
 	function regenerateGate(mutates self, table hosts.Targets) throws sys.Failure
 		let held = try self.underMachine()
 		try programs.generate(repo.dir, table: table) otherwise (error) 'failed'
-			sys.releaseMachineLock(held)
+			held.release()
 			throw error
 		end 'failed'
-		sys.releaseMachineLock(held)
+		held.release()
 	end 'regenerateGate'
 
 	function scripted(mutates self, what String, failing String) throws sys.Failure

@@ -99,19 +99,24 @@ function main() returns ExitCode
 	// The follow stands for days: it holds the lock only while it measures a commit, and leaves bin/ to the commands that take it.
 	if command == selfTimeCommand and rest.contains(land.followFlag) then return land.follow(runRoot, args: rest, table: table)
 	// A union of the table's rows and an accepted rise build nothing, and so take no lock.
-	if command == selfTimeCommand and selftime.changesTextAlone(rest) then return selftime.run(runRoot, args: fromLaunchDirectory(rest), table: table)
-	let held = try lockFor(command) otherwise (error) 'unlocked'
+	if command == selfTimeCommand and selftime.changesTextAlone(rest) 'textAlone'
+		var nothing = sys.MachineHold.none()
+		let written = selftime.run(runRoot, args: fromLaunchDirectory(rest), table: table, held: nothing)
+		nothing.release()
+		return written
+	end 'textAlone'
+	var held = try lockFor(command) otherwise (error) 'unlocked'
 		printError("{error.text()}\n")
 		return exitFailed
 	end 'unlocked'
 	bindir.cleanBin(runRoot, dir: compilers.binDirectory, keep: bindir.keeps(command, args: rest))
-	let code = dispatched(runRoot, command: command, rest: fromLaunchDirectory(rest), table: table)
-	sys.releaseMachineLock(held)
+	let code = dispatched(runRoot, command: command, rest: fromLaunchDirectory(rest), table: table, held: held)
+	held.release()
 	return code
 end 'main'
 
 // lockFor takes the machine's lock for the command: a timing gives way to every other user of it.
-function lockFor(command String) returns Option with FileLock throws sys.Failure
+function lockFor(command String) returns sys.MachineHold throws sys.Failure
 	if command == selfTimeCommand then return try sys.holdMachineLockGivingWay()
 	return try sys.holdMachineLock()
 end 'lockFor'
@@ -129,12 +134,12 @@ function locked(args StringArray) returns ExitCode
 		printError("{usage}\n")
 		return exitUsage
 	end 'usage'
-	let held = try sys.holdMachineLock() otherwise (error) 'unlocked'
+	var held = try sys.holdMachineLock() otherwise (error) 'unlocked'
 		printError("{error.text()}\n")
 		return exitFailed
 	end 'unlocked'
 	let code = lockedRan(args.get(1).clone(), args: wordsFrom(args, first: 2))
-	sys.releaseMachineLock(held)
+	held.release()
 	return code
 end 'locked'
 
@@ -218,13 +223,13 @@ function launchRelative(arg String, launch String) returns String
 end 'launchRelative'
 
 // dispatched runs the command.
-function dispatched(root String, command String, rest StringArray, table hosts.Targets) returns ExitCode
+function dispatched(root String, command String, rest StringArray, table hosts.Targets, mutates held sys.MachineHold) returns ExitCode
 	if command == selfabCommand then return selfab.run(root, args: rest, table: table)
 	if command == stdlibCommand then return library.run(root, args: rest, table: table)
 	if command == preemptCommand then return preempt.run(root, args: rest, table: table)
 	if command == specsCommand then return specs.runSpecs(root, args: rest, table: table)
 	if command == specStepCommand then return specs.runStep(root, args: rest)
-	if command == selfTimeCommand then return selftime.run(root, args: rest, table: table)
+	if command == selfTimeCommand then return selftime.run(root, args: rest, table: table, held: held)
 	if command == scaleCommand then return scale.run(root, args: rest)
 	if command == chainCommand then return seed.runChain(root, args: rest, table: table)
 	if command == suitesCommand then return suites.run(root, args: rest, table: table)

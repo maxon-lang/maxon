@@ -512,27 +512,41 @@ type ScriptedRun implements TimedRun
 	end 'timeOnce'
 end 'ScriptedRun'
 
-// ScriptedMachine is a machine that says it was busy during the first busyRuns runs it is asked of, and counts what it is asked: each
-// wait it makes is 7 ns past the windows that every wait takes.
+// ScriptedMachine is a machine that says it was busy during the first busyRuns runs it is asked of, and counts and records what it is
+// asked: each wait it makes is 7 ns past the windows that every wait takes, and others had it when they were let in for the time
+// numbered disturbedAt (0 for never).
 type ScriptedMachine implements Machine
 	var busyRuns as Count
 	var settled as Count
 	var opened as Count
+	var disturbedAt as Count
+	var letIn as Count
+	// calls are the calls made of the machine, in order.
+	var calls as StringArray
 
 	static function busyFor(runs Count) returns ScriptedMachine
-		return ScriptedMachine{busyRuns: runs, settled: 0, opened: 0}
+		return ScriptedMachine{busyRuns: runs, settled: 0, opened: 0, disturbedAt: 0, letIn: 0, calls: StringArray.create(0)}
 	end 'busyFor'
+
+	function letOthersIn(mutates self, mutates _held sys.MachineHold) returns bool throws sys.Failure
+		letIn = try letIn + 1 otherwise panic("too many runs")
+		calls.push("let in")
+		return letIn == disturbedAt
+	end 'letOthersIn'
 
 	function settle(mutates self, what String) returns quiet.Settled throws sys.Failure
 		settled = try settled + 1 otherwise panic("too many waits")
+		calls.push("settle")
 		return quiet.Settled.make(nanos(7), unsettled: "")
 	end 'settle'
 
 	function open(mutates self) throws sys.Failure
 		opened = try opened + 1 otherwise panic("too many readings")
+		calls.push("open")
 	end 'open'
 
 	function busyDuring(mutates self, children sys.Nanos, what String) returns String throws sys.Failure
+		calls.push("judge")
 		if busyRuns == 0 then return ""
 		busyRuns = busyRuns - 1
 		return "other processes used a lot"
@@ -545,11 +559,15 @@ type TimedSeries
 	var machine as ScriptedMachine
 	var median as Build
 
-	// timed makes the series on a machine that is busy during the first busyRuns runs it is asked of.
-	static function timed(busyRuns Count) returns TimedSeries
+	// timed makes the series on a machine that is busy during the first busyRuns runs it is asked of, and that others had at the
+	// time numbered disturbedAt that they were let in (0 for never).
+	static function timed(busyRuns Count, disturbedAt Count) returns TimedSeries
 		var run = ScriptedRun.make()
 		var machine = ScriptedMachine.busyFor(busyRuns)
-		let median = try medianOf(run, machine: machine, count: timedRuns, what: "a build", done: "a build", log: quiet.Log.silent) otherwise panic("a series of runs")
+		machine.disturbedAt = disturbedAt
+		var held = sys.MachineHold.none()
+		let median = try medianOf(run, machine: machine, held: held, count: timedRuns, what: "a build", done: "a build", log: quiet.Log.silent) otherwise panic("a series of runs")
+		held.release()
 		return TimedSeries{run: run, machine: machine, median: median}
 	end 'timed'
 
@@ -559,11 +577,11 @@ type TimedSeries
 end 'TimedSeries'
 
 test 'the series of timings waits for no machine of its own, and a run on a busy machine settles it before the next attempt'
-	let calm = TimedSeries.timed(0)
+	let calm = TimedSeries.timed(0, disturbedAt: 0)
 	if calm.machine.settled != 0 or calm.run.timed != timedRuns or calm.machine.opened != timedRuns or calm.median.waited != 0 then panic("a quiet series {calm.words()}")
-	let busyOnce = TimedSeries.timed(1)
+	let busyOnce = TimedSeries.timed(1, disturbedAt: 0)
 	if busyOnce.machine.settled != 1 or busyOnce.run.timed != timedRuns + 1 or busyOnce.median.waited != nanos(7) or busyOnce.median.busy != "" then panic("a series with one busy run {busyOnce.words()}")
-	let stuck = TimedSeries.timed(1000)
+	let stuck = TimedSeries.timed(1000, disturbedAt: 0)
 	let attempts = quiet.busyAttempts as Count
 	if stuck.run.timed != timedRuns * attempts or stuck.machine.settled != timedRuns * (attempts - 1) or stuck.median.busy == "" then panic("a series on a machine that stays busy {stuck.words()}")
 end 'the series of timings waits for no machine of its own, and a run on a busy machine settles it before the next attempt'
@@ -572,10 +590,21 @@ test 'the lint is timed once, with no spread, and again only on a busy machine'
 	for busyRuns in [0, 1] 'machines'
 		var run = ScriptedRun.make()
 		var machine = ScriptedMachine.busyFor(busyRuns)
-		let timed = try timedOnce(run, machine: machine, what: "a lint", done: "a lint", log: quiet.Log.silent) otherwise panic("a lint run")
+		var held = sys.MachineHold.none()
+		let timed = try timedOnce(run, machine: machine, held: held, what: "a lint", done: "a lint", log: quiet.Log.silent) otherwise panic("a lint run")
+		held.release()
 		if run.timed != 1 + busyRuns or machine.settled != busyRuns or timed.elapsed != nanos(2000) or timed.elapsedSpread != 0.0 or timed.busy != "" then panic("a lint on a machine busy for {busyRuns} runs was timed {run.timed} times after {machine.settled} waits, spread {timed.elapsedSpread}")
 	end 'machines'
 end 'the lint is timed once, with no spread, and again only on a busy machine'
+
+test 'others are let in before a run alone, and a run after others had the machine settles it first'
+	let series = TimedSeries.timed(0, disturbedAt: 2)
+	let quietRun = "let in|open|judge"
+	let wanted = "{quietRun}|let in|settle|open|judge|{quietRun}"
+	let made = series.machine.calls.joined(separator: "|")
+	if made != wanted then panic("the calls are {made}, not {wanted}")
+	if series.median.waited != nanos(7) then panic("the series with one wait waited {series.median.waited} ns")
+end 'others are let in before a run alone, and a run after others had the machine settles it first'
 
 test 'the waits of a record are added, and the first words of one that did not settle are kept'
 	var r = Record.empty()

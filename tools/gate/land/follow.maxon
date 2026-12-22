@@ -16,10 +16,11 @@ interface CommitTimer
 	function host() returns String throws sys.Failure
 	// hold takes the machine's lock of the heavy commands for one measurement, giving way to every other user of it, and release
 	// gives it up.
-	function hold(mutates self) returns Option with FileLock throws sys.Failure
-	function release(mutates self, consumes held Option with FileLock)
-	// measure times the build of maxon-bin/ of the tree, a path from the repository's root, as it is checked out.
-	function measure(mutates self, tree String) returns selftime.Record throws sys.Failure
+	function hold(mutates self) returns sys.MachineHold throws sys.Failure
+	function release(mutates self, consumes held sys.MachineHold)
+	// measure times the build of maxon-bin/ of the tree, a path from the repository's root, as it is checked out, under the hold, which
+	// it gives up and takes again between its runs.
+	function measure(mutates self, tree String, mutates held sys.MachineHold) returns selftime.Record throws sys.Failure
 	// say prints a line of what the watch says of a commit.
 	function say(mutates self, line String)
 end 'CommitTimer'
@@ -37,18 +38,18 @@ type MachineTimer implements CommitTimer
 		return try selftime.thisHost()
 	end 'host'
 
-	function hold(mutates self) returns Option with FileLock throws sys.Failure
+	function hold(mutates self) returns sys.MachineHold throws sys.Failure
 		return try sys.holdMachineLockGivingWay()
 	end 'hold'
 
-	function release(mutates self, consumes held Option with FileLock)
-		sys.releaseMachineLock(held)
+	function release(mutates self, consumes held sys.MachineHold)
+		held.release()
 	end 'release'
 
-	function measure(mutates self, tree String) returns selftime.Record throws sys.Failure
+	function measure(mutates self, tree String, mutates held sys.MachineHold) returns selftime.Record throws sys.Failure
 		var o = selftime.Options.defaults()
 		o.tree = tree.clone()
-		return try selftime.measure(root, o: o, table: table, log: quiet.Log.printed)
+		return try selftime.measure(root, o: o, table: table, log: quiet.Log.printed, held: held)
 	end 'measure'
 
 	function say(mutates self, line String)
@@ -159,8 +160,8 @@ type Follower
 	// attempt is one measurement, under a hold of the lock of its own, judged: a measurement that fails is the commit's, and a table
 	// that cannot be read ends the follow.
 	function attempt(mutates self, mutates timer T, name String) uses T returns Option with Judged throws sys.Failure where T implements CommitTimer
-		let held = try timer.hold()
-		var record = try timer.measure(treePath()) otherwise (error) 'unmeasured'
+		var held = try timer.hold()
+		var record = try timer.measure(treePath(), held: held) otherwise (error) 'unmeasured'
 			timer.release(held)
 			print("NOT TIMED {name}: {sys.firstLine(error.text())}\n")
 			return Option.none

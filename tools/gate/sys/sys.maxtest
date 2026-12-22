@@ -91,39 +91,66 @@ function lockNow(path FilePath) returns FileLock
 end 'lockNow'
 
 // pauseBound ends a caller that gives way and never takes the lock.
-let pauseBound = 100 as Count
+let pauseBound = 200 as Count
 
-// OtherHold is the hold that the script's other has on the lock.
-typealias OtherHold = Option with FileLock
+// otherCommand is the command that the script's other holds the lock for.
+let otherCommand = "gate land"
 
-// ScriptedPoll pauses in no time: another takes the lock of the file in the pause numbered takeAt and gives it up in the one
-// numbered giveUpAt, and every pause outside those fails unless the lock is free, so that a look that kept it is caught.
+// scriptedHold is a hold of the lock of the file for the command, taken at since, with the record that a holder writes.
+function scriptedHold(path FilePath, command String, since Nanos) returns MachineHold
+	return MachineHold.of(path.clone(), command: command.clone(), since: since, lock: lockNow(path))
+end 'scriptedHold'
+
+// ScriptedPoll pauses in no time and keeps its own clock, a second a pause: another takes the lock of the file in the pause
+// numbered takeAt, or as the lock is handed off where it is queued, and gives it up in the pause numbered giveUpAt, and every
+// pause outside those fails unless the lock is free, so that a look that kept it is caught.
 type ScriptedPoll implements LockPoll
 	var path as FilePath
 	var takeAt as Count
 	var giveUpAt as Count
-	var other as OtherHold
+	var other as MachineHold
+	var clock as Nanos
+	export var queued as bool
 	export var pauses as Count
+	export var handOffs as Count
 	export var said as StringArray
 
 	static function make(path FilePath, takeAt Count, giveUpAt Count) returns ScriptedPoll
-		return ScriptedPoll{path: path.clone(), takeAt: takeAt, giveUpAt: giveUpAt, other: OtherHold.none, pauses: 0, said: StringArray.create(0)}
+		return ScriptedPoll{path: path.clone(), takeAt: takeAt, giveUpAt: giveUpAt, other: MachineHold.none(), clock: sys.now(), queued: false, pauses: 0, handOffs: 0, said: StringArray.create(0)}
 	end 'make'
 
 	function say(mutates self, line String)
 		said.push(line.clone())
 	end 'say'
 
+	function now() returns Nanos
+		return clock
+	end 'now'
+
+	function handOff(mutates self)
+		handOffs = try handOffs + 1 otherwise panic("the hand-offs are past Count")
+		if queued then self.otherTakes()
+	end 'handOff'
+
 	function pause(mutates self)
 		pauses = try pauses + 1 otherwise panic("the pauses are past Count")
 		if pauses > pauseBound then panic("the lock is not taken after {pauseBound} pauses")
-		if pauses == giveUpAt then releaseMachineLock(exchange(other, value: OtherHold.none))
+		clock = try clock + 1000000000 otherwise panic("the clock is past its end")
+		if pauses == giveUpAt then self.otherGivesUp()
 		if pauses < takeAt or pauses >= giveUpAt then releaseLock(lockNow(path))
-		if pauses == takeAt then releaseMachineLock(exchange(other, value: OtherHold.some(lockNow(path))))
+		if pauses == takeAt then self.otherTakes()
 	end 'pause'
 
+	function otherTakes(mutates self)
+		exchange(other, value: scriptedHold(path, command: otherCommand, since: clock)).release()
+	end 'otherTakes'
+
+	function otherGivesUp(mutates self)
+		exchange(other, value: MachineHold.none()).release()
+	end 'otherGivesUp'
+
 	function finish(destructs self)
-		releaseMachineLock(other)
+		other.release()
 	end 'finish'
 end 'ScriptedPoll'
 
@@ -136,14 +163,53 @@ function lockIn(dir String) returns FilePath
 	return try pathOf(FilePath.joinedSpelling(dir, name: "lock")) otherwise panic("no path of a lock in {dir}")
 end 'lockIn'
 
-// expectKept fails unless the caller that gives way ended with the lock of the file held.
-function expectKept(consumes held Option with FileLock, path FilePath)
+// holderNow is what a command that waits for the lock of the file is told of its holder.
+function holderNow(path FilePath) returns String
+	return holderWords(holderOf(path.path), now: sys.now())
+end 'holderNow'
+
+function expectUnknown(path FilePath, case String)
+	let told = holderNow(path)
+	if told != unknownHolder then panic("{case}: the holder is said as \"{told}\"")
+end 'expectUnknown'
+
+function expectHeld(path FilePath)
 	let attempt = try FileLock.tryAcquire(path, kind: FileLockKind.exclusive) otherwise panic("cannot try the lock {path.path}")
 	match consumes attempt 'attempt'
-		acquired(lock) then panic("the lock is not held")
-		heldByAnother then releaseMachineLock(held)
+		acquired(lock) then panic("the lock is not held: {releasedName(lock)}")
+		heldByAnother then break
 	end 'attempt'
+end 'expectHeld'
+
+function releasedName(consumes lock FileLock) returns String
+	releaseLock(lock)
+	return "it was free"
+end 'releasedName'
+
+// expectKept fails unless the caller that gives way ended with the lock of the file held, which it gives up.
+function expectKept(consumes held Option with FileLock, path FilePath)
+	expectHeld(path)
+	match consumes held 'held'
+		some(lock) then releaseLock(lock)
+		none then panic("the caller took no lock")
+	end 'held'
 end 'expectKept'
+
+function givingWayFirst() returns String
+	return waitLine(givingWayLine, what: "the lock has been free for 0s of {quietPolls}s", waited: 0)
+end 'givingWayFirst'
+
+function waitedOnScript(path FilePath, mutates poll ScriptedPoll) returns Option with FileLock
+	return try holdOnceQuiet(path, above: false, poll: poll) otherwise (error) 'untaken'
+		panic("{error.text()}")
+	end 'untaken'
+end 'waitedOnScript'
+
+function othersLetIn(mutates held MachineHold, mutates poll ScriptedPoll) returns bool
+	return try held.letOthersInPolling(poll) otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+end 'othersLetIn'
 
 // expectTakenAfter runs a caller that gives way against the script, and fails unless it keeps the lock after the pauses wanted,
 // having said once that it waits.
@@ -151,12 +217,10 @@ function expectTakenAfter(takeAt Count, giveUpAt Count, pauses Count)
 	let dir = lockDirectory()
 	let path = lockIn(dir)
 	var poll = ScriptedPoll.make(path, takeAt: takeAt, giveUpAt: giveUpAt)
-	let held = try holdOnceQuiet(path, above: false, poll: poll) otherwise (error) 'untaken'
-		panic("{error.text()}")
-	end 'untaken'
+	let held = waitedOnScript(path, poll: poll)
 	expectKept(held, path: path)
 	if poll.pauses != pauses then panic("the lock was taken after {poll.pauses} pauses, not {pauses}")
-	if poll.said.joined(separator: "|") != givingWayLine then panic("the caller said \"{poll.said.joined(separator: "|")}\"")
+	if poll.said.joined(separator: "|") != givingWayFirst() then panic("the caller said \"{poll.said.joined(separator: "|")}\"")
 	poll.finish()
 	removeTree(dir)
 end 'expectTakenAfter'
@@ -178,13 +242,156 @@ test 'a caller that gives way under a holder of the lock takes none and does not
 		panic("{error.text()}")
 	end 'untaken'
 	match consumes held 'held'
-		some(lock) then panic("a lock was taken under a holder")
+		some(lock) then panic("a lock was taken under a holder: {releasedName(lock)}")
 		none then releaseLock(holder)
 	end 'held'
 	if poll.pauses != 0 or poll.said.count() != 0 then panic("the caller waited under a holder")
 	poll.finish()
 	removeTree(dir)
 end 'a caller that gives way under a holder of the lock takes none and does not wait'
+
+test 'a caller that gives way says at first, and then once a minute, who holds the lock and for how long it has waited'
+	let dir = lockDirectory()
+	let path = lockIn(dir)
+	var poll = ScriptedPoll.make(path, takeAt: 0, giveUpAt: 130)
+	poll.otherTakes()
+	let held = waitedOnScript(path, poll: poll)
+	expectKept(held, path: path)
+	var wanted = StringArray.create(0)
+	for span in ["0s", "1m0s", "2m0s"] 'minutes'
+		wanted.push("{givingWayLine}: held by `gate land`, running {span}; waited {span}")
+	end 'minutes'
+	if poll.said != wanted then panic("the caller said \"{poll.said.joined(separator: "|")}\"")
+	poll.finish()
+	removeTree(dir)
+end 'a caller that gives way says at first, and then once a minute, who holds the lock and for how long it has waited'
+
+test 'a waiting line names the holder, how long it has run, the step it is in and how long the caller has waited'
+	let step = Option.some(Step.make("specs", since: 70000000000))
+	let holder = Holder.make(7, claim: "claim", command: "gate check", since: 10000000000, step: step)
+	let line = waitLine(waitingLine, what: holder.words(134000000000), waited: 61400000000)
+	let wanted = "waiting for another gate/build on this machine: held by `gate check`, running 2m4s, in specs for 1m4s; waited 1m1s"
+	if line != wanted then panic("the line is \"{line}\"")
+	let stepless = Holder.make(7, claim: "claim", command: "gate check", since: 10000000000, step: Option.none)
+	if stepless.words(12000000000) != "held by `gate check`, running 2s" then panic("{stepless.words(12000000000)}")
+	if stepless.words(0) != unknownHolder then panic("a holder that began after now is said as {stepless.words(0)}")
+	if holderWords(Option.none as Option with Holder, now: 0) != unknownHolder then panic("no holder is not said as unknown")
+end 'a waiting line names the holder, how long it has run, the step it is in and how long the caller has waited'
+
+test 'a record is read whole or not at all'
+	let step = Option.some(Step.make("the specs of a name", since: 20))
+	let text = Holder.make(7, claim: "claim", command: "gate check", since: 10, step: step).text()
+	let again = match Holder.parse(text) 'whole'
+		some(read) gives read.text()
+		none gives ""
+	end 'whole'
+	if again != text then panic("the record \"{text}\" is read as \"{again}\"")
+	for length in 0 upto text.byteLength() 'parts'
+		let part = text.sliceBytes(0, endPos: length).clone()
+		if Holder.parse(part).isSome() then panic("the part \"{part}\" is read as a record")
+	end 'parts'
+	for other in ["", "nothing\n", "pid x\nclaim c\ncommand g\nsince 1\nend\n", "pid 1\nclaim c\ncommand g\nsince 1\nstep 2\nend\n"] 'others'
+		if Holder.parse(other).isSome() then panic("\"{other}\" is read as a record")
+	end 'others'
+end 'a record is read whole or not at all'
+
+test 'a holder is known while it holds the lock, and not once it has given it up'
+	let dir = lockDirectory()
+	let path = lockIn(dir)
+	var held = scriptedHold(path, command: "gate check\nof two lines", since: sys.now())
+	let told = holderNow(path)
+	if not told.startsWith("held by `gate check of two lines`, running ") then panic("the holder is said as \"{told}\"")
+	held.release()
+	expectUnknown(path, case: "after the holder gave the lock up")
+	if File.exists(try FilePath.from(recordPath(path.path)) otherwise panic("no path")) then panic("the record is left")
+	removeTree(dir)
+end 'a holder is known while it holds the lock, and not once it has given it up'
+
+test 'a missing record, a partial one and one whose process has ended say an unknown holder'
+	let dir = lockDirectory()
+	let path = lockIn(dir)
+	let holder = lockNow(path)
+	expectUnknown(path, case: "no record")
+	let claim = try pathOf(FilePath.joinedSpelling(dir, name: "claim")) otherwise panic("no path of a claim")
+	let text = Holder.make(7, claim: claim.path.clone(), command: "gate check", since: 0, step: Option.none).text()
+	try writeText(recordPath(path.path), text: text) otherwise panic("no record written")
+	expectUnknown(path, case: "a claim with no file")
+	releaseLock(lockNow(claim))
+	expectUnknown(path, case: "a claim that no process holds, as an ended one leaves it")
+	let claimed = lockNow(claim)
+	if not holderNow(path).startsWith("held by `gate check`") then panic("a record with its claim held is said as \"{holderNow(path)}\"")
+	try writeText(recordPath(path.path), text: text.sliceBytes(0, endPos: 20).clone()) otherwise panic("no record written")
+	expectUnknown(path, case: "half a record")
+	releaseLock(claimed)
+	releaseLock(holder)
+	removeTree(dir)
+end 'a missing record, a partial one and one whose process has ended say an unknown holder'
+
+test 'the step of the record moves with the runs that the holder begins, and only the holder writes it'
+	let dir = lockDirectory()
+	let path = lockIn(dir)
+	var held = scriptedHold(path, command: "gate selftime", since: sys.now())
+	held.beginRun("the first run")
+	if not holderNow(path).contains(", in the first run for ") then panic("the holder is said as \"{holderNow(path)}\"")
+	held.beginRun("the second run")
+	let told = holderNow(path)
+	if not told.contains(", in the second run for ") or told.contains("first") then panic("the holder is said as \"{told}\"")
+	noteStepIn(path.path, step: Option.none)
+	if holderNow(path).contains(", in ") then panic("a step that ended is still said: \"{holderNow(path)}\"")
+	held.release()
+	let another = Holder.make(try (Process.id() as Count) + 1 otherwise panic("no other id"), claim: "claim", command: "gate check", since: 0, step: Option.none).text()
+	try writeText(recordPath(path.path), text: another) otherwise panic("no record written")
+	noteStepIn(path.path, step: Option.some("a step"))
+	if (try readText(recordPath(path.path)) otherwise panic("no record")) != another then panic("a process wrote into another's record")
+	removeTree(dir)
+end 'the step of the record moves with the runs that the holder begins, and only the holder writes it'
+
+test 'others are let in between two runs at once when none waits for the lock'
+	let dir = lockDirectory()
+	let path = lockIn(dir)
+	var held = scriptedHold(path, command: "gate selftime", since: sys.now())
+	var poll = ScriptedPoll.make(path, takeAt: 0, giveUpAt: 0)
+	if othersLetIn(held, poll: poll) or poll.handOffs != 0 then panic("others were let in before any run")
+	held.beginRun("a run")
+	if othersLetIn(held, poll: poll) then panic("a lock that none took was another's")
+	if poll.handOffs != 1 or poll.pauses != 0 or poll.said.count() != 0 then panic("{poll.handOffs} hand-offs, {poll.pauses} pauses and {poll.said.count()} lines")
+	expectHeld(path)
+	if not holderNow(path).startsWith("held by `gate selftime`") then panic("the holder is said as \"{holderNow(path)}\"")
+	if othersLetIn(held, poll: poll) or poll.handOffs != 1 then panic("others were let in twice between two runs")
+	held.release()
+	releaseLock(lockNow(path))
+	poll.finish()
+	removeTree(dir)
+end 'others are let in between two runs at once when none waits for the lock'
+
+test 'a holder that lets others in gives way to one that waits, and takes the lock again once it has stayed free'
+	let dir = lockDirectory()
+	let path = lockIn(dir)
+	var held = scriptedHold(path, command: "gate selftime", since: sys.now())
+	var poll = ScriptedPoll.make(path, takeAt: 0, giveUpAt: 3)
+	poll.queued = true
+	held.beginRun("a run")
+	if not othersLetIn(held, poll: poll) then panic("another that took the lock was not seen")
+	if poll.pauses != 3 + quietPolls or poll.handOffs != 1 then panic("the lock was taken again after {poll.pauses} pauses and {poll.handOffs} hand-offs")
+	if poll.said.joined(separator: "|") != "{givingWayLine}: held by `gate land`, running 0s; waited 0s" then panic("the caller said \"{poll.said.joined(separator: "|")}\"")
+	expectHeld(path)
+	if not holderNow(path).startsWith("held by `gate selftime`") then panic("the holder is said as \"{holderNow(path)}\"")
+	held.release()
+	poll.finish()
+	removeTree(dir)
+end 'a holder that lets others in gives way to one that waits, and takes the lock again once it has stayed free'
+
+test 'a command under a holder of the lock gives nothing up between its runs'
+	let dir = lockDirectory()
+	let path = lockIn(dir)
+	var held = MachineHold.none()
+	var poll = ScriptedPoll.make(path, takeAt: 0, giveUpAt: 0)
+	held.beginRun("a run")
+	if othersLetIn(held, poll: poll) or poll.handOffs != 0 then panic("a hold of nothing let others in")
+	held.release()
+	poll.finish()
+	removeTree(dir)
+end 'a command under a holder of the lock gives nothing up between its runs'
 
 test 'a program that cannot start is a failure that names it'
 	let missing = "no-such-program-for-the-gate"

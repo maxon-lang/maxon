@@ -183,6 +183,61 @@ test 'gate locked does not wait for the machine lock that its caller holds'
 	end 'attempt'
 end 'gate locked does not wait for the machine lock that its caller holds'
 
+// lockedIn starts gate locked of the shell's script with its lock in the directory, under no holder, with a pipe for each stream.
+function lockedIn(dir String, script String) returns StreamingSubprocess
+	var env = EnvMap.create()
+	for name in ["TMPDIR", "TMP", "TEMP"] 'temporary'
+		env.upsert(name.clone(), value: dir.clone())
+	end 'temporary'
+	env.upsert(sys.heavyOwnerVariable.clone(), value: "")
+	#if os(Windows)
+		let words = ["locked", "--", "powershell", "-NoProfile", "-Command", script.clone()]
+	#else
+		let words = ["locked", "--", "sh", "-c", script.clone()]
+	#endif
+	let root = try FilePath.from(try sys.absolute(repositoryRoot, path: ".") otherwise panic("no root")) otherwise panic("the root is not a path")
+	return try StreamingSubprocess.spawnWithEnvironment(Executable.name(builtGate()), arguments: words, workingDirectory: WorkingDirectory.at(root), environment: Environment.inheritUpdating(env)) otherwise (error) 'unstarted'
+		panic("{builtGate()} locked: {error.displayReason()}")
+	end 'unstarted'
+end 'lockedIn'
+
+function firstLineOf(mutates output ChildOutputReader) returns String
+	let read = try output.readLine() otherwise panic("the output of gate locked cannot be read")
+	return match read 'read'
+		line(text) gives text.clone()
+		ended gives panic("gate locked ended without a line")
+	end 'read'
+end 'firstLineOf'
+
+function exitOfLocked(mutates child StreamingSubprocess) returns ExitInt
+	let code = try child.wait(deadline: WaitDeadline.within(lockedDeadlineMs)) otherwise (error) 'unended'
+		panic("gate locked did not end: {error.displayReason()}")
+	end 'unended'
+	child.release()
+	return code
+end 'exitOfLocked'
+
+test 'gate locked that waits for the machine lock says who holds it, and runs once it is given up'
+	let dir = try sys.temporaryDirectory("maxon-lockwait-") otherwise panic("no directory for the lock")
+	#if os(Windows)
+		var holder = lockedIn(dir, script: "Write-Output ready; $null = [Console]::In.ReadLine()")
+	#else
+		var holder = lockedIn(dir, script: "echo ready; read line")
+	#endif
+	var held = try holder.takeStdout() otherwise panic("no output of the holder")
+	let ready = firstLineOf(held)
+	if ready != "ready" then panic("the holder of the lock said \"{ready}\"")
+	var waiter = lockedIn(dir, script: "exit 3")
+	var waits = try waiter.takeStdout() otherwise panic("no output of the waiter")
+	let said = firstLineOf(waits)
+	try holder.writeStdinLine("go") otherwise panic("the holder cannot be told to end")
+	let holderCode = exitOfLocked(holder)
+	let waiterCode = exitOfLocked(waiter)
+	if not said.startsWith("{sys.waitingLine}: held by `gate locked -- ") or not said.endsWith("; waited 0s") then panic("the waiter said \"{said}\"")
+	if holderCode != 0 or waiterCode != 3 then panic("the holder ended {holderCode} and the waiter {waiterCode}")
+	sys.removeTree(dir)
+end 'gate locked that waits for the machine lock says who holds it, and runs once it is given up'
+
 test 'gate locked without a separator or without a program is a usage error'
 	var cases = Commands.create(0)
 	cases.push(["locked"])
