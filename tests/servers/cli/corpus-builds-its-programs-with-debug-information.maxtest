@@ -8,9 +8,27 @@ function sidecarSeeker() returns String
 	return harness.sourceText(["//> true", "function main() returns ExitCode", "\tsleep(1)", "\tlet args = CommandLine.args()", "\tlet own = try args.get(0) otherwise panic(\"a program with no name\")", "\tlet sidecar = try FilePath.from(\"\{own\}.mxdbg\") otherwise panic(\"no path\")", "\tprint(\"\{File.exists(sidecar)\}\\n\")", "\treturn 0", "end 'main'", ""])
 end 'sidecarSeeker'
 
-// debugInfoRun is a run of the corpus, given words, over the one program source.
-function debugInfoRun(name String, source String, words StringArray) returns MxCollectedOutput
-	let files = [harness.TreeFile.make("tests/run/a.maxon", content: source.clone())]
+function plainProgram() returns String
+	return harness.sourceText(["function main() returns ExitCode", "\treturn 0", "end 'main'", ""])
+end 'plainProgram'
+
+// sidecarLister is a program that runs once every other has been judged, and prints the name of each debug-info sidecar
+// beside its executable but its own, without which it exits 1.
+function sidecarLister() returns String
+	return harness.sourceText(["// runs: alone", "// native-only: outsideMachine", "function main() returns ExitCode", "\tlet args = CommandLine.args()", "\tlet own = try args.get(0) otherwise panic(\"a program with no name\")", "\tlet executable = try FilePath.from(own) otherwise panic(\"no path\")", "\tlet sidecar = try FilePath.from(\"\{own\}.mxdbg\") otherwise panic(\"no path\")", "\tif not File.exists(sidecar) then return 1", "\tlet directory = try executable.parent() otherwise panic(\"no directory\")", "\tlet entries = try Directory.list(directory) otherwise panic(\"unlisted\")", "\tfor entry in entries 'each'", "\t\tif entry.filename().endsWith(\".mxdbg\") and entry.filename() != sidecar.filename() then print(\"\{entry.filename()\}\\n\")", "\tend 'each'", "\treturn 0", "end 'main'", ""])
+end 'sidecarLister'
+
+// judgedProgramsAndLister are a program that is run, one that is only compiled, and the lister of what they left.
+function judgedProgramsAndLister() returns harness.TreeFileArray
+	return [harness.TreeFile.make("tests/run/a.maxon", content: plainProgram()), harness.TreeFile.make("tests/check/b.maxon", content: plainProgram()), harness.TreeFile.make("tests/run/z.maxon", content: sidecarLister())]
+end 'judgedProgramsAndLister'
+
+function soleProgram(source String) returns harness.TreeFileArray
+	return [harness.TreeFile.make("tests/run/a.maxon", content: source.clone())]
+end 'soleProgram'
+
+// debugInfoRun is a run of the corpus, given words, over the programs of files.
+function debugInfoRun(name String, files harness.TreeFileArray, words StringArray) returns MxCollectedOutput
 	let home = CorpusHomeCase.staged("{DebugInfoCaseDirName}-{name}", files: files)
 	var arguments = [CorpusWord]
 	arguments.append(words.clone())
@@ -25,17 +43,26 @@ function debugInfoSaid(ran MxCollectedOutput) returns String
 end 'debugInfoSaid'
 
 test 'corpus builds its programs with debug information where it is asked to'
-	let ran = debugInfoRun("asked", source: sidecarSeeker(), words: ["--target={harness.hostTarget()}", "--behaviours", DebugInfoFlag])
+	let ran = debugInfoRun("asked", files: soleProgram(sidecarSeeker()), words: ["--target={harness.hostTarget()}", "--behaviours", DebugInfoFlag])
 	if not ran.succeeded() then panic("the run with {DebugInfoFlag} did not pass: {debugInfoSaid(ran)}")
 end 'corpus builds its programs with debug information where it is asked to'
 
 test 'corpus builds its programs with no debug information where it is not asked to'
-	let ran = debugInfoRun("unasked", source: sidecarSeeker(), words: ["--target={harness.hostTarget()}", "--behaviours"])
+	let ran = debugInfoRun("unasked", files: soleProgram(sidecarSeeker()), words: ["--target={harness.hostTarget()}", "--behaviours"])
 	if ran.succeeded() or not ran.stdout.contains("false") then panic("the run did not find a program with no sidecar: {debugInfoSaid(ran)}")
 end 'corpus builds its programs with no debug information where it is not asked to'
 
 test 'corpus builds a WebAssembly program, which has no debug information, when it is asked for it'
-	let program = harness.sourceText(["function main() returns ExitCode", "\treturn 0", "end 'main'", ""])
-	let ran = debugInfoRun("wasm", source: program, words: ["--target=wasm32-wasi", "--compile-only", DebugInfoFlag])
+	let ran = debugInfoRun("wasm", files: soleProgram(plainProgram()), words: ["--target=wasm32-wasi", "--compile-only", DebugInfoFlag])
 	if not ran.succeeded() then panic("the compile for wasm32-wasi with {DebugInfoFlag} did not pass: {debugInfoSaid(ran)}")
 end 'corpus builds a WebAssembly program, which has no debug information, when it is asked for it'
+
+test 'corpus keeps no sidecar of a judged program or of its sanitized build'
+	let ran = debugInfoRun("judged", files: judgedProgramsAndLister(), words: ["--target={harness.hostTarget()}", "--sanitize", DebugInfoFlag])
+	if not ran.succeeded() then panic("the run left a sidecar, or did not pass: {debugInfoSaid(ran)}")
+end 'corpus keeps no sidecar of a judged program or of its sanitized build'
+
+test 'corpus keeps no sidecar of a repeated program once its last copy has run'
+	let ran = debugInfoRun("repeated", files: judgedProgramsAndLister(), words: ["--target={harness.hostTarget()}", "--repeat=2", DebugInfoFlag])
+	if not ran.succeeded() then panic("the run left a sidecar, or did not pass: {debugInfoSaid(ran)}")
+end 'corpus keeps no sidecar of a repeated program once its last copy has run'

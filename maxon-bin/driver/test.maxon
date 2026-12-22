@@ -1555,30 +1555,30 @@ end 'claimsBesideRun'
 function checkTest(expect Expectation, file String, consumes compiled CompiledProgram, errs diag.ErrorList, index Count, serial Count, exe String, options CorpusOptions) returns Staged
 	let built = errs.count() == 0
 	if expect.irTier 'ir'
-		if errs.count() > 0 then return doneBuilt(TestResult.failed(joinErrors(errs)), exe: exe, built: built)
-		return doneBuilt(checkIrClaims(expect, irText: compiled.generated.irText), exe: exe, built: built)
+		if errs.count() > 0 then return doneBuilt(TestResult.failed(joinErrors(errs)), exe: exe, built: built, debugInfo: options.base.debugInfo)
+		return doneBuilt(checkIrClaims(expect, irText: compiled.generated.irText), exe: exe, built: built, debugInfo: options.base.debugInfo)
 	end 'ir'
 	if expect.irClaims.count() > 0 and not claimsBesideRun(expect) 'misplaced'
-		return doneBuilt(TestResult.failed("{expectIrPrefix} is for the programs of tests/{irTierDir} and tests/{project.runtimeDirName} and the projects of tests/{modulesDir}"), exe: exe, built: built)
+		return doneBuilt(TestResult.failed("{expectIrPrefix} is for the programs of tests/{irTierDir} and tests/{project.runtimeDirName} and the projects of tests/{modulesDir}"), exe: exe, built: built, debugInfo: options.base.debugInfo)
 	end 'misplaced'
 	if built and holdsIrClaims(expect, target: options.target) 'claims'
 		let verdict = checkIrClaims(expect, irText: compiled.generated.irText)
-		if verdict.outcome != TestOutcome.testPassed then return doneBuilt(verdict, exe: exe, built: built)
+		if verdict.outcome != TestOutcome.testPassed then return doneBuilt(verdict, exe: exe, built: built, debugInfo: options.base.debugInfo)
 	end 'claims'
 	if expect.errors.count() > 0 'expected'
-		return doneBuilt(checkExpectedErrors(expect, file: file, errs: errs, updatePositions: options.updatePositions), exe: exe, built: built)
+		return doneBuilt(checkExpectedErrors(expect, file: file, errs: errs, updatePositions: options.updatePositions), exe: exe, built: built, debugInfo: options.base.debugInfo)
 	end 'expected'
-	if errs.count() > 0 then return doneBuilt(TestResult.failed(joinErrors(errs)), exe: exe, built: built)
-	if expect.checkOnly then return doneBuilt(TestResult.of(TestOutcome.testPassed), exe: exe, built: built)
+	if errs.count() > 0 then return doneBuilt(TestResult.failed(joinErrors(errs)), exe: exe, built: built, debugInfo: options.base.debugInfo)
+	if expect.checkOnly then return doneBuilt(TestResult.of(TestOutcome.testPassed), exe: exe, built: built, debugInfo: options.base.debugInfo)
 	// The link says whether the program runs the scheduler, whatever it reached it by: a when, an async call, a sleep, or a
 	// test of the runtime's own.
 	let scheduling = compiled.generated.scheduled
 	// A WebAssembly program is one thread with no scheduler, whose sleep blocks it.
 	let scheduled = expect.scheduled and not options.target.isWasm()
 	if expect.saysScheduler and scheduling != scheduled 'scheduler'
-		return doneBuilt(TestResult.failed("the link gave the program the scheduler: {scheduling}, and the program expects {scheduled}"), exe: exe, built: built)
+		return doneBuilt(TestResult.failed("the link gave the program the scheduler: {scheduling}, and the program expects {scheduled}"), exe: exe, built: built, debugInfo: options.base.debugInfo)
 	end 'scheduler'
-	if options.behavioursOnly and not scheduling then return doneBuilt(TestResult.of(TestOutcome.testLeftOut), exe: exe, built: built)
+	if options.behavioursOnly and not scheduling then return doneBuilt(TestResult.of(TestOutcome.testLeftOut), exe: exe, built: built, debugInfo: options.base.debugInfo)
 	var runs = 1 as Count
 	if scheduling then runs = options.repeats
 	// The interpreter's files resolve a path by the host's rules, so a program whose target's system is of the other family runs
@@ -1587,7 +1587,7 @@ function checkTest(expect Expectation, file String, consumes compiled CompiledPr
 	let sanitizes = (options.sanitizes or expect.frees.count() > 0) and not (expect.runtimeTier or options.behavioursOnly)
 	let startsHostProcess = compiled.generated.startsHostProcess
 	let unkept = keepCase(options, index: serial, expect: expect, file: file, scheduled: scheduling, startsHostProcess: startsHostProcess, exe: exe)
-	if unkept.isSome() then return doneBuilt(TestResult.failed(unkept.unwrap()), exe: exe, built: built)
+	if unkept.isSome() then return doneBuilt(TestResult.failed(unkept.unwrap()), exe: exe, built: built, debugInfo: options.base.debugInfo)
 	return pendingRun(expect, compiled: compiled, startsHostProcess: startsHostProcess, index: index, exe: exe, runs: runs, interprets: interprets, sanitizes: sanitizes, options: options)
 end 'checkTest'
 
@@ -1930,7 +1930,7 @@ function sanitizedProgramRun(sanitized SharedRuntime, file String, exe String, e
 	if expect.frees.count() > 0 then environment.push(freeLogAssignment())
 	let directory = RunDirectory.make(runScratch, name: "{serial}-sanitized")
 	let run = runExecutable(exe, runner: options.runner, directory: directory.path, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: options.pins, serial: serial, runEnd: Option.none)
-	_ = project.deleteFile(exe)
+	_ = discarded(exe, debugInfo: options.base.debugInfo)
 	return heldToItsDirectory(sanitizedRun(run, hold: SanitizedHold.of(expect)), directory: directory, run: FailedRun.sanitized)
 end 'sanitizedProgramRun'
 
