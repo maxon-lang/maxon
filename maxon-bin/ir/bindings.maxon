@@ -20,7 +20,8 @@ export let noPiece = 4294967295 as Count
 // DebugKind is what an entry of a function's debug list says: an inline site (numbered by its place among the sites), a local
 // or parameter of the source (a binding, numbered by its place in the list), a definition of a binding (an assignment, the
 // declaration or a parameter's entry) and the register that holds the value it gives, or noReg for a binding that stays in
-// its slot, or the end of a binding's scope or of its value (PastAnchors): past it the binding has none until a definition.
+// its slot, or the end of the scopes of bindings or of what is known of one's value (endValue): past it the binding has none
+// until a definition.
 // A definition and an end are anchored where the source puts them, as a place
 // among the instructions of a block, which no pass moves with an instruction (AnchorMoves).
 export enum DebugKind
@@ -37,8 +38,9 @@ end 'DebugKind'
 // mutates or sets, byRef) and the body that declares it (ownBody, or s + 1 for the inline site s); for debugValue, the
 // binding, the register and the anchor (block, and offset: how many of the block's instructions come before it, and edge: the
 // slot among the edges of block's terminator, in the order visitTerm gives them, of the one edge it happens on alone, or
-// noAnchor where it happens on every path; replaceTerm renumbers it); for
-// debugEnd, the binding and the anchor, or, for the end of scopes (noBinding), the anchor, depth and body: every local of
+// noAnchor where it happens on every path; replaceTerm renumbers it), and whether it only names the parameter of block that
+// takes, on every edge into it, what the binding holds there already (joined), rather than giving the binding a value; for
+// debugEnd, the binding and the anchor, where the binding's value is one that nothing names from there on, or, for the end of scopes (noBinding), the anchor, depth and body: every local of
 // that body whose depth is at least that is out of scope past it, and no local of another body, whose code may hold this
 // end (the argument of a lazy parameter runs inside the callee's copy). A debugLocal's depth is how many locals the scopes
 // around it and its own declared before it (declareLocal), or noBinding for a local no scope declares, which no end of
@@ -62,10 +64,11 @@ export type DebugEntry
 	export var edge as Count
 	export var depth as Count
 	export var piece as Count
+	export var joined as bool
 
 	// unset is an entry of the kind whose fields say nothing, which each kind's constructor sets its own of.
 	static function unset(kind DebugKind) returns DebugEntry
-		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece}
+		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, joined: false}
 	end 'unset'
 
 	export function anchored() returns bool
@@ -104,13 +107,13 @@ export type DebugEntry
 		return entry
 	end 'value'
 
-	export static function scopeEnd(binding Count, block Count, offset Count) returns DebugEntry
+	export static function valueEnd(binding Count, block Count, offset Count) returns DebugEntry
 		var entry = DebugEntry.unset(DebugKind.debugEnd)
 		entry.binding = binding
 		entry.block = block
 		entry.offset = offset
 		return entry
-	end 'scopeEnd'
+	end 'valueEnd'
 
 	export static function scopesEnd(depth Count, block Count, offset Count) returns DebugEntry
 		var entry = DebugEntry.unset(DebugKind.debugEnd)
@@ -165,52 +168,110 @@ export function holdIn(mutates f IrFunction, binding Count, r Reg, block Count, 
 	if binding != noBinding and r != noReg then f.debug.push(DebugEntry.value(binding, reg: r, block: block, offset: offset))
 end 'holdIn'
 
-// StandIns names the parameters a pass gives a block in place of registers it already has, a rotated loop's header or a
-// preheader made on several edges: each binding defined to the value of the register a parameter stands for is defined to
-// the parameter from the start of its block, which no meet of the definitions on the edges into it would give.
-export type StandIns
-	var stoodFor as RegList
+// endValue makes the definition i of f's debug list the end of what is known of its binding's value: a pass left no register
+// that holds, at the definition, what it gave.
+export function endValue(mutates f IrFunction, i Count)
+	var ended = DebugEntry.valueEnd(f.debugAt(i).binding, block: f.debugAt(i).block, offset: f.debugAt(i).offset)
+	ended.edge = f.debugAt(i).edge
+	try f.debug.set(i, value: ended) otherwise panic("ir: a definition past the debug list")
+end 'endValue'
+
+// JoinNames names the parameters of the blocks a pass puts on several edges into a block, each passed on for a parameter of
+// it: a binding that the parameter only joined at the block's start (DebugEntry.joined) holds the new one from the start of
+// the new block, which no meet of its definitions on the edges would give.
+export type JoinNames
+	// By register: the place plus 1 in params of the parameter passed on for it.
+	var passedOn as Array with Count
+	var joins as RegList
+	var joinBlocks as Array with Count
 	var params as RegList
 	var blocks as Array with Count
-	var firstOf as Array with Count
-	var nextOf as Array with Count
 
-	export static function new() returns StandIns
-		return StandIns{stoodFor: RegList.create(0), params: RegList.create(0), blocks: Array.create(0), firstOf: Array.create(0), nextOf: Array.create(0)}
+	export static function new() returns JoinNames
+		return JoinNames{passedOn: Array.create(0), joins: RegList.create(0), joinBlocks: Array.create(0), params: RegList.create(0), blocks: Array.create(0)}
 	end 'new'
 
-	// add says that the parameter param of block stands for the register r.
-	export function add(mutates self, r Reg, param Reg, block Count)
-		stoodFor.push(r)
+	// add says that the parameter param of the new block is passed on for the parameter r of the block join.
+	export function add(mutates self, r Reg, join Count, param Reg, block Count)
+		joins.push(r)
+		joinBlocks.push(join)
 		params.push(param)
 		blocks.push(block)
 	end 'add'
 
 	// give names every parameter added since the last give, in one pass over f's debug list.
 	export function give(mutates self, mutates f IrFunction)
-		if stoodFor.count() == 0 then return
-		table.resetCounts(firstOf, n: f.regs.count())
-		nextOf.clear()
-		for j in 0 upto stoodFor.count() 'chain'
-			let r = regIndex(stoodFor.get(j))
-			nextOf.push(table.itemAt(firstOf, at: r))
-			table.setItemAt(firstOf, at: r, value: table.successor(j))
-		end 'chain'
-		let entries = f.debug.count()
-		for i in 0 upto entries 'entries'
-			if not f.debugAt(i).holdsRegister() or regIndex(f.debugAt(i).reg) >= firstOf.count() then continue 'entries'
-			var j = table.itemAt(firstOf, at: regIndex(f.debugAt(i).reg))
-			while j != 0 'stands'
-				let at = table.predecessor(j)
-				holdIn(f, binding: f.debugAt(i).binding, r: try params.get(at) otherwise panic("ir: a stand-in past the list"), block: table.itemAt(blocks, at: at), offset: 0)
-				j = table.itemAt(nextOf, at: at)
-			end 'stands'
+		if joins.count() == 0 then return
+		table.resetCounts(passedOn, n: f.regs.count())
+		for j in 0 upto joins.count() 'places'
+			table.setItemAt(passedOn, at: regIndex(joins.get(j)), value: table.successor(j))
+		end 'places'
+		for i in 0 upto f.debug.count() 'entries'
+			if not f.debugAt(i).joined or not f.debugAt(i).holdsRegister() then continue 'entries'
+			let place = table.itemAt(passedOn, at: regIndex(f.debugAt(i).reg))
+			if place == 0 then continue 'entries'
+			let at = table.predecessor(place)
+			if f.debugAt(i).block != table.itemAt(joinBlocks, at: at) or f.debugAt(i).offset != 0 or f.debugAt(i).edge != noAnchor then continue 'entries'
+			var named = DebugEntry.value(f.debugAt(i).binding, reg: try params.get(at) otherwise panic("ir: a joining parameter past the list"), block: table.itemAt(blocks, at: at), offset: 0)
+			named.joined = true
+			f.debug.push(named)
 		end 'entries'
-		stoodFor.clear()
+		joins.clear()
+		joinBlocks.clear()
 		params.clear()
 		blocks.clear()
 	end 'give'
-end 'StandIns'
+end 'JoinNames'
+
+// DefinitionsByReg is the definitions of a function's debug list by the register they name, for a pass that gives the reads
+// of a register over part of the function another one: a definition names the register's value at its anchor, as a read there
+// would, so it is renamed as one (renameDefinition), or ended where the part has no register for it. A register that goes on being
+// defined, to be read elsewhere, would otherwise stand for what the pass now passes in the other.
+export type DefinitionsByReg
+	var head as Array with Count
+	var next as Array with Count
+
+	export static function new() returns DefinitionsByReg
+		return DefinitionsByReg{head: Array.create(0), next: Array.create(0)}
+	end 'new'
+
+	export function begin(mutates self, f IrFunction)
+		head.clear()
+		next.clear()
+		self.index(f)
+	end 'begin'
+
+	// index adds the entries that f's debug list gained since the last index.
+	export function index(mutates self, f IrFunction)
+		while head.count() < f.regs.count() 'regs'
+			head.push(noDefinition)
+		end 'regs'
+		for i in next.count() upto f.debug.count() 'entries'
+			let held = f.debugAt(i).holdsRegister() and f.debugAt(i).block != noAnchor
+			next.push(table.itemAt(head, at: regIndex(f.debugAt(i).reg)) if held else noDefinition)
+			if held then table.setItemAt(head, at: regIndex(f.debugAt(i).reg), value: i)
+		end 'entries'
+	end 'index'
+
+	// firstOf is a definition that gave r's value when it was indexed, which nextOf chains to the others.
+	export function firstOf(r Reg) returns Count
+		return table.itemAt(head, at: regIndex(r))
+	end 'firstOf'
+
+	export function nextOf(i Count) returns Count
+		return table.itemAt(next, at: i)
+	end 'nextOf'
+end 'DefinitionsByReg'
+
+// renameDefinition makes the definition i of f's debug list give its binding the register to, or ends the binding's value
+// where to is noReg.
+export function renameDefinition(mutates f IrFunction, i Count, to Reg)
+	if to == noReg 'unknown'
+		endValue(f, i: i)
+	end 'unknown' else 'named'
+		(try f.debug.get(i) otherwise panic("ir: a definition past the debug list")).reg = to
+	end 'named'
+end 'renameDefinition'
 
 // noDefinition ends a chain of Definitions.
 export let noDefinition = 4294967295 as Count
@@ -248,8 +309,9 @@ export type Definitions
 	end 'begin'
 
 	// hold says that binding is defined before instruction offset of block, to the value of the register r, or of its slot
-	// where r is noReg, unless it already is: a definition there then takes r where r is a register.
-	export function hold(mutates self, mutates f IrFunction, binding Count, r Reg, block Count, offset Count)
+	// where r is noReg, unless it already is: a definition there then takes r where r is a register. joined is
+	// DebugEntry.joined.
+	export function hold(mutates self, mutates f IrFunction, binding Count, r Reg, block Count, offset Count, joined bool)
 		if binding == noBinding then return
 		var i = table.itemAt(head, at: placeIn(firstPlace, block: block, offset: offset))
 		while i != noDefinition 'chain'
@@ -259,7 +321,9 @@ export type Definitions
 			end 'same'
 			i = table.itemAt(next, at: i)
 		end 'chain'
-		f.debug.push(DebugEntry.value(binding, reg: r, block: block, offset: offset))
+		var held = DebugEntry.value(binding, reg: r, block: block, offset: offset)
+		held.joined = joined
+		f.debug.push(held)
 	end 'hold'
 
 	// firstAt is the last definition begin indexed before instruction offset of block, which nextAt chains to the others there.
@@ -294,8 +358,13 @@ end 'placeIn'
 // offset of the instructions it writes. An anchor at an old instruction the pass never reached is at the next one of its
 // block it reached, or at the block's end, so that a pass removing a definition's instruction (CSE, the fold) never moves the
 // definition; one in a block the pass never closed is in no block (noAnchor). A block the pass added is laid whole (lay):
-// what it holds was appended to it in the order the pass writes, so an anchor in it keeps its offset. A pass that copies a
+// what it holds was appended to it in the order the pass writes, so an anchor in it keeps its offset; one past an old
+// block's end is among what the pass appended to that block, laid from where it ends on. A pass that copies a
 // function says the same of the callee's instructions and blocks, and carryLocals moves each anchor it copies (move).
+//
+// Entries at one offset of a block take effect in the order of the list. An instruction that goes, and a block laid at the
+// end of another, can bring to one offset entries that were at several, so apply leaves the anchored entries of the list in
+// the order of the code they were at (inCodeOrder).
 export type AnchorMoves
 	var oldFirst as Array with Count
 	var laidAs as Array with Count
@@ -303,9 +372,18 @@ export type AnchorMoves
 	var toBlock as Array with Count
 	var toOffset as Array with Count
 	var entries as Count
+	// rankBase is, by old block the pass closed or laid, the rank in the order of the code of its first place, the ranks of
+	// the places closed so far being those up to ranks; lastRank, by new block, is the last one that apply met there.
+	var rankBase as Array with Count
+	var ranks as Count
+	var lastRank as Array with Count
+	var movedAt as Array with Count
+	var keys as Array with Count
+	var order as Array with Count
+	var taken as Array with bool
 
 	export static function new() returns AnchorMoves
-		return AnchorMoves{oldFirst: Array.create(0), laidAs: Array.create(0), firstPlace: Array.create(0), toBlock: Array.create(0), toOffset: Array.create(0), entries: 0}
+		return AnchorMoves{oldFirst: Array.create(0), laidAs: Array.create(0), firstPlace: Array.create(0), toBlock: Array.create(0), toOffset: Array.create(0), entries: 0, rankBase: Array.create(0), ranks: 0, lastRank: Array.create(0), movedAt: Array.create(0), keys: Array.create(0), order: Array.create(0), taken: Array.create(0)}
 	end 'new'
 
 	// begin readies the moves of f's blocks and debug entries as they are, each place unreached.
@@ -328,6 +406,8 @@ export type AnchorMoves
 			toBlock.push(noAnchor)
 			toOffset.push(0)
 		end 'places'
+		table.resetCounts(rankBase, n: f.blocks.count())
+		ranks = 0
 	end 'begin'
 
 	// reach says that what the pass lays for the instruction at offset of the old block b starts at offset to of block.
@@ -347,11 +427,18 @@ export type AnchorMoves
 	export function close(mutates self, b Count, block Count, to Count)
 		table.setItemAt(toBlock, at: self.endPlace(b), value: block)
 		table.setItemAt(toOffset, at: self.endPlace(b), value: to)
+		self.rank(b)
 	end 'close'
+
+	function rank(mutates self, b Count)
+		table.setItemAt(rankBase, at: b, value: ranks)
+		ranks = try ranks + (self.endPlace(b) - table.itemAt(firstPlace, at: b)) + 1 otherwise panic("ir: places past memory")
+	end 'rank'
 
 	// lay says that b, a block the pass added, is laid as block, with what it holds in its order.
 	export function lay(mutates self, b Count, block Count)
 		table.setItemAt(laidAs, at: b, value: block)
+		self.rank(b)
 	end 'lay'
 
 	// apply moves the anchors of the entries begin saw.
@@ -363,11 +450,45 @@ export type AnchorMoves
 				if table.itemAt(toBlock, at: place) != noAnchor then panic("ir: a pass reaches an instruction of b{b} and never closes it")
 			end 'unclosed'
 		end 'blocks'
+		lastRank.clear()
+		movedAt.clear()
+		keys.clear()
+		var inOrder = true
 		for i in 0 upto entries 'entries'
 			if i >= f.debug.count() then panic("ir: an anchor past the debug list")
-			if f.debugAt(i).anchored() then self.move(f.debug.get(i))
+			if not f.debugAt(i).anchored() or f.debugAt(i).block == noAnchor then continue 'entries'
+			let rank = try table.itemAt(rankBase, at: f.debugAt(i).block) + f.debugAt(i).offset otherwise panic("ir: an anchor past memory")
+			self.move(f.debug.get(i))
+			let block = f.debugAt(i).block
+			if block == noAnchor then continue 'entries'
+			while lastRank.count() <= block 'grow'
+				lastRank.push(0)
+			end 'grow'
+			if rank < table.itemAt(lastRank, at: block) then inOrder = false
+			table.setItemAt(lastRank, at: block, value: rank)
+			movedAt.push(i)
+			keys.push(try rank * entries + i otherwise panic("ir: more entries than memory"))
 		end 'entries'
+		if not inOrder then self.inCodeOrder(f)
 	end 'apply'
+
+	// inCodeOrder puts the entries apply moved in the order of their ranks, those of one rank as they were, at the places of
+	// the list they were at.
+	function inCodeOrder(mutates self, mutates f IrFunction)
+		order.clear()
+		for i in 0 upto f.debug.count() 'stay'
+			order.push(i)
+		end 'stay'
+		keys.sort()
+		for k in 0 upto movedAt.count() 'moved'
+			table.setItemAt(order, at: table.itemAt(movedAt, at: k), value: try table.itemAt(keys, at: k) mod entries otherwise panic("ir: an entry of a list of none"))
+		end 'moved'
+		table.arrange(f.debug, source: order, taken: taken)
+		f.edgeEntries.clear()
+		for i in 0 upto f.debug.count() 'onEdges'
+			if f.debugAt(i).edge != noAnchor then f.edgeEntries.push(i)
+		end 'onEdges'
+	end 'inCodeOrder'
 
 	// move gives entry, anchored at a place of the function begin saw, the place the pass laid that one at.
 	export function move(mutates self, mutates entry DebugEntry)
@@ -379,7 +500,12 @@ export type AnchorMoves
 		end 'whole'
 		let place = try table.itemAt(firstPlace, at: b) + entry.offset otherwise panic("ir: an anchor past memory")
 		let last = self.endPlace(b)
-		if place > last then panic("ir: an anchor past the end of b{b}")
+		if place > last 'appended'
+			let past = place - last
+			entry.block = table.itemAt(toBlock, at: last)
+			entry.offset = try table.itemAt(toOffset, at: last) + past otherwise panic("ir: an anchor past memory")
+			return
+		end 'appended'
 		var reached = place if table.itemAt(toBlock, at: last) != noAnchor else last
 		while reached < last and table.itemAt(toBlock, at: reached) == noAnchor 'unreached'
 			reached = table.successor(reached)
@@ -410,9 +536,15 @@ export type PastAnchors
 	var head as Array with Count
 	var tail as Array with Count
 	var next as Array with Count
+	// The scratch of inForceAcross and joinAt: a block's entries, the ends of scopes among them, and, by binding, the mark of
+	// the last walk that marked it.
+	var listed as Array with Count
+	var scopesEnded as Array with Count
+	var stamps as Array with Count
+	var mark as Count
 
 	export static function new() returns PastAnchors
-		return PastAnchors{head: Array.create(0), tail: Array.create(0), next: Array.create(0)}
+		return PastAnchors{head: Array.create(0), tail: Array.create(0), next: Array.create(0), listed: Array.create(0), scopesEnded: Array.create(0), stamps: Array.create(0), mark: 0}
 	end 'new'
 
 	// begin indexes the anchored entries f's debug list has.
@@ -456,13 +588,68 @@ export type PastAnchors
 
 	// entriesIn gives out the entries anchored in block b when begin indexed f, and those carried into it since, in their order.
 	export function entriesIn(b Count, mutates out Array with Count)
-		out.clear()
-		var i = self.firstIn(b)
-		while i != noDefinition 'entries'
-			out.push(i)
-			i = table.itemAt(next, at: i)
-		end 'entries'
+		listChain(next, first: self.firstIn(b), out: out)
 	end 'entriesIn'
+
+	// inForceAcross gives out the entries anchored in block b whose definitions their bindings hold once the edge in slot slot
+	// of its terminator is taken.
+	export function inForceAcross(mutates self, f IrFunction, b Count, slot Count, mutates out Array with Count)
+		listChain(next, first: self.firstIn(b), out: listed)
+		out.clear()
+		scopesEnded.clear()
+		mark = table.successor(mark)
+		for onEdge in [true, false] 'parts'
+			for back in 1 to listed.count() 'backwards'
+				let i = table.itemAt(listed, at: try listed.count() - back otherwise panic("ir: an entry before the first"))
+				if f.debugAt(i).edge != (slot if onEdge else noAnchor) then continue 'backwards'
+				if f.debugAt(i).endsScopes() 'scopes'
+					scopesEnded.push(i)
+					continue 'backwards'
+				end 'scopes'
+				if self.marked(f.debugAt(i).binding) then continue 'backwards'
+				self.markBinding(f.debugAt(i).binding)
+				if f.debugAt(i).kind == DebugKind.debugValue and not endedBy(f, ends: scopesEnded, binding: f.debugAt(i).binding) then out.push(i)
+			end 'backwards'
+		end 'parts'
+	end 'inForceAcross'
+
+	// joinAt defines the binding of each entry of inForce, which every edge into block enters holding what it passes for the
+	// parameter of block at the entry's place in params, to that parameter from block's start; an entry with no register there
+	// is passed over, and so is one whose binding block itself defines or ends at its start.
+	export function joinAt(mutates self, mutates f IrFunction, inForce Array with Count, params RegList, block Count)
+		listChain(next, first: self.firstIn(block), out: listed)
+		scopesEnded.clear()
+		mark = table.successor(mark)
+		for n in 0 upto listed.count() 'opening'
+			let i = table.itemAt(listed, at: n)
+			if f.debugAt(i).offset != 0 or f.debugAt(i).edge != noAnchor then continue 'opening'
+			if f.debugAt(i).endsScopes() 'scopes'
+				scopesEnded.push(i)
+			end 'scopes' else 'binding'
+				self.markBinding(f.debugAt(i).binding)
+			end 'binding'
+		end 'opening'
+		for j in 0 upto inForce.count() 'joined'
+			let binding = f.debugAt(inForce.get(j)).binding
+			let param = try params.get(j) otherwise panic("ir: an entry in force with no register beside it")
+			if param == noReg or self.marked(binding) or endedBy(f, ends: scopesEnded, binding: binding) then continue 'joined'
+			var joined = DebugEntry.value(binding, reg: param, block: block, offset: 0)
+			joined.joined = true
+			f.debug.push(joined)
+			self.index(f, i: table.predecessor(f.debug.count()))
+		end 'joined'
+	end 'joinAt'
+
+	function marked(binding Count) returns bool
+		return binding < stamps.count() and table.itemAt(stamps, at: binding) == mark
+	end 'marked'
+
+	function markBinding(mutates self, binding Count)
+		while stamps.count() <= binding 'grow'
+			stamps.push(0)
+		end 'grow'
+		table.setItemAt(stamps, at: binding, value: mark)
+	end 'markBinding'
 
 	function firstIn(b Count) returns Count
 		return table.itemAt(head, at: b) if b < head.count() else noDefinition
@@ -474,7 +661,7 @@ export type PastAnchors
 	// since the slot is where the binding lives on every path.
 	export function carry(mutates self, mutates f IrFunction, i Count, block Count, offset Count, edge Count, exact bool, reg Reg)
 		let binding = f.debugAt(i).binding
-		var carried = DebugEntry.scopeEnd(binding, block: block, offset: offset)
+		var carried = DebugEntry.valueEnd(binding, block: block, offset: offset)
 		if f.debugAt(i).endsScopes() 'scopes'
 			carried = DebugEntry.scopesEnd(f.debugAt(i).depth, block: block, offset: offset)
 			carried.body = f.debugAt(i).body
@@ -485,6 +672,24 @@ export type PastAnchors
 		self.index(f, i: table.predecessor(f.debug.count()))
 	end 'carry'
 end 'PastAnchors'
+
+// listChain gives out the entries that next chains from first on.
+function listChain(next Array with Count, first Count, mutates out Array with Count)
+	out.clear()
+	var i = first
+	while i != noDefinition 'entries'
+		out.push(i)
+		i = table.itemAt(next, at: i)
+	end 'entries'
+end 'listChain'
+
+// endedBy is whether one of ends, ends of scopes, ends binding.
+function endedBy(f IrFunction, ends Array with Count, binding Count) returns bool
+	for i in ends 'ends'
+		if f.debugAt(i).endsScopeOf(f.debugAt(binding)) then return true
+	end 'ends'
+	return false
+end 'endedBy'
 
 // TermEdges is how a new terminator's edges stand to the old one's: edge for edge in the same slots (moved, or with other
 // arguments), or new edges, which the old ones become by the block they enter.
@@ -532,7 +737,7 @@ export function remapEdges(mutates f IrFunction, b Count, old Term, new Term)
 		end 'gone' else if into < was 'merged'
 			// The edge now also takes paths that never took the old one: what it defined is known on none of them.
 			if f.debugAt(i).kind == DebugKind.debugValue and f.debugAt(i).reg != noReg 'unknown'
-				let ended = DebugEntry.scopeEnd(f.debugAt(i).binding, block: b, offset: f.debugAt(i).offset)
+				let ended = DebugEntry.valueEnd(f.debugAt(i).binding, block: b, offset: f.debugAt(i).offset)
 				f.debug.set(i, value: ended)
 			end 'unknown'
 			f.debug.get(i).edge = slotEntering(after, target: target, rank: 0) if after.out.count() > 1 else noAnchor
