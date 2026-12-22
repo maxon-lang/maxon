@@ -514,6 +514,10 @@ the verdict it gives one, is CI's:
 | a deleted case of any other kind; any other path | no case |
 | besides: a `.maxon` file outside `tests/` and `stdlib/`, a deleted one too | the files of tests of its own directory but the manual ones (`test files`), as a package's tests are run for a change of it; a directory with none adds nothing. `maxon-bin/driver/releases_gen.maxon`, which holds the text of the release notes alone, runs `maxon-bin/driver/releases.maxtest`, which reads it, in their place |
 
+The focused gate stops at the first step that fails, so it runs the quick steps first: the steps before the suites, the suites' steps but the
+long ones, the case steps, with `wasm cases` first, then the long steps (`longSteps` in `tools/gate/check/focused.maxon`: `real git tests`,
+`driver tasks`, `examples and benchmarks`, `lint support files`, `compile grows linearly` and `debug info`), and `compiler reproduces itself` last.
+
 Each case step runs its cases in one run however many there are (`test files` in one for each directory, and a run of the corpus split
 only where its paths would pass a command line's length on Windows): `corpus cases` is `corpus <cases> --verify-ir` on the host, then
 `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule), a program or project that lists the host in

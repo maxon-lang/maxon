@@ -251,7 +251,7 @@ function ruleOf(c Candidate) returns Rule
 	// The landing, its git and its lock, run on repositories of their own, with what a rebase merges by tool (the rows of the tables),
 	// the regeneration after one (gate generate and the build of tools/gen/) and the record of the focused gates that --gated reads. A
 	// test file is a case of its own.
-	if name == "real git tests" then return Rule.when(Trigger.within("the sources of tools/gate/land/, main.maxon, programs/, rows/, passedrows/, selftime/, check/record.maxon", prefixes: "tools/gate/land/ tools/gate/main.maxon tools/gate/programs/ tools/gate/rows/ tools/gate/passedrows/ tools/gate/selftime/ tools/gate/check/record.maxon", suffixes: programExtension))
+	if name == suites.realGitStep then return Rule.when(Trigger.within("the sources of tools/gate/land/, main.maxon, programs/, rows/, passedrows/, selftime/, check/record.maxon", prefixes: "tools/gate/land/ tools/gate/main.maxon tools/gate/programs/ tools/gate/rows/ tools/gate/passedrows/ tools/gate/selftime/ tools/gate/check/record.maxon", suffixes: programExtension))
 	if name == "generators' tests" then return Rule.when(generatorChange())
 	// The step runs the tests of each module that a changed path names (Focused.make).
 	if name == suites.libraryTestsStep then return Rule.when(Trigger.of("the modules of stdlib/ that hold files of tests", kind: Match.testedLibraryModule))
@@ -286,11 +286,19 @@ function ruleOf(c Candidate) returns Rule
 	// change of the compiler, its runtime or its library is held by the chain, which builds them as the task `build` does.
 	if name == suites.driverTasksStep then return Rule.when(Trigger.of("a driver file the repository ships", kind: Match.driverFile).plus(Trigger.under("tools/gate.ps1 tools/gate.sh tools/scripts/ tools/gate/ vscode-extension/")))
 	if name == suites.samplesStep then return Rule.documentCheck(Trigger.of("a document of {sampleDocumentsPrefix}", kind: Match.sampleDocument))
-	if name == "debug info" then return Rule.when(Trigger.of("its programs or its step", kind: Match.classedAs(PathKind.debugInfo)))
+	if name == debugInfoStep then return Rule.when(Trigger.of("its programs or its step", kind: Match.classedAs(PathKind.debugInfo)))
 	// The curves' tables are computed by the library's curve code, which is all the generation reads besides the gate's own.
 	if name == curveTablesStep then return Rule.when(Trigger.under("stdlib/crypto/ tools/gate/library/"))
 	return Rule.none
 end 'ruleOf'
+
+let debugInfoStep = "debug info"
+
+// longSteps are the suites' steps that take from half a minute to minutes. The focused gate, which stops at the first failure, runs
+// them last, so that a change finds out in seconds what a quick step refuses.
+function longSteps() returns StringArray
+	return [suites.realGitStep.clone(), suites.driverTasksStep.clone(), suites.examplesStep.clone(), suites.lintSupportFilesStep.clone(), suites.growthStep.clone(), debugInfoStep.clone()]
+end 'longSteps'
 
 // Doing is what a step of the focused gate does: a step of `gate check`, a step of the suites, or a case step.
 union Doing
@@ -365,18 +373,26 @@ export type Focused
 	end 'make'
 
 	// candidates are every step of the gate, in the order the focused gate runs them: the steps of `gate check` before the
-	// suites, the suites' steps, the case steps, then the proof that the compiler reproduces itself.
+	// suites, the suites' steps but the long ones, the case steps, the long steps, then the proof that the compiler reproduces itself.
 	function candidates() returns Candidates
 		var all = Candidates.create(0)
 		for s in before() 'before'
 			all.push(Candidate.make(s.name, doing: Doing.gate(s.work.clone())))
 		end 'before'
+		let long = longSteps()
+		var last = Candidates.create(0)
 		for s in suite.steps() 'suite'
-			all.push(Candidate.make(s.name, doing: Doing.suite(s.clone())))
+			let candidate = Candidate.make(s.name, doing: Doing.suite(s.clone()))
+			if long.contains(s.name) 'long'
+				last.push(candidate)
+			end 'long' else 'quick'
+				all.push(candidate)
+			end 'quick'
 		end 'suite'
 		for c in CaseStep.allCases 'cases'
 			all.push(Candidate.make(c.name(), doing: Doing.cases(c)))
 		end 'cases'
+		all.append(last)
 		let chain = chainStep()
 		all.push(Candidate.make(chain.name, doing: Doing.gate(chain.work.clone())))
 		return all

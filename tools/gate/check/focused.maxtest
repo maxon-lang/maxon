@@ -65,7 +65,7 @@ function expectCases(changed String, host String, want String)
 	if got != want then panic("{changed} on {host} selected \"{got}\", want \"{want}\"")
 end 'expectCases'
 
-let coreSteps = "compiler through C1, layout, single-line ifs, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases"
+let coreSteps = "compiler through C1, layout, single-line ifs, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets"
 
 // Every rule names a step of the gate: a step that is renamed does not leave its rule behind to match nothing.
 test 'every rule names a step'
@@ -82,6 +82,29 @@ test 'every rule names a step'
 	end 'named'
 end 'every rule names a step'
 
+// A quick step that fails after a long one costs a landing the long one's minutes.
+test 'the long steps run after every other step but the chain'
+	let candidates = focusedOn("README.md").candidates()
+	var names = StringArray.create(0)
+	for c in candidates 'candidates'
+		names.push(c.name.clone())
+	end 'candidates'
+	let long = longSteps()
+	for name in long 'long'
+		if not names.contains(name) then panic("no step {name}")
+	end 'long'
+	var tail = StringArray.create(0)
+	for (i, name) in names.enumerated() 'tail'
+		if i + long.count() + 1 >= names.count() then tail.push(name.clone())
+	end 'tail'
+	for (i, name) in tail.enumerated() 'order'
+		let isChain = i + 1 == tail.count()
+		if isChain and name != chainStep().name or not isChain and not long.contains(name) then panic("the last steps are {tail.joined(separator: ", ")}")
+	end 'order'
+	let got = chosen("tools/gate/land/land.maxon").joined(separator: ", ")
+	if not got.endsWith("spec cases, other targets, real git tests, driver tasks") then panic("a change of the landing chose {got}")
+end 'the long steps run after every other step but the chain'
+
 // The steps that a landing always runs are there whatever changed, and in the order of the gate.
 test 'the focused gate always runs the build, the layout and the case steps'
 	let got = chosen("CONTRIBUTING.md").joined(separator: ", ")
@@ -93,7 +116,7 @@ end 'the focused gate always runs the build, the layout and the case steps'
 test 'a change of the compiler, its runtime or its library selects no case of the corpus'
 	expectCases("maxon-bin/ir/ops.tsv runtime/textops.maxon runtime/no-such-file.maxon stdlib/bytes/bytes.maxon stdlib/no-such-module/a.maxon stdlib/net/tls/no-such.maxtest stdlib/README.md stdlib/files.txt maxon-bin/AGENTS.md", host: "x64-windows", want: "")
 	let got = chosen("maxon-bin/check/access.maxon").joined(separator: ", ")
-	if got != "compiler through C1, lint maxon-bin, layout, single-line ifs, duplication ledger, site pages, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases, compiler reproduces itself" then panic("a change of the checker chose {got}")
+	if got != "compiler through C1, lint maxon-bin, layout, single-line ifs, duplication ledger, site pages, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a change of the checker chose {got}")
 end 'a change of the compiler, its runtime or its library selects no case of the corpus'
 
 // libraryCompiles are the steps that carry the library through code generation, one for each target of the table, in its order.
@@ -570,7 +593,7 @@ let releaseNote = "RELEASE_NOTES.md maxon-bin/driver/releases_gen.maxon"
 // Each side's tests ran on its own copy of the notes, so a rebase whose sides share them checks the merged ones: the generators
 // hold their text, the checks of documents read them, and the one file of tests that reads the text runs.
 test 'a rebase that both sides add a release note in checks the notes and runs the one file of tests that reads them'
-	expectDocumentation(releaseNote, words: "overlap: {releaseNote.replace(" ", with: ", ")}; a generator change: {releaseNote.replace(" ", with: ", ")}", steps: "compiler through C1, generators, layout, single-line ifs, site pages, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases")
+	expectDocumentation(releaseNote, words: "overlap: {releaseNote.replace(" ", with: ", ")}; a generator change: {releaseNote.replace(" ", with: ", ")}", steps: "compiler through C1, generators, layout, single-line ifs, site pages, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets")
 	let cases = casesRebased(sharedRebase(releaseNote))
 	if cases != "test maxon-bin/driver/releases.maxtest" then panic("a rebase of a release note runs {cases}")
 	if not testFilesBeside("maxon-bin/driver").contains(cases) then panic("there is no {cases}")
@@ -580,7 +603,7 @@ test 'a branch that adds a release note runs the one file of tests that reads it
 	let cases = casesOf(releaseNote, host: "x64-windows")
 	if cases != "test maxon-bin/driver/releases.maxtest" then panic("a release note runs {cases}")
 	let steps = chosen(releaseNote).joined(separator: ", ")
-	if steps != "compiler through C1, generators, lint maxon-bin, generators' tests, layout, single-line ifs, duplication ledger, site pages, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases, compiler reproduces itself" then panic("a release note chose {steps}")
+	if steps != "compiler through C1, generators, lint maxon-bin, generators' tests, layout, single-line ifs, duplication ledger, site pages, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a release note chose {steps}")
 end 'a branch that adds a release note runs the one file of tests that reads it beside the steps of a generator change'
 
 test 'a source that both sides change beside the text of the release notes runs the files of tests of its directory'
@@ -607,8 +630,8 @@ end 'a generated file that is not the text of the release notes is a source to a
 
 test 'a rebase that both sides change documents in runs no test'
 	let rules = "docs/WRITING_MAXON_CODE.md"
-	expectDocumentation(rules, words: "overlap: {rules}; a generator change: {rules}", steps: "compiler through C1, generators, layout, samples, single-line ifs, site pages, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases")
-	expectDocumentation("docs/COMPILER.md tools/gate/README.md", words: "overlap: docs/COMPILER.md, tools/gate/README.md", steps: "compiler through C1, layout, samples, single-line ifs, site pages, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases")
+	expectDocumentation(rules, words: "overlap: {rules}; a generator change: {rules}", steps: "compiler through C1, generators, layout, samples, single-line ifs, site pages, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets")
+	expectDocumentation("docs/COMPILER.md tools/gate/README.md", words: "overlap: docs/COMPILER.md, tools/gate/README.md", steps: "compiler through C1, layout, samples, single-line ifs, site pages, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets")
 	for shared in [rules, "docs/COMPILER.md"] 'unread'
 		let cases = casesRebased(sharedRebase(shared))
 		if cases != "" then panic("a rebase of {shared} runs {cases}")
@@ -629,7 +652,7 @@ test 'the focused gate on a rebased tip runs over the paths its rebase calls for
 	let disjoint = chosenRebased(rebasedPaths(repositoryRoot, own: changedOf("maxon-bin/check/access.maxon tools/gate/check/check.maxon"), over: changedOf("runtime/sched.maxon stdlib/bytes/bytes.maxon"), resolved: StringArray.create(0)))
 	if disjoint != coreSteps then panic("a disjoint rebase chose {disjoint}")
 	let generators = chosenRebased(rebasedPaths(repositoryRoot, own: changedOf("maxon-bin/check/access.maxon"), over: changedOf("maxon-bin/diag/codes.tsv"), resolved: StringArray.create(0)))
-	if generators != "compiler through C1, generators, layout, single-line ifs, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases" then panic("a rebase over a generator's input chose {generators}")
+	if generators != "compiler through C1, generators, layout, single-line ifs, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets" then panic("a rebase over a generator's input chose {generators}")
 	let overlap = chosenRebased(rebasedPaths(repositoryRoot, own: changedOf("tools/gate/check/check.maxon docs/COMPILER.md"), over: changedOf("tools/gate/check/check.maxon"), resolved: StringArray.create(0)))
 	if not overlap.contains("lint tools/gate") or overlap.contains(suites.samplesStep) then panic("a rebase that both sides change in the gate chose {overlap}")
 end 'the focused gate on a rebased tip runs over the paths its rebase calls for'
