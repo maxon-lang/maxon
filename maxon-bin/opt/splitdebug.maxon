@@ -86,15 +86,16 @@ type SplitDebug
 	var lastClass as Array with Count
 	var touched as Array with Count
 	var work as Array with Count
-	// Reused across setup phases: findAffected (CSR keys, sorted part order), mintPieces (offsets), prepareFunction (last slot block per class), computeClassBarriers (part read/write state), indexEvents (CSR keys).
+	// Reused across setup phases: findAffected (CSR keys, sorted part order), mintPieces (offsets), prepareFunction (last slot block per class), computeClassBarriers (part read/write state), indexEvents (CSR keys), rewriteEvents (the anchored events in their order).
 	var scratchKeys as Array with Count
-	// Reused across setup phases: findAffected (CSR targets, part classes), prepareFunction (classSlotBlocks keys), computeClassBarriers (written part counts per class), indexEvents (defBlocksByAff keys).
+	// Reused across setup phases: findAffected (CSR targets, part classes), prepareFunction (classSlotBlocks keys), computeClassBarriers (written part counts per class), indexEvents (defBlocksByAff keys), rewriteEvents (their places).
 	var scratchVals as Array with Count
 	// Block-index CSR targets in prepareFunction (classSlotBlocks) and indexEvents (defBlocksByAff).
 	var csrBlocks as Array with Count
+	var arranged as Array with bool
 
 	static function new() returns SplitDebug
-		return SplitDebug{classCount: 0, regClass: Array.create(0), partClass: Array.create(0), partOffset: Array.create(0), partSlot: Array.create(0), slotToPart: Array.create(0), sortedPartOff: Array.create(0), sortedPartSlot: Array.create(0), partsByClass: table.Csr.new(), affectedIdx: Array.create(0), affected: Array.create(0), classesByAff: table.Csr.new(), affPieceStart: Array.create(0), pieceOff: Array.create(0), pieceBind: Array.create(0), blockSlotStart: Array.create(0), slotOpInstr: Array.create(0), classDefBlock: Array.create(0), classBarrier: Array.create(0), classSlotBlocks: table.Csr.new(), blockMinScopeDepth: Array.create(0), blockMinEdgeScopeDepth: Array.create(0), scopeEvEntry: Array.create(0), scopesByBlock: table.Csr.new(), edgeScopeEntry: Array.create(0), edgeScopesByBlock: table.Csr.new(), affEvEntry: Array.create(0), nonEdgeByAff: table.Csr.new(), affEdgeEvEntry: Array.create(0), edgeByAff: table.Csr.new(), defBlocksByAff: table.Csr.new(), gen: 0, classGen: 0, stamp: Array.create(0), activeStamp: Array.create(0), classActiveStamp: Array.create(0), seenClassStamp: Array.create(0), affBlkStamp: Array.create(0), affBlkStart: Array.create(0), affBlkEnd: Array.create(0), affEdgeStamp: Array.create(0), affEdgeStart: Array.create(0), affEdgeEnd: Array.create(0), inClass: Array.create(0), inWork: Array.create(0), goodPreds: Array.create(0), lastClass: Array.create(0), touched: Array.create(0), work: Array.create(0), scratchKeys: Array.create(0), scratchVals: Array.create(0), csrBlocks: Array.create(0)}
+		return SplitDebug{classCount: 0, regClass: Array.create(0), partClass: Array.create(0), partOffset: Array.create(0), partSlot: Array.create(0), slotToPart: Array.create(0), sortedPartOff: Array.create(0), sortedPartSlot: Array.create(0), partsByClass: table.Csr.new(), affectedIdx: Array.create(0), affected: Array.create(0), classesByAff: table.Csr.new(), affPieceStart: Array.create(0), pieceOff: Array.create(0), pieceBind: Array.create(0), blockSlotStart: Array.create(0), slotOpInstr: Array.create(0), classDefBlock: Array.create(0), classBarrier: Array.create(0), classSlotBlocks: table.Csr.new(), blockMinScopeDepth: Array.create(0), blockMinEdgeScopeDepth: Array.create(0), scopeEvEntry: Array.create(0), scopesByBlock: table.Csr.new(), edgeScopeEntry: Array.create(0), edgeScopesByBlock: table.Csr.new(), affEvEntry: Array.create(0), nonEdgeByAff: table.Csr.new(), affEdgeEvEntry: Array.create(0), edgeByAff: table.Csr.new(), defBlocksByAff: table.Csr.new(), gen: 0, classGen: 0, stamp: Array.create(0), activeStamp: Array.create(0), classActiveStamp: Array.create(0), seenClassStamp: Array.create(0), affBlkStamp: Array.create(0), affBlkStart: Array.create(0), affBlkEnd: Array.create(0), affEdgeStamp: Array.create(0), affEdgeStart: Array.create(0), affEdgeEnd: Array.create(0), inClass: Array.create(0), inWork: Array.create(0), goodPreds: Array.create(0), lastClass: Array.create(0), touched: Array.create(0), work: Array.create(0), scratchKeys: Array.create(0), scratchVals: Array.create(0), csrBlocks: Array.create(0), arranged: Array.create(0)}
 	end 'new'
 
 	function begin(mutates self, f ir.IrFunction, classes Count)
@@ -132,6 +133,7 @@ type SplitDebug
 		let origCount = f.debug.count()
 		if not self.findAffected(f, origCount: origCount) then return
 		self.mintPieces(f)
+		let slotEvents = f.debug.count()
 		if f.blocks.count() > 0 'analyze'
 			self.prepareFunction(f, flow: ssa.analysis.flow)
 			self.indexEvents(f, flow: ssa.analysis.flow, origCount: origCount)
@@ -139,7 +141,7 @@ type SplitDebug
 				self.analyzeAndEmit(f, ssa: ssa, a: a)
 			end 'bindings'
 		end 'analyze'
-		self.rewriteEvents(f, origCount: origCount)
+		self.rewriteEvents(f, origCount: origCount, slotEvents: slotEvents)
 	end 'record'
 
 	function findAffected(mutates self, mutates f ir.IrFunction, origCount Count) returns bool
@@ -153,7 +155,7 @@ type SplitDebug
 			let b = f.debugAt(i).binding
 			// An already-split piece holds a pointer field rather than an inline aggregate, so end it instead of nesting pieces.
 			if f.debugAt(b).piece != ir.noPiece or f.debugAt(i).block == ir.noAnchor 'drop'
-				endDebugValue(f, i: i)
+				ir.endValue(f, i: i)
 				continue 'scan'
 			end 'drop'
 			if table.itemAt(affectedIdx, at: b) == noAffected 'first'
@@ -722,9 +724,18 @@ type SplitDebug
 	end 'edgeHasRelevantEvent'
 
 	// Rewriting original events after slot-transition emission ensures an event at (b, k + 1) overrides an opStoreSlot at k.
-	function rewriteEvents(mutates self, mutates f ir.IrFunction, origCount Count)
+	// What was appended is then moved to where it takes effect among the events of its place (ir.AnchorMoves): the slots',
+	// from slotEvents on, follow the instruction that writes a slot, so they come before whatever else happens there, the
+	// end of a scope among it, and a piece's made from an original event takes effect where that one did.
+	function rewriteEvents(mutates self, mutates f ir.IrFunction, origCount Count, slotEvents Count)
+		scratchKeys.clear()
+		for i in slotEvents upto f.debug.count() 'slots'
+			scratchKeys.push(i)
+		end 'slots'
 		for i in 0 upto origCount 'entries'
-			if not f.debugAt(i).anchored() or f.debugAt(i).endsScopes() then continue 'entries'
+			if not f.debugAt(i).anchored() then continue 'entries'
+			scratchKeys.push(i)
+			if f.debugAt(i).endsScopes() then continue 'entries'
 			let a = table.itemAt(affectedIdx, at: f.debugAt(i).binding)
 			if a == noAffected then continue 'entries'
 			let blk = f.debugAt(i).block
@@ -732,8 +743,9 @@ type SplitDebug
 			let off = f.debugAt(i).offset
 			let edge = f.debugAt(i).edge
 			let c = self.promotedClassAt(f, i: i)
+			let made = f.debug.count()
 			if c != noSplitClass 'promoted'
-				endDebugValue(f, i: i)
+				ir.endValue(f, i: i)
 				for k in table.itemAt(affPieceStart, at: a) upto table.itemAt(affPieceStart, at: table.successor(a)) 'pieces'
 					let pb = table.itemAt(pieceBind, at: k)
 					let s = self.slotFor(c, offset: table.itemAt(pieceOff, at: k))
@@ -748,7 +760,19 @@ type SplitDebug
 					emitSplitEnd(f, binding: table.itemAt(pieceBind, at: k), block: blk, offset: off, edge: edge)
 				end 'pieces'
 			end 'other'
+			for k in made upto f.debug.count() 'made'
+				scratchKeys.push(k)
+			end 'made'
 		end 'entries'
+		// A binding is named by its place in the list, so the anchored entries alone trade places.
+		table.fillPlaces(scratchVals, n: f.debug.count())
+		var next = 0 as Count
+		for i in 0 upto f.debug.count() 'places'
+			if not f.debugAt(i).anchored() then continue 'places'
+			table.setItemAt(scratchVals, at: i, value: table.itemAt(scratchKeys, at: next))
+			next = table.successor(next)
+		end 'places'
+		ir.arrangeDebug(f, source: scratchVals, taken: arranged)
 	end 'rewriteEvents'
 
 	function pieceFor(a Count, offset Count) returns Count
@@ -873,12 +897,6 @@ function splitAffEdgeOrder(f ir.IrFunction, a Count, b Count) returns Ordering
 	return table.countOrder(a, b: b)
 end 'splitAffEdgeOrder'
 
-function endDebugValue(mutates f ir.IrFunction, i Count)
-	var ended = ir.DebugEntry.scopeEnd(f.debugAt(i).binding, block: f.debugAt(i).block, offset: f.debugAt(i).offset)
-	ended.edge = f.debugAt(i).edge
-	try f.debug.set(i, value: ended) otherwise panic("opt: a debug entry past the list")
-end 'endDebugValue'
-
 function emitSplitValue(mutates f ir.IrFunction, binding Count, slot Count, block Count, offset Count, edge Count)
 	var dv = ir.DebugEntry.value(binding, reg: ir.noReg, block: block, offset: offset)
 	dv.slot = slot
@@ -887,7 +905,7 @@ function emitSplitValue(mutates f ir.IrFunction, binding Count, slot Count, bloc
 end 'emitSplitValue'
 
 function emitSplitEnd(mutates f ir.IrFunction, binding Count, block Count, offset Count, edge Count)
-	var de = ir.DebugEntry.scopeEnd(binding, block: block, offset: offset)
+	var de = ir.DebugEntry.valueEnd(binding, block: block, offset: offset)
 	de.edge = edge
 	ir.pushDebug(f, entry: de)
 end 'emitSplitEnd'

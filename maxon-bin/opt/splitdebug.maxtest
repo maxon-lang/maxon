@@ -20,10 +20,14 @@ function finishKept(mutates b ir.BpFn) returns ir.IrFunction
 	return f
 end 'finishKept'
 
+function finishReturning(mutates b ir.BpFn, block ir.BlockID, value ir.Reg) returns ir.IrFunction
+	b.b.terminate(block, t: ir.newRet(value))
+	return finishKept(b)
+end 'finishReturning'
+
 function finishReturningSum(mutates b ir.BpFn, join ir.BlockID, left ir.Reg, right ir.Reg) returns ir.IrFunction
 	let sum = b.bin(join, op: ir.BinOp.binAdd, left: left, right: right, fail: ir.noBlock)
-	b.b.terminate(join, t: ir.newRet(sum))
-	return finishKept(b)
+	return finishReturning(b, block: join, value: sum)
 end 'finishReturningSum'
 
 function addLocal(mutates f ir.IrFunction, consumes name String, ty ast.TypeID, body Count, reg ir.Reg, block Count, offset Count) returns Count
@@ -124,6 +128,13 @@ type NamedBox
 		b.b.f.types.push(ty)
 		return NamedBox{ty: ty, tyIdx: tyIdx, text: text, count: count, box: allocBox(b, blk: entry, bytes: 24, tyIdx: tyIdx)}
 	end 'make'
+
+	// filled is make with the values stored in the box's fields.
+	static function filled(mutates p ast.Project, mutates b ir.BpFn, number ir.Word) returns NamedBox
+		let made = NamedBox.make(p, b: b, number: number)
+		initAggregate(b, blk: ir.blockOf(0), obj: made.box, off0: 0, v0: made.text, off1: 16, v1: made.count)
+		return made
+	end 'filled'
 end 'NamedBox'
 
 function emitFieldAddr(mutates b ir.BpFn, blk ir.BlockID, obj ir.Reg, offset Count) returns ir.Reg
@@ -248,7 +259,7 @@ test 'BoxSlots split debug handles aliasing, field mutation, conditional join wa
 	let idA = addLocal(f, name: "a", ty: made.ty, body: ir.ownBody, reg: made.box, block: 0, offset: 6)
 	let idAlias = addLocal(f, name: "alias", ty: made.ty, body: ir.ownBody, reg: made.box, block: 0, offset: 6)
 	f.debug.push(ir.DebugEntry.value(idA, reg: box2, block: 2, offset: 7))
-	f.debug.push(ir.DebugEntry.scopeEnd(idAlias, block: 2, offset: 7))
+	f.debug.push(ir.DebugEntry.valueEnd(idAlias, block: 2, offset: 7))
 	runSplitAndVerify(f, p: p, isBox: true, label: "full box split")
 	let phi16 = expectSoleJoinParam(f, block: 2)
 	var a0 as Count
@@ -281,7 +292,10 @@ test 'FrameAreas split debug splits frame area words into pieces and watches joi
 	runSplitAndVerify(f, p: p, isBox: false, label: "FrameAreas split")
 	var t0 as Count
 	var t8 as Count
-	expectPieceValues(f, name: "tup", off0: 0, off1: 8, r0: c0, r1: c1, rMut: c2, rJoin: expectSoleJoinParam(f, block: 2), p0: t0, p1: t8)
+	let joinedWord = expectSoleJoinParam(f, block: 2)
+	expectPieceValues(f, name: "tup", off0: 0, off1: 8, r0: c0, r1: c1, rMut: c2, rJoin: joinedWord, p0: t0, p1: t8)
+	// The piece's definition at the parameter only names it, as a whole local's does.
+	expectEntries(f, binding: t8, block: 2, want: "joined %{joinedWord}@0;", label: "tup+8 in the join")
 	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: 0, reg: ir.noReg, block: 0, label: "whole tuple end")
 end 'FrameAreas split debug splits frame area words into pieces and watches joins'
 
@@ -514,3 +528,24 @@ test 'SplitDebug ignores unreachable predecessors alongside failTarget edges und
 	if not hasSplitWatch(ssa, block: 3, binding: p8) then panic("unreachable predecessor poisoned join watch for pt+8")
 	if not hasTransientSplitValue(f, binding: p8, block: 3) then panic("missing split transition for pt+8 store in join")
 end 'SplitDebug ignores unreachable predecessors alongside failTarget edges under Flow.buildOrder'
+
+// The events of a piece's slot happen right after the instruction that writes it, so before the end of a scope that
+// follows that instruction: at the place they share, the list has the end last, as the order they take effect.
+test 'a split piece s events precede the end of a scope that follows the store they come from'
+	var p = ir.irProject()
+	var b = keptBp(p)
+	let made = NamedBox.filled(p, b: b, number: 11)
+	var f = finishReturning(b, block: ir.blockOf(0), value: made.count)
+	_ = addLocal(f, name: "a", ty: made.ty, body: ir.ownBody, reg: made.box, block: 0, offset: 3)
+	f.debug.push(ir.DebugEntry.scopesEnd(0 as Count, block: 0, offset: f.blockAt(0).endAt))
+	runSplitAndVerify(f, p: p, isBox: true, label: "a scope end after the last store")
+	var ends = Option.none as Option with Count
+	for i in 0 upto f.debug.count() 'find'
+		if f.debugAt(i).endsScopes() then ends = Option.some(i)
+	end 'find'
+	let ended = ends.unwrap()
+	for i in table.successor(ended) upto f.debug.count() 'after'
+		let e = f.debugAt(i)
+		if e.anchored() and e.block == f.debugAt(ended).block and e.offset == f.debugAt(ended).offset then panic("entry {i}, of the binding {e.binding}, follows the end of the scopes at the place they share")
+	end 'after'
+end 'a split piece s events precede the end of a scope that follows the store they come from'

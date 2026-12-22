@@ -32,8 +32,10 @@ type CodeLines
 	var locals as DebugLocalList
 	var localFunctions as project.CountList
 	var types as DebugTypeMerge
-	// constWords are the units' constant words that the locals kept name, which a local's value then indexes.
-	var constWords as ConstWords
+	// constData are the pieces of the units' debugData that the locals kept name, one after another, which the value of a
+	// local that is inData is then an offset of. Each starts on a word boundary, as in its unit, so a tagged word's key
+	// keeps its place.
+	var constData as ByteArray
 	// globals are the globals of the runtime a debugger reads (ir.rtReadables) that the executable holds: each's name, where it
 	// is from the image's base, and its bytes.
 	var globalNames as ast.StringList
@@ -41,7 +43,7 @@ type CodeLines
 	var globalBytes as project.CountList
 
 	static function new(base Count, textRva Count, codeSize Count, consumes buildId ByteArray) returns CodeLines
-		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), rowContinues: Array.create(0), origins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0), types: DebugTypeMerge.new(), constWords: ConstWords.create(0), globalNames: ast.StringList.create(0), globalOffsets: project.CountList.create(0), globalBytes: project.CountList.create(0)}
+		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), rowContinues: Array.create(0), origins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0), types: DebugTypeMerge.new(), constData: ByteArray.create(0), globalNames: ast.StringList.create(0), globalOffsets: project.CountList.create(0), globalBytes: project.CountList.create(0)}
 	end 'new'
 
 	static function none() returns CodeLines
@@ -182,13 +184,14 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 				placed.stop = placedIn(at, offset: placed.stop, begin: begin)
 				placed.ty = lines.types.placeOf(u.debugTypes, at: placed.ty, merged: merged)
 				placed.body = body.unwrap()
-				if placed.words > 0 then placed.value = keptWords(lines, rebased: rebased, u: u, local: placed)
+				if placed.inData then placed.value = keptPiece(lines, rebased: rebased, u: u, local: placed)
 				lines.locals.push(placed)
 				lines.localFunctions.push(table.predecessor(lines.functions.count()))
 			end 'kept'
 			local = local + 1
 		end 'locals'
 	end 'sections'
+	pointConstants(lines, rebased: rebased, u: u)
 	for r in 0 upto u.lineOffsets.count() 'rows'
 		let s = containing(l.sectionStarts, offset: u.lineOffsets.get(r))
 		if s < sectionCount and l.liveCode.get(s) 'live'
@@ -200,22 +203,38 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 	end 'rows'
 end 'describeUnit'
 
-// keptWords is where the description holds the constant words of u that local names, which the first local of u that names
-// them copies there, as rebased then says for the rest.
-function keptWords(mutates lines CodeLines, mutates rebased table.IntMap with Count, u CodeUnit, local DebugLocal) returns mxdbg.MxdbgRecordFigure
-	let first = try local.value as Count otherwise panic("backend: a local's constant words before the unit's first")
-	var at = lines.constWords.count()
+// keptPiece is where the description holds what local names in u's debugData. The piece that holds it is copied there the
+// first time a local of u names it, to where rebased then says for the rest.
+function keptPiece(mutates lines CodeLines, mutates rebased table.IntMap with Count, u CodeUnit, local DebugLocal) returns mxdbg.MxdbgRecordFigure
+	let offset = try local.value as Count otherwise panic("backend: a local's constant data before the unit's first")
+	let (piece, start, stop) = u.debugData.pieceHolding(offset)
+	var at = lines.constData.count()
 	var slot as Count
-	if rebased.find(first, slot: slot) 'copied'
+	if rebased.find(piece, slot: slot) 'copied'
 		at = rebased.valueAt(slot)
 	end 'copied' else 'first'
-		for w in first upto try first + local.words otherwise panic("backend: constant words past memory") 'words'
-			lines.constWords.push(try u.debugConstWords.get(w) otherwise panic("backend: a local's constant words past the unit's"))
-		end 'words'
-		rebased.insert(first, value: at)
+		appendRange(lines.constData, src: u.debugData.bytes, begin: start, finish: stop)
+		rebased.insert(piece, value: at)
 	end 'first'
-	return try at as mxdbg.MxdbgRecordFigure otherwise panic("backend: constant words past a figure")
-end 'keptWords'
+	return figureOf(try at + (offset - start) otherwise panic("backend: constant data past memory"))
+end 'keptPiece'
+
+// pointConstants writes, in each piece of u's debugData that was copied to the description, each word that holds an
+// address as the constant address of where what it names now is (mxdbg.MxdbgConstantBase).
+function pointConstants(mutates lines CodeLines, rebased table.IntMap with Count, u CodeUnit)
+	for i in 0 upto u.debugData.pointers.count() 'pointers'
+		let pointer = u.debugData.pointers.get(i).clone()
+		let (piece, start, _) = u.debugData.pieceHolding(pointer.pos)
+		var slot as Count
+		if not rebased.find(piece, slot: slot) then continue 'pointers'
+		let moved = rebased.valueAt(slot)
+		let reaches = try moved + (pointer.target - start) otherwise panic("backend: constant data past memory")
+		pointer.checkAddendRoom(reaches)
+		let at = try moved + (pointer.pos - start) otherwise panic("backend: constant data past memory")
+		let address = try mxdbg.MxdbgConstantBase + reaches + pointer.addend otherwise panic("backend: a constant address past memory")
+		target.writeLittle(lines.constData, at: at, width: wordBytes, value: address)
+	end 'pointers'
+end 'pointConstants'
 
 // markSitesUp marks seen the inline site that a site field names and the sites its call is in, pushing each it marks to
 // marked, innermost first. It stops at a site already seen, since every site holding that one was marked with it.

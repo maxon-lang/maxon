@@ -1,0 +1,77 @@
+// constantsFunction is a function that keeps spans, of one block for each of sizes, which holds that many constants and
+// jumps to the next, the last returning.
+function constantsFunction(sizes project.CountList) returns IrFunction
+	var f = keptFunction(1)
+	for b in 0 upto sizes.count() 'blocks'
+		let first = f.instrs.count()
+		for _ in 0 upto sizes.get(b) 'instrs'
+			let constant = f.newReg(IrKind.kindScalar)
+			f.instrs.push(newConst(constant, value: 0))
+		end 'instrs'
+		let term = newRet(regOf(0)) if b + 1 == sizes.count() else newJump(blockOf(b + 1))
+		f.blocks.push(Block.make(first, endAt: f.instrs.count(), params: 0, paramCount: 0, term: term))
+	end 'blocks'
+	return f
+end 'constantsFunction'
+
+// listedDefinitions is what f's debug list says in the list's order: for each anchored entry its block and offset, and the
+// register it defines its binding to, or end.
+function listedDefinitions(f IrFunction) returns String
+	var text = ""
+	for i in 0 upto f.debug.count() 'entries'
+		let e = f.debugAt(i)
+		if not e.anchored() then continue 'entries'
+		let said = "%{e.reg}" if e.kind == DebugKind.debugValue else "end"
+		text = "{text}{said}@b{e.block}+{e.offset};"
+	end 'entries'
+	return text
+end 'listedDefinitions'
+
+function expectListed(f IrFunction, want String)
+	let got = listedDefinitions(f)
+	if got != want then panic("the debug list says '{got}', not '{want}'")
+end 'expectListed'
+
+// Removing an instruction brings the definitions before it and after it to one place, where they take effect in the order
+// of the list, which here is not the order of the code.
+test 'a pass that removes an instruction leaves the definitions it brings to one place in the order of the code'
+	var f = constantsFunction([2])
+	let x = declaredLocal(f, name: "x", slot: noBinding)
+	var onEdge = DebugEntry.valueEnd(x, block: 0, offset: 2)
+	onEdge.edge = 0
+	pushDebug(f, entry: onEdge)
+	holdIn(f, binding: x, r: regOf(1), block: 0, offset: 1)
+	holdIn(f, binding: x, r: regOf(0), block: 0, offset: 0)
+	holdIn(f, binding: x, r: regOf(2), block: 0, offset: 0)
+	var moves = AnchorMoves.new()
+	moves.begin(f)
+	moves.reach(0, offset: 1, block: 0, to: 0)
+	moves.close(0, block: 0, to: 1)
+	moves.apply(f)
+	expectListed(f, want: "%0@b0+0;%2@b0+0;%1@b0+0;end@b0+1;")
+	if f.edgeEntries.count() != 1 or f.debugAt(f.edgeEntries.get(0)).edge == noAnchor then panic("the list of the entries on an edge does not name the one that moved")
+end 'a pass that removes an instruction leaves the definitions it brings to one place in the order of the code'
+
+// secondAfterFirst lays the second of f's two blocks, of one instruction each, at the end of the first, as a pass that
+// absorbs a block does.
+function secondAfterFirst(mutates f IrFunction)
+	var moves = AnchorMoves.new()
+	moves.begin(f)
+	moves.reach(0, offset: 0, block: 0, to: 0)
+	moves.close(0, block: 0, to: 1)
+	moves.reach(1, offset: 0, block: 0, to: 1)
+	moves.close(1, block: 0, to: 2)
+	moves.apply(f)
+end 'secondAfterFirst'
+
+// Two definitions at one place of the block the second is laid at the end of take effect in the order of the code, and one a
+// pass anchored past the end of the second is as far past where that block ends once laid.
+test 'a block laid at the end of another leaves the definitions of both in the order of the code'
+	var f = constantsFunction([1, 1])
+	let x = declaredLocal(f, name: "x", slot: noBinding)
+	holdIn(f, binding: x, r: regOf(1), block: 1, offset: 0)
+	holdIn(f, binding: x, r: regOf(0), block: 0, offset: 1)
+	holdIn(f, binding: x, r: regOf(0), block: 1, offset: 3)
+	secondAfterFirst(f)
+	expectListed(f, want: "%0@b0+1;%1@b0+1;%0@b0+4;")
+end 'a block laid at the end of another leaves the definitions of both in the order of the code'

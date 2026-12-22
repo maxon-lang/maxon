@@ -4,23 +4,83 @@ type NoMemory implements ProgramMemory
 		return NoMemory{}
 	end 'new'
 
-	function readMemory(address Count, count Count) returns Option with ByteArray
+	function readSystem(address Count, count Count) returns Option with ByteArray
 		panic("the value was read from the program's memory at {address}, {count} bytes")
-	end 'readMemory'
+	end 'readSystem'
 end 'NoMemory'
 
-// foldedSidecar is the sidecar of main, whose locals are limit, the constant 7, big, a constant past a figure, and tile, a
-// union's box folded into its constant words: the case square, 2, with the payload 3.
-function foldedSidecar() returns mxdbg.MxdbgReader
+let greetingText = "a greeting that is too long to be held in two words"
+
+let titleText = "a title that is too long to be held in two words"
+
+// textLengthShift is where the second word of a String that does not hold its bytes keeps their count.
+let textLengthShift = 3 as Count
+
+// pastTheData is a length no constant data of these tests reaches.
+let pastTheData = 4000 as Count
+
+// pastEveryProgram is a word past the address of any memory a program has.
+let pastEveryProgram = 0x8000000000000000 as Count
+
+// constantSidecar is the sidecar of main, whose locals are limit, the constant 7, big, a constant past a figure, and
+// constants held in the constant data: tile, the union's box of the case square, 2, with the payload 3; greeting, a long
+// String; named, a union's box whose payload is a long String; list, an Array with Count; names, an Array with String of a
+// long and a short one; either, a tagged word of a Pair's box; couple, that box itself; opaque, a record the sidecar does not describe; holder, a
+// split struct whose pieces are an array's box and a long String's words; lost, a String longer than the data; and wild and
+// stray, a String and an Array with Count whose pointer is pastEveryProgram.
+function constantSidecar() returns mxdbg.MxdbgReader
 	var w = mainSidecarWriter()
 	addShape(w, at: 1)
+	w.addType("String", kind: mxdbg.MxdbgTypeKindString, size: 16, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addType("Named", kind: mxdbg.MxdbgTypeKindUnion, size: 24, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addField("empty", offset: 0, typeId: 2)
+	w.addField("named", offset: 1, typeId: 3)
+	w.addType("Array with Count", kind: mxdbg.MxdbgTypeKindArray, size: 8, align: 8, elementTypeId: 0, flags: 0)
+	w.addType("Array with String", kind: mxdbg.MxdbgTypeKindArray, size: 16, align: 8, elementTypeId: 3, flags: 0)
+	addPairAndEither(w, pairAt: 7, voidAt: 2)
+	addStructOfTwo(w, name: "Holder", size: 24, first: "items", firstType: 5, second: "label", secondType: 3)
+	w.addType("Opaque", kind: mxdbg.MxdbgTypeKindManagedRecord, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
 	let big = addWideConstant(w, value: 12345678901)
-	let tile = addFoldedWords(w, words: squareThree())
+	let greeting = addConstantText(w, text: greetingText)
+	let title = addConstantText(w, text: titleText)
+	let tile = addConstantWords(w, words: squareThree())
+	let named = addConstantWords(w, words: [1, constantAddressOf(title), longTextWord(titleText)])
+	let counts = addConstantWords(w, words: [11, 22, 33])
+	let list = addConstantWords(w, words: [3, 3, constantAddressOf(counts)])
+	let strings = addConstantWords(w, words: [constantAddressOf(greeting), longTextWord(greetingText), 0x6968, inlineE])
+	let names = addConstantWords(w, words: [2, 2, constantAddressOf(strings)])
+	let pair = addConstantWords(w, words: [10, 20])
+	let beyond = addWideConstant(w, value: pastEveryProgram)
 	addOverMain(w, name: "limit", kind: mxdbg.MxdbgLocKind.constant, value: 7, typeId: 0, flags: 0)
 	addOverMain(w, name: "big", kind: mxdbg.MxdbgLocKind.constant, value: big, typeId: 0, flags: mxdbg.MxdbgLocalFlagConstantWords)
-	addOverMain(w, name: "tile", kind: mxdbg.MxdbgLocKind.foldedAggregate, value: tile, typeId: 1, flags: 0)
+	addAddressOverMain(w, name: "tile", offset: tile, typeId: 1, flags: mxdbg.MxdbgLocalFlagIndirect)
+	addAddressOverMain(w, name: "greeting", offset: greeting, typeId: 3, flags: 0)
+	addOverMain(w, name: "greeting", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(longTextWord(greetingText)), typeId: 3, flags: mxdbg.MxdbgLocalFlagSecondWord)
+	addAddressOverMain(w, name: "named", offset: named, typeId: 4, flags: mxdbg.MxdbgLocalFlagIndirect)
+	addAddressOverMain(w, name: "list", offset: list, typeId: 5, flags: mxdbg.MxdbgLocalFlagIndirect)
+	addAddressOverMain(w, name: "names", offset: names, typeId: 6, flags: mxdbg.MxdbgLocalFlagIndirect)
+	addAddressOverMain(w, name: "either", offset: mxdbg.mxdbgWord(plus(pair as Count, by: ast.taggedKeyOf(1))), typeId: 8, flags: 0)
+	addAddressOverMain(w, name: "couple", offset: pair, typeId: 7, flags: mxdbg.MxdbgLocalFlagIndirect)
+	addAddressOverMain(w, name: "opaque", offset: pair, typeId: 10, flags: 0)
+	addOverMain(w, name: "holder", kind: mxdbg.MxdbgLocKind.constantAddress, value: list, typeId: 9, flags: 0, pieceOffset: 0)
+	addOverMain(w, name: "holder", kind: mxdbg.MxdbgLocKind.constantAddress, value: title, typeId: 9, flags: 0, pieceOffset: 8)
+	addOverMain(w, name: "holder", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(longTextWord(titleText)), typeId: 9, flags: 0, pieceOffset: 16)
+	addAddressOverMain(w, name: "lost", offset: pair, typeId: 3, flags: 0)
+	addOverMain(w, name: "lost", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(pastTheData shl textLengthShift), typeId: 3, flags: mxdbg.MxdbgLocalFlagSecondWord)
+	addOverMain(w, name: "wild", kind: mxdbg.MxdbgLocKind.constant, value: beyond, typeId: 3, flags: mxdbg.MxdbgLocalFlagConstantWords)
+	addOverMain(w, name: "wild", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(longTextWord(titleText)), typeId: 3, flags: mxdbg.MxdbgLocalFlagSecondWord)
+	addOverMain(w, name: "stray", kind: mxdbg.MxdbgLocKind.constant, value: beyond, typeId: 5, flags: mxdbg.MxdbgLocalFlagConstantWords)
 	return readSidecar(w)
-end 'foldedSidecar'
+end 'constantSidecar'
+
+// longTextWord is the second word of a String of a text too long to hold.
+function longTextWord(text String) returns Count
+	return try text.byteLength() shl textLengthShift otherwise panic("a text past a word")
+end 'longTextWord'
+
+function constantAddressOf(offset mxdbg.MxdbgIndex) returns Count
+	return mxdbg.MxdbgConstantBase + (offset as Count)
+end 'constantAddressOf'
 
 // mainSidecarWriter writes the sidecar of main, over the offsets 0 to 16, whose first type, 0, is Count.
 function mainSidecarWriter() returns mxdbg.MxdbgWriter
@@ -49,26 +109,57 @@ function addShape(mutates w mxdbg.MxdbgWriter, at mxdbg.MxdbgIndex)
 	w.addType("void", kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
 end 'addShape'
 
-// squareThree is the box of the Shape square 3 as its constant words: the case word, then the payload.
-function squareThree() returns Array with mxdbg.MxdbgRecordFigure
-	return [2, 0, 3, 0]
+// addStructOfTwo adds a boxed record of two fields, a word apart.
+function addStructOfTwo(mutates w mxdbg.MxdbgWriter, name String, size mxdbg.MxdbgIndex, first String, firstType mxdbg.MxdbgIndex, second String, secondType mxdbg.MxdbgIndex)
+	addStructType(w, name: name, size: size, inPlace: false)
+	w.addField(first, offset: 0, typeId: firstType)
+	w.addField(second, offset: 8, typeId: secondType)
+end 'addStructOfTwo'
+
+// addPairAndEither adds the record Pair as the type pairAt and after it Either, a union held as a tagged word, whose case
+// empty carries the void type voidAt and whose case first carries a Pair.
+function addPairAndEither(mutates w mxdbg.MxdbgWriter, pairAt mxdbg.MxdbgIndex, voidAt mxdbg.MxdbgIndex)
+	addStructOfTwo(w, name: "Pair", size: 16, first: "a", firstType: 0, second: "b", secondType: 0)
+	w.addType("Either", kind: mxdbg.MxdbgTypeKindUnionTagged, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addField("empty", offset: mxdbg.mxdbgWord(ast.taggedKeyOf(0)), typeId: voidAt)
+	w.addField("first", offset: mxdbg.mxdbgWord(ast.taggedKeyOf(1)), typeId: pairAt)
+end 'addPairAndEither'
+
+// squareThree is the box of the Shape square 3: the case word, then the payload.
+function squareThree() returns project.CountList
+	return [2, 3]
 end 'squareThree'
 
-// addWideConstant adds a constant past a figure as its two halves, and is the index of the first.
+// addWideConstant adds a constant past a figure as its two halves, and is where the first is in the constant data.
 function addWideConstant(mutates w mxdbg.MxdbgWriter, value Count) returns mxdbg.MxdbgIndex
 	let first = w.addConstantWord(mxdbg.mxdbgHalfFigure(value, high: false))
 	_ = w.addConstantWord(mxdbg.mxdbgHalfFigure(value, high: true))
 	return first
 end 'addWideConstant'
 
-// addFoldedWords adds a box folded into its constant words, and is the index of the first.
-function addFoldedWords(mutates w mxdbg.MxdbgWriter, words Array with mxdbg.MxdbgRecordFigure) returns mxdbg.MxdbgIndex
-	let first = w.addConstantWord(try words.get(0) otherwise panic("a box of no words"))
+// addConstantWords adds words one after another to the constant data, and is where the first is.
+function addConstantWords(mutates w mxdbg.MxdbgWriter, words project.CountList) returns mxdbg.MxdbgIndex
+	let first = addWideConstant(w, value: try words.get(0) otherwise panic("constant data of no words"))
 	for i in 1 upto words.count() 'words'
-		_ = w.addConstantWord(words.get(i))
+		_ = addWideConstant(w, value: words.get(i))
 	end 'words'
 	return first
-end 'addFoldedWords'
+end 'addConstantWords'
+
+// addConstantText adds the bytes of a text to the constant data, in whole words, and is where they are.
+function addConstantText(mutates w mxdbg.MxdbgWriter, text String) returns mxdbg.MxdbgIndex
+	var bytes = text.toByteArray()
+	while bytes.count() mod wordBytes != 0 'pad'
+		bytes.push(0)
+	end 'pad'
+	var words = project.CountList.create(0)
+	var at = 0 as Count
+	while at < bytes.count() 'words'
+		words.push(word(bytes, at: at, width: wordBytes))
+		at = at + wordBytes
+	end 'words'
+	return addConstantWords(w, words: words)
+end 'addConstantText'
 
 // readSidecar is the sidecar a writer builds for a target, read back.
 function readSidecar(mutates w mxdbg.MxdbgWriter, targetTriple String = "x64-windows") returns mxdbg.MxdbgReader
@@ -84,13 +175,18 @@ function addOverMain(mutates w mxdbg.MxdbgWriter, name String, kind mxdbg.MxdbgL
 	w.addLocal(name, locKind: kind, locValue: try value as mxdbg.MxdbgRecordFigure otherwise panic("a figure past 32 bits"), typeId: typeId, scopeStart: 0, scopeEnd: 16, flags: flags, site: site, pieceOffset: pieceOffset)
 end 'addOverMain'
 
+// addAddressOverMain adds a local whose word is the constant address of what is at offset of the constant data.
+function addAddressOverMain(mutates w mxdbg.MxdbgWriter, name String, offset mxdbg.MxdbgIndex, typeId mxdbg.MxdbgIndex, flags mxdbg.MxdbgIndex)
+	addOverMain(w, name: name, kind: mxdbg.MxdbgLocKind.constantAddress, value: offset, typeId: typeId, flags: flags)
+end 'addAddressOverMain'
+
 // renderedNamed is the display of the local of the name at the start of main.
 function renderedNamed(mutates tree ValueTree, reader mxdbg.MxdbgReader, name String) returns Count
 	return renderLocal(tree, host: NoMemory.new(), reader: reader, scope: LocalScope.make(0, offset: 0, site: Option.none), reading: Reading.make(Option.none, fp: 0), name: name)
 end 'renderedNamed'
 
 test 'a constant local is its figure, or the constant words it names, read from no memory'
-	let reader = foldedSidecar()
+	let reader = constantSidecar()
 	var tree = ValueTree.new()
 	let limit = renderedNamed(tree, reader: reader, name: "limit")
 	if tree.nodeAt(limit).display != "7" then panic("limit shows '{tree.nodeAt(limit).display}' ({tree.nodeAt(limit).unavailable})")
@@ -98,14 +194,73 @@ test 'a constant local is its figure, or the constant words it names, read from 
 	if tree.nodeAt(big).display != "12345678901" then panic("big shows '{tree.nodeAt(big).display}' ({tree.nodeAt(big).unavailable})")
 end 'a constant local is its figure, or the constant words it names, read from no memory'
 
-test 'a folded aggregate local is its box in the constant words, read from no memory'
-	let reader = foldedSidecar()
+// ShownLocal is a local by its name, its display and how many children it has.
+typealias ShownLocal = (String, String, Count)
+
+typealias ShownLocals = Array with ShownLocal
+
+// expectConstants holds each local of constantSidecar named to its display and its number of children, and each path to
+// what it ends at, all read with no memory.
+function expectConstants(locals ShownLocals, paths StringArray, wanted StringArray)
+	let reader = constantSidecar()
+	for (name, display, children) in locals 'locals'
+		var tree = ValueTree.new()
+		let node = renderedNamed(tree, reader: reader, name: name)
+		expectNode(tree, index: node, display: display, unavailable: "")
+		if tree.nodeAt(node).children.count() != children then panic("{name} has {tree.nodeAt(node).children.count()} children, not {children}")
+	end 'locals'
+	let host = WordMemory.of(0, words: project.CountList.create(0))
+	expectSplitPaths(host, reader: reader, reading: Reading.make(Option.none, fp: 0), paths: paths, wanted: wanted)
+end 'expectConstants'
+
+function quoted(text String) returns String
+	return "\"{text}\" (len={text.byteLength()})"
+end 'quoted'
+
+test 'a local whose word is a constant address is what the constant data holds there, read from no memory'
+	expectConstants([("tile", "square", 1), ("greeting", quoted(greetingText), 0), ("named", "named", 1), ("list", "[3]", 3), ("names", "[2]", 2), ("either", "first", 1), ("couple", structDisplay, 2), ("opaque", "<record>", 0)], paths: ["tile.square", "named.named", "list.[2]", "names.[0]", "names.[1]", "either.first.a", "either.first.b", "couple.b"], wanted: ["3|", "{quoted(titleText)}|", "33|", "{quoted(greetingText)}|", "{quoted("hi")}|", "10|", "20|", "20|"])
+end 'a local whose word is a constant address is what the constant data holds there, read from no memory'
+
+test 'a split piece that holds a constant address reads the constant data'
+	expectConstants([("holder", structDisplay, 2)], paths: ["holder.items", "holder.items.[0]", "holder.label"], wanted: ["[3]|", "11|", "{quoted(titleText)}|"])
+end 'a split piece that holds a constant address reads the constant data'
+
+test 'a value that reaches past the constant data is read-failed'
+	let reader = constantSidecar()
 	var tree = ValueTree.new()
-	let tile = renderedNamed(tree, reader: reader, name: "tile")
-	if tree.nodeAt(tile).display != "square" or tree.nodeAt(tile).children.count() != 1 then panic("tile shows '{tree.nodeAt(tile).display}' ({tree.nodeAt(tile).unavailable})")
-	let side = tree.nodeAt(tile).children.get(0)
-	if tree.nodeAt(side).display != "3" then panic("tile's payload shows '{tree.nodeAt(side).display}' ({tree.nodeAt(side).unavailable})")
-end 'a folded aggregate local is its box in the constant words, read from no memory'
+	let lost = renderedNamed(tree, reader: reader, name: "lost")
+	expectNode(tree, index: lost, display: "", unavailable: readFailedReason)
+end 'a value that reaches past the constant data is read-failed'
+
+test 'a value whose pointer is past the memory of any program is read-failed, and the program is not asked for it'
+	let reader = constantSidecar()
+	for name in ["wild", "stray"] 'locals'
+		var tree = ValueTree.new()
+		let node = renderedNamed(tree, reader: reader, name: name)
+		expectNode(tree, index: node, display: "", unavailable: readFailedReason)
+	end 'locals'
+end 'a value whose pointer is past the memory of any program is read-failed, and the program is not asked for it'
+
+test 'a condition steps into a constant'
+	let reader = constantSidecar()
+	for spelled in ["couple.a == 10", "couple.b == 20"] 'conditions'
+		expectConstantHolds(reader, spelled: spelled, offset: 0)
+	end 'conditions'
+end 'a condition steps into a constant'
+
+// expectConstantHolds holds the condition to hold at an offset of main, read with no memory.
+function expectConstantHolds(reader mxdbg.MxdbgReader, spelled String, offset Count)
+	let condition = parsedCondition(spelled)
+	match consumes armCondition(reader, f: 0, offset: offset, condition: condition, hidden: 0) 'arming'
+		armed(armed) then expectVerdict(conditionVerdict(NoMemory.new(), reader: reader, reading: Reading.make(Option.none, fp: 0), armed: armed), spelled: spelled)
+		unconditional or
+		refused then panic("'{spelled}' is not armed")
+	end 'arming'
+end 'expectConstantHolds'
+
+function expectVerdict(verdict ConditionVerdict, spelled String)
+	if verdict != ConditionVerdict.holds then panic("'{spelled}' does not hold")
+end 'expectVerdict'
 
 // inlinedSidecar is the sidecar of main with a copy of scaled at inline site 0 over the whole of it: main's own k, 7, and
 // the copy's k and twice, 3 and 6.
@@ -323,12 +478,7 @@ let taggedBoxAddress = 0x1000 as Count
 // first and second each carry a Pair, a box) and the locals that hold each of its cases, a case no field names and the word 0.
 function taggedSidecar() returns mxdbg.MxdbgReader
 	var w = mainSidecarWriter()
-	addStructType(w, name: "Pair", size: 16, inPlace: false)
-	w.addField("a", offset: 0, typeId: 0)
-	w.addField("b", offset: 8, typeId: 0)
-	w.addType("Either", kind: mxdbg.MxdbgTypeKindUnionTagged, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
-	w.addField("empty", offset: mxdbg.mxdbgWord(ast.taggedKeyOf(0)), typeId: 3)
-	w.addField("first", offset: mxdbg.mxdbgWord(ast.taggedKeyOf(1)), typeId: 1)
+	addPairAndEither(w, pairAt: 1, voidAt: 3)
 	w.addField("second", offset: mxdbg.mxdbgWord(ast.taggedKeyOf(2)), typeId: 1)
 	w.addType("void", kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
 	addOverMain(w, name: "none", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(ast.taggedKeyOf(0)), typeId: 2, flags: 0)

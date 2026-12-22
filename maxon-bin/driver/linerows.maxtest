@@ -5,9 +5,9 @@ let spunProgram = "service Spinner implements StopsNow\n\tstatic function create
 
 test 'the copies on the back edge of a loop are code of the loop wherever the layout places them, and no line entry'
 	let reader = builtSidecar(spunProgram, of: "spun", coverage: false, target: ast.Target.linuxX64())
-	let call = spunLine("return try await")
-	let first = spunLine("for i in")
-	let last = spunLine("end 'rounds'")
+	let call = programLine(spunProgram, marker: "return try await")
+	let first = programLine(spunProgram, marker: "for i in")
+	let last = programLine(spunProgram, marker: "end 'rounds'")
 	var callFile = mxdbg.MxdbgNoSourceFile
 	var inCopy = false
 	var leftLoop = false
@@ -21,7 +21,7 @@ test 'the copies on the back edge of a loop are code of the loop wherever the la
 			callFile = file
 			continue 'rows'
 		end 'seek'
-		if file != callFile or (line != call and (line < spunLine("var total") or line > spunLine("return total"))) then break 'rows'
+		if file != callFile or (line != call and (line < programLine(spunProgram, marker: "var total") or line > programLine(spunProgram, marker: "return total"))) then break 'rows'
 		lines = "{lines} {line}"
 		let looping = line >= first and line <= last
 		if looping and leftLoop 'latch'
@@ -33,10 +33,35 @@ test 'the copies on the back edge of a loop are code of the loop wherever the la
 	panic("no row of the loop at lines {first} to {last} follows the row of the call at line {call} past the loop in the copy of spin, whose rows have the lines{lines}: the back edge's copies take the call's line")
 end 'the copies on the back edge of a loop are code of the loop wherever the layout places them, and no line entry'
 
-// spunLine is the line of spunProgram that starts with the marker.
-function spunLine(marker String) returns Count
-	for (i, line) in spunProgram.lines().enumerated() 'lines'
+// programLine is the line of program that starts with the marker.
+function programLine(program String, marker String) returns Count
+	for (i, line) in program.lines().enumerated() 'lines'
 		if line.trim().startsWith(marker) then return try i as Count + 1 otherwise panic("a line past the count")
 	end 'lines'
-	panic("spunProgram has no line that starts with {marker}")
-end 'spunLine'
+	panic("the program has no line that starts with {marker}")
+end 'programLine'
+
+// A parallel loop's chunk counts only its own scopes, so none of their ends is of a local of the function around it: held
+// is still in its place at a statement after a block of the body.
+let chunkedProgram = "function work(n Count)\n\tlet held = try n + 1 otherwise 0\n\tparallel i in 0 upto 1 as Count 'p'\n\t\tif i == 0 'q'\n\t\t\tlet inner = 5 as Count\n\t\t\tprint(\"\{inner\} \{held\}\\n\")\n\t\tend 'q'\n\t\tprint(\"\{held\} \{i\}\\n\")\n\tend 'p'\nend 'work'\n\nfunction main() returns ExitCode\n\twork(7)\n\treturn 0\nend 'main'\n"
+
+test 'a parallel loop s chunk shows a local of the function around it past a block of its body'
+	let reader = builtSidecar(chunkedProgram, of: "chunked", coverage: false, target: ast.Target.linuxX64())
+	var found = Option.none as Option with Count
+	for f in 0 upto reader.functionCount() 'functions'
+		if reader.nameOf(reader.funcs, i: f).endsWith("work$fn0") then found = Option.some(f)
+	end 'functions'
+	let chunk = found.unwrap()
+	let body = reader.windowOf(reader.funcs, i: chunk, firstField: mxdbg.MxdbgFuncLineFirst, countField: mxdbg.MxdbgFuncLineCount)
+	var after = Option.none as Option with Count
+	for r in body.first upto body.stop 'rows'
+		if reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine) as Count == programLine(chunkedProgram, marker: "print(\"\{held\} \{i\}") then after = Option.some(reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count)
+	end 'rows'
+	let at = after.unwrap()
+	let locals = reader.windowOf(reader.funcs, i: chunk, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
+	for k in locals.first upto locals.stop 'locals'
+		if reader.nameOf(reader.locals, i: k) != "held" then continue 'locals'
+		if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeStart) as Count <= at and at < reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeEnd) as Count then return
+	end 'locals'
+	panic("held is in no place at the chunk's statement after its block, at {at}")
+end 'a parallel loop s chunk shows a local of the function around it past a block of its body'

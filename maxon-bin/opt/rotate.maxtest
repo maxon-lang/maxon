@@ -46,3 +46,346 @@ test 'rotation looks at the reads of each header once however many loops follow 
 	if small > (loopsInRun as Count) * 12 then panic("rotation looked at {small} reads for {loopsInRun} loops: more than their headers' parameters have")
 	if large > small * 2 then panic("rotation looked at {small} reads for {loopsInRun} loops and {large} for twice as many")
 end 'rotation looks at the reads of each header once however many loops follow it'
+
+// entriesText is what f's debug list says of binding in block, each entry in the list's order: the register or slot it is
+// defined to, or the end of its value, and the offset.
+function entriesText(f ir.IrFunction, binding Count, block Count) returns String
+	var text = ""
+	for i in 0 upto f.debug.count() 'entries'
+		let e = f.debugAt(i)
+		if not e.anchored() or e.binding != binding or e.block != block then continue 'entries'
+		var said = "end"
+		if e.kind == ir.DebugKind.debugValue 'value'
+			said = "slot" if e.reg == ir.noReg else "%{e.reg}"
+			if e.joined then said = "joined {said}"
+		end 'value'
+		text = "{text}{said}@{e.offset};"
+	end 'entries'
+	return text
+end 'entriesText'
+
+function expectEntries(f ir.IrFunction, binding Count, block Count, want String, label String)
+	let got = entriesText(f, binding: binding, block: block)
+	if got != want then panic("{label}: block b{block} says '{got}', not '{want}'")
+end 'expectEntries'
+
+// declaredAt is a new local of f named name, defined to r before instruction offset of block.
+function declaredAt(mutates f ir.IrFunction, name String, r ir.Reg, block Count, offset Count) returns Count
+	let binding = ir.declaredLocal(f, name: name, slot: ir.noBinding)
+	ir.holdIn(f, binding: binding, r: r, block: block, offset: offset)
+	return binding
+end 'declaredAt'
+
+// definingPlace is the block of f that holds the instruction which defines r, and the instruction.
+function definingPlace(f ir.IrFunction, r ir.Reg) returns (Count, Count)
+	for b in 0 upto f.blocks.count() 'blocks'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			if f.instrAt(k).dst == r then return (b, k)
+		end 'instrs'
+	end 'blocks'
+	panic("no instruction defines %{r}")
+end 'definingPlace'
+
+// keepSpans makes f keep spans, with none for any instruction, so that a case may give it a debug list.
+function keepSpans(mutates f ir.IrFunction)
+	f.keepsSpans = true
+	ir.spanEach(f, span: ir.noSpan)
+end 'keepSpans'
+
+// Counting is a function being built of a number of blocks, the first its entry, which makes the constants zero, one and
+// ten, for the loops that count below ten.
+type Counting
+	export var bp as ir.BpFn
+	var blocks as ir.BlockIDList
+	export var zero as ir.Reg
+	export var one as ir.Reg
+	export var ten as ir.Reg
+	// What found learns of the function.
+	export var analysis as Analysis
+	export var facts as LoopFacts
+
+	static function open(mutates p ast.Project, count Count) returns Self
+		var bp = ir.BpFn.new(p)
+		var blocks = ir.BlockIDList.create(0)
+		for _ in 0 upto count 'blocks'
+			blocks.push(bp.block())
+		end 'blocks'
+		let entry = ir.blockOf(0)
+		let zero = bp.konst(entry, value: 0)
+		let one = bp.konst(entry, value: 1)
+		let ten = bp.konst(entry, value: 10)
+		return Self{bp: bp, blocks: blocks, zero: zero, one: one, ten: ten, analysis: Analysis.new(), facts: LoopFacts.new()}
+	end 'open'
+
+	export function block(at Count) returns ir.BlockID
+		return try blocks.get(at) otherwise panic("a case names a block it did not make")
+	end 'block'
+
+	export function jump(mutates self, from Count, to Count, args ir.RegList)
+		let source = self.block(from)
+		let target = self.block(to)
+		bp.jumpTo(source, target: target, args: args)
+	end 'jump'
+
+	// below ends the block at header in a branch to the block at body while value is below ten, and to the one at exit.
+	export function below(mutates self, header Count, value ir.Reg, body Count, exit Count)
+		let from = self.block(header)
+		let inside = self.block(body)
+		let out = self.block(exit)
+		bp.branchOn(from, op: ir.CmpOp.cmpLt, left: value, right: ten, ifTrue: inside, ifFalse: out)
+	end 'below'
+
+	// loop makes the block at header the header of a loop that the block at from enters with start: it takes one parameter,
+	// which it gives, and goes to the block at body while that is below ten, and to the one at exit.
+	export function loop(mutates self, from Count, header Count, body Count, exit Count, start ir.Reg) returns ir.Reg
+		self.jump(from, to: header, args: ir.regs1(start))
+		let at = self.block(header)
+		let value = bp.param(at)
+		self.below(header, value: value, body: body, exit: exit)
+		return value
+	end 'loop'
+
+	// added is the sum of left and right, computed in the block at at.
+	export function added(mutates self, at Count, left ir.Reg, right ir.Reg) returns ir.Reg
+		let into = self.block(at)
+		return bp.bin(into, op: ir.BinOp.binAdd, left: left, right: right, fail: ir.noBlock)
+	end 'added'
+
+	// found ends the block at exit in a return of result, and is the function, which keeps spans, whose analysis and loops it
+	// finds.
+	export function found(mutates self, exit Count, result ir.Reg) returns ir.IrFunction
+		let last = self.block(exit)
+		bp.b.terminate(last, t: ir.newRet(result))
+		var analyzed as Analysis
+		var loops as LoopFacts
+		var f = loopsFound(self.bp, analysis: analyzed, facts: loops)
+		analysis = analyzed
+		facts = loops
+		keepSpans(f)
+		return f
+	end 'found'
+end 'Counting'
+
+// rotatedLoops rotates the loops of f, of which there are count.
+function rotatedLoops(p ast.Project, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts, count Count)
+	var rotator = Rotator.new()
+	if not rotator.rotate(f, analysis: analysis, facts: facts) or rotator.rotated != count then panic("{rotator.rotated} loops rotated, not {count}")
+	ir.expectVerified("rotated", p: p, f: f, optimized: false)
+end 'rotatedLoops'
+
+// The blocks of a CountedSum.
+let sumEntry = 0 as Count
+
+let sumHeader = 1 as Count
+
+let sumBody = 2 as Count
+
+let sumExit = 3 as Count
+
+let sumLatch = 4 as Count
+
+// sumHeaderInstrs is how many instructions a CountedSum's header holds.
+let sumHeaderInstrs = 3 as Count
+
+// CountedSum is a `while` loop that sums the counts below ten: its header's parameters are the count i and the sum, and the
+// header also makes a constant and twice the count, which only it reads. The code after the loop returns the sum, unless
+// the loop breaks, which makes the exit a block that the header is not the one way into.
+type CountedSum
+	export var f as ir.IrFunction
+	var built as Counting
+	var one as ir.Reg
+	var i as ir.Reg
+	var sum as ir.Reg
+	var seven as ir.Reg
+	var twice as ir.Reg
+	// Once rotated: the parameters of the body and of the exit, and what the body computes for the next count and sum.
+	var bodyI as ir.Reg
+	var bodySum as ir.Reg
+	var exitSum as ir.Reg
+	var next as ir.Reg
+	var total as ir.Reg
+
+	static function make(mutates p ast.Project, breaks bool) returns Self
+		var c = Counting.open(p, count: 5)
+		c.jump(sumEntry, to: sumHeader, args: ir.regs2(c.zero, b: c.zero))
+		let header = c.block(sumHeader)
+		let i = c.bp.param(header)
+		let sum = c.bp.param(header)
+		let seven = c.bp.konst(header, value: 7)
+		let twice = c.bp.bin(header, op: ir.BinOp.binAdd, left: i, right: i, fail: ir.noBlock)
+		c.below(sumHeader, value: i, body: sumBody, exit: sumExit)
+		let body = c.block(sumBody)
+		let next = c.added(sumBody, left: i, right: c.one)
+		let total = c.added(sumBody, left: sum, right: i)
+		var returned = sum
+		if breaks 'break'
+			c.bp.branchOn(body, op: ir.CmpOp.cmpEq, left: total, right: c.ten, ifTrue: c.block(sumExit), ifFalse: c.block(sumLatch))
+			returned = c.ten
+		end 'break' else 'runs'
+			c.bp.b.terminate(body, t: ir.newJump(c.block(sumLatch)))
+		end 'runs'
+		c.jump(sumLatch, to: sumHeader, args: ir.regs2(next, b: total))
+		var f = c.found(sumExit, result: returned)
+		let one = c.one
+		return Self{f: f, built: c, one: one, i: i, sum: sum, seven: seven, twice: twice, bodyI: ir.noReg, bodySum: ir.noReg, exitSum: ir.noReg, next: next, total: total}
+	end 'make'
+
+	export function rotate(mutates self, p ast.Project)
+		rotatedLoops(p, f: f, analysis: built.analysis, facts: built.facts, count: 1)
+		bodyI = f.blockParam(sumBody, i: 0)
+		bodySum = f.blockParam(sumBody, i: 1)
+		exitSum = f.blockParam(sumExit, i: 0)
+	end 'rotate'
+end 'CountedSum'
+
+test 'a definition in a rotated loop s body or exit names the parameter its side is given, and ends where it has none'
+	var p = ir.irProject()
+	var loop = CountedSum.make(p, breaks: false)
+	let i = declaredAt(loop.f, name: "i", r: loop.i, block: sumBody, offset: 0)
+	let sum = declaredAt(loop.f, name: "sum", r: loop.sum, block: sumBody, offset: 0)
+	let computed = declaredAt(loop.f, name: "computed", r: loop.twice, block: sumBody, offset: 0)
+	let constant = declaredAt(loop.f, name: "constant", r: loop.seven, block: sumBody, offset: 0)
+	let countAfter = declaredAt(loop.f, name: "countAfter", r: loop.i, block: sumExit, offset: 0)
+	let sumAfter = declaredAt(loop.f, name: "sumAfter", r: loop.sum, block: sumExit, offset: 0)
+	loop.rotate(p)
+	let f = loop.f
+	let added = f.instrAt(f.blockAt(sumBody).first + 1)
+	if ir.binLeft(added) != loop.bodySum or ir.binRight(added) != loop.bodyI or ir.retValue(f.blockAt(sumExit).term) != loop.exitSum then panic("the reads of the sides are not renamed to their parameters")
+	expectEntries(f, binding: i, block: sumBody, want: "%{loop.bodyI}@0;", label: "the count in the body")
+	expectEntries(f, binding: sum, block: sumBody, want: "%{loop.bodySum}@0;", label: "the sum in the body")
+	expectEntries(f, binding: computed, block: sumBody, want: "end@0;", label: "what the header alone computes")
+	expectEntries(f, binding: constant, block: sumBody, want: "%{loop.seven}@0;", label: "a constant of the header")
+	expectEntries(f, binding: countAfter, block: sumExit, want: "end@0;", label: "the count after the loop, which reads none")
+	expectEntries(f, binding: sumAfter, block: sumExit, want: "%{loop.exitSum}@0;", label: "the sum after the loop")
+end 'a definition in a rotated loop s body or exit names the parameter its side is given, and ends where it has none'
+
+// The header runs once after rotation, and an exit that a break also enters takes no parameter for what the header holds.
+test 'a definition that names a header parameter where no side has one ends what is known of its local'
+	var p = ir.irProject()
+	var loop = CountedSum.make(p, breaks: true)
+	let sum = declaredAt(loop.f, name: "sum", r: loop.sum, block: sumExit, offset: 0)
+	rotatedLoops(p, f: loop.f, analysis: loop.built.analysis, facts: loop.built.facts, count: 1)
+	expectEntries(loop.f, binding: sum, block: sumExit, want: "end@0;", label: "the sum after a loop that breaks")
+end 'a definition that names a header parameter where no side has one ends what is known of its local'
+
+// headerLocal is a new local named name that the header of loop defines to r before its instructions.
+function headerLocal(mutates loop CountedSum, name String, r ir.Reg) returns Count
+	return declaredAt(loop.f, name: name, r: r, block: sumHeader, offset: 0)
+end 'headerLocal'
+
+// headerLocalThen is a local that the header of loop defines to the count, and then r before instruction offset of block.
+function headerLocalThen(mutates loop CountedSum, name String, r ir.Reg, block Count, offset Count) returns Count
+	let binding = headerLocal(loop, name: name, r: loop.i)
+	ir.holdIn(loop.f, binding: binding, r: r, block: block, offset: offset)
+	return binding
+end 'headerLocalThen'
+
+// scopedTo is a local that the header of loop defines to the count, of the body and depth, whose scopes an end of the
+// scopes of that body and depth ends before instruction offset of block.
+function scopedTo(mutates loop CountedSum, name String, body Count, depth Count, block Count, offset Count) returns Count
+	let binding = headerLocal(loop, name: name, r: loop.i)
+	(try loop.f.debug.get(binding) otherwise panic("debug: index out of range")).body = body
+	(try loop.f.debug.get(binding) otherwise panic("debug: index out of range")).depth = depth
+	var ends = ir.DebugEntry.scopesEnd(depth, block: block, offset: offset)
+	ends.body = body
+	loop.f.debug.push(ends)
+	return binding
+end 'scopedTo'
+
+// The header's instructions are a constant, twice the count and the test, and the latch holds none before rotation, so its
+// copy of an entry of the header is at the entry's offset there.
+test 'each side of a rotated loop defines at its start what the branch leaves holding a header parameter, and the latch copies the header s definitions'
+	var p = ir.irProject()
+	var loop = CountedSum.make(p, breaks: false)
+	// The two scoped locals are of different bodies, so that neither's end of scopes is the other's.
+	let inlined = 1 as Count
+	let depth = 1 as Count
+	let i = headerLocal(loop, name: "i", r: loop.i)
+	let sum = headerLocal(loop, name: "sum", r: loop.sum)
+	let computed = declaredAt(loop.f, name: "computed", r: loop.twice, block: sumHeader, offset: 2)
+	let given = headerLocalThen(loop, name: "given", r: loop.seven, block: sumHeader, offset: 1)
+	let redefined = headerLocalThen(loop, name: "redefined", r: loop.one, block: sumBody, offset: 0)
+	let scoped = scopedTo(loop, name: "scoped", body: ir.ownBody, depth: depth, block: sumHeader, offset: 2)
+	let closed = scopedTo(loop, name: "closed", body: inlined, depth: depth, block: sumBody, offset: 0)
+	let ended = headerLocal(loop, name: "ended", r: loop.i)
+	loop.f.debug.push(ir.DebugEntry.valueEnd(ended, block: sumHeader, offset: 2))
+	loop.rotate(p)
+	let f = loop.f
+	let copies = f.blockAt(sumLatch).first
+	let sevenCopy = f.instrAt(copies).dst
+	let twiceCopy = f.instrAt(copies + 1).dst
+	expectEntries(f, binding: i, block: sumBody, want: "joined %{loop.bodyI}@0;", label: "the count")
+	expectEntries(f, binding: i, block: sumLatch, want: "%{loop.next}@0;", label: "the count at the latch")
+	expectEntries(f, binding: i, block: sumExit, want: "", label: "the count after the loop, which reads none")
+	expectEntries(f, binding: sum, block: sumBody, want: "joined %{loop.bodySum}@0;", label: "the sum")
+	expectEntries(f, binding: sum, block: sumLatch, want: "%{loop.total}@0;", label: "the sum at the latch")
+	expectEntries(f, binding: sum, block: sumExit, want: "joined %{loop.exitSum}@0;", label: "the sum after the loop")
+	expectEntries(f, binding: given, block: sumBody, want: "", label: "a local the header gives another value")
+	expectEntries(f, binding: given, block: sumLatch, want: "%{loop.next}@0;%{sevenCopy}@1;", label: "a local the header gives another value, at the latch")
+	expectEntries(f, binding: computed, block: sumLatch, want: "%{twiceCopy}@2;", label: "what the header computes")
+	expectEntries(f, binding: scoped, block: sumBody, want: "", label: "a local whose scope the header ends")
+	expectEntries(f, binding: ended, block: sumBody, want: "", label: "a local whose value the header ends")
+	expectEntries(f, binding: ended, block: sumLatch, want: "%{loop.next}@0;end@2;", label: "a local whose value the header ends, at the latch")
+	expectEntries(f, binding: redefined, block: sumBody, want: "%{loop.one}@0;", label: "a local the body defines at its start")
+	expectEntries(f, binding: closed, block: sumBody, want: "", label: "a local whose scope the body ends at its start")
+	expectEntries(f, binding: i, block: sumHeader, want: "%{loop.i}@0;", label: "the guard")
+end 'each side of a rotated loop defines at its start what the branch leaves holding a header parameter, and the latch copies the header s definitions'
+
+// onEdge defines binding to r on the edge in slot edge alone of the terminator of a CountedSum's header.
+function onEdge(mutates f ir.IrFunction, binding Count, r ir.Reg, edge Count)
+	var entry = ir.DebugEntry.value(binding, reg: r, block: sumHeader, offset: sumHeaderInstrs)
+	entry.edge = edge
+	ir.pushDebug(f, entry: entry)
+end 'onEdge'
+
+// A definition on one edge of the header's branch holds on that side over one on every path.
+test 'each side of a rotated loop takes what the definitions on its own edge leave'
+	var p = ir.irProject()
+	var loop = CountedSum.make(p, breaks: false)
+	let intoBody = 0 as Count
+	let out = 1 as Count
+	let entering = headerLocal(loop, name: "entering", r: loop.i)
+	onEdge(loop.f, binding: entering, r: loop.sum, edge: intoBody)
+	let leaving = headerLocal(loop, name: "leaving", r: loop.sum)
+	onEdge(loop.f, binding: leaving, r: loop.i, edge: out)
+	loop.rotate(p)
+	let f = loop.f
+	expectEntries(f, binding: entering, block: sumBody, want: "joined %{loop.bodySum}@0;", label: "a local the edge into the loop defines")
+	expectEntries(f, binding: entering, block: sumExit, want: "", label: "a local that holds the count on the way out")
+	expectEntries(f, binding: leaving, block: sumBody, want: "joined %{loop.bodySum}@0;", label: "a local the edge out defines, in the loop")
+	expectEntries(f, binding: leaving, block: sumExit, want: "", label: "a local the edge out defines")
+end 'each side of a rotated loop takes what the definitions on its own edge leave'
+
+// The blocks of two nested loops: the entry, the outer header, the inner loop's preheader, header and body, the outer latch
+// and the exit.
+let nestEntry = 0 as Count
+
+let nestOuter = 1 as Count
+
+let nestPreheader = 2 as Count
+
+let nestInner = 3 as Count
+
+let nestInnerBody = 4 as Count
+
+let nestLatch = 5 as Count
+
+let nestExit = 6 as Count
+
+let nestBlocks = 7 as Count
+
+// The outer loop is rotated first, and its latch, past the inner loop, takes a copy of its header's definition that names
+// what the inner loop hands back: a parameter of the inner header, which the inner rotation renames there.
+test 'a copy one rotation makes of a definition is renamed by the rotation of a later loop'
+	var p = ir.irProject()
+	var c = Counting.open(p, count: nestBlocks)
+	let count = c.loop(nestEntry, header: nestOuter, body: nestPreheader, exit: nestExit, start: c.zero)
+	let grown = c.loop(nestPreheader, header: nestInner, body: nestInnerBody, exit: nestLatch, start: count)
+	let next = c.added(nestInnerBody, left: grown, right: c.one)
+	c.jump(nestInnerBody, to: nestInner, args: ir.regs1(next))
+	c.jump(nestLatch, to: nestOuter, args: ir.regs1(grown))
+	var f = c.found(nestExit, result: count)
+	let binding = declaredAt(f, name: "count", r: count, block: nestOuter, offset: 0)
+	rotatedLoops(p, f: f, analysis: c.analysis, facts: c.facts, count: 2)
+	expectEntries(f, binding: binding, block: nestLatch, want: "%{f.blockParam(nestLatch, i: 0)}@0;", label: "the latch of the outer loop")
+end 'a copy one rotation makes of a definition is renamed by the rotation of a later loop'

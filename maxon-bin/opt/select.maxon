@@ -23,9 +23,14 @@ export type Converter
 	// 0 where the side passes what the other side passes.
 	var updates as Array with Count
 	var passed as ir.RegList
+	var anchors as ir.PastAnchors
+	// What anchors.joinPaths is given of a function whose registers are read as themselves, and what it gives back.
+	var names as ir.RegList
+	var defs as ir.Defs
+	var differing as ir.RegList
 
 	export static function new() returns Converter
-		return Converter{converted: 0, editor: Editor.new(), entries: Array.create(0), definedAt: Array.create(0), rewritten: Array.create(0), updates: Array.create(0), passed: ir.RegList.create(0)}
+		return Converter{converted: 0, editor: Editor.new(), entries: Array.create(0), definedAt: Array.create(0), rewritten: Array.create(0), updates: Array.create(0), passed: ir.RegList.create(0), anchors: ir.PastAnchors.new(), names: ir.RegList.create(0), defs: ir.Defs.new(), differing: ir.RegList.create(0)}
 	end 'new'
 
 	// convert turns the conditional updates of f into unconditional ones, and gives whether it turned any. f is in SSA
@@ -33,6 +38,7 @@ export type Converter
 	export function convert(mutates self, mutates f ir.IrFunction) returns bool
 		self.facts(f)
 		editor.begin(f)
+		if f.keepsSpans then anchors.begin(f)
 		var changed = false
 		for p in 0 upto f.blocks.count() 'blocks'
 			if f.blockAt(p).term.kind != ir.TermKind.termBranch then continue 'blocks'
@@ -128,6 +134,11 @@ export type Converter
 				editor.retarget(f, b: p, t: ir.newBranchWith(cond, ifTrue: other, trueArgsStart: ir.indexOf(start), trueArgsCount: n, ifFalse: side, falseArgsCount: ir.indexOf(0)))
 			end 'falseSide'
 		end 'counted' else 'plain'
+			// The side's updates now happen on both ways, so what either way alone said of a local is not known past p. The
+			// parameters of other take what p computes, right on both.
+			if f.keepsSpans 'debug'
+				anchors.joinPaths(f, b: p, kept: ir.falseSlot if holds else ir.trueSlot, lands: ir.blockIndex(other), names: names, defs: defs, differing: differing)
+			end 'debug'
 			editor.retarget(f, b: p, t: ir.newJumpWith(other, argsStart: ir.indexOf(start), argsCount: n))
 		end 'plain'
 		try rewritten.set(p, value: true) otherwise panic("rewritten: index out of range")

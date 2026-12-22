@@ -9,7 +9,8 @@
 // to sessionSteps, and a conversational session (debug, its commands as standard input) is held to conversationLines. The
 // holdings program is built for every target too, its dump held to holdingsExpected, and on a served host a batch session reads
 // back the values that every holder keeps in every way the layout table has. The constants program's dump, on every target, must
-// hold its constant locals, their constant words and the globals (constantsExpected). The programs are the corpus's
+// hold its constant locals, their constant words and the globals (constantsExpected), and on a served host a batch session
+// reads back the constants that are known addresses, and on each pass of a loop its own values (constantsSteps). The programs are the corpus's
 // tests/check/debug-info-*.maxon, which the step builds under the names its expectations give them. On a served host the
 // batch sessions of a program that writes to both streams and reads its input are held to their output events, a detached
 // one fed its commands while it runs to writing nothing between a ready line and its next command, and those of
@@ -492,21 +493,36 @@ function localsExpected() returns Expects
 end 'localsExpected'
 
 // constantsExpected is what the dump of the constants program must show: a constant in its record's figure, one past it in two
-// constant words, each of a register's constant or of a constant type's value, a union's box folded into its constant words, the
-// constant words by their field, and the main thread's context among the globals with each record's fields.
+// constant words, each of a register's constant or of a constant type's value, the constants whose words are addresses as
+// constant addresses, marked * where the value is a box, the constant words by their field, and the main thread's context among
+// the globals with each record's fields.
 function constantsExpected() returns Expects
 	var all = Expects.create(0)
 	all.push(wholeLine(["        limit  [0x", ")  constant 7  : Count"]))
 	all.push(wholeLine(["        big  [0x", ")  constant 12345678901 words [", ") = -539222987 2  : Count"]))
-	all.push(wholeLine(["        tile  [0x", ")  folded-aggregate words [", ") = 2 0 2 0  : Shape"]))
 	all.push(wholeLine(["        seven  [0x", ")  constant 7  : const(7)"]))
 	all.push(wholeLine(["        ratio  [0x", ")  constant 4612811918334230528 words [", ") = 0 1074003968  : float"]))
+	all.push(constantAddressLine("tile", marks: " *", typeName: "Shape"))
+	all.push(constantAddressLine("label", marks: " *", typeName: "Shape"))
+	all.push(constantAddressLine("list", marks: " *", typeName: "Array with Count"))
+	all.push(constantAddressLine("words", marks: " *", typeName: "Array with String"))
+	all.push(constantAddressLine("node", marks: "", typeName: "Node"))
+	all.push(constantAddressLine("text", marks: "", typeName: "String"))
+	all.push(constantAddressLine("folded", marks: "", typeName: "String"))
+	all.push(constantAddressLine("optional", marks: "", typeName: "Option with String"))
+	// unread's local is marked with the inline site too where unread is inlined.
+	all.push(Expect.line(parts(["        shape  [0x", ")  constant-address +0x", " *", " : Shape"]), ends: true))
 	all.push(Expect.lineStarts("  constant words ("))
 	all.push(wholeLine(["    [", "] word=-539222987"]))
 	all.push(Expect.lineStarts("  globals ("))
 	all.push(Expect.placedGlobal("g.mainContext"))
 	return all
 end 'constantsExpected'
+
+// constantAddressLine is the line of a local of the name whose word is a constant address.
+function constantAddressLine(name String, marks String, typeName String) returns Expect
+	return wholeLine(["        {name}  [0x", ")  constant-address +0x", "{marks}  : {typeName}"])
+end 'constantAddressLine'
 
 function breakpointEvent(action String, owner String, file String) returns String
 	return "\{\"event\":\"breakpoint\",\"action\":\"{action}\",\"function\":\"export::{owner}\",\"file\":\"{file}\","
@@ -764,6 +780,22 @@ function quoted(text String, length Count) returns String
 	return "\\\"{text}\\\" (len={length})"
 end 'quoted'
 
+// Read is a value printed at a stop, by its path and its display.
+typealias Read = (String, String)
+
+typealias Reads = Array with Read
+
+// pushStopReads pushes stop and then the reads there of the values of type Count and of type String.
+function pushStopReads(mutates all SessionSteps, consumes stop SessionStep, counts Reads, texts Reads)
+	all.push(stop)
+	for (path, display) in counts 'counts'
+		all.push(countOf(path, display: display))
+	end 'counts'
+	for (path, display) in texts 'texts'
+		all.push(textOf(path, display: display))
+	end 'texts'
+end 'pushStopReads'
+
 // renamedStops are the lines of Named.renamed after its copy of a field, of which the first stopsBeforeStore stop before the
 // store that replaces the field.
 let renamedStops = ["self.count = try", "self.name = to", "_ = note(by)", "self.count = by"]
@@ -831,36 +863,58 @@ function holdingsSteps(source String) returns SessionSteps
 	all.push(textOf("blank.title", display: quoted("a title too long to be held in two words", length: 40)))
 	all.push(countOf("blank.size", display: "71"))
 	// A parameter taken by value.
-	all.push(stopIn("continue", owner: "viewed"))
-	all.push(countOf("p.x", display: "3"))
-	all.push(countOf("p.y", display: "4"))
+	pushStopReads(all, stop: stopIn("continue", owner: "viewed"), counts: [("p.x", "3"), ("p.y", "4")], texts: Reads.create(0))
 	// By mutates, in place, a word and a String by sets of the same address.
-	all.push(stopIn("continue", owner: "changed"))
-	all.push(countOf("p.x", display: "70"))
-	all.push(stopIn("continue", owner: "grown"))
-	all.push(countOf("n", display: "9"))
-	all.push(stopIn("continue", owner: "labelled"))
-	all.push(textOf("text", display: quoted("changed", length: 7)))
+	pushStopReads(all, stop: stopIn("continue", owner: "changed"), counts: [("p.x", "70")], texts: Reads.create(0))
+	pushStopReads(all, stop: stopIn("continue", owner: "grown"), counts: [("n", "9")], texts: Reads.create(0))
+	pushStopReads(all, stop: stopIn("continue", owner: "labelled"), counts: Reads.create(0), texts: [("text", quoted("changed", length: 7))])
 	// By consumes, and a result.
-	all.push(stopIn("continue", owner: "taken"))
-	all.push(countOf("p.y", display: "41"))
-	all.push(stopIn("continue", owner: "made"))
-	all.push(countOf("r.y", display: "22"))
+	pushStopReads(all, stop: stopIn("continue", owner: "taken"), counts: [("p.y", "41")], texts: Reads.create(0))
+	pushStopReads(all, stop: stopIn("continue", owner: "made"), counts: [("r.y", "22")], texts: Reads.create(0))
 	// A field and the copy of its value, at each stop from the copy to past the store that replaces the field.
 	for i in 0 upto renamedStops.count() 'renamed'
-		all.push(stopIn("continue", owner: "Named.renamed"))
-		all.push(textOf("old", display: quoted("before", length: 6)))
 		let name = quoted("before", length: 6) if i < stopsBeforeStore else quoted("after", length: 5)
-		all.push(textOf("self.name", display: name))
+		pushStopReads(all, stop: stopIn("continue", owner: "Named.renamed"), counts: Reads.create(0), texts: [("old", quoted("before", length: 6)), ("self.name", name)])
 	end 'renamed'
-	all.push(stopIn("continue", owner: "main"))
-	all.push(countOf("d.y", display: "22"))
-	all.push(countOf("moved.x", display: "70"))
-	all.push(countOf("count", display: "9"))
-	all.push(textOf("text", display: quoted("changed", length: 7)))
+	pushStopReads(all, stop: stopIn("continue", owner: "main"), counts: [("d.y", "22"), ("moved.x", "70"), ("count", "9")], texts: [("text", quoted("changed", length: 7))])
 	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	return all
 end 'holdingsSteps'
+
+let constantsFile = "constants.maxon"
+
+// pushPassReads pushes the run to the next pass of turned's loop, at line, and the reads there of its index, of the String
+// and its copy, and of the element of the array and of its copy.
+function pushPassReads(mutates all SessionSteps, line Count, index String, element Read, motto String)
+	let (place, display) = element
+	pushStopReads(all, stop: stopAt("continue", reason: "breakpoint", owner: "turned", line: line, file: constantsFile), counts: [("crew.{place}", display.clone()), ("team.{place}", display.clone())], texts: [("said", motto.clone()), ("motto", motto.clone())])
+	all.push(valueOf("i", typeName: "ElementIndex", kind: "IntRanged", display: index))
+end 'pushPassReads'
+
+// constantsSteps drive the constants program: constants as they are where the program reads them, one that was changed among
+// them, the locals of data that only code which never runs reads, those of a loop on each of its two passes, and, past the
+// last use of each, those of main.
+function constantsSteps(source String) returns SessionSteps
+	let grownLine = lineOf(source, marker: "print(\"\{counted(grown.count()")
+	let unreadLine = lineOf(source, marker: "print(\"still unread")
+	let turnLine = lineOf(source, marker: "print(\"turn ")
+	let endLine = lineOf(source, marker: "print(\"end")
+	var all = SessionSteps.create(0)
+	all.push(breakAt(grownLine, owner: "main", file: constantsFile))
+	all.push(breakAt(unreadLine, owner: "unread", file: constantsFile))
+	all.push(breakAt(turnLine, owner: "turned", file: constantsFile))
+	all.push(breakAt(endLine, owner: "main", file: constantsFile))
+	pushStopReads(all, stop: stopAt("run", reason: "breakpoint", owner: "main", line: grownLine, file: constantsFile), counts: [("grown.[3]", "44")], texts: Reads.create(0))
+	let unreadTexts = [("shape.named", quoted("a title that only code which never runs reads", length: 45)), ("optional.some", quoted("an optional text that only code which never runs reads", length: 54))]
+	pushStopReads(all, stop: stopAt("continue", reason: "breakpoint", owner: "unread", line: unreadLine, file: constantsFile), counts: [("list.[1]", "55")], texts: unreadTexts)
+	// The first pass's values are constants of the program, so a record that outlives the pass shows them on the second.
+	pushPassReads(all, line: turnLine, index: "0", element: ("[2]", "33"), motto: quoted("a motto long enough that no word of it holds it inline", length: 54))
+	pushPassReads(all, line: turnLine, index: "1", element: ("[1]", "55"), motto: quoted("a motto long enough that no word of it holds it inline, turned", length: 62))
+	let endTexts = [("text", quoted("a string literal that is far too long to be held inline", length: 55)), ("folded", quoted("a string literal whose every use the compiler works out", length: 55)), ("label.named", quoted("a title long enough that no word of it holds it inline", length: 54)), ("words.[1]", quoted("a second name that is too long to be held in two words", length: 54)), ("optional.some", quoted("an optional string that is much too long to be inline", length: 53))]
+	pushStopReads(all, stop: stopAt("continue", reason: "breakpoint", owner: "main", line: endLine, file: constantsFile), counts: [("tile.square", "2"), ("list.[2]", "33"), ("node.point.y", "6")], texts: endTexts)
+	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	return all
+end 'constantsSteps'
 
 let splitFile = "split.maxon"
 
@@ -1005,6 +1059,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 		if debugServedTargets.contains(suite.host.target) 'session'
 			try debuggerSession(suite, session: hostBuilt(suite, root: root, stem: "locals"), lines: localsLines)
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "holdings"), steps: holdingsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "holdings.maxon"))))
+			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "constants"), steps: constantsSteps(try sys.readText(FilePath.joinedSpelling(root, name: constantsFile))))
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "split"), steps: splitSteps(try sys.readText(FilePath.joinedSpelling(root, name: "split.maxon"))))
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "params"), steps: paramsSteps())
 			try outputSessions(suite, root: root)
@@ -2056,7 +2111,7 @@ let inlinedProgram = "function scaled(k Count) returns Count\n\tlet twice = try 
 // there, as a breakpoint on it and as `next` from the line before land: `step` there shows the copy, and `next` runs over it.
 function inlinedSessions(suite Suite, root String) throws sys.Failure
 	let exe = try debugBuilt(suite, root: root, name: "inlined", source: inlinedProgram)
-	try inlinedRun(suite, exe: exe, line: 3, owner: "scaled", motions: [SessionStep.make("backtrace", event: startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::scaled\",\"file\":\"inlined.maxon\",\"line\":3,", "\"inlined\":true\}"])), SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::scaled\",\"locals\":[\{\"name\":\"twice\",", "\"display\":\"2\"\},\{\"name\":\"k\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"1\"\}]\}"])), frameSelected(1, owner: "main", file: "inlined.maxon", line: 9), SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::main\",\"locals\":[\{\"name\":\"base\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"1\"\},\{\"name\":\"total\",", "\}]\}"])), refusedWith("print k", message: "no local or field named 'k' at this stop")])
+	try inlinedRun(suite, exe: exe, line: 3, owner: "scaled", motions: [SessionStep.make("backtrace", event: startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::scaled\",\"file\":\"inlined.maxon\",\"line\":3,", "\"inlined\":true\}"])), SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::scaled\",\"locals\":[\{\"name\":\"k\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"1\"\},\{\"name\":\"twice\",", "\"display\":\"2\"\}]\}"])), frameSelected(1, owner: "main", file: "inlined.maxon", line: 9), SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::main\",\"locals\":[\{\"name\":\"base\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"1\"\},\{\"name\":\"total\",", "\}]\}"])), refusedWith("print k", message: "no local or field named 'k' at this stop")])
 	try inlinedRun(suite, exe: exe, line: 3, owner: "scaled", motions: [frameSelected(1, owner: "main", file: "inlined.maxon", line: 9), refusedWith("finish", message: "'finish' needs a caller frame, and frame 1 is in the outermost one"), frameSelected(0, owner: "scaled", file: "inlined.maxon", line: 3), stopAt("finish", reason: "step", owner: "main", line: 10, file: "inlined.maxon")])
 	try inlinedRun(suite, exe: exe, line: 9, owner: "main", motions: [SessionStep.make("backtrace", event: startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::main\",\"file\":\"inlined.maxon\",\"line\":9,"])), stopAt("step", reason: "step", owner: "scaled", line: 2, file: "inlined.maxon")])
 	try inlinedRun(suite, exe: exe, line: 9, owner: "main", motions: [stopAt("next", reason: "step", owner: "main", line: 10, file: "inlined.maxon")])

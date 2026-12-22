@@ -1,0 +1,58 @@
+// joinedAt is a new local of f named name, whose definition before instruction offset of block only names the parameter r.
+function joinedAt(mutates f ir.IrFunction, name String, r ir.Reg, block Count, offset Count) returns Count
+	let binding = ir.declaredLocal(f, name: name, slot: ir.noBinding)
+	var entry = ir.DebugEntry.value(binding, reg: r, block: block, offset: offset)
+	entry.joined = true
+	f.debug.push(entry)
+	return binding
+end 'joinedAt'
+
+// The blocks of a loop two edges enter: the entry, the two sides that each enter the loop, its header and body, and the exit.
+let twiceEntry = 0 as Count
+
+let twiceLeft = 1 as Count
+
+let twiceRight = 2 as Count
+
+let twiceHeader = 3 as Count
+
+let twiceBody = 4 as Count
+
+let twiceExit = 5 as Count
+
+let twiceBlocks = 6 as Count
+
+// A loop that two edges enter gets a preheader, whose parameters pass the header its own: a local the header's parameter
+// only joined holds the preheader's from the preheader's start, which no meet of the edges into it would give. What the
+// code assigns there, and a definition anywhere else that names the parameter, is not the preheader's.
+test 'the preheader made of the edges into a loop takes the definitions that only join the header s parameters'
+	var p = ir.irProject()
+	var c = Counting.open(p, count: twiceBlocks)
+	let cond = c.bp.loadedParam(c.block(twiceEntry), param: 0)
+	c.bp.b.terminate(c.block(twiceEntry), t: ir.newBranch(cond, ifTrue: c.block(twiceLeft), ifFalse: c.block(twiceRight)))
+	c.jump(twiceLeft, to: twiceHeader, args: ir.regs1(c.zero))
+	c.jump(twiceRight, to: twiceHeader, args: ir.regs1(c.one))
+	let i = c.bp.param(c.block(twiceHeader))
+	c.below(twiceHeader, value: i, body: twiceBody, exit: twiceExit)
+	let step = c.added(twiceBody, left: c.ten, right: c.ten)
+	let next = c.added(twiceBody, left: i, right: step)
+	c.jump(twiceBody, to: twiceHeader, args: ir.regs1(next))
+	let assigned = declaredAt(c.bp.b.f, name: "assigned", r: i, block: twiceHeader, offset: 0)
+	let joined = joinedAt(c.bp.b.f, name: "joined", r: i, block: twiceHeader, offset: 0)
+	let inBody = joinedAt(c.bp.b.f, name: "inBody", r: i, block: twiceBody, offset: 0)
+	let later = joinedAt(c.bp.b.f, name: "later", r: i, block: twiceHeader, offset: 1)
+	var f = c.found(twiceExit, result: i)
+	var licm = Licm.new()
+	if not licm.hoist(f, analysis: c.analysis, facts: c.facts) then panic("licm: nothing moved out of the loop")
+	ir.expectVerified("hoisted", p: p, f: f, optimized: false)
+	// The step moved to the preheader.
+	let (preheader, _) = definingPlace(f, r: step)
+	if f.blockAt(preheader).paramCount != 1 then panic("licm: the step is in no preheader of one parameter")
+	let passed = f.blockParam(preheader, i: 0)
+	let header = ir.blockIndex(ir.jumpTarget(f.blockAt(preheader).term))
+	expectEntries(f, binding: joined, block: preheader, want: "joined %{passed}@0;", label: "a local the header's parameter joined")
+	expectEntries(f, binding: assigned, block: preheader, want: "", label: "a local assigned in the header")
+	expectEntries(f, binding: inBody, block: preheader, want: "", label: "a local joined in the body")
+	expectEntries(f, binding: later, block: preheader, want: "", label: "a local joined past the header's start")
+	expectEntries(f, binding: joined, block: header, want: "joined %{i}@0;", label: "the header")
+end 'the preheader made of the edges into a loop takes the definitions that only join the header s parameters'

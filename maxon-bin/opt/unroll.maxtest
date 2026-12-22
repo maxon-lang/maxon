@@ -1,0 +1,100 @@
+// unrolledDefs is what f's debug list says of binding in each block that says anything, in the order of the blocks.
+function unrolledDefs(f ir.IrFunction, binding Count) returns ast.StringList
+	var said = ast.StringList.create(0)
+	for b in 0 upto f.blocks.count() 'blocks'
+		let text = entriesText(f, binding: binding, block: b)
+		if text != "" then said.push(text)
+	end 'blocks'
+	return said
+end 'unrolledDefs'
+
+// addsOfRight is the registers of f's adds whose right operand is right, in the order of the instructions: one for each
+// copy of the add.
+function addsOfRight(f ir.IrFunction, right ir.Reg) returns ir.RegList
+	var found = ir.RegList.create(0)
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if x.op == ir.Opcode.opBin and ir.binRight(x) == right then found.push(x.dst)
+	end 'instrs'
+	return found
+end 'addsOfRight'
+
+// countPlus is the count of the trips plus right, computed in the body of loop.
+function countPlus(mutates loop TwiceLoop, right ir.Reg) returns ir.Reg
+	return loop.bp.bin(loop.body, op: ir.BinOp.binAdd, left: loop.i, right: right, fail: ir.noBlock)
+end 'countPlus'
+
+// afterLoop is a local of loop's function named name that the code after the loop defines to r.
+function afterLoop(mutates loop TwiceLoop, name String, r ir.Reg) returns Count
+	let exit = ir.blockIndex(loop.exit)
+	return declaredAt(loop.bp.b.f, name: name, r: r, block: exit, offset: 0)
+end 'afterLoop'
+
+// returningBlock is the block of f that returns.
+function returningBlock(f ir.IrFunction) returns Count
+	for b in 0 upto f.blocks.count() 'blocks'
+		if f.blockAt(b).term.kind == ir.TermKind.termRet then return b
+	end 'blocks'
+	panic("no block returns")
+end 'returningBlock'
+
+test 'each copy of an unrolled body names its own values, and keeps a joined definition joined'
+	var loop = TwiceLoop.open()
+	let body = ir.blockIndex(loop.body)
+	let y = countPlus(loop, right: loop.x)
+	let i = joinedAt(loop.bp.b.f, name: "i", r: loop.i, block: body, offset: 0)
+	let held = declaredAt(loop.bp.b.f, name: "y", r: y, block: body, offset: 1)
+	let x = loop.x
+	let f = loop.unrolled()
+	let copies = addsOfRight(f, right: x)
+	if copies.count() < 2 then panic("unroll: {copies.count()} copies of the body, not one for each trip")
+	let said = unrolledDefs(f, binding: held)
+	if said.count() != copies.count() then panic("unroll: y is defined in {said.count()} blocks for {copies.count()} copies")
+	for c in 0 upto copies.count() 'named'
+		let want = "%{copies.get(c)}@1;"
+		if said.get(c) != want then panic("unroll: copy {c} of y says '{said.get(c)}', not '{want}'")
+	end 'named'
+	let joins = unrolledDefs(f, binding: i)
+	if joins.count() != copies.count() then panic("unroll: i is defined in {joins.count()} blocks for {copies.count()} copies")
+	for said in joins 'joined'
+		if not said.startsWith("joined ") then panic("unroll: a copy of the joined definition of i says '{said}'")
+	end 'joined'
+end 'each copy of an unrolled body names its own values, and keeps a joined definition joined'
+
+// The blocks of the copies give each value they define registers of their own, so a block after the loop holds a value only
+// where it reads it, from the slot the copies store it in. A constant is the same in every copy.
+test 'a definition after an unrolled loop names the load its block reads, and ends where the block reads none'
+	var loop = TwiceLoop.open()
+	let read = countPlus(loop, right: loop.x)
+	let unread = countPlus(loop, right: loop.one)
+	let constant = loop.bp.konst(loop.body, value: 5)
+	let returned = afterLoop(loop, name: "read", r: read)
+	let dropped = afterLoop(loop, name: "unread", r: unread)
+	let kept = afterLoop(loop, name: "constant", r: constant)
+	let outer = afterLoop(loop, name: "outer", r: loop.x)
+	// The exit reads the value and goes on to a block that does not.
+	let used = loop.bp.bin(loop.exit, op: ir.BinOp.binAdd, left: read, right: loop.x, fail: ir.noBlock)
+	loop.last = loop.bp.b.newBlock()
+	loop.bp.jumpTo(loop.exit, target: loop.last, args: ir.RegList.create(0))
+	let further = declaredAt(loop.bp.b.f, name: "further", r: read, block: ir.blockIndex(loop.last), offset: 0)
+	loop.returned = used
+	let x = loop.x
+	let f = loop.unrolled()
+	let (exit, use) = definingPlace(f, r: used)
+	let loaded = ir.binLeft(f.instrAt(use))
+	if loaded == read then panic("unroll: the value read after the loop is not loaded")
+	let after = ir.blockIndex(ir.jumpTarget(f.blockAt(exit).term))
+	expectEntries(f, binding: returned, block: exit, want: "%{loaded}@0;", label: "a value the block reads")
+	expectEntries(f, binding: dropped, block: exit, want: "end@0;", label: "a value the block reads none of")
+	expectEntries(f, binding: kept, block: exit, want: "%{constant}@0;", label: "a constant of the loop")
+	expectEntries(f, binding: outer, block: exit, want: "%{x}@0;", label: "a value from before the loop")
+	expectEntries(f, binding: further, block: after, want: "end@0;", label: "a value another block reads")
+end 'a definition after an unrolled loop names the load its block reads, and ends where the block reads none'
+
+test 'a definition after an unrolled loop of a value nothing there reads ends'
+	var loop = TwiceLoop.open()
+	let unread = countPlus(loop, right: loop.one)
+	let dropped = afterLoop(loop, name: "unread", r: unread)
+	let f = loop.unrolled()
+	expectEntries(f, binding: dropped, block: returningBlock(f), want: "end@0;", label: "a value of the loop that nothing after it reads")
+end 'a definition after an unrolled loop of a value nothing there reads ends'

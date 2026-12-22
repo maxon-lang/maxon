@@ -55,12 +55,6 @@ let minTableRuns = 6 as Count
 // maxTableSpan is the most entries of a table.
 let maxTableSpan = 65536 as Count
 
-// trueSlot is the slot of a branch's true edge among its terminator's edges (ir.visitTerm, DebugEntry.edge).
-let trueSlot = 0 as Count
-
-// falseSlot is the slot of a branch's false edge.
-let falseSlot = 1 as Count
-
 // minValueRuns is the fewest runs of a switch whose arms only give constants that are computed, or read from a table, and not
 // tested. Measured, a progression of 3 values costs 10.7 ns a call on values that no pattern predicts and 7.2 on a cycle, where
 // the tests cost 15.2 and 8.1; 16 values read from a table 9.3 and 7.3, where an indexed jump costs 18.4 and 7.7.
@@ -492,11 +486,7 @@ export type Switches
 		end 'chain'
 		if yieldBody == ir.noBlock then return
 		for arm in self.armsOfRuns() 'arms'
-			anchors.entriesIn(ir.blockIndex(table.itemAt(arms, at: table.predecessor(arm)).target), out: listed)
-			for j in 0 upto listed.count() 'entries'
-				let i = table.itemAt(listed, at: j)
-				anchors.carry(f, i: i, block: ir.blockIndex(yieldBody), offset: 0, edge: ir.noAnchor, exact: false, reg: f.debugAt(i).reg)
-			end 'entries'
+			anchors.carryUnsure(f, from: ir.blockIndex(table.itemAt(arms, at: table.predecessor(arm)).target), block: ir.blockIndex(yieldBody), offset: 0)
 		end 'arms'
 	end 'carryChain'
 
@@ -506,7 +496,7 @@ export type Switches
 		let n = caseValue.count()
 		if slot == ir.noAnchor 'block'
 			self.carryOut(f, i: i, head: head, endOffset: endOffset, lo: k, hi: n)
-		end 'block' else if slot == trueSlot 'yes'
+		end 'block' else if slot == ir.trueSlot 'yes'
 			self.carryOut(f, i: i, head: head, endOffset: endOffset, lo: k, hi: k)
 		end 'yes' else 'no'
 			self.carryOut(f, i: i, head: head, endOffset: endOffset, lo: table.successor(k), hi: n)
@@ -541,7 +531,7 @@ export type Switches
 			let ran = self.takers(armRan, out: out)
 			if ran == 0 then continue 'outs'
 			let exact = ran == self.takers(armOutcomes, out: out) and not lost
-			anchors.carry(f, i: i, block: out.block, offset: endOffset if out.block == head else 0, edge: out.slot, exact: exact, reg: f.debugAt(i).reg)
+			anchors.carry(f, i: i, block: out.block, offset: endOffset if out.block == head else 0, edge: out.slot, exact: exact, reg: f.debugAt(i).reg, joined: false)
 		end 'outs'
 	end 'carryOut'
 
@@ -988,8 +978,8 @@ export type Switches
 		let start = self.pushArgs(f, e: taken)
 		_ = self.pushArgs(f, e: other)
 		editor.retarget(f, b: block, t: ir.newBranchWith(cond, ifTrue: taken.target, trueArgsStart: start, trueArgsCount: ir.indexOf(taken.count), ifFalse: other.target, falseArgsCount: ir.indexOf(other.count)))
-		self.noteOut(block, slot: trueSlot, e: yes)
-		self.noteOut(block, slot: falseSlot, e: no)
+		self.noteOut(block, slot: ir.trueSlot, e: yes)
+		self.noteOut(block, slot: ir.falseSlot, e: no)
 	end 'branchTo'
 
 	// jumpTo ends block `block` with a jump along an edge.

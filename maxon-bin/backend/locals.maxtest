@@ -183,6 +183,37 @@ type HeldCase
 		return HeldCase{p: p, b: b, span: span, v: v, first: binding}
 	end 'start'
 
+	// startScoped is start with a local in the function's outermost scope, named local.
+	export static function startScoped(name String, local String, sets scoped Count) returns HeldCase
+		var c = HeldCase.start(name, first: "early")
+		scoped = scopedLocal(c.b.f, name: local)
+		return c
+	end 'startScoped'
+
+	// endScopesThenHold ends the scopes from 0 at offset of the first block, and then in the list gives binding the
+	// parameter after its load, whichever of the two places comes first.
+	export function endScopesThenHold(mutates self, binding Count, offset Count)
+		b.f.debug.push(ir.DebugEntry.scopesEnd(0 as Count, block: 0, offset: offset))
+		ir.holdIn(b.f, binding: binding, r: v, block: 0, offset: 1)
+	end 'endScopesThenHold'
+
+	// givenConstant gives first the constant value, made after the parameter's load.
+	export function givenConstant(mutates self, value ir.Word)
+		let made = b.constant(value)
+		ir.holdIn(b.f, binding: first, r: made, block: 0, offset: 2)
+	end 'givenConstant'
+
+	// openLoop ends the first block with a jump to a block that only jumps on to a loop's header, which branches to the
+	// loop's body and its exit, the next two blocks to build; the line table gives the header's code at branchSpanOffset.
+	export function openLoop(mutates self)
+		b.finish(ir.withSpan(ir.newJump(ir.block(1)), span: span))
+		b.finish(ir.withSpan(ir.newJump(ir.block(2)), span: span))
+		ir.spanEach(b.f, span: span)
+		let headerSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: branchSpanOffset)
+		diamondBranch(b, v: v, bound: 3 as ir.Word, index: 1, span: headerSpan)
+		ir.spanEach(b.f, span: headerSpan)
+	end 'openLoop'
+
 	// returned ends the block being built with a return of v, and is the selector after it selected the function, named
 	// symbol, with where whole's records stop.
 	export function returned(mutates self, symbol String, sets wholeStop Count) returns Selector
@@ -198,8 +229,7 @@ end 'HeldCase'
 // The constant is early's value from its definition to the return, where the parameter's record of early ends.
 test 'a value given later ends the records of the one before it'
 	var c = HeldCase.start("later", first: "early")
-	let unread = c.b.constant(5 as ir.Word)
-	ir.holdIn(c.b.f, binding: c.first, r: unread, block: 0, offset: 2)
+	c.givenConstant(5)
 	diamond(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
 	var returnAt as Count
 	let sel = c.returned("later", wholeStop: returnAt)
@@ -272,6 +302,76 @@ test 'a binding is not shown before its declaration where the value it is given 
 	let lateStart = spanOf(sel, name: "late", kind: mxdbg.MxdbgLocKind.register, absent: "late is not shown in the block after the branch, where it is declared").start
 	if lateStart < branchStop then panic("late is shown from {lateStart}, before the branch's code ends at {branchStop}, which comes before its declaration")
 end 'a binding is not shown before its declaration where the value it is given is already live'
+
+// scopedLocal is a local of f's outermost scope, which an end of the scopes from 0 ends.
+function scopedLocal(mutates f ir.IrFunction, name String) returns Count
+	let binding = ir.declaredLocal(f, name: name, slot: ir.noBinding)
+	(try f.debug.get(binding) otherwise panic("the local is not in the debug list")).depth = 0
+	return binding
+end 'scopedLocal'
+
+// A later declaration takes the depth a closed scope left free, so only the order of the two tells an end of scopes from
+// one that ends it: late is given the parameter at the place the earlier scope ends, after it.
+test 'a scope end does not end a local declared after it at the same place'
+	var late as Count
+	var c = HeldCase.startScoped("redeclared", local: "late", scoped: late)
+	c.endScopesThenHold(late, offset: 1)
+	var returnAt as Count
+	let sel = c.returned("redeclared", wholeStop: returnAt)
+	let lateStop = spanOf(sel, name: "late", kind: mxdbg.MxdbgLocKind.register, absent: "late, declared after the end of an earlier scope, has no record").stop
+	if lateStop != returnAt then panic("late is shown up to {lateStop}, not up to the return at {returnAt}")
+end 'a scope end does not end a local declared after it at the same place'
+
+// Instructions that selection writes no code for bring entries of different places of the IR to one place of the code,
+// where they take effect by those places and not by the list: late's definition comes before the constant that the
+// compare holds, and the end of its scope after it.
+test 'a scope end ends a local defined at an earlier place of the IR that shares its place in the code'
+	var late as Count
+	var c = HeldCase.startScoped("collapsed", local: "late", scoped: late)
+	diamond(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
+	c.endScopesThenHold(late, offset: 2)
+	var returnAt as Count
+	let sel = c.returned("collapsed", wholeStop: returnAt)
+	if recordsOf(sel, name: "late", kind: mxdbg.MxdbgLocKind.register).count() > 0 then panic("late is shown past the end of its scope")
+end 'a scope end ends a local defined at an earlier place of the IR that shares its place in the code'
+
+// An end on an edge happens before anything of the block the edge enters, whatever the order of the list.
+test 'a scope end on an edge does not end a local declared in the block the edge enters'
+	var late as Count
+	var c = HeldCase.startScoped("entered", local: "late", scoped: late)
+	diamondBranch(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
+	c.b.finish(ir.withSpan(ir.newRet(c.v), span: c.span))
+	ir.holdIn(c.b.f, binding: late, r: c.v, block: 1, offset: 0)
+	var ended = ir.DebugEntry.scopesEnd(0 as Count, block: 0, offset: 0)
+	ended.edge = 0
+	ir.pushDebug(c.b.f, entry: ended)
+	var returnAt as Count
+	let sel = c.returned("entered", wholeStop: returnAt)
+	if recordsOf(sel, name: "late", kind: mxdbg.MxdbgLocKind.register).count() == 0 then panic("late, declared past the edge that ends an earlier scope, has no record")
+end 'a scope end on an edge does not end a local declared in the block the edge enters'
+
+// The loop's header is entered with x's scope ended, by the block before it, and with the constant the body gives x, by
+// the back edge: x holds neither there.
+test 'a constant of the back edge is not shown at a loop header that is entered with the scope ended'
+	var x as Count
+	var c = HeldCase.startScoped("reentered", local: "x", scoped: x)
+	// The blocks: the entry, the block that ends x's scope and enters the loop, the header, the body and the exit.
+	ir.holdIn(c.b.f, binding: x, r: c.v, block: 0, offset: 1)
+	c.b.f.debug.push(ir.DebugEntry.scopesEnd(0 as Count, block: 1, offset: 0))
+	c.openLoop()
+	let seven = c.b.constant(7 as ir.Word)
+	ir.holdIn(c.b.f, binding: x, r: seven, block: 3, offset: 1)
+	// The compare and branch give the body code past the definition.
+	let limit = c.b.constant(5 as ir.Word)
+	let again = c.b.cmp(ir.CmpOp.cmpLe, left: c.v, right: limit, unsigned: false)
+	c.b.finish(ir.withSpan(ir.newBranch(again, ifTrue: ir.block(2), ifFalse: ir.block(4)), span: c.span))
+	ir.spanEach(c.b.f, span: c.span)
+	c.b.finish(ir.withSpan(ir.newRet(c.v), span: c.span))
+	let sel = harvested(c.p, f: c.b.f, symbol: "reentered")
+	let given = spanOf(sel, name: "x", kind: mxdbg.MxdbgLocKind.constant, absent: "x is not shown with the constant the body gives it")
+	let headerStop = codeOf(sel, offset: branchSpanOffset).stop
+	if given.start < headerStop then panic("x is shown with the body's constant from {given.start}, inside the loop's header, which ends at {headerStop}")
+end 'a constant of the back edge is not shown at a loop header that is entered with the scope ended'
 
 // addedSpanOffset marks the span of the checked add of a case, so that the line table gives the code it lowers to.
 let addedSpanOffset = 7 as diag.U32
@@ -481,3 +581,139 @@ test 'split piece harvesting emits distinct word-level pieces and suppresses who
 	end 'check'
 	if not hasPieceRecord(sel, name: "allDead", piece: ir.noPiece, kind: mxdbg.MxdbgLocKind.optimizedOut) then panic("allDead missing whole-local optimizedOut")
 end 'split piece harvesting emits distinct word-level pieces and suppresses whole-local optimized-out when placed'
+
+let removedText = "a literal too long to be held in the two words of its String"
+
+let removedRootMark = 0x1122 as ir.Word
+
+let removedKey = 1 as Count
+
+// removedConstantsFunction is a function whose bindings hold constants no instruction of its blocks makes, as a pass leaves
+// them: text a long literal, whole a datum, tagged the tagged word of removedKey over that datum, and split a piece that
+// holds the datum. spans says whether it keeps what debug info is made of.
+function removedConstantsFunction(mutates p ast.Project, spans bool) returns ir.IrFunction
+	var span as ir.Word
+	var v as ir.Reg
+	var b = paramFunction(p, name: "removed", span: span, param: v)
+	b.f.keepsSpans = spans
+	let literal = b.regOf(ir.IrKind.kindString)
+	let at = b.f.strings.count()
+	b.f.strings.push(removedText)
+	b.f.removedConstants.push(ir.newStr(literal, text: ir.indexOf(at), character: false))
+	let datum = b.regOf(ir.IrKind.kindManaged)
+	let item = b.f.datumIndex(ir.taggedFixture("removed.datum", rootMark: removedRootMark, boxMark: 0 as ir.Word, payloadKey: removedKey, emptyKey: removedKey))
+	b.f.removedConstants.push(ir.newDatum(datum, item: item))
+	let word = b.regOf(ir.IrKind.kindManaged)
+	b.f.removedConstants.push(ir.newTagWord(word, payload: datum, key: removedKey))
+	let text = ir.declaredLocal(b.f, name: "text", slot: ir.noBinding)
+	let whole = ir.declaredLocal(b.f, name: "whole", slot: ir.noBinding)
+	let tagged = ir.declaredLocal(b.f, name: "tagged", slot: ir.noBinding)
+	let split = declaredPiece(b.f, name: "split", piece: 8)
+	ir.holdIn(b.f, binding: text, r: literal, block: 0, offset: 1)
+	ir.holdIn(b.f, binding: whole, r: datum, block: 0, offset: 1)
+	ir.holdIn(b.f, binding: tagged, r: word, block: 0, offset: 1)
+	ir.holdIn(b.f, binding: split, r: datum, block: 0, offset: 1)
+	spannedReturn(b, r: v, span: span)
+	return b.f.clone()
+end 'removedConstantsFunction'
+
+// addressedAt is where in the unit's debugData the one constant address record of a name says its word is.
+function addressedAt(sel Selector, name String) returns Count
+	let records = recordsOf(sel, name: name, kind: mxdbg.MxdbgLocKind.constantAddress)
+	if records.count() != 1 then panic("{name} has {records.count()} constant address records")
+	let record = records.get(0)
+	if not record.inData then panic("{name}'s figure is no offset of the debug data")
+	return try record.value as Count otherwise panic("{name}'s figure is below 0")
+end 'addressedAt'
+
+test 'a removed constant whose word is an address is described by its contents in the debug data'
+	var p = ir.irProject()
+	let f = removedConstantsFunction(p, spans: true)
+	let sel = harvested(p, f: f, symbol: "removed")
+	let data = sel.u.debugData.bytes.clone()
+	let text = addressedAt(sel, name: "text")
+	for (i, byte) in removedText.toByteArray().enumerated() 'bytes'
+		let at = try text + i as Count otherwise panic("a text past memory")
+		if (try data.get(at) otherwise panic("a text past the debug data")) != byte then panic("text's bytes are not at {text}")
+	end 'bytes'
+	if recordsOf(sel, name: "text", kind: mxdbg.MxdbgLocKind.constant).count() != 1 then panic("text's second word has no record")
+	let whole = addressedAt(sel, name: "whole")
+	if target.readLittle(data, at: whole, width: wordBytes) != ir.bitsOfWord(removedRootMark) then panic("whole's box is not at {whole}")
+	if addressedAt(sel, name: "tagged") != whole + removedKey then panic("tagged is not the box of whole with its key")
+	let split = recordsOf(sel, name: "split", kind: mxdbg.MxdbgLocKind.constantAddress)
+	if split.count() != 1 or split.get(0).piece != 8 or split.get(0).value as Count != whole then panic("the piece of split does not hold the box of whole")
+end 'a removed constant whose word is an address is described by its contents in the debug data'
+
+test 'the debug data of constants adds nothing to the data of the unit'
+	var p = ir.irProject()
+	let kept = removedConstantsFunction(p, spans: true)
+	let debugged = unitOf(p, f: kept)
+	var q = ir.irProject()
+	let unkept = removedConstantsFunction(q, spans: false)
+	let plain = unitOf(q, f: unkept)
+	if debugged.debugData.bytes.count() == 0 or plain.debugData.bytes.count() != 0 then panic("the debug data is {debugged.debugData.bytes.count()} bytes with debug info and {plain.debugData.bytes.count()} without")
+	if debugged.data.bytes != plain.data.bytes then panic("the debug info changes the data")
+	if debugged.dataSymbols.count() != plain.dataSymbols.count() then panic("the debug info changes the data's symbols")
+end 'the debug data of constants adds nothing to the data of the unit'
+
+// A kept unit holds no types by their handles, so its locals' types are closed before it is written.
+test 'the debug data of a unit and the locals that name it survive being stored and read'
+	var p = ir.irProject()
+	p.keepsSpans = true
+	let f = removedConstantsFunction(p, spans: true)
+	var u = unitOf(p, f: f)
+	var ms = ast.lendProject(p)
+	closeUnitTypes(p, ms: ms, u: u)
+	ast.giveBack(p, ms: ms)
+	let kept = keptUnit(u, modules: UnitModules.of(p))
+	if kept.debugData.bytes != u.debugData.bytes or kept.debugData.pieces != u.debugData.pieces then panic("the debug data is not the one stored")
+	if u.debugData.pointers.count() == 0 or kept.debugData.pointers.count() != u.debugData.pointers.count() then panic("the debug data keeps {kept.debugData.pointers.count()} of {u.debugData.pointers.count()} pointers")
+	for i in 0 upto u.debugData.pointers.count() 'pointers'
+		let was = u.debugData.pointers.get(i).clone()
+		let now = kept.debugData.pointers.get(i).clone()
+		if now.pos != was.pos or now.target != was.target or now.addend != was.addend then panic("pointer {i} is not the one stored")
+	end 'pointers'
+	for i in 0 upto u.debugLocals.count() 'locals'
+		let was = u.debugLocals.get(i).clone()
+		let now = kept.debugLocals.get(i).clone()
+		if now.kind != was.kind or now.value != was.value or now.inData != was.inData then panic("the record of {was.name} is not the one stored")
+	end 'locals'
+end 'the debug data of a unit and the locals that name it survive being stored and read'
+
+// shownAt is whether a record of the name shows a value at the code offset at.
+function shownAt(sel Selector, name String, at Count) returns bool
+	for r in 0 upto sel.u.debugLocals.count() 'records'
+		let record = sel.u.debugLocals.get(r)
+		if record.name == name and record.kind != mxdbg.MxdbgLocKind.optimizedOut and record.start <= at and at < record.stop then return true
+	end 'records'
+	return false
+end 'shownAt'
+
+// The end of what is known of a binding's value, which a pass leaves where no register holds it, lasts past a join with a
+// path that still holds it: there the value is the earlier one on that path alone, so none is shown.
+test 'a value ended on one path into a join is not shown past it'
+	var c = HeldCase.start("endedOnce", first: "x")
+	diamond(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
+	c.b.f.debug.push(ir.DebugEntry.valueEnd(c.first, block: 1, offset: 0))
+	var returnStop as Count
+	let sel = c.returned("endedOnce", wholeStop: returnStop)
+	// The last byte of the return, past the join.
+	let returnAt = try returnStop - 1 otherwise panic("the return has no code")
+	if shownAt(sel, name: "x", at: returnAt) then panic("x is shown past the join at {returnAt}, where one path ended its value")
+end 'a value ended on one path into a join is not shown past it'
+
+// A value ended in a loop's body is not the one the header is entered with again: it is shown on no pass past the end.
+test 'a constant ended in a loop is not shown at the loop s header'
+	var c = HeldCase.start("endedInLoop", first: "x")
+	c.givenConstant(7)
+	// The blocks: the entry, the block that enters the loop, the header, the body that ends x and jumps back, and the exit.
+	c.openLoop()
+	c.b.f.debug.push(ir.DebugEntry.valueEnd(c.first, block: 3, offset: 0))
+	c.b.finish(ir.withSpan(ir.newJump(ir.block(2)), span: c.span))
+	c.b.finish(ir.withSpan(ir.newRet(c.v), span: c.span))
+	let sel = harvested(c.p, f: c.b.f, symbol: "endedInLoop")
+	// The header's last byte: its row starts with the prologue, which holds nothing yet.
+	let headerAt = try codeOf(sel, offset: branchSpanOffset).stop - 1 otherwise panic("the header has no code")
+	if not shownAt(sel, name: "whole", at: headerAt) then panic("whole, which names the parameter all through the loop, is not shown at its header, {headerAt}")
+	if shownAt(sel, name: "x", at: headerAt) then panic("x is shown at the loop's header, {headerAt}, which the body enters again with x's value ended")
+end 'a constant ended in a loop is not shown at the loop s header'

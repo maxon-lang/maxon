@@ -212,20 +212,29 @@ function negationOfParam(mutates b ir.BpFn, block ir.BlockID, sets param ir.Reg)
 	return negated
 end 'negationOfParam'
 
+// negatedBothWays is a function of two blocks: a branch on the negation of its parameter both sides of which enter the
+// second, which returns what they pass it: ten on the negation, else twenty.
+function negatedBothWays(mutates p ast.Project, sets param ir.Reg, sets ten ir.Reg, sets twenty ir.Reg) returns ir.IrFunction
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let join = b.block()
+	let negated = negationOfParam(b, block: entry, param: param)
+	ten = b.konst(entry, value: 10)
+	twenty = b.konst(entry, value: 20)
+	b.branchWith(entry, cond: negated, ifTrue: join, trueArgs: ir.regs1(ten), ifFalse: join, falseArgs: ir.regs1(twenty))
+	_ = b.returnsParam(join)
+	return b.b.finish()
+end 'negatedBothWays'
+
 // A branch on the negation of a bool that only it reads branches on the bool with its sides swapped, each passing what it
 // passed; where another instruction reads the negation too, the branch is kept, since the swap would hold the bool beside it.
 test 'a branch on a negation that only it reads branches on the bool with its sides swapped'
 	var p = ir.irProject()
-	var b = ir.BpFn.new(p)
-	let entry = b.block()
-	let join = b.block()
 	var x as ir.Reg
-	let negated = negationOfParam(b, block: entry, param: x)
-	let ten = b.konst(entry, value: 10)
-	let twenty = b.konst(entry, value: 20)
-	b.branchWith(entry, cond: negated, ifTrue: join, trueArgs: ir.regs1(ten), ifFalse: join, falseArgs: ir.regs1(twenty))
-	_ = b.returnsParam(join)
-	let f = foldedBlocks(p, f: b.b.finish(), count: 2, label: "only reader")
+	var ten as ir.Reg
+	var twenty as ir.Reg
+	let built = negatedBothWays(p, param: x, ten: ten, twenty: twenty)
+	let f = foldedBlocks(p, f: built, count: 2, label: "only reader")
 	let swapped = f.blockAt(0).term.clone()
 	if ir.branchCond(swapped) != x then panic("only reader: the branch is on %{ir.branchCond(swapped)}, not %{x}")
 	if f.argAt(ir.branchTrueArgsStart(swapped)) != twenty or f.argAt(ir.branchFalseArgsStart(swapped)) != ten then panic("only reader: the sides do not pass what they passed")
@@ -457,6 +466,34 @@ test 'a promoted slot declared with no value has none from its declaration'
 	if declared.kind != ir.DebugKind.debugEnd or declared.binding != 0 then panic("x is given a value at its declaration")
 end 'a promoted slot declared with no value has none from its declaration'
 
+// The definition of a binding at a parameter SSA construction gives a block only names it (DebugEntry.joined), since the
+// binding holds on every edge in what the parameter takes there; a store's definition gives the binding a value.
+test 'a definition at a block parameter of a promoted slot joins, and one at a store does not'
+	var p = ir.irProject()
+	var b = keptBp(p)
+	let entry = b.block()
+	let taken = b.block()
+	let join = b.block()
+	let cond = b.loadedParam(entry, param: 0)
+	var first as ir.Reg
+	let s = emitStoredSlot(b, blk: entry, value: 1, stored: first)
+	b.b.terminate(entry, t: ir.newBranch(cond, ifTrue: taken, ifFalse: join))
+	let second = b.konst(taken, value: 2)
+	b.b.emit(taken, i: ir.newStoreSlot(s, src: second, borrow: false))
+	b.b.terminate(taken, t: ir.newJump(join))
+	let read = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(join, i: ir.newLoadSlot(read, slot: s))
+	b.b.terminate(join, t: ir.newRet(read))
+	var f = finishKept(b)
+	let x = ir.declaredLocal(f, name: "x", slot: s)
+	var ssa = Ssa.new()
+	ssa.construct(f)
+	let param = expectSoleJoinParam(f, block: ir.blockIndex(join))
+	expectEntries(f, binding: x, block: ir.blockIndex(entry), want: "%{first}@2;", label: "the first store")
+	expectEntries(f, binding: x, block: ir.blockIndex(taken), want: "%{second}@1;", label: "the second store")
+	expectEntries(f, binding: x, block: ir.blockIndex(join), want: "joined %{param}@0;", label: "the join")
+end 'a definition at a block parameter of a promoted slot joins, and one at a store does not'
+
 test 'a tagged word a pass removes stays the constant its local is'
 	var f = ir.IrFunction.new(0 as ast.FuncID, name: "dropped", paramCount: 0)
 	let zero = f.newReg(ir.IrKind.kindManaged)
@@ -475,7 +512,7 @@ test 'a tagged word a pass removes stays the constant its local is'
 	ir.constantDefinitions(f, defAt: defAt)
 	let place = table.itemAt(defAt, at: ir.regIndex(word))
 	if place == ir.notConstant then panic("x's register is no constant")
-	if f.constantAt(place).op != ir.Opcode.opConst or ir.constValue(f.constantAt(place)) != 5 then panic("x is not its case's key")
+	if f.constantAt(place).op != ir.Opcode.opTagWord or ir.tagWordKey(f.constantAt(place)) != 5 then panic("x is not its case's tagged word")
 end 'a tagged word a pass removes stays the constant its local is'
 
 // nonzeroIn is whether x is other than 0, compared in block.
@@ -766,6 +803,29 @@ function testsAndReturns(mutates b ir.BpFn, block ir.BlockID, op ir.CmpOp, left 
 	return yes
 end 'testsAndReturns'
 
+// Fork is the start of a function of two parameters, before its entry branches: four blocks, numbered in this order, of
+// which the entry loads x and y and makes a constant 0.
+type Fork
+	var entry as ir.BlockID
+	var onTrue as ir.BlockID
+	var onFalse as ir.BlockID
+	var join as ir.BlockID
+	var x as ir.Reg
+	var y as ir.Reg
+	var zero as ir.Reg
+
+	static function open(mutates b ir.BpFn) returns Fork
+		let entry = b.block()
+		let onTrue = b.block()
+		let onFalse = b.block()
+		let join = b.block()
+		let x = b.loadedParam(entry, param: 0)
+		let y = b.loadedParam(entry, param: 1)
+		let zero = b.konst(entry, value: 0)
+		return Fork{entry: entry, onTrue: onTrue, onFalse: onFalse, join: join, x: x, y: y, zero: zero}
+	end 'open'
+end 'Fork'
+
 // Join is a function whose entry compares x, its first parameter, and branches to two sides that each jump to one join and
 // pass it a value, which the join takes as its parameter.
 type Join
@@ -783,17 +843,11 @@ type Join
 	// make makes the entry, which branches on `x op y`, or on `x op 0` where againstZero, to onTrue and onFalse.
 	static function make(mutates p ast.Project, op ir.CmpOp, againstZero bool) returns Join
 		var b = ir.BpFn.new(p)
-		let entry = b.block()
-		let onTrue = b.block()
-		let onFalse = b.block()
-		let join = b.block()
-		let x = b.loadedParam(entry, param: 0)
-		let y = b.loadedParam(entry, param: 1)
-		let zero = b.konst(entry, value: 0)
-		let right = zero if againstZero else y
-		b.branchOn(entry, op: op, left: x, right: right, ifTrue: onTrue, ifFalse: onFalse)
-		let param = b.param(join)
-		return Join{b: b, entry: entry, onTrue: onTrue, onFalse: onFalse, join: join, x: x, y: y, zero: zero, param: param}
+		let fork = Fork.open(b)
+		let right = fork.zero if againstZero else fork.y
+		b.branchOn(fork.entry, op: op, left: fork.x, right: right, ifTrue: fork.onTrue, ifFalse: fork.onFalse)
+		let param = b.param(fork.join)
+		return Join{b: b, entry: fork.entry, onTrue: fork.onTrue, onFalse: fork.onFalse, join: fork.join, x: fork.x, y: fork.y, zero: fork.zero, param: param}
 	end 'make'
 
 	// passes ends side in a jump to the join that passes x where passed is none, and the constant passed otherwise.
@@ -821,6 +875,15 @@ function joinTesting(mutates p ast.Project, before ir.CmpOp, after ir.CmpOp, lef
 	return j.b.b.finish()
 end 'joinTesting'
 
+// testsFive makes j's true side pass 5 and its false side x, and its join test its parameter against 5 and return
+// (testsAndReturns), and gives the block where they are equal.
+function testsFive(mutates j Join) returns ir.BlockID
+	j.passes(j.onTrue, passed: Option.some(5))
+	j.passes(j.onFalse, passed: Option.none)
+	let five = j.b.konst(j.join, value: 5)
+	return testsAndReturns(j.b, block: j.join, op: ir.CmpOp.cmpEq, left: j.param, right: five)
+end 'testsFive'
+
 // ThreadedJoin is a Join whose true side passes 5 and whose join tests its parameter against 5, threaded, with its blocks;
 // held is how many debug entries the function had before it was threaded.
 type ThreadedJoin
@@ -838,10 +901,7 @@ type ThreadedJoin
 			countSides(j)
 			countIn(j.b, block: j.join, index: 2)
 		end 'all'
-		j.passes(j.onTrue, passed: Option.some(5))
-		j.passes(j.onFalse, passed: Option.none)
-		let five = j.b.konst(j.join, value: 5)
-		let yes = testsAndReturns(j.b, block: j.join, op: ir.CmpOp.cmpEq, left: j.param, right: five)
+		let yes = testsFive(j)
 		var f = j.b.b.finish()
 		if anchored 'x'
 			f.keepsSpans = true
@@ -937,6 +997,63 @@ test 'an edge threaded past a block takes the definitions anchored in it'
 	if carried.kind != ir.DebugKind.debugValue or carried.binding != 0 or carried.reg != defined.reg then panic("anchors: the entry's edge past the true side does not define x as the true side did")
 	if carried.block != entry or carried.edge != 0 then panic("anchors: x's definition is not on the entry's true edge alone")
 end 'an edge threaded past a block takes the definitions anchored in it'
+
+// anchorEnd anchors at the end of block's instructions, on the edge in slot of its terminator alone, an end of the value
+// of binding.
+function anchorEnd(mutates f ir.IrFunction, binding Count, block ir.BlockID, slot Count)
+	let b = ir.blockIndex(block)
+	let offset = try f.blockAt(b).endAt - f.blockAt(b).first otherwise panic("a block that ends before it starts")
+	var ended = ir.DebugEntry.valueEnd(binding, block: b, offset: offset)
+	ended.edge = slot
+	ir.pushDebug(f, entry: ended)
+end 'anchorEnd'
+
+// An edge threaded past a branch leaves it by one of its edges: it takes what happens on that one, and nothing of the
+// other, whose paths it never was.
+test 'an edge threaded past a branch takes nothing anchored on the branch s other edge'
+	var p = ir.irProject()
+	var j = Join.make(p, op: ir.CmpOp.cmpNe, againstZero: true)
+	_ = testsFive(j)
+	var f = j.b.b.finish()
+	f.keepsSpans = true
+	let taken = ir.declaredLocal(f, name: "taken", slot: ir.noBinding)
+	let other = ir.declaredLocal(f, name: "other", slot: ir.noBinding)
+	anchorEnd(f, binding: other, block: j.join, slot: ir.falseSlot)
+	anchorEnd(f, binding: taken, block: j.join, slot: ir.trueSlot)
+	let held = f.debug.count()
+	if not threaded(f) then panic("taken: nothing was threaded")
+	if f.debug.count() == held then panic("taken: the threaded edge took nothing of the edge it leaves the join by")
+	for i in held upto f.debug.count() 'carried'
+		if f.debugAt(i).binding != taken then panic("taken: the threaded edge took what happens on the edge it never ran")
+	end 'carried'
+end 'an edge threaded past a branch takes nothing anchored on the branch s other edge'
+
+test 'a branch copied into a block that jumps to it keeps on its edges what happens on them'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	// The entry branches to a block that only jumps on to the tested one, and to one that returns.
+	let fork = Fork.open(b)
+	let tested = fork.join
+	let cond = b.cmp(fork.entry, op: ir.CmpOp.cmpNe, left: fork.y, right: fork.zero)
+	b.branchOn(fork.entry, op: ir.CmpOp.cmpNe, left: fork.x, right: fork.zero, ifTrue: fork.onTrue, ifFalse: fork.onFalse)
+	b.b.terminate(fork.onTrue, t: ir.newJump(tested))
+	b.returnsConstant(fork.onFalse, value: 3)
+	let yes = b.block()
+	let no = b.block()
+	b.branchWith(tested, cond: cond, ifTrue: yes, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
+	b.returnsConstant(yes, value: 1)
+	b.returnsConstant(no, value: 2)
+	var f = b.b.finish()
+	f.keepsSpans = true
+	let ended = ir.declaredLocal(f, name: "ended", slot: ir.noBinding)
+	anchorEnd(f, binding: ended, block: tested, slot: ir.falseSlot)
+	let held = f.debug.count()
+	_ = threaded(f)
+	if f.debug.count() == held then panic("hoist: the branch's copy took nothing")
+	for i in held upto f.debug.count() 'carried'
+		if f.debugAt(i).edge != ir.falseSlot then panic("hoist: what happens on the false edge happens on every path of the block that takes the branch")
+	end 'carried'
+end 'a branch copied into a block that jumps to it keeps on its edges what happens on them'
 
 // A chain of x == 1 and x == 2 to one arm and x == 3 to another, else a fallback, where the second test's block defines v as
 // w: the lowered code tests 1 to 2 and then 3, so the paths of 3 and of the fallback all ran the definition and take it on
@@ -1176,6 +1293,9 @@ type TwiceLoop
 	var i as ir.Reg
 	var one as ir.Reg
 	var trips as ir.Reg
+	// The block last, the exit unless the case goes on from it, returns returned.
+	var last as ir.BlockID
+	var returned as ir.Reg
 
 	static function open() returns Self
 		var b = ir.Builder.new()
@@ -1191,15 +1311,15 @@ type TwiceLoop
 		let one = bp.konst(entry, value: 1)
 		bp.jumpTo(entry, target: body, args: ir.regs1(zero))
 		let i = bp.param(body)
-		return Self{bp: bp, body: body, exit: exit, x: x, i: i, one: one, trips: trips}
+		return Self{bp: bp, body: body, exit: exit, x: x, i: i, one: one, trips: trips, last: exit, returned: x}
 	end 'open'
 
-	// unrolled counts the trips at the end of the body, returns x past the loop and unrolls it.
+	// unrolled counts the trips at the end of the body, returns returned past the loop and unrolls it.
 	function unrolled(mutates self) returns ir.IrFunction
 		let next = self.bp.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.noBlock)
 		let more = self.bp.cmp(body, op: ir.CmpOp.cmpLt, left: next, right: trips)
 		self.bp.branchWith(body, cond: more, ifTrue: body, trueArgs: ir.regs1(next), ifFalse: exit, falseArgs: ir.RegList.create(0))
-		self.bp.b.terminate(exit, t: ir.newRet(x))
+		self.bp.b.terminate(last, t: ir.newRet(returned))
 		var analysis as Analysis
 		var facts as LoopFacts
 		var f = loopsFound(self.bp, analysis: analysis, facts: facts)

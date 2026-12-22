@@ -400,6 +400,10 @@ type MirFunction
 	// place, or ir.noAnchor for one that happens on every path through its place. prepareBlocks moves each to the start of
 	// the block the edge enters once the edge is the only way into it (placeEdgeAnchors).
 	var anchorEdge as project.CountList
+	// anchorRank is, by entry, what orders the entries whose anchors share a place here, from different places of the IR:
+	// they take effect by rank, and by their order in the list within one. A pass that lays the instructions out again keeps
+	// the order of the places it brings together, so no rank changes.
+	var anchorRank as project.CountList
 	// lengthened is, by virtual register, whether the optimizer made the value live where the program as written did not
 	// hold it (ir.IrFunction.lengthened), which spilling may reload in a loop with no room for it before it refuses the
 	// loop. A register past its end, which selection made, was not.
@@ -412,7 +416,7 @@ type MirFunction
 	var holdsWide as bool
 
 	static function new(symbol String, canThrow bool, arch ast.TargetArch) returns MirFunction
-		return MirFunction{symbol: symbol.clone(), arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), anchorBlock: project.CountList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: project.CountList.create(0), lengthened: Array.create(0), wide: Array.create(0), holdsWide: false}
+		return MirFunction{symbol: symbol.clone(), arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), anchorBlock: project.CountList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: project.CountList.create(0), anchorRank: project.CountList.create(0), lengthened: Array.create(0), wide: Array.create(0), holdsWide: false}
 	end 'new'
 
 	// noteBelowFrame says that the function's code takes bytes of the stack below its frame for a call.
@@ -761,6 +765,16 @@ let noMachineEdge = 4294967295 as Count
 // twoMachineEdges is one of two slots whose edges are alike in their target and arguments, which selection cannot tell apart.
 let twoMachineEdges = 4294967294 as Count
 
+// edgeEntryRank is the rank (MirFunction.anchorRank) of an entry of an edge at the start of the block the edge enters,
+// which happens before anything of the block; joinedEntryRank of a definition that names a parameter of its block
+// (ir.DebugEntry's joined), which happens as the block is entered; and firstPlaceRank that of an entry at the block's first
+// instruction, each later instruction's being one more.
+let edgeEntryRank = 0 as Count
+
+let joinedEntryRank = 1 as Count
+
+let firstPlaceRank = 2 as Count
+
 // MirPlaces are, while selection writes a function that keeps spans, the place in its machine code where the code of each IR
 // instruction starts, and where each IR block's code ends before its terminator's: what the IR anchors become; and, by IR
 // block, the machine edge that each slot of its terminator's edges (ir.DebugEntry.edge) became, with the place of the
@@ -873,9 +887,13 @@ type MirPlaces
 		fn.anchorBlock.clear()
 		fn.anchorOffset.clear()
 		fn.anchorEdge.clear()
+		fn.anchorRank.clear()
 		fn.anchorBlock.reserve(f.debug.count())
 		fn.anchorOffset.reserve(f.debug.count())
 		fn.anchorEdge.reserve(f.debug.count())
+		fn.anchorRank.reserve(f.debug.count())
+		// An entry that stays at the end of its edge's block happens after all that block holds, its end among it.
+		let lastRank = f.instrs.count() + firstPlaceRank + 1
 		for i in 0 upto f.debug.count() 'entries'
 			let b = f.debugAt(i).block
 			let placed = f.debugAt(i).anchored() and b != ir.noAnchor
@@ -891,9 +909,18 @@ type MirPlaces
 				fn.anchorBlock.push(ir.noAnchor)
 				fn.anchorOffset.push(0)
 				fn.anchorEdge.push(ir.noAnchor)
+				fn.anchorRank.push(0)
 				continue 'entries'
 			end 'none'
 			fn.anchorEdge.push(edge)
+			let offset = f.debugAt(i).offset
+			if edge != ir.noAnchor 'onItsEdge'
+				fn.anchorRank.push(lastRank)
+			end 'onItsEdge' else if f.debugAt(i).joined and offset == 0 'entering'
+				fn.anchorRank.push(joinedEntryRank)
+			end 'entering' else 'inPlace'
+				fn.anchorRank.push(try offset + firstPlaceRank otherwise panic("backend: a rank past memory"))
+			end 'inPlace'
 			let k = try f.blockAt(b).first + f.debugAt(i).offset otherwise panic("backend: an anchor past memory")
 			if edge != ir.noAnchor 'edge'
 				fn.anchorBlock.push(table.itemAt(slotBlock, at: at))
