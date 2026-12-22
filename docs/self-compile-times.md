@@ -1153,6 +1153,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 | 2b8d5bc5 | An early error switches passes off only in the modules that reach it (#457) | 321955 | 5503 | 6147 | 6043 | 14218532 | 1306.2 | 1361.5 | eric-pc x64-windows | busy machine | 3847 | 88919 | 0.5 | 4.3 | 0.5 | 13706 | — |
 | 2026-12-22 | ce5da314 | Hover says what the check holds, why a function may wait and how its parameters are called, and rename keeps a program whole | 322784 | 5684 | 6343 | 6238 | 14254244 | 1302.5 | 1362.7 | eric-pc x64-windows |  | 3848 | 88919 | 4.4 | 2.5 | 0.7 | 14244 | — |
 | 2026-12-22 | 4d0fff6d | A lent place is what the signature promises: no converted place is lent to be changed, and no value stands for a view | 322821 | 5513 | 6165 | 6032 | 14255332 | 1306.7 | 1364.5 | eric-pc x64-windows |  | 3784 | 88919 | 1.1 | 2.8 | 0.3 | 13790 | — |
+| 2026-12-22 | bc9d26bd | Every lexical and directive error leaves a module the check can go on past (#457) | 323346 | 5708 | 6389 | 6152 | 14269668 | 1310.5 | 1366.6 | eric-pc x64-windows |  | 3829 | 88919 | 0.7 | 1.2 | 0.3 | 14101 | — |
 
 ## Growth with the size of a program
 
@@ -1463,6 +1464,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 | 2b8d5bc5 | eric-pc x64-windows | 6 | 74671448 | 10573.6 | 12109 | 1136.9 | 2.023 | 2.08 | 1.85 | — | 55456250 | 2.029 |
 | 2026-12-22 | ce5da314 | eric-pc x64-windows | 6 | 74833716 | 10577.9 | 14343 | 1145.1 | 2.023 | 2.14 | 1.88 | — | 55540738 | 2.029 |
 | 2026-12-22 | 4d0fff6d | eric-pc x64-windows | 6 | 74833716 | 10577.9 | 12562 | 1145.4 | 2.023 | 2.06 | 1.86 | — | 55540738 | 2.029 |
+| 2026-12-22 | bc9d26bd | eric-pc x64-windows | 6 | 74916990 | 10580.5 | 12718 | 1137.7 | 2.023 | 2.17 | 1.87 | — | 55585069 | 2.029 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
