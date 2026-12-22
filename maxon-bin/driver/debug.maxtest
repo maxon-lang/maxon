@@ -1,0 +1,79 @@
+// Where --verify-ir holds the spans of a function (debug.maxon).
+
+// A program that makes a function of an expression everywhere a declaration's value can: a closure in a top-level let, one
+// whose handler is a block, a field's default, a static let, the raw value of an enum's case and of a union's, a parameter's
+// default and a closure inside one, each read in another module; a closure of a function with a lazy parameter, which is
+// copied into its caller's module; a spawn in a default on a later line of its header; and a header that ends on a line at
+// its own indent, past a default's block.
+let madeBodiesShapes = ["export typealias Tally = int(0 to 1000000)", "", "export typealias Step = function(Tally) returns Tally", "", "export enum Failed implements Error", "	now", "end 'Failed'", "", "export function risky(n Tally) returns Tally throws Failed", "	if n > 3 then throw Failed.now", "	return n", "end 'risky'", "", "export let addSeven = function(n Tally) gives try n + 7 otherwise panic(\"out of range\")", "", "export let guarded = function(n Tally) gives try risky(n) otherwise (e) 'handled'", "	print(\"\{e\}\\n\")", "	panic(\"out of range\")", "end 'handled'", "", "export type Holder", "	export var step as Step", "", "	export static function make(consumes step Step) returns Holder", "		return Holder\{step: step\}", "	end 'make'", "end 'Holder'", "", "export type Counter", "	export var first = Holder.make(function(n Tally) gives try n + 1 otherwise panic(\"out of range\"))", "	export static let tripled = function(n Tally) gives try n * 3 otherwise panic(\"out of range\")", "", "	export static function new() returns Counter", "		return Counter\{\}", "	end 'new'", "end 'Counter'", "", "export enum EnumStep", "	addOne = function(n Tally) gives try n + 1 otherwise panic(\"out of range\")", "end 'EnumStep'", "", "export union UnionStep", "	addTwo = function(n Tally) gives try n + 2 otherwise panic(\"out of range\")", "end 'UnionStep'", "", "export function applied(n Tally,", "	by Step = function(m Tally) gives try m + 10 otherwise panic(\"out of range\")) returns Tally", "	return by(n)", "end 'applied'", "", "export function nested(n Tally,", "	by Step = function(m Tally) gives applied(m, by: function(k Tally) gives try k + 20 otherwise panic(\"out of range\"))) returns Tally", "	return by(n)", "end 'nested'", "", "export function shifted(n Tally, lazy label String) returns Tally", "	let step = function(m Tally) gives try m + 5 otherwise panic(\"out of range\")", "	if n > 3 then print(label)", "	return step(n)", "end 'shifted'", "", "export service Calc", "	static function create() returns Self", "		return Self\{\}", "	end 'create'", "", "	export function get() returns Tally", "		return 3", "	end 'get'", "end 'Calc'", "", "export function askOf(calc Calc.owner) returns Tally", "	return try await calc.handle.get() otherwise 0", "end 'askOf'", "", "export function asked(n Tally,", "	m Tally = askOf(spawn Calc.create())) returns Tally", "	return try n + m otherwise panic(\"out of range\")", "end 'asked'", "", "export function picked(n Tally = match 3 'pick'", "	3 gives 4 as Tally", "	default gives 5 as Tally", "end 'pick') returns Tally", "	return n", "end 'picked'"]
+
+let madeBodiesMain = ["function main() returns ExitCode", "	let counter = shapes.Counter.new()", "	let triple = shapes.Counter.tripled", "	print(\"\{shapes.addSeven(1)\} \{shapes.guarded(1)\} \{counter.first.step(5)\} \{triple(2)\}\\n\")", "	let addOne = shapes.EnumStep.addOne.rawValue", "	let addTwo = shapes.UnionStep.addTwo.rawValue", "	print(\"\{addOne(6)\} \{addTwo(3)\} \{shapes.applied(3)\} \{shapes.nested(3)\}\\n\")", "	print(\"\{shapes.shifted(1, label: \"x\")\} \{shapes.asked(1)\} \{shapes.picked()\}\\n\")", "	return 0", "end 'main'"]
+
+// spanFixtureBuild builds the project staged at made as `build --verify-ir` does, which panics at the first span outside the
+// source of the function it is in, and keeps what it lowered.
+function spanFixtureBuild(made TestDirectory) returns CompiledProgram
+	var options = interpretedTestOptions(made.process.options(project.findHome()))
+	options.debugInfo = true
+	options.verifyIr = true
+	var errs = diag.ErrorList.create(0)
+	let shared = SharedRuntime.prepare(options, staging: ast.StringList.create(0), errs: errs)
+	if errs.count() > 0 then panic("debug: the runtime does not compile: {joinErrors(errs)}")
+	let exe = stagedExecutable(made.path, name: "spans", target: ast.Target.host())
+	let compiled = compileProjectWith(shared, path: made.path, output: exe, options: options, errs: errs)
+	if errs.count() > 0 then panic("debug: the program does not compile: {joinErrors(errs)}")
+	if not compiled.p.keepsSpans then panic("debug: the build keeps no spans, so none were verified")
+	return compiled
+end 'spanFixtureBuild'
+
+test 'every function an expression makes holds its spans, wherever it is written and wherever it is lowered'
+	var made = TestDirectory.make("spans", of: "made-bodies")
+	let shapes = FilePath.joinedSpelling(made.path, name: "shapes")
+	makeTestDirectory(shapes)
+	writeTestFile(FilePath.joinedSpelling(shapes, name: "shapes{sourceExtension}"), text: madeBodiesShapes.joined(separator: "\n"))
+	writeTestFile(FilePath.joinedSpelling(made.path, name: "main{sourceExtension}"), text: madeBodiesMain.joined(separator: "\n"))
+	_ = spanFixtureBuild(made)
+	made.ended()
+end 'every function an expression makes holds its spans, wherever it is written and wherever it is lowered'
+
+// The text before each statement that a span is moved to.
+let beforeOtherStatement = "function other() returns ExitCode\n\t"
+
+let beforeMainStatement = "function other() returns ExitCode\n\treturn 0\nend 'other'\n\nfunction main() returns ExitCode\n\t"
+
+let closureStatement = "let step = function(n ExitCode) gives n\n\treturn step(other())\nend 'main'\n"
+
+// moveFirstSpan gives the first instruction of f, a function of the module of compiled's main, the span of the text at offset.
+function moveFirstSpan(compiled CompiledProgram, mutates f ir.IrFunction, offset Count)
+	let at = try offset as diag.U32 otherwise panic("debug: an offset past 32 bits")
+	try f.spans.set(0, value: ir.ownSpan(f.origins, module: compiled.p.rootModule, offset: at)) otherwise panic("debug: the function has no span to move")
+end 'moveFirstSpan'
+
+function strayOf(compiled CompiledProgram, f ir.IrFunction) returns String
+	let ms = ast.ModuleState.ofProject()
+	let own = functionSource(compiled.p, ms: ms, fid: f.decl)
+	return match consumes straySpan(compiled.p, ms: ms, f: f, own: own) 'found'
+		some(report) gives report
+		none gives ""
+	end 'found'
+end 'strayOf'
+
+function expectStray(report String, at String)
+	if not report.contains("{at}, outside the source of the function it is in") then panic("debug: a span at {at} is reported as \"{report}\"")
+end 'expectStray'
+
+test 'a span outside the source of the function it is in is found, and a closure is held to its own text'
+	var made = TestDirectory.make("spans", of: "stray")
+	writeTestFile(FilePath.joinedSpelling(made.path, name: "main{sourceExtension}"), text: "{beforeMainStatement}{closureStatement}")
+	let compiled = spanFixtureBuild(made)
+	made.ended()
+	let main = loweredFunction(compiled, name: "main")
+	table.assertEqStr(strayOf(compiled, f: main), expected: "", label: "main as it was lowered")
+	var moved = main.clone()
+	moveFirstSpan(compiled, f: moved, offset: beforeOtherStatement.byteLength())
+	expectStray(strayOf(compiled, f: moved), at: "main{sourceExtension}:2:2")
+	var holding = main.clone()
+	var closure = holding.bodies.get(0).clone()
+	moveFirstSpan(compiled, f: closure, offset: beforeMainStatement.byteLength())
+	holding.bodies.set(0, value: closure)
+	expectStray(strayOf(compiled, f: holding), at: "main{sourceExtension}:6:2")
+end 'a span outside the source of the function it is in is found, and a closure is held to its own text'

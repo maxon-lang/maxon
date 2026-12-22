@@ -3608,7 +3608,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     breakpoint conditions, reporting per-field unavailability (`optimized-out` for a dead or missing piece, `in-register` for
     a register piece in an outer or parked frame) without hiding the other fields.
 - **Verified.** `--verify-ir` on a build with the flag holds every span of every function to the source of the function it is
-  in, from its header's line to its end, and a span in an inline site to its callee's (`verifySpans`). The gate's
+  in (a declared function's from where its declaration starts to its `end`; a closure's or a behaviour's body's the
+  expression it is made of, wherever it is lowered), and a span in an inline site to its callee's (`verifySpans`). The gate's
   `debug info` step builds programs on the four native targets with and without the flag, compares the executables, verifies the
   spans of `maxon-bin` and those programs, walks the sidecar of `maxon-bin`, holds every parameter word of `maxon-bin`, and
   on each target of the params program (`tests/check/debug-info-params.maxon`), to a record where a breakpoint on its
