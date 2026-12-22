@@ -37,7 +37,7 @@ function rowEntry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		entryResultWord gives newReg(l, kind: resultKind(symbol, kind: kindOf(l, p: p, ms: ms, t: exprType(p, module: l.module, node: c.node))))
 	end 'result'
 	if fails 'fails'
-		return failing(l, p: p, ms: ms, site: site, dst: d, symbol: symbol, args: words)
+		return failing(l, p: p, ms: ms, c: c, site: site, dst: d, symbol: symbol, args: words)
 	end 'fails' else if d == noReg 'void'
 		entryVoid(l, p: p, site: site, symbol: symbol, args: words)
 		return konst(l, value: 0 as Word)
@@ -171,30 +171,35 @@ function tally(mutates l Lowerer, consumes counter String, index Count)
 end 'tally'
 
 // failUnlessEnd fails with the case errorCase of the error the operation throws, and goes on in the block ok.
-function failUnlessEnd(mutates l Lowerer, p ast.Project, ms ast.ModuleState, errorCase Count, ok BlockID)
-	let stub = failure(l, p: p, ms: ms, errorCase: errorCase, err: noReg, errDrop: ast.noType)
+function failUnlessEnd(mutates l Lowerer, p ast.Project, ms ast.ModuleState, errorCase Count, ok BlockID, raised Raised)
+	let stub = failure(l, p: p, ms: ms, errorCase: errorCase, err: noReg, errDrop: ast.noType, raised: raised)
 	seal(l, t: newJump(stub))
 	l.cur = ok
 end 'failUnlessEnd'
 
 // failUnless continues only when cond holds, and otherwise fails with the case errorCase of the error the operation
 // throws.
-function failUnless(mutates l Lowerer, p ast.Project, ms ast.ModuleState, cond Reg, errorCase Count)
+function failUnless(mutates l Lowerer, p ast.Project, ms ast.ModuleState, cond Reg, errorCase Count, raised Raised)
 	let ok = failUnlessBegin(l, cond: cond)
-	failUnlessEnd(l, p: p, ms: ms, errorCase: errorCase, ok: ok)
+	failUnlessEnd(l, p: p, ms: ms, errorCase: errorCase, ok: ok, raised: raised)
 end 'failUnless'
+
+// failCallUnless is failUnless of the built-in call c, whose row names the error.
+function failCallUnless(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, cond Reg, errorCase Count)
+	failUnless(l, p: p, ms: ms, cond: cond, errorCase: errorCase, raised: callRaises(p, ms: ms, c: c))
+end 'failCallUnless'
 
 // wordInside fails with errorCase unless the bytes bytes from at on lie inside length. Each test is a compare and a branch of
 // its own: the first says at is below length, which is below 2^63, so the index of the last byte, the second test, does not
 // wrap.
-function wordInside(mutates l Lowerer, p ast.Project, ms ast.ModuleState, at Reg, length Reg, bytes Count, errorCase Count)
+function wordInside(mutates l Lowerer, p ast.Project, ms ast.ModuleState, at Reg, length Reg, bytes Count, errorCase Count, raised Raised)
 	countBoundsTest(l, p: p)
 	let firstInside = compare(l, op: CmpOp.cmpLt, a: at, b: length, unsigned: true)
-	failUnless(l, p: p, ms: ms, cond: firstInside, errorCase: errorCase)
+	failUnless(l, p: p, ms: ms, cond: firstInside, errorCase: errorCase, raised: raised)
 	if bytes == 1 then return
 	let last = binConst(l, op: BinOp.binAdd, a: at, value: try (bytes - 1) as Word otherwise panic("lower: a width of a word past a word"), unsigned: true)
 	let lastInside = compare(l, op: CmpOp.cmpLt, a: last, b: length, unsigned: true)
-	failUnless(l, p: p, ms: ms, cond: lastInside, errorCase: errorCase)
+	failUnless(l, p: p, ms: ms, cond: lastInside, errorCase: errorCase, raised: raised)
 end 'wordInside'
 
 // CountedLoop is a loop over the indexes from 0 to below a limit: the slots that hold them, and its top and its exit.
@@ -466,7 +471,7 @@ function lowerManagedMemoryCreate(mutates l Lowerer, p ast.Project, mutates ms a
 	let stated = argAt(args, index: 1)
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
 	let laid = compareWith(l, op: CmpOp.cmpEq, a: stated, value: bufferStride(p, ms: ms, box: a), unsigned: true)
-	failUnless(l, p: p, ms: ms, cond: laid, errorCase: ast.errorBufferInvalidAllocation)
+	failCallUnless(l, p: p, ms: ms, c: c, cond: laid, errorCase: ast.errorBufferInvalidAllocation)
 	return arrayNewWith(l, p: p, ms: ms, box: a, count: capacity)
 end 'lowerManagedMemoryCreate'
 
@@ -571,7 +576,7 @@ end 'lowerArrayLend'
 // proved it inside the count (access proven).
 function indexedArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, access Access) returns ArrayBox
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	if access == Access.accessChecked then arrayInBounds(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0))
+	if access == Access.accessChecked then arrayInBounds(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0), raised: callRaises(p, ms: ms, c: c))
 	return a
 end 'indexedArray'
 
@@ -597,7 +602,7 @@ function lowerArrayPop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let checked = access == Access.accessChecked
 	if checked 'checked'
 		let present = compareWith(l, op: CmpOp.cmpNe, a: n, value: 0 as Word, unsigned: false)
-		failUnless(l, p: p, ms: ms, cond: present, errorCase: ast.errorIndexOutOfBounds)
+		failCallUnless(l, p: p, ms: ms, c: c, cond: present, errorCase: ast.errorIndexOutOfBounds)
 	end 'checked'
 	return popLast(l, p: p, ms: ms, box: a, arr: recv, n: n, checked: checked)
 end 'lowerArrayPop'
@@ -615,7 +620,7 @@ function lowerArraySet(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		end 'failing'
 		let ok = arrayBoundsBegin(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0))
 		dropValue(l, p: p, ms: ms, v: argAt(args, index: 1), t: arrayElem(p, ms: ms, box: a))
-		failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorIndexOutOfBounds, ok: ok)
+		failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorIndexOutOfBounds, ok: ok, raised: callRaises(p, ms: ms, c: c))
 	end 'checked'
 	arrayWrite(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0), v: argAt(args, index: 1), checked: false)
 	return konst(l, value: 0 as Word)
@@ -645,9 +650,10 @@ function elementLendAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		tookFailure(l)
 		return lent
 	end 'failing'
-	if not lendsElementPlace(l, p: p, ms: ms, c: c) then return arrayLendAt(l, p: p, ms: ms, box: box, arr: arr, index: index)
-	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: index)
-	if slotsMayBeEmpty(p, ms: ms, box: box) then _ = arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false, read: SlotRead.slotFailing)
+	let raised = callRaises(p, ms: ms, c: c)
+	if not lendsElementPlace(l, p: p, ms: ms, c: c) then return arrayLendAt(l, p: p, ms: ms, box: box, arr: arr, index: index, raised: raised)
+	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: index, raised: raised)
+	if slotsMayBeEmpty(p, ms: ms, box: box) then _ = arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false, read: SlotRead.slotFailing(raised))
 	return arrayLend(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
 end 'elementLendAt'
 
@@ -709,7 +715,7 @@ end 'lowerTablePush'
 function lowerTableCheck(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
 	let key = argAt(args, index: 0)
-	arrayInBounds(l, p: p, ms: ms, box: a, arr: recv, index: key)
+	arrayInBounds(l, p: p, ms: ms, box: a, arr: recv, index: key, raised: callRaises(p, ms: ms, c: c))
 	return key
 end 'lowerTableCheck'
 
@@ -883,13 +889,13 @@ end 'lowerArrayElementSize'
 // lowerArraySwap exchanges two elements, failing with indexOutOfBounds for an index past the end.
 function lowerArraySwap(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	arraySwap(l, p: p, ms: ms, box: a, arr: recv, i: argAt(args, index: 0), j: argAt(args, index: 1))
+	arraySwap(l, p: p, ms: ms, box: a, arr: recv, i: argAt(args, index: 0), j: argAt(args, index: 1), raised: callRaises(p, ms: ms, c: c))
 	return konst(l, value: 0 as Word)
 end 'lowerArraySwap'
 
 function lowerArrayClearSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	arrayClearSlot(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0))
+	arrayClearSlot(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0), raised: callRaises(p, ms: ms, c: c))
 	return konst(l, value: 0 as Word)
 end 'lowerArrayClearSlot'
 
@@ -901,7 +907,7 @@ end 'lowerArrayFillSlot'
 
 function lowerArrayTakeSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	return arrayTakeSlot(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0))
+	return arrayTakeSlot(l, p: p, ms: ms, box: a, arr: recv, index: argAt(args, index: 0), raised: callRaises(p, ms: ms, c: c))
 end 'lowerArrayTakeSlot'
 
 // lowerArrayLendSlot lends the element at an index to be changed (ast.lendsToChange): the address of its word, for a
@@ -933,7 +939,7 @@ end 'heldInBox'
 
 function lowerArraySlice(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let a = arrayOfCall(l, p: p, ms: ms, c: c)
-	return arraySlice(l, p: p, ms: ms, box: a, arr: recv, start: argAt(args, index: 0), endIndex: argAt(args, index: 1))
+	return arraySlice(l, p: p, ms: ms, box: a, arr: recv, start: argAt(args, index: 0), endIndex: argAt(args, index: 1), raised: callRaises(p, ms: ms, c: c))
 end 'lowerArraySlice'
 
 function lowerArrayContains(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg

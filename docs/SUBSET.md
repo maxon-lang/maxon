@@ -4297,11 +4297,10 @@ every test implicitly `throws TestFailure`, the library's (`stdlib/testing/Testi
 declares a test depends on the testing module (`resolve.noteTestingDependency`) and reaches it (a module of the program gets the word
 `TestFailure`, `driver.programWords`; a module of the library names it by its scan, `project.LibraryScan`). A call that throws needs no
 `try` in a test body (a closure written in it is an ordinary function), and a bare `try` takes an error of any type: a `TestFailure`
-leaves the test as it is, and any other error that a call or a `throw` raises writes maxon's report of it to standard error (the
-error's type, its case, the file and the line of the operation, between the protocol's markers) and leaves the test as
-`TestFailure.assertion` (`ir.leaveTest`), so a test throws exactly `TestFailure`. A failure of a built-in operation (`pop()` of an
-empty array, a conversion out of range) still panics, where maxon's throws and reports FAIL with a `threw` line: here the test is
-CRASHED. No spec test and no case of `tests/modules` depends on that. No program is made of a
+leaves the test as it is, and any other error that a call, a `throw` or a built-in operation raises (`pop()` of an empty array, a conversion out of
+range, a send to a service that has stopped) writes maxon's report of it to standard error (the error's type, its case, the
+file and the line of the operation, between the protocol's markers) and leaves the test as `TestFailure.assertion`
+(`ir.leaveTest`), so a test throws exactly `TestFailure`. No program is made of a
 test: lowering leaves it out. `build`, `execute` and `check` read the `.maxon` files
 of a directory only, so a `.maxtest` file is no part of a build, and `fmt` lays out `.maxtest` files as it does `.maxon` ones;
 a project held in memory, as a spec test's files, names its files itself and its `.maxtest` files are checked with the rest.

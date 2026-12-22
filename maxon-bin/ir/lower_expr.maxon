@@ -402,7 +402,7 @@ end 'visitCastExpr'
 function floatCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, target ast.TypeID) returns Reg
 	let inner = ast.castExprE(p.moduleAt(l.mi).tree, id: e)
 	let v = lowerExpr(l, p: p, ms: ms, e: inner)
-	return floatConverted(l, p: p, ms: ms, v: v, e: inner, target: target, fails: arithInfoAt(p, module: l.module, node: e).fails)
+	return floatConverted(l, p: p, ms: ms, v: v, e: inner, target: target, fails: arithInfoAt(p, module: l.module, node: e).fails, at: e)
 end 'floatCast'
 
 function integerCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, written ast.TypeID, source ast.TypeID, target ast.TypeID) returns Reg
@@ -415,7 +415,7 @@ function integerCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		// a cast of those types does outside the extension.
 		fails = fails and ast.castOutside(ms.types, reads: p.types, src: source, ty: target, targetReads: l.instances.reads)
 	end 'instance'
-	let fail = overflowTo(l, p: p, ms: ms, fails: fails)
+	let fail = overflowTo(l, p: p, ms: ms, fails: fails, at: e)
 	requireInt(p, ms: ms, t: target)
 	var from = source
 	if intoSelf and ast.typeKind(ms.types, reads: p.types, t: source) == ast.TypeKind.constInt 'constant'
@@ -435,7 +435,7 @@ function takenCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let slot = recoveredSlot(l, p: p, ms: ms, e: e)
 	var v = load(l, slot: slotIndex(slot)) if slot != noSlot else lowerExpr(l, p: p, ms: ms, e: ast.castExprE(p.moduleAt(l.mi).tree, id: e))
 	var numbers = RegList.create(0)
-	checkedCast(l, p: p, ms: ms, v: v, src: src, target: target, form: form, fails: arithInfoAt(p, module: l.module, node: e).fails, numbers: numbers)
+	checkedCast(l, p: p, ms: ms, v: v, src: src, target: target, form: form, fails: arithInfoAt(p, module: l.module, node: e).fails, numbers: numbers, at: e)
 	if slot != noSlot then v = fetch(l, slot: slotIndex(slot))
 	popPending(l, n: mark)
 	var next = 0 as Count
@@ -444,13 +444,13 @@ end 'takenCast'
 
 // checkedCast runs every fit and every type test of the cast of v, of the type src, to target by form, on v as it stands,
 // which it only reads. Each number it converts goes in numbers, in the order in which movedCast takes them.
-function checkedCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, src ast.TypeID, target ast.TypeID, form ast.CastForm, fails Byte, mutates numbers RegList)
+function checkedCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, src ast.TypeID, target ast.TypeID, form ast.CastForm, fails Byte, mutates numbers RegList, at ast.NodeID)
 	match form 'form'
-		integerFit then numbers.push(fitted(l, p: p, ms: ms, v: v, src: src, target: target, fails: fails))
+		integerFit then numbers.push(fitted(l, p: p, ms: ms, v: v, src: src, target: target, fails: fails, at: at))
 		integerToFloat or
-		floatFit then numbers.push(floatOfNumber(l, p: p, ms: ms, v: v, src: src, target: target, fails: fails))
-		recovery then passIfHolds(l, p: p, ms: ms, box: v, ty: target)
-		tuple(forms) then checkedTuple(l, p: p, ms: ms, obj: v, src: src, target: target, forms: forms, fails: fails, numbers: numbers)
+		floatFit then numbers.push(floatOfNumber(l, p: p, ms: ms, v: v, src: src, target: target, fails: fails, at: at))
+		recovery then passIfHolds(l, p: p, ms: ms, box: v, ty: target, at: at)
+		tuple(forms) then checkedTuple(l, p: p, ms: ms, obj: v, src: src, target: target, forms: forms, fails: fails, numbers: numbers, at: at)
 		rebrand or
 		interfaceBox or
 		handleWidening then break
@@ -458,13 +458,13 @@ function checkedCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	end 'form'
 end 'checkedCast'
 
-function checkedTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, src ast.TypeID, target ast.TypeID, forms ast.CastForms, fails Byte, mutates numbers RegList)
+function checkedTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, src ast.TypeID, target ast.TypeID, forms ast.CastForms, fails Byte, mutates numbers RegList, at ast.NodeID)
 	for i in 0 upto forms.count() 'each'
 		if forms.get(i).canFail() 'checked'
 			let a = ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i)
 			let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
 			let x = elementOf(l, p: p, ms: ms, obj: obj, owner: src, index: i, t: a)
-			checkedCast(l, p: p, ms: ms, v: x, src: a, target: b, form: forms.get(i), fails: fails, numbers: numbers)
+			checkedCast(l, p: p, ms: ms, v: x, src: a, target: b, form: forms.get(i), fails: fails, numbers: numbers, at: at)
 		end 'checked'
 	end 'each'
 end 'checkedTuple'
@@ -535,16 +535,16 @@ function elementTaken(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'elementTaken'
 
 // fitted is the integer v of the type src, checked to fit the integer type target where fails says it may not.
-function fitted(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, src ast.TypeID, target ast.TypeID, fails Byte) returns Reg
-	let fail = overflowTo(l, p: p, ms: ms, fails: fails)
+function fitted(mutates l Lowerer, p ast.Project, ms ast.ModuleState, v Reg, src ast.TypeID, target ast.TypeID, fails Byte, at ast.NodeID) returns Reg
+	let fail = overflowTo(l, p: p, ms: ms, fails: fails, at: at)
 	fit(l, p: p, ms: ms, v: v, target: target, source: src, fails: fails, fail: fail)
 	return v
 end 'fitted'
 
 // floatOfNumber is the number v of the type src as a float of the type target, checked to fit it where fails says it may not.
-function floatOfNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, src ast.TypeID, target ast.TypeID, fails Byte) returns Reg
+function floatOfNumber(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, src ast.TypeID, target ast.TypeID, fails Byte, at ast.NodeID) returns Reg
 	let d = floatOfType(l, p: p, ms: ms, v: v, t: src)
-	return floatFitted(l, p: p, ms: ms, d: d, target: target, fails: fails)
+	return floatFitted(l, p: p, ms: ms, d: d, target: target, fails: fails, at: at)
 end 'floatOfNumber'
 
 // castLiteral is the tuple literal e cast to its type ty (Typing.castLiterals), whose elements are lowered as their own
@@ -589,7 +589,7 @@ function literalElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	end 'form'
 	if owning(regKind(l, v: v)) and not isConsumed(p, module: l.module, node: node) then panic("ir: a tuple literal under a cast lends an element it converts")
 	var numbers = RegList.create(0)
-	checkedCast(l, p: p, ms: ms, v: v, src: src, target: target, form: form, fails: fails, numbers: numbers)
+	checkedCast(l, p: p, ms: ms, v: v, src: src, target: target, form: form, fails: fails, numbers: numbers, at: literal)
 	var next = 0 as Count
 	return movedCast(l, p: p, ms: ms, site: literal, v: v, src: src, target: target, form: form, numbers: numbers, next: next)
 end 'literalElement'
@@ -2116,9 +2116,9 @@ function cmpOpOfText(op String) returns CmpOp
 end 'cmpOpOfText'
 
 // guardOperand goes to the failure errorCase where the operand c is not of the guard's kind, when fails has flag.
-function guardOperand(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c Reg, fails Byte, flag Byte, errorCase Count, kind GuardKind)
+function guardOperand(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c Reg, fails Byte, flag Byte, errorCase Count, kind GuardKind, at ast.NodeID)
 	if not hasFail(fails, flag: flag) then return
-	let fail = failure(l, p: p, ms: ms, errorCase: errorCase, err: noReg, errDrop: ast.noType)
+	let fail = failure(l, p: p, ms: ms, errorCase: errorCase, err: noReg, errDrop: ast.noType, raised: Raised.errorOf(p.builtins.arithmeticErrorTy, at: at))
 	emit(l, i: newGuard(c, kind: kind, bound: 0 as Word, fail: fail))
 end 'guardOperand'
 
@@ -2219,9 +2219,9 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let d = newReg(l, kind: IrKind.kindScalar)
 	let binOp = binOpOfText(op)
 	let fails = arith.fails
-	guardOperand(l, p: p, ms: ms, c: c, fails: fails, flag: ast.failDivZero, errorCase: ast.errorDivisionByZero, kind: GuardKind.guardNonZero)
-	guardOperand(l, p: p, ms: ms, c: c, fails: fails, flag: ast.failShift, errorCase: ast.errorNegativeShift, kind: GuardKind.guardNonNegative)
-	let overflow = overflowTo(l, p: p, ms: ms, fails: fails)
+	guardOperand(l, p: p, ms: ms, c: c, fails: fails, flag: ast.failDivZero, errorCase: ast.errorDivisionByZero, kind: GuardKind.guardNonZero, at: e)
+	guardOperand(l, p: p, ms: ms, c: c, fails: fails, flag: ast.failShift, errorCase: ast.errorNegativeShift, kind: GuardKind.guardNonNegative, at: e)
+	let overflow = overflowTo(l, p: p, ms: ms, fails: fails, at: e)
 	var wordFail = noBlock
 	if hasFail(fails, flag: ast.failOverflow) then wordFail = overflow
 	emit(l, i: newBin(d, op: binOp, left: left, right: c, unsigned: unsigned or signFree(l, p: p, ms: ms, op: binOp, e: e), fail: wordFail))
@@ -2295,11 +2295,11 @@ function neverNegative(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns 
 	return not ast.typeEntry(ms.types, reads: p.types, t: t).minVal.isNeg()
 end 'neverNegative'
 
-// overflowTo is where an operation that can fail as fails says goes when its result does not fit, or noBlock when it
-// always fits.
-function overflowTo(mutates l Lowerer, p ast.Project, ms ast.ModuleState, fails Byte) returns BlockID
+// overflowTo is where the operation at the node at, which can fail as fails says, goes when its result does not fit, or
+// noBlock when it always fits.
+function overflowTo(mutates l Lowerer, p ast.Project, ms ast.ModuleState, fails Byte, at ast.NodeID) returns BlockID
 	if (fails and (ast.failOverflow or ast.failBelow or ast.failAbove)) == 0 then return noBlock
-	return failure(l, p: p, ms: ms, errorCase: ast.errorOverflow, err: noReg, errDrop: ast.noType)
+	return failure(l, p: p, ms: ms, errorCase: ast.errorOverflow, err: noReg, errDrop: ast.noType, raised: Raised.errorOf(p.builtins.arithmeticErrorTy, at: at))
 end 'overflowTo'
 
 function visitUnaryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
@@ -2311,7 +2311,7 @@ function visitUnaryExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	// The sign bit flips as IEEE-754 negates: -(0.0) is -0.0 and a NaN keeps its payload.
 	if ast.isFloatType(ms.types, reads: p.types, t: ty) then return binConst(l, op: BinOp.binXor, a: v, value: floatWord(ast.floatSignBit), unsigned: false)
 	let fails = arithInfoAt(p, module: l.module, node: e).fails
-	let overflow = overflowTo(l, p: p, ms: ms, fails: fails)
+	let overflow = overflowTo(l, p: p, ms: ms, fails: fails, at: e)
 	let d = newReg(l, kind: IrKind.kindScalar)
 	if op == "not" 'not'
 		emit(l, i: newComplement(d, src: v))

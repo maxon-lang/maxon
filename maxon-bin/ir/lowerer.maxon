@@ -271,13 +271,18 @@ type TryHandler
 	// panics is the panic of a try whose 'otherwise' is a panic with a constant message, which a checked element entry it
 	// covers makes itself where its index is outside (failingAccess), or 0.
 	var panics as ast.NodeID
-	// ofTest is whether the handler is the one a test's body runs under (lowerTestBody): a failure whose error type the
-	// operation names (Lowerer.thrownTy) leaves the test, as TestFailure, rather than reaching it.
+	// ofTest is whether the handler is the one a test's body runs under (lowerTestBody): a failure that reaches it leaves the
+	// test, as TestFailure.
 	var ofTest as bool
 
 	static function make(propagates bool, target BlockID, depth Count, mark Count, pending Count, binding Index) returns TryHandler
 		return TryHandler{propagates: propagates, target: target, depth: depth, mark: mark, pending: pending, binding: binding, panics: 0 as ast.NodeID, ofTest: false}
 	end 'make'
+
+	// ofTestBody is the handler of a test's body, which no failure jumps to.
+	static function ofTestBody() returns Self
+		return TryHandler{propagates: false, target: noBlock, depth: 0 as Count, mark: 0 as Count, pending: 0 as Count, binding: noSlot, panics: 0 as ast.NodeID, ofTest: true}
+	end 'ofTestBody'
 end 'TryHandler'
 
 typealias HandlerList = Array with TryHandler
@@ -349,17 +354,17 @@ enum LoopFailure
 end 'LoopFailure'
 
 // ChunkErrors is what the failures of a parallel loop's body leave for the loop, as failure says: errorDrop and errorBias
-// are, of an error that is taken, the type that drops it (noType for a word) and its bias; reports are, of a loop in a test,
-// the reports that the word a failure leaves picks from (chunkReport), and unhandled whether one leaves unhandledWord.
+// are, of an error that is taken, the type that drops it (noType for a word), its bias and what the first failure said of
+// it; reports are, of a loop in a test, the reports that the word a failure leaves picks from (chunkReport).
 type ChunkErrors
 	var failure as LoopFailure
 	var errorDrop as ast.TypeID
 	var errorBias as Word
+	var raised as Option with Raised
 	var reports as ast.StringList
-	var unhandled as bool
 
 	static function make(failure LoopFailure) returns ChunkErrors
-		return ChunkErrors{failure: failure, errorDrop: ast.noType, errorBias: 0, reports: ast.StringList.create(0), unhandled: false}
+		return ChunkErrors{failure: failure, errorDrop: ast.noType, errorBias: 0, raised: Option.none, reports: ast.StringList.create(0)}
 	end 'make'
 end 'ChunkErrors'
 
@@ -467,18 +472,13 @@ type Lowerer
 	var mergeConds as Array with Count
 	// failing is the failure that the next checked element entry carries (failingAccess), noFailure for none.
 	var failing as Index
-	// thrownTy is the type, as applied, of the error of the operation being lowered that can fail by throwing it (a call that
-	// throws, an await of one, a throw), and thrownAt its node, which a test's handler reports it at; noType for an
-	// operation of a built-in error.
-	var thrownTy as ast.TypeID
-	var thrownAt as ast.NodeID
 	// numbers are the registers of the function that hold a number, where the module's lowering records its calls
 	// (noteNumber).
 	var numbers as NumberNotes
 	var copyables as table.IntMap with bool
 
 	static function new(consumes instances InstanceSet) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), parallelSlots: SlotLoopList.create(0), slotWords: Array.create(0), slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), jumpTerms: JumpTerminalList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, thrownTy: ast.noType, thrownAt: 0 as ast.NodeID, numbers: NumberNotes.new(), copyables: table.IntMap.new()}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), parallelSlots: SlotLoopList.create(0), slotWords: Array.create(0), slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), jumpTerms: JumpTerminalList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new()}
 	end 'new'
 
 	function handlerAt(at Count) returns borrowed TryHandler

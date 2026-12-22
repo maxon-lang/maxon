@@ -162,20 +162,11 @@ function lowerBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState)
 end 'lowerBody'
 
 // lowerTestBody lowers the body of a test, which handles every error it raises (the check gives it that handler): a failure
-// that reaches it ends the executable of tests with a panic that names the test, since a test throws nothing to its caller.
+// that reaches that handler leaves the test with its report (leaveTest).
 function lowerTestBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ref diag.U32)
-	let failed = l.b.newBlock()
-	let done = l.b.newBlock()
-	var h = enterTry(l, target: failed, binding: noSlot)
-	h.ofTest = true
-	try l.handlers.pop() otherwise panic("lower: the handler of a test is gone")
-	l.handlers.push(h)
+	l.handlers.push(TryHandler.ofTestBody())
 	lowerBlock(l, p: p, ms: ms, ref: ref)
 	leaveTry(l)
-	goTo(l, target: done)
-	l.cur = failed
-	panicWith(l, message: "{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: l.fn)} raised an error that it does not handle")
-	l.cur = done
 end 'lowerTestBody'
 
 // adoptParams moves each consumes parameter into a slot, which owns it from there on. A parameter the body does not name
@@ -701,9 +692,9 @@ function convertReturned(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let fails = arithInfoAt(p, module: l.module, node: s).fails
 	let target = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
 	if ast.typeKind(ms.types, reads: p.types, t: target) == ast.TypeKind.floatRange 'float'
-		return floatConverted(l, p: p, ms: ms, v: v, e: value, target: target, fails: fails)
+		return floatConverted(l, p: p, ms: ms, v: v, e: value, target: target, fails: fails, at: s)
 	end 'float'
-	let fail = overflowTo(l, p: p, ms: ms, fails: fails)
+	let fail = overflowTo(l, p: p, ms: ms, fails: fails, at: s)
 	requireInt(p, ms: ms, t: target)
 	fit(l, p: p, ms: ms, v: v, target: target, source: exprType(p, module: l.module, node: value), fails: fails, fail: fail)
 	return v
@@ -1006,7 +997,7 @@ function visitIndexedFor(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let i = load(l, slot: index)
 	var elem = noReg
 	if drains 'move'
-		elem = arrayMoveOut(l, p: p, ms: ms, box: box, arr: walking, index: i, fillsEvery: true)
+		elem = arrayMoveOut(l, p: p, ms: ms, box: box, arr: walking, index: i, slot: SlotMove.everyFilled)
 	end 'move' else if view 'view'
 		elem = viewElement(l, p: p, ms: ms, box: box, view: walking, index: i)
 	end 'view' else 'lend'
@@ -1236,7 +1227,7 @@ function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	var op = ast.Intrinsic.intrNone
 	if info.kind != ast.CallKind.callBound then op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic
 	if op != ast.Intrinsic.intrNone 'intrinsic'
-		return lowerViewMethod(l, p: p, ms: ms, op: op, site: siteOf(l, p: p, node: s), t: resultTy, recv: recv, exit: exit)
+		return lowerViewMethod(l, p: p, ms: ms, op: op, site: siteOf(l, p: p, node: s), t: resultTy, recv: recv, exhausted: Exhausted.endsLoop(exit))
 	end 'intrinsic'
 	let iface = dispatchedInterface(p, ms: ms, info: info, bindParams: l.bindParams, bindArgs: l.bindArgs)
 	let dispatched = iface != ast.noType

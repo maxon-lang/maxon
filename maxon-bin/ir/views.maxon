@@ -4,8 +4,16 @@
 // (runtime/textops.maxon).
 //
 // A call of an iterator method is lowered in place, whether the program writes it or a for walks the iteration protocol.
-// Where a for walks it, a method that has no unit to give does not throw: the loop is over, and exit is the block after it.
-// Where a program calls it, exit is noBlock and the method throws IterationError as any other does.
+// Where a for walks it, a method that has no unit to give does not throw: the loop is over (Exhausted.endsLoop). Where a
+// program calls it, the method throws IterationError as any other does.
+
+// Exhausted is what an iterator method does where it has no unit to give.
+union Exhausted
+	// The method that the call at the node at names throws IterationError.exhausted.
+	fails(at ast.NodeID)
+	// A for walks the iterator, and its loop goes on in exit.
+	endsLoop(exit BlockID)
+end 'Exhausted'
 
 // viewFieldOffset is where a field of a view or an iterator sits: the String it reads first, and the position after it.
 function viewFieldOffset(field Count) returns Count
@@ -22,14 +30,12 @@ function loadPosition(mutates l Lowerer, obj Reg, field Count) returns Reg
 	return readField(l, obj: obj, offset: viewFieldOffset(field), kind: IrKind.kindScalar)
 end 'loadPosition'
 
-// continueIf goes on where cond holds. Where it does not, an iterator method that a program calls fails with exhausted, and
-// one that a for calls ends the loop.
-function continueIf(mutates l Lowerer, p ast.Project, ms ast.ModuleState, cond Reg, exit BlockID)
-	if exit == noBlock 'throws'
-		failUnless(l, p: p, ms: ms, cond: cond, errorCase: ast.errorIterationExhausted)
-		return
-	end 'throws'
-	branchUnless(l, cond: cond, fail: exit)
+// continueIf goes on where cond holds, and does what exhausted says where it does not.
+function continueIf(mutates l Lowerer, p ast.Project, ms ast.ModuleState, cond Reg, exhausted Exhausted)
+	match exhausted 'exhausted'
+		fails(at) then failUnless(l, p: p, ms: ms, cond: cond, errorCase: ast.errorIterationExhausted, raised: Raised.errorOf(p.builtins.iterationErrorTy, at: at))
+		endsLoop(exit) then branchUnless(l, cond: cond, fail: exit)
+	end 'exhausted'
 end 'continueIf'
 
 // makeView is the view, of type t, of a copy of the string recv.
@@ -41,11 +47,11 @@ end 'makeView'
 
 // makeIterator is the iterator, of type t, over a copy of the string that a view holds, at its first unit, which the string
 // must have.
-function makeIterator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, t ast.TypeID, view Reg, textField Count, exit BlockID) returns Reg
+function makeIterator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, t ast.TypeID, view Reg, textField Count, exhausted Exhausted) returns Reg
 	let held = loadText(l, obj: view, field: textField)
 	let size = runtime(l, symbol: Rt.rtStrLen, kind: IrKind.kindScalar, args: argsOf1(held))
 	let present = compareWith(l, op: CmpOp.cmpNe, a: size, value: 0 as Word, unsigned: false)
-	continueIf(l, p: p, ms: ms, cond: present, exit: exit)
+	continueIf(l, p: p, ms: ms, cond: present, exhausted: exhausted)
 	let string = p.builtins.stringTy
 	let text = copyValue(l, p: p, ms: ms, site: site, v: held, t: string)
 	let start = konst(l, value: 0 as Word)
@@ -68,24 +74,24 @@ end 'setPosition'
 
 // stepOn sets the position of an iterator to the one that a step entry gave, which is the position plus 1, or 0 where there
 // is no next unit and the iterator is exhausted.
-function stepOn(mutates l Lowerer, p ast.Project, ms ast.ModuleState, iterator Reg, textField Count, positionField Count, symbol Rt, exit BlockID) returns Reg
+function stepOn(mutates l Lowerer, p ast.Project, ms ast.ModuleState, iterator Reg, textField Count, positionField Count, symbol Rt, exhausted Exhausted) returns Reg
 	let text = loadText(l, obj: iterator, field: textField)
 	let position = loadPosition(l, obj: iterator, field: positionField)
 	let step = runtime(l, symbol: symbol, kind: IrKind.kindScalar, args: argsOf2(text, b: position))
 	let present = compareWith(l, op: CmpOp.cmpNe, a: step, value: 0 as Word, unsigned: false)
-	continueIf(l, p: p, ms: ms, cond: present, exit: exit)
+	continueIf(l, p: p, ms: ms, cond: present, exhausted: exhausted)
 	let next = binConst(l, op: BinOp.binSub, a: step, value: 1 as Word, unsigned: true)
 	setPosition(l, iterator: iterator, positionField: positionField, position: next)
 	return konst(l, value: 0 as Word)
 end 'stepOn'
 
 // byteStep moves on to the next byte, which is there where the position plus 1 is below the length.
-function byteStep(mutates l Lowerer, p ast.Project, ms ast.ModuleState, iterator Reg, exit BlockID) returns Reg
+function byteStep(mutates l Lowerer, p ast.Project, ms ast.ModuleState, iterator Reg, exhausted Exhausted) returns Reg
 	let text = loadText(l, obj: iterator, field: ast.byteIteratorTextField)
 	let position = loadPosition(l, obj: iterator, field: ast.byteIteratorPositionField)
 	let next = binConst(l, op: BinOp.binAdd, a: position, value: 1 as Word, unsigned: true)
 	let more = byteBelowLength(l, text: text, at: next)
-	continueIf(l, p: p, ms: ms, cond: more, exit: exit)
+	continueIf(l, p: p, ms: ms, cond: more, exhausted: exhausted)
 	setPosition(l, iterator: iterator, positionField: ast.byteIteratorPositionField, position: next)
 	return konst(l, value: 0 as Word)
 end 'byteStep'
@@ -98,18 +104,18 @@ end 'viewCount'
 
 // lowerViewMethod lowers the method of a view or an iterator that the intrinsic op is, on recv. t is the type of the value
 // that a method that makes one gives.
-function lowerViewMethod(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, op ast.Intrinsic, site diag.Site, t ast.TypeID, recv Reg, exit BlockID) returns Reg
+function lowerViewMethod(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, op ast.Intrinsic, site diag.Site, t ast.TypeID, recv Reg, exhausted Exhausted) returns Reg
 	if op == ast.Intrinsic.intrStringBytes or op == ast.Intrinsic.intrStringCodepoints or op == ast.Intrinsic.intrStringUtf16 'view'
 		return makeView(l, p: p, ms: ms, site: site, t: t, recv: recv)
 	end 'view'
 	if op == ast.Intrinsic.intrByteViewCreateIterator 'byteIterator'
-		return makeIterator(l, p: p, ms: ms, site: site, t: t, view: recv, textField: ast.byteViewTextField, exit: exit)
+		return makeIterator(l, p: p, ms: ms, site: site, t: t, view: recv, textField: ast.byteViewTextField, exhausted: exhausted)
 	end 'byteIterator'
 	if op == ast.Intrinsic.intrCodepointViewCreateIterator 'codepointIterator'
-		return makeIterator(l, p: p, ms: ms, site: site, t: t, view: recv, textField: ast.codepointViewTextField, exit: exit)
+		return makeIterator(l, p: p, ms: ms, site: site, t: t, view: recv, textField: ast.codepointViewTextField, exhausted: exhausted)
 	end 'codepointIterator'
 	if op == ast.Intrinsic.intrUtf16ViewCreateIterator 'utf16Iterator'
-		return makeIterator(l, p: p, ms: ms, site: site, t: t, view: recv, textField: ast.utf16ViewTextField, exit: exit)
+		return makeIterator(l, p: p, ms: ms, site: site, t: t, view: recv, textField: ast.utf16ViewTextField, exhausted: exhausted)
 	end 'utf16Iterator'
 	if op == ast.Intrinsic.intrByteViewCount 'byteCount'
 		return viewCount(l, view: recv, textField: ast.byteViewTextField, symbol: Rt.rtStrLen)
@@ -129,12 +135,12 @@ function lowerViewMethod(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	if op == ast.Intrinsic.intrUtf16IteratorCurrent 'utf16Current'
 		return readUnit(l, iterator: recv, textField: ast.utf16IteratorTextField, positionField: ast.utf16IteratorPositionField, symbol: Rt.rtStrUtf16Unit)
 	end 'utf16Current'
-	if op == ast.Intrinsic.intrByteIteratorAdvance then return byteStep(l, p: p, ms: ms, iterator: recv, exit: exit)
+	if op == ast.Intrinsic.intrByteIteratorAdvance then return byteStep(l, p: p, ms: ms, iterator: recv, exhausted: exhausted)
 	if op == ast.Intrinsic.intrCodepointIteratorAdvance 'codepointAdvance'
-		return stepOn(l, p: p, ms: ms, iterator: recv, textField: ast.codepointIteratorTextField, positionField: ast.codepointIteratorPositionField, symbol: Rt.rtStrCodePointNext, exit: exit)
+		return stepOn(l, p: p, ms: ms, iterator: recv, textField: ast.codepointIteratorTextField, positionField: ast.codepointIteratorPositionField, symbol: Rt.rtStrCodePointNext, exhausted: exhausted)
 	end 'codepointAdvance'
 	if op == ast.Intrinsic.intrUtf16IteratorAdvance 'utf16Advance'
-		return stepOn(l, p: p, ms: ms, iterator: recv, textField: ast.utf16IteratorTextField, positionField: ast.utf16IteratorPositionField, symbol: Rt.rtStrUtf16Next, exit: exit)
+		return stepOn(l, p: p, ms: ms, iterator: recv, textField: ast.utf16IteratorTextField, positionField: ast.utf16IteratorPositionField, symbol: Rt.rtStrUtf16Next, exhausted: exhausted)
 	end 'utf16Advance'
 	panic("lower: {op} is no method of a view or an iterator")
 end 'lowerViewMethod'
@@ -142,7 +148,7 @@ end 'lowerViewMethod'
 // lowerViewCall lowers a call that the program writes of a method of a view or an iterator.
 function lowerViewCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg) returns Reg
 	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).intrinsic
-	return lowerViewMethod(l, p: p, ms: ms, op: op, site: siteOf(l, p: p, node: c.node), t: exprType(p, module: l.module, node: c.node), recv: recv, exit: noBlock)
+	return lowerViewMethod(l, p: p, ms: ms, op: op, site: siteOf(l, p: p, node: c.node), t: exprType(p, module: l.module, node: c.node), recv: recv, exhausted: Exhausted.fails(c.node))
 end 'lowerViewCall'
 
 function lowerStringBytes(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg

@@ -70,9 +70,9 @@ end 'viewElement'
 
 // viewElementChecked lends the element at index of a view, failing with indexOutOfBounds at or past its count, as an
 // array's get does past the array's.
-function viewElementChecked(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, view Reg, index Reg) returns Reg
+function viewElementChecked(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, view Reg, index Reg, raised Raised) returns Reg
 	let count = viewWord(l, view: view, word: viewCountWord)
-	wordInside(l, p: p, ms: ms, at: index, length: count, bytes: 1, errorCase: ast.errorIndexOutOfBounds)
+	wordInside(l, p: p, ms: ms, at: index, length: count, bytes: 1, errorCase: ast.errorIndexOutOfBounds, raised: raised)
 	return viewElement(l, p: p, ms: ms, box: box, view: view, index: index)
 end 'viewElementChecked'
 
@@ -95,7 +95,7 @@ function arrayView(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let endIndex = argAt(args, index: 1)
 	if checked 'checked'
 		let box = arrayOfCall(l, p: p, ms: ms, c: c)
-		let count = checkedArrayRun(l, p: p, ms: ms, box: box, arr: recv, start: start, endIndex: endIndex)
+		let count = checkedArrayRun(l, p: p, ms: ms, box: box, arr: recv, start: start, endIndex: endIndex, raised: callRaises(p, ms: ms, c: c))
 		return newView(l, arr: recv, start: start, count: count)
 	end 'checked'
 	let count = wrappingBin(l, op: BinOp.binSub, a: endIndex, b: start, unsigned: true)
@@ -119,14 +119,14 @@ function lowerViewLend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let count = viewWord(l, view: recv, word: viewCountWord) if at == ElementAt.elementAtLast else noReg
 	let index = elementIndex(l, at: at, args: args, count: count)
 	if access == Access.accessProven then return viewElement(l, p: p, ms: ms, box: box, view: recv, index: index)
-	return viewElementChecked(l, p: p, ms: ms, box: box, view: recv, index: index)
+	return viewElementChecked(l, p: p, ms: ms, box: box, view: recv, index: index, raised: callRaises(p, ms: ms, c: c))
 end 'lowerViewLend'
 
 // lowerViewWordRead is the family of the rows lower=ViewWordRead: the word of bytes bytes from the byte index on inside the
 // view, checked as viewWordChecked does, or with no test (access proven).
 function lowerViewWordRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, bytes Count, access Access) returns Reg
 	if access == Access.accessProven then return viewWordAt(l, view: recv, at: argAt(args, index: 0), bytes: bytes)
-	return viewWordChecked(l, p: p, ms: ms, view: recv, at: argAt(args, index: 0), bytes: bytes)
+	return viewWordChecked(l, p: p, ms: ms, view: recv, at: argAt(args, index: 0), bytes: bytes, raised: callRaises(p, ms: ms, c: c))
 end 'lowerViewWordRead'
 
 // lowerArrayViewToArray copies the elements the view sees into a new array of its own, as slice copies a run of an array.
@@ -144,7 +144,7 @@ function lowerArrayViewSlice(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 	let start = argAt(args, index: 0)
 	let endIndex = argAt(args, index: 1)
 	let length = viewWord(l, view: recv, word: viewCountWord)
-	let count = checkedRun(l, p: p, ms: ms, start: start, endIndex: endIndex, length: length)
+	let count = checkedRun(l, p: p, ms: ms, start: start, endIndex: endIndex, length: length, raised: callRaises(p, ms: ms, c: c))
 	let from = viewArrayIndex(l, view: recv, index: start)
 	let arr = viewSource(l, view: recv)
 	return newView(l, arr: arr, start: from, count: count)
@@ -221,9 +221,9 @@ end 'viewWordAt'
 
 // viewWordChecked is viewWordAt where all bytes bytes from at on are inside the view's count, and fails with
 // indexOutOfBounds otherwise, as a ByteArray's word read does inside its count.
-function viewWordChecked(mutates l Lowerer, p ast.Project, ms ast.ModuleState, view Reg, at Reg, bytes Count) returns Reg
+function viewWordChecked(mutates l Lowerer, p ast.Project, ms ast.ModuleState, view Reg, at Reg, bytes Count, raised Raised) returns Reg
 	let count = viewWord(l, view: view, word: viewCountWord)
-	wordInside(l, p: p, ms: ms, at: at, length: count, bytes: bytes, errorCase: ast.errorIndexOutOfBounds)
+	wordInside(l, p: p, ms: ms, at: at, length: count, bytes: bytes, errorCase: ast.errorIndexOutOfBounds, raised: raised)
 	return viewWordAt(l, view: view, at: at, bytes: bytes)
 end 'viewWordChecked'
 

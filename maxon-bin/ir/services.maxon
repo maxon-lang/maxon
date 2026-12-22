@@ -138,7 +138,7 @@ end 'recordOf'
 // service it reaches (CallInfo.failure), which holds the arguments, moved here into the case status names, for the sender to
 // end. Every send that fails with its arguments in flight fails through it.
 function sendFailure(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, status Reg, captures RegList, mark Count) returns BlockID
-	if not ast.givesArgumentsBack(p, errTy: c.info.failure) then return refusedWord(l, p: p, ms: ms, send: c.node, status: status)
+	if not ast.givesArgumentsBack(p, errTy: c.info.failure) then return refusedWord(l, p: p, ms: ms, c: c, status: status)
 	let build = l.b.newBlock()
 	let resume = l.cur
 	l.cur = build
@@ -167,7 +167,7 @@ function returnedFailure(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	// The arguments are the error's now, so the failure drops what else is in flight, and not them.
 	let moved = takePending(l, first: mark)
 	let errDrop = errorDropType(l, p: p, ms: ms, t: c.info.failure)
-	let stub = failure(l, p: p, ms: ms, errorCase: caseIndex, err: error, errDrop: errDrop)
+	let stub = sendFailed(l, p: p, ms: ms, c: c, errorCase: caseIndex, err: error, errDrop: errDrop)
 	restorePending(l, taken: moved)
 	l.b.terminate(l.cur, t: newJump(stub))
 	l.cur = resume
@@ -178,14 +178,21 @@ end 'returnedFailure'
 // plus 1: where the handler of the try that covers the send's await binds the error merged with the await's
 // (check.mergedAwaitError), the case of that error of the same name, which the merge holds in the order of the words from its
 // serviceStopped on, so one bias maps every word.
-function refusedWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, send ast.NodeID, status Reg) returns BlockID
-	if send != 0 and p.typingAt(l.mi).mergedStops.has(send as Count) 'merged'
-		let stopped = p.typingAt(l.mi).mergedStops.expect(send as Count, what: "a merged stop")
+function refusedWord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, status Reg) returns BlockID
+	if c.node != 0 and p.typingAt(l.mi).mergedStops.has(c.node as Count) 'merged'
+		let stopped = p.typingAt(l.mi).mergedStops.expect(c.node as Count, what: "a merged stop")
 		let bias = try 1 - (stopped as Word) otherwise panic("ir: a merged error has too many cases")
-		return failureBiased(l, p: p, ms: ms, errorCase: stopped, err: status, errDrop: ast.noType, bias: bias)
+		return failureBiased(l, p: p, ms: ms, errorCase: stopped, err: status, errDrop: ast.noType, bias: bias, raised: Raised.mergedInHandler)
 	end 'merged'
-	return failure(l, p: p, ms: ms, errorCase: 0 as Count, err: status, errDrop: ast.noType)
+	return sendFailed(l, p: p, ms: ms, c: c, errorCase: 0 as Count, err: status, errDrop: ast.noType)
 end 'refusedWord'
+
+// sendFailed is failure of the send c where no handler binds its error merged with its await's, with the send's own error:
+// SendError, a policy's SendBusyError or the one that gives the arguments back.
+function sendFailed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, errorCase Count, err Reg, errDrop ast.TypeID) returns BlockID
+	let error = applyType(l, p: p, ms: ms, t: c.info.failure)
+	return failure(l, p: p, ms: ms, errorCase: errorCase, err: err, errDrop: errDrop, raised: Raised.errorOf(error, at: c.node))
+end 'sendFailed'
 
 // returnedError is the error of a send that gives its arguments back: the case caseIndex of the union errTy, whose cases each
 // hold every argument, which takes over the arguments captures, each held as a message holds it.
@@ -261,10 +268,10 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		var refusal = noBlock
 		if c.node != 0 and p.typingAt(l.mi).mergedBusy.has(c.node as Count) 'merged'
 			// The handler binds the error merged with the await's, whose case busy is at its own index.
-			refusal = failure(l, p: p, ms: ms, errorCase: p.typingAt(l.mi).mergedBusy.expect(c.node as Count, what: "a merged refusal"), err: noReg, errDrop: ast.noType)
+			refusal = failure(l, p: p, ms: ms, errorCase: p.typingAt(l.mi).mergedBusy.expect(c.node as Count, what: "a merged refusal"), err: noReg, errDrop: ast.noType, raised: Raised.mergedInHandler)
 		end 'merged' else 'own'
 			let busyWord = konst(l, value: sendBusyWord)
-			refusal = failure(l, p: p, ms: ms, errorCase: 0 as Count, err: busyWord, errDrop: ast.noType)
+			refusal = sendFailed(l, p: p, ms: ms, c: c, errorCase: 0 as Count, err: busyWord, errDrop: ast.noType)
 		end 'own'
 		l.b.terminate(l.cur, t: newJump(refusal))
 	end 'busy' else 'dropped'
@@ -446,7 +453,7 @@ function replacePending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	popPending(l, n: mark)
 	if ast.givesArgumentsBack(p, errTy: c.info.failure) then panic("ir: a coalescing kind takes a value that cannot be dropped, which E3967 refuses")
 	let status = konst(l, value: sendStoppedWord)
-	let stopped = refusedWord(l, p: p, ms: ms, send: c.node, status: status)
+	let stopped = refusedWord(l, p: p, ms: ms, c: c, status: status)
 	let word = pendingWord(l, slot: slot)
 	let left = entry(l, p: p, site: site, symbol: Rt.rtServicePutPending, kind: IrKind.kindManaged, args: argsOf3(handle, b: word, c: box))
 	let refused = compare(l, op: CmpOp.cmpEq, a: left, b: box, unsigned: false)

@@ -1,0 +1,143 @@
+let BuiltinFailuresCaseDirName = "cli-test-a-built-in-operation-that-fails-fails-its-test"
+
+// BuiltinFailuresHeader declares what the operations of builtinFailures work on.
+let BuiltinFailuresHeader = "typealias Num = int(0 to 1000000)\ntypealias Small = int(0 to 10)\ntypealias Whole = int(i64.min to i64.max)\ntypealias Unit = float(0.0 to 1.0)\ntypealias Wide = float(0.0 to 1000.0)\ntypealias Nums = Array with Num\ntypealias Lists = Array with Nums\ntypealias Bytes = Array with Byte\ntypealias Triple = FixedArray with 3 Num\ntypealias NodeKey = int(0 to i64.max) implements TableKey\ntypealias Nodes = Table with (NodeKey, Num)\n\nenum Color\n\tred = \"r\"\n\tgreen = \"g\"\nend 'Color'\n\nenum MathError implements Error\n\tdivideByZero\nend 'MathError'\n\ninterface Shape\n\tfunction area() returns Num\nend 'Shape'\n\ntype Square implements Shape\n\texport var side as Num\n\n\tstatic function make(side Num) returns Self\n\t\treturn Self\{side: side\}\n\tend 'make'\n\n\tfunction area() returns Num\n\t\treturn self.side\n\tend 'area'\nend 'Square'\n\ntype Circle implements Shape\n\texport var radius as Num\n\n\tstatic function make(radius Num) returns Self\n\t\treturn Self\{radius: radius\}\n\tend 'make'\n\n\tfunction area() returns Num\n\t\treturn self.radius\n\tend 'area'\nend 'Circle'\n\ntype Token\n\tvar id as Num\n\n\tstatic function make(id Num) returns Token\n\t\treturn Token\{id: id\}\n\tend 'make'\n\n\tfunction end(destructs self)\n\t\tprint(\"ended \{self.id\}\\n\")\n\tend 'end'\nend 'Token'\n\ninterface Divider\n\tfunction divide(n Num) returns Num throws MathError\nend 'Divider'\n\nservice Calc implements Divider\n\tvar total as Num\n\n\tstatic function create() returns Self\n\t\treturn Self\{total: 0\}\n\tend 'create'\n\n\texport function divide(n Num) returns Num throws MathError\n\t\tif n == 0 then throw MathError.divideByZero\n\t\treturn n\n\tend 'divide'\n\n\texport function add(mutates self, n Num) returns Num\n\t\tself.total = n\n\t\treturn n\n\tend 'add'\n\n\texport function hold(mutates self, consumes items Nums)\n\t\tself.total = try items.count() as Num otherwise 0\n\tend 'hold'\n\n\texport function take(consumes token Token)\n\t\ttoken.end()\n\tend 'take'\n\n\texport function stall()\n\t\tsleep(100)\n\tend 'stall'\n\n\t@policy Refuse\n\texport function push(mutates self, consumes items Nums) returns Num\n\t\tself.total = try items.count() as Num otherwise 0\n\t\treturn self.total\n\tend 'push'\n\n\t@policy Refuse\n\texport function check(n Num) returns Num throws MathError\n\t\tif n == 0 then throw MathError.divideByZero\n\t\treturn n\n\tend 'check'\nend 'Calc'\n\nfunction none() returns Count\n\treturn 0\nend 'none'\n\nfunction opaque(n Num) returns Num\n\treturn n\nend 'opaque'\n\nfunction lowest() returns Whole\n\treturn i64.min\nend 'lowest'\n\nfunction circle() returns Shape\n\treturn Circle.make(opaque(2))\nend 'circle'\n\nfunction numbers() returns Nums\n\treturn [opaque(1), opaque(2)]\nend 'numbers'\n\nfunction lists() returns Lists\n\treturn [[opaque(1), opaque(2)], [opaque(3)]]\nend 'lists'\n\nfunction asDivider(d Divider.handle) returns Divider.handle\n\treturn d.clone()\nend 'asDivider'"
+
+// BuiltinFailure is a built-in operation that fails: the statements of a test up to the one that fails, that one, those after
+// it, and the error the report names.
+type BuiltinFailure
+	export var name as String
+	export var before as StringArray
+	export var failing as String
+	export var after as StringArray
+	export var error as String
+
+	static function make(consumes name String, consumes before StringArray, consumes failing String, consumes after StringArray, consumes error String) returns BuiltinFailure
+		return BuiltinFailure{name: name, before: before, failing: failing, after: after, error: error}
+	end 'make'
+end 'BuiltinFailure'
+
+typealias BuiltinFailureArray = Array with BuiltinFailure
+
+function builtinFailures() returns BuiltinFailureArray
+	var all = BuiltinFailureArray.create(0)
+	all.push(BuiltinFailure.make("an integer cast", before: StringArray.create(0), failing: "_ = try opaque(3000) as Small", after: StringArray.create(0), error: "ArithmeticError.overflow"))
+	all.push(BuiltinFailure.make("a float cast", before: ["let f = opaque(5) as Wide"], failing: "print(\"\{try f as Unit\}\\n\")", after: StringArray.create(0), error: "ArithmeticError.overflow"))
+	all.push(BuiltinFailure.make("an integer to float cast", before: StringArray.create(0), failing: "_ = try opaque(5) as Unit", after: StringArray.create(0), error: "ArithmeticError.overflow"))
+	all.push(BuiltinFailure.make("a tuple cast", before: ["let pair = (opaque(3000), opaque(1))"], failing: "let (a, b) = try pair as (Small, Small)", after: ["print(\"\{a\} \{b\}\\n\")"], error: "ArithmeticError.overflow"))
+	all.push(BuiltinFailure.make("a division", before: StringArray.create(0), failing: "_ = try 10 / (opaque(0))", after: StringArray.create(0), error: "ArithmeticError.divisionByZero"))
+	all.push(BuiltinFailure.make("a remainder", before: StringArray.create(0), failing: "_ = try 10 mod (opaque(0))", after: StringArray.create(0), error: "ArithmeticError.divisionByZero"))
+	all.push(BuiltinFailure.make("a division of the lowest", before: ["let by = opaque(0) as Whole - 1"], failing: "_ = try lowest() / (by)", after: StringArray.create(0), error: "ArithmeticError.overflow"))
+	all.push(BuiltinFailure.make("a shift", before: ["let by = opaque(0) as Whole - 1"], failing: "print(\"\{try 1 shl by\}\\n\")", after: StringArray.create(0), error: "ArithmeticError.negativeShift"))
+	all.push(BuiltinFailure.make("a negation", before: StringArray.create(0), failing: "_ = try -(lowest())", after: StringArray.create(0), error: "ArithmeticError.overflow"))
+	all.push(BuiltinFailure.make("a recovery", before: ["let s = circle()"], failing: "print(\"\{(try s as Square).side\}\\n\")", after: StringArray.create(0), error: "CastError.otherType"))
+	all.push(BuiltinFailure.make("a get", before: ["let xs = numbers()"], failing: "_ = try xs.get(9)", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a set", before: ["var xs = numbers()"], failing: "try xs.set(9, value: 1)", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a set of a value that owns heap", before: ["var xs = lists()"], failing: "try xs.set(9, value: [opaque(4)])", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a remove", before: ["var xs = numbers()"], failing: "_ = try xs.remove(9)", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a swap remove", before: ["var xs = numbers()"], failing: "_ = try xs.swapRemove(9)", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a pop", before: ["var xs = Nums.create(0)"], failing: "_ = try xs.pop()", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a first", before: ["let xs = Nums.create(0)"], failing: "_ = try xs.first()", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a last", before: ["let xs = Nums.create(0)"], failing: "_ = try xs.last()", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a slice", before: ["let xs = numbers()"], failing: "_ = try xs.slice(1, endIndex: 9)", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a get of a slice", before: ["let xs = numbers()", "let part = try xs.slice(0, endIndex: 1) otherwise panic(\"inside\")"], failing: "_ = try part.get(5)", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a get of a fixed array", before: ["let xs = Triple.create()"], failing: "_ = try xs.get(none() + 5)", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a set of a fixed array", before: ["var xs = Triple.create()"], failing: "try xs.set(none() + 5, value: 1)", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a word read of a slice", before: ["let bytes = [opaque(1) as Byte] as Bytes", "let part = try bytes.slice(0, endIndex: 1) otherwise panic(\"inside\")"], failing: "_ = try part.readWord32(none())", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a word read", before: ["let bytes = [opaque(1) as Byte] as Bytes"], failing: "_ = try bytes.readWord32(none())", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a word write", before: ["var bytes = Bytes.create(0)"], failing: "try bytes.writeWord16(0, value: 1)", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a key check", before: ["let t = Nodes.create()"], failing: "_ = try t.check(opaque(4) as NodeKey)", after: StringArray.create(0), error: "ArrayError.indexOutOfBounds"))
+	all.push(BuiltinFailure.make("a word read of a string", before: ["let s = \"ab\""], failing: "_ = try s.readWord32(none())", after: StringArray.create(0), error: "StringError.invalidIndex"))
+	all.push(BuiltinFailure.make("a search for the first", before: ["let s = \"ab\""], failing: "_ = try s.findFirst(\"z\")", after: StringArray.create(0), error: "StringError.notFound"))
+	all.push(BuiltinFailure.make("a search for the last", before: ["let s = \"ab\""], failing: "_ = try s.findLast(\"z\")", after: StringArray.create(0), error: "StringError.notFound"))
+	all.push(BuiltinFailure.make("an index past the end of a string", before: ["let s = \"a\"", "let at = try s.findFirst(\"a\") otherwise panic(\"there\")", "let past = try s.indexAfter(at) otherwise panic(\"there\")"], failing: "_ = try s.indexAfter(past)", after: StringArray.create(0), error: "StringError.invalidIndex"))
+	all.push(BuiltinFailure.make("an ascii value", before: ["let c = 'é'"], failing: "_ = try c.asciiValue()", after: StringArray.create(0), error: "CharacterError.notAscii"))
+	all.push(BuiltinFailure.make("a raw value lookup", before: ["let raw = \"z\""], failing: "_ = try Color.fromRawValue(raw)", after: StringArray.create(0), error: "__EnumLookupError.noSuchRawValue"))
+	all.push(BuiltinFailure.make("a name lookup", before: ["let name = \"blue\""], failing: "_ = try Color.fromName(name)", after: StringArray.create(0), error: "__EnumLookupError.noSuchCaseName"))
+	all.push(BuiltinFailure.make("an iterator of nothing", before: ["let s = \"\""], failing: "_ = try s.bytes().createIterator()", after: StringArray.create(0), error: "IterationError.exhausted"))
+	all.push(BuiltinFailure.make("an advance past the end", before: ["let s = \"a\"", "var it = try s.bytes().createIterator() otherwise panic(\"one\")"], failing: "try it.advance()", after: StringArray.create(0), error: "IterationError.exhausted"))
+	all.push(BuiltinFailure.make("an advance past the last code unit", before: ["let s = \"a\"", "var it = try s.utf16().createIterator() otherwise panic(\"one\")"], failing: "try it.advance()", after: StringArray.create(0), error: "IterationError.exhausted"))
+	all.push(BuiltinFailure.make("a send", before: ["let c = spawn Calc.create()", "let h = c.handle", "c.handle.shutdown()", "c.wait()"], failing: "h.hold([opaque(1)])", after: StringArray.create(0), error: "SendError.serviceStopped"))
+	all.push(BuiltinFailure.make("a send of a value that cannot be dropped", before: ["let c = spawn Calc.create()", "let h = c.handle", "c.handle.shutdown()", "c.wait()"], failing: "h.take(Token.make(1))", after: StringArray.create(0), error: "Calc.take.sendError.serviceStopped"))
+	all.push(BuiltinFailure.make("an awaited send", before: ["let c = spawn Calc.create()", "let h = c.handle", "c.handle.shutdown()", "c.wait()"], failing: "_ = await h.add(1)", after: StringArray.create(0), error: "SendError.serviceStopped"))
+	all.push(BuiltinFailure.make("an awaited send that may also fail in its reply", before: ["let c = spawn Calc.create()", "let h = c.handle", "c.handle.shutdown()", "c.wait()"], failing: "_ = try await h.divide(1)", after: StringArray.create(0), error: "SendError.serviceStopped"))
+	all.push(BuiltinFailure.make("a send whose handler rethrows the error it binds", before: ["let c = spawn Calc.create()", "let h = c.handle", "c.handle.shutdown()", "c.wait()", "_ = try await h.divide(1) otherwise (e) 'rethrown'"], failing: "\tthrow e", after: ["end 'rethrown'"], error: "SendError or MathError.serviceStopped"))
+	all.push(BuiltinFailure.make("a send through an interface handle", before: ["let c = spawn Calc.create()", "let d = asDivider(c.handle)", "c.handle.shutdown()", "c.wait()"], failing: "_ = await d.divide(1)", after: StringArray.create(0), error: "SendError.serviceStopped"))
+	all.push(BuiltinFailure.make("a refused send", before: ["let c = spawn Calc.create()", "c.stall()", "for _ in 0 upto 2000 'fill'"], failing: "\t_ = c.push([opaque(1)])", after: ["end 'fill'", "c.handle.shutdown()", "c.wait()"], error: "SendBusyError.busy"))
+	return all
+end 'builtinFailures'
+
+// FailureShape is where in a test the operation fails: what the test's name ends with, the line that opens its loop, how its
+// statements are indented, and the line that closes the loop.
+type FailureShape
+	export var suffix as String
+	export var opening as StringArray
+	export var indent as String
+	export var closing as StringArray
+
+	static function make(consumes suffix String, consumes opening StringArray, consumes indent String, consumes closing StringArray) returns FailureShape
+		return FailureShape{suffix: suffix, opening: opening, indent: indent, closing: closing}
+	end 'make'
+end 'FailureShape'
+
+typealias FailureShapeArray = Array with FailureShape
+
+function failureShapes() returns FailureShapeArray
+	var shapes = FailureShapeArray.create(0)
+	shapes.push(FailureShape.make("in no loop", opening: StringArray.create(0), indent: "\t", closing: StringArray.create(0)))
+	shapes.push(FailureShape.make("in a loop", opening: ["\tfor _ in 0 upto 3 'each'"], indent: "\t\t", closing: ["\tend 'each'"]))
+	shapes.push(FailureShape.make("in a parallel loop", opening: ["\tparallel _ in 0 upto 4 'each'"], indent: "\t\t", closing: ["\tend 'each'"]))
+	return shapes
+end 'failureShapes'
+
+// BuiltinFailuresRun is the file of one test for each operation in each shape and a last that passes, and what `maxon test`
+// prints of it.
+type BuiltinFailuresRun
+	export var source as String
+	export var report as String
+
+	static function make(consumes source String, consumes report String) returns BuiltinFailuresRun
+		return BuiltinFailuresRun{source: source, report: report}
+	end 'make'
+end 'BuiltinFailuresRun'
+
+function builtinFailuresRun() returns BuiltinFailuresRun
+	var lines = BuiltinFailuresHeader.split("\n")
+	var listed = "{ThrowingTestsFileName}:\n"
+	var blocks = ""
+	var tests = StringArray.create(0)
+	for failure in builtinFailures() 'operations'
+		for shape in failureShapes() 'shapes'
+			let name = "{failure.name}, {shape.suffix}"
+			lines.push("test '{name}'")
+			lines.append(shape.opening.clone())
+			for statement in failure.before 'before'
+				lines.push("{shape.indent}{statement}")
+			end 'before'
+			lines.push("{shape.indent}{failure.failing}")
+			let failingLine = lines.count()
+			for statement in failure.after 'after'
+				lines.push("{shape.indent}{statement}")
+			end 'after'
+			lines.append(shape.closing.clone())
+			lines.push("end '{name}'")
+			listed = "{listed}  ✗ {name}\n"
+			blocks = "{blocks}{threwBlock(ThrowingTestsFileName, test: name, error: failure.error, line: failingLine)}"
+			tests.push(name.clone())
+		end 'shapes'
+	end 'operations'
+	lines.append(["test 'last'", "\tExpect.equal(1, expected: 1)", "end 'last'", ""])
+	let failures = tests.count()
+	tests.push("last")
+	let report = "{listed}  ✓ last\n\n{blocks} 1 pass\n {failures} fail\n\n {tests.count()} tests across 1 file.\n"
+	return BuiltinFailuresRun.make(lines.joined("\n"), report: report.clone())
+end 'builtinFailuresRun'
+
+test 'test fails a test whose built-in operation fails and runs the tests after it'
+	let run = builtinFailuresRun()
+	let staged = harness.CommandCase.stagedIn(BuiltinFailuresCaseDirName, files: [harness.TreeFile.make(ThrowingTestsFileName, content: run.source.clone())])
+	let ran = staged.runWithEnvironment(testRunArguments(["--verify-ir"]), overrides: harness.pinnedHashOverrides())
+	harness.expectRun(ran, staged: staged.tree, exitCode: 1, stdout: run.report, stderr: "", tree: treeAfterTestRun(staged.files, root: ""), what: "`maxon test` of operations that fail")
+	staged.expectTemporaryAreaEmpty("`maxon test`")
+	staged.discard()
+end 'test fails a test whose built-in operation fails and runs the tests after it'

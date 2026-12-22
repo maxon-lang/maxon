@@ -5,7 +5,7 @@ function lowerEnumFromRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).ownerTy
 	let given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).paramTypeAt(0)
 	for raw in args 'argument'
-		return searchRawValues(l, p: p, ms: ms, origin: ast.typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin(), raw: raw, unsigned: ast.isUnsignedInt(ms.types, reads: p.types, t: given))
+		return searchRawValues(l, p: p, ms: ms, origin: ast.typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin(), raw: raw, unsigned: ast.isUnsignedInt(ms.types, reads: p.types, t: given), raised: callRaises(p, ms: ms, c: c))
 	end 'argument'
 	panic("ir: a call of fromRawValue has no argument")
 end 'lowerEnumFromRawValue'
@@ -14,10 +14,10 @@ end 'lowerEnumFromRawValue'
 // 64 bits or the integer that the lookup was given, whose word is unsigned or signed: a raw value that such a word does not hold
 // is no such integer's, though another's bits are the same. A float is found by its bits, as maxon finds it, so a zero and its
 // negative are two raw values and a NaN is its own.
-function searchRawValues(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, raw Reg, unsigned bool) returns Reg
+function searchRawValues(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, raw Reg, unsigned bool, raised Raised) returns Reg
 	let kind = ast.rawKindOf(p, ms: ms, t: origin)
 	if kind == ast.RawKind.integer and rawValuesAreIndexes(p, ms: ms, origin: origin) 'indexes'
-		return checkedIndex(l, p: p, ms: ms, count: ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count(), raw: raw)
+		return checkedIndex(l, p: p, ms: ms, count: ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count(), raw: raw, raised: raised)
 	end 'indexes'
 	let result = l.b.f.newSlot(IrKind.kindScalar)
 	let join = l.b.newBlock()
@@ -32,7 +32,7 @@ function searchRawValues(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		goTo(l, target: join)
 		l.cur = next
 	end 'eachCase'
-	failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorNoSuchRawValue, ok: join)
+	failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorNoSuchRawValue, ok: join, raised: raised)
 	return fetch(l, slot: result)
 end 'searchRawValues'
 
@@ -52,9 +52,9 @@ end 'rawValuesAreIndexes'
 
 // checkedIndex is the case of an enum whose raw values are its count cases' indexes: raw where it is below count, as one
 // unsigned compare, which a negative raw value fails as well, and noSuchRawValue otherwise.
-function checkedIndex(mutates l Lowerer, p ast.Project, ms ast.ModuleState, count Count, raw Reg) returns Reg
+function checkedIndex(mutates l Lowerer, p ast.Project, ms ast.ModuleState, count Count, raw Reg, raised Raised) returns Reg
 	let inside = compareWith(l, op: CmpOp.cmpLt, a: raw, value: wordOf(ast.I128.fromCount(count)), unsigned: true)
-	failUnless(l, p: p, ms: ms, cond: inside, errorCase: ast.errorNoSuchRawValue)
+	failUnless(l, p: p, ms: ms, cond: inside, errorCase: ast.errorNoSuchRawValue, raised: raised)
 	return raw
 end 'checkedIndex'
 
@@ -79,13 +79,13 @@ end 'writesRawValue'
 function lowerEnumFromName(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).ownerTy
 	for name in args 'argument'
-		return searchCaseNames(l, p: p, ms: ms, t: owner, name: name)
+		return searchCaseNames(l, p: p, ms: ms, t: owner, name: name, raised: callRaises(p, ms: ms, c: c))
 	end 'argument'
 	panic("ir: a call of fromName has no argument")
 end 'lowerEnumFromName'
 
 // searchCaseNames is the case of the enum or the union t, carrying no payload, whose name is the String name.
-function searchCaseNames(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name Reg) returns Reg
+function searchCaseNames(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name Reg, raised Raised) returns Reg
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
 	let isUnion = ast.typeKind(ms.types, reads: p.types, t: origin) == ast.TypeKind.unionTy
 	var indices = CaseIndexes.create(0)
@@ -115,7 +115,7 @@ function searchCaseNames(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		goTo(l, target: join)
 		l.cur = next
 	end 'eachName'
-	failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorNoSuchCaseName, ok: join)
+	failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorNoSuchCaseName, ok: join, raised: raised)
 	return fetch(l, slot: result)
 end 'searchCaseNames'
 

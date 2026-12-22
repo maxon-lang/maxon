@@ -38,16 +38,16 @@ end 'loadWholeWord'
 // inside src, with no call and no slot, so that the read is a leaf. Each test is a compare and a branch of its own, not a bool
 // made of both: the first says the index is below the length, which is below 2^63, so the index of the last byte, the second
 // test, does not wrap.
-function readWholeWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, src Reg, index Reg, bytes Count, of Collection, errorCase Count) returns Reg
-	wordInsideOf(l, p: p, ms: ms, src: src, of: of, index: index, bytes: bytes, errorCase: errorCase)
+function readWholeWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, src Reg, index Reg, bytes Count, of Collection, errorCase Count, raised Raised) returns Reg
+	wordInsideOf(l, p: p, ms: ms, src: src, of: of, index: index, bytes: bytes, errorCase: errorCase, raised: raised)
 	return loadWholeWord(l, src: src, index: index, bytes: bytes, of: of)
 end 'readWholeWord'
 
 // wordInsideOf fails with errorCase unless the bytes bytes from index on lie inside src, a String or a byte array.
-function wordInsideOf(mutates l Lowerer, p ast.Project, ms ast.ModuleState, src Reg, of Collection, index Reg, bytes Count, errorCase Count)
+function wordInsideOf(mutates l Lowerer, p ast.Project, ms ast.ModuleState, src Reg, of Collection, index Reg, bytes Count, errorCase Count, raised Raised)
 	let length = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newLength(length, src: src, of: of))
-	wordInside(l, p: p, ms: ms, at: index, length: length, bytes: bytes, errorCase: errorCase)
+	wordInside(l, p: p, ms: ms, at: index, length: length, bytes: bytes, errorCase: errorCase, raised: raised)
 end 'wordInsideOf'
 
 // swappedWord is the bytes of the word of bytes bytes in the other order.
@@ -61,7 +61,7 @@ end 'swappedWord'
 // the byte index on, which fails with errorCase unless all of it is inside, or which the checker proved is (access proven).
 function lowerWordRead(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList, bytes Count, of Collection, errorCase Count, access Access) returns Reg
 	if access == Access.accessProven then return loadWholeWord(l, src: recv, index: argAt(args, index: 0), bytes: bytes, of: of)
-	return readWholeWord(l, p: p, ms: ms, src: recv, index: argAt(args, index: 0), bytes: bytes, of: of, errorCase: errorCase)
+	return readWholeWord(l, p: p, ms: ms, src: recv, index: argAt(args, index: 0), bytes: bytes, of: of, errorCase: errorCase, raised: callRaises(p, ms: ms, c: c))
 end 'lowerWordRead'
 
 // lowerWordWrite is the family of the rows lower=WordWrite: the low bytes bytes of value written over those of the byte
@@ -71,7 +71,7 @@ end 'lowerWordRead'
 function lowerWordWrite(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList, bytes Count, access Access) returns Reg
 	let index = argAt(args, index: 0)
 	let checked = access == Access.accessChecked
-	if checked then wordInsideOf(l, p: p, ms: ms, src: recv, of: Collection.collectionArray, index: index, bytes: bytes, errorCase: ast.errorIndexOutOfBounds)
+	if checked then wordInsideOf(l, p: p, ms: ms, src: recv, of: Collection.collectionArray, index: index, bytes: bytes, errorCase: ast.errorIndexOutOfBounds, raised: callRaises(p, ms: ms, c: c))
 	let width = konst(l, value: try bytes as Word otherwise panic("lower: a width of a word past a word"))
 	let site = siteOf(l, p: p, node: c.node)
 	let words = argsOf4(recv, b: index, c: argAt(args, index: 1), d: width)

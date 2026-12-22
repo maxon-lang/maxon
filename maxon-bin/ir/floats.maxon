@@ -69,21 +69,21 @@ function lowerBitsToFloat(mutates l Lowerer, p ast.Project, ms ast.ModuleState, 
 end 'lowerBitsToFloat'
 
 // floatConverted is a value of the node e converted to the float range target: where the range analysis says it may lie
-// outside it, a double below the range, above it, or a NaN, fails with overflow.
-function floatConverted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, e ast.NodeID, target ast.TypeID, fails Byte) returns Reg
+// outside it, a double below the range, above it, or a NaN, fails with overflow at the node at.
+function floatConverted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, e ast.NodeID, target ast.TypeID, fails Byte, at ast.NodeID) returns Reg
 	let d = floatOf(l, p: p, ms: ms, v: v, e: e)
-	return floatFitted(l, p: p, ms: ms, d: d, target: target, fails: fails)
+	return floatFitted(l, p: p, ms: ms, d: d, target: target, fails: fails, at: at)
 end 'floatConverted'
 
 // floatFitted is the double d checked against the range of the float type target, where fails says it may lie outside.
-function floatFitted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, d Reg, target ast.TypeID, fails Byte) returns Reg
+function floatFitted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, d Reg, target ast.TypeID, fails Byte, at ast.NodeID) returns Reg
 	if (fails and (ast.failBelow or ast.failAbove)) == 0 then return d
 	let lo = konst(l, value: floatWord(ast.floatLowBits(ms.types, reads: p.types, t: target)))
 	let atLeast = fcompare(l, op: CmpOp.cmpGe, a: d, b: lo)
 	let hi = konst(l, value: floatWord(ast.floatHighBits(ms.types, reads: p.types, t: target)))
 	let atMost = fcompare(l, op: CmpOp.cmpLe, a: d, b: hi)
 	let inside = wrappingBin(l, op: BinOp.binAnd, a: atLeast, b: atMost, unsigned: true)
-	failUnless(l, p: p, ms: ms, cond: inside, errorCase: ast.errorOverflow)
+	failUnless(l, p: p, ms: ms, cond: inside, errorCase: ast.errorOverflow, raised: Raised.errorOf(p.builtins.arithmeticErrorTy, at: at))
 	return d
 end 'floatFitted'
 

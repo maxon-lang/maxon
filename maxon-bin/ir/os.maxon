@@ -17,10 +17,10 @@ end 'errorAddress'
 
 // failing is entryWithError that goes on only where the entry did not fail, giving its result, or 0 for an entry that
 // returns nothing.
-function failing(mutates l Lowerer, p ast.Project, ms ast.ModuleState, site diag.Site, dst Reg, symbol Rt, args RegList) returns Reg
+function failing(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, site diag.Site, dst Reg, symbol Rt, args RegList) returns Reg
 	let err = entryWithError(l, p: p, site: site, dst: dst, symbol: symbol, args: args)
 	let ok = l.b.newBlock()
-	let stub = failure(l, p: p, ms: ms, errorCase: 0 as Count, err: err, errDrop: ast.noType)
+	let stub = failure(l, p: p, ms: ms, errorCase: 0 as Count, err: err, errDrop: ast.noType, raised: callRaises(p, ms: ms, c: c))
 	continueUnlessFailed(l, err: err, failed: stub, ok: ok)
 	if dst == noReg then return konst(l, value: 0 as Word)
 	return dst
@@ -127,7 +127,7 @@ end 'isExecutable'
 function lowerFileWriteText(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let path = argAt(args, index: 0)
 	let executable = isExecutable(l, mode: argAt(args, index: 2))
-	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsWriteTextMode, args: argsOf3(path, b: argAt(args, index: 1), c: executable))
+	return failing(l, p: p, ms: ms, c: c, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsWriteTextMode, args: argsOf3(path, b: argAt(args, index: 1), c: executable))
 end 'lowerFileWriteText'
 
 function lowerFileWriteBinary(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
@@ -136,7 +136,7 @@ function lowerFileWriteBinary(mutates l Lowerer, p ast.Project, ms ast.ModuleSta
 	// The content (argument 1) is given to the span entry as a span: a view's array, start and count, or an array's box, 0 and its count.
 	var spanned = spannedArgs(l, p: p, ms: ms, c: c, args: argsOf2(path, b: argAt(args, index: 1)), reads: spanReads(Rt.rtOsWriteBinaryModeSpan))
 	spanned.push(executable)
-	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsWriteBinaryModeSpan, args: spanned)
+	return failing(l, p: p, ms: ms, c: c, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsWriteBinaryModeSpan, args: spanned)
 end 'lowerFileWriteBinary'
 
 // timestampField is the word of a Timestamp at index among its fields (ast.timestampSecondsField, ast.timestampNanosField), read
@@ -167,7 +167,7 @@ end 'requireUnixNanos'
 function lowerFileSetTimes(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let accessed = argAt(args, index: 1)
 	let modified = argAt(args, index: 2)
-	let refused = failure(l, p: p, ms: ms, errorCase: ast.errorAccessFailed, err: noReg, errDrop: ast.noType)
+	let refused = failure(l, p: p, ms: ms, errorCase: ast.errorAccessFailed, err: noReg, errDrop: ast.noType, raised: callRaises(p, ms: ms, c: c))
 	requireUnixNanos(l, p: p, ms: ms, stamp: accessed, fails: refused)
 	requireUnixNanos(l, p: p, ms: ms, stamp: modified, fails: refused)
 	var all = RegList.create(0)
@@ -176,7 +176,7 @@ function lowerFileSetTimes(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	all.push(timestampField(l, p: p, ms: ms, stamp: accessed, index: ast.timestampNanosField))
 	all.push(timestampField(l, p: p, ms: ms, stamp: modified, index: ast.timestampSecondsField))
 	all.push(timestampField(l, p: p, ms: ms, stamp: modified, index: ast.timestampNanosField))
-	return failing(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsSetTimes, args: all)
+	return failing(l, p: p, ms: ms, c: c, site: siteOf(l, p: p, node: c.node), dst: noReg, symbol: Rt.rtOsSetTimes, args: all)
 end 'lowerFileSetTimes'
 
 // fileInfoDirectoryShift, fileInfoReadOnlyShift and fileInfoNotReportedShift are where rt.os.fileStat's attributes word holds
@@ -257,7 +257,7 @@ function lowerFileInfo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	all.push(slotAddr(l, slot: accessedNanos))
 	all.push(slotAddr(l, slot: modifiedNanos))
 	all.push(slotAddr(l, slot: attributes))
-	let modifiedSeconds = failing(l, p: p, ms: ms, site: site, dst: dst, symbol: Rt.rtOsFileStat, args: all)
+	let modifiedSeconds = failing(l, p: p, ms: ms, c: c, site: site, dst: dst, symbol: Rt.rtOsFileStat, args: all)
 	let flags = load(l, slot: attributes)
 	let isDirectory = attributeFlag(l, flags: flags, shift: fileInfoDirectoryShift)
 	let isReadOnly = attributeFlag(l, flags: flags, shift: fileInfoReadOnlyShift)
@@ -319,7 +319,7 @@ function runSubprocess(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	all.push(deadlineMs)
 	all.push(slotAddr(l, slot: stdout))
 	all.push(slotAddr(l, slot: stderr))
-	let code = failing(l, p: p, ms: ms, site: site, dst: dst, symbol: symbol, args: all)
+	let code = failing(l, p: p, ms: ms, c: c, site: site, dst: dst, symbol: symbol, args: all)
 	var fields = RegList.create(0)
 	for i in 0 upto table.successor(ast.collectedOutputCodeField) 'fields'
 		fields.push(noReg)

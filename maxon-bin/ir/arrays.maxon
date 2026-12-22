@@ -246,11 +246,18 @@ end 'arrayLoadProven'
 // (resize of an array of a type parameter, clearSlot), and which is 0 for a managed element, as maxon's is. A read that
 // cannot fail (a proven get, a cursor's current) panics there, with maxon's message, rather than lend a box
 // that is not there; a read that may fail (get, peek) fails with emptySlot, the case of ArrayError and of
-// __ManagedMemoryError that maxon's get throws.
-enum SlotRead
+// __ManagedMemoryError that maxon's get throws, as raised says.
+union SlotRead
 	slotLent
-	slotFailing
+	slotFailing(raised Raised)
 end 'SlotRead'
+
+// SlotMove is what a move out of a slot does where the slot may be empty: an array whose every slot below its count is
+// filled, as a plain array's is, has none to test for, and a slot array's fails with emptySlot, as raised says.
+union SlotMove
+	everyFilled
+	mayBeEmpty(raised Raised)
+end 'SlotMove'
 
 // emptySlotMessage is maxon's message of a lent read of an empty slot at an index, which the runtime's panicEmptySlot
 // writes too.
@@ -264,10 +271,18 @@ function requireFilled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	if not zeroIsEmpty(ms.types, reads: p.types, t: elem) then return
 	let filled = notZero(l, element: element)
 	match read 'read'
-		slotFailing then failUnless(l, p: p, ms: ms, cond: filled, errorCase: ast.errorEmptySlot)
+		slotFailing(raised) then failUnless(l, p: p, ms: ms, cond: filled, errorCase: ast.errorEmptySlot, raised: raised)
 		slotLent then panicUnlessFilled(l, p: p, site: site, filled: filled, index: index)
 	end 'read'
 end 'requireFilled'
+
+// requireHeld fails with emptySlot, as raised says, where the slot at addr, of an element of the type elem, holds none.
+function requireHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, kind IrKind, elem ast.TypeID, raised Raised)
+	if not zeroIsEmpty(ms.types, reads: p.types, t: elem) then return
+	let held = lentWordAt(l, addr: addr, kind: kind)
+	let filled = notZero(l, element: held)
+	failUnless(l, p: p, ms: ms, cond: filled, errorCase: ast.errorEmptySlot, raised: raised)
+end 'requireHeld'
 
 // notZero is whether an element loaded from a slot of a word or a String is not the slot's zero, the empty slot.
 function notZero(mutates l Lowerer, element Reg) returns Reg
@@ -369,8 +384,8 @@ end 'slotsMayBeEmpty'
 
 // arrayClearSlot drops the element at an index and leaves its slot empty, 0, which fails with indexOutOfBounds past the
 // end.
-function arrayClearSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg)
-	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: index)
+function arrayClearSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, raised Raised)
+	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: index, raised: raised)
 	match elementWay(p, ms: ms, box: box) 'way'
 		heldInline(words) then zeroElement(l, p: p, ms: ms, box: box, arr: arr, index: index, words: words)
 		heldPacked then clearByte(l, p: p, ms: ms, box: box, arr: arr, index: index)
@@ -455,23 +470,22 @@ end 'fillFormSlot'
 
 // arrayTakeSlot moves the element at index out and leaves its slot empty, all 0, so a type without Droppable can be taken
 // out of a slot table. It fails with indexOutOfBounds past the end and with emptySlot at an empty slot.
-function arrayTakeSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg) returns Reg
-	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: index)
-	return arrayMoveOut(l, p: p, ms: ms, box: box, arr: arr, index: index, fillsEvery: false)
+function arrayTakeSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, raised Raised) returns Reg
+	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: index, raised: raised)
+	return arrayMoveOut(l, p: p, ms: ms, box: box, arr: arr, index: index, slot: SlotMove.mayBeEmpty(raised.clone()))
 end 'arrayTakeSlot'
 
-// arrayMoveOut moves the element at index, which is inside the array, out and leaves its slot empty. An array whose every
-// slot is filled (fillsEvery), as a plain array's below its count is, needs no test that the slot holds an element; a slot
-// array's fails with emptySlot where it does not.
-function arrayMoveOut(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, fillsEvery bool) returns Reg
+// arrayMoveOut moves the element at index, which is inside the array, out and leaves its slot empty, testing it as slot
+// says.
+function arrayMoveOut(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, slot SlotMove) returns Reg
 	let zero = konst(l, value: 0 as Word)
 	return match elementWay(p, ms: ms, box: box) 'way'
 		heldPacked gives takeByte(l, p: p, box: box, arr: arr, index: index, zero: zero)
 		heldInline(words) gives takeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, words: words)
-		heldString gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, fillsEvery: fillsEvery)
-		heldWord gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, fillsEvery: fillsEvery)
-		heldBox gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, fillsEvery: fillsEvery)
-		heldTagged gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, fillsEvery: fillsEvery)
+		heldString gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, slot: slot)
+		heldWord gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, slot: slot)
+		heldBox gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, slot: slot)
+		heldTagged gives takeForm(l, p: p, ms: ms, box: box, arr: arr, index: index, zero: zero, slot: slot)
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayMoveOut'
@@ -493,15 +507,14 @@ function takeWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 end 'takeWords'
 
 // takeForm moves the word or String at index out, as arrayTakeSlot says.
-function takeForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, zero Reg, fillsEvery bool) returns Reg
+function takeForm(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, zero Reg, slot SlotMove) returns Reg
 	let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
 	let elem = arrayElem(p, ms: ms, box: box)
 	let kind = kindOf(l, p: p, ms: ms, t: elem)
-	if not fillsEvery and zeroIsEmpty(ms.types, reads: p.types, t: elem) 'mayBeEmpty'
-		let held = lentWordAt(l, addr: addr, kind: kind)
-		let filled = notZero(l, element: held)
-		failUnless(l, p: p, ms: ms, cond: filled, errorCase: ast.errorEmptySlot)
-	end 'mayBeEmpty'
+	match slot 'slot'
+		everyFilled then break
+		mayBeEmpty(raised) then requireHeld(l, p: p, ms: ms, addr: addr, kind: kind, elem: elem, raised: raised)
+	end 'slot'
 	if owning(kind) 'owned'
 		let moved = newReg(l, kind: kind)
 		emit(l, i: newMoveAt(moved, addr: addr))
@@ -514,9 +527,9 @@ end 'takeForm'
 
 // arraySwap exchanges the elements at two indexes where they are: each is loaded and stored into the other's slot, so neither
 // is copied or dropped, and a slot that is empty stays empty. An index past the end fails with indexOutOfBounds, as a read's does.
-function arraySwap(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, i Reg, j Reg)
-	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: i)
-	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: j)
+function arraySwap(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, i Reg, j Reg, raised Raised)
+	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: i, raised: raised)
+	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: j, raised: raised)
 	swapElements(l, p: p, ms: ms, box: box, arr: arr, i: i, j: j)
 end 'arraySwap'
 
@@ -793,9 +806,9 @@ function arrayBoundsBegin(mutates l Lowerer, p ast.Project, ms ast.ModuleState, 
 end 'arrayBoundsBegin'
 
 // arrayInBounds fails with indexOutOfBounds unless index is below the length.
-function arrayInBounds(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, index Reg)
+function arrayInBounds(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, raised Raised)
 	let ok = arrayBoundsBegin(l, p: p, ms: ms, box: box, arr: arr, index: index)
-	failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorIndexOutOfBounds, ok: ok)
+	failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorIndexOutOfBounds, ok: ok, raised: raised)
 end 'arrayInBounds'
 
 // saturatingSub is a - b, or 0 when b is above a.
@@ -925,25 +938,29 @@ function appendSliceOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let start = lowerConverted(l, p: p, ms: ms, e: slice.orderedAt(0), target: slice.info.paramSpecAt(0).ty)
 	let endIndex = lowerConverted(l, p: p, ms: ms, e: slice.orderedAt(1), target: slice.info.paramSpecAt(1).ty)
 	popPending(l, n: mark)
-	let span = checkedArrayRun(l, p: p, ms: ms, box: box, arr: source, start: start, endIndex: endIndex)
+	let span = checkedArrayRun(l, p: p, ms: ms, box: box, arr: source, start: start, endIndex: endIndex, raised: callRaises(p, ms: ms, c: slice))
 	appendSpan(l, p: p, ms: ms, box: box, arr: arr, other: source, start: start, span: span)
 end 'appendSliceOf'
 
 // checkedRun is the count of elements of a run from start to below endIndex inside length elements, which fails with
 // indexOutOfBounds unless start is not above endIndex and endIndex is not above length, as maxon's slice does.
-function checkedRun(mutates l Lowerer, p ast.Project, ms ast.ModuleState, start Reg, endIndex Reg, length Reg) returns Reg
+function checkedRun(mutates l Lowerer, p ast.Project, ms ast.ModuleState, start Reg, endIndex Reg, length Reg, raised Raised) returns Reg
 	countBoundsTest(l, p: p)
-	let ordered = compare(l, op: CmpOp.cmpLe, a: start, b: endIndex, unsigned: true)
-	failUnless(l, p: p, ms: ms, cond: ordered, errorCase: ast.errorIndexOutOfBounds)
-	let within = compare(l, op: CmpOp.cmpLe, a: endIndex, b: length, unsigned: true)
-	failUnless(l, p: p, ms: ms, cond: within, errorCase: ast.errorIndexOutOfBounds)
+	failIfAbove(l, p: p, ms: ms, index: start, bound: endIndex, raised: raised)
+	failIfAbove(l, p: p, ms: ms, index: endIndex, bound: length, raised: raised)
 	return wrappingBin(l, op: BinOp.binSub, a: endIndex, b: start, unsigned: true)
 end 'checkedRun'
 
+// failIfAbove fails with indexOutOfBounds, as raised says, where index is above bound.
+function failIfAbove(mutates l Lowerer, p ast.Project, ms ast.ModuleState, index Reg, bound Reg, raised Raised)
+	let within = compare(l, op: CmpOp.cmpLe, a: index, b: bound, unsigned: true)
+	failUnless(l, p: p, ms: ms, cond: within, errorCase: ast.errorIndexOutOfBounds, raised: raised)
+end 'failIfAbove'
+
 // checkedArrayRun is checkedRun inside the elements of arr.
-function checkedArrayRun(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, start Reg, endIndex Reg) returns Reg
+function checkedArrayRun(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, start Reg, endIndex Reg, raised Raised) returns Reg
 	let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
-	return checkedRun(l, p: p, ms: ms, start: start, endIndex: endIndex, length: length)
+	return checkedRun(l, p: p, ms: ms, start: start, endIndex: endIndex, length: length, raised: raised)
 end 'checkedArrayRun'
 
 // copyRun is a new array of copies of the count elements of arr from start on, which lie inside it.
@@ -954,16 +971,16 @@ function copyRun(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, b
 end 'copyRun'
 
 // arraySlice is a new array of copies of the elements from start to below endIndex (checkedRun).
-function arraySlice(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, start Reg, endIndex Reg) returns Reg
-	let span = checkedArrayRun(l, p: p, ms: ms, box: box, arr: arr, start: start, endIndex: endIndex)
+function arraySlice(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, start Reg, endIndex Reg, raised Raised) returns Reg
+	let span = checkedArrayRun(l, p: p, ms: ms, box: box, arr: arr, start: start, endIndex: endIndex, raised: raised)
 	return copyRun(l, p: p, ms: ms, box: box, arr: arr, start: start, count: span)
 end 'arraySlice'
 
 // arrayLendAt lends the element at index, which fails with indexOutOfBounds past the end, and with emptySlot at an empty
 // slot, as maxon's get does.
-function arrayLendAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg) returns Reg
-	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: index)
-	return arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false, read: SlotRead.slotFailing)
+function arrayLendAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, raised Raised) returns Reg
+	arrayInBounds(l, p: p, ms: ms, box: box, arr: arr, index: index, raised: raised)
+	return arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false, read: SlotRead.slotFailing(raised.clone()))
 end 'arrayLendAt'
 
 // arrayPushCopies pushes n copies of value, which the call only reads: a scalar's in one fill (fillsInOneCall).
