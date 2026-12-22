@@ -5209,8 +5209,10 @@ declares is reported as `stdlib.ParseError.invalidFormat`.
 - A failure that no handler catches ends the test, so a bare failing call, a `try` and a `throw` alike may leave there a
   value that must be ended (**E3919** anywhere else) or a live promise (**E3213**, or **E3212** for a tied one), and may
   carry an error that borrows what ends there (**E3927**), since a failed test is the last that its process runs; a
-  `return`, a scope's end, an overwrite and a failure that a handler catches are checked as in any function. So are a
-  `try` and a `throw` in the body of a `parallel` loop, whose failure ends its iteration while the ones below it run on.
+  `return`, a scope's end, an overwrite and a failure that a handler catches are checked as in any function.
+- In the body of a `parallel` loop a failure ends its iteration while the ones below it run on, so what the iteration
+  began is checked as in any function, for a bare failing call, a `try` and a `throw` alike, and what the test began
+  before the loop may be left. A `try`'s or a `throw`'s error there is also held to **E3927** as in any function.
 - The rule applies to the test body only. In an ordinary function a throwing call without `try` is still
   **E3057** and a bare `try` on another error type is still **E3059**, and a closure written inside a test
   is an ordinary function.
@@ -5909,6 +5911,9 @@ Output: `35`. The checker proves the body safe from the borrow rules, with no ru
   handler or to the caller must be one that can be dropped: one that holds a value with a destructor is **E3919** at the
   loop. End it in the body with a handler of its own, or throw one that can be dropped. An error over a type parameter
   needs a `Droppable` bound there.
+- In a test the iteration that fails drops its own error, so the error of a failure that no handler catches must be one
+  that can be dropped (**E3919** at the loop): a lock it holds would stay held, and the other iterations could wait for it
+  for good. The error's type decides, whatever case is thrown.
 - `continue` of the loop ends one iteration; `break`, a jump to a loop around it, and `return` are **E3961**. To stop
   the loop, throw: a body that throws makes the loop throw the error of the lowest index that failed. Every iteration
   below that index runs, and one past it may run too. The processors take the indices in chunks of consecutive ones: a

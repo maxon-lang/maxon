@@ -628,8 +628,8 @@ end 'OwnFrame'
 
 typealias OwnFrames = Array with OwnFrame
 
-// OwnDrain is a walk of a drain whose elements cannot be dropped: the frame of its loop and the count of the tries around it
-// where it starts, which tell a jump or a failure that ends it early, the local that holds its current element, and the
+// OwnDrain is a walk of a drain whose elements cannot be dropped: the frame of its loop and the count of the catches around
+// it where it starts, which tell a jump or a failure that ends it early, the local that holds its current element, and the
 // elements' type and the array's name for the message.
 type OwnDrain
 	var frame as Count
@@ -866,12 +866,23 @@ end 'CallAccess'
 
 typealias CallAccesses = Array with CallAccess
 
-// OwnCatch is a try being checked. A failure in what it covers goes to its handler, leaving the scopes opened since the
-// try began, or with no handler leaves the function; entry is the join of the states at those failures.
+// OwnCatchKind is what takes a failure: the handler of a try, a try or a throw that has none and passes the error on, or the
+// end of an iteration of a test's parallel loop.
+enum OwnCatchKind
+	catchHandled
+	catchPassedOn
+	catchIteration
+end 'OwnCatchKind'
+
+// OwnCatch is where a failure in what it covers goes. A handler's leaves the scopes opened since its try began, and entry is
+// the join of the states at those failures. One that passes on leaves the function, or the iteration it stands on. An
+// iteration's, pushed where no try is around the loop, leaves what the iteration began and nothing of the test's own.
 type OwnCatch
-	var propagates as bool
+	var kind as OwnCatchKind
 	var entry as OwnState
 	var obliged as Count
+	// flight is how many values were in flight where an iteration began, and 0 for a try, which is asked about every one.
+	var flight as Count
 	// start is where the try is written, and scopes how many scopes were open there (endsBeforeHandler).
 	var start as diag.U32
 	var scopes as Count
@@ -882,9 +893,13 @@ type OwnCatch
 	// stale is how many changes were queued where the try began: a failure ends what moved after that.
 	var stale as Count
 
-	static function make(propagates bool, obliged Count, start diag.U32, scopes Count, names bool, stale Count) returns OwnCatch
-		return OwnCatch{propagates: propagates, entry: OwnState.unreachable(), obliged: obliged, start: start, scopes: scopes, names: names, borrows: OwnBorrows.new(), stale: stale}
+	static function make(kind OwnCatchKind, obliged Count, start diag.U32, scopes Count, names bool, stale Count) returns OwnCatch
+		return OwnCatch{kind: kind, entry: OwnState.unreachable(), obliged: obliged, flight: 0 as Count, start: start, scopes: scopes, names: names, borrows: OwnBorrows.new(), stale: stale}
 	end 'make'
+
+	static function iteration(obliged Count, flight Count) returns OwnCatch
+		return OwnCatch{kind: OwnCatchKind.catchIteration, entry: OwnState.unreachable(), obliged: obliged, flight: flight, start: 0 as diag.U32, scopes: 0 as Count, names: false, borrows: OwnBorrows.new(), stale: 0 as Count}
+	end 'iteration'
 end 'OwnCatch'
 
 typealias OwnCatches = Array with OwnCatch

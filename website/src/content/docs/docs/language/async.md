@@ -330,6 +330,9 @@ Output: `35`. The checker proves the body safe from the borrow rules, with no ru
   handler or to the caller must be one that can be dropped: one that holds a value with a destructor is **E3919** at the
   loop. End it in the body with a handler of its own, or throw one that can be dropped. An error over a type parameter
   needs a `Droppable` bound there.
+- In a test the iteration that fails drops its own error, so the error of a failure that no handler catches must be one
+  that can be dropped (**E3919** at the loop): a lock it holds would stay held, and the other iterations could wait for it
+  for good. The error's type decides, whatever case is thrown.
 - `continue` of the loop ends one iteration; `break`, a jump to a loop around it, and `return` are **E3961**. To stop
   the loop, throw: a body that throws makes the loop throw the error of the lowest index that failed. Every iteration
   below that index runs, and one past it may run too. The processors take the indices in chunks of consecutive ones: a

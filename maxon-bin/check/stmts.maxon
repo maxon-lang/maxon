@@ -1951,48 +1951,54 @@ function endCatching(mutates c Checker) returns Caught
 	return caught
 end 'endCatching'
 
-// errorLeaves is the block of the innermost parallel loop where the error of a failure of the code being checked leaves its
-// iteration: no try in the loop's body catches it, and what is around the loop takes it (ast.LoopFailure). A loop with no try
-// between it and a loop around it has as many tries around it, so the two fail alike, as the lowering has them do
-// (ir.loopFailure). With no try to catch it, the failure of the node source leaves only by a throw or a try that passes it
-// on, from a function that throws error: any other is refused as that, by the range analysis, which an error here would stop.
-function errorLeaves(c Checker, p ast.Project, ms ast.ModuleState, error ast.TypeID, source ast.NodeID) returns Option with Count
-	let innermost = innermostParallel(c)
-	if not innermost.isSome() then return Option.none
-	let at = innermost.unwrap()
-	let tries = c.tries.count()
-	if c.blockAt(at).tries != tries then return Option.none
-	let handled = tries > 0
-	let passed = c.passing > 0 or ms.tree().kindOf(source) == ast.NodeKind.throwStmt
-	if not handled and not (passed and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).errTy == error) then return Option.none
-	let names = (try c.tries.get(table.predecessor(tries)) otherwise panic("check: a try past those around the code")).names if handled else false
-	let becomes = ast.loopFailureOf(handled, names: names, inTest: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).isTest)
-	return Option.some(at) if becomes == ast.LoopFailure.failureTaken else Option.none
-end 'errorLeaves'
-
-// recordFailure notes that the node source can fail with the error e, for the try that catches it. Where the error leaves
-// an iteration of a parallel loop, it is held to what may leave one (requireLoopError).
+// recordFailure notes that the node source can fail with the error e, for the try that catches it, and holds the error to what
+// a parallel loop around it asks (requireLoopError).
 function recordFailure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.TypeID, source ast.NodeID, mutates errs diag.ErrorList)
-	match errorLeaves(c, p: p, ms: ms, error: e, source: source) 'left'
-		some(at) then requireLoopError(c, p: p, ms: ms, at: at, error: e, source: source, errs: errs)
-		none then break
-	end 'left'
+	requireLoopError(c, p: p, ms: ms, error: e, source: source, errs: errs)
 	if c.tries.count() == 0 then return
 	let last = c.tries.count() - 1
 	c.tries.get(last).errors.add(e, source: source)
 	c.tries.get(last).certain.add(e, source: source)
 end 'recordFailure'
 
-// requireLoopError refuses the error of the node source, which leaves an iteration of the parallel loop whose block is at,
-// where it does not cross to the code around the loop, or cannot be dropped: the loop hands on one iteration's error and drops
-// those of the others. A loop is refused once for the drop.
-function requireLoopError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at Count, error ast.TypeID, source ast.NodeID, mutates errs diag.ErrorList)
-	let loop = c.blockAt(at).node
-	if not requireParallelCrossing(c, p: p, ms: ms, loop: loop, crossing: ast.ParallelCrossing.make(ast.ParallelPart.error, at: source, ty: error), errs: errs) then return
-	if c.blockAt(at).errorRefused then return
-	let droppable = requireDroppableError(c, p: p, ms: ms, node: loop, error: error, drops: "this parallel loop hands on the error of one iteration and drops those of the others", fix: "end it in the loop's body, with a handler of its own, or throw an error that can be dropped", errs: errs)
-	c.blockAt(at).errorRefused = not droppable
+// requireLoopError asks of the error of the node source what the innermost parallel loop around it does with it, where no try
+// in the loop's body catches it (ast.LoopFailure). A loop with no try between it and a loop around it has as many tries around
+// it, so the two fail alike, as the lowering has them do (ir.loopFailure). With no try to catch it, outside a test, the
+// failure leaves only by a throw or a try that passes it on, from a function that throws error: any other is refused as that,
+// by the range analysis, which an error here would stop.
+function requireLoopError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, error ast.TypeID, source ast.NodeID, mutates errs diag.ErrorList)
+	let innermost = innermostParallel(c)
+	if not innermost.isSome() then return
+	let at = innermost.unwrap()
+	let tries = c.tries.count()
+	if c.blockAt(at).tries != tries then return
+	let handled = tries > 0
+	let inTest = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).isTest
+	let passed = c.passing > 0 or ms.tree().kindOf(source) == ast.NodeKind.throwStmt
+	if not handled and not inTest and not (passed and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).errTy == error) then return
+	let names = (try c.tries.get(table.predecessor(tries)) otherwise panic("check: a try past those around the code")).names if handled else false
+	match ast.loopFailureOf(handled, names: names, inTest: inTest) 'becomes'
+		failureTaken then requireTakenLoopError(c, p: p, ms: ms, at: at, error: error, source: source, errs: errs)
+		failureReported then requireLoopDrop(c, p: p, ms: ms, at: at, error: error, drops: "an iteration of this parallel loop drops the error it fails with", errs: errs)
+		// The try around the loop, which names no error, is asked (requireErrorsEnded).
+		failureDropped then break
+	end 'becomes'
 end 'requireLoopError'
+
+// requireTakenLoopError refuses the error of the node source, which the code around the parallel loop whose block is at takes,
+// where it does not cross there, or cannot be dropped: the loop hands on one iteration's error and drops those of the others.
+function requireTakenLoopError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at Count, error ast.TypeID, source ast.NodeID, mutates errs diag.ErrorList)
+	if not requireParallelCrossing(c, p: p, ms: ms, loop: c.blockAt(at).node, crossing: ast.ParallelCrossing.make(ast.ParallelPart.error, at: source, ty: error), errs: errs) then return
+	requireLoopDrop(c, p: p, ms: ms, at: at, error: error, drops: "this parallel loop hands on the error of one iteration and drops those of the others", errs: errs)
+end 'requireTakenLoopError'
+
+// requireLoopDrop refuses an error that the parallel loop whose block is at drops, as drops says, and cannot. A loop is
+// refused once.
+function requireLoopDrop(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at Count, error ast.TypeID, drops String, mutates errs diag.ErrorList)
+	if c.blockAt(at).errorRefused then return
+	let droppable = requireDroppableError(c, p: p, ms: ms, node: c.blockAt(at).node, error: error, drops: drops, fix: "end it in the loop's body, with a handler of its own, or throw an error that can be dropped", errs: errs)
+	c.blockAt(at).errorRefused = not droppable
+end 'requireLoopDrop'
 
 // recordAccessFailure notes the error e of the access source, whose precondition the range analysis may prove. Such an error is a
 // case of an enum, which crosses anywhere.

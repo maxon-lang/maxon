@@ -4,16 +4,21 @@ let BuiltinFailuresCaseDirName = "cli-test-a-built-in-operation-that-fails-fails
 let BuiltinFailuresHeader = "typealias Num = int(0 to 1000000)\ntypealias Small = int(0 to 10)\ntypealias Whole = int(i64.min to i64.max)\ntypealias Unit = float(0.0 to 1.0)\ntypealias Wide = float(0.0 to 1000.0)\ntypealias Nums = Array with Num\ntypealias Lists = Array with Nums\ntypealias Bytes = Array with Byte\ntypealias Triple = FixedArray with 3 Num\ntypealias NodeKey = int(0 to i64.max) implements TableKey\ntypealias Nodes = Table with (NodeKey, Num)\n\nenum Color\n\tred = \"r\"\n\tgreen = \"g\"\nend 'Color'\n\nenum MathError implements Error\n\tdivideByZero\nend 'MathError'\n\ninterface Shape\n\tfunction area() returns Num\nend 'Shape'\n\ntype Square implements Shape\n\texport var side as Num\n\n\tstatic function make(side Num) returns Self\n\t\treturn Self\{side: side\}\n\tend 'make'\n\n\tfunction area() returns Num\n\t\treturn self.side\n\tend 'area'\nend 'Square'\n\ntype Circle implements Shape\n\texport var radius as Num\n\n\tstatic function make(radius Num) returns Self\n\t\treturn Self\{radius: radius\}\n\tend 'make'\n\n\tfunction area() returns Num\n\t\treturn self.radius\n\tend 'area'\nend 'Circle'\n\ntype Token\n\tvar id as Num\n\n\tstatic function make(id Num) returns Token\n\t\treturn Token\{id: id\}\n\tend 'make'\n\n\tfunction end(destructs self)\n\t\tprint(\"ended \{self.id\}\\n\")\n\tend 'end'\nend 'Token'\n\ninterface Divider\n\tfunction divide(n Num) returns Num throws MathError\nend 'Divider'\n\nservice Calc implements Divider\n\tvar total as Num\n\n\tstatic function create() returns Self\n\t\treturn Self\{total: 0\}\n\tend 'create'\n\n\texport function divide(n Num) returns Num throws MathError\n\t\tif n == 0 then throw MathError.divideByZero\n\t\treturn n\n\tend 'divide'\n\n\texport function add(mutates self, n Num) returns Num\n\t\tself.total = n\n\t\treturn n\n\tend 'add'\n\n\texport function hold(mutates self, consumes items Nums)\n\t\tself.total = try items.count() as Num otherwise 0\n\tend 'hold'\n\n\texport function take(consumes token Token)\n\t\ttoken.end()\n\tend 'take'\n\n\texport function stall()\n\t\tsleep(100)\n\tend 'stall'\n\n\t@policy Refuse\n\texport function push(mutates self, consumes items Nums) returns Num\n\t\tself.total = try items.count() as Num otherwise 0\n\t\treturn self.total\n\tend 'push'\n\n\t@policy Refuse\n\texport function check(n Num) returns Num throws MathError\n\t\tif n == 0 then throw MathError.divideByZero\n\t\treturn n\n\tend 'check'\nend 'Calc'\n\nfunction none() returns Count\n\treturn 0\nend 'none'\n\nfunction opaque(n Num) returns Num\n\treturn n\nend 'opaque'\n\nfunction lowest() returns Whole\n\treturn i64.min\nend 'lowest'\n\nfunction circle() returns Shape\n\treturn Circle.make(opaque(2))\nend 'circle'\n\nfunction numbers() returns Nums\n\treturn [opaque(1), opaque(2)]\nend 'numbers'\n\nfunction lists() returns Lists\n\treturn [[opaque(1), opaque(2)], [opaque(3)]]\nend 'lists'\n\nfunction asDivider(d Divider.handle) returns Divider.handle\n\treturn d.clone()\nend 'asDivider'"
 
 // BuiltinFailure is a built-in operation that fails: the statements of a test up to the one that fails, that one, those after
-// it, and the error the report names.
+// it, and the error the report names. opened and closed are those before and after the loop of its shape, which hold what
+// an iteration of a parallel loop may not: a value that must still be ended. reported is whether an iteration may fail with the
+// error: one that holds what must be ended is refused there (E3919), since the iteration drops it.
 type BuiltinFailure
 	export var name as String
 	export var before as StringArray
 	export var failing as String
 	export var after as StringArray
 	export var error as String
+	export var opened as StringArray
+	export var closed as StringArray
+	export var reported as bool
 
 	static function make(consumes name String, consumes before StringArray, consumes failing String, consumes after StringArray, consumes error String) returns BuiltinFailure
-		return BuiltinFailure{name: name, before: before, failing: failing, after: after, error: error}
+		return BuiltinFailure{name: name, before: before, failing: failing, after: after, error: error, opened: StringArray.create(0), closed: StringArray.create(0), reported: true}
 	end 'make'
 end 'BuiltinFailure'
 
@@ -58,25 +63,31 @@ function builtinFailures() returns BuiltinFailureArray
 	all.push(BuiltinFailure.make("an advance past the end", before: ["let s = \"a\"", "var it = try s.bytes().createIterator() otherwise panic(\"one\")"], failing: "try it.advance()", after: StringArray.create(0), error: "IterationError.exhausted"))
 	all.push(BuiltinFailure.make("an advance past the last code unit", before: ["let s = \"a\"", "var it = try s.utf16().createIterator() otherwise panic(\"one\")"], failing: "try it.advance()", after: StringArray.create(0), error: "IterationError.exhausted"))
 	all.push(BuiltinFailure.make("a send", before: ["let c = spawn Calc.create()", "let h = c.handle", "c.handle.shutdown()", "c.wait()"], failing: "h.hold([opaque(1)])", after: StringArray.create(0), error: "SendError.serviceStopped"))
-	all.push(BuiltinFailure.make("a send of a value that cannot be dropped", before: ["let c = spawn Calc.create()", "let h = c.handle", "c.handle.shutdown()", "c.wait()"], failing: "h.take(Token.make(1))", after: StringArray.create(0), error: "Calc.take.sendError.serviceStopped"))
+	var given = BuiltinFailure.make("a send of a value that cannot be dropped", before: ["let c = spawn Calc.create()", "let h = c.handle", "c.handle.shutdown()", "c.wait()"], failing: "h.take(Token.make(1))", after: StringArray.create(0), error: "Calc.take.sendError.serviceStopped")
+	given.reported = false
+	all.push(given)
 	all.push(BuiltinFailure.make("an awaited send", before: ["let c = spawn Calc.create()", "let h = c.handle", "c.handle.shutdown()", "c.wait()"], failing: "_ = await h.add(1)", after: StringArray.create(0), error: "SendError.serviceStopped"))
 	all.push(BuiltinFailure.make("an awaited send that may also fail in its reply", before: ["let c = spawn Calc.create()", "let h = c.handle", "c.handle.shutdown()", "c.wait()"], failing: "_ = try await h.divide(1)", after: StringArray.create(0), error: "SendError.serviceStopped"))
 	all.push(BuiltinFailure.make("a send whose handler rethrows the error it binds", before: ["let c = spawn Calc.create()", "let h = c.handle", "c.handle.shutdown()", "c.wait()", "_ = try await h.divide(1) otherwise (e) 'rethrown'"], failing: "\tthrow e", after: ["end 'rethrown'"], error: "SendError or MathError.serviceStopped"))
 	all.push(BuiltinFailure.make("a send through an interface handle", before: ["let c = spawn Calc.create()", "let d = asDivider(c.handle)", "c.handle.shutdown()", "c.wait()"], failing: "_ = await d.divide(1)", after: StringArray.create(0), error: "SendError.serviceStopped"))
-	all.push(BuiltinFailure.make("a refused send", before: ["let c = spawn Calc.create()", "c.stall()", "for _ in 0 upto 2000 'fill'"], failing: "\t_ = c.push([opaque(1)])", after: ["end 'fill'", "c.handle.shutdown()", "c.wait()"], error: "SendBusyError.busy"))
+	var refused = BuiltinFailure.make("a refused send", before: ["for _ in 0 upto 2000 'fill'"], failing: "\t_ = h.push([opaque(1)])", after: ["end 'fill'"], error: "SendBusyError.busy")
+	refused.opened = ["let c = spawn Calc.create()", "let h = c.handle", "c.stall()"]
+	refused.closed = ["c.handle.shutdown()", "c.wait()"]
+	all.push(refused)
 	return all
 end 'builtinFailures'
 
 // FailureShape is where in a test the operation fails: what the test's name ends with, the line that opens its loop, how its
-// statements are indented, and the line that closes the loop.
+// statements are indented, the line that closes the loop, and whether the loop is a parallel one.
 type FailureShape
 	export var suffix as String
 	export var opening as StringArray
 	export var indent as String
 	export var closing as StringArray
+	export var atOnce as bool
 
-	static function make(consumes suffix String, consumes opening StringArray, consumes indent String, consumes closing StringArray) returns FailureShape
-		return FailureShape{suffix: suffix, opening: opening, indent: indent, closing: closing}
+	static function make(consumes suffix String, consumes opening StringArray, consumes indent String, consumes closing StringArray, atOnce bool) returns FailureShape
+		return FailureShape{suffix: suffix, opening: opening, indent: indent, closing: closing, atOnce: atOnce}
 	end 'make'
 end 'FailureShape'
 
@@ -84,9 +95,9 @@ typealias FailureShapeArray = Array with FailureShape
 
 function failureShapes() returns FailureShapeArray
 	var shapes = FailureShapeArray.create(0)
-	shapes.push(FailureShape.make("in no loop", opening: StringArray.create(0), indent: "\t", closing: StringArray.create(0)))
-	shapes.push(FailureShape.make("in a loop", opening: ["\tfor _ in 0 upto 3 'each'"], indent: "\t\t", closing: ["\tend 'each'"]))
-	shapes.push(FailureShape.make("in a parallel loop", opening: ["\tparallel _ in 0 upto 4 'each'"], indent: "\t\t", closing: ["\tend 'each'"]))
+	shapes.push(FailureShape.make("in no loop", opening: StringArray.create(0), indent: "\t", closing: StringArray.create(0), atOnce: false))
+	shapes.push(FailureShape.make("in a loop", opening: ["\tfor _ in 0 upto 3 'each'"], indent: "\t\t", closing: ["\tend 'each'"], atOnce: false))
+	shapes.push(FailureShape.make("in a parallel loop", opening: ["\tparallel _ in 0 upto 4 'each'"], indent: "\t\t", closing: ["\tend 'each'"], atOnce: true))
 	return shapes
 end 'failureShapes'
 
@@ -108,8 +119,12 @@ function builtinFailuresRun() returns BuiltinFailuresRun
 	var tests = StringArray.create(0)
 	for failure in builtinFailures() 'operations'
 		for shape in failureShapes() 'shapes'
+			if shape.atOnce and not failure.reported then continue 'shapes'
 			let name = "{failure.name}, {shape.suffix}"
 			lines.push("test '{name}'")
+			for statement in failure.opened 'opened'
+				lines.push("\t{statement}")
+			end 'opened'
 			lines.append(shape.opening.clone())
 			for statement in failure.before 'before'
 				lines.push("{shape.indent}{statement}")
@@ -120,6 +135,9 @@ function builtinFailuresRun() returns BuiltinFailuresRun
 				lines.push("{shape.indent}{statement}")
 			end 'after'
 			lines.append(shape.closing.clone())
+			for statement in failure.closed 'closed'
+				lines.push("\t{statement}")
+			end 'closed'
 			lines.push("end '{name}'")
 			listed = "{listed}  ✗ {name}\n"
 			blocks = "{blocks}{threwBlock(ThrowingTestsFileName, test: name, error: failure.error, line: failingLine)}"

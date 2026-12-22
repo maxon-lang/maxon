@@ -1384,6 +1384,16 @@ release's version as its heading when the release is cut.
 - The executable of tests that `maxon test --list --build` writes stops at its first failed test when it is run directly: a
   failed test is the last that its process runs. 0.6.0 ran every selected test in one process.
   Fix: run it once for each test, with the `select` that `maxon test --list --json` gives it.
+- A failure in the body of a `parallel` loop of a test is refused where it would drop what the iteration began: a bare
+  failing call that would drop a value that must be ended (`E3919`) or a promise left live (`E3212`, `E3213`), as in a
+  function, and a failure whose error cannot be dropped (`E3919` at the loop), since the iteration drops the error it fails
+  with: a `throw`, a call or a send whose error type has a case that holds a `FileLock`, whichever case is thrown. The
+  failure ends its iteration alone, so the iterations below it could wait for good on what it dropped. 0.6.0 compiled these
+  programs.
+  Fix: end the value in a handler of the call, `try reserve(order) otherwise (e) 'refused'` with `throw e` after the end,
+  or make the call where the iteration holds nothing, or hold the value in the test around the loop. Where the error itself
+  cannot be dropped, end it in the loop's body, `try reserve(order) otherwise (e) 'refused'` with `match consumes e`, and
+  throw an error of a type that can be dropped, such as an `enum Refused implements Error`.
 
 ### Added
 

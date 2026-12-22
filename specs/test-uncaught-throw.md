@@ -42,6 +42,10 @@ holds. A `return`, a scope's end and an overwrite run in a test that passes, and
 catches leaves the test running, so these are checked as in any function, as are the `try` and `throw` of a function
 that a test calls.
 
+A failure in the body of a `parallel` loop of a test ends its iteration, not yet the test: the iterations below it run
+on and can wait for what it left. So what the iteration began is checked as in a function, for a bare call, a `try` and
+a `throw` alike, and what the test began before the loop may be left.
+
 ### What it compiles to
 
 For each throwing operation, the compiler substitutes the handler the author would otherwise have
@@ -1071,7 +1075,8 @@ end 'main'
 
 <!-- test: a-test-s-try-and-throw-may-leave-a-value-that-must-be-ended -->
 Each test holds a value that only its destructor ends where a failure can end the test: a `try`, a `throw`
-and a `try` block outside any handler, as a bare call.
+and a `try` block outside any handler, as a bare call. The iteration of a parallel loop holds its value only where
+nothing can fail.
 ```maxon
 // --- file: suite.maxtest
 enum Boom implements Error
@@ -1172,8 +1177,8 @@ end 'a try before an assignment'
 
 test 'a bare call in a parallel loop'
 	parallel i in 0 upto 8 'each'
-		let t = Token.make()
 		nothing(i == 3)
+		let t = Token.make()
 		t.end()
 	end 'each'
 end 'a bare call in a parallel loop'
@@ -1907,7 +1912,7 @@ error E3919: specs/test-uncaught-throw/error.a-handler-that-leaves-a-test-s-scop
 
 <!-- test: error.an-iteration-of-a-test-s-parallel-loop-ends-what-its-try-and-throw-leave -->
 A failure in a `parallel` loop ends its iteration alone, and the iterations below it run on and can wait for what it left,
-so a `try` and a `throw` there are checked as in a function.
+so what a `try` and a `throw` there leave of the iteration is checked as in a function.
 ```maxon
 // --- file: suite.maxtest
 enum Boom implements Error
@@ -1946,14 +1951,6 @@ test 'a throw in a parallel loop'
 	end 'each'
 end 'a throw in a parallel loop'
 
-test 'a try in a parallel loop, of a value begun before it'
-	let t = Token.make()
-	parallel i in 0 upto 8 'each'
-		try nothing(i == 3)
-	end 'each'
-	t.end()
-end 'a try in a parallel loop, of a value begun before it'
-
 // --- file: main.maxon
 function main() returns ExitCode
 	return 0
@@ -1962,7 +1959,6 @@ end 'main'
 ```maxoncstderr
 error E3919: specs/test-uncaught-throw/error.an-iteration-of-a-test-s-parallel-loop-ends-what-its-try-and-throw-leave.maxon:26:7: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 error E3919: specs/test-uncaught-throw/error.an-iteration-of-a-test-s-parallel-loop-ends-what-its-try-and-throw-leave.maxon:34:18: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
-error E3919: specs/test-uncaught-throw/error.an-iteration-of-a-test-s-parallel-loop-ends-what-its-try-and-throw-leave.maxon:42:7: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: error.a-throw-in-a-test-s-parallel-loop-borrows-nothing-of-its-iteration -->
@@ -1995,6 +1991,946 @@ end 'main'
 ```
 ```maxoncstderr
 error E3927: specs/test-uncaught-throw/error.a-throw-in-a-test-s-parallel-loop-borrows-nothing-of-its-iteration.maxon:19:27: this value borrows 'items', which ends when the function returns, so it cannot be passed on to the caller as an error: it would outlive what it borrows; make it from a parameter the caller lends, or use it where 'items' lives
+```
+
+<!-- test: error.a-bare-call-in-a-test-s-parallel-loop-leaves-no-lock-held -->
+The iteration that fails would keep the lock, and the ones below it would wait for it for good.
+```maxon
+// --- file: suite.maxtest
+typealias Order = int(0 to 1)
+
+enum StockError implements Error
+	soldOut
+end 'StockError'
+
+function reserve(order Order) throws StockError
+	if order == 1 then throw StockError.soldOut
+end 'reserve'
+
+function ledger() returns FilePath
+	return try FilePath.from("ledger.lock") otherwise panic("a valid path")
+end 'ledger'
+
+test 'every order is reserved'
+	parallel order in 0 upto 2 'orders'
+		if order == 0 then sleep(50)
+		let lock = try FileLock.acquire(ledger(), kind: FileLockKind.exclusive) otherwise panic("lock")
+		reserve(order)
+		try lock.release() otherwise panic("release")
+	end 'orders'
+end 'every order is reserved'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/test-uncaught-throw/error.a-bare-call-in-a-test-s-parallel-loop-leaves-no-lock-held.maxon:21:3: 'lock' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'FileLock' cannot be dropped ('FileLock' has a destructor); a 'FileLock' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+```
+
+<!-- test: a-test-s-parallel-loop-ends-its-lock-before-a-failure-or-holds-it-around-the-loop -->
+```maxon
+// --- file: suite.maxtest
+typealias Order = int(0 to 1)
+
+enum StockError implements Error
+	soldOut
+end 'StockError'
+
+function reserve(order Order) throws StockError
+	if order == 1 then throw StockError.soldOut
+end 'reserve'
+
+function ledger() returns FilePath
+	return try FilePath.from("ledger.lock") otherwise panic("a valid path")
+end 'ledger'
+
+test 'the iteration ends its lock in a handler'
+	parallel order in 0 upto 2 'orders'
+		let lock = try FileLock.acquire(ledger(), kind: FileLockKind.exclusive) otherwise panic("lock")
+		try reserve(order) otherwise (e) 'refused'
+			try lock.release() otherwise panic("release")
+			throw e
+		end 'refused'
+		try lock.release() otherwise panic("release")
+	end 'orders'
+end 'the iteration ends its lock in a handler'
+
+test 'the lock is held around the loop'
+	let lock = try FileLock.acquire(ledger(), kind: FileLockKind.exclusive) otherwise panic("lock")
+	parallel order in 0 upto 2 'orders'
+		reserve(order)
+	end 'orders'
+	try lock.release() otherwise panic("release")
+end 'the lock is held around the loop'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+
+<!-- test: error.a-failure-in-a-test-s-parallel-loop-ends-what-its-iteration-began -->
+A bare call, a value in flight in the failing statement, a tied promise, one that holds nothing lent, a drain that the
+iteration walks, and a value of an iteration of a loop that lends its elements: the element is not the iteration's to end.
+```maxon
+// --- file: suite.maxtest
+typealias Words = Array with String
+typealias Tokens = Array with Token
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Token
+	export var id as Count
+
+	static function make() returns Self
+		return Self{id: 1}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+function risky(fail bool) returns Count throws Boom
+	if fail then throw Boom.bang
+	return 1
+end 'risky'
+
+function nothing(fail bool) throws Boom
+	if fail then throw Boom.bang
+end 'nothing'
+
+function take(consumes t Token, n Count)
+	print("{n}\n")
+	t.end()
+end 'take'
+
+function length(words Words) returns Count
+	return words.count()
+end 'length'
+
+function one() returns Count
+	Scheduler.yield()
+	return 1
+end 'one'
+
+test 'a bare call'
+	parallel i in 0 upto 8 'each'
+		let t = Token.make()
+		nothing(i == 3)
+		t.end()
+	end 'each'
+end 'a bare call'
+
+test 'a bare call of an argument after one that takes the value'
+	parallel i in 0 upto 2 'each'
+		take(Token.make(), n: risky(i == 1))
+	end 'each'
+end 'a bare call of an argument after one that takes the value'
+
+test 'a try of an argument after one that takes the value'
+	parallel i in 0 upto 2 'each'
+		take(Token.make(), n: try risky(i == 1))
+	end 'each'
+end 'a try of an argument after one that takes the value'
+
+test 'a tied promise'
+	parallel i in 0 upto 2 'each'
+		var words = Words.create(0)
+		words.push("lent")
+		let pending = async length(words)
+		nothing(i == 1)
+		print("{await pending}\n")
+	end 'each'
+end 'a tied promise'
+
+test 'a promise that holds nothing lent'
+	parallel i in 0 upto 2 'each'
+		let pending = async one()
+		nothing(i == 1)
+		print("{await pending}\n")
+	end 'each'
+end 'a promise that holds nothing lent'
+
+test 'a drain that the iteration walks'
+	parallel i in 0 upto 2 'each'
+		var tokens = Tokens.create(0)
+		tokens.push(Token.make())
+		for t in tokens.drain() 'walk'
+			t.end()
+			nothing(i == 1)
+		end 'walk'
+		tokens.dropEmpty()
+	end 'each'
+end 'a drain that the iteration walks'
+
+test 'a loop that lends its elements'
+	var tokens = Tokens.create(0)
+	tokens.push(Token.make())
+	parallel held in tokens 'each'
+		let t = Token.make()
+		nothing(held.id == 1)
+		t.end()
+	end 'each'
+	for t in tokens.drain() 'walk'
+		t.end()
+	end 'walk'
+	tokens.dropEmpty()
+end 'a loop that lends its elements'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/test-uncaught-throw/error.a-failure-in-a-test-s-parallel-loop-ends-what-its-iteration-began.maxon:48:3: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-failure-in-a-test-s-parallel-loop-ends-what-its-iteration-began.maxon:55:14: a failure at line 53 would drop this value before what takes it runs, but 'Token' cannot be dropped ('Token' has a destructor); compute what can fail first, into a variable
+error E3919: specs/test-uncaught-throw/error.a-failure-in-a-test-s-parallel-loop-ends-what-its-iteration-began.maxon:61:14: a failure at line 59 would drop this value before what takes it runs, but 'Token' cannot be dropped ('Token' has a destructor); compute what can fail first, into a variable
+error E3212: specs/test-uncaught-throw/error.a-failure-in-a-test-s-parallel-loop-ends-what-its-iteration-began.maxon:70:3: this exit leaves 'pending' neither awaited nor cancelled, and the coroutine of the `async` call at 67:17 still holds the data it was given: `await pending` or call `pending.cancel()` before this exit
+error E3213: specs/test-uncaught-throw/error.a-failure-in-a-test-s-parallel-loop-ends-what-its-iteration-began.maxon:78:3: this drops 'pending', which was never awaited, cancelled, stored or returned: `await pending`, call `pending.cancel()`, store it or return it
+error E3919: specs/test-uncaught-throw/error.a-failure-in-a-test-s-parallel-loop-ends-what-its-iteration-began.maxon:89:4: 'tokens' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Array with Token' cannot be dropped ('Array with Token' holds 'Token' as its elements; 'Token' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/test-uncaught-throw/error.a-failure-in-a-test-s-parallel-loop-ends-what-its-iteration-began.maxon:89:4: a walk of 'tokens.drain()' that ends early, by a 'break', a 'return' or a failure, drops the elements it has not reached, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-failure-in-a-test-s-parallel-loop-ends-what-its-iteration-began.maxon:100:3: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+```
+
+<!-- test: error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands -->
+A loop inside the iteration, whose failure and whose header end the outer iteration; a failing call and a `throw` in a
+handler of the iteration; a loop in a handler of the test, in a loop and a branch, and in a `try` block with no handler;
+a `try` block with no handler in the loop; a closure written before the failure; and a value in flight since before the
+loop, which only the `try` around it is asked about.
+```maxon
+// --- file: suite.maxtest
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Token
+	var id as Count
+
+	static function make() returns Self
+		return Self{id: 1}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+function risky(fail bool) returns Count throws Boom
+	if fail then throw Boom.bang
+	return 1
+end 'risky'
+
+function nothing(fail bool) throws Boom
+	if fail then throw Boom.bang
+end 'nothing'
+
+function take(consumes t Token, n Count)
+	print("{n}\n")
+	t.end()
+end 'take'
+
+test 'an inner loop fails the outer iteration'
+	parallel i in 0 upto 2 'outer'
+		let t = Token.make()
+		parallel j in 0 upto 2 'inner'
+			nothing(i == j)
+		end 'inner'
+		t.end()
+	end 'outer'
+end 'an inner loop fails the outer iteration'
+
+test 'the header of an inner loop'
+	parallel i in 0 upto 2 'outer'
+		let t = Token.make()
+		parallel j in 0 upto risky(i == 1) 'inner'
+			print("{j}\n")
+		end 'inner'
+		t.end()
+	end 'outer'
+end 'the header of an inner loop'
+
+test 'a failing call in a handler of the iteration'
+	parallel i in 0 upto 2 'each'
+		let t = Token.make()
+		try nothing(i == 1) otherwise 'failed'
+			nothing(true)
+		end 'failed'
+		t.end()
+	end 'each'
+end 'a failing call in a handler of the iteration'
+
+test 'a throw in a handler of the iteration'
+	parallel i in 0 upto 2 'each'
+		let t = Token.make()
+		try nothing(i == 1) otherwise throw Boom.bang
+		t.end()
+	end 'each'
+end 'a throw in a handler of the iteration'
+
+test 'a loop in a handler of the test'
+	try nothing(true) otherwise 'failed'
+		parallel i in 0 upto 2 'each'
+			let t = Token.make()
+			nothing(i == 1)
+			t.end()
+		end 'each'
+	end 'failed'
+end 'a loop in a handler of the test'
+
+test 'a loop in a loop and a branch'
+	var laps = 0 as Count
+	while laps < 2 'laps'
+		if laps == 1 'second'
+			parallel i in 0 upto 2 'each'
+				let t = Token.make()
+				nothing(i == 1)
+				t.end()
+			end 'each'
+		end 'second'
+		laps = laps + 1
+	end 'laps'
+end 'a loop in a loop and a branch'
+
+test 'a loop in a try block with no handler'
+	try 'body'
+		parallel i in 0 upto 2 'each'
+			let t = Token.make()
+			nothing(i == 1)
+			t.end()
+		end 'each'
+	end 'body'
+end 'a loop in a try block with no handler'
+
+test 'a try block with no handler in a loop'
+	parallel i in 0 upto 2 'each'
+		let t = Token.make()
+		try 'body'
+			nothing(i == 1)
+		end 'body'
+		t.end()
+	end 'each'
+end 'a try block with no handler in a loop'
+
+test 'a bare call after a closure'
+	parallel i in 0 upto 2 'each'
+		let t = Token.make()
+		let f = function() gives try risky(true) otherwise 0
+		print("{f()}\n")
+		nothing(i == 1)
+		t.end()
+	end 'each'
+end 'a bare call after a closure'
+
+test 'a value in flight since before the loop'
+	take(Token.make(), n: try risky(true) otherwise 'failed'
+		parallel i in 0 upto 2 'each'
+			try nothing(i == 1)
+		end 'each'
+		return
+	end 'failed')
+end 'a value in flight since before the loop'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:37:4: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:46:24: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:57:4: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:66:33: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:75:4: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:87:5: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:99:4: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:109:4: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:120:3: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:126:13: a failure at line 124 would drop this value before what takes it runs, but 'Token' cannot be dropped ('Token' has a destructor); compute what can fail first, into a variable
+```
+
+<!-- test: a-failure-in-a-test-s-parallel-loop-may-leave-what-the-test-began-before-it -->
+An iteration that holds nothing may fail by a bare call, a `try` or a `throw`. A value, a promise and a drain begun
+before the loop may be left, and so may the element an iteration is lent; the header of the loop and a test's own
+failures are the test's. A bare call passes no error on, so its error may borrow what ends there.
+```maxon
+// --- file: suite.maxtest
+typealias Integer = int(i64.min to i64.max)
+typealias Ints = Array with Integer
+typealias Walk = ArrayIterator with Integer
+typealias Words = Array with String
+typealias Tokens = Array with Token
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+union Bad implements Error
+	plain
+	held(w Walk)
+end 'Bad'
+
+type Token
+	export var id as Count
+
+	static function make() returns Self
+		return Self{id: 1}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+function risky(fail bool) returns Count throws Boom
+	if fail then throw Boom.bang
+	return 1
+end 'risky'
+
+function nothing(fail bool) throws Boom
+	if fail then throw Boom.bang
+end 'nothing'
+
+function length(words Words) returns Count
+	return words.count()
+end 'length'
+
+function walk(items Ints) returns Walk
+	return try items.createIterator() otherwise panic("it")
+end 'walk'
+
+function check(items Ints, fail bool) returns Integer throws Bad
+	if fail then throw Bad.held(walk(items))
+	return 1
+end 'check'
+
+test 'an iteration that holds nothing'
+	parallel i in 0 upto 4 'each'
+		nothing(i == 1)
+		try nothing(i == 2)
+		if i == 3 then throw Boom.bang
+		let t = Token.make()
+		t.end()
+		nothing(i == 1)
+	end 'each'
+end 'an iteration that holds nothing'
+
+test 'a value, a promise and a drain from before the loop'
+	let t = Token.make()
+	var words = Words.create(0)
+	words.push("lent")
+	let pending = async length(words)
+	var tokens = Tokens.create(0)
+	tokens.push(Token.make())
+	for held in tokens.drain() 'walk'
+		parallel i in 0 upto 4 'each'
+			nothing(i == 1)
+			try nothing(i == 2)
+			if i == 3 then throw Boom.bang
+		end 'each'
+		held.end()
+	end 'walk'
+	tokens.dropEmpty()
+	print("{await pending}\n")
+	t.end()
+end 'a value, a promise and a drain from before the loop'
+
+test 'the element an iteration is lent'
+	var tokens = Tokens.create(0)
+	tokens.push(Token.make())
+	parallel held in tokens 'each'
+		nothing(held.id == 1)
+		try nothing(held.id == 2)
+		if held.id == 3 then throw Boom.bang
+	end 'each'
+	for t in tokens.drain() 'walk'
+		t.end()
+	end 'walk'
+	tokens.dropEmpty()
+end 'the element an iteration is lent'
+
+test 'a bare call after the loops'
+	let t = Token.make()
+	parallel i in 0 upto 2 'first'
+		print("{i}\n")
+	end 'first'
+	parallel i in 0 upto 2 'second'
+		parallel j in 0 upto 2 'inner'
+			print("{i}{j}\n")
+		end 'inner'
+	end 'second'
+	nothing(true)
+	t.end()
+end 'a bare call after the loops'
+
+test 'the header of the loop'
+	let t = Token.make()
+	parallel i in 0 upto risky(true) 'each'
+		print("{i}\n")
+	end 'each'
+	t.end()
+end 'the header of the loop'
+
+test 'a handled try in an iteration'
+	parallel i in 0 upto 2 'each'
+		let t = Token.make()
+		try nothing(i == 1) otherwise ignore
+		t.end()
+	end 'each'
+end 'a handled try in an iteration'
+
+test 'a bare call whose error borrows'
+	var outer = [7, 8] as Ints
+	outer.push(9)
+	parallel i in 0 upto 2 'each'
+		var items = [7, 8] as Ints
+		items.push(i)
+		let n = check(items, fail: i == 1)
+		let m = check(outer, fail: i == 1)
+		print("{n} {m}\n")
+	end 'each'
+end 'a bare call whose error borrows'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+
+<!-- test: error.a-failure-in-a-test-s-parallel-loop-drops-no-error-that-holds-a-lock -->
+An iteration drops the error it fails with, so a lock in that error would stay held, and the iterations below would wait
+for it for good: a `throw` of it, a bare call that fails with it, and a send whose error gives the lock back.
+```maxon
+// --- file: suite.maxtest
+typealias Order = int(0 to 1)
+
+union StockError implements Error
+	soldOut(lock FileLock)
+	closed
+end 'StockError'
+
+function ledger() returns FilePath
+	return try FilePath.from("ledger.lock") otherwise panic("a valid path")
+end 'ledger'
+
+function hold() returns FileLock
+	return try FileLock.acquire(ledger(), kind: FileLockKind.exclusive) otherwise panic("lock")
+end 'hold'
+
+function reserve(order Order) throws StockError
+	let lock = hold()
+	if order == 1 then throw StockError.soldOut(lock)
+	try lock.release() otherwise panic("release")
+end 'reserve'
+
+service Clerk
+	var count as Count
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	export function file(mutates self, consumes lock FileLock)
+		try lock.release() otherwise panic("release")
+		self.count = 1
+	end 'file'
+end 'Clerk'
+
+test 'a throw'
+	parallel order in 0 upto 2 'orders'
+		if order == 0 then sleep(50)
+		let lock = hold()
+		if order == 1 then throw StockError.soldOut(lock)
+		try lock.release() otherwise panic("release")
+	end 'orders'
+end 'a throw'
+
+test 'a bare call'
+	parallel order in 0 upto 2 'orders'
+		if order == 0 then sleep(50)
+		reserve(order)
+	end 'orders'
+end 'a bare call'
+
+test 'a send'
+	let clerk = spawn Clerk.create()
+	let desk = clerk.handle
+	desk.shutdown()
+	clerk.wait()
+	parallel order in 0 upto 2 'orders'
+		if order == 0 then sleep(50)
+		desk.file(hold())
+	end 'orders'
+end 'a send'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/test-uncaught-throw/error.a-failure-in-a-test-s-parallel-loop-drops-no-error-that-holds-a-lock.maxon:38:2: an iteration of this parallel loop drops the error it fails with, but 'StockError' cannot be dropped ('StockError' holds 'FileLock' in the payload 'lock' of its case 'soldOut'; 'FileLock' has a destructor): end it in the loop's body, with a handler of its own, or throw an error that can be dropped
+error E3919: specs/test-uncaught-throw/error.a-failure-in-a-test-s-parallel-loop-drops-no-error-that-holds-a-lock.maxon:47:2: an iteration of this parallel loop drops the error it fails with, but 'StockError' cannot be dropped ('StockError' holds 'FileLock' in the payload 'lock' of its case 'soldOut'; 'FileLock' has a destructor): end it in the loop's body, with a handler of its own, or throw an error that can be dropped
+error E3919: specs/test-uncaught-throw/error.a-failure-in-a-test-s-parallel-loop-drops-no-error-that-holds-a-lock.maxon:58:2: an iteration of this parallel loop drops the error it fails with, but 'Clerk.file.sendError' cannot be dropped ('Clerk.file.sendError' holds 'FileLock' in the payload 'lock' of its case 'serviceStopped'; 'FileLock' has a destructor): end it in the loop's body, with a handler of its own, or throw an error that can be dropped
+```
+
+<!-- test: error.a-test-s-parallel-loop-drops-no-error-that-must-be-ended -->
+Every way an iteration fails: a `try`, an `await`, a `try` block with no handler, a loop inside the loop, a `match
+consumes` that throws the part, a handler that throws the error it names, and an error that holds a service's owner. A
+`try` block around the loop that names no error drops it too, and is the one refused.
+```maxon
+// --- file: suite.maxtest
+union Held implements Error
+	plain
+	held(t Token)
+end 'Held'
+
+union OwnerErr implements Error
+	plain
+	held(m Meter.owner)
+end 'OwnerErr'
+
+type Token
+	var id as Count
+
+	static function make() returns Self
+		return Self{id: 1}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+union Box
+	full(t Token)
+	empty
+end 'Box'
+
+service Meter
+	var count as Count
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	export function total() returns Count
+		return self.count
+	end 'total'
+end 'Meter'
+
+function fails(fail bool) throws Held
+	if fail then throw Held.held(Token.make())
+end 'fails'
+
+function later(fail bool) returns Count throws Held
+	Scheduler.yield()
+	if fail then throw Held.held(Token.make())
+	return 1
+end 'later'
+
+test 'a try'
+	parallel i in 0 upto 2 'each'
+		try fails(i == 1)
+	end 'each'
+end 'a try'
+
+test 'an await'
+	parallel i in 0 upto 2 'each'
+		let pending = async later(i == 1)
+		print("{await pending}\n")
+	end 'each'
+end 'an await'
+
+test 'a try block with no handler'
+	parallel i in 0 upto 2 'each'
+		try 'body'
+			fails(i == 1)
+		end 'body'
+	end 'each'
+end 'a try block with no handler'
+
+test 'a loop in a loop'
+	parallel i in 0 upto 2 'outer'
+		parallel j in 0 upto 2 'inner'
+			fails(i == j)
+		end 'inner'
+	end 'outer'
+end 'a loop in a loop'
+
+test 'a match that throws the part'
+	parallel i in 0 upto 2 'each'
+		let box = Box.full(Token.make())
+		match consumes box 'what'
+			full(t) then throw Held.held(t)
+			empty then print("{i}\n")
+		end 'what'
+	end 'each'
+end 'a match that throws the part'
+
+test 'a handler that throws the error it names'
+	parallel i in 0 upto 2 'each'
+		try fails(i == 1) otherwise (e) 'failed'
+			throw e
+		end 'failed'
+	end 'each'
+end 'a handler that throws the error it names'
+
+test 'a service\'s owner'
+	parallel i in 0 upto 2 'each'
+		if i == 1 then throw OwnerErr.held(spawn Meter.create())
+	end 'each'
+end 'a service\'s owner'
+
+test 'a try around the loop that names no error'
+	try 'body'
+		parallel i in 0 upto 2 'each'
+			fails(i == 1)
+		end 'each'
+	end 'body' otherwise 'failed'
+		print("failed\n")
+	end 'failed'
+end 'a try around the loop that names no error'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/test-uncaught-throw/error.a-test-s-parallel-loop-drops-no-error-that-must-be-ended.maxon:53:2: an iteration of this parallel loop drops the error it fails with, but 'Held' cannot be dropped ('Held' holds 'Token' in the payload 't' of its case 'held'; 'Token' has a destructor): end it in the loop's body, with a handler of its own, or throw an error that can be dropped
+error E3919: specs/test-uncaught-throw/error.a-test-s-parallel-loop-drops-no-error-that-must-be-ended.maxon:59:2: an iteration of this parallel loop drops the error it fails with, but 'Held' cannot be dropped ('Held' holds 'Token' in the payload 't' of its case 'held'; 'Token' has a destructor): end it in the loop's body, with a handler of its own, or throw an error that can be dropped
+error E3919: specs/test-uncaught-throw/error.a-test-s-parallel-loop-drops-no-error-that-must-be-ended.maxon:66:2: an iteration of this parallel loop drops the error it fails with, but 'Held' cannot be dropped ('Held' holds 'Token' in the payload 't' of its case 'held'; 'Token' has a destructor): end it in the loop's body, with a handler of its own, or throw an error that can be dropped
+error E3919: specs/test-uncaught-throw/error.a-test-s-parallel-loop-drops-no-error-that-must-be-ended.maxon:75:3: an iteration of this parallel loop drops the error it fails with, but 'Held' cannot be dropped ('Held' holds 'Token' in the payload 't' of its case 'held'; 'Token' has a destructor): end it in the loop's body, with a handler of its own, or throw an error that can be dropped
+error E3919: specs/test-uncaught-throw/error.a-test-s-parallel-loop-drops-no-error-that-must-be-ended.maxon:82:2: an iteration of this parallel loop drops the error it fails with, but 'Held' cannot be dropped ('Held' holds 'Token' in the payload 't' of its case 'held'; 'Token' has a destructor): end it in the loop's body, with a handler of its own, or throw an error that can be dropped
+error E3919: specs/test-uncaught-throw/error.a-test-s-parallel-loop-drops-no-error-that-must-be-ended.maxon:92:2: an iteration of this parallel loop drops the error it fails with, but 'Held' cannot be dropped ('Held' holds 'Token' in the payload 't' of its case 'held'; 'Token' has a destructor): end it in the loop's body, with a handler of its own, or throw an error that can be dropped
+error E3919: specs/test-uncaught-throw/error.a-test-s-parallel-loop-drops-no-error-that-must-be-ended.maxon:100:2: an iteration of this parallel loop drops the error it fails with, but 'OwnerErr' cannot be dropped ('OwnerErr' holds 'Meter.owner' in the payload 'm' of its case 'held'; 'Meter.owner' is the owner of a service, the one value that ends it): end it in the loop's body, with a handler of its own, or throw an error that can be dropped
+error E3919: specs/test-uncaught-throw/error.a-test-s-parallel-loop-drops-no-error-that-must-be-ended.maxon:106:2: this try drops the error it catches without naming it, but 'Held' cannot be dropped ('Held' holds 'Token' in the payload 't' of its case 'held'; 'Token' has a destructor): name it, 'otherwise (e)', and end what it holds, as 'match consumes e' with an arm that ends the value
+```
+
+<!-- test: error.a-test-s-parallel-loop-judges-the-error-it-drops-by-its-type -->
+As in a function, the type decides whatever case is thrown: the iteration ended its lock and throws `closed`, which holds
+nothing, and `StockError` cannot be dropped.
+```maxon
+// --- file: suite.maxtest
+typealias Order = int(0 to 1)
+
+union StockError implements Error
+	soldOut(lock FileLock)
+	closed
+end 'StockError'
+
+function ledger() returns FilePath
+	return try FilePath.from("ledger.lock") otherwise panic("a valid path")
+end 'ledger'
+
+function hold() returns FileLock
+	return try FileLock.acquire(ledger(), kind: FileLockKind.exclusive) otherwise panic("lock")
+end 'hold'
+
+test 'a case written after the lock is ended'
+	parallel order in 0 upto 2 'orders'
+		if order == 0 then sleep(50)
+		let lock = hold()
+		if order == 1 'sold'
+			try lock.release() otherwise panic("release")
+			throw StockError.closed
+		end 'sold'
+		try lock.release() otherwise panic("release")
+	end 'orders'
+end 'a case written after the lock is ended'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/test-uncaught-throw/error.a-test-s-parallel-loop-judges-the-error-it-drops-by-its-type.maxon:19:2: an iteration of this parallel loop drops the error it fails with, but 'StockError' cannot be dropped ('StockError' holds 'FileLock' in the payload 'lock' of its case 'soldOut'; 'FileLock' has a destructor): end it in the loop's body, with a handler of its own, or throw an error that can be dropped
+```
+
+<!-- test: an-iteration-of-a-test-s-parallel-loop-ends-what-its-error-would-hold -->
+An iteration ends its lock before it fails, and fails with an error of a type that can be dropped, at once or from the
+handler that ends the lock of the error it names. What began before the loop is the test's.
+```maxon
+// --- file: suite.maxtest
+typealias Order = int(0 to 1)
+typealias Words = Array with String
+typealias Tokens = Array with Token
+
+union StockError implements Error
+	soldOut(lock FileLock)
+	closed
+end 'StockError'
+
+union Refused implements Error
+	soldOut(why String)
+	closed
+end 'Refused'
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Token
+	var id as Count
+
+	static function make() returns Self
+		return Self{id: 1}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+service Meter
+	var count as Count
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	export function total() returns Count
+		return self.count
+	end 'total'
+end 'Meter'
+
+service Clerk
+	var count as Count
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	export function file(mutates self, consumes lock FileLock)
+		try lock.release() otherwise panic("release")
+		self.count = 1
+	end 'file'
+end 'Clerk'
+
+function ledger() returns FilePath
+	return try FilePath.from("ledger.lock") otherwise panic("a valid path")
+end 'ledger'
+
+function hold() returns FileLock
+	return try FileLock.acquire(ledger(), kind: FileLockKind.exclusive) otherwise panic("lock")
+end 'hold'
+
+function reserve(order Order) throws StockError
+	let lock = hold()
+	if order == 1 then throw StockError.soldOut(lock)
+	try lock.release() otherwise panic("release")
+end 'reserve'
+
+function nothing(fail bool) throws Boom
+	if fail then throw Boom.bang
+end 'nothing'
+
+function slow(words Words) returns Count
+	sleep(20)
+	return words.count()
+end 'slow'
+
+test 'an error of its own after the lock is ended'
+	parallel order in 0 upto 2 'orders'
+		let lock = hold()
+		if order == 1 'sold'
+			try lock.release() otherwise panic("release")
+			throw Refused.soldOut("order {order}")
+		end 'sold'
+		try lock.release() otherwise panic("release")
+	end 'orders'
+end 'an error of its own after the lock is ended'
+
+test 'a handler that ends the lock of the error it names'
+	parallel order in 0 upto 2 'orders'
+		try reserve(order) otherwise (e) 'refused'
+			match consumes e 'why'
+				soldOut(lock) then try lock.release() otherwise panic("release")
+				closed then print("closed\n")
+			end 'why'
+			throw Refused.closed
+		end 'refused'
+	end 'orders'
+end 'a handler that ends the lock of the error it names'
+
+test 'a handler that ends the lock a send gives back'
+	let clerk = spawn Clerk.create()
+	let desk = clerk.handle
+	desk.shutdown()
+	clerk.wait()
+	parallel _ in 0 upto 2 'orders'
+		try desk.file(hold()) otherwise (e) 'refused'
+			match consumes e 'why'
+				serviceStopped(lock) then try lock.release() otherwise panic("release")
+				cancelled(lock) then try lock.release() otherwise panic("release")
+			end 'why'
+			throw Refused.closed
+		end 'refused'
+	end 'orders'
+end 'a handler that ends the lock a send gives back'
+
+test 'a token, a promise, an owner and a drain from before the loop'
+	let t = Token.make()
+	let words = ["a", "b"] as Words
+	let pending = async slow(words)
+	let meter = spawn Meter.create()
+	var tokens = Tokens.create(0)
+	tokens.push(Token.make())
+	tokens.push(Token.make())
+	for held in tokens.drain() 'walk'
+		parallel i in 0 upto 64 'each'
+			if i == 5 then try nothing(true)
+			if i == 6 then nothing(true)
+			if i == 7 then throw Boom.bang
+			let own = Token.make()
+			own.end()
+			print("{await meter.total()}\n")
+		end 'each'
+		held.end()
+	end 'walk'
+	tokens.dropEmpty()
+	meter.shutdown()
+	print("{await pending}\n")
+	t.end()
+end 'a token, a promise, an owner and a drain from before the loop'
+
+test 'a loop in a loop whose handler ends its token'
+	let t = Token.make()
+	@workers 1
+	parallel i in 0 upto 4 'outer'
+		parallel j in 0 upto 4 'inner'
+			let u = Token.make()
+			try nothing(j == 1) otherwise (e) 'failed'
+				u.end()
+				throw e
+			end 'failed'
+			u.end()
+		end 'inner'
+		print("{i}\n")
+	end 'outer'
+	t.end()
+end 'a loop in a loop whose handler ends its token'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```exitcode
+0
 ```
 
 <!-- test: error.a-handler-around-a-parallel-loop-or-a-drain-in-a-test-judges-its-failures -->

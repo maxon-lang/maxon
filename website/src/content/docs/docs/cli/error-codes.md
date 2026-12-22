@@ -1268,7 +1268,7 @@ The compiler reports it as:
 
 ### E3212 — `semanticTiedPromiseRefused`
 
-The promise of an async call that was lent the caller's data is used for more than an await in its scope, or an exit leaves it unawaited. A failure that no handler catches in a test's body ends the test and is no such exit, but for a try's or a throw's in a parallel loop, which ends its iteration alone.
+The promise of an async call that was lent the caller's data is used for more than an await in its scope, or an exit leaves it unawaited. A failure that no handler catches in a test's body ends the test and is no such exit. In the body of a parallel loop a failure ends its iteration alone, and what the iteration began is judged as in a function.
 
 The compiler reports it as:
 
@@ -1277,7 +1277,7 @@ The compiler reports it as:
 
 ### E3213 — `semanticPromiseDropped`
 
-A promise is dropped without being awaited. A failure that no handler catches in a test's body ends the test and may leave one, but for a try's or a throw's in a parallel loop, which ends its iteration alone.
+A promise is dropped without being awaited. A failure that no handler catches in a test's body ends the test and may leave one. In the body of a parallel loop a failure ends its iteration alone, and what the iteration began is judged as in a function.
 
 The compiler reports it as:
 
@@ -1400,7 +1400,7 @@ A value of a type that is not Copyable is copied.
 
 ### E3919 — `notDroppable`
 
-A value of a type that is not Droppable is dropped without a destructor, or a promise whose result or error is not Droppable is dropped or assigned over as a part of a value that holds it, or discarded as a reply: await it and end the value it gives. Such a promise in a local is E3213, and a cancel of one E3017, the bounds of cancel(). A value whose type holds a promise is not put in an interface value either, which crosses between threads with what it holds: keep it at its own type, or in generic code bind the type parameter to a type that holds none. A parallel loop throws the error of one iteration and drops those of the others, so an error of such a type does not leave its body: end it there with a handler of its own, or throw one that can be dropped. In a test's body, a failure that no handler catches, a bare call's, a try's or a throw's, ends the test and may leave such a value, but for a try's or a throw's in a parallel loop, which ends its iteration alone.
+A value of a type that is not Droppable is dropped without a destructor, or a promise whose result or error is not Droppable is dropped or assigned over as a part of a value that holds it, or discarded as a reply: await it and end the value it gives. Such a promise in a local is E3213, and a cancel of one E3017, the bounds of cancel(). A value whose type holds a promise is not put in an interface value either, which crosses between threads with what it holds: keep it at its own type, or in generic code bind the type parameter to a type that holds none. A parallel loop throws the error of one iteration and drops those of the others, so an error of such a type does not leave its body: end it there with a handler of its own, or throw one that can be dropped. In a test's body, a failure that no handler catches, a bare call's, a try's or a throw's, ends the test and may leave such a value. In the body of a parallel loop a failure ends its iteration alone, and what the iteration began is judged as in a function; the iteration drops the error it fails with, so that error too is one that can be dropped.
 
 ### E3920 — `destructorMisuse`
 
