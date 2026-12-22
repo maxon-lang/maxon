@@ -3204,7 +3204,7 @@ What the body may do is proved by the checker from the borrow rules, with no run
   A bare field of the receiver is judged by the field's type, `self` by the receiver's.
 - The error of a failure that leaves the body is given to the code around the loop where it is taken, by a handler that names it or
   by the function's caller (`ast.loopFailureOf`, which the lowering asks too). It is then what a message may carry
-  (`ast.unsendable`), and one whose type may hold a promise or an OS handle is `E3963` at the failure: the coroutine of a promise that
+  or a borrow, whose end `E3927` judges, and one whose type may hold a promise, an OS handle or the owner of a service is `E3963` at the failure: the coroutine of a promise that
   the iteration started runs in the strand of the iteration's green thread, which has ended by then. The type decides, whatever
   case is thrown. Under a `try` block whose handler names no error, and in a `test`, the iteration drops the error, on the green
   thread that made it, and waits there for the promises it held, so it may hold one; an error that cannot be dropped, as one that

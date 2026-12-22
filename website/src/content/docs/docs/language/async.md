@@ -319,8 +319,8 @@ Output: `35`. The checker proves the body safe from the borrow rules, with no ru
   whose elements it lends.
 - What it reads from around it must be able to cross between threads: a promise or an OS handle is **E3963**, and so
   is an array of them walked by the loop. The error of a failure that leaves the body crosses back where a handler
-  that names it or the function's caller takes it, so one whose type may hold either is **E3963** too: handle it in the
-  body. Under a `try` block whose handler names no error, or in a test, each iteration drops its own error, which may hold
+  that names it or the function's caller takes it, so one whose type may hold either, or the owner of a service, is **E3963** too: handle it in the
+  body. It may borrow what outlives the loop, as any error may (**E3927**). Under a `try` block whose handler names no error, or in a test, each iteration drops its own error, which may hold
   a promise. Generic code is checked at each instance.
 - `continue` of the loop ends one iteration; `break`, a jump to a loop around it, and `return` are **E3961**. To stop
   the loop, throw: a body that throws makes the loop throw the error of the lowest index that failed. Every iteration

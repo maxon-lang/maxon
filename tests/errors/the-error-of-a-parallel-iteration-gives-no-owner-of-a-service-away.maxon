@@ -1,0 +1,53 @@
+// The owner of a service stays with the scope that holds it, so no error gives one from an iteration of a parallel loop to the
+// code around it.
+typealias Num = int(0 to 1000000)
+
+service Counter
+	var total as Num
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, n Num) returns Num
+		self.total = try self.total + n otherwise 0
+		return self.total
+	end 'add'
+end 'Counter'
+
+union Bad implements Error
+	plain
+	held(owner Counter.owner)
+end 'Bad'
+
+function check(i Num) returns Num throws Bad
+	if i == 3 then throw Bad.held(spawn Counter.create())
+	return i
+end 'check'
+
+function finish(consumes owner Counter.owner)
+	let h = owner.handle
+	let got = try await h.add(5) otherwise 0
+	print("{got}")
+	owner.wait()
+end 'finish'
+
+function main() returns ExitCode
+	for round in 0 upto 50 'rounds'
+		try 'b'
+			parallel i in 0 upto 40 'l'
+				if check(i) == 1000 then print("never\n")
+			end 'l'
+		end 'b' otherwise (e) 'h'
+			match consumes e 'm'
+				plain then print("plain\n")
+				held(owner) then finish(owner)
+			end 'm'
+		end 'h'
+	end 'rounds'
+	return 0
+end 'main'
+
+// expect-error: E3963 at 39:8
+
+// unsupported-targets: wasm32-wasi

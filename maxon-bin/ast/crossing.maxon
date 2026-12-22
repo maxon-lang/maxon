@@ -455,14 +455,22 @@ end 'ParallelCrossing'
 export typealias ParallelCrossingList = Array with ParallelCrossing
 
 // parallelRefusal is the refusal of a value of the type t, which crosses at a parallel loop as part, or none when it can. An
-// iteration only borrows what it reads and the element it is lent (unsharable), and gives its error away (unsendable).
+// iteration only borrows what it reads and the element it is lent (unsharable), and gives its error away (unthrowable).
 export function parallelRefusal(mutates tt TypeSlot, reads TypeTable, part ParallelPart, t TypeID) returns Option with String
 	match part 'part'
 		read(name) then return parallelRefused(unsharable(tt, reads: reads, t: t), lead: "the body of a parallel loop reads '{name}' on several threads at once, and", advice: "read what it needs into a value that crosses before the loop")
 		element then return parallelRefused(unsharable(tt, reads: reads, t: t), lead: "a parallel loop lends each element of the array it walks to an iteration on another thread, and an element, a {typeName(tt, reads: reads, t: t)}, cannot be read there:", advice: "walk an Array of what crosses, or use a plain 'for'")
-		error then return parallelRefused(unsendable(tt, reads: reads, t: t), lead: "the loop fails with the error of this failure, of an iteration that runs on another thread, and the error, a {typeName(tt, reads: reads, t: t)}, cannot leave it:", advice: "handle the failure in the loop's body, throw an error of what crosses, or, where the error can be dropped, put the loop in a 'try' block whose handler names no error")
+		error then return parallelRefused(unthrowable(tt, reads: reads, t: t), lead: "the loop fails with the error of this failure, of an iteration that runs on another thread, and the error, a {typeName(tt, reads: reads, t: t)}, cannot leave it:", advice: "handle the failure in the loop's body, throw an error of what crosses, or, where the error can be dropped, put the loop in a 'try' block whose handler names no error")
 	end 'part'
 end 'parallelRefusal'
+
+// unthrowable is why the error of an iteration, of the type t, cannot leave it, or none when it can: what crosses (unsendable), and
+// borrows too, since how long one lasts is E3927's to judge, and the loop ends before what is around it does. The owner of a
+// service stays with the scope that holds it.
+function unthrowable(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
+	if holdsOwner(tt, reads: reads, t: t) then return Option.some("'{typeName(tt, reads: reads, t: t)}' is or holds the owner of a service, which stays with the scope that holds it and gives a '.handle' to send instead")
+	return unsharable(tt, reads: reads, t: t)
+end 'unthrowable'
 
 function parallelRefused(consumes why Option with String, lead String, advice String) returns Option with String
 	match consumes why 'why'

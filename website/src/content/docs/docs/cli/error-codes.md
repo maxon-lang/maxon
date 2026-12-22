@@ -1519,7 +1519,7 @@ A parallel loop's body changes or moves what it did not declare, or names the ar
 
 ### E3963 — `parallelCapture`
 
-A value crosses between the code around a parallel loop and an iteration, which runs on another thread, and its type may not: a variable the body reads, an element of the array the loop walks, or the error of a failure that leaves the body and that a handler naming it or the function's caller takes, that is or may hold a promise or an OS handle (a pin, a trace, an open file). In generic code each instance is checked. Read what crosses into a value before the loop, or handle the failure in the body. An error that a 'try' block whose handler names none drops, or a test, may hold a promise.
+A value crosses between the code around a parallel loop and an iteration, which runs on another thread, and its type may not: a variable the body reads, an element of the array the loop walks, or the error of a failure that leaves the body and that a handler naming it or the function's caller takes, that is or may hold a promise or an OS handle (a pin, a trace, an open file), or, for an error, the owner of a service. In generic code each instance is checked. Read what crosses into a value before the loop, or handle the failure in the body. An error that a 'try' block whose handler names none drops, or a test, may hold a promise.
 
 ### E3964 — `ambiguousQualifier`
 
