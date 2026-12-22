@@ -1292,6 +1292,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 21:34:48 | 2aa383ca | A breakpoint on a line stops only on code that runs when the line runs | 352343 | 6090 | 6894 | 6955 | 15897188 | 1425.3 | 1485.3 | eric-pc x64-windows | C2 +10.9% since a255eb91, Cached +20.6% since a255eb91, Lint +8.4% since a255eb91 | 4388 | 90207 | 4.7 | 1.4 | 1.3 | 16722 | — |
 | 2026-12-22 21:38:08 | cd21419b | Identify an IR function in a panic even when its name is empty | 352356 | 6130 | 7248 | 7362 | 15898020 | 1431.8 | 1494.5 | eric-pc x64-windows | busy machine | 4491 | 90207 | 1.3 | 1.6 | 1.1 | 16996 | — |
 | 2026-12-22 21:42:05 | a5487f2b | Each side of a cancel test's parallel loop runs one index of it | 352356 | 6193 | 7271 | 7077 | 15898020 | 1431.7 | 1496.1 | eric-pc x64-windows | C2 +12.9% since a255eb91, Cached +23.0% since a255eb91, Lint +11.0% since a255eb91 | 4478 | 90207 | 2.5 | 1.6 | 1.6 | 17119 | — |
+| 2026-12-22 21:48:12 | e7543ee6 | Give the interpreter's program an exact directory of its own | 352354 | 6320 | 7132 | 6981 | 15897892 | 1431.2 | 1492.8 | eric-pc x64-windows | C2 +11.4% since a255eb91, Cached +22.3% since a255eb91, Lint +9.7% since a255eb91 | 4451 | 90207 | 1.1 | 2.9 | 1.1 | 16912 | — |
 
 ## Accepted rises
 
@@ -1756,6 +1757,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 21:34:48 | 2aa383ca | eric-pc x64-windows | 6 | 79389521 | 10962.1 | 13359 | 1164.6 | 2.022 | 2.17 | 1.85 | — | 58696642 | 2.028 |
 | 2026-12-22 21:38:08 | cd21419b | eric-pc x64-windows | 6 | 79389521 | 10962.1 | 13625 | 1164.5 | 2.022 | 1.94 | 1.81 | — | 58696642 | 2.028 |
 | 2026-12-22 21:42:05 | a5487f2b | eric-pc x64-windows | 6 | 79389521 | 10962.1 | 13718 | 1165.6 | 2.022 | 2.09 | 1.84 | — | 58696642 | 2.028 |
+| 2026-12-22 21:48:12 | e7543ee6 | eric-pc x64-windows | 6 | 79389521 | 10962.1 | 13343 | 1165.6 | 2.022 | 2.03 | 1.81 | — | 58696642 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
