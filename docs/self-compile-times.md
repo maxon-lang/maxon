@@ -1182,6 +1182,7 @@ its row by hand.
 
 | Date | Commit | Host | Figures | Reason |
 |---|---|---|---|---|
+| 2026-12-22 | 13396480 | eric-pc x64-windows | Lint | the check of the fifth target, wasm32-wasi, whose lasting cost begins at 19e0d417, which has no row of this host |
 
 ## Controls
 
