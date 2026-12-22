@@ -8669,7 +8669,7 @@ error E3057: specs/char-literal-to-int/error.ext-closure3.maxon:35:33: the resul
 ```
 
 <!-- test: error.ext-float -->
-A program of the review of constant fits, `review-char/k5/ext-float.maxon`, is refused: the value may not fit Real (0 to 1).
+A program of the review of constant fits, `review-char/k5/ext-float.maxon`, with a value that is no constant, is refused: the value may not fit Real (0 to 1).
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -8711,14 +8711,46 @@ extension float
 	end 'twice'
 end 'float'
 
+function half() returns FullRangeFloat
+	return 0.5
+end 'half'
+
+function main() returns ExitCode
+	let r = half() as Real
+	print("{r.neg()} {r.twice()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/char-literal-to-int/error.ext-float.maxon:47:17: the value may not fit Real (0 to 1); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: ext-float-constant -->
+The same extension runs over a constant that Real (0 to 1) holds, which is cast with no `try`.
+```maxon
+typealias Real = float(0.0 to 1.0)
+
+extension float
+	function neg() returns Self
+		return -self
+	end 'neg'
+
+	function twice() returns Self
+		return self * 2
+	end 'twice'
+end 'float'
+
 function main() returns ExitCode
 	let r = 0.5 as Real
 	print("{r.neg()} {r.twice()}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3057: specs/char-literal-to-int/error.ext-float.maxon:43:14: the value may not fit Real (0 to 1); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```stdout
+-0.5 1.0
+```
+```exitcode
+0
 ```
 
 <!-- test: error.ext-iface -->
