@@ -1,5 +1,5 @@
-// The race oracle fires: on traces of accesses built by hand, and on IR that uses a lent place before its await, which no
-// accepted program lowers to.
+// The race oracle fires: on traces of accesses built by hand, and on IR that uses a lent place before its await or whose
+// parallel loop's iterations share a place, which no accepted program lowers to.
 
 // A place, and threads: the root, two that it forks, and one of another family.
 let place = 5 as Count
@@ -59,6 +59,25 @@ test 'a write after reads of two workers races with one of them'
 	expectRace("root writes after both joins", got: s.access(place, t: root, write: true, clocks: c), want: 0)
 end 'a write after reads of two workers races with one of them'
 
+// Without this, a place that loop after loop reads keeps the reads of them all, each of which the next read walks.
+test 'a place that fork after fork reads keeps the reads of the last forks alone'
+	let rounds = 10 as Count
+	var c = Clocks.new()
+	var s = Shadow.new()
+	for round in 0 upto rounds 'rounds'
+		let first = stranger + round * 2
+		c.fork(root, k: first)
+		c.fork(root, k: first + 1)
+		expectRace("round {round}", got: s.access(place, t: first, write: false, clocks: c), want: 0)
+		expectRace("round {round}", got: s.access(place, t: first + 1, write: false, clocks: c), want: 0)
+		c.join(root, k: first)
+		c.join(root, k: first + 1)
+	end 'rounds'
+	let at = try s.reads.get(place) otherwise panic("the place has no list of reads")
+	let kept = try s.readsT.get(at) otherwise panic("the place has no list of reads")
+	if kept.count() != 2 then panic("the place keeps {kept.count()} reads")
+end 'a place that fork after fork reads keeps the reads of the last forks alone'
+
 test 'a fork orders what its maker did before it, and not after'
 	var c = Clocks.new()
 	var s = Shadow.new()
@@ -91,7 +110,7 @@ test 'a family whose forks are all joined keeps no clock of them, and what they 
 	c.fork(root, k: left)
 	expectRace("left writes", got: s.access(place, t: left, write: true, clocks: c), want: 0)
 	c.join(root, k: left)
-	if not c.knownAt(root).threads.isEmpty() then panic("the root keeps the clock of a thread it joined last")
+	if not c.knownAt(root).racers.isEmpty() then panic("the root keeps the clock of a thread it joined last")
 	c.fork(root, k: right)
 	expectRace("right writes", got: s.access(place, t: right, write: true, clocks: c), want: 0)
 	expectRace("root reads", got: s.access(place, t: root, write: false, clocks: c), want: right)
@@ -157,8 +176,586 @@ test 'a race on a cell past the end of the table of objects is reported'
 end 'a race on a cell past the end of the table of objects is reported'
 
 test 'a place lent to an async call and written after the await does not race'
-	let out = lentRun(false, spare: 0)
-	if out.oracleFailures.count() != 0 or out.violations.count() != 0 'raced'
-		panic("{out.oracleFailures.count()} oracle failures, {out.violations.count()} violations")
-	end 'raced'
+	expectRaceFree("lent", out: lentRun(false, spare: 0))
 end 'a place lent to an async call and written after the await does not race'
+
+function expectRaceFree(label String, out Outcome)
+	if out.oracleFailures.count() != 0 then panic("{label}: {oracleFailuresText(out.oracleFailures)}")
+	if out.violations.count() != 0 or out.exitCode != 0 'unclean'
+		panic("{label}: exit {out.exitCode}, {violationReportsText(out.violations, separator: "; ")}")
+	end 'unclean'
+end 'expectRaceFree'
+
+// loopSeeds are the schedules each program of a parallel loop runs under.
+let loopSeeds = 50 as Count
+
+function expectRaceAtEverySeed(label String, p ast.Project, main ir.IrFunction, others ir.IrFunctionList, fragment String)
+	for seed in 0 upto loopSeeds 'seeds'
+		let out = runOracles(p, main: main, others: others, seed: seedOfTest(seed))
+		expectOracle("{label}, seed {seed}", out: out, oracle: Oracle.dataRace, fragment: fragment)
+	end 'seeds'
+end 'expectRaceAtEverySeed'
+
+function expectRaceFreeAtEverySeed(label String, p ast.Project, main ir.IrFunction, others ir.IrFunctionList)
+	for seed in 0 upto loopSeeds 'seeds'
+		expectRaceFree("{label}, seed {seed}", out: runOracles(p, main: main, others: others, seed: seedOfTest(seed)))
+	end 'seeds'
+end 'expectRaceFreeAtEverySeed'
+
+// partWord loads the word at an offset of the part or of an environment.
+function partWord(mutates b Fn, obj ir.Reg, offset Count, kind ir.IrKind) returns ir.Reg
+	let d = b.reg(kind)
+	b.emit(ir.newLoadField(d, obj: obj, offset: offset))
+	return d
+end 'partWord'
+
+// environment is a frame area that holds the words, the managed ones borrowed, as a loop's environment holds what its body
+// reads.
+function environment(mutates b Fn, words ir.RegList) returns ir.Reg
+	let env = b.reg(ir.IrKind.kindScalar)
+	let area = b.b.frameArea(env, words: words.count())
+	b.emit(area)
+	for i in 0 upto words.count() 'words'
+		let word = words.get(i)
+		b.emit(ir.newStoreField(env, offset: try i * wordBytes otherwise panic("words past memory"), src: word, borrow: b.b.f.kindAt(word) == ir.IrKind.kindManaged))
+	end 'words'
+	return env
+end 'environment'
+
+// branchOn ends the block with a branch on the comparison of two words, unsigned, and gives the block where it holds and the
+// block where it does not.
+function branchOn(mutates b Fn, op ir.CmpOp, left ir.Reg, right ir.Reg) returns (ir.BlockID, ir.BlockID)
+	let holds = b.reg(ir.IrKind.kindScalar)
+	b.emit(ir.newCmp(holds, op: op, left: left, right: right, unsigned: true))
+	let matched = b.b.newBlock()
+	let other = b.b.newBlock()
+	b.b.terminate(b.cur, t: ir.newBranch(holds, ifTrue: matched, ifFalse: other))
+	return (matched, other)
+end 'branchOn'
+
+// whenEqual goes on in a block that runs where value is n, and gives the block that runs after it either way (goOn).
+function whenEqual(mutates b Fn, value ir.Reg, n ir.Word) returns ir.BlockID
+	let wanted = b.konst(n)
+	let (matched, after) = branchOn(b, op: ir.CmpOp.cmpEq, left: value, right: wanted)
+	b.cur = matched
+	return after
+end 'whenEqual'
+
+function goOn(mutates b Fn, after ir.BlockID)
+	b.b.terminate(b.cur, t: ir.newJump(after))
+	b.cur = after
+end 'goOn'
+
+// newChunk is a chunk code with nothing in it yet, and the register of its part.
+function newChunk(mutates p ast.Project) returns (Fn, ir.Reg)
+	var f = Fn.new(p, name: "chunk", convs: convs1(ast.Convention.convLet))
+	let part = f.param(0, kind: ir.IrKind.kindScalar)
+	return (f, part)
+end 'newChunk'
+
+// setsFailIndex writes index to the failed index of the part.
+function setsFailIndex(mutates f Fn, part ir.Reg, index ir.Reg)
+	f.emit(ir.newStoreField(part, offset: ir.partFailIndexOffset, src: index, borrow: false))
+end 'setsFailIndex'
+
+// Walk is the chunk code of a parallel loop being built, which walks the indices of its part in order: the function, in the
+// block of a pass, the block that tests for one more, the slot of the index, and the registers of the part, of the loop's
+// environment and of the index of the pass.
+type Walk
+	var fn as Fn
+	var top as ir.BlockID
+	var slot as Count
+	var part as ir.Reg
+	var env as ir.Reg
+	var index as ir.Reg
+
+	static function start(mutates p ast.Project) returns Walk
+		var (fn, part) = newChunk(p)
+		let env = partWord(fn, obj: part, offset: ir.partEnvOffset, kind: ir.IrKind.kindScalar)
+		let low = partWord(fn, obj: part, offset: ir.partLowOffset, kind: ir.IrKind.kindScalar)
+		let high = partWord(fn, obj: part, offset: ir.partHighOffset, kind: ir.IrKind.kindScalar)
+		let slot = fn.slot(ir.IrKind.kindScalar)
+		fn.store(slot, v: low)
+		let top = fn.b.newBlock()
+		fn.b.terminate(fn.cur, t: ir.newJump(top))
+		fn.cur = top
+		let index = fn.load(slot)
+		let (pass, done) = branchOn(fn, op: ir.CmpOp.cmpLt, left: index, right: high)
+		fn.cur = done
+		let zero = fn.konst(0)
+		fn.b.terminate(fn.cur, t: ir.newRet(zero))
+		fn.cur = pass
+		return Walk{fn: fn, top: top, slot: slot, part: part, env: env, index: index}
+	end 'start'
+
+	// done ends the pass and gives the chunk code.
+	function done(mutates self) returns ir.IrFunction
+		let one = fn.konst(1)
+		let next = fn.binary(ir.BinOp.binAdd, left: index, right: one, fail: ir.noBlock)
+		fn.store(slot, v: next)
+		fn.b.terminate(fn.cur, t: ir.newJump(top))
+		return fn.b.finish()
+	end 'done'
+end 'Walk'
+
+// borrowedArray is the array that the environment of the chunk holds first.
+function borrowedArray(mutates w Walk) returns ir.Reg
+	return partWord(w.fn, obj: w.env, offset: 0, kind: ir.IrKind.kindManaged)
+end 'borrowedArray'
+
+// writesElement writes the index of the pass to the element of items at, and gives the element's address.
+function writesElement(mutates w Walk, items ir.Reg, at ir.Reg) returns ir.Reg
+	let element = w.fn.runtime(ir.Rt.rtArrayElem, kind: ir.IrKind.kindScalar, args: ir.regs2(items, b: at))
+	w.fn.emit(ir.newStoreAt(element, src: w.index))
+	return element
+end 'writesElement'
+
+// writesAtIndex writes src through the address addr in the pass of the index n.
+function writesAtIndex(mutates w Walk, n ir.Word, addr ir.Reg, src ir.Reg)
+	let after = whenEqual(w.fn, value: w.index, n: n)
+	w.fn.emit(ir.newStoreAt(addr, src: src))
+	goOn(w.fn, after: after)
+end 'writesAtIndex'
+
+// mainOverSlot is main whose loop of count indices runs chunk with the address of a slot of main as its environment.
+function mainOverSlot(mutates p ast.Project, consumes chunk ir.IrFunction, count ir.Word, cap Option with ir.Word) returns ir.IrFunction
+	var b = Fn.main(p)
+	let (_, lent) = lentSlot(b)
+	_ = runLoop(b, body: chunk, count: count, env: Option.some(lent), cap: cap)
+	return b.idle()
+end 'mainOverSlot'
+
+// loopOverArray runs chunk as a loop of count indices whose environment holds array.
+function loopOverArray(mutates b Fn, consumes chunk ir.IrFunction, count ir.Word, array ir.Reg)
+	let env = environment(b, words: ir.regs1(array))
+	_ = runLoop(b, body: chunk, count: count, env: Option.some(env))
+end 'loopOverArray'
+
+// endsAfterReading reads the first element of the array, drops it, and ends the function.
+function endsAfterReading(mutates b Fn, array ir.Reg) returns ir.IrFunction
+	let zeroth = b.konst(0)
+	_ = b.elemLoad(array, index: zeroth, filled: false)
+	b.drop(array)
+	return b.idle()
+end 'endsAfterReading'
+
+function arrayOfZeros(mutates b Fn, count ir.Word) returns ir.Reg
+	let array = b.newArray()
+	let zero = b.konst(0)
+	for _ in 0 upto count 'elements'
+		b.insertFront(array, v: zero)
+	end 'elements'
+	return array
+end 'arrayOfZeros'
+
+// endsSharing is main whose loop's first and last iterations write one slot of main.
+function endsSharing(mutates p ast.Project, count ir.Word, cap Option with ir.Word) returns ir.IrFunction
+	var w = Walk.start(p)
+	let one = w.fn.konst(1)
+	writesAtIndex(w, n: 0, addr: w.env, src: one)
+	writesAtIndex(w, n: try count - 1 otherwise panic("a loop of no index"), addr: w.env, src: one)
+	let chunk = w.done()
+	return mainOverSlot(p, chunk: chunk, count: count, cap: cap)
+end 'endsSharing'
+
+typealias LoopCounts = Array with ir.Word
+
+typealias LoopCap = Option with ir.Word
+
+typealias LoopCaps = Array with LoopCap
+
+let sharingCounts = LoopCounts from [2, 3, 8, 100]
+
+// oneWorker is the cap of a loop that one worker runs, chunk after chunk.
+let oneWorker = 1 as ir.Word
+
+test 'two iterations that write one place race under every schedule'
+	for count in sharingCounts 'counts'
+		for cap in LoopCaps from [LoopCap.none, LoopCap.some(oneWorker)] 'caps'
+			var p = ir.irProject()
+			let main = endsSharing(p, count: count, cap: cap)
+			expectRaceAtEverySeed("{count} indices", p: p, main: main, others: ir.IrFunctionList.create(0), fragment: "writes slot s0 of main")
+		end 'caps'
+	end 'counts'
+end 'two iterations that write one place race under every schedule'
+
+test 'a race of two iterations names the indices of their chunks'
+	var p = ir.irProject()
+	let pair = endsSharing(p, count: 2, cap: Option.some(oneWorker))
+	let out = runOracles(p, main: pair, others: ir.IrFunctionList.create(0), seed: 0)
+	expectOracle("two indices", out: out, oracle: Oracle.dataRace, fragment: "chunk (iteration 1 of a parallel loop) writes slot s0 of main")
+	expectOracle("two indices", out: out, oracle: Oracle.dataRace, fragment: "which chunk (iteration 0 of a parallel loop) wrote")
+	var w = Walk.start(p)
+	let one = w.fn.konst(1)
+	w.fn.emit(ir.newStoreAt(w.env, src: one))
+	let chunk = w.done()
+	let all = mainOverSlot(p, chunk: chunk, count: 100, cap: Option.some(oneWorker))
+	expectRaceAtEverySeed("100 indices", p: p, main: all, others: ir.IrFunctionList.create(0), fragment: "which chunk (iterations 0 to ")
+end 'a race of two iterations names the indices of their chunks'
+
+// ownElements is main whose loop's iterations each write and read the element of an array at their index, after which main
+// reads every element and writes the first.
+function ownElements(mutates p ast.Project, count ir.Word) returns ir.IrFunction
+	var w = Walk.start(p)
+	let items = borrowedArray(w)
+	let element = writesElement(w, items: items, at: w.index)
+	_ = w.fn.loadAt(element, kind: ir.IrKind.kindScalar)
+	let chunk = w.done()
+	var b = Fn.main(p)
+	let array = arrayOfZeros(b, count: count)
+	loopOverArray(b, chunk: chunk, count: count, array: array)
+	for i in 0 upto count 'elements'
+		let at = b.konst(i)
+		_ = b.elemLoad(array, index: at, filled: false)
+	end 'elements'
+	let first = b.elementAddress(array)
+	let seven = b.konst(7)
+	b.emit(ir.newStoreAt(first, src: seven))
+	return endsAfterReading(b, array: array)
+end 'ownElements'
+
+test 'iterations that write their own elements, which the caller uses after the loop, do not race'
+	for count in sharingCounts 'counts'
+		var p = ir.irProject()
+		let main = ownElements(p, count: count)
+		expectRaceFreeAtEverySeed("{count} indices", p: p, main: main, others: ir.IrFunctionList.create(0))
+	end 'counts'
+end 'iterations that write their own elements, which the caller uses after the loop, do not race'
+
+// usesSlot stores in a slot of its frame and reads it, the block of slots that every call of it takes again.
+function usesSlot(mutates p ast.Project) returns ir.IrFunction
+	var f = Fn.new(p, name: "usesSlot", convs: convs1(ast.Convention.convLet))
+	let n = f.param(0, kind: ir.IrKind.kindScalar)
+	let s = f.slot(ir.IrKind.kindScalar)
+	f.store(s, v: n)
+	_ = f.load(s)
+	return f.idle()
+end 'usesSlot'
+
+// Every chunk of one worker runs in the worker's thread, with its part and in the slots of its frames. The chunk also writes
+// the failed index of its part, which the runtime lets each chunk of a part write.
+test 'the chunks one worker runs share nothing of what the runtime keeps for it'
+	var p = ir.irProject()
+	let helper = usesSlot(p)
+	var w = Walk.start(p)
+	setsFailIndex(w.fn, part: w.part, index: w.index)
+	w.fn.call(helper.decl, args: ir.regs1(w.index))
+	let s = w.fn.slot(ir.IrKind.kindScalar)
+	w.fn.store(s, v: w.index)
+	_ = w.fn.load(s)
+	let area = environment(w.fn, words: ir.regs1(w.index))
+	_ = partWord(w.fn, obj: area, offset: 0, kind: ir.IrKind.kindScalar)
+	let made = w.fn.arrayOfWord(5)
+	let element = w.fn.elementAddress(made)
+	w.fn.emit(ir.newStoreAt(element, src: w.index))
+	w.fn.drop(made)
+	let scratch = w.fn.runtime(ir.Rt.rtScratchBytes, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	_ = w.fn.runtime(ir.Rt.rtReturnScratchBytes, kind: ir.IrKind.kindScalar, args: ir.regs1(scratch))
+	let chunk = w.done()
+	var b = Fn.main(p)
+	_ = runLoop(b, body: chunk, count: 100, cap: Option.some(oneWorker))
+	expectRaceFreeAtEverySeed("one worker", p: p, main: b.idle(), others: others1(helper))
+end 'the chunks one worker runs share nothing of what the runtime keeps for it'
+
+// firstSleeps is a chunk code whose chunk of index 0 sleeps first, in a block of its own, so that other chunks fail or end
+// before it where two workers or more run the loop: the function, in that block, its part, the first index of the chunk and
+// the block that runs after it.
+function firstSleeps(mutates p ast.Project) returns (Fn, ir.Reg, ir.Reg, ir.BlockID)
+	var (f, part) = newChunk(p)
+	let low = partWord(f, obj: part, offset: ir.partLowOffset, kind: ir.IrKind.kindScalar)
+	let after = whenEqual(f, value: low, n: 0)
+	f.sleep(1)
+	return (f, part, low, after)
+end 'firstSleeps'
+
+// Every chunk fails at its first index with a box, so the chunk of index 0 drops the error that a later chunk kept before it.
+test 'a chunk that drops the error another chunk kept does not race with it'
+	var p = ir.irProject()
+	var (f, part, low, after) = firstSleeps(p)
+	goOn(f, after: after)
+	setsFailIndex(f, part: part, index: low)
+	let box = f.alloc(1)
+	let chunk = f.ret(box)
+	var b = Fn.main(p)
+	let failed = runLoop(b, body: chunk, count: 8, error: ir.IrKind.kindManaged)
+	b.drop(failed)
+	expectRaceFreeAtEverySeed("errors", p: p, main: b.idle(), others: ir.IrFunctionList.create(0))
+end 'a chunk that drops the error another chunk kept does not race with it'
+
+// Sharing is which iterations of a nested loop write one element: none, those of one inner loop, or those of the outer loop.
+enum Sharing
+	none
+	innerIterations
+	outerIterations
+end 'Sharing'
+
+// nestedLoops is main whose loop's iterations each run a loop over the elements that are the outer iteration's own, and read
+// them after it.
+function nestedLoops(mutates p ast.Project, sharing Sharing) returns ir.IrFunction
+	let inners = 4 as ir.Word
+	let outers = 4 as ir.Word
+	var inner = Walk.start(p)
+	let items = borrowedArray(inner)
+	let first = partWord(inner.fn, obj: inner.env, offset: wordBytes, kind: ir.IrKind.kindScalar)
+	var at = inner.fn.binary(ir.BinOp.binAdd, left: first, right: inner.index, fail: ir.noBlock)
+	if sharing == Sharing.innerIterations then at = first
+	if sharing == Sharing.outerIterations then at = inner.index
+	_ = writesElement(inner, items: items, at: at)
+	let innerChunk = inner.done()
+	var outer = Walk.start(p)
+	let array = borrowedArray(outer)
+	let each = outer.fn.konst(inners)
+	let base = outer.fn.binary(ir.BinOp.binMul, left: outer.index, right: each, fail: ir.noBlock)
+	let passed = environment(outer.fn, words: ir.regs2(array, b: base))
+	_ = runLoop(outer.fn, body: innerChunk, count: inners, env: Option.some(passed))
+	if sharing == Sharing.none then _ = outer.fn.elemLoad(array, index: base, filled: false)
+	let outerChunk = outer.done()
+	var b = Fn.main(p)
+	let all = arrayOfZeros(b, count: outers * inners)
+	loopOverArray(b, chunk: outerChunk, count: outers, array: all)
+	return endsAfterReading(b, array: all)
+end 'nestedLoops'
+
+test 'a loop in the body of a loop does not race over the elements of each'
+	var p = ir.irProject()
+	let main = nestedLoops(p, sharing: Sharing.none)
+	expectRaceFreeAtEverySeed("nested", p: p, main: main, others: ir.IrFunctionList.create(0))
+end 'a loop in the body of a loop does not race over the elements of each'
+
+test 'iterations of a loop in the body of a loop that write one element race'
+	for sharing in [Sharing.innerIterations, Sharing.outerIterations] 'sharings'
+		var p = ir.irProject()
+		let main = nestedLoops(p, sharing: sharing)
+		expectRaceAtEverySeed(sharing.name, p: p, main: main, others: ir.IrFunctionList.create(0), fragment: "of a parallel loop) writes ")
+	end 'sharings'
+end 'iterations of a loop in the body of a loop that write one element race'
+
+// CoroutineLoop is what becomes of a loop that a coroutine runs, over an array main lends it: it runs to its end, or main
+// cancels the coroutine while its chunks sleep; and its iterations write their own elements, or all the first.
+type CoroutineLoop
+	var cancelled as bool
+	var shares as bool
+
+	static function make(cancelled bool, shares bool) returns CoroutineLoop
+		return CoroutineLoop{cancelled: cancelled, shares: shares}
+	end 'make'
+end 'CoroutineLoop'
+
+// coroutineLoopRuns checks every schedule of a loop in a coroutine: a race where its iterations share an element, and else
+// none.
+function coroutineLoopRuns(loop CoroutineLoop)
+	var p = ir.irProject()
+	var w = Walk.start(p)
+	let items = borrowedArray(w)
+	if loop.cancelled then w.fn.sleep(10)
+	var at = w.index
+	if loop.shares then at = w.fn.konst(0)
+	_ = writesElement(w, items: items, at: at)
+	let chunk = w.done()
+	var looper = Fn.new(p, name: "looper", convs: convs1(ast.Convention.convLet))
+	let given = looper.param(0, kind: ir.IrKind.kindManaged)
+	loopOverArray(looper, chunk: chunk, count: 8, array: given)
+	let looperFn = looper.idle()
+	var b = Fn.main(p)
+	let array = arrayOfZeros(b, count: 8)
+	let promise = startAsync(b, target: looperFn.decl, args: ir.regs1(array))
+	b.sleep(1)
+	if loop.cancelled then _ = b.runtime(ir.Rt.rtAsyncCancel, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
+	awaitPromise(b, promise: promise)
+	let main = endsAfterReading(b, array: array)
+	let label = "cancelled {loop.cancelled}"
+	if loop.shares 'shared'
+		expectRaceAtEverySeed(label, p: p, main: main, others: others1(looperFn), fragment: "of a parallel loop) writes ")
+		return
+	end 'shared'
+	expectRaceFreeAtEverySeed(label, p: p, main: main, others: others1(looperFn))
+end 'coroutineLoopRuns'
+
+test 'a loop in a coroutine, cancelled or not, does not race over its own elements'
+	coroutineLoopRuns(CoroutineLoop.make(false, shares: false))
+	coroutineLoopRuns(CoroutineLoop.make(true, shares: false))
+end 'a loop in a coroutine, cancelled or not, does not race over its own elements'
+
+test 'iterations of a loop in a coroutine, cancelled or not, that write one element race'
+	coroutineLoopRuns(CoroutineLoop.make(false, shares: true))
+	coroutineLoopRuns(CoroutineLoop.make(true, shares: true))
+end 'iterations of a loop in a coroutine, cancelled or not, that write one element race'
+
+test 'an iteration races with the coroutine that another iteration started and awaited'
+	var p = ir.irProject()
+	let writer = lentWriter(p)
+	var w = Walk.start(p)
+	let first = whenEqual(w.fn, value: w.index, n: 0)
+	let started = startAsync(w.fn, target: writer.decl, args: ir.regs1(w.env))
+	awaitPromise(w.fn, promise: started)
+	goOn(w.fn, after: first)
+	let one = w.fn.konst(1)
+	writesAtIndex(w, n: 1, addr: w.env, src: one)
+	let chunk = w.done()
+	let main = mainOverSlot(p, chunk: chunk, count: 2, cap: Option.none)
+	for seed in 0 upto loopSeeds 'seeds'
+		let out = runOracles(p, main: main, others: others1(writer), seed: seedOfTest(seed))
+		for fragment in ["writes slot s0 of main", "writer (coroutine)", "chunk (iteration 1 of a parallel loop)"] 'fragments'
+			expectOracle("seed {seed}", out: out, oracle: Oracle.dataRace, fragment: fragment)
+		end 'fragments'
+	end 'seeds'
+end 'an iteration races with the coroutine that another iteration started and awaited'
+
+// ByteWrite is a way a byte is written in place: by the entry that sets it, by the write of a word over it, and through its
+// address.
+enum ByteWrite
+	set
+	word
+	address
+end 'ByteWrite'
+
+// ByteRead is a way a byte is read in place: by the entry that gets it, by the instructions that load it and a word of it,
+// and through its address.
+enum ByteRead
+	get
+	load
+	word
+	address
+end 'ByteRead'
+
+let byteWrites = [ByteWrite.set, ByteWrite.word, ByteWrite.address]
+
+let byteReads = [ByteRead.get, ByteRead.load, ByteRead.word, ByteRead.address]
+
+function writesByte(mutates f Fn, bytes ir.Reg, at ir.Reg, way ByteWrite)
+	let seven = f.konst(7)
+	match way 'way'
+		set then _ = f.runtime(ir.Rt.rtBytesSet, kind: ir.IrKind.kindScalar, args: regs3(bytes, b: at, c: seven))
+		word then writesWordAt(f, bytes: bytes, at: at, src: seven)
+		address then writesThroughAddress(f, bytes: bytes, at: at, src: seven)
+	end 'way'
+end 'writesByte'
+
+function writesThroughAddress(mutates f Fn, bytes ir.Reg, at ir.Reg, src ir.Reg)
+	let place = f.runtime(ir.Rt.rtBytesElem, kind: ir.IrKind.kindScalar, args: ir.regs2(bytes, b: at))
+	f.emit(ir.newStoreByteAt(place, src: src))
+end 'writesThroughAddress'
+
+// writesWordAt writes a word of one byte over the byte at.
+function writesWordAt(mutates f Fn, bytes ir.Reg, at ir.Reg, src ir.Reg)
+	var args = regs3(bytes, b: at, c: src)
+	args.push(f.konst(1))
+	_ = f.runtime(ir.Rt.rtBytesWriteWord, kind: ir.IrKind.kindScalar, args: args)
+end 'writesWordAt'
+
+function readsByte(mutates f Fn, bytes ir.Reg, at ir.Reg, way ByteRead)
+	let byte = f.reg(ir.IrKind.kindScalar)
+	match way 'way'
+		get then _ = f.runtime(ir.Rt.rtBytesGet, kind: ir.IrKind.kindScalar, args: ir.regs2(bytes, b: at))
+		load then f.emit(ir.newLoadByte(byte, src: bytes, index: at, of: ir.Collection.collectionArray))
+		word then f.emit(ir.newLoadWord(byte, src: bytes, index: at, width: ir.bitsOfByte, of: ir.Collection.collectionArray))
+		address then readsThroughAddress(f, bytes: bytes, at: at, into: byte)
+	end 'way'
+end 'readsByte'
+
+function readsThroughAddress(mutates f Fn, bytes ir.Reg, at ir.Reg, into ir.Reg)
+	let place = f.reg(ir.IrKind.kindScalar)
+	f.emit(ir.newElemAddr(place, arr: bytes, index: at, shift: 0))
+	f.emit(ir.newLoadByteAt(into, addr: place))
+end 'readsThroughAddress'
+
+function bytesOfZeros(mutates b Fn, count ir.Word) returns ir.Reg
+	let room = b.konst(count)
+	let bytes = b.runtime(ir.Rt.rtBytesNewWith, kind: ir.IrKind.kindManaged, args: ir.regs1(room))
+	fillRun(b, symbol: ir.Rt.rtBytesFill, a: bytes, count: count, word: 0)
+	return bytes
+end 'bytesOfZeros'
+
+// mainOverBytes is main whose loop of count indices runs chunk over a byte array of as many bytes, which main then reads.
+function mainOverBytes(mutates p ast.Project, consumes chunk ir.IrFunction, count ir.Word) returns ir.IrFunction
+	var b = Fn.main(p)
+	let bytes = bytesOfZeros(b, count: count)
+	loopOverArray(b, chunk: chunk, count: count, array: bytes)
+	for i in 0 upto count 'bytes'
+		let at = b.konst(i)
+		readsByte(b, bytes: bytes, at: at, way: ByteRead.get)
+		writesByte(b, bytes: bytes, at: at, way: ByteWrite.set)
+	end 'bytes'
+	b.drop(bytes)
+	return b.idle()
+end 'mainOverBytes'
+
+// The iteration of index 0 takes the address of its byte and sleeps, so that where another worker writes other bytes
+// meanwhile it writes through an address taken before those writes.
+test 'iterations that write and read their own bytes do not race'
+	for count in sharingCounts 'counts'
+		var p = ir.irProject()
+		var w = Walk.start(p)
+		let bytes = borrowedArray(w)
+		let first = whenEqual(w.fn, value: w.index, n: 0)
+		let place = w.fn.runtime(ir.Rt.rtBytesElem, kind: ir.IrKind.kindScalar, args: ir.regs2(bytes, b: w.index))
+		w.fn.sleep(1)
+		w.fn.emit(ir.newStoreByteAt(place, src: w.index))
+		goOn(w.fn, after: first)
+		for way in byteWrites 'writes'
+			writesByte(w.fn, bytes: bytes, at: w.index, way: way)
+		end 'writes'
+		for way in byteReads 'reads'
+			readsByte(w.fn, bytes: bytes, at: w.index, way: way)
+		end 'reads'
+		let chunk = w.done()
+		let main = mainOverBytes(p, chunk: chunk, count: count)
+		expectRaceFreeAtEverySeed("{count} bytes", p: p, main: main, others: ir.IrFunctionList.create(0))
+	end 'counts'
+end 'iterations that write and read their own bytes do not race'
+
+// ByteAccess is what one of two iterations does to a byte array: a write or a read of its first byte, or an append.
+union ByteAccess
+	write(way ByteWrite)
+	read(way ByteRead)
+	append
+end 'ByteAccess'
+
+function accessesBytes(mutates f Fn, bytes ir.Reg, access ByteAccess)
+	let zero = f.konst(0)
+	match access 'access'
+		write(way) then writesByte(f, bytes: bytes, at: zero, way: way)
+		read(way) then readsByte(f, bytes: bytes, at: zero, way: way)
+		append then appendsByte(f, bytes: bytes)
+	end 'access'
+end 'accessesBytes'
+
+function appendsByte(mutates f Fn, bytes ir.Reg)
+	var args = regs3(bytes, b: f.konst(0), c: f.konst(1))
+	args.push(f.konst(0))
+	_ = f.runtime(ir.Rt.rtBytesAppendWord, kind: ir.IrKind.kindScalar, args: args)
+end 'appendsByte'
+
+// expectByteRace checks every schedule of a loop of two iterations over a byte array, each of which does its access.
+function expectByteRace(label String, first ByteAccess, second ByteAccess, fragment String)
+	var p = ir.irProject()
+	var w = Walk.start(p)
+	let bytes = borrowedArray(w)
+	let one = whenEqual(w.fn, value: w.index, n: 0)
+	accessesBytes(w.fn, bytes: bytes, access: first)
+	goOn(w.fn, after: one)
+	let two = whenEqual(w.fn, value: w.index, n: 1)
+	accessesBytes(w.fn, bytes: bytes, access: second)
+	goOn(w.fn, after: two)
+	let chunk = w.done()
+	let main = mainOverBytes(p, chunk: chunk, count: 2)
+	expectRaceAtEverySeed(label, p: p, main: main, others: ir.IrFunctionList.create(0), fragment: fragment)
+end 'expectByteRace'
+
+test 'two iterations that write one byte race'
+	for way in byteWrites 'ways'
+		expectByteRace(way.name, first: ByteAccess.write(way), second: ByteAccess.write(way), fragment: "writes a part of byte array#")
+	end 'ways'
+end 'two iterations that write one byte race'
+
+test 'an iteration that reads a byte another writes races with it'
+	for way in byteReads 'ways'
+		expectByteRace(way.name, first: ByteAccess.write(ByteWrite.set), second: ByteAccess.read(way), fragment: "a part of byte array#")
+	end 'ways'
+end 'an iteration that reads a byte another writes races with it'
+
+test 'an iteration that reads a byte of an array another appends to races with it'
+	for way in byteReads 'ways'
+		expectByteRace(way.name, first: ByteAccess.append, second: ByteAccess.read(way), fragment: "the structure of byte array#")
+	end 'ways'
+end 'an iteration that reads a byte of an array another appends to races with it'

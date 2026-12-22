@@ -127,16 +127,16 @@ let machineCpuWordBytes = 8 as Count
 function entryOsMachineCpu(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "the machine's processor time")
 	let now = stepClock(vm)
-	putWord(vm, b: b, at: 0, word: try (now - vm.idleNanos) as Count otherwise panic("interp: the machine idle for longer than its clock"))
-	putWord(vm, b: b, at: machineCpuIdleOffset, word: try vm.idleNanos as Count otherwise panic("interp: the idle time is past a count"))
+	try putWord(vm, b: b, at: 0, word: try (now - vm.idleNanos) as Count otherwise panic("interp: the machine idle for longer than its clock"))
+	try putWord(vm, b: b, at: machineCpuIdleOffset, word: try vm.idleNanos as Count otherwise panic("interp: the idle time is past a count"))
 	giveNum(vm, x: x, n: ir.wordOfBits(machineCpuRead))
 end 'entryOsMachineCpu'
 
 // putWord writes the word into the bytes of the byte array b at the offset, least significant byte first.
-function putWord(mutates vm Vm, b Count, at Count, word Count)
+function putWord(mutates vm Vm, b Count, at Count, word Count) throws Halt
 	for i in 0 upto machineCpuWordBytes 'bytes'
 		let place = try at + i otherwise panic("interp: a word past memory")
-		try vm.h.bufferAt(vm.h.oDataAt(b)).set(place, value: orderedWordByte(word as HashWord, index: i, width: machineCpuWordBytes, bigEndian: false)) otherwise panic("interp: the machine's processor time past its buffer")
+		try writeByte(vm, b: b, i: place, value: orderedWordByte(word as HashWord, index: i, width: machineCpuWordBytes, bigEndian: false))
 	end 'bytes'
 end 'putWord'
 
@@ -251,10 +251,8 @@ function entryOsHttpDateInto(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	if at > length then throw trap(vm, message: "httpDateInto: the Date field lies past the end of the buffer")
 	if length - at < httpDateBytes then throw trap(vm, message: "httpDateInto: the Date field's 29 bytes run past the end of the buffer")
 	let field = httpDate(ir.bitsOfWord(wallSecond(vm))).toByteArray()
-	try restructure(vm, o: b)
-	let data = vm.h.oDataAt(b)
 	for (i, byte) in field.enumerated() 'bytes'
-		storeBufferByte(vm, data: data, at: try at + i otherwise panic("interp: a Date field past memory"), value: byte)
+		try writeByte(vm, b: b, i: try at + i otherwise panic("interp: a Date field past memory"), value: byte)
 	end 'bytes'
 end 'entryOsHttpDateInto'
 

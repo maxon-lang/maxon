@@ -860,9 +860,9 @@ compiled: one that expects no error must compile clean, and none is run. Any oth
 (see "The interpreter"), from the IR that the native build lowered, and both must give the stdout and the exit code the
 directives say; the interpreter must also find no violation of the memory model and no oracle failure, but for a program that expects the leak exit
 (`// expect-exit: 99`), whose interpreted run must report leaks and nothing else, as its run of `--sanitize` must, and the executable, built with
-`--count-allocations`, must end with no heap box live (a program that traps skips that check). A program whose seed matters runs under more schedules
-of the interpreter than the first: 20 (seeds 0 to 19) for one that schedules behaviours or draws among answers, 3 for one whose only choice is the
-workers of its parallel loops ("How the tests use it"). Every one must give the same stdout and exit code and no violation, as must the executable, whose
+`--count-allocations`, must end with no heap box live (a program that traps skips that check). A program that schedules behaviours or draws among answers
+runs under 20 schedules of the interpreter (seeds 0 to 19), and any other under one, seed 0, a program whose only choice is the workers of its parallel
+loops among them ("How the tests use it"). Every one must give the same stdout and exit code and no violation, as must the executable, whose
 workers schedule it as the machine does, so the directives of such a program must say an output that does not depend
 on the schedule: print only from messages that a service puts in order, such as one chain, or messages to one service.
 A program that schedules so many behaviours that 20 schedules of the interpreter would cost seconds says how many it
@@ -1075,7 +1075,7 @@ Directives in comments say what the program must do:
 | `// stdin: <text>` | a line of the program's standard input, which ends after the last: each directive is one more line, its text after the one space as `//>`'s is. A program without one reads the end of its input at once. The runner gives each executable its input as maxon's `Configuration` with an `InputSource.bytes` does (the library's `MxSubprocess`), and the interpreter reads the same text |
 | `// host: ipv6` | the program needs a capability of the host it runs on, which no run chooses (`HostCapability`, as a spec test's `host:` line): on a host that lacks it the program is skipped, before any other skip, and the summary names it with its reason apart from the programs unsupported on the target, `1 passed, 0 failed, 0 unsupported on this target, 1 skipped for this host: run/a.maxon (needs a host with IPv6 (host: ipv6), which this host lacks)`. The run probes once, and only when a program it runs names a capability; a run that only compiles compiles the program everywhere. `ipv6` is the only value, and any other fails the read of the program |
 | `// unsupported-targets: t1, t2` | the program does not run on the named targets (`x64-windows`, `arm64-macos`, ...; comma-separated), for a facility they lack: a run for one leaves it out as `unsupported on <target>`, and a line that names a target twice, a name that is no target or every target fails the read of the program, since a case that runs nowhere pins nothing. The lines of a project's files are read in order and the last one binds. A program of the corpus is checked by `lint` and `fix` for the other targets alone, whether it is a file or a project (CLI_REFERENCE.md), so that the lint of a case agrees with `corpus --target=<t>` of it. The runner's skips by the host it runs on (`host:`, a command case, an `expect-ir` of tests/ir) are not part of it |
-| `// schedules: N` | run the program under N schedules of the interpreter (seeds 0 to N - 1) instead of 20, and under no more than N where its only choice is the workers of its parallel loops; for a program of thousands of behaviours |
+| `// schedules: N` | run the program under N schedules of the interpreter (seeds 0 to N - 1) instead of 20, where it runs under more than one; for a program of thousands of behaviours |
 | `// model-gap: <kind>` | a test of the runtime whose run on the machine model ends in a gap the model has no meaning for: `files` (a file, a directory or a mapping of a file), `processes` (a process or a processor affinity), `residue` (the register or stack residue of the machine, which the program inspects and the IR model has no machine state for: the vector registers and the stack that its code leaves behind) or `memory` (more of the host than a run of the model may hold, `model.heldBound`: see "The machine model"). The model job passes only if the run ends in exactly that gap, having written a prefix of the program's standard output; so a directive that a run no longer needs, or that names another kind, fails the test; a program that ends in a gap with no directive fails naming the one that would excuse it, and a gap that no directive excuses (`unmodelled`) fails until the model gains it. The directive is refused outside `tests/runtime/` |
 | `// expect-scheduler: used` or `none` | the link must give the program the scheduler, or must not (see "Main with or without the scheduler"); what a program does cannot show it. On `wasm32-wasi`, which has no scheduler, `used` holds the link to giving none |
 
@@ -5499,15 +5499,20 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 - **The race oracle** (`race.maxon`) checks the checker's claim that an accepted program has no data race inside one owner:
   a parallel loop's body writes only its own element, and a value lent to an async call is not used before the await. It
   is a vector-clock detector (FastTrack's): every read and write of a place by an instruction, and every change and read of
-  an array's structure, is attributed to the thread that made it, and two accesses of one place by different threads, one
+  an array's structure, is attributed to the racer that made it (a byte of a byte array read or written in place is an
+  access of that byte and a read of the array's structure), and two accesses of one place by different racers, one
   of them a write, with no ordering between them, is a failure, which the run makes an internal error naming the place, the
-  two threads, the instruction and the seed (a fuzz lane's run, data, as the held wait oracle's below). What orders two threads
+  two racers, the instruction and the seed (a fuzz lane's run, data, as the held wait oracle's below). A **racer** is a thread
+  for its whole life, or a chunk of a parallel loop, which its worker is while it runs it: the chunks one worker takes in turn
+  are as unordered as those of two, and a report names a chunk by its indices. A loop of two indices or more is split into two
+  chunks or more under every seed, a loop of one worker too, so a race between iterations of different chunks is found under
+  every schedule; two iterations of one chunk are not held apart. What orders two racers
   is what a program hands a value over by, or waits for a thread's or a service's end by, and that the native runtime orders:
 
   | Ordering | From | To | In the runtime |
   |---|---|---|---|
-  | fork | what the maker did before an async call or a loop | the coroutine, each worker | the queue of the new green thread |
-  | join | what the coroutine or the worker did | the await, take or drop of the promise; the end of the loop | the exchange of the promise's waiter; the job's count of its parts |
+  | fork | what the maker did before an async call or a loop | the coroutine, each chunk | the queue of the new green thread |
+  | join | what the coroutine or the chunk did | the await, take or drop of the promise; the end of the loop | the exchange of the promise's waiter; the job's count of its parts |
   | message | a send, a spawn's factory, a stop's last behaviour; the making of a posted message and each arm of its timer, socket or watch, a `reset` too | the start of the message, and a shedding policy's view of the queue | the exchange of the service's tail and the link behind it; the timers' lock |
   | turn | the end of a message, a factory or a finish | the start of the service's next | the release's link or tail |
   | end of a service | its last behaviour, and the end of each service it ended as an owner | the await of `stopped()` and of an owner's wait, a `notifyStopped` message, one asked for after the end too | the step of the handle's generation; the watchers' lock |
@@ -5516,16 +5521,17 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   | stop asked | `shutdown()`, `stopNow()`, `self.stop()` | an `isStopRequested()` that says true | the service's gate |
   | log lock | a write of a custom writer | the sink's next write, and `end`, which takes the writer back | the sink's mutex |
 
-  The thread that comes second has what the first did up to there, and nothing the first does after. An ordering passes
+  The racer that comes second has what the first did up to there, and nothing the first does after. An ordering passes
   through every family: a record that an iteration of a loop sends to a service, which hands it to another iteration, is
   ordered by the two messages, the service's turns and the reply. What the runtime orders and hands nothing over by is no
   ordering to the oracle, since no accepted program rests on it and it would hide a race: the handing over of a strand (so a caller that writes a
   place it lent before the await races with the coroutine although the two never run at once), the next chunk a worker takes, a
-  cancel, a finish that `isComplete` or `awaitAny` sees before the await, a send refused or let go again, a socket's bytes, a lock of a file, and quiesce. A thread, its coroutines and its workers
+  cancel, a finish that `isComplete` or `awaitAny` sees before the await, a send refused or let go again, a socket's bytes, a lock of a file, and quiesce. A thread, its coroutines and its chunks
   are one family, and the oracle judges accesses of one family alone; what families share is the domain rule's above, so an access from another family starts a place's
-  history again, and a family whose forks are all joined records nothing. The clock of a joined thread is not kept: that
-  of the thread that joined it stands for it, so the clocks are as long as the threads that run. It costs a run that forks about a tenth of its
-  time (a parallel loop over a large array: 690 ms to 740 ms) and nothing otherwise, so the test runner, the spec run, the
+  history again, and a family whose forks are all joined records nothing. The clock of a joined racer is not kept: that
+  of the racer that joined it stands for it, so the clocks are as long as the racers that run. It multiplies the time of a run that forks
+  by about 1.1 over the corpus's parallel programs, about 1.25 on a loop over 200000 elements and about 1.36 on 5000 short loops
+  one after another, and costs nothing otherwise, so the test runner, the spec run, the
   oracles of `fuzz` and `fuzz --services` run it and `interp` only with `--race`. The tests are in `race.maxtest`, on
   traces of accesses and on IR that uses a lent place before its await, and in `racepoints.maxtest`, on IR for each
   ordering: accepted, and reported where the write comes after it or the read before it.
@@ -5761,11 +5767,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   simulated clock's, from 2027-01-01T00:00:00Z, so a run reads neither the host's name nor its date.
   `fuzz` generates none of these: its programs are drawn from `maxon-bin/fuzz/library.txt`, which names none.
 - **How the tests use it.** `maxon corpus` runs every program under it: under the schedule of seed 0 alone where the seed
-  could give no other result; under 20 when the program schedules behaviours or draws among answers; and under 3 when the seed
-  chooses nothing but the workers of its parallel loops (`Outcome.splitLoops`, the loops that could have had more than one:
-  how many chunks and workers a loop has, and which worker takes which chunk, is the seed's). The race oracle sees a race between
-  two iterations only where two workers take them, which the fewer of a loop's schedules do the shorter an iteration is, so 3
-  schedules find some of these races and miss others. `// schedules: N` lowers either number to N. It requires the same stdout and exit code as the directives, no oracle failure and no violation, or leaks alone where the
+  could give no other result or chooses nothing but the workers of its parallel loops, and under 20 when the program schedules
+  behaviours or draws among answers. `// schedules: N` lowers that number to N. Under the one schedule of a program of loops the race
+  oracle reports a race between iterations of two chunks, and misses one between a single pair of iterations that the split of
+  seed 0 leaves in one chunk, or that a failing iteration keeps from running. It requires the same stdout and exit code as the directives, no oracle failure and no violation, or leaks alone where the
   directives expect the leak exit, which the executable gives in their place. `maxon-bin/interp/interp.maxtest` tests it on
   IR that is written to break each rule (and to schedule behaviours: their order, their interleaving, the counts). `maxon fuzz` (`maxon-bin/fuzz`) writes random well-formed programs over records, unions,
   strings, the four conventions, calls with overlapping and disjoint arguments, match bindings, loops, generics with bounds,

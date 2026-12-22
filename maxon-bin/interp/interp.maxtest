@@ -385,9 +385,9 @@ function runWith(p ast.Project, main ir.IrFunction, others ir.IrFunctionList, se
 	return run(p, modules: modulesOf(main, others: others), entry: main.decl, stepLimit: defaultStepLimit, seed: seed, wantFrees: wantFrees, races: true, stdin: "", hash: HashPinning.drawn)
 end 'runWith'
 
-// runLoop runs body as the chunk code of a parallel loop of count indices, which reads nothing around it, and gives the error the
-// loop fails with, or 0.
-function runLoop(mutates b Fn, consumes body ir.IrFunction, count ir.Word) returns ir.Reg
+// runLoop runs body as the chunk code of a parallel loop of count indices and gives the error the loop fails with, or 0, of the
+// kind error. The chunks read env where there is one, and at most cap workers run them where there is a cap.
+function runLoop(mutates b Fn, consumes body ir.IrFunction, count ir.Word, env Option with ir.Reg = Option.none, cap Option with ir.Word = Option.none, error ir.IrKind = ir.IrKind.kindScalar) returns ir.Reg
 	let at = b.b.body(body)
 	let code = b.reg(ir.IrKind.kindScalar)
 	b.emit(ir.newBodyAddress(code, body: at))
@@ -395,11 +395,18 @@ function runLoop(mutates b Fn, consumes body ir.IrFunction, count ir.Word) retur
 	let area = b.b.frameArea(part, words: ir.partBytes / wordBytes)
 	b.emit(area)
 	let none = b.konst(0)
-	var args = ir.regs2(code, b: none)
+	var read = none
+	if env.isSome() then read = env.clone().unwrap()
+	var args = ir.regs2(code, b: read)
 	args.push(b.konst(count))
 	args.push(none)
 	args.push(part)
-	return b.runtime(ir.Rt.rtParallelRun, kind: ir.IrKind.kindScalar, args: args)
+	var symbol = ir.Rt.rtParallelRun
+	if cap.isSome() 'capped'
+		args.push(b.konst(cap.clone().unwrap()))
+		symbol = ir.Rt.rtParallelRunCapped
+	end 'capped'
+	return b.runtime(symbol, kind: error, args: args)
 end 'runLoop'
 
 function runMain(p ast.Project, main ir.IrFunction) returns Outcome
@@ -1728,3 +1735,27 @@ test 'a recursion with no end is the stack overflow the fault handler reports'
 	let fault = target.Fault.stackOverflow
 	if out.exitCode != fatalExitCode or out.stderr != "{fault.opening()}{fault.words()}\n" then panic("the descent exits {out.exitCode} with {out.stderr}")
 end 'a recursion with no end is the stack overflow the fault handler reports'
+
+// The chunk of index 0 sleeps and then makes a report, and every other chunk fails, so under the schedules of three workers or
+// more one of them finds no chunk left to take while that chunk sleeps.
+test 'a worker that finds no chunk left holds no report of another chunk back'
+	var p = ir.irProject()
+	var (f, part, low, after) = firstSleeps(p)
+	let text = f.text("first")
+	_ = f.runtime(ir.Rt.rtWriteReport, kind: ir.IrKind.kindScalar, args: ir.regs1(text))
+	f.drop(text)
+	let zero = f.konst(0)
+	f.b.terminate(f.cur, t: ir.newRet(zero))
+	f.cur = after
+	setsFailIndex(f, part: part, index: low)
+	let failure = f.konst(1)
+	let chunk = f.ret(failure)
+	var b = Fn.main(p)
+	_ = runLoop(b, body: chunk, count: 8)
+	let main = b.idle()
+	for seed in 0 upto loopSeeds 'seeds'
+		let out = runSeed(p, main: main, seed: seedOfTest(seed))
+		if out.stderr != "first" then panic("seed {seed}: the report of the chunk of index 0 is lost: {out.stderr}")
+		expectClean("seed {seed}", out: out, exit: 0)
+	end 'seeds'
+end 'a worker that finds no chunk left holds no report of another chunk back'

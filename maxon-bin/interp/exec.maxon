@@ -209,12 +209,14 @@ end 'execStoreAt'
 function execLoadByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a read of a byte through an address"
 	let c = try target(vm, addr: ir.loadByteAtAddr(x), what: what)
-	raceCell(vm, c: c, write: false)
 	let holder = vm.h.cellHolderAt(c)
 	if holder != 0 and vm.h.oKindAt(holder) == kindBytes 'buffer'
-		vm.setNum(x.dst, n: (try vm.h.bufferAt(vm.h.oDataAt(holder)).get(vm.h.cellIndexAt(c)) otherwise panic("bufferAt: index out of range")) as ir.Word)
+		let at = vm.h.cellIndexAt(c)
+		let byte = try readByte(vm, b: holder, i: at)
+		vm.setNum(x.dst, n: byte as ir.Word)
 		return
 	end 'buffer'
+	raceCell(vm, c: c, write: false)
 	try requireByteSized(vm, c: c, what: what)
 	try copyToReg(vm, f: f, dst: x.dst, c: c, what: what)
 end 'execLoadByteAt'
@@ -225,15 +227,14 @@ function execStoreByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a write of a byte through an address"
 	let c = try target(vm, addr: ir.storeByteAtAddr(x), what: what)
 	let n = vm.num(ir.storeByteAtSrc(x))
-	raceCell(vm, c: c, write: true)
 	let holder = vm.h.cellHolderAt(c)
 	if holder != 0 and vm.h.oKindAt(holder) == kindBytes 'buffer'
-		let data = vm.h.oDataAt(holder)
-		let cell = vm.h.cellIndexAt(c)
+		let at = vm.h.cellIndexAt(c)
 		let byte = try storedByte(vm, b: holder, n: n, what: what)
-		try vm.h.buffers.get(data).set(cell, value: byte) otherwise panic("Heap.buffers: an index past the end")
+		try writeByte(vm, b: holder, i: at, value: byte)
 		return
 	end 'buffer'
+	raceCell(vm, c: c, write: true)
 	try requireByteSized(vm, c: c, what: what)
 	_ = try storedByte(vm, b: 0, n: n, what: what)
 	try changed(vm, c: c, o: 0)

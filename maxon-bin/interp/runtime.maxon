@@ -179,7 +179,7 @@ function checkedIndex(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count, ro
 	throw failure
 end 'checkedIndex'
 
-// changedElement is checkedIndex of an element that the entry, an access, takes out or writes, which changes its collection.
+// changedElement is checkedIndex of an element that the entry, an access, takes out, which changes its collection.
 function changedElement(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count, access ir.AccessKind) returns (Count, Count) throws Halt
 	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kind, room: IndexRoom.element, what: ir.accessName(access))
 	try restructure(vm, o: a)
@@ -550,18 +550,25 @@ function execElemAddr(mutates vm Vm, x ir.Instr) throws Halt
 		if i >= vm.h.bufferAt(vm.h.oDataAt(b)).count() 'outside'
 			panic("interp: a byte address at an index that no check let through")
 		end 'outside'
-		let c = byteCell(vm, b: b, i: i)
-		giveAddress(vm, x: x, c: c)
+		giveByteAddress(vm, x: x, b: b, i: i)
 		return
 	end 'byte'
 	let c = try elementCell(vm, arr: ir.elemAddrArr(x), index: ir.elemAddrIndex(x), what: ir.accessName(ir.AccessKind.elementAddress))
 	giveAddress(vm, x: x, c: c)
 end 'execElemAddr'
 
+// giveByteAddress gives the address of the byte at i of the byte array b, which reads the array's structure as taking the
+// address of an element does.
+function giveByteAddress(mutates vm Vm, x ir.Instr, b Count, i Count)
+	raceStructure(vm, o: b, write: false)
+	let c = byteCell(vm, b: b, i: i)
+	giveAddress(vm, x: x, c: c)
+end 'giveByteAddress'
+
 // byteCell is a cell that stands for the byte at index i of the byte array b, which a place of a byte-sized type lent by
 // address is (ir.lentInByte): held by b, so that a change of b's structure makes its address stale, and naming the byte by
 // its index, which LoadByteAt and StoreByteAt read and write. A byte has the one cell, made the first time its address is
-// taken, so that two addresses of a byte are one place.
+// taken or the race oracle records an access of it, so that two addresses of a byte are one place.
 function byteCell(mutates vm Vm, b Count, i Count) returns Count
 	let data = vm.h.oDataAt(b)
 	while vm.h.byteCellAt(data).count() <= i 'grow'
@@ -617,13 +624,49 @@ function execLoadWord(mutates vm Vm, x ir.Instr) throws Halt
 	vm.setNum(x.dst, n: ir.wordOfBits(word))
 end 'execLoadWord'
 
+// readByte is the byte at i of the byte array b, which the caller checked is inside it. It and writeByte are every read and
+// write of one byte in place.
+function readByte(mutates vm Vm, b Count, i Count) returns Byte throws Halt
+	try accessByte(vm, b: b, i: i, write: false)
+	return try vm.h.bufferAt(vm.h.oDataAt(b)).get(i) otherwise panic("bufferAt: index out of range")
+end 'readByte'
+
+// writeByte writes the byte at i of the byte array b, which the caller checked is inside it.
+function writeByte(mutates vm Vm, b Count, i Count, value Byte) throws Halt
+	try accessByte(vm, b: b, i: i, write: true)
+	try vm.h.bufferAt(vm.h.oDataAt(b)).set(i, value: value) otherwise panic("bufferAt: index out of range")
+end 'writeByte'
+
+// accessByte is an access of one byte of a byte array: to the race oracle a read of the array's structure and an access of
+// the byte, whose cell is made only where the oracle may report it. A write changes that byte alone, as a write of an element
+// does, so it ends no address into the array.
+function accessByte(mutates vm Vm, b Count, i Count, write bool) throws Halt
+	if raceRuns(vm) 'watched'
+		raceStructure(vm, o: b, write: false)
+		let c = byteCell(vm, b: b, i: i)
+		raceCell(vm, c: c, write: write)
+	end 'watched'
+	if write then try changedByte(vm, b: b, i: i)
+end 'accessByte'
+
+// changedByte is `changed` of a byte written in place: of its cell where it has one, as of an element's. A byte with none has
+// had no address taken, so no borrow names it, and the borrows of its array are asked.
+function changedByte(mutates vm Vm, b Count, i Count) throws Halt
+	let data = vm.h.oDataAt(b)
+	var c = 0 as Count
+	if i < vm.h.byteCellAt(data).count() then c = try vm.h.byteCellAt(data).get(i) otherwise panic("byteCellAt: index out of range")
+	var o = b
+	if c != 0 then o = 0
+	try changed(vm, c: c, o: o)
+end 'changedByte'
+
 function bufferByte(mutates vm Vm, o Count, i Count) returns Byte throws Halt
 	let b = try collection(vm, o: o, kind: kindBytes, what: ir.accessName(ir.AccessKind.byteRead))
 	let data = vm.h.oDataAt(b)
 	if i >= vm.h.bufferAt(data).count() 'outside'
 		throw provenOutside(vm, what: ir.accessName(ir.AccessKind.byteRead), index: i, count: vm.h.bufferAt(data).count())
 	end 'outside'
-	return try vm.h.bufferAt(data).get(i) otherwise panic("bufferAt: index out of range")
+	return try readByte(vm, b: b, i: i)
 end 'bufferByte'
 
 function textByte(mutates vm Vm, o Count, i Count) returns Byte throws Halt
@@ -881,25 +924,20 @@ end 'entryBytesLen'
 
 function entryBytesGet(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: ir.accessName(ir.AccessKind.byteRead))
-	giveNum(vm, x: x, n: (try vm.h.bufferAt(vm.h.oDataAt(b)).get(i) otherwise panic("bufferAt: index out of range")) as ir.Word)
+	let byte = try readByte(vm, b: b, i: i)
+	giveNum(vm, x: x, n: byte as ir.Word)
 end 'entryBytesGet'
 
 function entryBytesElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: ir.accessName(ir.AccessKind.byteAddress))
-	let c = byteCell(vm, b: b, i: i)
-	giveAddress(vm, x: x, c: c)
+	giveByteAddress(vm, x: x, b: b, i: i)
 end 'entryBytesElem'
 
 function entryBytesSet(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let (b, i) = try changedElement(vm, f: f, x: x, kind: kindBytes, access: ir.AccessKind.byteWrite)
+	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: ir.accessName(ir.AccessKind.byteWrite))
 	let byte = try storedByte(vm, b: b, n: argNum(vm, f: f, x: x, i: 2), what: ir.accessName(ir.AccessKind.byteWrite))
-	storeBufferByte(vm, data: vm.h.oDataAt(b), at: i, value: byte)
+	try writeByte(vm, b: b, i: i, value: byte)
 end 'entryBytesSet'
-
-// storeBufferByte writes a byte at an index of the buffer data, which the caller checked is inside it.
-function storeBufferByte(mutates vm Vm, data Count, at Count, value Byte)
-	try vm.h.bufferAt(data).set(at, value: value) otherwise panic("bufferAt: index out of range")
-end 'storeBufferByte'
 
 // entryBytesWriteWord writes the low width bytes of a word over those of a byte array from at on, the least significant
 // first, which the lowering checked are inside it or the checker proved are, as the native entry and the in-place write do.
@@ -911,11 +949,9 @@ function entryBytesWriteWord(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	let width = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 3))
 	let n = collectionCount(vm, o: b)
 	if not roomInside(at, width: width, n: n) then throw outsideAccess(vm, f: f, x: x, what: what, index: at, count: n)
-	try restructure(vm, o: b)
-	let data = vm.h.oDataAt(b)
 	for i in 0 upto width 'bytes'
 		let shift = try i * ir.bitsOfByte otherwise panic("interp: a word write's shift past a word")
-		storeBufferByte(vm, data: data, at: try at + i otherwise panic("interp: a word write past its room"), value: ((word shr shift) and 255) as Byte)
+		try writeByte(vm, b: b, i: try at + i otherwise panic("interp: a word write past its room"), value: ((word shr shift) and 255) as Byte)
 	end 'bytes'
 end 'entryBytesWriteWord'
 

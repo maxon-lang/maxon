@@ -9,10 +9,16 @@
 // fails keeps its error when its index is the lowest that has failed, which drops the error it replaces, and a chunk taken
 // past that index is not run: so a body that the checker should have refused shows another result under some seed, and the
 // lowest index's error and the chunks it abandons are the runtime's. The reports of a chunk are written as the runtime writes
-// them, once every chunk before it has ended without failing (writeReport).
+// them, once every chunk before it has ended without failing (writeReport). The race oracle holds each chunk apart from
+// every other, whichever workers take them, and a loop of two indices or more has two chunks or more under every seed, a
+// loop of one worker too.
 
 // mostChunks is the most chunks a loop is split into, and mostWorkers the most workers that take them.
 let mostChunks = 8 as Count
+
+// leastChunks is the least chunks a loop of as many indices or more is split into, so that under every seed some of its
+// iterations are in chunks that nothing orders.
+let leastChunks = 2 as Count
 
 let mostWorkers = 4 as Count
 
@@ -128,6 +134,14 @@ type ParallelJobs
 	function sizeAt(at Count) returns borrowed Count
 		return try size.get(at) otherwise panic("ParallelJobs.size: an index past the end")
 	end 'sizeAt'
+
+	// boundsAt are the indices of a chunk of a loop, from the first up to the one past the last.
+	function boundsAt(at Count, chunk Count) returns (Count, Count)
+		let low = try chunk * self.sizeAt(at) otherwise panic("interp: a chunk past memory")
+		var high = (try low + self.sizeAt(at) otherwise panic("interp: a chunk past memory")) as Count
+		if high > self.countAt(at) then high = self.countAt(at)
+		return (low as Count, high)
+	end 'boundsAt'
 end 'ParallelJobs'
 
 // entryParallelRunCapped runs a parallel loop of at most the loop's cap of workers, the argument after the part.
@@ -162,9 +176,7 @@ function runParallel(mutates vm Vm, f ir.IrFunction, x ir.Instr, cap Count) thro
 			return
 		end 'running'
 	end 'workers'
-	for k in 0 upto rows.count() 'joins'
-		raceJoin(vm, row: rows.get(k))
-	end 'joins'
+	raceJoinChunks(vm, job: job, chunks: vm.parallels.chunkAt(job))
 	let parts = vm.parallels.partAt(job).clone()
 	for k in 0 upto parts.count() 'parts'
 		vm.h.markEnded(parts.get(k), site: vm.site())
@@ -185,12 +197,16 @@ function startJob(mutates vm Vm, f ir.IrFunction, x ir.Instr, count Count, cap C
 	let envAt = vm.regAt(ir.callRuntimeArg(f, x: x, i: 1))
 	let envN = vm.regNAt(envAt)
 	let envR = vm.regRAt(envAt)
-	let wanted = try 1 + vm.rng.intN(fewer(count, b: mostChunks)) otherwise panic("interp: chunks past memory")
+	let most = fewer(count, b: mostChunks)
+	let least = fewer(count, b: leastChunks)
+	let choices = try (most - least) + 1 otherwise panic("interp: chunks past memory")
+	let wanted = try least + vm.rng.intN(choices) otherwise panic("interp: chunks past memory")
 	let size = try (count + (wanted - 1)) / wanted otherwise panic("interp: a chunk past memory")
 	let chunks = try (count + (size - 1)) / size otherwise panic("interp: a chunk past memory")
 	let workers = try 1 + vm.rng.intN(fewer(fewer(chunks, b: mostWorkers), b: cap)) otherwise panic("interp: workers past memory")
 	let reports = LoopReports.make(vm.threadAt(vm.cur).reportJob, outerChunk: vm.threadAt(vm.cur).reportChunk, chunks: chunks)
 	let job = vm.parallels.add(vm.cur, chunkCode: code, indices: count, chunkSize: size, chunkCount: chunks, reportsOf: reports)
+	raceForkChunks(vm, job: job, chunks: chunks)
 	let cancelled = isCancelled(vm)
 	for k in 0 upto workers 'workers'
 		let part = newBox(vm, words: (ir.partBytes / wordBytes) as Count)
@@ -206,7 +222,6 @@ function startJob(mutates vm Vm, f ir.IrFunction, x ir.Instr, count Count, cap C
 		let row = vm.promises.add(t)
 		vm.threadAt(t).promise = row
 		if cancelled then try vm.promises.cancelled.set(row, value: true) otherwise panic("Promises.cancelled: an index past the end")
-		raceFork(vm, k: t, row: row)
 		vm.parallels.rowAt(job).push(row)
 		vm.parallels.partAt(job).push(part)
 	end 'workers'
@@ -230,14 +245,14 @@ function takeChunk(mutates vm Vm, t Count) returns bool
 	while vm.parallels.nextAt(job) < vm.parallels.chunkAt(job) 'take'
 		let c = vm.parallels.nextAt(job)
 		try vm.parallels.next.set(job, value: table.successor(c)) otherwise panic("ParallelJobs.next: an index past the end")
-		let low = try c * vm.parallels.sizeAt(job) otherwise panic("interp: a chunk past memory")
+		let (low, high) = vm.parallels.boundsAt(job, chunk: c)
 		if low > vm.parallels.failIndexAt(job) then continue 'take'
 		vm.threadAt(t).reportChunk = c
-		var high = (try low + vm.parallels.sizeAt(job) otherwise panic("interp: a chunk past memory")) as Count
-		if high > vm.parallels.countAt(job) then high = vm.parallels.countAt(job)
+		vm.threadAt(t).ranChunk = true
 		let part = partOf(vm, t: t)
 		setPartWord(vm, part: part, offset: ir.partLowOffset, n: try low as ir.Word otherwise panic("interp: an index past a word"), r: 0)
 		setPartWord(vm, part: part, offset: ir.partHighOffset, n: try high as ir.Word otherwise panic("interp: an index past a word"), r: 0)
+		raceTakeChunk(vm, t: t, chunk: c, part: part)
 		return true
 	end 'take'
 	return false
@@ -267,6 +282,7 @@ end 'beginWorker'
 // workerGoesOn keeps what a worker's chunk gave and starts it on the next chunk, and says whether it took one. A worker that
 // waits for a promise that the error it dropped held has more to run too: it comes back here, where the chunk gives nothing more.
 function workerGoesOn(mutates vm Vm, t Count) returns bool throws Halt
+	if not vm.threadAt(t).ranChunk then return false
 	try chunkFinished(vm, t: t)
 	let settled = try settleDrops(vm)
 	if not settled then return true
@@ -305,11 +321,20 @@ end 'chunkFinished'
 // before the chunk's last, and writes the reports that waited for it. A chunk that failed comes here too, once the drop of its
 // error has waited (workerGoesOn), and one past an index that failed holds back nothing that is written.
 function chunkEnded(mutates vm Vm, job Count, chunk Count)
-	let past = try table.successor(chunk) * vm.parallels.sizeAt(job) otherwise panic("interp: a chunk past memory")
+	let (_, past) = vm.parallels.boundsAt(job, chunk: chunk)
 	if vm.parallels.failIndexAt(job) < past then return
 	try vm.parallels.reportsAt(job).ended.set(chunk, value: true) otherwise panic("LoopReports.ended: a chunk past its loop")
 	writeReports(vm, job: job)
 end 'chunkEnded'
+
+// describeChunk names a chunk of a parallel loop by its function and its indices, for a report of a race.
+function describeChunk(vm Vm, job Count, chunk Count) returns String
+	let name = vm.prog.symbolAt(vm.parallels.codeAt(job)).clone()
+	let (low, past) = vm.parallels.boundsAt(job, chunk: chunk)
+	let last = table.predecessor(past)
+	if last == low then return "{name} (iteration {low} of a parallel loop)"
+	return "{name} (iterations {low} to {last} of a parallel loop)"
+end 'describeChunk'
 
 // entryWriteReport writes a text to standard error, in a chunk of a parallel loop once every chunk before it has ended without
 // failing.
