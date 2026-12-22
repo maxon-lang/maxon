@@ -1,0 +1,251 @@
+// The addition that the program of a seed of the modules lane takes, which the lane's warm build (--native) edits: functions of
+// one name in left and right, the module relay whose functions copy them into main, and the line of main that prints what they
+// give. It is written before and after one drawn edit, for the split program and its one-module twin.
+
+// moduleEditSeedOffset keeps the edit's draws apart from those the generator of the program takes of the same seed.
+let moduleEditSeedOffset = 7919 as Count
+
+let relayDirectory = "relay"
+
+// editCallArgument is what main gives every function of relay, past the bottom of the recursion of a side's tally.
+let editCallArgument = 3 as Count
+
+// editDigits is how many values each draw of a side picks from, few enough that the two sides' ranges never meet.
+let editDigits = 9 as Count
+
+// The least of each value of a side: left's values start at these, and right's rightValueOffset above, so that a call that
+// reaches the other side's function of one name gives another output.
+let leastStep = 1 as Count
+
+let leastLift = 20 as Count
+
+let leastPad = 100 as Count
+
+let leastWeight = 1000 as Count
+
+let rightValueOffset = 10 as Count
+
+// ModuleEditKind is what the edit changes.
+export enum ModuleEditKind
+	// movedCall exchanges which side's tally each of relay's picked and other calls, so that each moves its call to the function of
+	// one name in the other module, and relay names both modules before and after.
+	movedCall
+	// loopedBody changes the body of one side's tally, which calls itself and no module copies.
+	loopedBody
+	// copiedBody changes the body of one side's lifted, a leaf that relay copies, and main with relay's function.
+	copiedBody
+	// constantValue changes one side's constant, which relay reads.
+	constantValue
+	// defaultValue changes the default of a parameter of one side's padded, which relay's call leaves out.
+	defaultValue
+end 'ModuleEditKind'
+
+export enum ModuleSide
+	left
+	right
+
+	// directory is the side's module.
+	export function directory() returns String
+		return match self 'side'
+			left gives "left"
+			right gives "right"
+		end 'side'
+	end 'directory'
+
+	// prefix is what the one-module twin puts before the name of a declaration of the side.
+	function prefix() returns String
+		return self.directory()
+	end 'prefix'
+
+	// title is the side as the middle of a name.
+	function title() returns String
+		return match self 'side'
+			left gives "Left"
+			right gives "Right"
+		end 'side'
+	end 'title'
+end 'ModuleSide'
+
+// ModuleForm is which of the two programs a text is for, which differ only in how they name a side's declaration and relay's.
+export enum ModuleForm
+	split
+	joined
+
+	// declared is the name that a declaration of side is written under.
+	function declared(side ModuleSide, stem String) returns String
+		return match self 'form'
+			split gives "edit{stem}"
+			joined gives "{side.prefix()}Edit{stem}"
+		end 'form'
+	end 'declared'
+
+	// named is how another module names that declaration.
+	function named(side ModuleSide, stem String) returns String
+		return match self 'form'
+			split gives "{side.directory()}.edit{stem}"
+			joined gives self.declared(side, stem: stem)
+		end 'form'
+	end 'named'
+
+	// relayed is how main names the function name of relay.
+	function relayed(name String) returns String
+		return match self 'form'
+			split gives "{relayDirectory}.{name}"
+			joined gives name.clone()
+		end 'form'
+	end 'relayed'
+end 'ModuleForm'
+
+// SideValues are the numbers in the declarations of one side.
+type SideValues
+	var step as Count
+	var lift as Count
+	var pad as Count
+	var weight as Count
+
+	static function drawn(mutates rng Rand, offset Count) returns SideValues
+		let step = drawnValue(rng, least: leastStep, offset: offset)
+		let lift = drawnValue(rng, least: leastLift, offset: offset)
+		let pad = drawnValue(rng, least: leastPad, offset: offset)
+		let weight = drawnValue(rng, least: leastWeight, offset: offset)
+		return SideValues{step: step, lift: lift, pad: pad, weight: weight}
+	end 'drawn'
+end 'SideValues'
+
+function drawnValue(mutates rng Rand, least Count, offset Count) returns Count
+	let start = try least + offset otherwise panic("fuzz: a value of a side past a word")
+	return rng.atLeast(start, extra: editDigits)
+end 'drawnValue'
+
+// ModuleEdit is the addition of one seed and the edit drawn for it.
+export type ModuleEdit
+	export var kind as ModuleEditKind
+	// side is the side whose declaration the edit changes, where it changes one.
+	export var side as ModuleSide
+	var leftValues as SideValues
+	var rightValues as SideValues
+	// change is what the edit adds to the number it changes.
+	var change as Count
+
+	export static function draw(seed Count) returns ModuleEdit
+		var rng = Rand.new((seed mod maxWord) + moduleEditSeedOffset)
+		let kind = try ModuleEditKind.allCases.get(rng.intn(ModuleEditKind.allCases.count())) otherwise panic("fuzz: a kind of edit past the last")
+		let side = try ModuleSide.allCases.get(rng.intn(ModuleSide.allCases.count())) otherwise panic("fuzz: a side past the last")
+		let leftValues = SideValues.drawn(rng, offset: 0)
+		let rightValues = SideValues.drawn(rng, offset: rightValueOffset)
+		let change = rng.atLeast(1, extra: editDigits)
+		return ModuleEdit{kind: kind, side: side, leftValues: leftValues, rightValues: rightValues, change: change}
+	end 'draw'
+
+	// added is the split program base with the addition as it is before the edit, or after it where edited: each side's
+	// declarations after what base's file of that side holds, and relay's file.
+	export function added(base GeneratedFileList, edited bool) returns GeneratedFileList
+		var files = GeneratedFileList.create(0)
+		var sidesMet = 0 as Count
+		for file in base 'files'
+			var text = file.text.clone()
+			for side in ModuleSide.allCases 'sides'
+				if file.path == modulePath(side.directory()) 'own'
+					text = "{text}\n{self.sideText(side, form: ModuleForm.split, edited: edited)}"
+					sidesMet = sidesMet + 1
+				end 'own'
+			end 'sides'
+			files.push(GeneratedFile.make(file.path.clone(), text: text))
+		end 'files'
+		if sidesMet != ModuleSide.allCases.count() then panic("fuzz: a program that takes an edit has one file of left and one of right")
+		files.push(GeneratedFile.make(modulePath(relayDirectory), text: self.relayText(ModuleForm.split, edited: edited)))
+		return files
+	end 'added'
+
+	// joinedText is the addition's declarations in the one-module twin.
+	export function joinedText(edited bool) returns String
+		var text = ""
+		for side in ModuleSide.allCases 'sides'
+			text = "{text}{self.sideText(side, form: ModuleForm.joined, edited: edited)}"
+		end 'sides'
+		return "{text}{self.relayText(ModuleForm.joined, edited: edited)}"
+	end 'joinedText'
+
+	// mainLine is the line of the body of main, the same before and after the edit, that prints what each function of relay gives.
+	export function mainLine(form ModuleForm) returns String
+		var line = "\tprint(\"edit"
+		for name in relayNames() 'names'
+			line = "{line} \{{form.relayed(name)}({editCallArgument})\}"
+		end 'names'
+		return "{line}\\n\")\n"
+	end 'mainLine'
+
+	// valuesOf are the numbers of side, before the edit or after it.
+	function valuesOf(side ModuleSide, edited bool) returns SideValues
+		var values = leftValues.clone() if side == ModuleSide.left else rightValues.clone()
+		if not edited or side != self.side then return values
+		match kind 'kind'
+			movedCall then break
+			loopedBody then values.step = self.changed(values.step)
+			copiedBody then values.lift = self.changed(values.lift)
+			constantValue then values.weight = self.changed(values.weight)
+			defaultValue then values.pad = self.changed(values.pad)
+		end 'kind'
+		return values
+	end 'valuesOf'
+
+	function changed(value Count) returns Count
+		return try value + change otherwise panic("fuzz: a changed value past a word")
+	end 'changed'
+
+	// sideText is the declarations of one side, under the names that both sides share in the split program.
+	function sideText(side ModuleSide, form ModuleForm, edited bool) returns String
+		let values = self.valuesOf(side, edited: edited)
+		let weight = form.declared(side, stem: "Weight")
+		let tally = form.declared(side, stem: "Tally")
+		let lifted = form.declared(side, stem: "Lifted")
+		let padded = form.declared(side, stem: "Padded")
+		let constant = "export let {weight} = {values.weight} as Count\n\n"
+		let looped = "export function {tally}(n Count) returns Count\n\tif n == 0 then return 0\n\treturn try {tally}(n - 1) + {values.step} otherwise panic(\"past a word\")\nend '{tally}'\n\n"
+		let leaf = "export function {lifted}(n Count) returns Count\n\treturn try n + {values.lift} otherwise panic(\"past a word\")\nend '{lifted}'\n\n"
+		let defaulted = "export function {padded}(n Count, by Count = {values.pad}) returns Count\n\treturn try n + by otherwise panic(\"past a word\")\nend '{padded}'\n\n"
+		return "{constant}{looped}{leaf}{defaulted}"
+	end 'sideText'
+
+	// relayText is relay's functions, in the order of relayNames.
+	function relayText(form ModuleForm, edited bool) returns String
+		let exchanged = edited and kind == ModuleEditKind.movedCall
+		let picked = ModuleSide.right if exchanged else ModuleSide.left
+		let other = ModuleSide.left if exchanged else ModuleSide.right
+		var values = StringList.create(0)
+		values.push("{form.named(picked, stem: "Tally")}(n)")
+		values.push("{form.named(other, stem: "Tally")}(n)")
+		for side in ModuleSide.allCases 'sides'
+			values.push("{form.named(side, stem: "Lifted")}(n)")
+			values.push("{form.named(side, stem: "Padded")}(n)")
+			values.push("try n + {form.named(side, stem: "Weight")} otherwise panic(\"past a word\")")
+		end 'sides'
+		let names = relayNames()
+		if values.count() != names.count() then panic("fuzz: relay has a name for each of its functions")
+		var text = ""
+		for (i, name) in names.enumerated() 'functions'
+			let value = try values.get(i) otherwise panic("fuzz: relay has a value for each of its names")
+			text = "{text}export function {name}(n Count) returns Count\n\treturn {value}\nend '{name}'\n\n"
+		end 'functions'
+		return text
+	end 'relayText'
+end 'ModuleEdit'
+
+// relayNames are the functions of relay: picked and other, each a thin call of one side's tally, then for each side those that
+// call its lifted and its padded and that read its constant.
+function relayNames() returns StringList
+	var names = StringList.create(0)
+	names.push("relayPicked")
+	names.push("relayOther")
+	for side in ModuleSide.allCases 'sides'
+		names.push("relay{side.title()}Lifted")
+		names.push("relay{side.title()}Padded")
+		names.push("relay{side.title()}Weighed")
+	end 'sides'
+	return names
+end 'relayNames'
+
+// modulePath is the path of the one file of the module of the directory.
+function modulePath(directory String) returns String
+	return "{directory}/{directory}.maxon"
+end 'modulePath'

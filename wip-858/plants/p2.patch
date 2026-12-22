@@ -1,0 +1,126 @@
+diff --git a/maxon-bin/ast/types.maxon b/maxon-bin/ast/types.maxon
+index e79820a10..5dc0505e1 100644
+--- a/maxon-bin/ast/types.maxon
++++ b/maxon-bin/ast/types.maxon
+@@ -4389,8 +4389,8 @@ end 'stubBehaviour'
+ // method meets: it takes what method takes, as method does, and puts the value of the type from that method gives in a value
+ // of heldAt, with the table named heldTable, whose methods are heldMethods, which it gives. Its name tells it apart by the
+ // table it boxes with.
+-export function widenStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, method FuncID, owner TypeID, from TypeID, heldAt TypeID, heldTable String, heldMethods FuncIDList) returns FuncID
+-	let stub = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: method, owner: owner, does: "widened by {heldTable}")
++export function widenStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, module diag.ModuleID, method FuncID, owner TypeID, from TypeID, heldAt TypeID, heldTable String, heldMethods FuncIDList) returns FuncID
++	let stub = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, module: module, method: method, owner: owner, does: "widened by {heldTable}")
+ 	ft.openEntry(stub).widenedFrom = from
+ 	ft.openEntry(stub).widenedTable = heldTable.clone()
+ 	ft.openEntry(stub).widenedMethods = heldMethods.clone()
+@@ -4400,8 +4400,8 @@ end 'widenStub'
+ 
+ // loadStub is the function that a table calls for a requirement that gives a value where method, which meets it, lends
+ // its place by address: it takes what method takes, as method does, and gives the value in that place as a borrow.
+-export function loadStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, method FuncID, owner TypeID) returns FuncID
+-	let stub = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: method, owner: owner, does: "lent by value")
++export function loadStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, module diag.ModuleID, method FuncID, owner TypeID) returns FuncID
++	let stub = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, module: module, method: method, owner: owner, does: "lent by value")
+ 	ft.openEntry(stub).result = ResultConv.resultBorrowed
+ 	return stub
+ end 'loadStub'
+@@ -4410,10 +4410,10 @@ end 'loadStub'
+ // parameters at byteParams a place one byte wide that a method lends (ir.lentInByte): it is given the address of the byte,
+ // gives f a word that holds it, and stores the word's byte back once f returns or throws. The word lies in the
+ // coroutine's own frame, so it lives while the coroutine is suspended, and a coroutine cancelled before it starts writes nothing.
+-export function byteStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, f FuncID, byteParams ParamIndexList) returns FuncID
++export function byteStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, module diag.ModuleID, f FuncID, byteParams ParamIndexList) returns FuncID
+ 	let takesCount = funcEntry(ft, funcReads: funcReads, f: f).facts.takesCount
+ 	let owner = funcEntry(ft, funcReads: funcReads, f: f).ownerTy
+-	let stub = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: f, owner: owner, does: "given the bytes {byteParams.joined(separator: ",")}")
++	let stub = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, module: module, method: f, owner: owner, does: "given the bytes {byteParams.joined(separator: ",")}")
+ 	ft.openEntry(stub).byteParams = byteParams.clone()
+ 	ft.openEntry(stub).facts.takesCount = takesCount
+ 	return stub
+@@ -4424,7 +4424,7 @@ end 'byteStub'
+ // the slot of the module whose stage asks for it, as an instance is. Every module that needs it makes it and the link keeps one
+ // definition of its name, so the name says all that tells two stubs apart and nothing of who makes it: method's whole link name,
+ // since extensions of two modules may each give one type a method of one name, and method's module as the stub's.
+-function adapterStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, method FuncID, owner TypeID, does String) returns FuncID
++function adapterStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, module diag.ModuleID, method FuncID, owner TypeID, does String) returns FuncID
+ 	let key = "adapt;{method};{owner};{does}"
+ 	var slot as Count
+ 	if ft.instCache.find(key, slot: slot) then return ft.instCache.valueAt(slot)
+@@ -4434,7 +4434,7 @@ function adapterStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutate
+ 		generics = cloneTypeArgs(funcEntry(ft, funcReads: funcReads, f: m.genericOrigin).generics)
+ 	end 'instance'
+ 	let name = "{funcLinkNameIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: method)} {does}"
+-	var stub = FuncEntry.make(name, visibility: "export", module: m.module, nodeID: 0 as NodeID)
++	var stub = FuncEntry.make(name, visibility: "export", module: module, nodeID: 0 as NodeID)
+ 	stub.hasReceiver = m.hasReceiver
+ 	stub.selfConv = m.selfConv
+ 	stub.ownerTy = owner
+diff --git a/maxon-bin/ir/async.maxon b/maxon-bin/ir/async.maxon
+index 5c2ee91e2..8599a6c44 100644
+--- a/maxon-bin/ir/async.maxon
++++ b/maxon-bin/ir/async.maxon
+@@ -23,7 +23,7 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
+ 	end 'owned'
+ 	let bytes = lentByteParams(p, ms: ms, module: l.module, info: c.info, bindParams: l.bindParams, bindArgs: l.bindArgs)
+ 	let called = callee(l, p: p, ms: ms, node: node, info: c.info, receiver: 0 as ast.NodeID)
+-	let started = startedFunction(p, ms: ms, target: called, bytes: bytes)
++	let started = startedFunction(p, ms: ms, module: l.module, target: called, bytes: bytes)
+ 	let target = checkedCallee(l, p: p, ms: ms, target: started)
+ 	let mark = l.pending.count()
+ 	let base = l.args.count()
+@@ -93,9 +93,9 @@ end 'lentByteParams'
+ 
+ // startedFunction is the function that the coroutine of an async call of target runs: target, or its stub for the
+ // parameters bytes that it is given a byte's address for.
+-function startedFunction(p ast.Project, mutates ms ast.ModuleState, target ast.FuncID, bytes ast.ParamIndexList) returns ast.FuncID
++function startedFunction(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, target ast.FuncID, bytes ast.ParamIndexList) returns ast.FuncID
+ 	if bytes.count() == 0 then return target
+-	return ast.byteStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, f: target, byteParams: bytes)
++	return ast.byteStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: module, f: target, byteParams: bytes)
+ end 'startedFunction'
+ 
+ // ownsArrayOfView is whether the argument at index of an async call is an array that its coroutine owns and that its let
+diff --git a/maxon-bin/ir/instances.maxon b/maxon-bin/ir/instances.maxon
+index 06044f469..eb47902ae 100644
+--- a/maxon-bin/ir/instances.maxon
++++ b/maxon-bin/ir/instances.maxon
+@@ -506,7 +506,7 @@ function noteByteStub(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
+ 	if bytes.count() == 0 then return true
+ 	let target = resolveCall(p, ms: ms, module: module, node: call, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
+ 	if not target.isSome() then return false
+-	let started = startedFunction(p, ms: ms, target: target.unwrap(), bytes: bytes)
++	let started = startedFunction(p, ms: ms, module: module, target: target.unwrap(), bytes: bytes)
+ 	return noteFound(p, ms: ms, module: module, site: call, target: started, found: found, errs: errs)
+ end 'noteByteStub'
+ 
+diff --git a/maxon-bin/ir/interfaces.maxon b/maxon-bin/ir/interfaces.maxon
+index 0d0825448..5681cfe74 100644
+--- a/maxon-bin/ir/interfaces.maxon
++++ b/maxon-bin/ir/interfaces.maxon
+@@ -164,7 +164,7 @@ function witnessTableHolding(p ast.Project, mutates ms ast.ModuleState, module d
+ 		let given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).retTy
+ 		let asked = lendsByAddressIn(p, ms: ms, f: reqs.get(i).sig)
+ 		if lendsAsAddress(p, ms: ms, target: method, t: given) 'address'
+-			if not asked then method = ast.loadStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, method: method, owner: concrete)
++			if not asked then method = ast.loadStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: module, method: method, owner: concrete)
+ 		end 'address' else if asked and not ast.isTupleType(ms.types, reads: p.types, t: given) 'value'
+ 			panic("lower: '{name}' gives a value where its requirement lends a place to be changed (check.meetsResult)")
+ 		end 'value'
+@@ -172,7 +172,7 @@ function witnessTableHolding(p ast.Project, mutates ms ast.ModuleState, module d
+ 	end 'methods'
+ 	var head = "{tableWord} {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: boxedTy)} as {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: wanted)} by {ast.moduleLinkPath(p, modID: conformance)}{ast.carriedSuffix(p, tt: ms.types, reads: p.types, ws: witness)}"
+ 	if widened.isSome() then head = "{head} {widenedWord}"
+-	let made = WitnessTable.make(held.linkName(head, parts: parts), concrete: boxedTy, iface: wanted, methods: methods)
++	let made = WitnessTable.make(head.clone(), concrete: boxedTy, iface: wanted, methods: methods)
+ 	return Option.some(HeldTable.make(made, head: head, parts: parts))
+ end 'witnessTableHolding'
+ 
+@@ -254,7 +254,7 @@ function widenedMethod(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
+ 	let given = held.applied(p, ms: ms, t: from)
+ 	let result = held.applied(p, ms: ms, t: heldAt)
+ 	let boxes = table.itemAt(held.made, at: at).table.clone()
+-	return Option.some(ast.widenStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, method: method, owner: concrete, from: given, heldAt: result, heldTable: boxes.symbol, heldMethods: boxes.methods))
++	return Option.some(ast.widenStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: module, method: method, owner: concrete, from: given, heldAt: result, heldTable: boxes.symbol, heldMethods: boxes.methods))
+ end 'widenedMethod'
+ 
+ // widenedTable is the table that the widening stub stub boxes its function's result with.
