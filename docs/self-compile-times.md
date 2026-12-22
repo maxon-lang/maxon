@@ -1251,6 +1251,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 17:26:39 | d9da7852 | Generic code widens a value by its caller's conformance, and a table's name says which part each table is of | 344038 | 5718 | 6591 | 6530 | 15327012 | 1395.4 | 1457.0 | eric-pc x64-windows | C2 +6.3% since 313895cd, Cached +16.6% since 42bc844c, Lint +2.3% since b297a20e | 4161 | 89738 | 0.8 | 0.8 | 0.6 | 15468 | — |
 | 2026-12-22 17:26:39 | 7f569fe5 | A type parameter is held at an interface that its bound names, and a frozen value by the conformances of its contents | 344115 | 5745 | 6615 | 6506 | 15328996 | 1390.8 | 1449.5 | eric-pc x64-windows | C2 +5.9% since 313895cd, Cached +17.9% since 42bc844c | 4206 | 89738 | 0.6 | 0.9 | 0.5 | 15360 | — |
 | 2026-12-22 17:26:39 | 49b493e0 | A panic on arm64 lists its whole stack, and the spec cases of a socket's trace and deadline hold on macOS | 344115 | 5738 | 6679 | 6640 | 15329124 | 1392.9 | 1455.5 | eric-pc x64-windows | busy machine | 4224 | 89753 | 7.9 | 1.7 | 1.5 | 16174 | — |
+| 2026-12-22 17:32:22 | f17dd96f | A typealias of a generic type is named through an alias of an instance, of any kind (#811) | 344196 | 5707 | 6571 | 6536 | 15332772 | 1393.8 | 1456.8 | eric-pc x64-windows | C2 +6.3% since 313895cd, Cached +17.3% since 42bc844c, Lint +2.4% | 4186 | 89753 | 1.1 | 0.7 | 0.7 | 15484 | — |
 
 ## Accepted rises
 
@@ -1674,6 +1675,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 17:26:39 | d9da7852 | eric-pc x64-windows | 6 | 76920274 | 10834.3 | 12468 | 1157.3 | 2.023 | 2.16 | 1.86 | — | 56684732 | 2.029 |
 | 2026-12-22 17:26:39 | 7f569fe5 | eric-pc x64-windows | 6 | 76929811 | 10834.6 | 12437 | 1157.9 | 2.023 | 2.22 | 1.87 | — | 56694269 | 2.029 |
 | 2026-12-22 17:26:39 | 49b493e0 | eric-pc x64-windows | 6 | 76932747 | 10834.8 | 13375 | 1156.2 | 2.023 | 1.89 | 1.83 | — | 56694269 | 2.029 |
+| 2026-12-22 17:32:22 | f17dd96f | eric-pc x64-windows | 6 | 76932747 | 10834.8 | 12546 | 1154.5 | 2.023 | 2.04 | 1.84 | — | 56694269 | 2.029 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
