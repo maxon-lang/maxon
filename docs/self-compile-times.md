@@ -1139,6 +1139,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 | 9b5c77b2 | What a function value's call gives borrows the function value (#826) | 319895 | 5944 | 6375 | 6173 | 14119908 | 1287.6 | 1343.3 | eric-pc x64-windows |  | 3841 | 88713 | 2.1 | 1.3 | 1.1 | 14439 | — |
 | 2026-12-22 | ba1541c9 | Read a block closed by a bare `end` to its end, and list a string's interpolations among its node's children | 320212 | 5632 | 6264 | 6229 | 14136612 | 1282.6 | 1340.0 | eric-pc x64-windows |  | 3792 | 88713 | 3.0 | 1.0 | 0.7 | 14129 | — |
 | 2026-12-22 | 37dbede8 | The form of a lend belongs to the method that lends | 320379 | 6231 | 6307 | 6461 | 14144228 | 1304.8 | 1360.0 | eric-pc x64-windows |  | 3787 | 88908 | 2.0 | 0.8 | 1.6 | 14123 | — |
+| 2026-12-22 | a26e1d55 | A rename reaches every place that writes the name, and an edit keeps the modules that use an array | 321063 | 6503 | 7011 | 6363 | 14173220 | 1294.6 | 1350.5 | eric-pc x64-windows | busy machine | 3777 | 88919 | 11.6 | 1.2 | 1.0 | 14510 | — |
 
 ## Growth with the size of a program
 
@@ -1435,6 +1436,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 | 9b5c77b2 | eric-pc x64-windows | 6 | 71487702 | 10418.2 | 12953 | 1124.6 | 2.025 | 2.17 | 1.88 | — | 52637578 | 2.031 |
 | 2026-12-22 | ba1541c9 | eric-pc x64-windows | 6 | 71856809 | 10483.2 | 12390 | 1138.2 | 2.025 | 2.08 | 1.83 | — | 52679708 | 2.031 |
 | 2026-12-22 | 37dbede8 | eric-pc x64-windows | 6 | 71875094 | 10484.3 | 12812 | 1137.8 | 2.025 | 1.99 | 1.82 | — | 52679966 | 2.031 |
+| 2026-12-22 | a26e1d55 | eric-pc x64-windows | 6 | 71875171 | 10484.3 | 14046 | 1137.3 | 2.025 | 2.38 | 1.91 | — | 52680043 | 2.031 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
