@@ -1,0 +1,271 @@
+// No other argument of a call takes or changes a place that the argument of a lazy parameter reads, whatever the callee does
+// with it: not in a call nested in it, a branch, an arm, a fallback, a text, an operand or a closure, nor through a lend or
+// the receiver, a part of what is read or the whole that holds it.
+// unsupported-targets: wasm32-wasi
+typealias Count = int(0 to 1000)
+
+typealias Names = Array with String
+
+typealias Reader = function() returns Count
+
+typealias Doer = function() returns Count mutates captures
+
+union Missed implements Error
+	missed
+end 'Missed'
+
+type Rec
+	export var names as Names
+	export var other as Names
+	export var hits as Count
+
+	static function make() returns Self
+		return Self{names: made(), other: made(), hits: 1}
+	end 'make'
+
+	function hit(mutates self) returns Count
+		hits = 2
+		return 2
+	end 'hit'
+
+	function next(mutates self) returns borrowed Names
+		hits = 3
+		return self.names
+	end 'next'
+
+	function lent() returns borrowed Names
+		return self.names
+	end 'lent'
+
+	function ofSelf(mutates self) returns Count
+		return both(hits, y: hit())
+	end 'ofSelf'
+end 'Rec'
+
+extension Array
+	function show(lazy x Count) returns Count
+		return x
+	end 'show'
+end 'Array'
+
+function made() returns Names
+	return ["a{1}", "b{2}"]
+end 'made'
+
+function size(xs Names) returns Count
+	return try xs.count() as Count otherwise 0
+end 'size'
+
+function eat(consumes x T) uses T returns Count where T implements Droppable
+	return 1
+end 'eat'
+
+function grow(mutates xs Names) returns Count
+	xs.push("c{3}")
+	return 1
+end 'grow'
+
+function both(lazy x Count, y Count) returns Count
+	return try x + y otherwise 0
+end 'both'
+
+function skips(lazy x Count, y Count) returns Count
+	return y
+end 'skips'
+
+function after(y Count, lazy x Count) returns Count
+	return try x + y otherwise 0
+end 'after'
+
+function may(x Count, fail bool) returns Count throws Missed
+	if fail then throw Missed.missed
+	return x
+end 'may'
+
+function asking(f Reader) returns Count
+	return f()
+end 'asking'
+
+function lentOf(x T) uses T returns borrowed T
+	return x
+end 'lentOf'
+
+function doing(mutates f Doer) returns Count
+	return f()
+end 'doing'
+
+function nested() returns Count
+	let a = made()
+	return both(size(a), y: eat(a))
+end 'nested'
+
+function deeper() returns Count
+	let a = made()
+	return both(size(a), y: both(1, y: eat(a)))
+end 'deeper'
+
+function unread() returns Count
+	let a = made()
+	return skips(size(a), y: eat(a))
+end 'unread'
+
+function branch(c bool) returns Count
+	let a = made()
+	return both(size(a), y: eat(a) if c else 1)
+end 'branch'
+
+function arm(c bool) returns Count
+	let a = made()
+	return both(size(a), y: match c 'c'
+		true gives eat(a)
+		false gives 2
+	end 'c')
+end 'arm'
+
+function fallback(c bool) returns Count
+	let a = made()
+	return both(size(a), y: try may(1, fail: c) otherwise eat(a))
+end 'fallback'
+
+function covered(c bool) returns Count
+	let a = made()
+	return both(size(a), y: try may(eat(a), fail: c) otherwise 2)
+end 'covered'
+
+function text() returns Count
+	let a = made()
+	return both(size(a), y: size(["{eat(a)}"]))
+end 'text'
+
+function operand() returns Count
+	let a = made()
+	return both(size(a), y: 2 if eat(a) + 1 > 1 else 1)
+end 'operand'
+
+function closure() returns Count
+	let a = made()
+	return both(size(a), y: asking(function() gives size(a)))
+end 'closure'
+
+function awaited() returns Count
+	let a = made()
+	return both(size(a), y: await async eat(a))
+end 'awaited'
+
+function passedOn() returns Count
+	let a = made()
+	return both(both(size(a), y: 1), y: eat(a))
+end 'passedOn'
+
+function throughALet() returns Count
+	let a = made()
+	let b = lentOf(a)
+	return both(size(b), y: eat(a))
+end 'throughALet'
+
+function wholeOfAPart() returns Count
+	let t = (made(), 2)
+	return both(size(t.0), y: eat(t))
+end 'wholeOfAPart'
+
+function partOfAWhole() returns Count
+	let t = (made(), 2)
+	return both(eat(t.clone()), y: eat(t.0))
+end 'partOfAWhole'
+
+function changed() returns Count
+	var a = made()
+	return both(size(a), y: grow(a))
+end 'changed'
+
+function changedBefore() returns Count
+	var a = made()
+	return after(grow(a), x: size(a))
+end 'changedBefore'
+
+function exchanged() returns Count
+	var a = made()
+	return both(size(a), y: size(exchange(a, value: made())))
+end 'exchanged'
+
+function changedByAClosure() returns Count
+	var a = made()
+	return both(size(a), y: doing(function() gives grow(a)))
+end 'changedByAClosure'
+
+function changedThroughALend() returns Count
+	var r = Rec.make()
+	return both(size(r.names), y: grow(r.lent()))
+end 'changedThroughALend'
+
+function receiver() returns Count
+	var r = Rec.make()
+	return r.next().show(r.hits)
+end 'receiver'
+
+function readThroughAFunctionValue(mutates r Rec) returns Count
+	let f = function() gives size(r.names)
+	return both(f(), y: grow(r.names))
+end 'readThroughAFunctionValue'
+
+function calledTwice(mutates f Doer) returns Count
+	return both(f(), y: f())
+end 'calledTwice'
+
+function main() returns ExitCode
+	var r = Rec.make()
+	var a = made()
+	print("nested {nested()}\n")
+	print("deeper {deeper()}\n")
+	print("unread {unread()}\n")
+	print("branch {branch(true)}\n")
+	print("branch {branch(false)}\n")
+	print("arm {arm(true)}\n")
+	print("arm {arm(false)}\n")
+	print("fallback {fallback(true)}\n")
+	print("fallback {fallback(false)}\n")
+	print("covered {covered(true)}\n")
+	print("covered {covered(false)}\n")
+	print("text {text()}\n")
+	print("operand {operand()}\n")
+	print("closure {closure()}\n")
+	print("awaited {awaited()}\n")
+	print("passedOn {passedOn()}\n")
+	print("throughALet {throughALet()}\n")
+	print("wholeOfAPart {wholeOfAPart()}\n")
+	print("partOfAWhole {partOfAWhole()}\n")
+	print("changed {changed()}\n")
+	print("changedBefore {changedBefore()}\n")
+	print("exchanged {exchanged()}\n")
+	print("changedByAClosure {changedByAClosure()}\n")
+	print("changedThroughALend {changedThroughALend()}\n")
+	print("receiver {receiver()}\n")
+	print("readThroughAFunctionValue {readThroughAFunctionValue(r)}\n")
+	print("calledTwice {calledTwice(function() gives grow(a))}\n")
+	return 0
+end 'main'
+
+// expect-error: E3983 at 41:24
+// expect-error: E3983 at 99:30
+// expect-error: E3983 at 104:41
+// expect-error: E3983 at 109:31
+// expect-error: E3983 at 114:30
+// expect-error: E3983 at 120:18
+// expect-error: E3983 at 127:60
+// expect-error: E3983 at 132:38
+// expect-error: E3983 at 137:38
+// expect-error: E3983 at 142:35
+// expect-error: E3983 at 147:55
+// expect-error: E3983 at 152:42
+// expect-error: E3983 at 157:42
+// expect-error: E3983 at 163:30
+// expect-error: E3983 at 168:32
+// expect-error: E3983 at 173:39
+// expect-error: E3983 at 178:31
+// expect-error: E3983 at 183:20
+// expect-error: E3983 at 188:40
+// expect-error: E3983 at 193:54
+// expect-error: E3983 at 198:39
+// expect-error: E3983 at 203:9
+// expect-error: E3983 at 208:29
+// expect-error: E3983 at 212:22

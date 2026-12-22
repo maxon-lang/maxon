@@ -15,6 +15,12 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- An argument of a call, or its receiver, that takes or changes what the argument of a `lazy` parameter of the same call reads
+  is `E3983` however deep it does so: in a call nested in it (`log.debug("{names.count()}", attrs: attrsOf(names))` with a
+  `consumes` or `mutates` parameter), a branch, a fallback, an interpolation or a closure that is called there. So is a change
+  of what a `let` that the lazy argument reads was lent from. 0.6.0 compiled these programs, and the lazy argument read what
+  was moved or freed, or the value after the change.
+  Fix: bind the lazy argument's value with `let` before the call, and pass the name.
 - An `async` call that passes a `let` parameter a view that a call lends (`async look(shelf.view())`) lends the coroutine
   what the view comes from, the receiver or the argument that holds it, as well as what it borrows: changing it before the
   await is `E3943`. Such a program compiled, and its coroutine read whatever view was there by the time it read.

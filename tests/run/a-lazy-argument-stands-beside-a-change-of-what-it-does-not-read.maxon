@@ -1,0 +1,218 @@
+// An argument may take or change a place beside a lazy one that does not read it: another value, a copy, a part that does
+// not overlap what is read, or on a path that leaves before the call. A constant that both use is copied where it is taken.
+typealias Count = int(0 to 1000)
+
+typealias Names = Array with String
+
+typealias Reader = function() returns Count
+
+typealias Doer = function() returns Count mutates captures
+
+union Missed implements Error
+	missed
+end 'Missed'
+
+type Rec
+	export var names as Names
+	export var other as Names
+	export var hits as Count
+
+	static function make() returns Self
+		return Self{names: made(), other: made(), hits: 1}
+	end 'make'
+
+	function hit(mutates self) returns Count
+		hits = 2
+		return 2
+	end 'hit'
+
+	function next(mutates self) returns borrowed Names
+		hits = 3
+		return self.names
+	end 'next'
+
+	function lent() returns borrowed Names
+		return self.names
+	end 'lent'
+
+	function siblingOfSelf(mutates self) returns Count
+		return both(size(names), y: grow(other))
+	end 'siblingOfSelf'
+end 'Rec'
+
+extension Array
+	function show(lazy x Count) returns Count
+		return x
+	end 'show'
+end 'Array'
+
+function made() returns Names
+	return ["a{1}", "b{2}"]
+end 'made'
+
+function size(xs Names) returns Count
+	return try xs.count() as Count otherwise 0
+end 'size'
+
+function eat(consumes x T) uses T returns Count where T implements Droppable
+	return 1
+end 'eat'
+
+function grow(mutates xs Names) returns Count
+	xs.push("c{3}")
+	return 1
+end 'grow'
+
+function both(lazy x Count, y Count) returns Count
+	return try x + y otherwise 0
+end 'both'
+
+function skips(lazy x Count, y Count) returns Count
+	return y
+end 'skips'
+
+function after(y Count, lazy x Count) returns Count
+	return try x + y otherwise 0
+end 'after'
+
+function may(x Count, fail bool) returns Count throws Missed
+	if fail then throw Missed.missed
+	return x
+end 'may'
+
+function asking(f Reader) returns Count
+	return f()
+end 'asking'
+
+function lentOf(x T) uses T returns borrowed T
+	return x
+end 'lentOf'
+
+function beside(lazy x Count, mutates xs Names) returns Count
+	xs.push("d{4}")
+	return try x + size(xs) otherwise 0
+end 'beside'
+
+function another() returns Count
+	let a = made()
+	let b = made()
+	return both(size(a), y: eat(b))
+end 'another'
+
+function copied() returns Count
+	let a = made()
+	return both(size(a), y: eat(a.clone()))
+end 'copied'
+
+function boundBefore() returns Count
+	let a = made()
+	let n = size(a)
+	return both(n, y: eat(a))
+end 'boundBefore'
+
+function takenAfter() returns Count
+	let a = made()
+	let n = both(size(a), y: 1)
+	return try n + eat(a) otherwise 0
+end 'takenAfter'
+
+function siblingTaken() returns Count
+	let t = (made(), made())
+	return both(size(t.0), y: eat(t.1))
+end 'siblingTaken'
+
+function siblingChanged() returns Count
+	var r = Rec.make()
+	return both(size(r.names), y: grow(r.other))
+end 'siblingChanged'
+
+function siblingPassed() returns Count
+	var r = Rec.make()
+	return beside(size(r.names), xs: r.other)
+end 'siblingPassed'
+
+function leaves(c bool) returns Count
+	let a = made()
+	return both(size(a), y: try may(1, fail: c) otherwise return eat(a))
+end 'leaves'
+
+function leavesAfterAChange(c bool) returns Count
+	var a = made()
+	return both(size(a), y: try may(1, fail: c) otherwise return grow(a))
+end 'leavesAfterAChange'
+
+function neverRuns() returns Count
+	let a = made()
+	match a.count() 'all'
+		2 then return 7
+		default then return 8
+	end 'all'
+	return both(size(a), y: eat(a))
+end 'neverRuns'
+
+function constant() returns Count
+	let a = [3, 1]
+	return both(eat(a), y: eat(a))
+end 'constant'
+
+function ofTheInnerCall() returns Count
+	let a = made()
+	let b = made()
+	return both(size(a), y: both(size(b), y: 1))
+end 'ofTheInnerCall'
+
+function readsNothing() returns Count
+	let a = made()
+	return both(1, y: eat(a))
+end 'readsNothing'
+
+function inALoop() returns Count
+	var a = made()
+	var n = 0 as Count
+	for _ in 0 upto 2 'each'
+		n = both(size(a), y: size(a))
+		a = made()
+		_ = grow(a)
+	end 'each'
+	return n
+end 'inALoop'
+
+function main() returns ExitCode
+	print("another {another()}\n")
+	print("copied {copied()}\n")
+	print("boundBefore {boundBefore()}\n")
+	print("takenAfter {takenAfter()}\n")
+	print("siblingTaken {siblingTaken()}\n")
+	print("siblingChanged {siblingChanged()}\n")
+	print("siblingPassed {siblingPassed()}\n")
+	print("leaves {leaves(true)}\n")
+	print("leaves {leaves(false)}\n")
+	print("leavesAfterAChange {leavesAfterAChange(true)}\n")
+	print("leavesAfterAChange {leavesAfterAChange(false)}\n")
+	print("neverRuns {neverRuns()}\n")
+	print("constant {constant()}\n")
+	print("ofTheInnerCall {ofTheInnerCall()}\n")
+	print("readsNothing {readsNothing()}\n")
+	print("inALoop {inALoop()}\n")
+	var r = Rec.make()
+	print("siblingOfSelf {r.siblingOfSelf()}\n")
+	return 0
+end 'main'
+
+//> another 3
+//> copied 3
+//> boundBefore 3
+//> takenAfter 4
+//> siblingTaken 3
+//> siblingChanged 3
+//> siblingPassed 5
+//> leaves 1
+//> leaves 3
+//> leavesAfterAChange 1
+//> leavesAfterAChange 3
+//> neverRuns 7
+//> constant 2
+//> ofTheInnerCall 5
+//> readsNothing 2
+//> inALoop 6
+//> siblingOfSelf 3

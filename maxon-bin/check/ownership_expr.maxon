@@ -308,7 +308,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	let released = releaseHolder(o, p: p, root: path.root, site: site, dest: dest, s: out)
 	var copied = 0 as ast.NodeID
 	if copiesAtMove(dest.kind) and canCopy(o, p: p, ms: ms, t: t) then copied = e
-	let moved = withFact(released, fact: OwnFact.movedAt(path.root, site: site, e: copied, dest: dest))
+	let moved = withFact(withChanges(o, s: released), fact: OwnFact.movedAt(path.root, site: site, e: copied, dest: dest))
 	// A move outside every call's arguments leaves the lets that held the value stale at once: what reads one later in the
 	// statement, a payload of a match on the value among it, reads what moved.
 	if o.arguing == 0 then return applyStale(o, p: p, ms: ms, mark: 0 as Count, args: ast.NodeIDList.create(0), s: moved)
@@ -977,18 +977,27 @@ end 'requireNotProjected'
 // path holds in place. Where path goes through the variable of a for that lends an element, what the loop's body holds, and
 // each let whenever it was bound, is asked about the element's place too.
 function requireNotProjectedBy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, byChange bool, ofPart bool = false)
-	if refusedByHeld(o, p: p, ms: ms, path: path, since: 0, site: site, byChange: byChange, ofPart: ofPart) then return
+	if refusedByAnyHeld(o, p: p, ms: ms, path: path, site: site, byChange: byChange, ofPart: ofPart) or o.lazyCalls == 0 or o.lazyArgs > 0 then return
+	// Every change and take of a place comes by here, so the lazy arguments of the calls around it are held to it.
+	o.changes.push(OwnChange.make(lentPlace(o, path: path), site: site, takes: not byChange, number: o.changesMet))
+	o.changesMet = table.successor(o.changesMet)
+end 'requireNotProjectedBy'
+
+// refusedByAnyHeld is refusedByHeld for path and for each element that a for lends it from, and is whether it refused one.
+function refusedByAnyHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, byChange bool, ofPart bool) returns bool
+	if refusedByHeld(o, p: p, ms: ms, path: path, since: 0, site: site, byChange: byChange, ofPart: ofPart) then return true
 	var place = path.clone()
 	var rounds = o.lenders.count()
 	while rounds > 0 'lenders'
 		rounds = rounds - 1
 		let found = lenderOf(o, local: place.root)
-		if not found.isSome() then return
+		if not found.isSome() then return false
 		let lender = found.unwrap()
 		place = throughElement(lender.collection, path: place)
-		if refusedByHeld(o, p: p, ms: ms, path: place, since: lender.since, site: site, byChange: byChange, ofPart: ofPart) then return
+		if refusedByHeld(o, p: p, ms: ms, path: place, since: lender.since, site: site, byChange: byChange, ofPart: ofPart) then return true
 	end 'lenders'
-end 'requireNotProjectedBy'
+	return false
+end 'refusedByAnyHeld'
 
 // refusedByHeld is requireNotProjectedBy for the places held from since on and those that a let holds, and is whether it
 // refused one.
@@ -1347,7 +1356,7 @@ function eval(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e 
 	let mark = o.inFlight.count()
 	let out = visitExprOwn(o, p: p, ms: ms, e: e, s: s)
 	land(o, mark: mark)
-	return out
+	return withChanges(o, s: out)
 end 'eval'
 
 function visitExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
@@ -1367,7 +1376,7 @@ function visitKindOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		return s
 	end 'literal'
 	if k == ast.NodeKind.selfExpr 'self'
-		if o.lazyArgs > 0 then o.lazyReads.push(selfLocalOf(o, p: p, ms: ms))
+		if o.lazyArgs > 0 then noteLazyRead(o, path: AccessPath.at(selfLocalOf(o, p: p, ms: ms)))
 		return readSelf(o, p: p, ms: ms, node: e, s: s)
 	end 'self'
 	if k == ast.NodeKind.strLit then return strLitOwn(o, p: p, ms: ms, e: e, s: s)
@@ -1485,7 +1494,7 @@ function nameExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	end 'refit'
 	if kind == ast.NameKind.nameLocal 'local'
 		let local = ownName(o, node: e).local
-		if o.lazyArgs > 0 then o.lazyReads.push(local)
+		if o.lazyArgs > 0 then noteLazyRead(o, path: AccessPath.at(local))
 		requireNotMutablyHeld(o, p: p, local: local, site: site)
 		requireUnlent(o, p: p, ms: ms, root: local, site: site, s: s, reading: true)
 		if o.c.typing.localAt(local as Count).isLazy then return lazyRead(o, p: p, ms: ms, node: e, l: local, site: site, s: s)
@@ -1493,7 +1502,7 @@ function nameExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	end 'local'
 	if kind == ast.NameKind.nameSelfField or kind == ast.NameKind.namePromiseHandle 'receiver'
 		let holder = fieldHolderOf(o, p: p, ms: ms, name: ownName(o, node: e))
-		if o.lazyArgs > 0 then o.lazyReads.push(holder)
+		if o.lazyArgs > 0 then noteLazyRead(o, path: pathOf(o, p: p, ms: ms, e: e) if kind == ast.NameKind.nameSelfField else AccessPath.at(holder))
 		requireNotMutablyHeld(o, p: p, local: holder, site: site)
 		if o.partials > 0 and kind == ast.NameKind.nameSelfField and readPart(o, p: p, ms: ms, e: e, s: s) then return s
 		return readRoot(o, p: p, ms: ms, node: e, l: holder, site: site, s: s)
@@ -1666,7 +1675,9 @@ end 'borrowNestedConstants'
 // says the callee can fail there.
 function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID, fails bool, consumes s OwnState) returns OwnState
 	var exclusive = receiver != 0 and ast.excludesOtherAccess(call.selfConv)
+	var lazy = false
 	for i in 0 upto call.paramSpecs.count() 'specs'
+		lazy = lazy or call.paramSpecAt(i).has(ast.ParamFlag.lazy)
 		exclusive = exclusive or ast.excludesOtherAccess(call.paramSpecs.get(i).conv) or ms.tree().kindOf(call.orderedAt(i)) == ast.NodeKind.closureExpr
 	end 'specs'
 	if exclusive and not ast.intrinsicMayOverlap(call.intrinsic) 'exclusive'
@@ -1676,6 +1687,8 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	let arguments = o.inFlight.count()
 	let staleMark = o.stale.count()
 	let lazyMark = o.lazyReads.count()
+	let changesMet = o.changesMet
+	if lazy then o.lazyCalls = table.successor(o.lazyCalls)
 	o.arguing = table.successor(o.arguing)
 	let outer = exchange(o.initialising, value: ast.LocalIDList.create(0))
 	var out = s
@@ -1719,13 +1732,9 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		end 'more'
 	end 'args'
 	release(o, mark: held)
-	if o.lazyReads.count() > lazyMark 'lazyReads'
+	for i in lazyMark upto o.lazyReads.count() 'lazyReads'
 		// The callee reads the lazy arguments after every other one, however deep in one of those a take is.
-		for i in lazyMark upto o.lazyReads.count() 'reads'
-			out = rereadConstant(o, l: o.lazyReadAt(i), s: out)
-		end 'reads'
-		if not out.dead then refuseChangeOfLazyReads(o, p: p, ms: ms, call: call, receiver: receiver, mark: lazyMark)
-		if o.lazyArgs == 0 then truncate(o.lazyReads, mark: lazyMark)
+		out = rereadConstant(o, l: o.lazyReadAt(i).path.root, s: out)
 	end 'lazyReads'
 	o.arguing = table.predecessor(o.arguing)
 	if o.stale.count() > staleMark 'stale'
@@ -1733,6 +1742,12 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		if receiver != 0 then passed.push(receiver)
 		out = applyStale(o, p: p, ms: ms, mark: staleMark, args: passed, s: out)
 	end 'stale'
+	if lazy 'lazy'
+		refuseChangesOfLazyReads(o, p: p, ms: ms, mark: lazyMark, since: changesMet, s: out)
+		o.lazyCalls = table.predecessor(o.lazyCalls)
+		if o.lazyArgs == 0 then truncate(o.lazyReads, mark: lazyMark)
+		if o.lazyCalls == 0 and out.changed.count() > 0 then out.changed = OwnChanges.create(0)
+	end 'lazy'
 	requireAbsorbedBorrows(o, p: p, ms: ms, site: site, e: e, call: call, receiver: receiver)
 	if fails 'fails'
 		// The callee has its arguments by now, and ends them itself when it fails.
@@ -1795,30 +1810,60 @@ end 'lazyRead'
 // lazyReadDest names what a lazy parameter's read spends it into.
 let lazyReadDest = "its one read"
 
-// refuseChangeOfLazyReads refuses an argument of call, or its receiver, that the call changes or takes while an argument of
-// a lazy parameter of the same call reads it, the locals of lazyReads from mark on: the callee may read the lazy one after
-// it changed the other.
-function refuseChangeOfLazyReads(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.CallInfo, receiver ast.NodeID, mark Count)
-	if receiver != 0 and call.selfConv != ast.Convention.convLet then refuseChangeOfLazyRead(o, p: p, ms: ms, e: receiver, mark: mark)
-	for i in 0 upto call.ordered.count() 'args'
-		if call.ordered.get(i) != 0 and call.paramSpecAt(i).conv != ast.Convention.convLet then refuseChangeOfLazyRead(o, p: p, ms: ms, e: call.ordered.get(i), mark: mark)
-	end 'args'
-end 'refuseChangeOfLazyReads'
+// refuseChangesOfLazyReads refuses each change and take that an argument of a call, or its receiver, made on a path to the
+// call, however deep in it, of a place that an argument of a lazy parameter of the call reads: the callee may read the lazy
+// one after the change. The reads are those of lazyReads from mark on, and the changes those met after the first since. A
+// constant is copied where it is taken, and a read after a take is refused as a use of a moved value.
+function refuseChangesOfLazyReads(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, mark Count, since Count, s OwnState)
+	if s.dead then return
+	for change in s.changed 'changes'
+		if change.number < since or (change.takes and carriesConstant(o.c, p: p, ms: ms, local: change.path.root)) then continue 'changes'
+		for i in mark upto o.lazyReads.count() 'reads'
+			let read = o.lazyReadAt(i).clone()
+			if (change.takes and change.number < read.since) or not lazilyReads(o, read: read.path, path: change.path) then continue 'reads'
+			let text = pathText(o, p: p, ms: ms, path: change.path)
+			fail(o, p: p, site: change.site, code: diag.errLazyArgumentChanges, msg: lazyReadChange(text))
+			continue 'changes'
+		end 'reads'
+	end 'changes'
+	for i in mark upto o.lazyReads.count() 'lent'
+		// A let that is lent what changed reads the change too.
+		let local = o.lazyReadAt(i).path.root
+		if not s.has(local) then continue 'lent'
+		let fact = s.factOf(local)
+		if fact.kind != OwnFactKind.factLentChanged or fact.said then continue 'lent'
+		fail(o, p: p, site: fact.site, code: diag.errLazyArgumentChanges, msg: lazyReadChange(fact.dest.name))
+		return
+	end 'lent'
+end 'refuseChangesOfLazyReads'
 
-// refuseChangeOfLazyRead refuses e, an argument its call changes or takes, where its root is one of the locals of lazyReads
-// from mark on.
-function refuseChangeOfLazyRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mark Count)
-	let path = pathOf(o, p: p, ms: ms, e: e)
-	// A constant that the argument copies is not changed.
-	if not path.isPlace() or o.c.typing.copiedConstants.has(ast.through(ms.tree(), e: e) as Count) then return
-	for i in mark upto o.lazyReads.count() 'reads'
-		if o.lazyReadAt(i) == path.root 'read'
-			let text = pathText(o, p: p, ms: ms, path: path)
-			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errLazyArgumentChanges, msg: "'{text}' is changed or taken by this call while the argument of one of its lazy parameters reads it, which the callee may run after the change; bind the lazy argument's value with 'let' before the call and pass the name")
-			return
-		end 'read'
-	end 'reads'
-end 'refuseChangeOfLazyRead'
+// lazilyReads is whether a read of the place read reads what lies at path, itself or through the function value it names,
+// which reads what it borrows when it is called.
+function lazilyReads(o Ownership, read AccessPath, path AccessPath) returns bool
+	if lentPlace(o, path: read).overlaps(path) then return true
+	for holder in o.holders 'holders'
+		if holder.local == read.root and holder.borrows.roots.contains(path.root) then return true
+	end 'holders'
+	return false
+end 'lazilyReads'
+
+// lazyReadChange is the message of a change or a take of the place text beside a lazy argument that reads it.
+function lazyReadChange(text String) returns String
+	return "'{text}' is changed or taken by this call while the argument of one of its lazy parameters reads it, which the callee may run after the change; bind the lazy argument's value with 'let' before the call and pass the name"
+end 'lazyReadChange'
+
+function noteLazyRead(mutates o Ownership, consumes path AccessPath)
+	o.lazyReads.push(OwnLazyRead.make(path, since: o.changesMet))
+end 'noteLazyRead'
+
+// withChanges is the state s after the changes that a state does not hold yet (requireNotProjectedBy).
+function withChanges(mutates o Ownership, consumes s OwnState) returns OwnState
+	if o.changes.count() == 0 then return s
+	var out = s
+	let met = exchange(o.changes, value: OwnChanges.create(0))
+	if not out.dead then out.changed.append(met)
+	return out
+end 'withChanges'
 
 // requireNotReceiver refuses 'self' as a mutates argument. A mutates parameter may be assigned as a whole, which replaces
 // the caller's value, and 'self' is the receiver of the call that is running, not a place that can be replaced.
@@ -1910,13 +1955,14 @@ end 'release'
 // argument passes an expression as the convention says: a let borrows it, mutates borrows it to change, consumes takes
 // it, and sets initialises it.
 function argument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, conv ast.Convention, consumes dest OwnDest, consumes s OwnState) returns OwnState
-	return match conv 'conv'
+	let out = match conv 'conv'
 		convLet gives expr(o, p: p, ms: ms, e: e, s: s)
 		convMutates gives mutatesArgument(o, p: p, ms: ms, e: e, dest: dest, s: s)
 		convConsumes gives consume(o, p: p, ms: ms, e: e, dest: dest, s: s)
 		convDestructs gives consume(o, p: p, ms: ms, e: e, dest: OwnDest.make(OwnDestKind.destDestructor, name: dest.name.clone()), s: s)
 		convSets gives initialise(o, p: p, ms: ms, e: e, dest: dest, s: s)
 	end 'conv'
+	return withChanges(o, s: out)
 end 'argument'
 
 // closureOwn makes a closure. What it owns moves into it, and what the code around it borrows it borrows too, or, for a
@@ -2151,13 +2197,27 @@ end 'callAccessText'
 function memberExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let kind = ownMember(o, node: e).kind
 	if ast.memberOfType(kind) then return s
+	let reads = o.lazyReads.count()
+	let out = memberPartOwn(o, p: p, ms: ms, e: e, kind: kind, s: s)
+	if o.lazyArgs > 0 'lazy'
+		let path = pathOf(o, p: p, ms: ms, e: e)
+		if path.isPlace() and onlyFields(path) 'part'
+			// The argument reads the part alone, not the whole that names it.
+			truncate(o.lazyReads, mark: reads)
+			noteLazyRead(o, path: path)
+		end 'part'
+	end 'lazy'
+	return out
+end 'memberExprOwn'
+
+function memberPartOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, kind ast.MemberKind, consumes s OwnState) returns OwnState
 	var out = s
 	if o.partials > 0 and kind == ast.MemberKind.memberField 'field'
 		out = rereadConstantPart(o, p: p, ms: ms, e: e, s: out)
 		if readPart(o, p: p, ms: ms, e: e, s: out) then return out
 	end 'field'
 	return expr(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e), s: out)
-end 'memberExprOwn'
+end 'memberPartOwn'
 
 function structLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let lit = (try o.c.typing.structLits.get(e as Count) otherwise panic("ownership: the struct literal at node {e} was not recorded by the bodies check")).clone()

@@ -1,0 +1,63 @@
+// The door of the ownership lane that reads a place in a lazy argument, which the callee runs after every other argument of
+// the call, while another one takes or changes a place (docs/SUBSET.md, "Lazy parameters").
+
+// LazyAct is what the other argument does, nested in it.
+enum LazyAct
+	taken
+	takenInBranch
+	takenInFallback
+	takenInText
+	takenByClosure
+	renewed
+	exchanged
+end 'LazyAct'
+
+function lazyActText(act LazyAct) returns String
+	return match act 'act'
+		taken gives "a nested call takes"
+		takenInBranch gives "a branch takes"
+		takenInFallback gives "the fallback of a try takes"
+		takenInText gives "an interpolation takes"
+		takenByClosure gives "a closure that is called there takes"
+		renewed gives "a nested call changes"
+		exchanged gives "an exchange replaces"
+	end 'act'
+end 'lazyActText'
+
+// lazyActExpression is the argument that does act to the String at.
+function lazyActExpression(act LazyAct, helper String, at String) returns String
+	let take = "swallow({at})"
+	return match act 'act'
+		taken gives take
+		takenInBranch gives "({take} {kwIf} pick < neverBelow {kwElse} 1)"
+		takenInFallback gives tried("Tags.create(0).get(0)", fallback: take)
+		takenInText gives "digestText({quoted(braced(take))})"
+		takenByClosure gives "asking({kwFunction}() {kwGives} digestText({at}))"
+		renewed gives "{helper}Renew({at})"
+		exchanged gives "digestText(exchange({at}, value: {made("exchanged")}))"
+	end 'act'
+end 'lazyActExpression'
+
+// lazyBesideCase passes a digest of s to a lazy parameter beside an argument that takes or changes s, or another String: E3983
+// where it is s, whatever the callee does, and it breaks where s was taken and the callee reads the parameter. Calmed, the
+// digest is bound before the call.
+function lazyBesideCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let act = chosen(rng, from: LazyAct.allCases)
+	let changes = act == LazyAct.renewed or act == LazyAct.exchanged
+	let at = "s" if d.same else "other"
+	var body = ["{introducer(changes and d.same)} s = {made("lazy")}"]
+	if not d.same then body.push("{introducer(changes)} other = {made("other")}")
+	let read = "digestText(s)"
+	if calm then body.push("{kwLet} read = {read}")
+	body.push("{kwLet} got = {helper}Beside({"read" if calm else read}, y: {lazyActExpression(act, helper: helper, at: at)})")
+	body.push(printed("got"))
+	let place = "the place" if d.same else "another place"
+	var out = CaseText.make(body, facts: "{lazyActText(act)} {place}{writtenText(d.readsAfter, what: "read of the parameter in the callee")}")
+	let result = "(x + y) mod digestModulus" if d.readsAfter else "y"
+	let beside = "{helper}Beside"
+	let renew = "{helper}Renew"
+	out.helpers = [method("{kwFunction} {beside}({kwLazy} x Tag, y Tag) {kwReturns} Tag", name: beside, body: ["{kwReturn} {result}"]), method("{kwFunction} {renew}({kwMutates} x String) {kwReturns} Tag", name: renew, body: ["x = {made("renewed", from: "1")}", "{kwReturn} 1"])]
+	out.judged(d.same, broken: d.same and d.readsAfter and not changes, code: diag.errLazyArgumentChanges, shown: movedKinds())
+	return out
+end 'lazyBesideCase'
