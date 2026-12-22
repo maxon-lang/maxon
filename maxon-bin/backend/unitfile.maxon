@@ -1,6 +1,6 @@
 // A code unit as bytes, which a build cache keeps: the arrays the link reads and the debug info describes, each written
-// straight, and nothing that only the unit's making reads (its labels, which are bound, and the offsets of the strings and
-// words it put in its data once). A unit that carries its routines (carryRoutines) asks for none, and one whose locals' types
+// straight, and nothing that only the unit's making reads (its labels, which are bound, and where it put what it lays
+// out once in its data). A unit that carries its routines (carryRoutines) asks for none, and one whose locals' types
 // are closed (closeUnitTypes) names them by their keys, so it holds no handle but the module of each origin of its spans,
 // which it names by its path (UnitModules), and means the same in any compile.
 
@@ -58,19 +58,7 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitMo
 		w.text(f.symbol)
 		w.count(f.addend)
 	end 'symbols'
-	w.run(u.data.bytes)
-	w.count(u.data.pieces.count())
-	for i in 0 upto u.data.pieces.count() 'pieces'
-		w.count(u.data.pieces.get(i))
-		w.flag(u.data.readOnlyAt(i))
-		w.flag(u.data.wideAt(i))
-	end 'pieces'
-	w.count(u.data.pointers.count())
-	for i in 0 upto u.data.pointers.count() 'pointers'
-		w.count(u.data.pointers.get(i).pos)
-		w.count(u.data.pointers.get(i).target)
-		w.count(u.data.pointers.get(i).addend)
-	end 'pointers'
+	writeData(w, data: u.data)
 	w.count(u.data.depths.count())
 	for i in 0 upto u.data.depths.count() 'depths'
 		w.count(u.data.depths.get(i).pos)
@@ -104,13 +92,44 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitMo
 	writeDebugTypes(w, types: u.debugTypes)
 end 'writeUnit'
 
-// writeLines lays out the rows of u, their origins and sites, and its frames and locals.
+// writeData lays out the bytes of data, its pieces and its pointers, which readData reads back.
+function writeData(mutates w table.ByteWriter, data DataSection)
+	w.run(data.bytes)
+	w.count(data.pieces.count())
+	for i in 0 upto data.pieces.count() 'pieces'
+		w.count(data.pieces.get(i))
+		w.flag(data.readOnlyAt(i))
+		w.flag(data.wideAt(i))
+	end 'pieces'
+	w.count(data.pointers.count())
+	for i in 0 upto data.pointers.count() 'pointers'
+		w.count(data.pointers.get(i).pos)
+		w.count(data.pointers.get(i).target)
+		w.count(data.pointers.get(i).addend)
+	end 'pointers'
+end 'writeData'
+
+function readData(mutates r table.ByteReader, mutates data DataSection)
+	data.bytes = r.run()
+	for _ in 0 upto r.items() 'pieces'
+		data.pieces.push(r.count())
+		data.readOnly.push(r.flag())
+		data.wide.push(r.flag())
+	end 'pieces'
+	for _ in 0 upto r.items() 'pointers'
+		let pos = r.count()
+		let reaches = r.count()
+		data.pointers.push(DataPointer.make(pos, target: reaches, addend: r.count()))
+	end 'pointers'
+end 'readData'
+
 // writeFixupPlace lays out the kind of a fixup and where it is, which readUnit reads first of each.
 function writeFixupPlace(mutates w table.ByteWriter, kind FixupKind, pos Count)
 	w.count(kind.rawValue)
 	w.count(pos)
 end 'writeFixupPlace'
 
+// writeLines lays out the rows of u, their origins and sites, its frames and locals, and the data its locals name.
 function writeLines(u CodeUnit, mutates w table.ByteWriter, modules UnitModules)
 	w.count(u.lineOffsets.count())
 	for i in 0 upto u.lineOffsets.count() 'rows'
@@ -141,7 +160,7 @@ function writeLines(u CodeUnit, mutates w table.ByteWriter, modules UnitModules)
 		w.count(local.ty)
 		w.count(mxdbg.mxdbgLocKindWord(local.kind) as Count)
 		writeFigure(w, figure: local.value)
-		w.count(local.words)
+		w.flag(local.inData)
 		w.count(local.start)
 		w.count(local.stop)
 		w.flag(local.second)
@@ -149,10 +168,7 @@ function writeLines(u CodeUnit, mutates w table.ByteWriter, modules UnitModules)
 		w.count(local.body)
 		w.count(local.piece)
 	end 'locals'
-	w.count(u.debugConstWords.count())
-	for word in u.debugConstWords 'constants'
-		writeFigure(w, figure: word)
-	end 'constants'
+	writeData(w, data: u.debugData)
 end 'writeLines'
 
 // figureBias moves a location's figure, signed in 32 bits, into what a count holds.
@@ -253,17 +269,7 @@ export function readUnit(mutates r table.ByteReader, modules UnitModules) return
 		let symbol = r.text()
 		u.asm.symbolFixups.push(SymbolFixup.make(kind, pos: pos, symbol: symbol, addend: r.count()))
 	end 'symbols'
-	u.data.bytes = r.run()
-	for _ in 0 upto r.items() 'pieces'
-		u.data.pieces.push(r.count())
-		u.data.readOnly.push(r.flag())
-		u.data.wide.push(r.flag())
-	end 'pieces'
-	for _ in 0 upto r.items() 'pointers'
-		let pos = r.count()
-		let reaches = r.count()
-		u.data.pointers.push(DataPointer.make(pos, target: reaches, addend: r.count()))
-	end 'pointers'
+	readData(r, data: u.data)
 	for _ in 0 upto r.items() 'depths'
 		let pos = r.count()
 		u.data.depths.push(StackDepthWord.make(pos, symbol: r.text()))
@@ -323,17 +329,15 @@ function readLines(mutates u CodeUnit, mutates r table.ByteReader, modules UnitM
 			none gives panic("backend: a kept local of a location kind the sidecar has not")
 		end 'kind'
 		let value = readFigure(r)
-		let words = r.count()
+		let inData = r.flag()
 		let start = r.count()
 		let stop = r.count()
 		let second = r.flag()
 		let byRef = r.flag()
 		let body = r.count()
-		u.debugLocals.push(DebugLocal.make(name, ty: ty, kind: kind, value: value, words: words, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: r.count()))
+		u.debugLocals.push(DebugLocal.make(name, ty: ty, kind: kind, value: value, inData: inData, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: r.count()))
 	end 'locals'
-	for _ in 0 upto r.items() 'constants'
-		u.debugConstWords.push(readFigure(r))
-	end 'constants'
+	readData(r, data: u.debugData)
 end 'readLines'
 
 function readSymbols(mutates r table.ByteReader) returns SymbolDefList

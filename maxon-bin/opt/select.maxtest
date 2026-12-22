@@ -1,0 +1,65 @@
+// The blocks of a loop with a conditional update: the entry, the loop's header, its body which branches to the side or past
+// it to the join, and the exit.
+let updateEntry = 0 as Count
+
+let updateHeader = 1 as Count
+
+let updateBody = 2 as Count
+
+let updateSide = 3 as Count
+
+let updateJoin = 4 as Count
+
+let updateExit = 5 as Count
+
+let updateBlocks = 6 as Count
+
+// conditionalUpdate is a loop whose body adds one to its count where that is one, which if-conversion turns into one update
+// on both ways: n is the count in the loop and more what the side makes of it.
+function conditionalUpdate(mutates p ast.Project) returns (ir.IrFunction, ir.Reg, ir.Reg)
+	var c = Counting.open(p, count: updateBlocks)
+	let n = c.loop(updateEntry, header: updateHeader, body: updateBody, exit: updateExit, start: c.zero)
+	let branch = c.block(updateBody)
+	let holds = c.bp.cmp(branch, op: ir.CmpOp.cmpEq, left: n, right: c.one)
+	c.bp.branchWith(branch, cond: holds, ifTrue: c.block(updateSide), trueArgs: ir.RegList.create(0), ifFalse: c.block(updateJoin), falseArgs: ir.regs1(n))
+	let more = c.added(updateSide, left: n, right: c.one)
+	c.jump(updateSide, to: updateJoin, args: ir.regs1(more))
+	let merged = c.bp.param(c.block(updateJoin))
+	c.jump(updateJoin, to: updateHeader, args: ir.regs1(merged))
+	return (c.found(updateExit, result: n), n, more)
+end 'conditionalUpdate'
+
+// converted is f with its conditional update made on both ways.
+function converted(p ast.Project, mutates f ir.IrFunction)
+	var converter = Converter.new()
+	if not converter.convert(f) then panic("select: the conditional update is not converted")
+	ir.expectVerified("converted", p: p, f: f, optimized: false)
+end 'converted'
+
+// The side of a conditional update goes, and what it did happens on both ways: a definition of a register it made is not
+// known on the way that did not take it, so it ends what is known of its local, while a slot holds on every path.
+test 'the definitions of a side that if-conversion removes go to the branch, ending what a register held'
+	var p = ir.irProject()
+	var (f, n, more) = conditionalUpdate(p)
+	let slot = ir.declaredLocal(f, name: "slot", slot: ir.noBinding)
+	f.debug.push(ir.DebugEntry.value(slot, reg: ir.noReg, block: updateSide, offset: 1))
+	let updated = declaredAt(f, name: "updated", r: more, block: updateSide, offset: 1)
+	let stopped = declaredAt(f, name: "stopped", r: n, block: updateJoin, offset: 0)
+	f.debug.push(ir.DebugEntry.valueEnd(stopped, block: updateSide, offset: 0))
+	converted(p, f: f)
+	// What goes is anchored past the branch block's own instruction, its comparison.
+	let past = 1 as Count
+	expectEntries(f, binding: updated, block: updateBody, want: "end@{past};", label: "a register the side defined")
+	expectEntries(f, binding: slot, block: updateBody, want: "slot@{past};", label: "a slot the side defined")
+	expectEntries(f, binding: stopped, block: updateBody, want: "end@{past};", label: "a value the side ended")
+end 'the definitions of a side that if-conversion removes go to the branch, ending what a register held'
+
+// What the edge past a conditional update did alone is not known once the update happens on both ways along it.
+test 'if-conversion ends what only the edge past its side gave'
+	var p = ir.irProject()
+	var (f, n, _) = conditionalUpdate(p)
+	let passed = ir.declaredLocal(f, name: "passed", slot: ir.noBinding)
+	definedOnEdge(f, binding: passed, r: n, block: updateBody, slot: ir.falseSlot)
+	converted(p, f: f)
+	expectEntries(f, binding: passed, block: updateBody, want: "%{n}@1;end@1;", label: "a local the direct edge gave")
+end 'if-conversion ends what only the edge past its side gave'

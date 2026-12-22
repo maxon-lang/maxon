@@ -104,6 +104,9 @@ export type Unroller
 	var slotOf as Array with Count
 	// outside is the registers the loop defines that code after it reads.
 	var outside as ir.RegList
+	// By register, of a function that keeps spans: the block plus 1 that last loaded its slot, and the register it did into.
+	var loadedIn as Array with Count
+	var loadOf as ir.RegList
 	var reads as ir.RegList
 	var names as ir.RegList
 	// copyMap says where the copy being made puts the registers and blocks of the loop.
@@ -128,7 +131,7 @@ export type Unroller
 	var planOutside as ir.RegList
 
 	export static function new() returns Unroller
-		return Unroller{unrolled: 0, fullRoom: 0, room: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), passedAtLoop: PassedSums.new(), passedPath: Array.create(0), passedHeights: Array.create(0), passedOn: Array.create(0), passedPending: Array.create(0), regionMarked: Array.create(0), copies: 0, chained: false, definedIn: Array.create(0), definedStamp: 0, slotOf: Array.create(0), outside: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), copyMap: CopyMap.new(), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
+		return Unroller{unrolled: 0, fullRoom: 0, room: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), passedAtLoop: PassedSums.new(), passedPath: Array.create(0), passedHeights: Array.create(0), passedOn: Array.create(0), passedPending: Array.create(0), regionMarked: Array.create(0), copies: 0, chained: false, definedIn: Array.create(0), definedStamp: 0, slotOf: Array.create(0), outside: ir.RegList.create(0), loadedIn: Array.create(0), loadOf: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), copyMap: CopyMap.new(), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
 	end 'new'
 
 	// unroll is one round of unrolling f, and gives whether it copied a loop. Every innermost loop is decided against
@@ -717,7 +720,7 @@ export type Unroller
 	// carryOutside stores each value the loop defines that code after it reads into its slot where the loop defines it, and
 	// loads it from there before each such read. regs is how many registers f had before the copies.
 	function carryOutside(mutates self, mutates f ir.IrFunction, regs Count, defs ir.Defs)
-		if outside.count() == 0 then return
+		if outside.count() == 0 and not f.keepsSpans then return
 		opened.clear()
 		for j in 0 upto regionBlocks.count() 'blocks'
 			let b = regionBlocks.get(j)
@@ -753,6 +756,10 @@ export type Unroller
 		for r in 0 upto regs 'names'
 			names.push(ir.regOf(r))
 		end 'names'
+		if f.keepsSpans 'debug'
+			table.resetCounts(loadedIn, n: regs)
+			loadOf = ir.RegList.filled(regs, value: ir.noReg)
+		end 'debug'
 		for b in 0 upto roundBlocks 'blocks'
 			if table.itemAt(inRegion, at: b) then continue 'blocks'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
@@ -773,8 +780,24 @@ export type Unroller
 				ir.replaceTerm(f, b: b, t: t, edges: ir.TermEdges.sameSlots, keepSpan: false)
 				self.forget()
 			end 'carriedTerm'
+			if f.keepsSpans then self.nameOutside(f, b: b, defs: defs)
 		end 'blocks'
 	end 'carryOutside'
+
+	// nameOutside makes each definition anchored in block b, outside the loop, of a value the loop defines name the load of it
+	// that b now reads, and ends each other one: a path from a copy reaches b with the copy's value, not the loop's. A
+	// constant is the same in every copy.
+	function nameOutside(mutates self, mutates f ir.IrFunction, b Count, defs ir.Defs)
+		anchors.entriesIn(b, out: anchored)
+		for i in anchored 'entries'
+			if not f.debugAt(i).holdsRegister() then continue 'entries'
+			let r = ir.regIndex(f.debugAt(i).reg)
+			if table.itemAt(definedIn, at: r) != definedStamp then continue 'entries'
+			let def = defs.instrAt(r)
+			if def != ir.noDef and motionOf(f.instrAt(def as Count)) == Motion.constant then continue 'entries'
+			ir.renameDefinition(f, i: i, to: table.itemAt(loadOf, at: r) if table.itemAt(loadedIn, at: r) == table.successor(b) else ir.noReg)
+		end 'entries'
+	end 'nameOutside'
 
 	// loadCarried loads each register of reads that a slot carries into a new register, put in place of instruction k, or
 	// at the end of block b for its terminator (k is noInstr), names it so, and gives whether there was one.
@@ -792,6 +815,10 @@ export type Unroller
 					editor.replace(k, x: load)
 				end 'instr'
 				try names.set(r, value: v) otherwise panic("names: index out of range")
+				if f.keepsSpans 'debug'
+					table.setItemAt(loadedIn, at: r, value: table.successor(b))
+					table.setItemAt(loadOf, at: r, value: v)
+				end 'debug'
 				any = true
 			end 'carried'
 		end 'reads'

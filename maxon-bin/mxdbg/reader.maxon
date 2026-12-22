@@ -96,11 +96,12 @@ export type MxdbgReader
 				return MxdbgParse.refused("local {i} names a type past the type table")
 			end 'localType'
 			let kind = r.word(r.locals, i: i, field: MxdbgLocalLocKind)
-			if not mxdbgLocKindOf(kind).isSome() then return MxdbgParse.refused("local {i} names location kind {kind}, which is none this compiler reads")
+			if not mxdbgLocKindOf(kind).isSome() then return MxdbgParse.refused("local {i} names location kind {kind}, which version {MxdbgFormatVersion} of the format does not have")
 			let flags = r.word(r.locals, i: i, field: MxdbgLocalFlags)
-			if mxdbgHoldsConstantWords(kind, flags: flags) and r.word(r.locals, i: i, field: MxdbgLocalLocValue) as Count >= r.consts.count 'words'
-				return MxdbgParse.refused("local {i} names a constant word past the constant table")
-			end 'words'
+			match consumes mxdbgConstantLocalRefusal(i, kindWord: kind, flags: flags, figure: r.word(r.locals, i: i, field: MxdbgLocalLocValue), words: r.consts.count) 'data'
+				some(reason) then return MxdbgParse.refused(reason)
+				none then break
+			end 'data'
 			match consumes mxdbgPieceLocalRefusal(i, pieceOffset: r.word(r.locals, i: i, field: MxdbgLocalPieceOffset), kindWord: kind, flags: flags) 'piece'
 				some(reason) then return MxdbgParse.refused(reason)
 				none then break
@@ -247,30 +248,41 @@ export type MxdbgReader
 		end 'kind'
 	end 'localKind'
 
-	// constantValue is the word a Constant local i is: its figure, sign-extended, or the constant words it names.
+	// constantValue is the word a Constant local i is: its figure, sign-extended, or the constant words at it.
 	export function constantValue(i Count) returns Option with Count
 		let raw = self.word(locals, i: i, field: MxdbgLocalLocValue)
-		if (self.word(locals, i: i, field: MxdbgLocalFlags) and MxdbgLocalFlagConstantWords) != 0 then return self.constantBits(raw as Count, offset: 0)
+		if (self.word(locals, i: i, field: MxdbgLocalFlags) and MxdbgLocalFlagConstantWords) != 0 then return self.constantWord(raw as Count)
 		let figure = raw as Count
 		if figure >= figureSignBit then return Option.some(figure or figureHighBits)
 		return Option.some(figure)
 	end 'constantValue'
 
-	// constantBits is the word at the byte offset of the value whose constant words start at first, or none past the table.
-	export function constantBits(first Count, offset Count) returns Option with Count
-		let low = try first + offset / dwordBytes otherwise return Option.none
-		let high = try low + 1 otherwise return Option.none
-		if high >= consts.count then return Option.none
-		return Option.some(((self.word(consts, i: high, field: MxdbgConstWord) as Count) shl wordBits) or (self.word(consts, i: low, field: MxdbgConstWord) as Count))
-	end 'constantBits'
+	// constantAddress is the word a ConstantAddress local i is.
+	export function constantAddress(i Count) returns Count
+		return MxdbgConstantBase + (self.word(locals, i: i, field: MxdbgLocalLocValue) as Count)
+	end 'constantAddress'
 
-	// constantWindow is the constant words that hold the value of local i, which mxdbgHoldsConstantWords says has some: a word's
-	// for a Constant, and as many as its type's bytes for a FoldedAggregate, whose box may hold fewer, as a union's case does.
+	// constantBytes is count bytes of the constant data from offset, or none where they reach past it.
+	export function constantBytes(offset Count, count Count) returns Option with ByteArray
+		let finish = try offset + count otherwise return Option.none
+		if finish > try consts.count * consts.stride otherwise panic("mxdbg: a table past memory") then return Option.none
+		let start = try consts.offset + offset otherwise panic("mxdbg: a table past memory")
+		let stop = try consts.offset + finish otherwise panic("mxdbg: a table past memory")
+		return Option.some((try image.slice(start, endIndex: stop) otherwise panic("mxdbg: a table past the file")).toArray())
+	end 'constantBytes'
+
+	// constantWord is the word of 8 bytes at offset of the constant data, or none where it reaches past it.
+	export function constantWord(offset Count) returns Option with Count
+		return match consumes self.constantBytes(offset, count: machineWordBytes) 'read'
+			some(bytes) gives Option.some(readQword(bytes, offset: 0))
+			none gives Option.none
+		end 'read'
+	end 'constantWord'
+
+	// constantWindow is the constant words that hold the word of local i, which mxdbgHoldsConstantWords says they do.
 	export function constantWindow(i Count) returns MxdbgWindow
-		let first = self.word(locals, i: i, field: MxdbgLocalLocValue) as Count
-		var bytes = machineWordBytes
-		if self.localKind(i) == MxdbgLocKind.foldedAggregate then bytes = self.word(types, i: self.word(locals, i: i, field: MxdbgLocalTypeId) as Count, field: MxdbgTypeSize) as Count
-		return MxdbgWindow.make(first, stop: first + bytes / MxdbgConstEntrySize)
+		let first = self.word(locals, i: i, field: MxdbgLocalLocValue) as Count / MxdbgConstEntrySize
+		return MxdbgWindow.make(first, stop: first + machineWordBytes / MxdbgConstEntrySize)
 	end 'constantWindow'
 
 	export function constantWordCount() returns Count

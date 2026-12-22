@@ -1,5 +1,5 @@
 // The registers whose values are made from constants alone, which the debug info shows where no register holds them: a
-// number, a String literal, a datum, the String niche and the tagged word of a case with no payload.
+// number, a String literal, a datum, the String niche and the tagged word of a case with no payload or with a datum for one.
 
 // notConstant is a register that no instruction makes from constants alone.
 export let notConstant = 4294967295 as Count
@@ -42,9 +42,29 @@ export function constantDefinitions(f IrFunction, mutates defAt Array with Count
 		let payload = table.itemAt(defAt, at: regIndex(tagWordPayload(x)))
 		if payload == notConstant then continue 'words'
 		let made = f.constantAt(payload)
-		if made.op == Opcode.opConst and bitsOfWord(constValue(made)) == 0 then table.setItemAt(defAt, at: regIndex(x.dst), value: place)
+		if made.op == Opcode.opDatum or (made.op == Opcode.opConst and bitsOfWord(constValue(made)) == 0) then table.setItemAt(defAt, at: regIndex(x.dst), value: place)
 	end 'words'
 end 'constantDefinitions'
+
+// sameValue is whether the registers x and y hold one value: one register, or two that defs gives instructions of f which
+// make one constant. A register defs does not cover holds only its own value.
+function sameValue(f IrFunction, defs Defs, x Reg, y Reg) returns bool
+	if x == y then return true
+	let xi = regIndex(x)
+	let yi = regIndex(y)
+	if xi >= defs.instr.count() or yi >= defs.instr.count() then return false
+	let atX = defs.instrAt(xi)
+	let atY = defs.instrAt(yi)
+	if atX == noDef or atY == noDef or f.kindAt(x) != f.kindAt(y) then return false
+	let a = f.instrAt(atX as Count).clone()
+	let b = f.instrAt(atY as Count).clone()
+	if a.op != b.op or not f.makesConstant(a) then return false
+	if a.op == Opcode.opConst then return f.makesConstant(b) and constValue(a) == constValue(b)
+	if a.op == Opcode.opStr then return strText(f, x: a) == strText(f, x: b)
+	if a.op == Opcode.opDatum then return datumItem(a) == datumItem(b)
+	if a.op == Opcode.opStrNiche then return true
+	panic("ir: a constant of an operation that has no comparison")
+end 'sameValue'
 
 // keepConstants keeps, in f.removedConstants, what each instruction flagged in removed makes from constants, where a
 // definition of a local names its register: the local's value stays known. A pass calls it before it takes instructions
@@ -55,29 +75,39 @@ export function keepConstants(mutates f IrFunction, removed Array with bool)
 	resetFlags(named, n: f.regs.count())
 	for i in 0 upto f.debug.count() 'entries'
 		if not f.debugAt(i).holdsRegister() then continue 'entries'
-		try named.set(regIndex(f.debugAt(i).reg), value: true) otherwise panic("ir: a definition of a register past the function's")
+		setRegFlag(named, r: f.debugAt(i).reg)
 	end 'entries'
+	nameTagPayloads(f, named: named)
 	var defAt = Array.create(0) as Array with Count
 	var defined = false
+	// Appended after the walk, so that the places defAt holds stay those of f's instructions.
+	var found = InstrList.create(0)
 	for k in 0 upto removed.count() 'instrs'
 		if not removed.get(k) then continue 'instrs'
 		let x = f.instrAt(k)
-		if x.dst == noReg or not (try named.get(regIndex(x.dst)) otherwise panic("named: index out of range")) then continue 'instrs'
-		var kept = x.clone()
+		if x.dst == noReg or not regFlag(named, r: x.dst) then continue 'instrs'
 		if x.op == Opcode.opTagWord 'word'
 			if not defined 'define'
 				constantDefinitions(f, defAt: defAt)
 				defined = true
 			end 'define'
 			if table.itemAt(defAt, at: regIndex(x.dst)) == notConstant then continue 'instrs'
-			// The payload goes with its TagWord, so what is kept is the word it makes: its key.
-			kept = newConst(x.dst, value: wordOfBits(tagWordKey(x)))
 		end 'word' else if not f.makesConstant(x) 'other'
 			continue 'instrs'
 		end 'other'
-		f.removedConstants.push(kept)
+		found.push(x.clone())
 	end 'instrs'
+	f.removedConstants.append(found)
 end 'keepConstants'
+
+// nameTagPayloads names the payload of each tagged word that named holds, since a tagged word over a constant is made of
+// both and no definition of a local names the payload.
+function nameTagPayloads(f IrFunction, mutates named Array with bool)
+	for place in 0 upto f.removedConstants.count() + f.instrs.count() 'instrs'
+		let x = f.constantAt(place)
+		if x.op == Opcode.opTagWord and regFlag(named, r: x.dst) then setRegFlag(named, r: tagWordPayload(x))
+	end 'instrs'
+end 'nameTagPayloads'
 
 // keepConstantsOutside is keepConstants for a pass that lists the instructions that stay.
 export function keepConstantsOutside(mutates f IrFunction, stays Array with Count)

@@ -12,21 +12,21 @@
 // stack that the prologue loads is so in its place there, which no code writes, from the frame setup's end. Every parameter's word is optimized out wherever no record holds it: one whose value the jump
 // out of the prologue passes to a block that other edges enter, in the register that block's parameter takes, is no longer
 // its own at that block's start. All of this holds only within the binding's reach (findReach): from each of its anchored
-// definitions up to the next, an end of its value or the end of its scope; where definitions of different values meet it is
-// optimized out. Where two values of one binding are live in its reach, it is the one defined last.
+// definitions up to the next, an end of its value or the end of its scope; where paths that give it different values, or a
+// value and none, meet it is optimized out. Where two values of one binding are live in its reach, it is the one defined last.
 
 // DebugLocal is a binding over a stretch of a unit's code, from start up to end: its name and its type's place among the unit's
 // debug types (CodeUnit.debugTypeOf), where it is (a location kind of the sidecar and its figure: a register's number, a
-// displacement from the frame pointer, a constant, or the first of the words of CodeUnit.debugConstWords that hold its value,
-// words of them), whether it is the second word of a String, whether it is a parameter the caller's place holds (byRef), and
-// the body that declares it: ir.ownBody for the function's own, or s + 1 for the inline site s of the unit, or of the
-// executable once the link has placed it.
+// displacement from the frame pointer, a constant, or an offset into CodeUnit.debugData, which inData says), whether it is
+// the second word of a String, whether it is a parameter the caller's place holds (byRef), and the body that declares it:
+// ir.ownBody for the function's own, or s + 1 for the inline site s of the unit, or of the executable once the link has
+// placed it.
 export type DebugLocal
 	export var name as String
 	export var ty as Count
 	export var kind as mxdbg.MxdbgLocKind
 	export var value as mxdbg.MxdbgRecordFigure
-	export var words as Count
+	export var inData as bool
 	export var start as Count
 	export var stop as Count
 	export var second as bool
@@ -34,8 +34,8 @@ export type DebugLocal
 	export var body as Count
 	export var piece as Count
 
-	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, words Count, start Count, stop Count, second bool, byRef bool, body Count, piece Count) returns DebugLocal
-		return DebugLocal{name: name, ty: ty, kind: kind, value: value, words: words, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: piece}
+	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, inData bool, start Count, stop Count, second bool, byRef bool, body Count, piece Count) returns DebugLocal
+		return DebugLocal{name: name, ty: ty, kind: kind, value: value, inData: inData, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: piece}
 	end 'make'
 end 'DebugLocal'
 
@@ -49,7 +49,7 @@ function pushLocal(mutates u CodeUnit, f ir.IrFunction, binding Count, ty Count,
 		if second then piece = try piece + wordBytes otherwise panic("backend: a split piece offset past memory")
 		isSecond = false
 	end 'splitPiece'
-	u.debugLocals.push(DebugLocal.make(entry.name.clone(), ty: ty, kind: held.kind, value: held.value, words: held.words, start: start, stop: stop, second: isSecond, byRef: entry.byRef, body: body, piece: piece))
+	u.debugLocals.push(DebugLocal.make(entry.name.clone(), ty: ty, kind: held.kind, value: held.value, inData: held.inData, start: start, stop: stop, second: isSecond, byRef: entry.byRef, body: body, piece: piece))
 end 'pushLocal'
 
 // pushReach adds to u a record of f's binding that names the binding and def: an optimized-out stretch from start up to stop
@@ -57,7 +57,7 @@ end 'pushLocal'
 function pushReach(mutates u CodeUnit, f ir.IrFunction, binding Count, def String, start Count, stop Count)
 	let entry = f.debugAt(binding)
 	let ty = u.debugTypeOf(entry.ty)
-	pushLocal(u, f: f, binding: binding, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, words: 0), start: start, stop: stop, second: false)
+	pushLocal(u, f: f, binding: binding, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false), start: start, stop: stop, second: false)
 	let last = table.predecessor(u.debugLocals.count())
 	let label = "{entry.name}+{entry.piece}#{def}" if entry.piece != ir.noPiece else "{entry.name}#{def}"
 	(try u.debugLocals.get(last) otherwise panic("debugLocals: index out of range")).name = label
@@ -391,7 +391,7 @@ type LocalHarvest
 	var joinedKind as Array with mxdbg.MxdbgLocKind
 	var joinedValue as Array with FullRangeInt
 	// The reach of each binding (findReach): whether f's list defines it (tracked), its anchored definitions and ends by the
-	// place of their instruction (evEntry, evKey), by binding in that order, and, by block while one binding is walked, which
+	// order they take effect (orderEvents), by binding in that order, and, by block while one binding is walked, which
 	// value reaches its start (inStamp, inDef) and where its own events are (genStamp, ownFirst, ownPast). The stretches, each
 	// of one value, are by block and instruction (reachBinding to reachDef, in binding order; expandStretch lists the blocks of
 	// one in expBlock, expLo, expHi), then by binding over the placed code (reachStart, reachStop, reachDefSorted, in binding order, so that reachStops' rows
@@ -403,6 +403,7 @@ type LocalHarvest
 	var evEntry as project.CountList
 	var evKey as project.CountList
 	var evOrder as project.CountList
+	var eventOrder as project.CountList
 	var evBinding as project.CountList
 	var evSorted as project.CountList
 	var eventsByBinding as table.Csr
@@ -534,7 +535,7 @@ type LocalHarvest
 	var reportsReach as bool
 
 	static function new(reportsReach bool) returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), pieceValue: project.CountList.create(0), heldValue: 0, paramOfReg: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), readValue: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), outStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), spareConstants: LocalConstants.new(), tally: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0), outDef: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), storesBySlot: table.Csr.new(), readsBySlot: table.Csr.new(), reloadsByRoot: table.Csr.new(), slotsByValue: table.Csr.new(), copiesByRoot: table.Csr.new(), bracketsByValue: table.Csr.new(), mixedSlots: project.CountList.create(0), keys: project.CountList.create(0), targets: project.CountList.create(0), groupFirst: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), joinedFirst: project.CountList.create(0), joinedEnd: project.CountList.create(0), joinedStart: project.CountList.create(0), joinedStop: project.CountList.create(0), joinedKind: Array.create(0), joinedValue: Array.create(0), tracked: BoolList.create(0), constantDefs: project.CountList.create(0), evEntry: project.CountList.create(0), evKey: project.CountList.create(0), evOrder: project.CountList.create(0), evBinding: project.CountList.create(0), evSorted: project.CountList.create(0), eventsByBinding: table.Csr.new(), reachMark: 0, inStamp: project.CountList.create(0), genStamp: project.CountList.create(0), locStamp: project.CountList.create(0), inDef: project.CountList.create(0), entered: project.CountList.create(0), reachWork: project.CountList.create(0), reachBinding: project.CountList.create(0), reachBlock: project.CountList.create(0), reachLo: project.CountList.create(0), reachHi: project.CountList.create(0), reachDef: project.CountList.create(0), expBlock: project.CountList.create(0), expLo: project.CountList.create(0), expHi: project.CountList.create(0), evDef: project.CountList.create(0), reachDefSorted: project.CountList.create(0), reachKey: project.CountList.create(0), reachStart: project.CountList.create(0), reachStop: project.CountList.create(0), reachStops: table.Csr.new(), ownFirst: project.CountList.create(0), ownPast: project.CountList.create(0), endsByBlock: table.Csr.new(), walkOwn: 0, walkOwnEnd: 0, walkEnd: 0, walkEndsEnd: 0, walkBase: 0, walkBinding: 0, walkAt: 0, walkNext: 0, treeBlocks: project.CountList.create(0), domLoc: table.Csr.new(), badOpen: table.Csr.new(), badPreds: table.Csr.new(), valuesByBlock: table.Csr.new(), lastTree: project.CountList.create(0), predMark: project.CountList.create(0), badCountAt: project.CountList.create(0), badOneAt: project.CountList.create(0), valueAt: project.CountList.create(0), rawTree: project.CountList.create(0), anyValueRow: 0, endsByDepth: table.Csr.new(), endLevels: 0, endDepthAt: project.CountList.create(0), endDepth: project.CountList.create(0), endTree: project.CountList.create(0), endWalk: project.CountList.create(0), domKey: project.CountList.create(0), domValue: project.CountList.create(0), domTree: project.CountList.create(0), rawPred: project.CountList.create(0), locEdges: table.Csr.new(), locEdgeFrom: project.CountList.create(0), locEdgeTo: project.CountList.create(0), endBlock: project.CountList.create(0), endEntry: project.CountList.create(0), locBlocks: table.Csr.new(), locValue: project.CountList.create(0), locBlock: project.CountList.create(0), outOf: project.CountList.create(0), joinWork: project.CountList.create(0), vpFirst: project.CountList.create(0), vpPast: project.CountList.create(0), vpBlock: project.CountList.create(0), vpLo: project.CountList.create(0), vpHi: project.CountList.create(0), vpMember: project.CountList.create(0), vpKey: project.CountList.create(0), vpDisp: Array.create(0), vpFixed: project.CountList.create(0), stBlock: project.CountList.create(0), stLo: project.CountList.create(0), stHi: project.CountList.create(0), stMember: project.CountList.create(0), stKey: project.CountList.create(0), stDisp: Array.create(0), stFixed: project.CountList.create(0), stOrder: project.CountList.create(0), reachPair: project.CountList.create(0), reachSorted: project.CountList.create(0), reachPairs: project.CountList.create(0), takenBlocks: project.CountList.create(0), takenLo: project.CountList.create(0), takenHi: project.CountList.create(0), reportsReach: reportsReach}
+		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), pieceValue: project.CountList.create(0), heldValue: 0, paramOfReg: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), readValue: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), outStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), spareConstants: LocalConstants.new(), tally: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0), outDef: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), storesBySlot: table.Csr.new(), readsBySlot: table.Csr.new(), reloadsByRoot: table.Csr.new(), slotsByValue: table.Csr.new(), copiesByRoot: table.Csr.new(), bracketsByValue: table.Csr.new(), mixedSlots: project.CountList.create(0), keys: project.CountList.create(0), targets: project.CountList.create(0), groupFirst: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), joinedFirst: project.CountList.create(0), joinedEnd: project.CountList.create(0), joinedStart: project.CountList.create(0), joinedStop: project.CountList.create(0), joinedKind: Array.create(0), joinedValue: Array.create(0), tracked: BoolList.create(0), constantDefs: project.CountList.create(0), evEntry: project.CountList.create(0), evKey: project.CountList.create(0), evOrder: project.CountList.create(0), eventOrder: project.CountList.create(0), evBinding: project.CountList.create(0), evSorted: project.CountList.create(0), eventsByBinding: table.Csr.new(), reachMark: 0, inStamp: project.CountList.create(0), genStamp: project.CountList.create(0), locStamp: project.CountList.create(0), inDef: project.CountList.create(0), entered: project.CountList.create(0), reachWork: project.CountList.create(0), reachBinding: project.CountList.create(0), reachBlock: project.CountList.create(0), reachLo: project.CountList.create(0), reachHi: project.CountList.create(0), reachDef: project.CountList.create(0), expBlock: project.CountList.create(0), expLo: project.CountList.create(0), expHi: project.CountList.create(0), evDef: project.CountList.create(0), reachDefSorted: project.CountList.create(0), reachKey: project.CountList.create(0), reachStart: project.CountList.create(0), reachStop: project.CountList.create(0), reachStops: table.Csr.new(), ownFirst: project.CountList.create(0), ownPast: project.CountList.create(0), endsByBlock: table.Csr.new(), walkOwn: 0, walkOwnEnd: 0, walkEnd: 0, walkEndsEnd: 0, walkBase: 0, walkBinding: 0, walkAt: 0, walkNext: 0, treeBlocks: project.CountList.create(0), domLoc: table.Csr.new(), badOpen: table.Csr.new(), badPreds: table.Csr.new(), valuesByBlock: table.Csr.new(), lastTree: project.CountList.create(0), predMark: project.CountList.create(0), badCountAt: project.CountList.create(0), badOneAt: project.CountList.create(0), valueAt: project.CountList.create(0), rawTree: project.CountList.create(0), anyValueRow: 0, endsByDepth: table.Csr.new(), endLevels: 0, endDepthAt: project.CountList.create(0), endDepth: project.CountList.create(0), endTree: project.CountList.create(0), endWalk: project.CountList.create(0), domKey: project.CountList.create(0), domValue: project.CountList.create(0), domTree: project.CountList.create(0), rawPred: project.CountList.create(0), locEdges: table.Csr.new(), locEdgeFrom: project.CountList.create(0), locEdgeTo: project.CountList.create(0), endBlock: project.CountList.create(0), endEntry: project.CountList.create(0), locBlocks: table.Csr.new(), locValue: project.CountList.create(0), locBlock: project.CountList.create(0), outOf: project.CountList.create(0), joinWork: project.CountList.create(0), vpFirst: project.CountList.create(0), vpPast: project.CountList.create(0), vpBlock: project.CountList.create(0), vpLo: project.CountList.create(0), vpHi: project.CountList.create(0), vpMember: project.CountList.create(0), vpKey: project.CountList.create(0), vpDisp: Array.create(0), vpFixed: project.CountList.create(0), stBlock: project.CountList.create(0), stLo: project.CountList.create(0), stHi: project.CountList.create(0), stMember: project.CountList.create(0), stKey: project.CountList.create(0), stDisp: Array.create(0), stFixed: project.CountList.create(0), stOrder: project.CountList.create(0), reachPair: project.CountList.create(0), reachSorted: project.CountList.create(0), reachPairs: project.CountList.create(0), takenBlocks: project.CountList.create(0), takenLo: project.CountList.create(0), takenHi: project.CountList.create(0), reportsReach: reportsReach}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled and c coloured and rewrote.
@@ -617,20 +618,7 @@ type LocalHarvest
 		let n = f.debug.count()
 		ir.resetFlags(tracked, n: n)
 		ir.constantDefinitions(f, defAt: constantDefs)
-		evEntry.clear()
-		evKey.clear()
-		evEntry.reserve(n)
-		evKey.reserve(n)
-		for i in 0 upto n 'entries'
-			let entry = f.debug.get(i)
-			if entry.kind == ir.DebugKind.debugValue then try tracked.set(entry.binding, value: true) otherwise panic("tracked: index out of range")
-			if not entry.anchored() then continue 'entries'
-			let b = table.itemAt(fn.anchorBlock, at: i)
-			if b == ir.noAnchor then continue 'entries'
-			evEntry.push(i)
-			evKey.push(try fn.blockAt(b).first + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory"))
-		end 'entries'
-		orderByCount(evOrder, counts: evKey, moved: scratch, tally: tally)
+		self.orderEvents(f, fn: fn)
 		evBinding.clear()
 		evSorted.clear()
 		endBlock.clear()
@@ -691,10 +679,40 @@ type LocalHarvest
 		end 'sorted'
 	end 'findReach'
 
+	// orderEvents lists the anchored entries of f that have a place in fn (evEntry), and in evOrder the order they take
+	// effect in: by their place in the code, and at one place by MirFunction.anchorRank and then by the list's order.
+	// eventOrder is each one's number in that order.
+	function orderEvents(mutates self, f ir.IrFunction, fn MirFunction)
+		let n = f.debug.count()
+		var ranks = 0 as Count
+		for i in 0 upto n 'ranks'
+			ranks = max(ranks, table.successor(table.itemAt(fn.anchorRank, at: i)))
+		end 'ranks'
+		evEntry.clear()
+		evKey.clear()
+		evEntry.reserve(n)
+		evKey.reserve(n)
+		for i in 0 upto n 'entries'
+			let entry = f.debug.get(i)
+			if entry.kind == ir.DebugKind.debugValue then try tracked.set(entry.binding, value: true) otherwise panic("tracked: index out of range")
+			if not entry.anchored() then continue 'entries'
+			let b = table.itemAt(fn.anchorBlock, at: i)
+			if b == ir.noAnchor then continue 'entries'
+			let place = try fn.blockAt(b).first + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+			evEntry.push(i)
+			evKey.push(try place * ranks + table.itemAt(fn.anchorRank, at: i) otherwise panic("backend: an anchor past memory"))
+		end 'entries'
+		orderByCount(evOrder, counts: evKey, moved: scratch, tally: tally)
+		table.resetCounts(eventOrder, n: n)
+		for k in 0 upto evOrder.count() 'numbered'
+			table.setItemAt(eventOrder, at: table.itemAt(evEntry, at: table.itemAt(evOrder, at: k)), value: k)
+		end 'numbered'
+	end 'orderEvents'
+
 	// reachOf finds the stretches each value of binding holds it: from a definition on, and from a block's start where every
 	// definition that reaches it gives one value, up to the next definition, end of its value or end of scopes that ends it.
-	// A block where definitions of different values meet holds none of them, so the name is optimized out there rather than
-	// shown with an older value. Each block's start changes at most twice (unreached, one value, definitionsMeet), so the
+	// A block where definitions of different values meet, or one meets a path the binding ended on, holds none of them, so
+	// the name is optimized out there rather than shown with an older value. Each block's start changes at most twice (unreached, one value, definitionsMeet), so the
 	// walk is linear in what it reaches.
 	function reachOf(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, binding Count)
 		reachMark = table.successor(reachMark)
@@ -741,7 +759,7 @@ type LocalHarvest
 	// blocks d strictly dominates where v has a place, and of no other block but d, which only the entry can be: any other
 	// block a path from the entry reaches without passing d makes the definitions meet. It gives each of those blocks v when
 	// each predecessor of one is d or another of them, and none follows one where its scope ends: then a path from d with no
-	// end of its scope reaches each, and every predecessor ends with v or with the end. Where either fails, the walk decides.
+	// end of its scope reaches each, and every predecessor ends with v. Where either fails, the walk decides.
 	function reachDominated(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, binding Count, e Count) returns bool
 		let i = eventsByBinding.entryAt(e)
 		if f.debugAt(i).kind != ir.DebugKind.debugValue then return false
@@ -993,7 +1011,8 @@ type LocalHarvest
 		end 'spared'
 		if walkOwn >= walkOwnEnd and walkEnd >= walkEndsEnd then return false
 		var i as Count
-		if walkOwn < walkOwnEnd and (walkEnd >= walkEndsEnd or table.itemAt(fn.anchorOffset, at: eventsByBinding.entryAt(walkOwn)) <= table.itemAt(fn.anchorOffset, at: endsByBlock.entryAt(walkEnd))) 'own'
+		// An end of scopes ends only what takes effect before it: a definition that follows it holds, its local declared after.
+		if walkOwn < walkOwnEnd and (walkEnd >= walkEndsEnd or table.itemAt(eventOrder, at: eventsByBinding.entryAt(walkOwn)) < table.itemAt(eventOrder, at: endsByBlock.entryAt(walkEnd))) 'own'
 			i = eventsByBinding.entryAt(walkOwn)
 			walkOwn = table.successor(walkOwn)
 			walkNext = self.defValue(f, entry: i)
@@ -1067,8 +1086,8 @@ type LocalHarvest
 		if table.itemAt(genStamp, at: t) != reachMark then reachWork.push(t)
 	end 'enter'
 
-	// settleJoins makes definitionsMeet the start of each block the walk entered where a predecessor ends with another value,
-	// or was never walked: there the binding holds a value with no place, or none yet, which a later value at the join must
+	// settleJoins makes definitionsMeet the start of each block the walk entered where a predecessor ends with another value
+	// or with none, or was never walked: there the binding holds a value with no place, or none yet, which a later value at the join must
 	// not stand for. Liveness bounds the walk: a value with a place at a block's start is live out of each predecessor, so
 	// each predecessor that holds it was entered. A block's start changes at most once here.
 	function settleJoins(mutates self, s Spiller)
@@ -1090,13 +1109,13 @@ type LocalHarvest
 		end 'joins'
 	end 'settleJoins'
 
-	// predecessorsGive is whether every predecessor of t that the binding reaches the end of was walked and ends with value.
+	// predecessorsGive is whether every predecessor of t was walked and ends with value: one where the binding's scope or
+	// value ended gives it none, which is no value.
 	function predecessorsGive(s Spiller, t Count, value Count) returns bool
 		for e in s.graph.graph.pred.rowStart(t) upto s.graph.graph.pred.rowEnd(t) 'preds'
 			let p = s.graph.graph.pred.entryAt(e)
 			if table.itemAt(genStamp, at: p) != reachMark and table.itemAt(inStamp, at: p) != reachMark then return false
-			let out = table.itemAt(outOf, at: p)
-			if out != noValue and out != value then return false
+			if table.itemAt(outOf, at: p) != value then return false
 		end 'preds'
 		return true
 	end 'predecessorsGive'
@@ -1324,10 +1343,10 @@ type LocalHarvest
 		return past > locBlocks.rowStart(v) and locBlocks.entryAt(table.predecessor(past)) == wholeFunction
 	end 'locatedEverywhere'
 
-	// defValue is the value entry i gives its binding: noValue for the end of its scope.
+	// defValue is the value entry i gives its binding: for the end of what is known of it, definitionsMeet.
 	function defValue(f ir.IrFunction, entry Count) returns Count
 		let e = f.debugAt(entry)
-		if e.kind != ir.DebugKind.debugValue then return noValue
+		if e.kind != ir.DebugKind.debugValue then return definitionsMeet
 		if e.reg == ir.noReg then return heldInFrame
 		return self.valueOfReg(f, r: ir.regIndex(e.reg) as Count)
 	end 'defValue'
@@ -2088,7 +2107,7 @@ type LocalHarvest
 			if f.debug.get(i).kind != ir.DebugKind.debugLocal or f.debug.get(i).piece != ir.noPiece or table.itemAt(placed, at: i) or lay.codeStart >= functionEnd then continue 'optimizedOut'
 			if table.itemAt(namePlaced, at: table.itemAt(baseOf, at: i)) > 0 then continue 'optimizedOut'
 			let ty = u.debugTypeOf(f.debug.get(i).ty)
-			pushLocal(u, f: f, binding: i, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, words: 0), start: lay.codeStart, stop: functionEnd, second: false)
+			pushLocal(u, f: f, binding: i, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false), start: lay.codeStart, stop: functionEnd, second: false)
 		end 'optimizedOut'
 		if reportsReach then self.reportReach(u, f: f, constants: constants, start: lay.codeStart, stop: functionEnd)
 		self.spareConstants = constants
@@ -2112,7 +2131,7 @@ type LocalHarvest
 			for p in 0 upto pendingStart.count() 'pending'
 				let def = table.itemAt(pendingDef, at: p)
 				var label = "all"
-				if def != noValue then label = "{def}c" if constants.foldFor(u, f: f, binding: i, v: def, word: firstWord).isSome() else "{def}"
+				if def != noValue then label = "{def}c" if constants.foldAt(u, f: f, v: def, word: firstWord).isSome() else "{def}"
 				pushReach(u, f: f, binding: i, def: label, start: table.itemAt(pendingStart, at: p), stop: table.itemAt(pendingStop, at: p))
 			end 'pending'
 			self.clearPending()
@@ -2191,7 +2210,7 @@ type LocalHarvest
 		let pending = pendingStart.count()
 		for e in reachStops.rowStart(binding) upto reachStops.rowEnd(binding) 'reach'
 			let def = table.itemAt(reachDefSorted, at: e)
-			if not constants.foldFor(u, f: f, binding: binding, v: def, word: word).isSome() then continue 'reach'
+			if not constants.foldAt(u, f: f, v: def, word: word).isSome() then continue 'reach'
 			self.pendWithinBody(binding, def: def, kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, body: f.debugAt(binding).body, start: table.itemAt(reachStart, at: e), stop: reachStops.entryAt(e))
 		end 'reach'
 		self.notePending(u, f: f, placed: placed, binding: binding, pending: pending)
@@ -2288,13 +2307,13 @@ type LocalHarvest
 			let start = table.itemAt(pendingStart, at: p)
 			let stop = table.itemAt(pendingStop, at: p)
 			let binding = table.itemAt(pendingBinding, at: p)
-			var held = LocalFold.make(try pendingKind.get(p) otherwise panic("pendingKind: index out of range"), value: try (try pendingValue.get(p) otherwise panic("pendingValue: index out of range")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a location past the sidecar's figure"), words: 0)
-			let fold = constants.foldFor(u, f: f, binding: binding, v: table.itemAt(pendingDef, at: p), word: word)
+			var held = LocalFold.make(try pendingKind.get(p) otherwise panic("pendingKind: index out of range"), value: try (try pendingValue.get(p) otherwise panic("pendingValue: index out of range")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a location past the sidecar's figure"), inData: false)
+			let fold = constants.foldAt(u, f: f, v: table.itemAt(pendingDef, at: p), word: word)
 			if fold.isSome() then held = fold.unwrap()
 			let count = u.debugLocals.count()
 			if count > first 'joins'
 				let last = table.predecessor(count)
-				if table.itemAt(u.debugLocals, at: last).kind == held.kind and table.itemAt(u.debugLocals, at: last).value == held.value and table.itemAt(u.debugLocals, at: last).words == held.words and table.itemAt(u.debugLocals, at: last).stop >= start 'same'
+				if table.itemAt(u.debugLocals, at: last).kind == held.kind and table.itemAt(u.debugLocals, at: last).value == held.value and table.itemAt(u.debugLocals, at: last).inData == held.inData and table.itemAt(u.debugLocals, at: last).stop >= start 'same'
 					if stop > table.itemAt(u.debugLocals, at: last).stop then (try u.debugLocals.get(last) otherwise panic("debugLocals: index out of range")).stop = stop
 					continue 'pending'
 				end 'same'
@@ -2387,7 +2406,7 @@ end 'incomingStackDisp'
 
 // optimizedOutOver adds a record to u that the named word entry, of f, is optimized out from start up to stop.
 function optimizedOutOver(mutates u CodeUnit, f ir.IrFunction, entry MNamed, ty Count, start Count, stop Count)
-	pushLocal(u, f: f, binding: entry.binding, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, words: 0), start: start, stop: stop, second: entry.word == secondWord)
+	pushLocal(u, f: f, binding: entry.binding, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false), start: start, stop: stop, second: entry.word == secondWord)
 end 'optimizedOutOver'
 
 // nameNumbers gives each local of f's debug list the number of its (body, name, piece) key (nameOf) and of its (body, name)
@@ -2552,23 +2571,24 @@ function ascending(counts project.CountList) returns bool
 	return true
 end 'ascending'
 
-// LocalFold is where a record says a local's word is: a location kind, its figure, and how many constant words from the
-// figure on hold it.
+// LocalFold is where a record says a local's word is: a location kind, its figure, and whether the figure is an offset into
+// the unit's debugData, which the link moves.
 type LocalFold
 	var kind as mxdbg.MxdbgLocKind
 	var value as mxdbg.MxdbgRecordFigure
-	var words as Count
+	var inData as bool
 
-	static function make(kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, words Count) returns LocalFold
-		return LocalFold{kind: kind, value: value, words: words}
+	static function make(kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, inData bool) returns LocalFold
+		return LocalFold{kind: kind, value: value, inData: inData}
 	end 'make'
 end 'LocalFold'
 
 typealias LocalFolds = Array with Option with LocalFold
 
 // LocalConstants is, by IR register of f, the instruction that makes it from constants (ir.constantDefinitions), and what
-// each word of such a register holds (foldOf), found the first time a local's definition asks for it: a datum's words go
-// into the unit's pool. The harvest keeps one for all the functions it describes, so its lists keep their room (reset).
+// each word of such a register holds (foldOf), found the first time a local's definition asks for it, which lays what the
+// word names in the unit's debugData. The harvest keeps one for all the functions it describes, so its lists keep their
+// room (reset).
 type LocalConstants
 	var defAt as project.CountList
 	// By register and word, recordWords of them a register.
@@ -2590,15 +2610,6 @@ type LocalConstants
 		ir.resetFlags(found, n: n)
 	end 'reset'
 
-	// foldFor is foldAt of value v for binding: a split piece describes machine words and never takes a foldedAggregate.
-	function foldFor(mutates self, mutates u CodeUnit, f ir.IrFunction, binding Count, v Count, word Count) returns Option with LocalFold
-		if f.debugAt(binding).piece != ir.noPiece and v < defAt.count() 'piece'
-			let k = table.itemAt(defAt, at: v)
-			if k == ir.notConstant or f.constantAt(k).op == ir.Opcode.opDatum then return Option.none
-		end 'piece'
-		return self.foldAt(u, f: f, v: v, word: word)
-	end 'foldFor'
-
 	// foldAt is what the word of value v holds where v is a register made from constants, and none for every other value and
 	// for a word it has none of.
 	function foldAt(mutates self, mutates u CodeUnit, f ir.IrFunction, v Count, word Count) returns Option with LocalFold
@@ -2608,7 +2619,7 @@ type LocalConstants
 		let at = try v * recordWords + word otherwise panic("backend: more registers than a count holds")
 		if not table.itemAt(found, at: at) 'first'
 			table.setItemAt(found, at: at, value: true)
-			try folds.set(at, value: foldOf(u, f: f, x: f.constantAt(k), word: word)) otherwise panic("folds: index out of range")
+			try folds.set(at, value: foldOf(u, f: f, defAt: defAt, x: f.constantAt(k), word: word)) otherwise panic("folds: index out of range")
 		end 'first'
 		return (try folds.get(at) otherwise panic("folds: index out of range")).clone()
 	end 'foldAt'
@@ -2643,7 +2654,7 @@ end 'soleRegisters'
 function pushConstant(mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, binding Count, ty Count, r ir.Reg, start Count, stop Count) returns bool
 	var held = false
 	for word in 0 upto recordWords 'words'
-		let fold = constants.foldFor(u, f: f, binding: binding, v: ir.regIndex(r), word: word)
+		let fold = constants.foldAt(u, f: f, v: ir.regIndex(r), word: word)
 		if not fold.isSome() then continue 'words'
 		pushLocal(u, f: f, binding: binding, ty: ty, held: fold.unwrap(), start: start, stop: stop, second: word == secondWord)
 		held = true
@@ -2652,42 +2663,41 @@ function pushConstant(mutates u CodeUnit, f ir.IrFunction, mutates constants Loc
 end 'pushConstant'
 
 // foldOf is the word of the value that the instruction x of ir.constantDefinitions makes, or none where the value has no
-// such word or the word is an address, which is where the link puts it. A number and a tagged word are one word
-// (constantFold), a String two, the first of which is the address of its bytes unless it holds them or is empty
-// (shownTextBits), and a constant's box is the words of the box where every one is free of addresses (plainBits), as one
-// record.
-function foldOf(mutates u CodeUnit, f ir.IrFunction, x ir.Instr, word Count) returns Option with LocalFold
+// second word. A number is one word (constantFold), and a tagged word over no datum is its key. A String is two, the first
+// of which is the address of its bytes unless it holds them or is empty (shownTextBits). A datum, tagged or not, is the
+// address of its box. What an address names goes into u's debugData (addressFold). defAt finds a tagged word's payload.
+function foldOf(mutates u CodeUnit, f ir.IrFunction, defAt project.CountList, x ir.Instr, word Count) returns Option with LocalFold
 	if x.op == ir.Opcode.opStrNiche then return Option.some(constantFold(u, bits: table.itemAt(stringNicheBits(), at: word)))
 	if x.op == ir.Opcode.opStr 'literal'
 		let text = ir.strText(f, x: x)
 		let both = shownTextBits(text)
 		if both.isSome() then return Option.some(constantFold(u, bits: table.itemAt(both.unwrap(), at: word)))
-		if word != secondWord then return Option.none
-		return Option.some(constantFold(u, bits: ir.bitsOfWord(literalWord(text) as ir.Word)))
+		if word == secondWord then return Option.some(constantFold(u, bits: ir.bitsOfWord(literalWord(text) as ir.Word)))
+		return Option.some(addressFold(u.debugData.textOffset(text)))
 	end 'literal'
 	if word != firstWord then return Option.none
 	if x.op == ir.Opcode.opConst then return Option.some(constantFold(u, bits: ir.bitsOfWord(ir.constValue(x))))
-	if x.op == ir.Opcode.opTagWord then return Option.some(constantFold(u, bits: ir.tagWordKey(x)))
-	let d = try f.datums.get(ir.datumItem(x)) otherwise panic("backend: a Datum of a datum the function does not hold")
-	let root = (try d.boxes.get(d.root) otherwise panic("backend: a datum whose root is past its boxes")).clone()
-	if root.shape != ir.DatumShape.words then return Option.none
-	var bits = project.CountList.create(0)
-	for w in root.first upto try root.first + root.count otherwise panic("backend: a constant past memory") 'words'
-		let plain = plainBits(d, w: w)
-		if not plain.isSome() then return Option.none
-		bits.append(plain.clone().unwrap())
-	end 'words'
-	return Option.some(LocalFold.make(mxdbg.MxdbgLocKind.foldedAggregate, value: addConstantWords(u, bits: bits), words: constantWordsOf(bits)))
+	if x.op == ir.Opcode.opTagWord 'tagged'
+		let key = ir.tagWordKey(x)
+		let payload = f.constantAt(table.itemAt(defAt, at: ir.regIndex(ir.tagWordPayload(x))))
+		if payload.op != ir.Opcode.opDatum then return Option.some(constantFold(u, bits: key))
+		let box = u.debugDatumOffset(f.datumAt(ir.datumItem(payload)))
+		return Option.some(addressFold(try box + key otherwise panic("backend: a constant past memory")))
+	end 'tagged'
+	return Option.some(addressFold(u.debugDatumOffset(f.datumAt(ir.datumItem(x)))))
 end 'foldOf'
 
-// constantFold is a Constant of the word bits: in the record's figure where its signed value fits it, else in two constant words
-// added to u's.
+// constantFold is a Constant of the word bits: in the record's figure where its signed value fits it, else in a word of u's
+// debugData.
 function constantFold(mutates u CodeUnit, bits Count) returns LocalFold
-	if bits <= figureMostBits or bits >= figureLeastBits then return LocalFold.make(mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgHalfFigure(bits, high: false), words: 0)
-	var words = project.CountList.create(0)
-	words.push(bits)
-	return LocalFold.make(mxdbg.MxdbgLocKind.constant, value: addConstantWords(u, bits: words), words: constantWordsOf(words))
+	if bits <= figureMostBits or bits >= figureLeastBits then return LocalFold.make(mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgHalfFigure(bits, high: false), inData: false)
+	return LocalFold.make(mxdbg.MxdbgLocKind.constant, value: figureOf(u.debugData.wordOffset(bits)), inData: true)
 end 'constantFold'
+
+// addressFold is the address of what is at offset of a unit's debugData.
+function addressFold(offset Count) returns LocalFold
+	return LocalFold.make(mxdbg.MxdbgLocKind.constantAddress, value: figureOf(offset), inData: true)
+end 'addressFold'
 
 // figureMostBits and figureLeastBits are the bits of the highest and the lowest word a record's figure holds.
 let figureMostBits = 0x7FFFFFFF as Count
@@ -2706,7 +2716,7 @@ function foldConstantTypes(p ast.Project, ms ast.ModuleState, mutates u CodeUnit
 		let fold = constantFold(u, bits: bits.unwrap())
 		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).kind = fold.kind
 		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).value = fold.value
-		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).words = fold.words
+		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).inData = fold.inData
 	end 'records'
 end 'foldConstantTypes'
 
@@ -2793,23 +2803,6 @@ function constantBitsOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) ret
 		funcTy gives Option.none
 	end 'kind'
 end 'constantBitsOfType'
-
-// constantWordsPerWord is how many of the sidecar's constant words a word of the machine takes.
-let constantWordsPerWord = 2 as Count
-
-function constantWordsOf(bits project.CountList) returns Count
-	return bits.count() * constantWordsPerWord
-end 'constantWordsOf'
-
-// addConstantWords adds the words, each its low half first, to u's constant words, and gives where they start.
-function addConstantWords(mutates u CodeUnit, bits project.CountList) returns mxdbg.MxdbgRecordFigure
-	let first = try u.debugConstWords.count() as mxdbg.MxdbgRecordFigure otherwise panic("backend: constant words past a figure")
-	for word in bits 'words'
-		u.debugConstWords.push(mxdbg.mxdbgHalfFigure(word, high: false))
-		u.debugConstWords.push(mxdbg.mxdbgHalfFigure(word, high: true))
-	end 'words'
-	return first
-end 'addConstantWords'
 
 // newIndex is where the code of the instruction k of the function before the rewrite starts after it, with the copies the
 // rewrite put before it: a change of place at k is one there, so the stretches on either side of it still meet.

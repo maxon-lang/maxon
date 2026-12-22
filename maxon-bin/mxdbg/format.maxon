@@ -6,7 +6,7 @@
 //
 // minimaxon writes this version's layout whole and fills the sections it describes (docs/COMPILER.md, "Debug info"): the header,
 // the files, the functions, the line table, the types and their fields, the locals, the inline sites and their code ranges,
-// the constant words, the globals and the layout figures, and a coverage build's points.
+// the constant data, the globals and the layout figures, and a coverage build's points.
 
 // MXDBG and three zero bytes, so that the header stays 4- and 8-byte aligned. A reader that does not see them refuses the file.
 let MxdbgMagicByte0 = 77 as Byte
@@ -20,7 +20,7 @@ let MxdbgMagicByte3 = 66 as Byte
 let MxdbgMagicByte4 = 71 as Byte
 
 // MxdbgFormatVersion is maxon's version of what the file means; a reader refuses one it does not know.
-let MxdbgFormatVersion = 15 as Count
+let MxdbgFormatVersion = 16 as Count
 
 // MxdbgSidecarExtension is appended to the executable's path with its extension still on: foo.exe -> foo.exe.mxdbg.
 let MxdbgSidecarExtension = ".mxdbg"
@@ -139,9 +139,26 @@ let MxdbgInlineSiteEntrySize = 28 as Count
 // Disjoint and ascending by codeStart; nesting lives in the site's parent.
 let MxdbgInlineRangeEntrySize = 12 as Count
 
-// A constant word is four bytes of a value the code never holds where a reader could find it: a Constant's that is past the
-// local's figure, or a FoldedAggregate's box, laid out as the box would be, a word of it two constant words, the low first.
+// The constant words are the constant data, four bytes each and little-endian: what a local names that no figure holds and
+// no reader could find in the program. A Constant's word that is past the local's figure is two of them, and what a
+// ConstantAddress names is laid out there as the executable's data would hold it, each address in it a constant address. A
+// local names its place in them by its offset in bytes.
 let MxdbgConstEntrySize = 4 as Count
+
+// MxdbgConstantBase is the address of the constant data's first byte, so that a constant address says where in them what it
+// names is. It is no canonical address on x64 or arm64, so no address of a program is one.
+export let MxdbgConstantBase = 0x6D78646200000000 as Count
+
+// constantAddressSpan is how far past MxdbgConstantBase an address is still a constant one, further than the data reaches.
+let constantAddressSpan = 0x100000000 as Count
+
+// mxdbgConstantOffset is the offset in the constant data that address is, or none for an address of the program.
+export function mxdbgConstantOffset(address Count) returns Option with Count
+	if address < MxdbgConstantBase then return Option.none
+	let offset = address - MxdbgConstantBase
+	if offset >= constantAddressSpan then return Option.none
+	return Option.some(offset)
+end 'mxdbgConstantOffset'
 
 export let MxdbgConstWord = 0 as Count
 
@@ -368,14 +385,14 @@ export let MxdbgNoElementType = 4294967295 as MxdbgIndex
 export let MxdbgTypeFlagSigned = 1 as MxdbgIndex
 
 // Where a local is, maxon's: a displacement from the frame pointer, a register by its number in the target's register file
-// (the general ones, then the vector ones), nowhere over its code, a value the figure is (or the constant words from the
-// figure on are, MxdbgLocalFlagConstantWords), or a box the constant words from the figure on are.
+// (the general ones, then the vector ones), nowhere over its code, a value the figure is (or the constant data at the
+// figure is, MxdbgLocalFlagConstantWords), or the constant address (MxdbgConstantBase) of the data at the figure.
 export enum MxdbgLocKind
 	stackSlot
 	register
 	optimizedOut
 	constant
-	foldedAggregate
+	constantAddress
 end 'MxdbgLocKind'
 
 // mxdbgLocKindWord is the word a location kind is written as.
@@ -385,7 +402,7 @@ export function mxdbgLocKindWord(kind MxdbgLocKind) returns MxdbgIndex
 		register gives 1
 		optimizedOut gives 2
 		constant gives 3
-		foldedAggregate gives 4
+		constantAddress gives 5
 	end 'kind'
 end 'mxdbgLocKindWord'
 
@@ -404,7 +421,7 @@ export function mxdbgLocKindName(kind MxdbgLocKind) returns String
 		register gives "register"
 		optimizedOut gives "optimized-out"
 		constant gives "constant"
-		foldedAggregate gives "folded-aggregate"
+		constantAddress gives "constant-address"
 	end 'kind'
 end 'mxdbgLocKindName'
 
@@ -419,7 +436,7 @@ export let MxdbgLocalFlagSecondWord = 2 as MxdbgIndex
 
 export let MxdbgLocalFlagByRef = 4 as MxdbgIndex
 
-// constantWords, minimaxon's, says that a Constant's value is past its figure, which is then the first of the two constant
+// constantWords, minimaxon's, says that a Constant's value is past its figure, which is then the offset of the two constant
 // words that hold it.
 export let MxdbgLocalFlagConstantWords = 8 as MxdbgIndex
 
@@ -428,27 +445,38 @@ let MxdbgLocalFlagPieceForbidden = MxdbgLocalFlagIndirect or MxdbgLocalFlagSecon
 let machineWordBytes = 8 as Count
 
 // mxdbgPieceLocalRefusal is why a local record at index i with pieceOffset, kindWord and flags is invalid, or none.
-// A split piece describes one machine word at a word-aligned byte offset, never a foldedAggregate and never Indirect,
-// SecondWord or ByRef; it is not bounded by the local's type size because a FrameArea of a builtinView holds three words
+// A split piece describes one machine word at a word-aligned byte offset, never Indirect, SecondWord or ByRef; it is not
+// bounded by the local's type size because a FrameArea of a builtinView holds three words
 // while its debug type is an 8-byte ManagedRecord.
 function mxdbgPieceLocalRefusal(i Count, pieceOffset MxdbgIndex, kindWord MxdbgIndex, flags MxdbgIndex) returns Option with String
 	if pieceOffset == MxdbgWholeLocal then return Option.none
 	if (pieceOffset as Count) mod machineWordBytes != 0 'unaligned'
 		return Option.some("local {i} has piece offset {pieceOffset}, which is not a multiple of {machineWordBytes}")
 	end 'unaligned'
-	if kindWord == mxdbgLocKindWord(MxdbgLocKind.foldedAggregate) 'folded'
-		return Option.some("local {i} is a folded aggregate with piece offset {pieceOffset}")
-	end 'folded'
 	if (flags and MxdbgLocalFlagPieceForbidden) != 0 'flags'
 		return Option.some("local {i} has piece offset {pieceOffset} with flags {flags} that a split piece cannot carry")
 	end 'flags'
 	return Option.none
 end 'mxdbgPieceLocalRefusal'
 
-// mxdbgHoldsConstantWords is whether a local of the kind word and the flags is held by the constant words from its figure on.
+// mxdbgHoldsConstantWords is whether a local of the kind word and the flags is the word the constant words at its figure
+// hold.
 export function mxdbgHoldsConstantWords(kindWord MxdbgIndex, flags MxdbgIndex) returns bool
-	return kindWord == mxdbgLocKindWord(MxdbgLocKind.foldedAggregate) or (kindWord == mxdbgLocKindWord(MxdbgLocKind.constant) and (flags and MxdbgLocalFlagConstantWords) != 0)
+	return kindWord == mxdbgLocKindWord(MxdbgLocKind.constant) and (flags and MxdbgLocalFlagConstantWords) != 0
 end 'mxdbgHoldsConstantWords'
+
+// mxdbgConstantLocalRefusal is why the local record at index i, of the kind word, the flags and the figure's word, names
+// constant data that a table of words constant words does not hold, or none.
+function mxdbgConstantLocalRefusal(i Count, kindWord MxdbgIndex, flags MxdbgIndex, figure MxdbgIndex, words Count) returns Option with String
+	let bytes = try words * MxdbgConstEntrySize otherwise panic("mxdbg: constant words past memory")
+	if mxdbgHoldsConstantWords(kindWord, flags: flags) and (figure as Count) + machineWordBytes > bytes 'word'
+		return Option.some("local {i} names a constant word past the constant table")
+	end 'word'
+	if kindWord == mxdbgLocKindWord(MxdbgLocKind.constantAddress) and figure as Count >= bytes 'address'
+		return Option.some("local {i} names a constant address past the constant table")
+	end 'address'
+	return Option.none
+end 'mxdbgConstantLocalRefusal'
 
 export let MxdbgLineCodeOffset = 0 as Count
 

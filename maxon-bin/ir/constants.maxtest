@@ -1,0 +1,27 @@
+// No definition of a local names the payload of a tagged word, and the pass that removes a payload may run after the one
+// that removed the word made of it.
+test 'a tagged word keeps the payload it is made of, whichever pass removes which'
+	for overDatum in [true, false] 'payloads'
+		var b = FnBuilder.new(ast.noFunc, name: "tagged", paramCount: 0)
+		let payload = b.regOf(IrKind.kindManaged)
+		if overDatum 'datum'
+			let item = b.f.datumIndex(taggedFixture("kept.datum", rootMark: 1 as Word, boxMark: 2 as Word, payloadKey: 1, emptyKey: 2))
+			b.emit(newDatum(payload, item: item))
+		end 'datum' else 'empty'
+			b.emit(newConst(payload, value: 0))
+		end 'empty'
+		let word = b.regOf(IrKind.kindManaged)
+		b.emit(newTagWord(word, payload: payload, key: 1))
+		let binding = declaredLocal(b.f, name: "held", slot: noBinding)
+		holdIn(b.f, binding: binding, r: word, block: 0, offset: 2)
+		b.finish(newRet(word))
+		keepConstants(b.f, removed: [false, true])
+		keepConstants(b.f, removed: [true, false])
+		var defAt = Array.create(0) as Array with Count
+		constantDefinitions(b.f, defAt: defAt)
+		for r in [word, payload] 'registers'
+			if table.itemAt(defAt, at: regIndex(r)) == notConstant then panic("over a datum {overDatum}: a register of the tagged word is no constant")
+		end 'registers'
+		if b.f.removedConstants.count() != 2 or b.f.removedConstants.get(0).op != Opcode.opTagWord then panic("over a datum {overDatum}: {b.f.removedConstants.count()} instructions are kept, not the tagged word and then its payload")
+	end 'payloads'
+end 'a tagged word keeps the payload it is made of, whichever pass removes which'

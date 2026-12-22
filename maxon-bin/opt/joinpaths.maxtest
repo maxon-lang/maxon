@@ -1,0 +1,155 @@
+// The blocks of a branch whose sides differ only in what nothing reads: the branch, each side and the block both jump to.
+let meetBranch = 0 as Count
+
+let meetThen = 1 as Count
+
+let meetElse = 2 as Count
+
+let meetJoin = 3 as Count
+
+let meetBlocks = 4 as Count
+
+// The meeting block and the number of blocks of a branch with a block on one side only.
+let directJoin = 2 as Count
+
+let directBlocks = 3 as Count
+
+// The meeting block and the number of blocks of a branch whose two edges enter it themselves.
+let bothJoin = 1 as Count
+
+let bothCount = 2 as Count
+
+// lastSaid is what f's debug list says last of binding in its one block: a register, the binding's slot or the end of what
+// is known of it.
+function lastSaid(f ir.IrFunction, binding Count) returns String
+	var said = ""
+	for entry in entriesText(f, binding: binding, block: 0).split(";") 'entries'
+		if entry != "" then said = (try entry.split("@").get(0) otherwise panic("an entry with no place")).clone()
+	end 'entries'
+	return said
+end 'lastSaid'
+
+// branchOnParam ends the branch block of c in a branch to ifTrue, passing trueArgs, where its parameter is over one, and
+// else to ifFalse, passing falseArgs, and gives the parameter.
+function branchOnParam(mutates c Counting, ifTrue Count, trueArgs ir.RegList, ifFalse Count, falseArgs ir.RegList) returns ir.Reg
+	let branch = c.block(meetBranch)
+	let x = c.bp.loadedParam(branch, param: 0)
+	let flag = c.bp.cmp(branch, op: ir.CmpOp.cmpGt, left: x, right: c.one)
+	c.bp.branchWith(branch, cond: flag, ifTrue: c.block(ifTrue), trueArgs: trueArgs, ifFalse: c.block(ifFalse), falseArgs: falseArgs)
+	return x
+end 'branchOnParam'
+
+function expectSaid(f ir.IrFunction, binding Count, want String, label String)
+	let got = lastSaid(f, binding: binding)
+	if got != want then panic("{label}: the debug list says '{got}' last, not '{want}'")
+end 'expectSaid'
+
+// definedOnEdge adds a definition of binding to the register r on the edge in slot of the branch that ends block.
+function definedOnEdge(mutates f ir.IrFunction, binding Count, r ir.Reg, block Count, slot Count)
+	var entry = ir.DebugEntry.value(binding, reg: r, block: block, offset: ir.ownCount(f, b: block))
+	entry.edge = slot
+	ir.pushDebug(f, entry: entry)
+end 'definedOnEdge'
+
+// returned ends the block at of c in a return of result, and gives the function, which keeps spans.
+function returned(mutates c Counting, at Count, result ir.Reg) returns ir.IrFunction
+	let last = c.block(at)
+	c.bp.b.terminate(last, t: ir.newRet(result))
+	var f = c.bp.b.finish()
+	keepSpans(f)
+	return f
+end 'returned'
+
+// The branch becomes a jump along its first side, which then runs whichever way the condition goes: a local the two ways
+// leave unalike has no known value where they meet, and neither has one that names the parameter they passed unalike values
+// to, or what is computed from it. What both ways leave alike, one constant in two registers among it, stays.
+test 'a join that sends both sides of a branch along the first one ends what they leave unalike'
+	var p = ir.irProject()
+	var c = Counting.open(p, count: meetBlocks)
+	let seven = c.bp.konst(c.block(meetBranch), value: 7)
+	let x = branchOnParam(c, ifTrue: meetThen, trueArgs: ir.RegList.create(0), ifFalse: meetElse, falseArgs: ir.RegList.create(0))
+	let more = c.added(meetThen, left: seven, right: c.one)
+	let thenNine = c.bp.konst(c.block(meetThen), value: 9)
+	c.jump(meetThen, to: meetJoin, args: ir.regs1(more))
+	let elseNine = c.bp.konst(c.block(meetElse), value: 9)
+	c.jump(meetElse, to: meetJoin, args: ir.regs1(seven))
+	let merged = c.bp.param(c.block(meetJoin))
+	let computed = c.added(meetJoin, left: merged, right: c.one)
+	var f = returned(c, at: meetJoin, result: x)
+	// The branch block's own definitions, after its last instruction.
+	let past = ir.ownCount(f, b: meetBranch)
+	let held = declaredAt(f, name: "held", r: seven, block: meetBranch, offset: past)
+	ir.holdIn(f, binding: held, r: more, block: meetThen, offset: 1)
+	let same = declaredAt(f, name: "same", r: x, block: meetThen, offset: 0)
+	ir.holdIn(f, binding: same, r: x, block: meetElse, offset: 0)
+	let nine = declaredAt(f, name: "nine", r: thenNine, block: meetThen, offset: 2)
+	ir.holdIn(f, binding: nine, r: elseNine, block: meetElse, offset: 1)
+	let second = declaredAt(f, name: "second", r: x, block: meetElse, offset: 1)
+	let untouched = declaredAt(f, name: "untouched", r: seven, block: meetBranch, offset: past)
+	let named = declaredAt(f, name: "named", r: merged, block: meetJoin, offset: 0)
+	let derived = declaredAt(f, name: "derived", r: computed, block: meetJoin, offset: 1)
+	f = foldedBlocks(p, f: f, count: 1, label: "both sides")
+	expectSaid(f, binding: held, want: "end", label: "a local the first side assigns")
+	expectSaid(f, binding: second, want: "end", label: "a local the other side assigns")
+	expectSaid(f, binding: named, want: "end", label: "a local that names the parameter")
+	expectSaid(f, binding: derived, want: "end", label: "a local computed from the parameter")
+	expectSaid(f, binding: same, want: "%{x}", label: "a local both sides give one register")
+	expectSaid(f, binding: nine, want: "%{thenNine}", label: "a local both sides give one constant")
+	expectSaid(f, binding: untouched, want: "%{seven}", label: "a local neither side assigns")
+end 'a join that sends both sides of a branch along the first one ends what they leave unalike'
+
+// Where the branch's first edge enters the meeting block itself, the second side's block no longer runs.
+test 'a join along the edge that enters the meeting block ends what the side it leaves out assigned'
+	var p = ir.irProject()
+	var c = Counting.open(p, count: directBlocks)
+	let x = branchOnParam(c, ifTrue: directJoin, trueArgs: ir.regs1(c.zero), ifFalse: meetThen, falseArgs: ir.RegList.create(0))
+	let more = c.added(meetThen, left: c.ten, right: c.one)
+	c.jump(meetThen, to: directJoin, args: ir.regs1(more))
+	let merged = c.bp.param(c.block(directJoin))
+	var f = returned(c, at: directJoin, result: x)
+	let held = declaredAt(f, name: "held", r: c.zero, block: meetBranch, offset: 0)
+	ir.holdIn(f, binding: held, r: more, block: meetThen, offset: 1)
+	let named = declaredAt(f, name: "named", r: merged, block: directJoin, offset: 0)
+	f = foldedBlocks(p, f: f, count: 1, label: "direct")
+	expectSaid(f, binding: held, want: "end", label: "a local the side left out assigns")
+	expectSaid(f, binding: named, want: "end", label: "a local that names the parameter")
+end 'a join along the edge that enters the meeting block ends what the side it leaves out assigned'
+
+// What happens on one edge of the branch alone happens on the jump only where every edge does the same.
+test 'a join of two edges into one block ends what one of them alone gave, and keeps what both gave'
+	var p = ir.irProject()
+	var c = Counting.open(p, count: bothCount)
+	let seven = c.bp.konst(c.block(meetBranch), value: 7)
+	let eight = c.bp.konst(c.block(meetBranch), value: 8)
+	let x = branchOnParam(c, ifTrue: bothJoin, trueArgs: ir.regs1(seven), ifFalse: bothJoin, falseArgs: ir.regs1(eight))
+	_ = c.bp.param(c.block(bothJoin))
+	var f = returned(c, at: bothJoin, result: x)
+	let unalike = ir.declaredLocal(f, name: "unalike", slot: ir.noBinding)
+	definedOnEdge(f, binding: unalike, r: seven, block: 0, slot: ir.trueSlot)
+	definedOnEdge(f, binding: unalike, r: eight, block: 0, slot: ir.falseSlot)
+	let both = ir.declaredLocal(f, name: "both", slot: ir.noBinding)
+	definedOnEdge(f, binding: both, r: x, block: 0, slot: ir.trueSlot)
+	definedOnEdge(f, binding: both, r: x, block: 0, slot: ir.falseSlot)
+	foldedChecked(p, f: f, label: "edges")
+	expectSaid(f, binding: unalike, want: "end", label: "a local the edges give unalike values")
+	expectSaid(f, binding: both, want: "%{x}", label: "a local the edges give one value")
+end 'a join of two edges into one block ends what one of them alone gave, and keeps what both gave'
+
+// A branch swapped to read the bool it negated runs each side on the other edge, which the blocks entered cannot tell where
+// both sides enter one.
+test 'the definitions on the edges of a branch whose sides are swapped go with their sides'
+	var p = ir.irProject()
+	var x as ir.Reg
+	var ten as ir.Reg
+	var twenty as ir.Reg
+	var f = negatedBothWays(p, param: x, ten: ten, twenty: twenty)
+	keepSpans(f)
+	let taken = ir.declaredLocal(f, name: "taken", slot: ir.noBinding)
+	definedOnEdge(f, binding: taken, r: ten, block: 0, slot: ir.trueSlot)
+	foldedChecked(p, f: f, label: "swapped")
+	if ir.branchCond(f.blockAt(0).term) != x then panic("swapped: the branch is not on the bool")
+	for i in 0 upto f.debug.count() 'entries'
+		let e = f.debugAt(i)
+		if e.anchored() and e.binding == taken and e.edge != ir.falseSlot then panic("swapped: a definition of the side taken on the negation is on edge {e.edge}")
+	end 'entries'
+end 'the definitions on the edges of a branch whose sides are swapped go with their sides'
