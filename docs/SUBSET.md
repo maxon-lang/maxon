@@ -3313,7 +3313,13 @@ maxon's surface, on the records of the service table, behaviours and green threa
   propagates the error with a `try`, and its caller ends the arguments it holds by the same rule (`E3919`). A name that no error
   answers to is `E3011`, with the reason: the service declares no such message or the interface requires none, the function is
   no message, the requirement is one no send through a handle reaches or one that names an associated type or `Self`, or the
-  kind takes nothing that cannot be dropped and fails with `SendError` (where maxon makes an error for every kind). A word after
+  kind takes nothing that cannot be dropped and fails with a built-in error, `SendError` or `SendBusyError` (where maxon makes
+  an error for every kind). Which of the two a kind that replies fails with is its policy's to say, so while the annotation
+  before such a message declares no policy the refusal names neither. Where it is `SendError`, `maxon fix` writes that over
+  the whole name, its type arguments with it, unless the bare name there is another declaration's or a module's, a comment
+  stands inside the name, the name is all that a `typealias` names, or the annotation before the message declares no
+  policy. A `typealias` that is all of a member of a service is `E2015`, naming the member to write in its place, unless
+  the name itself is refused. A word after
   a message other than `sendError` and `awaitError` is `E3011`, naming those two. The type arguments after the name are the
   service's (above): `Box.take.sendError with Small` is the error at that instance, the error of a message no parameter of which
   names a type parameter one union for every instance. The service's own module

@@ -1,0 +1,44 @@
+// A send through an interface's handle of a requirement that takes nothing linear fails with SendError, which fix writes over
+// the name of the error the compiler does not make for it, the one through an interface that extends the declaring one too.
+typealias Tally = int(0 to 1000)
+
+interface Pinger
+	function ping(mutates self)
+end 'Pinger'
+
+interface Watcher extends Pinger
+	function watch(mutates self)
+end 'Watcher'
+
+function poke(sink Pinger.handle) throws Pinger.ping.sendError
+	try sink.ping()
+end 'poke'
+
+function prod(sink Watcher.handle) throws Watcher.ping.sendError
+	try sink.ping()
+end 'prod'
+
+service Store implements Watcher
+	var pings as Tally
+
+	static function create() returns Self
+		return Self{pings: 0}
+	end 'create'
+
+	export function ping(mutates self)
+		self.pings = try self.pings + 1 otherwise 0
+	end 'ping'
+
+	export function watch(mutates self)
+		self.pings = 0
+	end 'watch'
+end 'Store'
+
+function main() returns ExitCode
+	let sink = spawn Store.create()
+	try poke(sink.handle) otherwise ignore
+	try prod(sink.handle) otherwise ignore
+	sink.handle.shutdown()
+	sink.wait()
+	return 0
+end 'main'

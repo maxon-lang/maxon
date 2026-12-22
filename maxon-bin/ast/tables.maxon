@@ -361,6 +361,38 @@ end 'KeyNames'
 
 export typealias NodeKeyNamesMap = table.IntMap with KeyNames
 
+// SendErrorBars are what bars a built-in send error from a name of a send error: its bare name is not the library's there,
+// or the name is all that a typealias names, which an enum alone cannot be.
+export type SendErrorBars
+	var stoppedShadowed as bool
+	var busyShadowed as bool
+	var aliasTarget as bool
+
+	export static function make(stoppedShadowed bool, busyShadowed bool, aliasTarget bool) returns SendErrorBars
+		return SendErrorBars{stoppedShadowed: stoppedShadowed, busyShadowed: busyShadowed, aliasTarget: aliasTarget}
+	end 'make'
+
+	// spelling is how a program writes the built-in error where the name stands.
+	export function spelling(error BuiltinSendError) returns String
+		if self.shadows(error) then return "{stdlibQualifier}.{error.rawValue}"
+		return error.rawValue
+	end 'spelling'
+
+	// admitsBare is whether the built-in error's bare name may be written over the name.
+	export function admitsBare(error BuiltinSendError) returns bool
+		return not aliasTarget and not self.shadows(error)
+	end 'admitsBare'
+
+	function shadows(error BuiltinSendError) returns bool
+		return match error 'error'
+			stopped gives stoppedShadowed
+			busy gives busyShadowed
+		end 'error'
+	end 'shadows'
+end 'SendErrorBars'
+
+export typealias NodeSendErrorBarsMap = table.IntMap with SendErrorBars
+
 // NodeTypes is the type of each node, indexed by the node as Go's Typing.types is, so that a lookup is an index and no
 // hash; noType is a node the checker never typed, which no type the checker gives is.
 export type NodeTypes
@@ -532,6 +564,8 @@ export type Resolution
 	// not, of a program none of whose modules it names does, holds no table, and the check skips what the rules of tables
 	// infer and judge there (the order's tablesReached).
 	export var namesTables as bool
+	// sendErrorBars are what bars a built-in send error from a name, by the node of its `sendError` member.
+	export var sendErrorBars as NodeSendErrorBarsMap
 
 	export static function new(module diag.ModuleID) returns Resolution
 		let dm = NodeDeclMap.new()
@@ -542,7 +576,7 @@ export type Resolution
 		let eps = NodeSlotMap.new()
 		let ds = NodeBoolMap.new()
 		let cm = NodeStrListMap.new()
-		return Resolution{module: module, decls: dm, modules: mm, becomeNames: bm, typeParams: tps, typeParamSlots: tpsm, extParams: eps, deps: ModuleDepList.create(0), depSeen: ds, aliasDeps: ModuleAliasesMap.new(), aliasReaches: AliasReachMap.new(), extendsOwnTypes: true, captures: cm, unbound: UnboundNameList.create(0), hiders: NodeDeclMap.new(), memberRefs: MemberRefList.create(0), memberSlots: NodeSlotMap.new(), keys: NodeKeyNamesMap.new(), shadowingLocals: NodeStrMap.new(), refusedTypeRefs: NodeBoolMap.new(), debugStreamNames: StringList.create(0), namesTables: false}
+		return Resolution{module: module, decls: dm, modules: mm, becomeNames: bm, typeParams: tps, typeParamSlots: tpsm, extParams: eps, deps: ModuleDepList.create(0), depSeen: ds, aliasDeps: ModuleAliasesMap.new(), aliasReaches: AliasReachMap.new(), extendsOwnTypes: true, captures: cm, unbound: UnboundNameList.create(0), hiders: NodeDeclMap.new(), memberRefs: MemberRefList.create(0), memberSlots: NodeSlotMap.new(), keys: NodeKeyNamesMap.new(), shadowingLocals: NodeStrMap.new(), refusedTypeRefs: NodeBoolMap.new(), debugStreamNames: StringList.create(0), namesTables: false, sendErrorBars: NodeSendErrorBarsMap.new()}
 	end 'new'
 
 	export function addTypeParam(mutates self, consumes tp TypeParam) returns Count
@@ -643,6 +677,24 @@ export type Resolution
 	export function typeParamAt(at Count) returns borrowed TypeParam
 		return try typeParams.get(at) otherwise panic("Resolution.typeParams: an index past the end")
 	end 'typeParamAt'
+
+	export function shadowSendErrors(mutates self, node NodeID, stoppedShadowed bool, busyShadowed bool)
+		if not (stoppedShadowed or busyShadowed) then return
+		let bars = self.sendErrorBarsOf(node)
+		sendErrorBars.insert(node as Count, value: SendErrorBars.make(stoppedShadowed, busyShadowed: busyShadowed, aliasTarget: bars.aliasTarget))
+	end 'shadowSendErrors'
+
+	export function aliasSendError(mutates self, node NodeID)
+		let bars = self.sendErrorBarsOf(node)
+		sendErrorBars.insert(node as Count, value: SendErrorBars.make(bars.stoppedShadowed, busyShadowed: bars.busyShadowed, aliasTarget: true))
+	end 'aliasSendError'
+
+	// sendErrorBarsOf are what bars a built-in send error at node, nothing where the resolve noted nothing there.
+	export function sendErrorBarsOf(node NodeID) returns SendErrorBars
+		var slot as Count
+		if not sendErrorBars.find(node as Count, slot: slot) then return SendErrorBars.make(false, busyShadowed: false, aliasTarget: false)
+		return sendErrorBars.valueAt(slot).clone()
+	end 'sendErrorBarsOf'
 end 'Resolution'
 
 export typealias NodeJumpMap = table.IntMap with NodeID

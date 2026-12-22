@@ -8,9 +8,14 @@ function serviceMemberSiteAt(p ast.Project, ms ast.ModuleState, tr ast.NodeID) r
 	let slot = ast.resolutionOf(p, ms: ms).memberSlotOf(tr)
 	if not slot.isSome() then return Option.none
 	let ref = ast.resolutionOf(p, ms: ms).memberRefAt(slot.unwrap())
+	let off = ms.tree().startOf(tr)
+	// A name of a member is no tuple: it is written from its qualifier to the end of the type that its last word starts.
+	let word = ast.textStart(ast.typeRefNameRef(ms.tree(), id: tr)).unwrap()
+	let extent = ast.Extent.make(off, until: ast.textOffset(ast.typeEnd(ms.tree(), at: word)))
+	let bars = ast.resolutionOf(p, ms: ms).sendErrorBarsOf(tr)
 	match ref.named 'named'
 		alias(_) then return Option.none
-		service(member, message) then return Option.some(ServiceMemberSite.make(ref.owner.clone(), member: member, message: message.clone(), written: ast.typeRefWritten(ms.tree(), tr: tr), off: ms.tree().startOf(tr)))
+		service(member, message) then return Option.some(ServiceMemberSite.make(ref.owner.clone(), member: member, message: message.clone(), written: ast.typeRefWritten(ms.tree(), tr: tr), off: off, extent: Option.some(extent), bars: bars))
 	end 'named'
 end 'serviceMemberSiteAt'
 
@@ -32,16 +37,19 @@ function writtenServiceMember(mutates c Checker, p ast.Project, mutates ms ast.M
 end 'writtenServiceMember'
 
 // ServiceMemberSite is a name of a member of the service or interface that the declaration owner declares: the member, the
-// message it is written after where it is of a message, the name as the source spells it, and where it is.
+// message it is written after where it is of a message, the name as the source spells it, and where it is. extent is all of
+// it that is written, its type arguments with it, and bars are what bars a built-in send error from it.
 type ServiceMemberSite
 	var owner as ast.DeclRef
 	var member as ast.ServiceMember
 	var message as String
 	var written as String
 	var off as diag.U32
+	var extent as Option with ast.Extent
+	var bars as ast.SendErrorBars
 
-	static function make(consumes owner ast.DeclRef, member ast.ServiceMember, consumes message String, consumes written String, off diag.U32) returns Self
-		return Self{owner: owner, member: member, message: message, written: written, off: off}
+	static function make(consumes owner ast.DeclRef, member ast.ServiceMember, consumes message String, consumes written String, off diag.U32, consumes extent Option with ast.Extent, consumes bars ast.SendErrorBars) returns Self
+		return Self{owner: owner, member: member, message: message, written: written, off: off, extent: extent, bars: bars}
 	end 'make'
 end 'ServiceMemberSite'
 
@@ -150,20 +158,18 @@ function serviceMemberValue(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: owner).decl.clone()
 	let named = ast.serviceMemberNamed(p, owner: decl, word: word, ofMessage: ofMessage)
 	if not named.isSome() then return Option.none
-	let site = ServiceMemberSite.make(decl, member: named.unwrap(), message: message.clone(), written: chainSpelling(ms.tree(), e: e), off: exprOffset(c, p: p, ms: ms, node: e))
+	let site = ServiceMemberSite.make(decl, member: named.unwrap(), message: message.clone(), written: chainSpelling(ms.tree(), e: e), off: exprOffset(c, p: p, ms: ms, node: e), extent: ast.innerExtent(ms.tree(), e: e), bars: ast.resolutionOf(p, ms: ms).sendErrorBarsOf(e))
 	return Option.some(serviceMember(c, p: p, ms: ms, owner: owner, site: site, writtenAt: Option.none, selfTy: ast.noType, errs: errs))
 end 'serviceMemberValue'
 
 // MessageMemberName is a name of a member of the message of the service or interface nt, `Sink.take.sendError`, whose type is
-// looked for, written as the source spells it at off.
+// looked for, written at site.
 type MessageMemberName
 	var nt as ast.TypeID
-	var written as String
-	var message as String
-	var off as diag.U32
+	var site as ServiceMemberSite
 
-	static function make(nt ast.TypeID, written String, message String, off diag.U32) returns Self
-		return Self{nt: nt, written: written.clone(), message: message.clone(), off: off}
+	static function make(nt ast.TypeID, consumes site ServiceMemberSite) returns Self
+		return Self{nt: nt, site: site}
 	end 'make'
 end 'MessageMemberName'
 
@@ -189,7 +195,7 @@ function sendErrorNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		checkFail(c.modID, off: site.off, code: diag.errUnsupportedFeature, msg: "Unsupported: a typealias names '{site.written}', and the interfaces that '{ast.declName(p, ref: site.owner)}' extends are declared after the module's typealiases, which its 'extends' clause names: name it where it is used, in a signature or a body", errs: errs)
 		return ast.noType
 	end 'unsettled'
-	let name = MessageMemberName.make(nt, written: site.written, message: site.message, off: site.off)
+	let name = MessageMemberName.make(nt, site: site.clone())
 	match consumes sendKindNamed(c, p: p, ms: ms, nt: nt, message: site.message) 'kind'
 		found(kind) then return kindSendError(c, p: p, ms: ms, name: name, kind: kind, errs: errs)
 		undeclared(declaring) then return pendingOrRefused(c, p: p, ms: ms, name: name, member: ast.ServiceMember.sendError, declaring: declaring, errs: errs)
@@ -225,7 +231,7 @@ end 'pendingOrRefused'
 // names it, since an enum takes no type parameters. A name that no error answers to is refused with the reason.
 function awaitErrorNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ServiceMemberSite, nt ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if madeAcross(c, p: p, site: site, errs: errs) then return ast.noType
-	let name = MessageMemberName.make(nt, written: site.written, message: site.message, off: site.off)
+	let name = MessageMemberName.make(nt, site: site.clone())
 	if ast.typeEntry(ms.types, reads: p.types, t: nt).isService 'service'
 		let fid = methodNamed(p, ms: ms, t: nt, name: site.message)
 		if fid != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).awaitErrTy != ast.noType then return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).awaitErrTy
@@ -235,17 +241,50 @@ function awaitErrorNamed(mutates c Checker, p ast.Project, mutates ms ast.Module
 	return ast.noType
 end 'awaitErrorNamed'
 
+// NameRefusal is why no type answers to a name of a member of a message, and whether a built-in send error is the answer.
+union NameRefusal
+	// builtinAnswers is a name of the error of a send that fails with the built-in error; mayFix is false where the program
+	// writes a policy that was refused.
+	builtinAnswers(why String, error ast.BuiltinSendError, mayFix bool)
+	unanswered(why String)
+end 'NameRefusal'
+
 // refuseMemberName refuses name, a member of a message that no type answers to, with the reason.
 function refuseMemberName(c Checker, p ast.Project, ms ast.ModuleState, name MessageMemberName, member ast.ServiceMember, mutates errs diag.ErrorList)
-	let why = match member 'member'
+	let refusal = match member 'member'
 		handle or
 		owner or
 		request gives panic("check: '{member.word()}' named after a message")
-		sendError gives unknownSendError(c, p: p, ms: ms, nt: name.nt, message: name.message)
-		awaitError gives unknownAwaitError(p, ms: ms, nt: name.nt, message: name.message)
+		sendError gives unknownSendError(c, p: p, ms: ms, nt: name.nt, message: name.site.message)
+		awaitError gives NameRefusal.unanswered(unknownAwaitError(p, ms: ms, nt: name.nt, message: name.site.message))
 	end 'member'
-	checkFail(c.modID, off: name.off, code: diag.errUnknownType, msg: "Unknown type '{name.written}': {why}", errs: errs)
+	let head = "Unknown type '{name.site.written}':"
+	match consumes refusal 'refusal'
+		builtinAnswers(why, error, mayFix) then refuseForSendError(c, ms: ms, site: name.site, why: "{head} {why}", error: error, mayFix: mayFix, errs: errs)
+		unanswered(why) then checkFail(c.modID, off: name.site.off, code: diag.errUnknownType, msg: "{head} {why}", errs: errs)
+	end 'refusal'
 end 'refuseMemberName'
+
+// refuseForSendError refuses the name at site, which the built-in error answers, telling the author to write that, with the
+// fix that does where there is one (sendErrorFix).
+function refuseForSendError(c Checker, ms ast.ModuleState, site ServiceMemberSite, why String, error ast.BuiltinSendError, mayFix bool, mutates errs diag.ErrorList)
+	let msg = "{why}: write 'throws {site.bars.spelling(error)}'"
+	let fix = sendErrorFix(ms.tree(), site: site, error: error) if mayFix else diag.Fix.none()
+	checkFailFixed(c.modID, off: site.off, code: diag.errUnknownType, msg: msg, fix: fix, errs: errs)
+end 'refuseForSendError'
+
+// sendErrorFix writes SendError over the whole of the name at site, where its bare name may stand there and no comment would
+// be lost with the name. SendBusyError has no fix.
+function sendErrorFix(t ast.Tree, site ServiceMemberSite, error ast.BuiltinSendError) returns diag.Fix
+	let fixed = match error 'error'
+		stopped gives site.bars.admitsBare(error)
+		busy gives false
+	end 'error'
+	if not fixed or not site.extent.isSome() then return diag.Fix.none()
+	let extent = site.extent.clone().unwrap()
+	if ast.holdsComment(t, from: extent.begin as Count, until: extent.until as Count) then return diag.Fix.none()
+	return replaceFix(t, kind: diag.FixKind.sendError, begin: extent.begin, until: extent.until, text: error.rawValue)
+end 'sendErrorFix'
 
 // messageRefusal says why the service nt has no message called so to name a member of: it declares none, its declaration was
 // refused, whose signature the member would be made of, or what it declares of that name is no message.
@@ -260,42 +299,50 @@ end 'messageRefusal'
 
 // unknownSendError says why the kind of the service or interface nt named so has no error of its send to name: there is no
 // such message or requirement, or unmadeSendError's reason.
-function unknownSendError(c Checker, p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns String
+function unknownSendError(c Checker, p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns NameRefusal
 	let owner = nameOfType(p, ms: ms, t: nt)
 	if ast.typeEntry(ms.types, reads: p.types, t: nt).isService 'service'
 		return match consumes messageRefusal(p, ms: ms, nt: nt, message: message) 'message'
-			some(why) gives why
-			none gives "the kind '{owner}.{message}' {takesNothingLinear}"
+			some(why) gives NameRefusal.unanswered(why)
+			none gives noErrorOfItsOwn(p, ms: ms, kind: methodNamed(p, ms: ms, t: nt, name: message), subject: "the kind '{owner}.{message}'")
 		end 'message'
 	end 'service'
 	match consumes sendKindNamed(c, p: p, ms: ms, nt: nt, message: message) 'kind'
 		found(kind) then return unmadeSendError(p, ms: ms, nt: nt, kind: kind)
-		undeclared(declaring) then return "the requirement '{nameOfType(p, ms: ms, t: declaring)}.{message}' was refused where it is declared"
-		twice(first, second) then return requiredTwice(message, first: first, second: second, through: "it names the error of a send of")
+		undeclared(declaring) then return NameRefusal.unanswered("the requirement '{nameOfType(p, ms: ms, t: declaring)}.{message}' was refused where it is declared")
+		twice(first, second) then return NameRefusal.unanswered(requiredTwice(message, first: first, second: second, through: "it names the error of a send of"))
 		absent then break
 	end 'kind'
-	return "'{owner}' requires no '{message}'"
+	return NameRefusal.unanswered("'{owner}' requires no '{message}'")
 end 'unknownSendError'
 
 // unmadeSendError says why kind, the requirement of the interface nt that the refused name names, made no error of its send:
-// no send through a handle reaches it, it takes a type that each conformance binds, or it takes nothing that cannot be dropped,
-// so its send fails with the built-in SendError.
-function unmadeSendError(p ast.Project, ms ast.ModuleState, nt ast.TypeID, kind SendKind) returns String
+// no send through a handle reaches it, it takes a type that each conformance binds, or noErrorOfItsOwn's reason.
+function unmadeSendError(p ast.Project, ms ast.ModuleState, nt ast.TypeID, kind SendKind) returns NameRefusal
 	let owner = nameOfType(p, ms: ms, t: nt)
 	let message = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind.fid).name.clone()
 	let declaring = nameOfType(p, ms: ms, t: kind.owner)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind.fid)
-	if entry.isStatic or entry.generics.count() > 0 then return "no send through '{owner}.handle' reaches '{declaring}.{message}', which is static or has type parameters of its own"
+	if entry.isStatic or entry.generics.count() > 0 then return NameRefusal.unanswered("no send through '{owner}.handle' reaches '{declaring}.{message}', which is static or has type parameters of its own")
 	match consumes boundParamOf(p, ms: ms, iface: kind.owner, sig: kind.fid) 'bound'
-		some(b) then return "the requirement '{declaring}.{message}' takes '{b.param.name}' through {boundTypeText(p, ms: ms, iface: kind.owner, bound: b.bound)}, so the error of its send would differ for each binding of '{declaring}', and its send through '{owner}.handle' fails with 'SendError': send a value that cannot be dropped through the handle of a service, whose message's send gives the arguments back in an error of its own"
+		some(b) then return NameRefusal.unanswered("the requirement '{declaring}.{message}' takes '{b.param.name}' through {boundTypeText(p, ms: ms, iface: kind.owner, bound: b.bound)}, so the error of its send would differ for each binding of '{declaring}', and its send through '{owner}.handle' fails with 'SendError': send a value that cannot be dropped through the handle of a service, whose message's send gives the arguments back in an error of its own")
 		none then break
 	end 'bound'
-	if entry.sendErrTy != ast.noType then panic("check: a send error refused where its requirement's is made")
-	return "the requirement '{declaring}.{message}' {takesNothingLinear}"
+	return noErrorOfItsOwn(p, ms: ms, kind: kind.fid, subject: "the requirement '{declaring}.{message}'")
 end 'unmadeSendError'
 
-// takesNothingLinear ends the reason that a kind whose send fails with the built-in SendError has no error of its own to name.
-let takesNothingLinear = "takes nothing that cannot be dropped, so its send fails with 'SendError', which gives its arguments no way back; the compiler makes an error of its own only for a kind that takes one (a 'File', a 'Timer', an 'HttpExchange'): write 'throws SendError'"
+// noErrorOfItsOwn is why kind, which subject names and which takes nothing linear, has no error of its send: the send fails
+// with a built-in one, which for a kind that replies its policy decides, so that none is named while that is unsettled.
+function noErrorOfItsOwn(p ast.Project, ms ast.ModuleState, kind ast.FuncID, subject String) returns NameRefusal
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: kind))
+	if entry.sendErrTy != ast.noType then panic("check: a send error refused where its kind's is made")
+	let onlyFor = "the compiler makes an error of its own only for a kind that takes one (a 'File', a 'Timer', an 'HttpExchange')"
+	if entry.policyUnsettled and ast.hasReply(entry, voidTy: p.builtins.voidTy) 'unsettled'
+		return NameRefusal.unanswered("{subject} takes nothing that cannot be dropped, and {onlyFor}; which built-in error its send fails with is its policy's to say, and its annotation was refused where it is declared")
+	end 'unsettled'
+	let error = ast.builtinSendErrorOf(entry, voidTy: p.builtins.voidTy)
+	return NameRefusal.builtinAnswers("{subject} takes nothing that cannot be dropped, so its send fails with '{error.rawValue}', which gives its arguments no way back; {onlyFor}", error: error, mayFix: not entry.policyUnsettled)
+end 'noErrorOfItsOwn'
 
 // unknownAwaitError says why the message of the service or interface nt named so has no error of its await to name: an await
 // through an interface's handle fails with what its requirement throws, the service has no such message, the message has no
@@ -340,9 +387,9 @@ end 'awaitFailureOf'
 
 // PendingMember is a member of a message that a type reference named, `Sink.take.sendError` or `Worker.work.awaitError`, before
 // the module made the members of its kind (membersMade): its type is made empty where it is named, so that the header resolves,
-// and the pass that makes them (declareSendErrors, declareMessageErrors) gives it its cases, or refuses each name of it. nt is
-// the service, or for a send error the interface that declares the requirement, whichever interface the name went through,
-// message the message, and names every name of it before the pass, in the order the module wrote them.
+// and the pass that makes them (declareSendErrors, declareMessageErrors) gives it its cases, or refuseUnmade refuses each name
+// of it. nt is the service, or for a send error the interface that declares the requirement, whichever interface the name went
+// through, message the message, and names every name of it before the pass, in the order the module wrote them.
 export type PendingMember
 	var ty as ast.TypeID
 	var nt as ast.TypeID
@@ -351,7 +398,7 @@ export type PendingMember
 	var names as MessageMemberNames
 
 	static function make(ty ast.TypeID, nt ast.TypeID, member ast.ServiceMember, consumes name MessageMemberName) returns Self
-		let message = name.message.clone()
+		let message = name.site.message.clone()
 		var names = MessageMemberNames.create(0)
 		names.push(name)
 		return Self{ty: ty, nt: nt, member: member, message: message, names: names}
@@ -378,11 +425,11 @@ end 'membersMade'
 // name names, made empty at the first name of it, which the pass of its kind completes.
 function pendingMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name MessageMemberName, member ast.ServiceMember, declaring ast.TypeID) returns ast.TypeID
 	if membersMade(c, member: member) then panic("check: a member of a message named pending after its kind's pass")
-	match consumes pendingAt(c, nt: declaring, message: name.message, member: member) 'named'
+	match consumes pendingAt(c, nt: declaring, message: name.site.message, member: member) 'named'
 		some(at) then return namedAgain(c, at: at, name: name)
 		none then break
 	end 'named'
-	let made = allocMemberShell(c, p: p, ms: ms, nt: declaring, message: name.message, member: member)
+	let made = allocMemberShell(c, p: p, ms: ms, nt: declaring, message: name.site.message, member: member)
 	c.pendingMembers.push(PendingMember.make(made, nt: declaring, member: member, name: name.clone()))
 	return made
 end 'pendingMember'

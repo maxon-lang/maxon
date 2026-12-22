@@ -5795,7 +5795,10 @@ services it ended as their owner.
   error of its own, `Sink.take.sendError`, whose cases `serviceStopped` and `cancelled` each hold the arguments, in the order of the
   parameters, so the sender gets them back: `try h.take(file) otherwise (e)` ends them with `match consumes e`, and dropping
   the error is **E3919**. A function that propagates it names it, `throws Sink.take.sendError` (`lib.Sink.take.sendError`
-  from another module); naming one of a kind that takes nothing that cannot be dropped is **E3011**. A mailbox has no
+  from another module); naming one of a kind that takes nothing that cannot be dropped is **E3011**. Where that kind's send
+  fails with `SendError`, `maxon fix` writes `SendError` over the whole name, unless the bare name there is another
+  declaration's or a module's, a comment stands inside the name, the name is all that a `typealias` names, or the
+  annotation before the message declares no policy. A mailbox has no
   capacity: a send never fails because the service is busy, though backpressure may slow it (below).
 - **Replies.** A message that returns or throws replies. `try await h.total() otherwise 0` sends and awaits; `let p =
   try h.total()` sends and keeps the reply as a promise (`Promise with T`, or `Promise with (T, E)` for a message that

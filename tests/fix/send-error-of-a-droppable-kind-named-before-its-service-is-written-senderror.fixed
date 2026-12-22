@@ -1,0 +1,36 @@
+// A typealias and a signature may name the send error of a message before the service that declares it, whose kinds are not
+// all declared then: fix writes SendError over each name, the one among a typealias's type arguments with it.
+typealias Tally = int(0 to 1000)
+
+typealias Refusals = Array with SendError
+
+function record(mutates seen Refusals, why SendError)
+	seen.push(why)
+end 'record'
+
+function poke(sink Store.handle) throws SendError
+	try sink.ping()
+end 'poke'
+
+service Store
+	var pings as Tally
+
+	static function create() returns Self
+		return Self{pings: 0}
+	end 'create'
+
+	export function ping(mutates self)
+		self.pings = try self.pings + 1 otherwise 0
+	end 'ping'
+end 'Store'
+
+function main() returns ExitCode
+	var seen = Refusals.create(0)
+	let sink = spawn Store.create()
+	try poke(sink.handle) otherwise (why) 'refused'
+		record(seen, why: why)
+	end 'refused'
+	sink.handle.shutdown()
+	sink.wait()
+	return 0
+end 'main'

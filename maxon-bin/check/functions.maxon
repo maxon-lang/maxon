@@ -69,6 +69,7 @@ function newFuncEntry(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	fn.isTest = f.testName != ""
 	// A kind that names a policy, Keep included, even one refused later, meets the fed-from-outside rule (policies.maxon).
 	fn.policyWritten = f.isAnnotated and f.annotation == policyAnnotationWord
+	fn.policyUnsettled = f.isAnnotated
 	if ownerTy == ast.noType 'free'
 		fn.hasDecl = true
 		fn.decl = ref.clone()
@@ -514,7 +515,10 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		checkFail(c.modID, off: at, code: diag.errPolicyReadsOtherMessages, msg: "'{policyName}' reads the messages '{readName}', and '{name}' is a message of '{serviceName}', whose policy is lent its own: implement the policy 'with {serviceName}.Message', or name a library policy bare, as '@policy DropOldest', which reads the messages of the type that names it", errs: errs)
 		return
 	end 'otherMessages'
-	if ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: policy, name: ast.keepPolicyName) then return
+	if ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: policy, name: ast.keepPolicyName) 'keep'
+		ms.funcs.openEntry(fid).policyUnsettled = false
+		return
+	end 'keep'
 	let linear = linearParam(c, p: p, ms: ms, f: fid)
 	if linear.isSome() 'linear'
 		checkFail(c.modID, off: at, code: diag.errLinearKindPolicy, msg: "'{policyName}' may throw away a message of '{name}' while '{serviceName}' is behind, and its parameter {linearText(p, ms: ms, param: linear.unwrap())} cannot be dropped, so a message thrown away would never end it: name '@policy Keep', the one policy that hands every message to its handler, or none", errs: errs)
@@ -543,6 +547,7 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	ms.funcs.openEntry(fid).policy = policy
 	ms.funcs.openEntry(fid).pendingSlot = slot
 	ms.funcs.openEntry(fid).policyField = field
+	ms.funcs.openEntry(fid).policyUnsettled = false
 	if shedding then numberShedPolicy(ms, numbers: numbers, fid: fid, nt: nt, policy: policy, field: field)
 end 'declarePolicy'
 
@@ -676,8 +681,8 @@ end 'BoundParam'
 // declareSendErrors makes the errors of the sends of the module's kinds that take a value that cannot be dropped, which give
 // the arguments back (docs/SUBSET.md, "Services"): of a service's messages and of an interface's requirements (sendKinds), once
 // every header of the module is declared, since a kind is known to take such a value only then. A header names such an error
-// as `Sink.take.sendError`, a type that exists from where it is named (sendErrorNamed); the one that no kind of the module makes
-// is refused here. It is made with the module's other declarations, so that a sender in another module reads it with the kind.
+// as `Sink.take.sendError`, a type that exists from where it is named (sendErrorNamed). It is made with the module's other
+// declarations, so that a sender in another module reads it with the kind.
 function declareSendErrors(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
 	let types = declaredTypes(c, p: p, ms: ms)
 	var made = true
@@ -695,7 +700,6 @@ function declareSendErrors(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		made = made and namesPending(c, member: ast.ServiceMember.sendError)
 	end 'passes'
 	c.sendErrorsMade = true
-	refuseUnmade(c, p: p, ms: ms, member: ast.ServiceMember.sendError, errs: errs)
 end 'declareSendErrors'
 
 // declareMessageErrors makes, once the module's policies are declared, the errors of the awaits of the messages of its types,

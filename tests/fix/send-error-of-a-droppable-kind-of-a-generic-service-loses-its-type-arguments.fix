@@ -1,0 +1,56 @@
+// The type arguments written after a send error are the service's, which SendError takes none of: fix writes SendError over the
+// name and its arguments, in parentheses or bare, one of them or several.
+typealias Small = int(0 to 10)
+
+typealias Tally = int(0 to 1000)
+
+service Box uses T where T implements sendable
+	var puts as Tally
+
+	static function create(like T) returns Self
+		return Self{puts: 0}
+	end 'create'
+
+	export function put(mutates self, item T)
+		self.puts = try self.puts + 1 otherwise 0
+	end 'put'
+end 'Box'
+
+service Pair uses K, V where K implements sendable, V implements sendable
+	var puts as Tally
+
+	static function create(key K, value V) returns Self
+		return Self{puts: 0}
+	end 'create'
+
+	export function put(mutates self, key K, value V)
+		self.puts = try self.puts + 1 otherwise 0
+	end 'put'
+end 'Pair'
+
+typealias Refusals = Array with Box.put.sendError with Small
+
+typealias PairRefusals = Array with Pair.put.sendError with (Small, String)
+
+function offer(box Box.handle with Small) throws Box.put.sendError with Small
+	try box.put(1)
+end 'offer'
+
+function store(pair Pair.handle with (Small, String)) throws Pair.put.sendError with ( Small, String ) // at this instance
+	try pair.put(1, value: "one")
+end 'store'
+
+function main() returns ExitCode
+	let refusals = Refusals.create(0)
+	let pairRefusals = PairRefusals.create(0)
+	print("{refusals.count()} {pairRefusals.count()}\n")
+	let box = spawn Box.create(0 as Small)
+	try offer(box.handle) otherwise ignore
+	box.handle.shutdown()
+	box.wait()
+	let pair = spawn Pair.create(0 as Small, value: "none")
+	try store(pair.handle) otherwise ignore
+	pair.handle.shutdown()
+	pair.wait()
+	return 0
+end 'main'

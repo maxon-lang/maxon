@@ -1,0 +1,67 @@
+// A typealias of a service's request union, or of the send error of a message of a generic service, may be written before the
+// typealias that a parameter of the message names.
+//> request: ended token 1 with 2 and 0
+//> put: ended token 3 with 2 and 0
+export typealias Amount = int(0 to 1000)
+
+typealias Asked = Box.request with Amount
+
+typealias Refusal = Box.put.sendError with Amount
+
+typealias Amounts = Array with Amount
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self, by String, note String)
+		print("{by}: ended token {self.id} with {note}\n")
+	end 'end'
+end 'Token'
+
+service Box uses T where T implements sendable
+	var puts as Amount
+
+	static function create(like T) returns Self
+		return Self{puts: 0}
+	end 'create'
+
+	export function put(mutates self, more Amounts, consumes token Token, item T)
+		token.end("box", note: "{more.count()}")
+		self.puts = try self.puts + 1 otherwise 0
+	end 'put'
+end 'Box'
+
+function ask(consumes more Amounts, consumes token Token, item Amount) returns Asked
+	return Asked.put(more, token: token, item: item)
+end 'ask'
+
+function store(box Box.handle with Amount, consumes more Amounts, consumes token Token) throws Refusal
+	try box.put(more, token: token, item: 0)
+end 'store'
+
+function main() returns ExitCode
+	var more = Amounts.create(0)
+	more.push(1)
+	more.push(2)
+	match consumes ask(more.clone(), token: Token.make(1), item: 0) 'asked'
+		put(sent, token, item) then token.end("request", note: "{sent.count()} and {item}")
+	end 'asked'
+	let box = spawn Box.create(0 as Amount)
+	let stopped = box.stopped()
+	box.handle.shutdown()
+	await stopped
+	try store(box, more: more, token: Token.make(3)) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(kept, token, item) then token.end("put", note: "{kept.count()} and {item}")
+			cancelled(kept, token, item) then token.end("put", note: "{kept.count()} and {item}")
+		end 'why'
+	end 'refused'
+	box.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

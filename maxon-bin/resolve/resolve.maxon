@@ -584,6 +584,56 @@ function resolveOwnTypeMember(mutates r Resolver, p ast.Project, tr ast.NodeID, 
 	classifyTypeMember(r, p: p, tr: tr, owner: lr.decl.clone(), message: message, ofMessage: ofMessage, word: tName, off: off, errs: errs)
 end 'resolveOwnTypeMember'
 
+// noteTypeSendError notes which built-in send errors the bare name would not mean at node, a `sendError` member of a type.
+function noteTypeSendError(mutates r Resolver, p ast.Project, node ast.NodeID)
+	let stopped = isShadowedType(r, p: p, name: ast.BuiltinSendError.stopped.rawValue)
+	let busy = isShadowedType(r, p: p, name: ast.BuiltinSendError.busy.rawValue)
+	r.res.shadowSendErrors(node, stoppedShadowed: stopped, busyShadowed: busy)
+end 'noteTypeSendError'
+
+// noteValueSendError is noteTypeSendError for a `sendError` member in a value, which the member called member follows: the
+// bare name is then the head of a chain, which resolveMemberExpr may read otherwise than a type's name.
+function noteValueSendError(mutates r Resolver, p ast.Project, ms ast.ModuleState, node ast.NodeID, member String)
+	let stopped = isShadowedHead(r, p: p, ms: ms, name: ast.BuiltinSendError.stopped.rawValue, member: member)
+	let busy = isShadowedHead(r, p: p, ms: ms, name: ast.BuiltinSendError.busy.rawValue, member: member)
+	r.res.shadowSendErrors(node, stoppedShadowed: stopped, busyShadowed: busy)
+end 'noteValueSendError'
+
+// isShadowedType is whether the bare name of a library type would not mean it as a type here: beside a type parameter of that
+// name, or where bare lookup finds another declaration.
+function isShadowedType(r Resolver, p ast.Project, name String) returns bool
+	if r.typeParams.has(name) then return true
+	let found = bareLookup(r, p: p, name: name)
+	return not found.found or found.decl.module != diag.stdlibID
+end 'isShadowedType'
+
+// isShadowedHead is whether `name.member` would not read name as the library type: beside a local or a field of that name,
+// where isShadowedType, or where the head of the chain is read as a module's name.
+function isShadowedHead(mutates r Resolver, p ast.Project, ms ast.ModuleState, name String, member String) returns bool
+	if isNameBound(r, name: name) or isShadowedType(r, p: p, name: name) then return true
+	let found = bareLookup(r, p: p, name: name)
+	return not headNamesBare(r, p: p, ms: ms, head: name, bare: found.decl.clone(), member: member)
+end 'isShadowedHead'
+
+// headNamesBare is whether `head.member`, where bare lookup finds bare for head, reads head as that declaration rather than as
+// the module of that name: a constant does, a type that declares member does, and any declaration where no module has the name.
+function headNamesBare(mutates r Resolver, p ast.Project, ms ast.ModuleState, head String, bare ast.DeclRef, member String) returns bool
+	if ast.declNodeID(p, ref: bare) != 0 and ast.declIsConst(p, ref: bare) then return true
+	if isRefType(p, ref: bare) and resolvesDeclMember(r, p: p, ms: ms, ref: bare, memberName: member) then return true
+	return not isModuleRoot(p, module: r.modID, name: head)
+end 'headNamesBare'
+
+// noteAliasedSendError notes where a send error is all that the typealias target tr names.
+function noteAliasedSendError(mutates r Resolver, tr ast.NodeID)
+	let slot = r.res.memberSlotOf(tr)
+	if not slot.isSome() then return
+	let sendError = match r.res.memberRefAt(slot.unwrap()).named 'named'
+		alias(_) gives false
+		service(member, _) gives member == ast.ServiceMember.sendError
+	end 'named'
+	if sendError then r.res.aliasSendError(tr)
+end 'noteAliasedSendError'
+
 // maxMemberQualifiers is how many names a type written as a member of a type names before the member: the type, and a message
 // of it.
 let maxMemberQualifiers = 2 as Count
@@ -594,7 +644,9 @@ let maxMemberQualifiers = 2 as Count
 function classifyTypeMember(mutates r Resolver, p ast.Project, tr ast.NodeID, consumes owner ast.DeclRef, consumes message String, ofMessage bool, word String, off diag.U32, mutates errs diag.ErrorList)
 	let named = ast.serviceMemberNamed(p, owner: owner, word: word, ofMessage: ofMessage)
 	if named.isSome() 'service'
-		r.res.addMemberRef(ast.MemberRef.make(tr, owner: owner, named: ast.TypeMember.service(named.unwrap(), message: message)))
+		let member = named.unwrap()
+		r.res.addMemberRef(ast.MemberRef.make(tr, owner: owner, named: ast.TypeMember.service(member, message: message)))
+		if member == ast.ServiceMember.sendError then noteTypeSendError(r, p: p, node: tr)
 		return
 	end 'service'
 	if ofMessage 'message'
@@ -942,7 +994,13 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 	var revSegs = SegmentList.create(0)
 	var cur = id
 	while r.tree.kindOf(cur) == ast.NodeKind.memberExpr 'collect'
-		revSegs.push(Segment.make(ast.memberExprName(r.tree, id: cur).clone(), node: cur))
+		let segment = ast.memberExprName(r.tree, id: cur).clone()
+		if segment == ast.ServiceMember.sendError.word() and revSegs.count() > 0 'sendError'
+			// The names are collected from the last, so the one before this in revSegs is the one written after it.
+			let following = try revSegs.get(table.predecessor(revSegs.count())) otherwise panic("revSegs: index out of range")
+			noteValueSendError(r, p: p, ms: ms, node: cur, member: following.name)
+		end 'sendError'
+		revSegs.push(Segment.make(segment, node: cur))
 		cur = ast.memberExprObj(r.tree, id: cur)
 	end 'collect'
 	var segs = SegmentList.create(0)
@@ -971,9 +1029,7 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 		return
 	end 'refused'
 	if bare.found and not shadowed 'hasBare'
-		let isConst = ast.declNodeID(p, ref: bare.decl) != 0 and ast.declIsConst(p, ref: bare.decl)
-		let isTy = isRefType(p, ref: bare.decl)
-		if isTy 'typeHead'
+		if isRefType(p, ref: bare.decl) 'typeHead'
 			var rewritten = false
 			match consumes ast.declaredStatic(r.declMembers, p: p, ref: bare.decl, member: (try segs.get(0) otherwise panic("segs: index out of range")).name) 'static'
 				some(target) then rewritten = rewriteStatic(r, targetNode: (try segs.get(0) otherwise panic("segs: index out of range")).node, headNode: cur, target: target)
@@ -984,8 +1040,7 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 				return
 			end 'done'
 		end 'typeHead'
-		let hasMem = isTy and resolvesDeclMember(r, p: p, ms: ms, ref: bare.decl, memberName: (try segs.get(0) otherwise panic("segs: index out of range")).name)
-		if isConst or hasMem or (not isModuleRoot(p, module: r.modID, name: headName)) 'keepBare'
+		if headNamesBare(r, p: p, ms: ms, head: headName, bare: bare.decl, member: (try segs.get(0) otherwise panic("segs: index out of range")).name) 'keepBare'
 			let headOff = r.tree.startOf(cur)
 			match consumes takeLookup(r, p: p, lr: bare, off: headOff, errs: errs) 'tk'
 				some(ref) then r.res.bindDecl(cur, d: ref)
@@ -1809,7 +1864,10 @@ function enterExtendedMembers(mutates r Resolver, p ast.Project, xd ast.Extensio
 end 'enterExtendedMembers'
 
 function resolveAliasDecl(mutates r Resolver, p ast.Project, ad ast.AliasDecl, s Surface, mutates errs diag.ErrorList)
-	if ad.instance != 0 then signatureType(r, p: p, s: s, position: "in its target", tr: ad.instance, errs: errs)
+	if ad.instance != 0 'instance'
+		signatureType(r, p: p, s: s, position: "in its target", tr: ad.instance, errs: errs)
+		noteAliasedSendError(r, tr: ad.instance)
+	end 'instance'
 	if ad.parent != 0 then signatureType(r, p: p, s: s, position: "in its implements clause", tr: ad.parent, errs: errs)
 	if ad.fn != 0 'fn'
 		let paramsRef = ast.funcTypeParamsRef(r.tree, id: ad.fn)

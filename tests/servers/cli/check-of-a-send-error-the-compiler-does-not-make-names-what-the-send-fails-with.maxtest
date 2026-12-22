@@ -1,0 +1,53 @@
+let UnmadeSendErrorCaseDirName = "cli-check-of-a-send-error-the-compiler-does-not-make"
+
+let UnmadeSendErrorWhere = "a-program-that-declares-neither-name"
+
+let ShadowedSendErrorWhere = "a-program-that-declares-both-names"
+
+let RefusedPolicyWhere = "a-kind-whose-policy-is-refused"
+
+let AliasedMemberWhere = "typealiases-of-members-alone"
+
+// UnmadeSendErrorSource names the send error of a message that may answer busy, whose send fails with SendBusyError, and of one
+// whose send fails with SendError.
+let UnmadeSendErrorSource = "typealias Tally = int(0 to 1000)\n\nservice Store\n\tvar asks as Tally\n\n\tstatic function create() returns Self\n\t\treturn Self\{asks: 0\}\n\tend 'create'\n\n\t@policy DropOldest\n\texport function ask(by bool) returns bool\n\t\treturn by\n\tend 'ask'\n\n\texport function ping(mutates self)\n\t\tself.asks = 0\n\tend 'ping'\nend 'Store'\n\nfunction asked(why Store.ask.sendError)\nend 'asked'\n\nfunction pinged(why Store.ping.sendError)\nend 'pinged'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// ShadowingDeclarations declare both names of the library's send errors, ahead of UnmadeSendErrorSource.
+let ShadowingDeclarations = "enum SendError implements Error\n\tfull\nend 'SendError'\n\nenum SendBusyError implements Error\n\tlate\nend 'SendBusyError'\n\n"
+
+let UnmadeSendErrorStderr = "error E3011: main.maxon:20:20: Unknown type 'Store.ask.sendError': the kind 'Store.ask' takes nothing that cannot be dropped, so its send fails with 'SendBusyError', which gives its arguments no way back; the compiler makes an error of its own only for a kind that takes one (a 'File', a 'Timer', an 'HttpExchange'): write 'throws SendBusyError'\nerror E3011: main.maxon:23:21: Unknown type 'Store.ping.sendError': the kind 'Store.ping' takes nothing that cannot be dropped, so its send fails with 'SendError', which gives its arguments no way back; the compiler makes an error of its own only for a kind that takes one (a 'File', a 'Timer', an 'HttpExchange'): write 'throws SendError'\n"
+
+let ShadowedSendErrorStderr = "error E3011: main.maxon:28:20: Unknown type 'Store.ask.sendError': the kind 'Store.ask' takes nothing that cannot be dropped, so its send fails with 'SendBusyError', which gives its arguments no way back; the compiler makes an error of its own only for a kind that takes one (a 'File', a 'Timer', an 'HttpExchange'): write 'throws stdlib.SendBusyError'\nerror E3011: main.maxon:31:21: Unknown type 'Store.ping.sendError': the kind 'Store.ping' takes nothing that cannot be dropped, so its send fails with 'SendError', which gives its arguments no way back; the compiler makes an error of its own only for a kind that takes one (a 'File', a 'Timer', an 'HttpExchange'): write 'throws stdlib.SendError'\n"
+
+// RefusedPolicySource names the send error of a message with a reply whose policy names no type, so that no error is known to
+// be what its send fails with.
+let RefusedPolicySource = "typealias Tally = int(0 to 1000)\n\nservice Store\n\tvar asks as Tally\n\n\tstatic function create() returns Self\n\t\treturn Self\{asks: 0\}\n\tend 'create'\n\n\t@policy DropOldst\n\texport function ask(by bool) returns bool\n\t\treturn by\n\tend 'ask'\nend 'Store'\n\nfunction asked(why Store.ask.sendError)\nend 'asked'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let RefusedPolicyStderr = "error E3011: main.maxon:10:10: Unknown type 'DropOldst'\nerror E3011: main.maxon:16:20: Unknown type 'Store.ask.sendError': the kind 'Store.ask' takes nothing that cannot be dropped, and the compiler makes an error of its own only for a kind that takes one (a 'File', a 'Timer', an 'HttpExchange'); which built-in error its send fails with is its policy's to say, and its annotation was refused where it is declared\n"
+
+// AliasedMemberSource gives a typealias to a send error that the compiler makes and to a handle, each all that it names.
+let AliasedMemberSource = "typealias Tally = int(0 to 1000)\n\ntype Token\n\tvar id as Tally\n\n\tstatic function make(id Tally) returns Token\n\t\treturn Token\{id: id\}\n\tend 'make'\n\n\tfunction end(destructs self)\n\t\tprint(\"ended token \{self.id\}\\n\")\n\tend 'end'\nend 'Token'\n\nservice Store\n\tvar keeps as Tally\n\n\tstatic function create() returns Self\n\t\treturn Self\{keeps: 0\}\n\tend 'create'\n\n\texport function keep(mutates self, consumes token Token)\n\t\ttoken.end()\n\t\tself.keeps = try self.keeps + 1 otherwise 0\n\tend 'keep'\nend 'Store'\n\ntypealias E = Store.keep.sendError\n\ntypealias H = Store.handle\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let AliasedMemberStderr = "error E2015: main.maxon:28:15: Unsupported: a typealias over 'identifier' (a typealias names `int(low to high)`, `float(low to high)`, `bits(n)`, `function(...)`, a tuple `(A, B)` or a generic instance `Base with …`): write 'Store.keep.sendError' itself where 'E' is used\nerror E2015: main.maxon:30:15: Unsupported: a typealias over 'identifier' (a typealias names `int(low to high)`, `float(low to high)`, `bits(n)`, `function(...)`, a tuple `(A, B)` or a generic instance `Base with …`): write 'Store.handle' itself where 'H' is used\n"
+
+function expectRefusals(where String, program String, stderr String) throws TestFailure
+	let staged = harness.CommandCase.stagedProgram("{UnmadeSendErrorCaseDirName}-{where}", program: program)
+	try staged.expectRun(staged.run([harness.CheckCommandName, harness.StagedProgramFileName]), exitCode: 1, stdout: "", stderr: stderr, what: "`maxon {harness.CheckCommandName} {harness.StagedProgramFileName}`")
+	staged.discard()
+end 'expectRefusals'
+
+test 'a send error the compiler does not make is refused by naming what the send fails with'
+	try expectRefusals(UnmadeSendErrorWhere, program: UnmadeSendErrorSource, stderr: UnmadeSendErrorStderr)
+end 'a send error the compiler does not make is refused by naming what the send fails with'
+
+test 'what the send fails with is qualified where the program declares its name'
+	try expectRefusals(ShadowedSendErrorWhere, program: "{ShadowingDeclarations}{UnmadeSendErrorSource}", stderr: ShadowedSendErrorStderr)
+end 'what the send fails with is qualified where the program declares its name'
+
+test 'a send error of a message whose policy is refused is not said to fail with either built-in error'
+	try expectRefusals(RefusedPolicyWhere, program: RefusedPolicySource, stderr: RefusedPolicyStderr)
+end 'a send error of a message whose policy is refused is not said to fail with either built-in error'
+
+test 'a typealias that is all of a member of a service names the whole member to write in its place'
+	try expectRefusals(AliasedMemberWhere, program: AliasedMemberSource, stderr: AliasedMemberStderr)
+end 'a typealias that is all of a member of a service names the whole member to write in its place'
