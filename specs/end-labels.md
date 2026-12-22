@@ -253,6 +253,27 @@ end 'main'
 error E2008: specs/end-labels/error.an-if-end-label-names-another-block.maxon:6:2: Mismatched end label: expected 'empty', got 'full'
 ```
 
+<!-- test: error.an-end-label-after-more-than-one-space-is-refused-at-its-end -->
+A mismatched end label is refused at the `end`, wherever the label stands after it.
+```maxon
+typealias Integer = int(0 to 100)
+
+function f(n Integer) returns Integer
+	if n > 0 'positive'
+		return 1
+	end     'negative'
+	return 0
+end 'f'
+
+function main() returns ExitCode
+	print("{f(3)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2008: <fragment>:7:2: Mismatched end label: expected 'positive', got 'negative'
+```
+
 <!-- test: error.an-else-end-label-names-another-block -->
 ```maxon
 function main() returns ExitCode

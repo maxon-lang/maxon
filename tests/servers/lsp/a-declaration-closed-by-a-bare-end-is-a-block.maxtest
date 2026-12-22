@@ -1,0 +1,104 @@
+// A declaration closed by an `end` that names no label is a block as any other: it folds and the outline names it, and a
+// syntax error in one method's body leaves the methods after it read.
+
+test 'a function closed by a bare end folds and is in the outline'
+	var client = LspClient.start()
+	if let found = try bareEndBlocksOf(client) 'answered'
+		client.release()
+		assertBareEndBlocks(found)
+	end 'answered' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: "the folding or outline request did not complete")
+	end 'failed'
+end 'a function closed by a bare end folds and is in the outline'
+
+test 'a hover on a method after a bare-end method whose body a syntax error refused answers'
+	var client = LspClient.start()
+	if let hover = try hoverAfterABareEndRefusedBody(client) 'answered'
+		client.release()
+		Expect.isTrue(hover.isPresent, message: "the hover on `self` in the method after the refused body answered nothing")
+	end 'answered' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: "the hover request did not complete")
+	end 'failed'
+end 'a hover on a method after a bare-end method whose body a syntax error refused answers'
+
+type BareEndBlocks
+	var ranges as FoldingRangeArray
+	var symbols as DocumentSymbolArray
+
+	static function make(consumes ranges FoldingRangeArray, consumes symbols DocumentSymbolArray) returns Self
+		return Self{ranges: ranges, symbols: symbols}
+	end 'make'
+end 'BareEndBlocks'
+
+function bareEndBlocksOf(mutates client LspClient) returns BareEndBlocks throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: bareEndFixture())
+	let folded = try client.foldingRange(TestDocumentUri)
+	let outline = try client.documentSymbols(TestDocumentUri)
+	return BareEndBlocks.make(folded.ranges.clone(), symbols: outline.symbols.clone())
+end 'bareEndBlocksOf'
+
+function assertBareEndBlocks(found BareEndBlocks) throws TestFailure
+	try Expect.equal(found.ranges.count(), expected: 4, message: "the type, its two methods and `main` are four regions, and the answer held {found.ranges.count()}.")
+	try Expect.isTrue(bareEndCovers(found.ranges, startLine: 2, endLine: 12), message: "the type did not fold from line 2 to line 12.")
+	try Expect.isTrue(bareEndCovers(found.ranges, startLine: 5, endLine: 7), message: "the static function did not fold from line 5 to line 7.")
+	try Expect.isTrue(bareEndCovers(found.ranges, startLine: 9, endLine: 11), message: "the method did not fold from line 9 to line 11.")
+	try Expect.isTrue(bareEndCovers(found.ranges, startLine: 14, endLine: 16), message: "`main` did not fold from line 14 to line 16.")
+	var names = ""
+	for symbol in found.symbols 'symbols'
+		names = "{names}{symbol.name};"
+	end 'symbols'
+	try Expect.equal(names, expected: "Box;main;", message: "the outline names {names}")
+end 'assertBareEndBlocks'
+
+test 'the blocks of statements closed by a bare end fold'
+	var client = LspClient.start()
+	if let found = try bareEndStatementRangesOf(client) 'answered'
+		client.release()
+		assertBareEndStatementRanges(found)
+	end 'answered' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: "the folding request did not complete")
+	end 'failed'
+end 'the blocks of statements closed by a bare end fold'
+
+function bareEndStatementRangesOf(mutates client LspClient) returns FoldingRangeArray throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: bareEndStatementFixture())
+	let folded = try client.foldingRange(TestDocumentUri)
+	return folded.ranges
+end 'bareEndStatementRangesOf'
+
+function assertBareEndStatementRanges(ranges FoldingRangeArray) throws TestFailure
+	try Expect.equal(ranges.count(), expected: 4, message: "`main`, its `while`, the `if` and the `else` are four regions, and the answer held {ranges.count()}.")
+	try Expect.isTrue(bareEndCovers(ranges, startLine: 1, endLine: 7), message: "the `while` did not fold from line 1 to line 7.")
+	try Expect.isTrue(bareEndCovers(ranges, startLine: 2, endLine: 4), message: "the `if` did not fold from line 2 to line 4.")
+	try Expect.isTrue(bareEndCovers(ranges, startLine: 4, endLine: 6), message: "the `else` did not fold from line 4 to line 6.")
+end 'assertBareEndStatementRanges'
+
+function bareEndStatementFixture() returns String
+	return String.from(b"function main() returns ExitCode\n	while true 'loop'\n		if false 'never'\n			break\n		end else 'once'\n			break\n		end\n	end\n	return 0\nend 'main'\n")
+end 'bareEndStatementFixture'
+
+function bareEndCovers(ranges FoldingRangeArray, startLine LspCoordinate, endLine LspCoordinate) returns bool
+	for range in ranges 'eachRange'
+		if range.startLine == startLine and range.endLine == endLine then return true
+	end 'eachRange'
+	return false
+end 'bareEndCovers'
+
+function hoverAfterABareEndRefusedBody(mutates client LspClient) returns HoverResult throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: bareEndRefusedBodyFixture())
+	return try client.hover(TestDocumentUri, line: 10, character: 9)
+end 'hoverAfterABareEndRefusedBody'
+
+function bareEndFixture() returns String
+	return String.from(b"typealias Amount = int(0 to 100)\n\ntype Box\n	var n as Amount\n\n	static function make() returns Self\n		return Self{n: 1}\n	end\n\n	function size() returns Amount\n		return self.n\n	end\nend 'Box'\n\nfunction main() returns ExitCode\n	return 0\nend\n")
+end 'bareEndFixture'
+
+function bareEndRefusedBodyFixture() returns String
+	return String.from(b"typealias Amount = int(0 to 100)\n\ntype Box\n	var n as Amount\n\n	static function make() returns Self\n		return )\n	end\n\n	function size() returns Amount\n		return self.n\n	end\nend 'Box'\n\nfunction main() returns ExitCode\n	return 0\nend\n")
+end 'bareEndRefusedBodyFixture'

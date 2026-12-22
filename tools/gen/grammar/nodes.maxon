@@ -172,13 +172,15 @@ end 'emitMaxonNodes'
 // statementSet is the set of nodes a block's list holds: a list of it is a block, which a walk tells from other lists.
 let statementSet = "Stmt"
 
-// emitMaxonChildren writes childrenOf, which appends the children of a record in the order of its fields, and a function
-// for each record that has any. A declaration is a struct, which keeps its children in its own fields.
+// emitMaxonChildren writes childrenOf, which appends the children of a record in the order of its fields, the expressions a
+// string interpolates among them, and a function for each record that has any. A declaration is a struct, which keeps its
+// children in its own fields.
 function emitMaxonChildren(m Model) returns String
 	var w = "\n// Child is a child of a record: a node, a block's list of statements, or a list of other nodes.\n"
 	w = "{w}union Child\n\tnode(id NodeID)\n\tstatements(ref diag.U32)\n\tnodes(ref diag.U32)\nend 'Child'\n"
 	w = "{w}\ntypealias ChildList = Array with Child\n"
 	w = "{w}\nfunction pushChild(mutates out ChildList, id NodeID)\n\tif id != 0 then out.push(Child.node(id))\nend 'pushChild'\n"
+	w = "{w}\nfunction pushInterpolations(t Tree, ref diag.U32, mutates out ChildList)\n\tfor i in 0 upto t.strPartCount(ref) 'parts'\n\t\tif t.strPartIsExpr(ref, index: i) then out.push(Child.node(t.strPartExpr(ref, index: i)))\n\tend 'parts'\nend 'pushInterpolations'\n"
 	return "{w}{emitWalk(m, walk: RecordWalk.children)}"
 end 'emitMaxonChildren'
 
@@ -252,10 +254,10 @@ function storedChild(storage WordStorage, getter String, typ String) returns Str
 		text or
 		label or
 		texts or
-		i128 or
-		word gives ""
+		i128 gives ""
 		node gives "\tpushChild(out, id: {getter}(t, id: id))\n"
 		list gives "\tout.push(Child.{listChild(typ)}({getter}Ref(t, id: id)))\n"
+		word gives "\tpushInterpolations(t, ref: {getter}Ref(t, id: id), out: out)\n"
 	end 'storage'
 end 'storedChild'
 

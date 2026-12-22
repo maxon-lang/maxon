@@ -1,0 +1,37 @@
+// The check goes on past an error, and judges no further what holds it or depends on it, whether or not the `end` that closes
+// it repeats a name: a body that holds an error of an earlier stage, and, for a lint, which lowers the sound bodies, one that
+// puts a type in an interface value whose conformance an error refused.
+
+let BareEndRefusedBodyCaseDirName = "cli-lint-of-a-bare-end-body-that-reaches-a-refused-conformance"
+
+let BareEndRefusedTypeCaseDirName = "cli-lint-of-a-type-closed-by-a-bare-end-whose-conformance-is-refused"
+
+let BareEndEarlierErrorCaseDirName = "cli-check-of-a-message-closed-by-a-bare-end-that-holds-an-earlier-error"
+
+let BareEndEarlierError = "typealias Amount = int(0 to 100)\n\nservice Peer\n\tvar seen as Amount\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\texport function ping() returns Amount\n\t\treturn 1\n\tend 'ping'\nend 'Peer'\n\nservice Asker\n\tvar seen as Amount\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\texport function ask(peer Peer.handle) returns Amount\n\t\tlet reply = try peer.ping() otherwise panic(\"full\")\n\t\tif self.seen > 0 'ask'\n\t\t\treturn 0\n\t\tend 'ask'\n\t\treturn await reply\n\tend\nend 'Asker'\n\nfunction main() returns ExitCode\n\tlet asker = spawn Asker.create()\n\tasker.shutdown()\n\treturn 0\nend 'main'\n"
+
+let BareEndRefusedBody = "typealias Amount = int(0 to 100)\n\ninterface Sized\n\tfunction size() returns Amount\nend 'Sized'\n\ntype Bad implements Sized\n\tvar n as Amount\n\n\tstatic function make() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'make'\nend 'Bad'\n\nfunction measure(s Sized) returns Amount\n\treturn s.size()\nend 'measure'\n\nfunction uses() returns Amount\n\treturn measure(Bad.make())\nend\n\nfunction main() returns ExitCode\n\tprint(\"\{uses()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let BareEndRefusedType = "typealias Amount = int(0 to 100)\n\ninterface Sized\n\tfunction size() returns Amount\nend 'Sized'\n\ntype Bad implements Sized\n\tvar n as Amount\n\n\tstatic function make() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'make'\nend\n\nfunction measure(s Sized) returns Amount\n\treturn s.size()\nend 'measure'\n\nfunction uses() returns Amount\n\treturn measure(Bad.make())\nend 'uses'\n\nfunction main() returns ExitCode\n\tprint(\"\{uses()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'lint reports a refused conformance that a body closed by a bare end reaches'
+	expectLintRefusesAlone(BareEndRefusedBodyCaseDirName, program: BareEndRefusedBody, what: "`maxon lint app` of a function closed by a bare end that puts a type with a refused conformance in an interface value")
+end 'lint reports a refused conformance that a body closed by a bare end reaches'
+
+test 'lint reports the refused conformance of a type closed by a bare end'
+	expectLintRefusesAlone(BareEndRefusedTypeCaseDirName, program: BareEndRefusedType, what: "`maxon lint app` of a type closed by a bare end whose conformance is refused")
+end 'lint reports the refused conformance of a type closed by a bare end'
+
+test 'check reports an earlier error alone for a message closed by a bare end that also waits on another party'
+	let files = [harness.TreeFile.make("app/main.maxon", content: BareEndEarlierError)]
+	let treeCase = harness.TreeCase.staged(BareEndEarlierErrorCaseDirName, files: files)
+	treeCase.expectRun(["check", "app"], exitCode: 1, stdout: "", stderr: "error E2081: app/main.maxon:24:20: Block label 'ask' is already the label of an enclosing block or declaration (line 22, column 18); an `end 'ask'` could close either, so rename the inner block's label\n", left: files, what: "`maxon check app` of a message closed by a bare end whose body reuses a label")
+	treeCase.discard()
+end 'check reports an earlier error alone for a message closed by a bare end that also waits on another party'
+
+function expectLintRefusesAlone(dir String, program String, what String) throws TestFailure
+	let files = [harness.TreeFile.make("app/main.maxon", content: program)]
+	let treeCase = harness.TreeCase.staged(dir, files: files)
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: "error E3016: app/main.maxon:7:6: Partial interface implementation: type 'Bad' is missing 1 method(s):\n  - size() returns Amount\n", left: files, what: what)
+	treeCase.discard()
+end 'expectLintRefusesAlone'

@@ -370,8 +370,8 @@ export function exprStart(t Tree, e NodeID) returns Count
 end 'exprStart'
 
 // exprEnd is past the expression as it is written, the grouping parentheses it stands in with it, or nothing for an expression
-// whose end it does not know: the read of an element that a destructuring makes up, which no text holds, a try that handles
-// its failure with a block, or a match written without a label on its `end`.
+// whose end it does not know: the read of an element that a destructuring makes up, which no text holds, or a try that
+// handles its failure with a block.
 export function exprEnd(t Tree, e NodeID) returns Option with Count
 	let found = innerEnd(t, e: e)
 	if not found.isSome() then return Option.none
@@ -447,7 +447,7 @@ export function innerEnd(t Tree, e NodeID) returns Option with Count
 		panicExpr or
 		structLitExpr or
 		typeQueryExpr gives Option.some(closingEnd(t, at: openingAfter(t, at: start)))
-		matchExpr gives matchEnd(t, core: matchExprMatch(t, id: e))
+		matchExpr gives Option.some(matchStop(t, core: matchExprMatch(t, id: e)))
 		closureExpr gives closureEnd(t, e: e)
 		tryExpr gives tryEnd(t, e: e)
 		none or
@@ -471,6 +471,7 @@ export function innerEnd(t Tree, e NodeID) returns Option with Count
 		constraint or
 		interfaceDecl or
 		funcSig or
+		blockEnd or
 		endLabel or
 		letStmt or
 		destructStmt or
@@ -514,13 +515,16 @@ function intLiteralEnd(t Tree, at Count) returns Count
 	return wordEnd(t.text, at: at)
 end 'intLiteralEnd'
 
-// matchEnd is past the label of the `end` that closes the match whose core is core, or nothing where the `end` has none, which
-// the tree holds no node of.
-function matchEnd(t Tree, core NodeID) returns Option with Count
-	let label = matchCoreEnd(t, id: core)
-	if label == 0 as NodeID then return Option.none
-	return Option.some(labelEnd(t.text, at: table.predecessor(t.startOf(label) as Count)))
-end 'matchEnd'
+// blockStop is past the block that the `end` closer closes: past the label of the end, where endLabel is one, and past the
+// `end` itself where it names none.
+export function blockStop(t Tree, closer NodeID, endLabel NodeID) returns Count
+	if endLabel == 0 then return wordEnd(t.text, at: t.startOf(closer) as Count)
+	return labelEnd(t.text, at: table.predecessor(t.startOf(endLabel) as Count))
+end 'blockStop'
+
+function matchStop(t Tree, core NodeID) returns Count
+	return blockStop(t, closer: matchCoreCloser(t, id: core), endLabel: matchCoreEnd(t, id: core))
+end 'matchStop'
 
 // closureEnd is past the value of the closure e, the one statement that its body makes.
 function closureEnd(t Tree, e NodeID) returns Option with Count
@@ -536,8 +540,7 @@ function tryEnd(t Tree, e NodeID) returns Option with Count
 	return failureEnd(t, failure: failure)
 end 'tryEnd'
 
-// failureEnd is past what a try's handler takes the failure to, or nothing where it ignores the failure or is a block, whose
-// end the handler's node does not hold.
+// failureEnd is past what a try's handler takes the failure to, or nothing where it ignores the failure or is a block.
 export function failureEnd(t Tree, failure TryFailure) returns Option with Count
 	return match failure 'failure'
 		passes panic("ast: a try that passes its failure on has no handler to end")

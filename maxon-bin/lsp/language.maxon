@@ -150,7 +150,7 @@ extension Session
 	end 'openedAt'
 end 'Session'
 
-// A flat outline of the declarations at the top of the document that their end labels close.
+// A flat outline of the declarations at the top of the document that an `end` closes.
 function answerDocumentSymbol(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
 	return answerDocumentList(session, call: call, list: DocumentList.symbols)
 end 'answerDocumentSymbol'
@@ -183,22 +183,20 @@ function pushSymbols(document Document, blocks Blocks, mutates into JsonNodeIdAr
 	let lines = document.lines()
 	for block in blocks 'blocks'
 		if not block.topLevel or block.kind == BlockKind.labelled then continue 'blocks'
-		match block.closer 'closer'
-			some(at) then into.push(symbolNode(block, closer: at, lines: lines, doc: doc))
+		match block.until 'ends'
+			some(until) then into.push(symbolNode(block, until: until, lines: lines, doc: doc))
 			none then continue 'blocks'
-		end 'closer'
+		end 'ends'
 	end 'blocks'
 end 'pushSymbols'
 
-// symbolNode is the outline's entry of a declaration: the whole block from its first line to past the quote that closes its
-// end label, and its name.
-function symbolNode(block Block, closer Count, lines LineIndex, mutates doc JsonDoc) returns JsonNodeId
+// symbolNode is the outline's entry of a declaration: the whole block from its first line to its end, and its name.
+function symbolNode(block Block, until Count, lines LineIndex, mutates doc JsonDoc) returns JsonNodeId
 	let blockStart = lines.lineStart(lines.lineOf(block.opener))
-	let blockEnd = try closer + block.name.byteLength() + 1 otherwise panic("symbolNode: an end label past the protocol's counts")
 	var symbol = jsonrpc.ObjectBuilder.create()
 	symbol.putText(doc, key: NameKey, text: block.name)
 	symbol.putNumber(doc, key: KindKey, number: symbolKindOf(block.kind))
-	symbol.putNode(RangeKey, node: spanNode(lines.spanOf(blockStart, until: blockEnd), doc: doc))
+	symbol.putNode(RangeKey, node: spanNode(lines.spanOf(blockStart, until: until), doc: doc))
 	symbol.putNode(SelectionRangeKey, node: spanNode(lines.spanOf(block.nameAt, until: block.nameEnd()), doc: doc))
 	return symbol.finish(doc)
 end 'symbolNode'
@@ -225,10 +223,10 @@ function pushFoldingRanges(document Document, blocks Blocks, mutates into JsonNo
 	let lines = document.lines()
 	for block in blocks 'blocks'
 		let startLine = lines.lineOf(block.opener)
-		let endLine = match block.closer 'closer'
-			some(at) gives lines.lineOf(at)
+		let endLine = match block.until 'ends'
+			some(until) gives lines.lineOf(until)
 			none gives startLine
-		end 'closer'
+		end 'ends'
 		if endLine <= startLine then continue 'blocks'
 		var range = jsonrpc.ObjectBuilder.create()
 		range.putNumber(doc, key: StartLineKey, number: jsonCount(startLine))

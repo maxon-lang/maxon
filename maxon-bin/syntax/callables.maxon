@@ -5,8 +5,8 @@ let scopeSeparator = "."
 
 let extensionShown = "extension"
 
-// Callable is a callable whose body holds a statement: where its declaration starts and its `end` label ends, in its text, its body
-// and its name.
+// Callable is a callable whose body holds a statement: where its declaration starts and its `end` (with the label, where it names
+// one) ends, in its text, its body and its name.
 export type Callable
 	export var start as Count
 	export var until as Count
@@ -32,11 +32,11 @@ function addDeclarations(m ast.ParsedModule, toks Tokens, mutates found Callable
 	for d in m.decls 'decls'
 		if not isWritten(m.tree, d: d) then continue 'decls'
 		match d 'decl'
-			funcDecl(f) then addCallable(m.tree, f: f, holder: "", toks: toks, found: found)
-			typeDecl(td) then addMethods(m.tree, holder: td.name, methods: td.methods, toks: toks, found: found)
-			enumDecl(ed) then addMethods(m.tree, holder: ed.name, methods: ed.methods, toks: toks, found: found)
-			unionDecl(ud) then addMethods(m.tree, holder: ud.name, methods: ud.methods, toks: toks, found: found)
-			extensionDecl(xd) then addMethods(m.tree, holder: extensionName(m.tree, id: xd.id, toks: toks), methods: xd.methods, toks: toks, found: found)
+			funcDecl(f) then addCallable(m.tree, f: f, holder: "", found: found)
+			typeDecl(td) then addMethods(m.tree, holder: td.name, methods: td.methods, found: found)
+			enumDecl(ed) then addMethods(m.tree, holder: ed.name, methods: ed.methods, found: found)
+			unionDecl(ud) then addMethods(m.tree, holder: ud.name, methods: ud.methods, found: found)
+			extensionDecl(xd) then addMethods(m.tree, holder: extensionName(m.tree, id: xd.id, toks: toks), methods: xd.methods, found: found)
 			interfaceDecl(_) then continue 'decls'
 			constDecl(_) then continue 'decls'
 			aliasDecl(_) then continue 'decls'
@@ -64,39 +64,21 @@ function isWritten(tree ast.Tree, d ast.Decl) returns bool
 end 'isWritten'
 
 // addMethods adds the methods of a declaration that holds them and did not abandon them, each named by the holder too.
-function addMethods(tree ast.Tree, holder String, methods ast.FuncDeclList, toks Tokens, mutates found CallableList)
+function addMethods(tree ast.Tree, holder String, methods ast.FuncDeclList, mutates found CallableList)
 	for f in methods 'methods'
-		if not tree.isAbandoned(f.id) then addCallable(tree, f: f, holder: holder, toks: toks, found: found)
+		if not tree.isAbandoned(f.id) then addCallable(tree, f: f, holder: holder, found: found)
 	end 'methods'
 end 'addMethods'
 
 // addCallable adds the function when its body holds a statement.
-function addCallable(tree ast.Tree, f ast.FuncDecl, holder String, toks Tokens, mutates found CallableList)
+function addCallable(tree ast.Tree, f ast.FuncDecl, holder String, mutates found CallableList)
 	if tree.listLen(f.body) == 0 then return
 	var shown = f.name.clone()
 	if f.testName != "" then shown = ast.testHeading(f.testName)
 	if holder != "" then shown = "{holder}{scopeSeparator}{shown}"
 	let start = tree.startOf(f.id) as Count
-	found.push(Callable.make(start, until: endOf(tree, endRef: f.endRef, start: start, toks: toks), body: f.body, scope: shown))
+	found.push(Callable.make(start, until: ast.blockStop(tree, closer: f.closer, endLabel: f.endRef), body: f.body, scope: shown))
 end 'addCallable'
-
-// endOf is where the label of a declaration's `end` ends, past its closing apostrophe. The tree holds no `end` that has no
-// label: that one is the first `end` at the depth the declaration starts at.
-function endOf(tree ast.Tree, endRef ast.NodeID, start Count, toks Tokens) returns Count
-	if endRef != 0 as ast.NodeID then return (tree.startOf(endRef) as Count) + ast.endLabelName(tree, id: endRef).byteLength() + 1
-	var depth = 0 as Count
-	for t in firstTokenFrom(toks, offset: start) upto toks.count() 'tokens'
-		let tok = toks.get(t)
-		if tok.kind == TokenKind.indent 'deeper'
-			depth = table.successor(depth)
-		end 'deeper' else if tok.kind == TokenKind.dedent 'shallower'
-			depth = table.predecessor(depth)
-		end 'shallower' else if tok.kind == TokenKind.kw_end and depth == 0 'end'
-			return (tok.start as Count) + (tok.length as Count)
-		end 'end'
-	end 'tokens'
-	panic("callables: a declaration with no end")
-end 'endOf'
 
 // firstTokenFrom is the first token that starts at or after the offset and is not an indent or a dedent: those start
 // where the first word of their line does, so a node's offset finds them first.

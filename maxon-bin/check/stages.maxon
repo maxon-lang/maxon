@@ -381,9 +381,9 @@ function noteUnsoundSites(mutates c Checker, p ast.Project, ms ast.ModuleState)
 			let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
 			match d 'k'
 				funcDecl(f) then _ = noteUnsoundAt(c, p: p, ms: ms, f: f, at: at)
-				typeDecl(td) then noteUnsoundType(c, p: p, ms: ms, ord: ord, decl: td.id, endRef: td.endRef, methods: td.methods, at: at)
-				unionDecl(ud) then noteUnsoundType(c, p: p, ms: ms, ord: ord, decl: ud.id, endRef: ud.endRef, methods: ud.methods, at: at)
-				enumDecl(ed) then noteUnsoundType(c, p: p, ms: ms, ord: ord, decl: ed.id, endRef: ed.endRef, methods: ed.methods, at: at)
+				typeDecl(td) then noteUnsoundType(c, p: p, ms: ms, ord: ord, decl: td.id, closer: td.closer, methods: td.methods, at: at)
+				unionDecl(ud) then noteUnsoundType(c, p: p, ms: ms, ord: ord, decl: ud.id, closer: ud.closer, methods: ud.methods, at: at)
+				enumDecl(ed) then noteUnsoundType(c, p: p, ms: ms, ord: ord, decl: ed.id, closer: ed.closer, methods: ed.methods, at: at)
 				constDecl(_) then break
 				aliasDecl(_) then break
 				interfaceDecl(_) then break
@@ -393,13 +393,13 @@ function noteUnsoundSites(mutates c Checker, p ast.Project, ms ast.ModuleState)
 	end 'errors'
 end 'noteUnsoundSites'
 
-// noteUnsoundIn notes the method of a declaration, from decl to its end label endRef, whose text holds the offset at, or every
+// noteUnsoundIn notes the method of a declaration, from decl to its `end` closer, whose text holds the offset at, or every
 // method where the declaration holds it outside all of them, and says whether it does.
-function noteUnsoundIn(mutates c Checker, p ast.Project, ms ast.ModuleState, decl ast.NodeID, endRef ast.NodeID, methods ast.FuncDeclList, at diag.U32) returns bool
+function noteUnsoundIn(mutates c Checker, p ast.Project, ms ast.ModuleState, decl ast.NodeID, closer ast.NodeID, methods ast.FuncDeclList, at diag.U32) returns bool
 	for f in methods 'each'
 		if noteUnsoundAt(c, p: p, ms: ms, f: f, at: at) then return false
 	end 'each'
-	if not holdsOffset(ms.tree(), from: decl, until: endRef, at: at) then return false
+	if not holdsOffset(ms.tree(), from: decl, until: closer, at: at) then return false
 	for f in methods 'every'
 		noteUnsound(c, p: p, ms: ms, f: f)
 	end 'every'
@@ -408,8 +408,8 @@ end 'noteUnsoundIn'
 
 // noteUnsoundType is noteUnsoundIn for the declaration of a type, the one at ord, which notes the type as refused where the error
 // at stands outside its methods.
-function noteUnsoundType(mutates c Checker, p ast.Project, ms ast.ModuleState, ord ast.DeclOrdinal, decl ast.NodeID, endRef ast.NodeID, methods ast.FuncDeclList, at diag.U32)
-	if noteUnsoundIn(c, p: p, ms: ms, decl: decl, endRef: endRef, methods: methods, at: at) then noteRefusedType(c, p: p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
+function noteUnsoundType(mutates c Checker, p ast.Project, ms ast.ModuleState, ord ast.DeclOrdinal, decl ast.NodeID, closer ast.NodeID, methods ast.FuncDeclList, at diag.U32)
+	if noteUnsoundIn(c, p: p, ms: ms, decl: decl, closer: closer, methods: methods, at: at) then noteRefusedType(c, p: p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
 end 'noteUnsoundType'
 
 // noteUnsoundExtension is noteUnsoundIn for an extension, which also notes the type it extends as refused where the error at
@@ -417,8 +417,8 @@ end 'noteUnsoundType'
 // conformance or a member, which code that sees the extension reads of the type. An error in a body refuses that method's
 // body alone, which no lowering reads (ast.Typing.unsoundBodies).
 function noteUnsoundExtension(mutates c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, at diag.U32)
-	_ = noteUnsoundIn(c, p: p, ms: ms, decl: xd.id, endRef: xd.endRef, methods: xd.methods, at: at)
-	if xd.isInt or not holdsOffset(ms.tree(), from: xd.id, until: xd.endRef, at: at) then return
+	_ = noteUnsoundIn(c, p: p, ms: ms, decl: xd.id, closer: xd.closer, methods: xd.methods, at: at)
+	if xd.isInt or not holdsOffset(ms.tree(), from: xd.id, until: xd.closer, at: at) then return
 	for f in xd.methods 'methods'
 		if bodyHoldsOffset(ms.tree(), f: f, at: at) then return
 	end 'methods'
@@ -428,10 +428,10 @@ function noteUnsoundExtension(mutates c Checker, p ast.Project, ms ast.ModuleSta
 	end 'bound'
 end 'noteUnsoundExtension'
 
-// bodyHoldsOffset is whether the body of the function f, from its first statement to its end label, holds the offset at.
+// bodyHoldsOffset is whether the body of the function f, from its first statement to its `end`, holds the offset at.
 function bodyHoldsOffset(tree ast.Tree, f ast.FuncDecl, at diag.U32) returns bool
 	if tree.listLen(f.body) == 0 then return false
-	return holdsOffset(tree, from: tree.listAt(f.body, index: 0) as ast.NodeID, until: f.endRef, at: at)
+	return holdsOffset(tree, from: tree.listAt(f.body, index: 0) as ast.NodeID, until: f.closer, at: at)
 end 'bodyHoldsOffset'
 
 // noteRefusedType adds the type declared at ref to ast.Typing.refusedTypes, so that no body that reaches it is lowered.
@@ -442,10 +442,10 @@ function noteRefusedType(mutates c Checker, p ast.Project, ms ast.ModuleState, r
 	end 'declared'
 end 'noteRefusedType'
 
-// noteUnsoundAt adds the function of the declaration f to ast.Typing.unsoundBodies where its text, from its start to its end label,
+// noteUnsoundAt adds the function of the declaration f to ast.Typing.unsoundBodies where its text, from its start to its `end`,
 // holds the offset at, and says whether it did.
 function noteUnsoundAt(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, at diag.U32) returns bool
-	if not holdsOffset(ms.tree(), from: f.id, until: f.endRef, at: at) then return false
+	if not holdsOffset(ms.tree(), from: f.id, until: f.closer, at: at) then return false
 	noteUnsound(c, p: p, ms: ms, f: f)
 	return true
 end 'noteUnsoundAt'
@@ -457,7 +457,7 @@ function noteUnsound(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast
 	end 'entry'
 end 'noteUnsound'
 
-// holdsOffset is whether the text of a declaration, from the node from to its end label until, holds the offset at.
+// holdsOffset is whether the text of a declaration, from the node from to its `end` until, holds the offset at.
 function holdsOffset(tree ast.Tree, from ast.NodeID, until ast.NodeID, at diag.U32) returns bool
 	return until != 0 and at >= tree.startOf(from) and at <= tree.startOf(until)
 end 'holdsOffset'

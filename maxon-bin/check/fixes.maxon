@@ -37,8 +37,6 @@ let carriageReturnByte = 13 as Byte
 
 let tabByte = 9 as Byte
 
-let apostropheBeforeName = 1 as Count
-
 let spaceByte = 32 as Byte
 
 let dotByte = 46 as Byte
@@ -533,9 +531,8 @@ end 'untryExprFix'
 // with that name or change what a read of it means.
 function untryBlockFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, site ast.NodeID) returns diag.Fix
 	let t = ms.tree()
-	let bodyEnd = ast.tryStmtEnd(t, id: site)
-	if bodyEnd == 0 then return diag.Fix.none()
-	var finish = endLabelPast(t, label: bodyEnd)
+	let closer = ast.tryStmtCloser(t, id: site)
+	var finish = ast.blockStop(t, closer: closer, endLabel: ast.tryStmtEnd(t, id: site))
 	if ast.tryStmtHasOtherwise(t, id: site) 'handled'
 		let handlerFinish = handlerEnd(t, site: site)
 		if not handlerFinish.isSome() then return diag.Fix.none()
@@ -543,13 +540,13 @@ function untryBlockFix(ms ast.ModuleState, p ast.Project, fn ast.FuncID, site as
 	end 'handled'
 	let opened = ast.labelEnd(t.text, at: t.labelStart(ast.tryStmtLabelRef(t, id: site)) as Count)
 	let headerBegin = t.lineTable.startOf(t.startOf(site) as Count)
-	let tailAt = t.leadStart(bodyEnd, lead: ast.LeadToken.endKeyword) as Count
+	let tailAt = t.startOf(closer) as Count
 	let tailBegin = t.lineTable.startOf(tailAt)
 	if not ast.isIndent(t.text, begin: headerBegin, until: t.startOf(site) as Count) or not ast.isIndent(t.text, begin: tailBegin, until: tailAt) 'shared'
 		return diag.Fix.none()
 	end 'shared'
-	// Past a label is also where the next file starts when the label ends a file with no final newline, so the line is found
-	// by the label's last byte.
+	// Past the block is also where the next file starts when it ends a file with no final newline, so the line is found by the
+	// block's last byte.
 	let block = ast.Extent.make(ast.textOffset(headerBegin), until: ast.textOffset(t.lineTable.afterOf(table.predecessor(finish))))
 	if scopeNameSpelled(ms, p: p, fn: fn, body: ast.tryStmtBodyRef(t, id: site), kept: block) then return diag.Fix.none()
 	var edits = diag.FixEdits.create(0)
@@ -596,11 +593,7 @@ end 'scopeNameSpelled'
 // handlerEnd is past the handler of the try block site, which has an 'otherwise': the 'end' of the block it is, or the one
 // statement it is, which ends as the handler of a try expression of the same form does.
 function handlerEnd(t ast.Tree, site ast.NodeID) returns Option with Count
-	if ast.tryStmtHandlerLabelRef(t, id: site) != 0 'block'
-		let label = ast.tryStmtHandlerEnd(t, id: site)
-		if label == 0 then return Option.none
-		return Option.some(endLabelPast(t, label: label))
-	end 'block'
+	if ast.tryStmtHandlerLabelRef(t, id: site) != 0 then return Option.some(ast.blockStop(t, closer: ast.tryStmtHandlerCloser(t, id: site), endLabel: ast.tryStmtHandlerEnd(t, id: site)))
 	let stmt = t.listAt(ast.tryStmtHandlerRef(t, id: site), index: 0) as ast.NodeID
 	return tryEnd(t, failure: lineHandlerFailure(t, stmt: stmt), afterOtherwise: t.startOf(stmt) as Count)
 end 'handlerEnd'
@@ -614,19 +607,13 @@ function lineHandlerFailure(t ast.Tree, stmt ast.NodeID) returns ast.TryFailure
 	panic("fixes: the one-line handler of a try block is a {kind.name}")
 end 'lineHandlerFailure'
 
-// endLabelPast is past the label that closes a block, whose label node is label: the node starts at the name, after the
-// apostrophe that opens the label.
-function endLabelPast(t ast.Tree, label ast.NodeID) returns Count
-	return ast.labelEnd(t.text, at: try (t.startOf(label) as Count) - apostropheBeforeName otherwise panic("fixes: an end label starts before its apostrophe"))
-end 'endLabelPast'
-
 // tryEnd is where a try ends whose failure is failure and whose handler is written from afterOtherwise, past its 'otherwise'
 // and the name it binds: after its fallback, the value of its return or throw, the statement or the block its handler is, or
 // the word ignore.
 function tryEnd(t ast.Tree, failure ast.TryFailure, afterOtherwise Count) returns Option with Count
 	return match failure 'failure'
 		ignores gives Option.some(ast.wordEnd(t.text, at: ast.skipSpace(t, at: afterOtherwise)))
-		handler(block) gives Option.some(endLabelPast(t, label: ast.handlerBlockEnd(t, id: block))) if ast.handlerBlockEnd(t, id: block) != 0 else Option.none
+		handler(block) gives Option.some(ast.blockStop(t, closer: ast.handlerBlockCloser(t, id: block), endLabel: ast.handlerBlockEnd(t, id: block)))
 		passes or
 		returns or
 		throws or
@@ -663,9 +650,7 @@ end 'castFix'
 // tab further in, a case on each line as the layout writes an 'or'. A match whose 'end' shares its line with other code has
 // no fix.
 function panicArmFix(t ast.Tree, core ast.NodeID, cases ast.StringList, isExpr bool) returns diag.Fix
-	let endNode = ast.matchCoreEnd(t, id: core)
-	if endNode == 0 then return diag.Fix.none()
-	let endAt = t.leadStart(endNode, lead: ast.LeadToken.endKeyword) as Count
+	let endAt = t.startOf(ast.matchCoreCloser(t, id: core)) as Count
 	let begin = t.lineTable.startOf(endAt)
 	if not ast.isIndent(t.text, begin: begin, until: endAt) then return diag.Fix.none()
 	let indent = t.text.sliceBytes(begin, endPos: endAt)
@@ -1430,10 +1415,8 @@ end 'isDottedName'
 
 // endsDeclFix declares the type td Ends, after the interfaces it implements or its name and type parameters, and writes its
 // finish last in its body, with a line of its body for each call: what E3956 asks of a service's state that cannot be
-// dropped. A type with no end label has none. It is the only change where each call is the one way to end its field (sole;
-// diag.FixRule.oneEnding).
+// dropped. It is the only change where each call is the one way to end its field (sole; diag.FixRule.oneEnding).
 function endsDeclFix(t ast.Tree, td ast.TypeDecl, calls ast.StringList, sole bool) returns diag.Fix
-	if td.endRef == 0 then return diag.Fix.none()
 	let start = t.startOf(td.id) as Count
 	let lineEnd = headerEnd(t, at: start)
 	var at = lineEnd
@@ -1449,7 +1432,7 @@ function endsDeclFix(t ast.Tree, td ast.TypeDecl, calls ast.StringList, sole boo
 		end 'scan'
 	end 'where'
 	let named = ", Ends" if td.conforms != 0 else " implements Ends"
-	let endLine = t.lineTable.startOf(t.startOf(td.endRef) as Count)
+	let endLine = t.lineTable.startOf(t.startOf(td.closer) as Count)
 	var indentEnd = endLine
 	while ast.isLineBlank(t.text.byteAt(indentEnd)) 'indent'
 		indentEnd = table.successor(indentEnd)

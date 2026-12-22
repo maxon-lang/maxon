@@ -116,10 +116,16 @@ typeDeclNode
 	Ty Ty
 }
 
+// The `end` that closes a block, a node whether or not it names a label. A declaration's nodes are those from its own up to
+// this one.
+blockEnd
+    : 'end'
+    ;
+
 // A test is a declaration of a file of tests: its name is a prose phrase in quotes, which the end label repeats. `test` is a word of
 // the language only where a declaration starts and a quoted name follows.
 testDecl builds FuncDecl
-    : Name testName=(Label | TestName) body=funcBody 'end' end=endLabel?
+    : Name testName=(Label | TestName) body=funcBody closer=blockEnd end=endLabel?
     ;
 
 // `returns borrowed T` gives a place of type T that the function borrows from its parameters instead of a value it makes.
@@ -136,7 +142,7 @@ funcDecl
           )?
       ')' typeParams=usesClause? ('returns' ({atBorrowedResult}? resultMode=Name)? returns=typeRef)? ('throws' throws=typeRef)? where=whereClause?
       body=funcBody
-      'end' end=endLabel?
+      closer=blockEnd end=endLabel?
     ;
 
 @ast::FuncDecl {
@@ -188,7 +194,7 @@ constDecl
 typeDecl
     : visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause? Newline{opensMembers}
       (Indent{passesMembers} ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?
-      'end' end=endLabel?
+      closer=blockEnd end=endLabel?
     ;
 
 // A static let is one constant of its type, which the rest of the program names as Type.name.
@@ -207,7 +213,7 @@ fieldDecl
 extensionDecl
     : visibility=('export' | 'public')? 'extension' (isInt='int' | target=extendedName) conforms=conformsClause? where=whereClause? Newline{opensMembers}
       (Indent{passesMembers} ((aliases+=aliasDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?
-      'end' end=endLabel?
+      closer=blockEnd end=endLabel?
     ;
 
 extendedName builds TypeRef
@@ -217,7 +223,7 @@ extendedName builds TypeRef
 enumDecl
     : visibility=('export' | 'public')? 'enum' name=Name{declares} conforms=conformsClause? Newline{opensMembers}
       (Indent{passesMembers} (({atCaseName}? cases+=enumCaseDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?
-      'end' end=endLabel?
+      closer=blockEnd end=endLabel?
     ;
 
 // A case is named by a name, or by the literal that is its raw value standing alone: the literal's text is the name.
@@ -229,7 +235,7 @@ enumCaseDecl
 unionDecl
     : visibility=('export' | 'public')? 'union' name=Name{declares} ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause? Newline{opensMembers}
       (Indent{passesMembers} (({atCaseName}? cases+=unionCaseDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?
-      'end' end=endLabel?
+      closer=blockEnd end=endLabel?
     ;
 
 unionCaseDecl
@@ -345,7 +351,7 @@ extendsClause returns [[]*TypeRef interfaces]
 interfaceDecl
     : visibility=('export' | 'public')? 'interface' name=Name{declares} (typeParams=usesClause parents=extendsClause? | parents=extendsClause typeParams=usesClause?)? where=whereClause? ('requires' requiresService='service')? Newline{opensMembers}
       (Indent{passesMembers} (aliases+=aliasDecl Newline{passesMembers} | methods+=funcSig)+ Dedent)?
-      'end' end=endLabel?
+      closer=blockEnd end=endLabel?
     ;
 
 // A requirement has no body, so the preconditions every method that meets it inherits are its own indented lines.
@@ -450,11 +456,11 @@ exprStmt
 ifStmt
     : 'if' cond=expr label=Label
       then=block
-      'end' end=endLabel?
+      closer=blockEnd end=endLabel?
       ( hasElse='else'
         ( else+=ifTryStmt
         | else+=ifStmt
-        | elseLabel=Label else=block 'end' elseEnd=endLabel?
+        | elseLabel=Label else=block elseCloser=blockEnd elseEnd=endLabel?
         )
       )?
     ;
@@ -486,11 +492,11 @@ lineStmt returns [Stmt stmt]
 ifTryStmt
     : 'if' ('let' name=(Name | '_'){declares} '=' | isVar='var' name=(Name | '_'){declares} '=')? 'try' call=expr label=Label
       then=block
-      'end' end=endLabel?
+      closer=blockEnd end=endLabel?
       ( hasElse='else'
         ( else+=ifTryStmt
         | else+=ifStmt
-        | ('(' errName=Name ')')? elseLabel=Label else=block 'end' elseEnd=endLabel?
+        | ('(' errName=Name ')')? elseLabel=Label else=block elseCloser=blockEnd elseEnd=endLabel?
         )
       )?
     ;
@@ -510,7 +516,7 @@ requiresStmt
 whileStmt
     : 'while' cond=expr ('requires' invariant=expr)? label=Label
       body=block
-      'end' end=endLabel?
+      closer=blockEnd end=endLabel?
     ;
 
 // A parallel loop, `parallel i in a upto b 'l'`, runs its body once for each index of a range or each element of an array, on
@@ -521,7 +527,7 @@ whileStmt
 forStmt
     : ((settings+=loopSetting)* isParallel='parallel' | 'for' isMutates='mutates'?) (var=(Name | 'from' | 'to' | '_') | '(' vars+=bindName (',' vars+=bindName)+ ')') 'in' from=expr ((inclusive='to' | 'upto') to=expr)? label=Label
       body=block
-      'end' end=endLabel?
+      closer=blockEnd end=endLabel?
     ;
 
 // A loop setting is `@word operand` on a line of its own above a parallel loop: `@workers n` caps how many of the loop's chunks
@@ -535,11 +541,11 @@ loopSetting
 tryStmt
     : 'try' label=Label
       body=block
-      'end' end=endLabel?
+      closer=blockEnd end=endLabel?
       ( hasOtherwise='otherwise' ('(' binding=(Name | 'from' | 'to') ')')?
         ( handlerLabel=Label
           handler=block
-          'end' handlerEnd=endLabel?
+          handlerCloser=blockEnd handlerEnd=endLabel?
         | handler+=terminalPanic
         | handler+=throwsArm
         )
@@ -558,7 +564,7 @@ terminalPanic builds ExprStmt
 handlerBlock
     : label=Label
       body=block
-      'end' end=endLabel?
+      closer=blockEnd end=endLabel?
     ;
 
 throwStmt
@@ -586,7 +592,7 @@ matchStmt
 matchCore
     : 'match' consumes='consumes'? subject=expr label=Label Newline
       (Indent (arms+=matchArm Newline)+ Dedent)?
-      'end' end=endLabel?
+      closer=blockEnd end=endLabel?
     ;
 
 /** a match arm */

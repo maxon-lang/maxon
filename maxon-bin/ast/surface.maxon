@@ -111,7 +111,7 @@ export type SurfaceDraft
 			self.placeDefaults(t, params: f.params)
 		end 'stays'
 		// A test and a message's policy are read by what they are, not by a name.
-		if f.testName != "" or f.isAnnotated or f.endRef == 0 or owner.isSome() and not f.isStatic then return
+		if f.testName != "" or f.isAnnotated or f.closer == 0 or owner.isSome() and not f.isStatic then return
 		if visibilityOf(f.visibility) == Visibility.unexported then self.hideables.push(Hideable.make(f.name, extent: functionExtent(t, f: f), member: shownMember("function", owner: owner, name: f.name)))
 	end 'addFunction'
 
@@ -131,7 +131,7 @@ export type SurfaceDraft
 
 	// leaveBody omits the body of f but the preconditions it starts with, which its callers in other modules prove.
 	function leaveBody(mutates self, t Tree, f FuncDecl)
-		if f.endRef == 0 then return
+		if f.closer == 0 then return
 		var header = t.startOf(f.id) as Count
 		// An annotation stands on a line of its own above the header.
 		if f.isAnnotated then header = logicalLineAfter(t, at: header)
@@ -140,7 +140,7 @@ export type SurfaceDraft
 			if t.kindOf(statement) != NodeKind.requiresStmt then break 'statements'
 			header = t.startOf(statement) as Count
 		end 'statements'
-		self.omitted.push(Extent.make(textOffset(logicalLineEnd(t, at: header)), until: textOffset(table.successor(t.startOf(f.endRef) as Count))))
+		self.omitted.push(Extent.make(textOffset(logicalLineEnd(t, at: header)), until: textOffset(table.successor(t.startOf(f.closer) as Count))))
 	end 'leaveBody'
 
 	function placeDefaults(mutates self, t Tree, params ParamList)
@@ -398,10 +398,10 @@ function copiesBody(t Tree, f FuncDecl) returns bool
 	return false
 end 'copiesBody'
 
-// functionExtent is the text of f from its header to the label of its end.
+// functionExtent is the text of f from its header to its `end`.
 function functionExtent(t Tree, f FuncDecl) returns Extent
 	let begin = t.startOf(f.id)
-	let last = begin if f.endRef == 0 else t.startOf(f.endRef)
+	let last = begin if f.closer == 0 else t.startOf(f.closer)
 	return Extent.make(begin, until: textOffset(table.successor(last as Count)))
 end 'functionExtent'
 
@@ -461,6 +461,7 @@ function namesPlace(t Tree, id NodeID) returns bool
 		constraint or
 		interfaceDecl or
 		funcSig or
+		blockEnd or
 		endLabel or
 		letStmt or
 		destructStmt or

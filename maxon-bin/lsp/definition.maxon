@@ -150,7 +150,7 @@ function isUnread(module ast.Module, offset Count) returns bool
 	return false
 end 'isUnread'
 
-// spansOffset is whether the declaration id spans the offset: from its start to the end of its end label, or, for one its
+// spansOffset is whether the declaration id spans the offset: from its start past its `end` and end label, or, for one its
 // file leaves open, to the start of the next declaration of the module after it.
 function spansOffset(module ast.Module, id ast.NodeID, offset Count) returns bool
 	let start = module.tree.startOf(id) as Count
@@ -159,11 +159,8 @@ function spansOffset(module ast.Module, id ast.NodeID, offset Count) returns boo
 end 'spansOffset'
 
 function declarationEnd(module ast.Module, id ast.NodeID, start Count) returns Count
-	let endRef = endRefOf(module, id: id)
-	if endRef != NoNode 'closed'
-		let ref = ast.endLabelNameRef(module.tree, id: endRef)
-		if ref != 0 then return ast.wordEnd(module.tree.text, at: (ref - 1) as Count)
-	end 'closed'
+	let (closer, endRef) = endsOf(module, id: id)
+	if closer != NoNode then return ast.blockStop(module.tree, closer: closer, endLabel: endRef)
 	var next = module.tree.text.byteLength()
 	for decl in module.decls 'decls'
 		let at = module.tree.startOf(decl.nodeID()) as Count
@@ -172,29 +169,30 @@ function declarationEnd(module ast.Module, id ast.NodeID, start Count) returns C
 	return next
 end 'declarationEnd'
 
-// endRefOf is the end label of the declaration id, of the module's top or a method, or none.
-function endRefOf(module ast.Module, id ast.NodeID) returns ast.NodeID
+// endsOf are the `end` of the declaration id, of the module's top or a method, and the end label of that `end`, each none
+// where it has none.
+function endsOf(module ast.Module, id ast.NodeID) returns (ast.NodeID, ast.NodeID)
 	for decl in module.decls 'decls'
-		if decl.nodeID() == id then return declEndRef(decl)
+		if decl.nodeID() == id then return declEnds(decl)
 		for method in methodsOf(decl) 'methods'
-			if method.id == id then return method.endRef
+			if method.id == id then return (method.closer, method.endRef)
 		end 'methods'
 	end 'decls'
-	return NoNode
-end 'endRefOf'
+	return (NoNode, NoNode)
+end 'endsOf'
 
-function declEndRef(decl ast.Decl) returns ast.NodeID
+function declEnds(decl ast.Decl) returns (ast.NodeID, ast.NodeID)
 	return match decl 'decl'
-		funcDecl(f) gives f.endRef
-		typeDecl(t) gives t.endRef
-		enumDecl(e) gives e.endRef
-		unionDecl(u) gives u.endRef
-		interfaceDecl(i) gives i.endRef
-		extensionDecl(x) gives x.endRef
+		funcDecl(f) gives (f.closer, f.endRef)
+		typeDecl(t) gives (t.closer, t.endRef)
+		enumDecl(e) gives (e.closer, e.endRef)
+		unionDecl(u) gives (u.closer, u.endRef)
+		interfaceDecl(i) gives (i.closer, i.endRef)
+		extensionDecl(x) gives (x.closer, x.endRef)
 		constDecl or
-		aliasDecl gives NoNode
+		aliasDecl gives (NoNode, NoNode)
 	end 'decl'
-end 'declEndRef'
+end 'declEnds'
 
 // sitesOf are the names of the module's tree in the file, each with what the check resolved it to; a name the check resolved
 // to nothing is left out. The check writes a node in place of one it rewrites (a bare call of a method is `self.method()`),

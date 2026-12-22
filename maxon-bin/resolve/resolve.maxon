@@ -123,11 +123,11 @@ function pushErr(mutates errs diag.ErrorList, modID diag.ModuleID, off diag.U32,
 	diag.pushSiteError(errs, code: code, message: msg, module: modID, offset: off)
 end 'pushErr'
 
-function checkEnd(r Resolver, label String, endNode ast.NodeID, mutates errs diag.ErrorList)
+function checkEnd(r Resolver, label String, closer ast.NodeID, endNode ast.NodeID, mutates errs diag.ErrorList)
 	if endNode == 0 then return
 	let got = ast.endLabelName(r.tree, id: endNode)
 	if got != label 'bad'
-		let off = r.tree.leadStart(endNode, lead: ast.LeadToken.endKeyword)
+		let off = r.tree.startOf(closer)
 		diag.pushFixedError(errs, code: diag.errMismatchedEndLabel, message: diag.mismatchedEndLabel(label, got: got), module: r.modID, offset: off, fix: endLabelFix(r, label: label, endNode: endNode))
 	end 'bad'
 end 'checkEnd'
@@ -751,8 +751,8 @@ function resolveStmt(mutates r Resolver, p ast.Project, ms ast.ModuleState, id a
 	end 'sDisc' else if k == ast.NodeKind.exprStmt 'sExpr'
 		resolveExpr(r, p: p, ms: ms, id: ast.exprStmtE(r.tree, id: id), errs: errs)
 	end 'sExpr' else if k == ast.NodeKind.ifStmt 'sIf'
-		checkEnd(r, label: ast.ifStmtLabel(r.tree, id: id), endNode: ast.ifStmtEnd(r.tree, id: id), errs: errs)
-		checkEnd(r, label: ast.ifStmtElseLabel(r.tree, id: id), endNode: ast.ifStmtElseEnd(r.tree, id: id), errs: errs)
+		checkEnd(r, label: ast.ifStmtLabel(r.tree, id: id), closer: ast.ifStmtCloser(r.tree, id: id), endNode: ast.ifStmtEnd(r.tree, id: id), errs: errs)
+		checkEnd(r, label: ast.ifStmtElseLabel(r.tree, id: id), closer: ast.ifStmtElseCloser(r.tree, id: id), endNode: ast.ifStmtElseEnd(r.tree, id: id), errs: errs)
 		resolveExpr(r, p: p, ms: ms, id: ast.ifStmtCond(r.tree, id: id), errs: errs)
 		openBlock(r, p: p, labelRef: ast.ifStmtLabelRef(r.tree, id: id), errs: errs)
 		resolveBlock(r, p: p, ms: ms, listRef: ast.ifStmtThenRef(r.tree, id: id), errs: errs)
@@ -765,7 +765,7 @@ function resolveStmt(mutates r Resolver, p ast.Project, ms ast.ModuleState, id a
 	end 'sIf' else if k == ast.NodeKind.ifTryStmt 'sIfTry'
 		resolveIfTryStmt(r, p: p, ms: ms, id: id, errs: errs)
 	end 'sIfTry' else if k == ast.NodeKind.whileStmt 'sWh'
-		checkEnd(r, label: ast.whileStmtLabel(r.tree, id: id), endNode: ast.whileStmtEnd(r.tree, id: id), errs: errs)
+		checkEnd(r, label: ast.whileStmtLabel(r.tree, id: id), closer: ast.whileStmtCloser(r.tree, id: id), endNode: ast.whileStmtEnd(r.tree, id: id), errs: errs)
 		resolveExpr(r, p: p, ms: ms, id: ast.whileStmtCond(r.tree, id: id), errs: errs)
 		if ast.whileStmtInvariant(r.tree, id: id) != 0 'invariant'
 			resolveExpr(r, p: p, ms: ms, id: ast.whileStmtInvariant(r.tree, id: id), errs: errs)
@@ -774,7 +774,7 @@ function resolveStmt(mutates r Resolver, p ast.Project, ms ast.ModuleState, id a
 		resolveBlock(r, p: p, ms: ms, listRef: ast.whileStmtBodyRef(r.tree, id: id), errs: errs)
 		closeBlock(r, labelRef: ast.whileStmtLabelRef(r.tree, id: id))
 	end 'sWh' else if k == ast.NodeKind.forStmt 'sFor'
-		checkEnd(r, label: ast.forStmtLabel(r.tree, id: id), endNode: ast.forStmtEnd(r.tree, id: id), errs: errs)
+		checkEnd(r, label: ast.forStmtLabel(r.tree, id: id), closer: ast.forStmtCloser(r.tree, id: id), endNode: ast.forStmtEnd(r.tree, id: id), errs: errs)
 		resolveExpr(r, p: p, ms: ms, id: ast.forStmtFrom(r.tree, id: id), errs: errs)
 		resolveExpr(r, p: p, ms: ms, id: ast.forStmtTo(r.tree, id: id), errs: errs)
 		pushScopeList(r, names: forNames(r, id: id))
@@ -814,12 +814,12 @@ function forNames(r Resolver, id ast.NodeID) returns ast.StringList
 end 'forNames'
 
 function resolveTryStmt(mutates r Resolver, p ast.Project, ms ast.ModuleState, id ast.NodeID, mutates errs diag.ErrorList)
-	checkEnd(r, label: ast.tryStmtLabel(r.tree, id: id), endNode: ast.tryStmtEnd(r.tree, id: id), errs: errs)
+	checkEnd(r, label: ast.tryStmtLabel(r.tree, id: id), closer: ast.tryStmtCloser(r.tree, id: id), endNode: ast.tryStmtEnd(r.tree, id: id), errs: errs)
 	openBlock(r, p: p, labelRef: ast.tryStmtLabelRef(r.tree, id: id), errs: errs)
 	resolveBlock(r, p: p, ms: ms, listRef: ast.tryStmtBodyRef(r.tree, id: id), errs: errs)
 	closeBlock(r, labelRef: ast.tryStmtLabelRef(r.tree, id: id))
 	if ast.tryStmtHasOtherwise(r.tree, id: id) 'ho'
-		checkEnd(r, label: ast.tryStmtHandlerLabel(r.tree, id: id), endNode: ast.tryStmtHandlerEnd(r.tree, id: id), errs: errs)
+		checkEnd(r, label: ast.tryStmtHandlerLabel(r.tree, id: id), closer: ast.tryStmtHandlerCloser(r.tree, id: id), endNode: ast.tryStmtHandlerEnd(r.tree, id: id), errs: errs)
 		let bnd = ast.tryStmtBinding(r.tree, id: id).clone()
 		var bs = ast.StringList.create(0)
 		if bnd != "" then bs.push(bnd)
@@ -834,8 +834,8 @@ end 'resolveTryStmt'
 // resolveIfTryStmt resolves a conditional try: its binding is in scope in the block that runs on success, and the name of
 // the error in the one that runs on failure.
 function resolveIfTryStmt(mutates r Resolver, p ast.Project, ms ast.ModuleState, id ast.NodeID, mutates errs diag.ErrorList)
-	checkEnd(r, label: ast.ifTryStmtLabel(r.tree, id: id), endNode: ast.ifTryStmtEnd(r.tree, id: id), errs: errs)
-	checkEnd(r, label: ast.ifTryStmtElseLabel(r.tree, id: id), endNode: ast.ifTryStmtElseEnd(r.tree, id: id), errs: errs)
+	checkEnd(r, label: ast.ifTryStmtLabel(r.tree, id: id), closer: ast.ifTryStmtCloser(r.tree, id: id), endNode: ast.ifTryStmtEnd(r.tree, id: id), errs: errs)
+	checkEnd(r, label: ast.ifTryStmtElseLabel(r.tree, id: id), closer: ast.ifTryStmtElseCloser(r.tree, id: id), endNode: ast.ifTryStmtElseEnd(r.tree, id: id), errs: errs)
 	resolveExpr(r, p: p, ms: ms, id: ast.ifTryStmtCall(r.tree, id: id), errs: errs)
 	var bound = ast.StringList.create(0)
 	if ast.ifTryStmtBinds(r.tree, id: id) then bound.push(ast.ifTryStmtName(r.tree, id: id).clone())
@@ -856,7 +856,7 @@ function resolveIfTryStmt(mutates r Resolver, p ast.Project, ms ast.ModuleState,
 end 'resolveIfTryStmt'
 
 function resolveMatchCore(mutates r Resolver, p ast.Project, ms ast.ModuleState, mc ast.NodeID, mutates errs diag.ErrorList)
-	checkEnd(r, label: ast.matchCoreLabel(r.tree, id: mc), endNode: ast.matchCoreEnd(r.tree, id: mc), errs: errs)
+	checkEnd(r, label: ast.matchCoreLabel(r.tree, id: mc), closer: ast.matchCoreCloser(r.tree, id: mc), endNode: ast.matchCoreEnd(r.tree, id: mc), errs: errs)
 	resolveExpr(r, p: p, ms: ms, id: ast.matchCoreSubject(r.tree, id: mc), errs: errs)
 	openBlock(r, p: p, labelRef: ast.matchCoreLabelRef(r.tree, id: mc), errs: errs)
 	let armsRef = ast.matchCoreArmsRef(r.tree, id: mc)
@@ -1178,7 +1178,7 @@ end 'resolveTryFailure'
 // resolveTryHandler resolves the block handler of the try id, which sees the error it binds. The binding is the name in
 // parentheses before the label, which the parser takes for an expression.
 function resolveTryHandler(mutates r Resolver, p ast.Project, ms ast.ModuleState, id ast.NodeID, handler ast.NodeID, mutates errs diag.ErrorList)
-	checkEnd(r, label: ast.handlerBlockLabel(r.tree, id: handler), endNode: ast.handlerBlockEnd(r.tree, id: handler), errs: errs)
+	checkEnd(r, label: ast.handlerBlockLabel(r.tree, id: handler), closer: ast.handlerBlockCloser(r.tree, id: handler), endNode: ast.handlerBlockEnd(r.tree, id: handler), errs: errs)
 	var bs = ast.StringList.create(0)
 	let bound = ast.tryExprValue(r.tree, id: id)
 	if bound != 0 then bs.push(ast.nameExprName(r.tree, id: bound).clone())
@@ -1480,7 +1480,7 @@ end 'resolveInterfaceList'
 // in its body captures 'self' by that name.
 function resolveFuncDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, s Surface, fieldNames BoolStrMap, isMethod bool, mutates errs diag.ErrorList)
 	let outer = enterTypeParams(r, p: p, owner: f.name, s: s, params: f.typeParams, constraints: f.whereList, errs: errs)
-	checkEnd(r, label: ast.sourceName(f), endNode: f.endRef, errs: errs)
+	checkEnd(r, label: ast.sourceName(f), closer: f.closer, endNode: f.endRef, errs: errs)
 	openLabel(r, p: p, name: ast.sourceName(f), at: r.tree.declNameStart(f.id), errs: errs)
 	signature(r, p: p, s: s, params: f.params, returnsRef: f.returnsRef, throwsRef: f.throwsRef, errs: errs)
 	// The policy is read where a send is lowered, in whatever module, and calls nothing the sender writes, so its type may be
@@ -1567,7 +1567,7 @@ function resolveStandaloneExpr(mutates r Resolver, p ast.Project, ms ast.ModuleS
 end 'resolveStandaloneExpr'
 
 function resolveTypeDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, td ast.TypeDecl, s Surface, mutates errs diag.ErrorList)
-	checkEnd(r, label: td.name, endNode: td.endRef, errs: errs)
+	checkEnd(r, label: td.name, closer: td.closer, endNode: td.endRef, errs: errs)
 	let outer = enterTypeParams(r, p: p, owner: td.name, s: s, params: td.typeParams, constraints: td.whereList, errs: errs)
 	r.inTypeBody = true
 	// A bare name in the body may mean a typealias that an extension of the module declares for the type, as in maxon, but for
@@ -1627,7 +1627,7 @@ function resolveRawValue(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 end 'resolveRawValue'
 
 function resolveEnumDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, ed ast.EnumDecl, s Surface, mutates errs diag.ErrorList)
-	checkEnd(r, label: ed.name, endNode: ed.endRef, errs: errs)
+	checkEnd(r, label: ed.name, closer: ed.closer, endNode: ed.endRef, errs: errs)
 	r.inTypeBody = true
 	resolveConforms(r, p: p, s: s, conforms: ed.conforms, errs: errs)
 	for i in 0 upto ed.cases.count() 'cs'
@@ -1683,7 +1683,7 @@ let equatableName = "Equatable"
 let hashValueName = "HashValue"
 
 function resolveUnionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, ud ast.UnionDecl, s Surface, mutates errs diag.ErrorList)
-	if not ast.isMessageUnion(ud.name) then checkEnd(r, label: ud.name, endNode: ud.endRef, errs: errs)
+	if not ast.isMessageUnion(ud.name) then checkEnd(r, label: ud.name, closer: ud.closer, endNode: ud.endRef, errs: errs)
 	let outer = enterTypeParams(r, p: p, owner: ud.name, s: s, params: ud.typeParams, constraints: ud.whereList, errs: errs)
 	r.inTypeBody = true
 	resolveConforms(r, p: p, s: s, conforms: ud.conforms, errs: errs)
@@ -1734,7 +1734,7 @@ end 'declaredFieldNames'
 // fields of that type. Each type parameter has a node of the extension's own, since the type's nodes are in its module.
 function resolveExtensionDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, s Surface, mutates errs diag.ErrorList)
 	let name = ast.extendedTypeName(r.tree, xd: xd)
-	checkEnd(r, label: name, endNode: xd.endRef, errs: errs)
+	checkEnd(r, label: name, closer: xd.closer, endNode: xd.endRef, errs: errs)
 	if not xd.isInt then resolveTypeRef(r, p: p, tr: xd.target, errs: errs)
 	let outer = cloneTypeParamMap(r.typeParams)
 	var fieldNames = BoolStrMap.new()
@@ -1825,7 +1825,7 @@ end 'resolveAliasDecl'
 // resolveInterfaceDecl resolves the requirements, which take the interface's visibility: a conformer's caller reaches
 // them through the interface.
 function resolveInterfaceDecl(mutates r Resolver, p ast.Project, ms ast.ModuleState, ifd ast.InterfaceDecl, mutates errs diag.ErrorList)
-	checkEnd(r, label: ifd.name, endNode: ifd.endRef, errs: errs)
+	checkEnd(r, label: ifd.name, closer: ifd.closer, endNode: ifd.endRef, errs: errs)
 	let tier = ast.visibilityOf(ifd.visibility)
 	let ifs = Surface.make(tier, noun: "interface", name: ifd.name.clone(), at: r.tree.reportStartOf(ifd.id))
 	let outer = enterTypeParams(r, p: p, owner: ifd.name, s: ifs, params: ifd.typeParams, constraints: ifd.whereList, errs: errs)
