@@ -270,10 +270,9 @@ export type Asm
 		patchLabelField(code, kind: kind, at: at, target: target)
 	end 'patchUse'
 
-	// writeTable writes the table of an indexed jump here, on a boundary of a doubleword, and binds the label of its start: a
-	// doubleword for each label of entries, the distance from the start of the table to where the label is bound.
-	export function writeTable(mutates self, table LabelID, entries Array with LabelID)
-		encodeTraps(code, arch: ast.TargetArch.x64, bytes: (imm32Bytes - code.count() mod imm32Bytes) mod imm32Bytes)
+	// writeTable writes the table of an indexed jump here (CodeUnit.writeTable) and binds the label of its start: a doubleword
+	// for each label of entries, the distance from the start of the table to where the label is bound.
+	function writeTable(mutates self, table LabelID, entries Array with LabelID)
 		self.bind(table)
 		let negated = 0 - (code.count() as FullRangeInt)
 		for entry in entries 'entries'
@@ -843,6 +842,13 @@ export type CodeUnit
 	function sectionOffset() returns Count
 		return try asm.pos() - (try sections.get(self.lastSection()) otherwise panic("sections: index out of range")).code otherwise panic("backend: code before its section")
 	end 'sectionOffset'
+
+	// writeTable writes the table of an indexed jump here, on a boundary of a doubleword. The boundary is counted from the start
+	// of the function, which the link places on one of its own wherever the function starts in the unit.
+	function writeTable(mutates self, table LabelID, entries Array with LabelID)
+		encodeTraps(asm.code, arch: ast.TargetArch.x64, bytes: paddingTo(self.sectionOffset(), alignment: imm32Bytes))
+		asm.writeTable(table, entries: entries)
+	end 'writeTable'
 
 	// rewindSection forgets the code, the references and the labels of the section begun last, so that it can be written
 	// again.

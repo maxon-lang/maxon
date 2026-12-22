@@ -116,3 +116,31 @@ test 'the encoder pads the head of a loop that straddles a window and not one th
 	end 'fillers'
 	if padded == 0 or left == 0 then panic("{padded} heads straddled a window and {left} did not: both were expected")
 end 'the encoder pads the head of a loop that straddles a window and not one that does not'
+
+// tableOffset is how far into the second function of a unit the table of a jump ends up, where the first function is first bytes
+// long and the second has written before bytes ahead of the table.
+function tableOffset(first Count, before Count) returns Count
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.compiled)
+	encodeTraps(u.asm.code, arch: ast.TargetArch.x64, bytes: first)
+	u.beginSection(SectionKind.compiled)
+	encodeTraps(u.asm.code, arch: ast.TargetArch.x64, bytes: before)
+	let entry = u.asm.newLabel()
+	let start = u.asm.newLabel()
+	u.writeTable(start, entries: [entry])
+	u.asm.bind(entry)
+	u.asm.endLabels()
+	return try u.sectionOffset() - imm32Bytes otherwise panic("a table shorter than its entry")
+end 'tableOffset'
+
+// The link moves each function to a boundary of its own, so a table is on a doubleword of the image only where it is on one of its
+// function, whatever the length of the function before it in the unit.
+test 'the table of a jump is on a doubleword of its function wherever the function starts in its unit'
+	for first in 0 upto 2 * imm32Bytes 'first'
+		for before in 0 upto 2 * imm32Bytes 'before'
+			let at = tableOffset(first, before: before)
+			if at mod imm32Bytes != 0 then panic("a table after {before} bytes of a function at {first} is at {at} of the function, off a doubleword")
+			if at < before or at >= before + imm32Bytes then panic("a table after {before} bytes of a function at {first} is at {at}, padded by more than it needs")
+		end 'before'
+	end 'first'
+end 'the table of a jump is on a doubleword of its function wherever the function starts in its unit'

@@ -6118,7 +6118,7 @@ address of the table (`lea` of `rip` on x64 and `adr` on arm64, whose reference 
 (`movsxd` of `[table + index*4]`, `ldrsw` with the index scaled by 4), the two added, a `TableEntry` form for each case that
 names its edge and generates no code, and the jump through the register (`jmp` and `br`, which `isTableJump` says end a
 block): to liveness, edge splitting and the allocator the entries are the block's successors, as a conditional branch's edge
-is. The encoder writes the table right after the jump, on a doubleword, one entry for each `TableEntry` before it: the
+is. The encoder writes the table right after the jump, on a doubleword of the function, one entry for each `TableEntry` before it: the
 distance from the table's start to the entry's block, a 32-bit field of `FixupKind.tableOffset` that holds the negated start
 until the block's label is bound, so it is as position independent as the code (a function is moved whole), with no
 relocation. A table of an `Indexed` switch has an entry for each case, so it repeats the arms' blocks. The frame below the frame pointer holds
