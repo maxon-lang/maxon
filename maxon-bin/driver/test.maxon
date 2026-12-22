@@ -1125,18 +1125,32 @@ typealias FileLists = Array with ast.StringList
 // CorpusRoots are the roots of the files of a run, by file.
 typealias CorpusRoots = table.StringMap with String
 
+// DirectoryRolesByPlace are roles of directories, by corpus root and directory.
+typealias DirectoryRolesByPlace = table.StringMap with DirectoryRole
+
 // CorpusCollection is what a run of the corpus takes: the files it took, each once, with the root of each and whether the run was
-// given its path, and the programs and projects of the corpus at each root its paths reached, collected once a root.
+// given its path, the programs and projects of the corpus at each root its paths reached, collected once a root, and the roles of
+// the directories of its paths, each read once.
 type CorpusCollection
 	var taken as ast.StringList
 	var rootOf as CorpusRoots
 	var named as TestSet
 	var roots as ast.StringList
 	var files as FileLists
+	var roles as DirectoryRolesByPlace
 
 	static function new() returns CorpusCollection
-		return CorpusCollection{taken: ast.StringList.create(0), rootOf: CorpusRoots.new(), named: TestSet.new(), roots: ast.StringList.create(0), files: FileLists.create(0)}
+		return CorpusCollection{taken: ast.StringList.create(0), rootOf: CorpusRoots.new(), named: TestSet.new(), roots: ast.StringList.create(0), files: FileLists.create(0), roles: DirectoryRolesByPlace.new()}
 	end 'new'
+
+	// roleOf is directoryRole of dir in the corpus at root, which lists dir and the directories above it below root.
+	function roleOf(mutates self, dir String, root String) returns DirectoryRole
+		let place = "{root}{newlineText}{dir}"
+		if roles.has(place) then return try roles.get(place) otherwise panic("CorpusCollection: {dir} has a role and none is held")
+		let role = directoryRole(dir, root: root)
+		roles.insert(place, value: role)
+		return role
+	end 'roleOf'
 
 	// within is the files of the corpus at root that are within the directory dir, in their order.
 	function within(mutates self, root String, dir String, mutates errs diag.ErrorList) returns ast.StringList
@@ -1193,7 +1207,7 @@ function corpusEntriesOf(paths ast.StringList) returns CorpusEntriesRead
 			root = holder.unwrap()
 		end 'program'
 		let held = given.clone() if isDirectory else project.parentDir(given)
-		let refusal = refusalOfRole(given, role: directoryRole(held, root: root))
+		let refusal = refusalOfRole(given, role: collection.roleOf(held, root: root))
 		if refusal.isSome() then return CorpusEntriesRead.refused(refusal.unwrap())
 		if not isDirectory 'single'
 			collection.take(given, root: root, isNamed: true)
