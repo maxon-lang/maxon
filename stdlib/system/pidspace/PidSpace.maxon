@@ -33,6 +33,14 @@ function hostSystemWord() returns String
 	#endif
 end 'hostSystemWord'
 
+/// What a process knows of the owner of a name (`ownerState`): its process has `ended`, one is `running` under its id, or the
+/// name is `unjudged`, as one of another pid space is.
+public enum OwnerState
+	ended
+	running
+	unjudged
+end 'OwnerState'
+
 // PidSpace is a pid space, by its tag: the leading digits of the SHA-256 of a system's word and a Process.namespace, which tells
 // apart two spaces that run at once on one kernel or one machine. A host that names no space gives its process a tag that every
 // such host of its system shares, so that process judges no entry, as its id would say nothing of the entry's owner.
@@ -64,26 +72,31 @@ type PidSpace
 		return "{prefix}{tag}{ownerSeparator}{pidTag(pid)}"
 	end 'entryNameOf'
 
-	// ownerEnded is whether name, an entry of prefix with or without a tail, is of a process of this space that has ended: the one
+	// ownerState is what this space knows of the process that made name, an entry of prefix with or without a tail: the one
 	// judgement of every sweep. The owner is what stands between the space's tag and the end or the tail, and a name is judged only
 	// where entryNameOf gives back its head for that owner, so a spelling no maker makes (a sign, a width other than pidTag's) is
-	// never judged. An entry of another space, or one named otherwise, is never judged ended here, as its id says nothing in this
+	// never judged. An entry of another space, or one named otherwise, is unjudged here, as its id says nothing in this
 	// space: the sweeps of its own space judge it. The owner is asked through a handle opened for the question and closed before
 	// the answer, so a sweep never waits and holds no process: an id that opens no process has ended, and one that a process the
-	// host refuses, fails to read or finds running holds keeps its entry, a process that reused the id until that one ends.
-	function ownerEnded(name String, prefix String) returns bool
-		if not judges then return false
+	// host refuses, fails to read or finds running holds is running, a process that reused the id until that one ends.
+	function ownerState(name String, prefix String) returns OwnerState
+		if not judges then return OwnerState.unjudged
 		var owner as Pid
 		match self.ownerOf(name, prefix: prefix) 'owner'
 			some(pid) then owner = pid
-			none then return false
+			none then return OwnerState.unjudged
 		end 'owner'
 		var handle = try Process.open(owner) otherwise (e) 'unopened'
-			return e == process.ProcessError.notFound
+			return OwnerState.ended if e == process.ProcessError.notFound else OwnerState.running
 		end 'unopened'
 		let ended = try handle.hasEnded() otherwise false
 		handle.close()
-		return ended
+		return OwnerState.ended if ended else OwnerState.running
+	end 'ownerState'
+
+	// ownerEnded is whether name is of a process of this space that has ended (ownerState).
+	function ownerEnded(name String, prefix String) returns bool
+		return self.ownerState(name, prefix: prefix) == OwnerState.ended
 	end 'ownerEnded'
 
 	// ownerOf is the process of this space that name, an entry of prefix with or without a tail, names: none where the name is of
@@ -145,6 +158,12 @@ end 'ownEntryName'
 public function ownerHasEnded(name String, prefix String) returns bool
 	return PidSpace.own().ownerEnded(name, prefix: prefix)
 end 'ownerHasEnded'
+
+/// What this process knows of the process that made `name`, an entry of `prefix` with or without a tail: `unjudged` for an entry
+/// of another space, or one named otherwise, which `ownerHasEnded` does not tell apart from one whose process runs.
+public function ownerState(name String, prefix String) returns OwnerState
+	return PidSpace.own().ownerState(name, prefix: prefix)
+end 'ownerState'
 
 /// Tells apart the shared-memory segments of one process. Its five digits at most keep every `segmentName` within the 31 bytes of
 /// a segment's name that every system takes.

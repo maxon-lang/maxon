@@ -2237,6 +2237,7 @@ either.
 | `ownEntryAfterSweep(parent FilePath, prefix String, mutates problems StringArray, tail Option with String = Option.none, removal EndedRemoval = ...)` | `FilePath` | — | The path of this process's entry of `prefix` in `parent`, `-<tail>` added where `tail` holds one. It first removes, with `removal` (by default `Directory.removeTree`), every entry of `prefix` there, with or without a tail, whose process of this pid space has ended, and adds a sentence to `problems` for each it could not remove and where `parent` cannot be listed. It makes nothing and never waits on a process. |
 | `ownEntryName(prefix String, tail String)` | `String` | — | The name of this process's entry of `prefix` ended by `-` and `tail`, `<prefix><space>-<pid>-<tail>`, for an entry that stays after its process ends and that no sweep of `prefix` removes, as a cache's segment. |
 | `ownerHasEnded(name String, prefix String)` | `bool` | — | Whether the process of this pid space that made `name`, an entry of `prefix` with or without a tail, has ended: false for an entry of another space, or one named otherwise, whose end this process cannot judge. |
+| `ownerState(name String, prefix String)` | `OwnerState` | — | What this process knows of the process that made `name`, an entry of `prefix` with or without a tail: `unjudged` for an entry of another space, or one named otherwise, which `ownerHasEnded` does not tell apart from one whose process runs. |
 | `segmentName(serial SegmentSerial)` | `String` | — | The name of this process's shared-memory segment of `serial`, `md<space>-<pid>-<serial>`, at most 31 bytes, for `SharedSegment.publish`. |
 | `besideOf(target FilePath, sweep BesideSweep)` | `Beside` | — | This process's files beside `target`, `<target>.tmp-<space>-<pid>-<role>-<nanoseconds>`. With `BesideSweep.byWriter` it first lists the target's directory once and removes the files beside `target` that ended processes of this space left. |
 | `endedBesideFiles(paths StringArray)` | `StringArray` | — | The paths among `paths`, in their order, of files beside a target whose process, of this pid space, has ended: what the owner of a directory whose writers say `BesideSweep.byDirectoryOwner` removes. |
@@ -2274,6 +2275,19 @@ The names of this process's files beside one target, which `besideOf` alone make
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `path(role BesideRole)` | `FilePath` | This process's file of `role` beside the target. |
+
+### OwnerState
+
+```maxon
+enum OwnerState
+	ended
+	running
+	unjudged
+end 'OwnerState'
+```
+
+What `ownerState` knows of the owner of a name. `ended`: no process runs under its id. `running`: one does, or the host does not
+say. `unjudged`: the name is of another pid space or no function here made it, or this process's own space has no name.
 
 ### BesideRole
 

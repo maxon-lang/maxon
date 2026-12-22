@@ -46,6 +46,47 @@ test 'a file an ended process left beside a file of the cache is trimmed however
 	expectTrimmed(files, now: now, names: [endedEntry, endedRecord, endedClock])
 end 'a file an ended process left beside a file of the cache is trimmed however fresh, and one of a running process is kept'
 
+// holderNamed is the name in the cache of the entry ended by tail that the process of space whose id is pid makes of identityOne in
+// the holders' directory.
+function holderNamed(space String, pid Pid, tail String) returns String
+	return "compilers/{holdersFolder}/{holderPrefix(identityOne)}{space}-{pid:010}-{tail}"
+end 'holderNamed'
+
+// ownSpaceTag is the tag of this process's pid space, read from a name of this process.
+function ownSpaceTag() returns String
+	let parts = ownEntryName("", tail: heldTail).split("-")
+	return try parts.get(0).clone() otherwise panic("cache test: a name of this process has no tag")
+end 'ownSpaceTag'
+
+// foreignSpaceTag is a tag of the length of every pid space's that no host's has.
+let foreignSpaceTag = "000000000000"
+
+test 'a hold or a sweep mark is trimmed once its process has ended however fresh, kept while it runs however old, and one of another pid space goes by its age'
+	let now = 100 * day
+	let own = ownSpaceTag()
+	var files = CacheFiles.create(0)
+	var gone = StringArray.create(0)
+	for tail in [heldTail, sweepTail] 'tails'
+		let endedFresh = holderNamed(own, pid: endedPid, tail: tail)
+		let foreignOld = holderNamed(foreignSpaceTag, pid: Process.id(), tail: tail)
+		files.push(fileAt(holderNamed(own, pid: Process.id(), tail: tail), written: now - 9 * day))
+		files.push(fileAt(endedFresh, written: now - hour))
+		files.push(fileAt(foreignOld, written: now - 6 * day))
+		files.push(fileAt(holderNamed(foreignSpaceTag, pid: endedPid, tail: tail), written: now - hour))
+		gone.push(endedFresh)
+		gone.push(foreignOld)
+	end 'tails'
+	files.push(fileAt("compilers/{holdersFolder}/{heldEnding}", written: now - 6 * day))
+	gone.push("compilers/{holdersFolder}/{heldEnding}")
+	expectTrimmed(files, now: now, names: gone)
+end 'a hold or a sweep mark is trimmed once its process has ended however fresh, kept while it runs however old, and one of another pid space goes by its age'
+
+test 'a clear deletes a hold and leaves the mark of a sweep'
+	let row = holdersFolderRow()
+	if not row.wrote(holderNamed(foreignSpaceTag, pid: endedPid, tail: heldTail)) then panic("cache test: a clear leaves a hold")
+	if row.wrote(holderNamed(foreignSpaceTag, pid: endedPid, tail: sweepTail)) then panic("cache test: a clear deletes a sweep's mark")
+end 'a clear deletes a hold and leaves the mark of a sweep'
+
 // expectTrimmed holds a trim at now to deleting the files of trimRoot called names, which are among files, in this order.
 function expectTrimmed(files CacheFiles, now Count, names StringArray)
 	var expected = ast.StringList.create(0)

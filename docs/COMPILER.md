@@ -2688,10 +2688,12 @@ which a build that finds its output up to date marks used), and in each the file
 (the index follows its segment's time, so no fresh index is left beside a deleted segment and no segment that stays loses its
 index; an index with no segment beside it and a merged index go by their own), and every file beside another
 whose process, of the trim's pid space, has ended, however fresh (`endedBesideFiles`), and then each directory left empty, but the directories of the
-table, which a compile makes once as it starts: the table is its list of exceptions, and the only files it keeps are `trim.txt` and
-the projects' records, which a project keeps however long it goes unbuilt. A directory that no current compiler writes (`run`, `modules`,
+table, which a compile makes once as it starts: the table is its list of exceptions, and the only files it always keeps are `trim.txt` and
+the projects' records, which a project keeps however long it goes unbuilt. A hold and a sweep's mark in `compilers/holders` are judged by
+their process, not by their age (`holderGoes`): one of the trim's pid space goes once its process has ended, however fresh, and stays
+while that process runs, however old, and only one of another pid space, whose process the trim cannot judge, goes after five days. A directory that no current compiler writes (`run`, `modules`,
 `library`, another compiler's) empties itself within five days. `maxon cache clear` deletes every file of every kind the table
-names and keeps the directories, and every file the table does not name. No lock lives in the cache: a build's lock is its output's
+names, but the marks of sweeps, and keeps the directories, and every file the table does not name. No lock lives in the cache: a build's lock is its output's
 (`.staging-<hex>/lock`), so no trim, clear or bound of the records deletes one. Bare `maxon cache` prints a first line, the root and the
 files and bytes of every kind over all the directories (`counted`), a link one file and none of the bytes of what it names, and then a
 line for each compiler's directory (`compilerReports`), `<identity>: <N> files, <B> bytes: <executable path>`: the files and bytes the

@@ -139,6 +139,25 @@ function hasEntry(holders String, identity String, ending String) returns bool
 	return false
 end 'hasEntry'
 
+// holderGoes is whether a trim deletes the entry of holdersFolder at path, a hold or a sweep's mark, where stale is whether it has
+// gone unused past the trim's limit: once its process has ended, however fresh it is, and never while that process runs, whose
+// directory a sweep would then delete. Only the entry of another pid space, whose process this one cannot judge, goes by its
+// age, since the hold of a container that is gone would otherwise keep its directory forever.
+function holderGoes(path String, stale bool) returns bool
+	#if bootstrap(true)
+		// The seed's library does not tell a running owner from one it cannot judge; the branch goes with the next seed renewal.
+		return stale
+	#else
+		let name = FilePath.init(path).filename()
+		if name.byteLength() <= identityDigits then return stale
+		return match ownerState(name, prefix: holderPrefix(name.sliceBytes(0, endPos: identityDigits))) 'owner'
+			ended gives true
+			running gives false
+			unjudged gives stale
+		end 'owner'
+	#endif
+end 'holderGoes'
+
 // recordLineage writes the record of the lineage of the compiler at image, which runs identity, at now on the file system's
 // clock and stamp on its process's: where the record names identity, only a use the refresh allows (markUsed), so that the
 // lineages in use stay the newest; where it names another or none, the record anew, then the sweep (sweepSuperseded).

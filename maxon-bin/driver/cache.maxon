@@ -1696,20 +1696,30 @@ union CacheFileName
 	beside
 end 'CacheFileName'
 
-// FileTrim is what a trim does to a kind of file of the cache: deletes a file of it unused for trimLimitSeconds, or keeps it.
+// FileTrim is what a trim does to a kind of file of the cache: deletes a file of it unused for trimLimitSeconds, deletes one whose
+// process has ended (holderGoes), or keeps it.
 enum FileTrim
 	deletesStale
+	deletesEnded
 	keeps
 end 'FileTrim'
 
-// CacheFileKind is a kind of file the cache writes in one of its directories, and what a trim does to it.
+// CacheFileKind is a kind of file the cache writes in one of its directories, what a trim does to it, and whether `cache` counts
+// it and a clear deletes it.
 type CacheFileKind
 	let naming as CacheFileName
 	let trim as FileTrim
+	export let cleared as bool
 
 	static function make(consumes naming CacheFileName, trim FileTrim) returns CacheFileKind
-		return CacheFileKind{naming: naming, trim: trim}
+		return CacheFileKind{naming: naming, trim: trim, cleared: true}
 	end 'make'
+
+	// sweepMark is the mark of a sweep, which no clear deletes: a take that found none would make the directory that the sweep is
+	// about to move (sweepIdentity).
+	static function sweepMark() returns CacheFileKind
+		return CacheFileKind{naming: CacheFileName.ending(sweepEnding.clone()), trim: FileTrim.deletesEnded, cleared: false}
+	end 'sweepMark'
 
 	function names(path String) returns bool
 		match self.naming 'naming'
@@ -1732,8 +1742,8 @@ end 'isNamed'
 typealias CacheFileKinds = Array with CacheFileKind
 
 // CacheFolderRow is a directory of the cache root, by its path in the root, and the kinds of file the cache writes there. A clear
-// deletes every file of every kind and keeps the directories, which a compile makes once as it starts and then writes into.
-// A trim deletes every file of the root unused for trimLimitSeconds but the kinds a row marks FileTrim.keeps: the rows are the
+// deletes every file of every kind it clears and keeps the directories, which a compile makes once as it starts and then writes
+// into. A trim deletes every file of the root unused for trimLimitSeconds but the kinds a row marks otherwise: the rows are the
 // trim's table of exceptions, and a file in no row's directory, or of no kind of its row, is deleted like any other.
 // No lock lives in the cache: a build's lock is in its output's staging directory (ast.outputLockOf), so no trim, clear or
 // bound of the records deletes one.
@@ -1761,10 +1771,10 @@ type CacheFolderRow
 		return found
 	end 'folders'
 
-	// wrote is whether the file at path of this directory is one of the kinds the cache writes there.
+	// wrote is whether the file at path of this directory is one of the kinds the cache writes there and a clear deletes.
 	function wrote(path String) returns bool
 		for kind in self.kinds 'kinds'
-			if kind.names(path) then return true
+			if kind.cleared and kind.names(path) then return true
 		end 'kinds'
 		return false
 	end 'wrote'
@@ -1774,19 +1784,19 @@ type CacheFolderRow
 		return FilePath.init(FilePath.joinedSpelling(root, name: self.name))
 	end 'at'
 
-	// keepsOnTrim is whether a trim leaves the file at path, which lies in this directory of root, however long it goes unused.
-	function keepsOnTrim(path String, root String) returns bool
+	// trimOf is what a trim does to the file at path, where it lies in this directory of root and is of a kind of it.
+	function trimOf(path String, root String) returns Option with FileTrim
 		let folder = project.parentDir(path)
 		let rowFolder = match self.spread 'spread'
 			own gives folder.clone()
 			perIdentity gives project.parentDir(folder)
 		end 'spread'
-		if not FilePath.init(rowFolder).equals(self.at(root)) then return false
+		if not FilePath.init(rowFolder).equals(self.at(root)) then return Option.none
 		for kind in self.kinds 'kinds'
-			if kind.names(path) then return kind.trim == FileTrim.keeps
+			if kind.names(path) then return Option.some(kind.trim)
 		end 'kinds'
-		return false
-	end 'keepsOnTrim'
+		return Option.none
+	end 'trimOf'
 end 'CacheFolderRow'
 
 typealias CacheFolderRows = Array with CacheFolderRow
@@ -1829,6 +1839,13 @@ function besideRow(consumes name String, ending String, trim FileTrim) returns C
 	return CacheFolderRow.make(name, kinds: kinds, spread: FolderSpread.own)
 end 'besideRow'
 
+function holdersFolderRow() returns CacheFolderRow
+	var kinds = endingKinds([heldEnding.clone()], trim: FileTrim.deletesEnded)
+	kinds.push(CacheFileKind.sweepMark())
+	kinds.push(besideKind())
+	return CacheFolderRow.make(FilePath.joinedSpelling(compilersFolder, name: holdersFolder), kinds: kinds, spread: FolderSpread.own)
+end 'holdersFolderRow'
+
 function besideKind() returns CacheFileKind
 	return CacheFileKind.make(CacheFileName.beside, trim: FileTrim.deletesStale)
 end 'besideKind'
@@ -1847,7 +1864,7 @@ function cacheFolderRows() returns CacheFolderRows
 	rows.push(compilersFolderRow())
 	rows.push(identitiesFolderRow())
 	rows.push(besideRow(FilePath.joinedSpelling(compilersFolder, name: lineagesFolder), ending: lineageExtension, trim: stale))
-	rows.push(besideRow(FilePath.joinedSpelling(compilersFolder, name: holdersFolder), ending: heldEnding, trim: stale))
+	rows.push(holdersFolderRow())
 	rows.push(besideRow(recordsFolderName(), ending: recordExtension, trim: FileTrim.keeps))
 	rows.push(besideRow(buildRecordsFolder.clone(), ending: buildRecordExtension, trim: stale))
 	return rows
@@ -1863,10 +1880,11 @@ function isCacheFile(path String, rows CacheFolderRows) returns bool
 end 'isCacheFile'
 
 // trimmedFiles are the paths of the files of the cache root root, among files and in their order, that a trim deletes: those last
-// written longer than limit seconds before now that no row of cacheFolderRows keeps, and every file beside another whose process,
-// of this pid space, has ended (endedBesideFiles), however fresh, as no write of the cache sweeps them. A segment goes whole: its
-// index is judged by the segment's time, so that the segment's deletion leaves no index of a fresh time beside it and a segment
-// that stays keeps its index; only an index with no segment among files, and a merged index, is judged by its own.
+// written longer than limit seconds before now that no row of cacheFolderRows trims otherwise, the holds and marks of processes
+// that have ended (holderGoes), and every file beside another whose process, of this pid space, has ended (endedBesideFiles),
+// however fresh, as no write of the cache sweeps them. A segment goes whole: its index is judged by the segment's time, so that
+// the segment's deletion leaves no index of a fresh time beside it and a segment that stays keeps its index; only an index with
+// no segment among files, and a merged index, is judged by its own.
 function trimmedFiles(files CacheFiles, root String, now Count, limit Count) returns ast.StringList
 	let rows = cacheFolderRows()
 	var paths = StringArray.create(0)
@@ -1879,8 +1897,13 @@ function trimmedFiles(files CacheFiles, root String, now Count, limit Count) ret
 	var trimmed = ast.StringList.create(0)
 	for i in 0 upto files.count() 'files'
 		let written = table.itemAt(files, at: judgedBy(files, at: i, segments: segments)).written
-		let stale = now > written and now - written > limit and not keptOnTrim(files.get(i).path, root: root, rows: rows)
-		if stale or ended.contains(files.get(i).path) then trimmed.push(files.get(i).path.clone())
+		let stale = now > written and now - written > limit
+		let goes = match trimOf(files.get(i).path, root: root, rows: rows) 'trim'
+			deletesStale gives stale
+			deletesEnded gives holderGoes(files.get(i).path, stale: stale)
+			keeps gives false
+		end 'trim'
+		if goes or ended.contains(files.get(i).path) then trimmed.push(files.get(i).path.clone())
 	end 'files'
 	return trimmed
 end 'trimmedFiles'
@@ -1895,12 +1918,16 @@ function judgedBy(files CacheFiles, at Count, segments SegmentPlaces) returns Co
 	return at
 end 'judgedBy'
 
-function keptOnTrim(path String, root String, rows CacheFolderRows) returns bool
+// trimOf is what a trim does to the file at path of the cache root root: what its row says of its kind, and else FileTrim.deletesStale.
+function trimOf(path String, root String, rows CacheFolderRows) returns FileTrim
 	for row in rows 'rows'
-		if row.keepsOnTrim(path, root: root) then return true
+		match row.trimOf(path, root: root) 'trim'
+			some(found) then return found
+			none then continue 'rows'
+		end 'trim'
 	end 'rows'
-	return false
-end 'keptOnTrim'
+	return FileTrim.deletesStale
+end 'trimOf'
 
 // CacheTree is what lies below a directory of the cache: its files, and its directories that a trim removes once they are
 // empty, each after the ones below it.
