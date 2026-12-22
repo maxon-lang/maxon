@@ -1235,8 +1235,38 @@ function requireNotFrozenChange(c Checker, p ast.Project, ms ast.ModuleState, ca
 	return true
 end 'requireNotFrozenChange'
 
+// requireHookReads refuses at node the method of info, which the program calls with no call written there, where the call
+// cannot give it what it takes. A comparison passes both sides to be read. An interpolation passes its receiver to be read,
+// or to be changed as the written call would (the ownership pass judges that), and never gives it up; the format it passes
+// is a String it made, which the method may take but not write. written is the call that says the same.
+function requireHookReads(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, info ast.CallInfo, hook HookKind, written String, mutates errs diag.ErrorList) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.signature())
+	let interpolates = hook == HookKind.interpolation
+	let caller = "an interpolation" if interpolates else "a comparison operator"
+	let conv = info.selfConv
+	if conv != ast.Convention.convLet and not (interpolates and conv == ast.Convention.convMutates) 'receiver'
+		failAt(c, p: p, ms: ms, node: node, code: diag.errComparisonMethodWrites, msg: "'{entry.name}' takes its receiver as {conv.keyword()}, which {caller} does not give it; write the call, '{written}', which is judged as any call is, or declare '{entry.name}' with no receiver convention", errs: errs)
+		return false
+	end 'receiver'
+	for param in entry.params 'params'
+		let taken = interpolates and param.conv == ast.Convention.convConsumes
+		if (param.conv == ast.Convention.convLet or taken) and not param.has(ast.ParamFlag.lazy) then continue 'params'
+		let how = "lazy" if param.has(ast.ParamFlag.lazy) else param.conv.keyword()
+		failAt(c, p: p, ms: ms, node: node, code: diag.errComparisonMethodWrites, msg: "'{entry.name}' takes its parameter '{param.name}' as {how}, and {caller} passes it what it has already made, to be read; declare '{param.name}' with no convention, or write the call, '{written}', which is judged as any call is", errs: errs)
+		return false
+	end 'params'
+	return true
+end 'requireHookReads'
+
+// HookKind is what calls a method that the program writes no call of, where its arguments are checked (requireHookReads).
+enum HookKind
+	interpolation
+	comparison
+end 'HookKind'
+
 // requireOwnedResult refuses a function that returns a borrowed place where the language calls it for the program and
-// takes what it gives as a value of its own: the cursor and the elements of a for, and 'Type from "text"'.
+// takes what it gives as a value of its own: the cursor and the elements of a for, the text of an interpolation, and
+// 'Type from "text"'.
 function requireOwnedResult(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, target ast.FuncID, use String, mutates errs diag.ErrorList) returns bool
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).result == ast.ResultConv.resultOwned then return true
 	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name.clone()
@@ -1774,6 +1804,8 @@ function recordOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	var ordered = ast.NodeIDList.create(0)
 	ordered.push(right)
 	call.ordered = ordered.clone()
+	let written = "{exprText(ms.tree(), e: ast.binaryExprL(ms.tree(), id: e))}.{operatorMethod(ast.binaryExprOp(ms.tree(), id: e))}({exprText(ms.tree(), e: right)})"
+	if not requireHookReads(c, p: p, ms: ms, node: e, info: call, hook: HookKind.comparison, written: written, errs: errs) then return ast.noType
 	let intrinsic = call.intrinsic
 	let target = call.fn
 	recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(call))

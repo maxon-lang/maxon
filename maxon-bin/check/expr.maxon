@@ -227,6 +227,10 @@ function checkInterpolation(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let hook = extendedProtocolCall(c, p: p, ms: ms, t: t, name: toStringMethod, takesText: takesText)
 	if hook.found and hook.thrown == ast.noType and hook.result == p.builtins.stringTy 'text'
 		if not requireProtocolVisible(c, p: p, ms: ms, s: part, call: hook, errs: errs) then return false
+		let written = "{exprText(ms.tree(), e: part)}.{toStringMethod}({"..." if takesText else ""})"
+		if not requireHookReads(c, p: p, ms: ms, node: part, info: hook.info, hook: HookKind.interpolation, written: written, errs: errs) then return false
+		if not requireNotFrozenChange(c, p: p, ms: ms, call: part, recv: typed, conv: hook.info.selfConv, method: toStringMethod, errs: errs) then return false
+		if not requireOwnedResult(c, p: p, ms: ms, node: part, target: hook.info.signature(), use: "an interpolation", errs: errs) then return false
 		recordCall(c, p: p, ms: ms, at: part, record: RecordedCall.hook(hook.info.clone()))
 		queueProtocolBounds(c, p: p, ms: ms, off: off, call: hook)
 		if hook.generic then recordUse(c, call: part)
@@ -645,14 +649,14 @@ function numberRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		noEnumNumber then panic("numberRead: readsNumber reads a value of '{nameOfType(p, ms: ms, t: t)}', which has no number behind it")
 		refusedRaws then return refuseRawsRead(c, p: p, ms: ms, e: e, t: t, errs: errs)
 		integerRaws(raw) then return integerRead(c, p: p, ms: ms, e: e, raw: raw)
-		floatRaws then return runtimeRead(c, e: e, number: p.builtins.anonFloatTy)
+		floatRaws then return runtimeRead(c, ms: ms, e: e, number: p.builtins.anonFloatTy)
 	end 'number'
 end 'numberRead'
 
 // integerRead is numberRead for an enum whose cases are integers, which raw, their range, holds.
 function integerRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, raw ast.TypeID) returns ast.TypeID
 	let written = caseRawConstant(c, p: p, ms: ms, e: e, kind: ast.MemberKind.memberEnumCase)
-	if not written.isSome() then return runtimeRead(c, e: e, number: raw)
+	if not written.isSome() then return runtimeRead(c, ms: ms, e: e, number: raw)
 	let constant = written.unwrap()
 	recordType(c, e: e, t: constant)
 	return constant
@@ -660,8 +664,8 @@ end 'integerRead'
 
 // runtimeRead is the number, of the type number, that the operand e is read as when it runs: the raw value of the case its
 // value holds (rawReads).
-function runtimeRead(mutates c Checker, e ast.NodeID, number ast.TypeID) returns ast.TypeID
-	c.typing.rawReads.insert(e as Count, value: number)
+function runtimeRead(mutates c Checker, ms ast.ModuleState, e ast.NodeID, number ast.TypeID) returns ast.TypeID
+	ast.recordConversion(c.typing.rawReads, tree: ms.tree(), node: e, to: number)
 	return number
 end 'runtimeRead'
 
@@ -674,7 +678,7 @@ function textRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let orig = ast.originOf(ms.types, reads: p.types, t: t)
 	if not ast.rawRefused(p, ms: ms, t: orig) and ast.rawKindOf(p, ms: ms, t: orig) != literalKindOf(p, ms: ms, t: other) then return t
 	match consumes readRawType(c, p: p, ms: ms, e: e, t: t, errs: errs) 'read'
-		some(_) then return runtimeRead(c, e: e, number: other)
+		some(_) then return runtimeRead(c, ms: ms, e: e, number: other)
 		none then return ast.noType
 	end 'read'
 end 'textRead'
@@ -1249,7 +1253,7 @@ end 'castOperand'
 function recordCastSite(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast ast.NodeID, operand ast.NodeID, src ast.TypeID, target ast.TypeID)
 	match ast.castForm(ms.types, reads: p.types, src: src, target: target) 'form'
 		interfaceBox or
-		handleWidening then recordBox(c, node: ast.through(ms.tree(), e: operand), iface: target)
+		handleWidening then recordBox(c, ms: ms, node: operand, iface: target)
 		tuple(_) then recordElementUse(c, cast: cast)
 		rebrand or
 		integerFit or

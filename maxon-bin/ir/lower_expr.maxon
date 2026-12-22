@@ -1255,13 +1255,14 @@ end 'pushOrderedArgs'
 // parameter's type, and, where the parameter consumes it, a value held in place in a box of its own, since the callee owns
 // what it consumes past the caller's frame (a coroutine's, a behaviour's).
 function argValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns Reg
-	var v = lowerConverted(l, p: p, ms: ms, e: c.orderedAt(index), target: c.info.paramSpecAt(index).ty)
-	let t = exprRefType(l, p: p, ms: ms, e: ExprRef.make(l.module, node: c.orderedAt(index)))
+	var target = c.info.paramSpecAt(index).ty
 	if takesSelfThroughBound(p, ms: ms, c: c, index: index) 'contents'
-		// The method of the type a frozen value holds takes its contents where the requirement takes 'Self'.
-		let applied = applyType(l, p: p, ms: ms, t: t)
-		v = contentsLent(l, p: p, ms: ms, e: c.orderedAt(index), v: v, have: applied, want: ast.contentType(ms.types, reads: p.types, t: applied))
+		// The method of the type a frozen value holds takes its contents where it takes 'Self'.
+		let applied = applyType(l, p: p, ms: ms, t: target)
+		target = ast.contentType(ms.types, reads: p.types, t: applied)
 	end 'contents'
+	let v = lowerConverted(l, p: p, ms: ms, e: c.orderedAt(index), target: target)
+	let t = exprRefType(l, p: p, ms: ms, e: ExprRef.make(l.module, node: c.orderedAt(index)))
 	if c.info.paramSpecAt(index).conv != ast.Convention.convConsumes then return v
 	return match held(l, p: p, ms: ms, t: t) 'holding'
 		heldAddress(words) gives consumedBox(l, p: p, ms: ms, v: v, words: words, t: t)
@@ -1274,13 +1275,16 @@ function argValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	end 'holding'
 end 'argValue'
 
-// takesSelfThroughBound is whether the argument at index of a call through a bound goes to a let parameter that the
-// requirement declares of the type 'Self', which the method of a frozen value's type takes the contents for, as its receiver.
+// takesSelfThroughBound is whether the argument at index of a call goes to a let parameter declared of the type 'Self', by a
+// requirement called through a bound or by a method that an extension of an interface adds: the method of a frozen value's
+// type takes the contents there, as its receiver.
 function takesSelfThroughBound(p ast.Project, ms ast.ModuleState, c CallSite, index Count) returns bool
-	if c.info.kind != ast.CallKind.callBound or c.info.paramSpecAt(index).conv != ast.Convention.convLet then return false
-	let sig = c.info.method
-	let selfParam = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).ownerTy)).selfParam
-	return selfParam != ast.noType and index < ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params.count() and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).paramAt(index).ty == selfParam
+	let sig = c.info.signature()
+	if sig == ast.noFunc or c.info.paramSpecAt(index).conv != ast.Convention.convLet then return false
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig)
+	if index >= entry.params.count() then return false
+	let selfParam = ast.selfParamOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, sig: sig)
+	return selfParam != ast.noType and entry.paramAt(index).ty == selfParam
 end 'takesSelfThroughBound'
 
 // consumedBox is a box of the words words at v, a value of the type t held in place that a callee consumes.

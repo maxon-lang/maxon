@@ -573,6 +573,31 @@ export function frozenBoxRefusal(tt TypeSlot, reads TypeTable, ft FuncSlot, func
 	return Option.some(CrossingRefusal.make(diag.errFrozenChange, message: frozenBoxWritesText(srcName, iface: ifaceName, method: method, conv: conv)))
 end 'frozenBoxRefusal'
 
+// frozenSelfRefusal says why the function f cannot run for a frozen value through a bound, where selfParam is the type
+// parameter that stands for 'Self' in it, and is none when it can; member is what the refusal calls f. It runs on the
+// contents, which are immutable and shared, so it reads its receiver, and 'Self', the frozen value's type where it is
+// called, is only a let parameter's type, whose contents it is lent: a result of it would be the contents' type. A
+// requirement is judged at the bound (check.frozenRefusal), and a method of an interface's extension, which no bound
+// names, at each instance that calls it (ir.lendImplementer).
+export function frozenSelfRefusal(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, f FuncID, selfParam TypeID, member String) returns Option with String
+	let entry = funcEntry(ft, funcReads: funcReads, f: f)
+	let name = entry.name.clone()
+	let conv = entry.selfConv
+	if not entry.isStatic and conv != Convention.convLet then return Option.some("its {member} '{name}' takes its receiver as {conv.keyword()}")
+	if selfParam == noType then return Option.none
+	let ret = entry.retTy
+	if ret != noType and mentionsType(tt, reads: reads, t: ret, target: selfParam) 'result'
+		return Option.some("its {member} '{name}' gives a 'Self'")
+	end 'result'
+	for param in entry.params 'params'
+		let lent = param.ty == selfParam and param.conv == Convention.convLet
+		if not lent and mentionsType(tt, reads: reads, t: param.ty, target: selfParam) 'named'
+			return Option.some("its {member} '{name}' takes 'Self' otherwise than as a let parameter, in '{param.name}'")
+		end 'named'
+	end 'params'
+	return Option.none
+end 'frozenSelfRefusal'
+
 // isServiceMessage is whether the function f is a message: an export or public instance method of a service that declares no
 // type parameters of its own, which maxon's is neither a message nor a factory (ServiceCompanions.maxon), only a method that
 // the service's own code calls.

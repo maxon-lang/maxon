@@ -349,7 +349,9 @@ on the terms [Explicit Cloning](/docs/language/ownership-and-borrowing/#copies-c
 
 A type used in string interpolation needs a `toString()` method; one used with a format specifier
 (`{value:spec}`) needs `toString(format String)`. A type declares `toString` once, so it implements
-`Stringable` or `FormattedStringable`.
+`Stringable` or `FormattedStringable`. A `toString` that takes `mutates self` changes the interpolated value, which
+must be one that may change, as for the written call `{value.toString()}`. One that takes `consumes self` is
+**E3187** there, and one that returns a borrowed place cannot be interpolated.
 
 ### Hashable and Hasher
 

@@ -702,7 +702,7 @@ The compiler reports it as:
 
 ### E3017 — `semanticWhereConstraintViolation`
 
-A type argument does not meet the bound its type parameter declares where that is decided: at the call that binds it; for a type argument of a generic type that implements the bound's interface, where that conformance is decided, which carries a conformance for each bound of the type's declaration and each condition of a conditional conformance, from the module that binds the type argument; and at a call of a method on an instance of a generic type, which carries one for each bound of the type's declaration from the module of the call. A conformance the deciding module does not see, or a type parameter whose bounds do not say it, is refused there, in a generic body whether anything calls it or not: declare an extension that adds the conformance in that module, or the conformance in the module that declares the type or the interface, or add the bound. A type argument for an interface that extends Copyable or Droppable, and an instance that uses a conformance whose `where` names one, must have that capability itself, whatever a conditional conformance says: end the value instead of passing it where it would be copied or dropped.
+A type argument does not meet the bound its type parameter declares where that is decided: at the call that binds it; for a type argument of a generic type that implements the bound's interface, where that conformance is decided, which carries a conformance for each bound of the type's declaration and each condition of a conditional conformance, from the module that binds the type argument; and at a call of a method on an instance of a generic type, which carries one for each bound of the type's declaration from the module of the call. A conformance the deciding module does not see, or a type parameter whose bounds do not say it, is refused there, in a generic body whether anything calls it or not: declare an extension that adds the conformance in that module, or the conformance in the module that declares the type or the interface, or add the bound. A type argument for an interface that extends Copyable or Droppable, and an instance that uses a conformance whose `where` names one, must have that capability itself, whatever a conditional conformance says: end the value instead of passing it where it would be copied or dropped. A frozen value meets a bound only where every call through it can run on the contents, which are immutable and shared, and a method of an interface's extension, called through a bound on a frozen value, is held to the same at the call: it reads its receiver, gives no Self, and takes Self only as a let parameter; give the generic code an owned value, thaw(...).
 
 ### E3018 — `semanticUnknownField`
 
@@ -1224,7 +1224,7 @@ The compiler reports it as:
 
 ### E3187 — `comparisonMethodWritesItsParameter`
 
-A method that the comparison operators call (equals, compare) writes its operand or its receiver, which the operators pass by value.
+A method that the program calls with no call written takes something that such a call does not give it. A comparison operator passes both sides to be read, so its equals or compare neither writes nor takes its receiver or its operand. An interpolation never gives up the value it names, so its toString does not take its receiver as consumes, and it takes its format as no mutates, sets or lazy parameter. Remove the convention, or write the call, which is judged as any call is.
 
 The compiler reports it as:
 
@@ -1253,7 +1253,7 @@ An array's create is called with no count.
 
 ### E3197 — `semanticWriteThroughReadOnly`
 
-A write or a consuming call goes through the contents of a frozen value.
+A write or a consuming call goes through the contents of a frozen value: an assignment, a mutates or consumes argument or receiver, a for mutates, or a for over a frozen value whose createIterator, or whose own current or advance, takes its receiver as anything but let.
 
 ### E3210 — `semanticCapabilityConversionRefused`
 

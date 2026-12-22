@@ -936,9 +936,18 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if not requireProtocolVisible(c, p: p, ms: ms, s: s, call: factory, errs: errs) or not requireProtocolVisible(c, p: p, ms: ms, s: s, call: current, errs: errs) or not requireProtocolVisible(c, p: p, ms: ms, s: s, call: advance, errs: errs) 'hidden'
 		return ast.noType
 	end 'hidden'
-	if factory.fn != ast.noFunc and not requireOwnedResult(c, p: p, ms: ms, node: s, target: factory.fn, use: "a for", errs: errs) 'borrowed'
+	if factory.found and not requireOwnedResult(c, p: p, ms: ms, node: s, target: factory.info.signature(), use: "a for", errs: errs) 'borrowed'
 		return ast.noType
 	end 'borrowed'
+	if isFrozenType(p, ms: ms, t: typed) 'frozen'
+		// The loop calls the factory on the value, or, with none, the cursor's methods, on the value itself.
+		if factory.found 'made'
+			if not requireReadingWalk(c, p: p, ms: ms, s: s, call: factory, name: createIteratorMethod, errs: errs) then return ast.noType
+		end 'made' else 'itself'
+			if not requireReadingWalk(c, p: p, ms: ms, s: s, call: advance, name: advanceMethod, errs: errs) then return ast.noType
+			if not requireReadingWalk(c, p: p, ms: ms, s: s, call: current, name: currentMethod, errs: errs) then return ast.noType
+		end 'itself'
+	end 'frozen'
 	recordCall(c, p: p, ms: ms, at: s, record: RecordedCall.iteration(info))
 	let off = offsetOf(c, p: p, ms: ms, node: s)
 	queueProtocolBounds(c, p: p, ms: ms, off: off, call: factory)
@@ -956,6 +965,15 @@ function refusesSuppliedCursor(mutates c Checker, p ast.Project, ms ast.ModuleSt
 	failAt(c, p: p, ms: ms, node: s, code: diag.errRequiresUse, msg: "the call of '{name}' this for makes at every pass states 'requires {term.unwrap().lineText}' of the cursor that '{createIteratorMethod}' makes, which no code names, so no guard can prove it: walk with a while that calls '{createIteratorMethod}', '{currentMethod}' and '{advanceMethod}' by name, so that the line can be proved, or drop the line and test the condition in '{advanceMethod}', which throws 'IterationError.exhausted' where it fails", errs: errs)
 	return true
 end 'refusesSuppliedCursor'
+
+// requireReadingWalk refuses the for s over a frozen value whose call of the method name, made on that value, takes it as
+// anything but let.
+function requireReadingWalk(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, call ProtocolCall, name String, mutates errs diag.ErrorList) returns bool
+	let conv = call.info.selfConv
+	if conv == ast.Convention.convLet then return true
+	failAt(c, p: p, ms: ms, node: s, code: diag.errFrozenChange, msg: "this for calls '{name}()' on the value it walks, which takes its receiver as {conv.keyword()}, and the contents of a frozen value are immutable and owned by it; walk a copy, 'for ... in thaw(...)'", errs: errs)
+	return false
+end 'requireReadingWalk'
 
 // refuseTakenCursor refuses the for s whose call of the cursor's method name, at every pass, takes the cursor as its
 // receiver, which leaves the next call of the protocol on that one cursor nothing to call it on.
@@ -1115,7 +1133,14 @@ function extendedProtocolCall(c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if own.found or takesText or not typeIsNominal(ms.types, reads: p.types, t: t) then return own
 	let added = uniqueMethod(c, p: p, ms: ms, t: t, name: name)
 	if added == ast.noFunc or not takesArguments(p, ms: ms, f: added, count: 0) then return own
-	return ownProtocolCall(p, ms: ms, t: t, method: added)
+	var call = ownProtocolCall(p, ms: ms, t: t, method: added)
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: added).extendedIface == ast.noType then return call
+	// A method of an interface's extension is generic over the implementer and what it binds, not over the type's arguments.
+	match consumes ast.seenExtensionArgs(p, ms: ms, from: c.modID, recv: t, fid: added) 'bound'
+		some(args) then bindCallArguments(p, ms: ms, info: call.info, args: args)
+		none then return own
+	end 'bound'
+	return call
 end 'extendedProtocolCall'
 
 // takesArguments is whether the method f is an instance method that takes count arguments.

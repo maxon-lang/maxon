@@ -1282,10 +1282,18 @@ function textPartsOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	return out
 end 'textPartsOwn'
 
-// textPartOwn evaluates the expression of a part and holds what it reads when the join reads it.
+// textPartOwn evaluates the expression of a part and holds what it reads when the join reads it. A part whose toString()
+// changes its receiver is the receiver of that call, and is judged as the written call is.
 function textPartOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, parts diag.U32, index Count, consumes s OwnState) returns OwnState
 	let part = ms.tree().strPartExpr(parts, index: index)
-	let out = expr(o, p: p, ms: ms, e: part, s: s)
+	var out = s
+	var slot as Count
+	if o.c.typing.hooks.find(part as Count, slot: slot) and o.c.typing.hooks.valueAt(slot).selfConv != ast.Convention.convLet 'changing'
+		let call = o.c.typing.hooks.valueAt(slot).clone()
+		out = userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: part), e: part, call: call, receiver: part, s: out)
+	end 'changing' else 'reading'
+		out = expr(o, p: p, ms: ms, e: part, s: out)
+	end 'reading'
 	let t = ast.contentType(ms.types, reads: p.types, t: ownType(o, node: part))
 	if ast.textPartBorrows(p.builtins, tt: ms.types, reads: p.types, t: t, spec: ast.partFormatSpec(ms.tree(), partsRef: parts, index: index)) 'borrowed'
 		hold(o, p: p, ms: ms, place: part, kind: OwnProjectionKind.projectPart, byAddress: false)

@@ -1498,7 +1498,9 @@ end 'main'
   a generic instantiated at one (`twice(a)` with `a` a `Shape` value, `Holder with Shape`) calls through its table where
   the body calls through the bound. A call with a value of the concrete type is an instance of its own, monomorphized as
   any instance is. A parameter written with an interface type is a value of it, whatever the argument: a method and a
-  requirement take no type parameters of their own, so one mechanism serves functions, methods and requirements.
+  requirement take no type parameters of their own, so one mechanism serves functions, methods and requirements. Where the
+  generic code puts a value of its type parameter in an interface value, an instance at an interface value puts the box it
+  already is, so it must be of that interface (`E3005`), and a frozen one is only lent (`E3197`).
 - **Crossing.** An interface value crosses between threads as the value in its box does: it is frozen, sent in a message
   or a reply, and read by the iterations of a `parallel`. Putting a value in one
   asks what a message's argument asks (`ast.unsendable`, see "Services"), so a value that holds a promise is `E3919`, as
@@ -2556,7 +2558,10 @@ receiver's ASCII bit and the view bit), which the call lends as a function that 
 the literal. A `var` bound to a view is given views of the same String as code narrows what it reads, with no copy. A String is built by interpolation: there is no `append` and no `StringBuilder` (see
 "Where it differs from Maxon"). An interpolation writes an integer, a float, a bool, a String, an enum and a union
 itself, and a value of any other type that has a `toString()` giving a String, a type parameter's through its
-bound, by calling it (`Typing.hooks`). An interpolation measures its parts (a String's length, a literal's
+bound, by calling it (`Typing.hooks`). A `toString` that takes `mutates self` changes the value as the written
+call `{x.toString()}` does, and is judged as it is (`E2013` on a `let`, `E3197` on a frozen value, `E3186` where an
+earlier part reads what it changes). The interpolation never gives the value up, so one that takes `consumes self`, or
+its format as `mutates`, `sets` or `lazy`, is `E3187` at the part, and one that returns a borrowed place is `E9000`. An interpolation measures its parts (a String's length, a literal's
 known one, an integer's digit count by `rt.decimalLength`), allocates once (`rt.str.joinRoom`) and puts each part in place
 (`rt.str.joinPut`, and `rt.str.joinDigits`, which writes an integer's digits into the buffer with no String of their own),
 its ASCII bit the AND of the parts'; an interpolation that is a part of another with no format of its own gives the outer
@@ -2884,7 +2889,9 @@ message (see "Frozen values and the engine under services in the IR" in COMPILER
   argument, a method that takes `mutates self` or `consumes self`, or a `consumes` parameter is `E3197` (whose `fix`
   for a `consumes` parameter passes `thaw(...)`, when the contents can be copied), and taking a
   part out of it is `E3901`. An element of a frozen collection is part of its contents however it is reached: a `for
-  mutates` over the collection is `E3197` at the collection, and a change through the variable of any loop over it, or
+  mutates` over the collection is `E3197` at the collection, a `for` that would call a `createIterator()` on a frozen
+  value, or the `current()` or `advance()` of one that is its own cursor, is `E3197` where that method takes its receiver
+  as anything but `let`, and a change through the variable of any loop over it, or
   through what a method lends from it, is `E3197` where it changes it. The type system tells a frozen value from its contents by the type `frozen with T`: a value
   where `frozen with T` is wanted, or the reverse, is `E3005`, whose `fix` writes `freeze(...)`, or `thaw(...)` when the
   contents can be copied. A
@@ -2905,7 +2912,12 @@ message (see "Frozen values and the engine under services in the IR" in COMPILER
   generic body is checked once, so that bound is met only where every requirement of the interface reads its receiver
   (`let self`), is not static, gives no `Self` and takes `Self` only as a `let` parameter, whose contents the method is
   lent: a bound with a `mutates self` requirement is `E3017` for a frozen value, where maxon refuses the write in the
-  body (`E3207`). `clone()` of a frozen value, and of anything that holds one, is a
+  body (`E3207`). A method that an extension of an interface adds is no requirement, so no bound judges it: called through a
+  bound on a frozen value it runs on the contents, and each instance holds it to what a bound holds a requirement to: it
+  reads its receiver, gives no `Self`, and takes `Self` only as a `let` parameter, whose contents it is lent (`E3017` at
+  the call). A frozen interface value meets a bound of its own interface,
+  whose calls go through the table of the box it holds; a `let` parameter of that interface is lent that box, and it goes
+  into no other interface value (`E3005`). `clone()` of a frozen value, and of anything that holds one, is a
   `share`: the copy is another owner of the same value, never a new value; `thaw` is how to get a mutable copy of the
   contents. There is **one count per frozen value**, however many objects it holds. A frozen value is built from a value
   that was owned (a tree) and given up by `freeze`, so what it holds is either part of that tree or a counted value that

@@ -28,6 +28,41 @@ release's version as its heading when the release is cut.
   a value that changes the receiver of the place it is assigned to (`let n = exchange(vm.threadAt(t).regs, ...)`, then
   `vm.regs = n`); await the coroutine before using the receiver; give an `async` call a local `var`; bind a lazy argument's
   value with `let` before the call.
+- Generic code that puts a value of its type parameter in an interface value is `E3005` at an instance whose type argument
+  is an interface value of another interface, one that extends it (`T implements Loud` given a `Loud` value and put in a
+  `Named`): an interface value converts to no other interface. 0.6.0 compiled these programs, and a call through the value
+  could run another method of what it held.
+  The same is `E3005` where 0.6.0 ran the right method: a type parameter bounded by an interface at a binding
+  (`T implements Source with Int`), given a value of one that extends it at that binding and put in a bare `Source`.
+  Fix: give the generic code the value as its own type, before it is put in an interface value; or, where the interface
+  the value is put in declares no type parameter, bound the type parameter by that interface and give it a value of it.
+- A method that an extension of an interface adds, called through a bound on a frozen value, is `E3017` where it takes its
+  receiver as `mutates` or `consumes`, gives a `Self`, or takes `Self` otherwise than as a `let` parameter. 0.6.0 compiled
+  these programs, which crashed where the method read `self`.
+  Fix: give the generic code an owned value (`thaw(...)`), or make the method read its receiver and take `Self` only as a
+  `let` parameter.
+- An interpolation of a value whose `toString` takes `mutates self` is judged as the written call `{x.toString()}` is: it
+  is `E2013` on a `let`, a `let` parameter or a temporary, `E3197` on a frozen value, and `E3186` where an earlier part of
+  the string, a borrow or a loop holds what it changes. 0.6.0 compiled these programs and changed the value, or read
+  freed memory.
+  Fix: interpolate a `var`, take the parameter as `mutates`, or declare `toString` with no receiver convention.
+- An interpolation of a value whose `toString` takes `consumes self`, or its format as `mutates` or `sets`, is `E3187`,
+  and so is a comparison whose `equals` or `compare`, required by an interface of the program's, takes its receiver or
+  its operand as anything but `let`. 0.6.0 compiled these programs: they changed a `let`, freed a value twice or read
+  freed memory.
+  Fix: declare no convention, or write the call, `a.equals(b)`, which is judged as any call is.
+- An interpolation of a value whose `toString` returns a borrowed place (`returns borrowed String`) is `E9000`, and so is
+  a `for` through a bound whose `createIterator()` requirement returns a borrowed cursor. 0.6.0 compiled these programs,
+  which freed memory that was still in use where what was borrowed owned heap memory.
+  Fix: declare `returns String` (or the cursor) and return a copy, `.clone()`; or interpolate the written call.
+- A `for` over a frozen value whose `createIterator()`, or whose own `current()` or `advance()`, takes its receiver as
+  anything but `let` is `E3197`, and a `for` over a `let` that is its own cursor is refused where `current()` changes it,
+  as it is where `advance()` does. 0.6.0 compiled these programs and changed the frozen value or the `let`.
+  Fix: walk a copy (`for x in thaw(f)`, or a `var`).
+- A `try` that leaves on a failure (`otherwise panic(...)`, `return`, `throw`, or none in a throwing function) and gives an
+  enum value where the number behind it is wanted now gives that number, the case's raw value. 0.6.0 gave the case's
+  position instead (`show(try colorOf(x) otherwise panic("no"))` printed `1` for a case written `green = 20`).
+  Fix: where the position was relied on, write `.ordinal` on the value.
 - What a call of a function value gives, where it holds a borrow (an iterator, a view), borrows the function value, whose
   closure may own what it points into. Returning it, storing it or writing it through a `mutates` argument where it may
   outlive the function value is `E3927`, and assigning the function value, or calling one that mutates its captures

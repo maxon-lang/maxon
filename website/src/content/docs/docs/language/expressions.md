@@ -114,7 +114,8 @@ its NUL terminator, never its address. Comparing two records with `==` calls the
 `==` and `!=` call `equals`, and `<`, `<=`, `>` and `>=` call `compare`. A method of either name that takes
 one operand besides its receiver may not write that operand or its receiver, directly or through a
 function it calls (**E3187**, reported at the method). Operands are only read, so a `let`, a
-`var`, a field or an expression compares alike.
+`var`, a field or an expression compares alike; where an interface requires such a method with a receiver or an operand
+that is not `let`, the operator is **E3187** and the method is called by name.
 
 ## Reference Identity Operators
 

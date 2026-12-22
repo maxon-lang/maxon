@@ -82,7 +82,10 @@ function resolveTarget(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 			return Option.some(info.fn)
 		end 'plain'
 		if not requireErasable(p, ms: ms, module: module, site: site, info: info, errs: errs) then return Option.none
-		let args = ast.substituteTypes(ms.types, reads: p.types, ts: info.typeArgs, params: bindParams, args: bindArgs)
+		var args = ast.substituteTypes(ms.types, reads: p.types, ts: info.typeArgs, params: bindParams, args: bindArgs)
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).extendedIface != ast.noType and not lendImplementer(p, ms: ms, module: module, site: site, method: info.fn, args: args, errs: errs) 'refused'
+			return Option.none
+		end 'refused'
 		return instantiateWith(p, ms: ms, module: module, site: site, view: module, origin: info.fn, written: info.typeArgs, args: args, enclosing: bindWitnesses, errs: errs)
 	end 'direct'
 	if info.kind == ast.CallKind.callBound 'bound'
@@ -98,6 +101,24 @@ function resolveTarget(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 	end 'bound'
 	panic("call kind {info.kind.name} has no function to resolve")
 end 'resolveTarget'
+
+// lendImplementer binds the type that implements the interface, the first of args, which a method of an interface's extension
+// is generic over, to the contents where it is a frozen value: the method runs on the contents that its receiver lends. The
+// check binds it so where the type is known. It is false after it refused a method that cannot run on them.
+function lendImplementer(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, method ast.FuncID, mutates args ast.TypeIDList, mutates errs diag.ErrorList) returns bool
+	let implementer = try args.get(0) otherwise panic("ir: an interface extension's method has no type argument for its implementer")
+	if ast.typeKind(ms.types, reads: p.types, t: implementer) != ast.TypeKind.builtinFrozen then return true
+	let selfParam = ast.selfParamOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, sig: method)
+	let refusal = ast.frozenSelfRefusal(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: method, selfParam: selfParam, member: "method")
+	if refusal.isSome() 'refused'
+		let why = refusal.unwrap()
+		pushInstanceError(p, module: module, site: site, code: diag.errBoundNotMet, message: "'{ast.typeName(ms.types, reads: p.types, t: implementer)}' cannot run a method of an interface's extension through a bound: {why}, and the contents of a frozen value are immutable and shared; give the generic code an owned value, 'thaw(...)'", errs: errs)
+		return false
+	end 'refused'
+	let contents = ast.contentType(ms.types, reads: p.types, t: implementer)
+	try args.set(0, value: contents) otherwise panic("ir: an interface extension's method has no type argument for its implementer")
+	return true
+end 'lendImplementer'
 
 // requireErasable refuses a call at site that leaves a type parameter of a generic type erased (check.inferRest) where the
 // static it calls reads that parameter (check/reads.maxon): such a static needs the layout that no instance gives it, as maxon
@@ -251,9 +272,10 @@ function decideWitness(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 		appendWitness(out, ws: enclosing, at: passedWitness(p, ms: ms, enclosing: enclosing, param: content, iface: writtenIface), paramTy: paramTy, declared: declared)
 		return Decision.decisionMet
 	end 'passed'
-	if standsForInterface(p, ms: ms, t: arg) 'interfaceValue'
+	let held = ast.contentType(ms.types, reads: p.types, t: arg)
+	if standsForInterface(p, ms: ms, t: held) 'interfaceValue'
 		// A value of the interface meets the bound by its own table, which every call through the bound uses.
-		out.push(ast.Witness.make(paramTy, ifaceTy: declared, module: ast.declaringModuleIn(ms.types, reads: p.types, t: arg)))
+		out.push(ast.Witness.make(paramTy, ifaceTy: declared, module: ast.declaringModuleIn(ms.types, reads: p.types, t: held)))
 		return Decision.decisionMet
 	end 'interfaceValue'
 	match consumes ast.conformanceSource(p, ms: ms, from: view, t: content, iface: writtenIface) 'source'
@@ -433,9 +455,11 @@ function visitSites(p ast.Project, mutates ms ast.ModuleState, module diag.Modul
 		end 'hook'
 		let boxed = ast.boxedTo(p.typingAt(ast.modIndex(module)), node: site)
 		let boxedTy = ast.substituteType(ms.types, reads: p.types, t: boxedSource(p, ms: ms, module: module, node: site), params: bindParams, args: bindArgs)
-		if boxed != ast.noType and not standsForInterface(p, ms: ms, t: boxedTy) 'box'
-			requireBoxCrossing(p, ms: ms, module: module, site: site, iface: boxed, written: boxedSource(p, ms: ms, module: module, node: site), t: boxedTy, errs: errs)
-			if not requireFrozenHeld(p, ms: ms, module: module, site: site, iface: boxed, bindParams: bindParams, bindArgs: bindArgs, errs: errs) then return false
+		if boxed != ast.noType 'box'
+			if not standsForInterface(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: boxedTy)) 'wrapped'
+				requireBoxCrossing(p, ms: ms, module: module, site: site, iface: boxed, written: boxedSource(p, ms: ms, module: module, node: site), t: boxedTy, errs: errs)
+				if not requireFrozenHeld(p, ms: ms, module: module, site: site, iface: boxed, bindParams: bindParams, bindArgs: bindArgs, errs: errs) then return false
+			end 'wrapped'
 			if not noteTable(p, ms: ms, module: module, site: site, src: boxedSource(p, ms: ms, module: module, node: site), iface: boxed, lent: not isConsumed(p, module: module, node: site), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) 'deepTable'
 				return false
 			end 'deepTable'
@@ -586,6 +610,25 @@ function requireFrozenHeld(p ast.Project, mutates ms ast.ModuleState, module dia
 	return false
 end 'requireFrozenHeld'
 
+// requireSameInterface refuses, in an instance of generic code, a value of the type t, which holds an interface value
+// already, put in a value of iface at site: it goes in as it is, so it must be a value of iface (an interface value converts
+// to no other interface), and one that is frozen is only lent. The check refuses the same where the type is known
+// (check.boxValue). It is false after it refused one.
+function requireSameInterface(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, t ast.TypeID, iface ast.TypeID, lent bool, mutates errs diag.ErrorList) returns bool
+	let name = ast.typeName(ms.types, reads: p.types, t: t)
+	let ifaceName = ast.typeName(ms.types, reads: p.types, t: iface)
+	if not ast.sameType(ms.types, reads: p.types, a: ast.contentType(ms.types, reads: p.types, t: t), b: iface) 'other'
+		// An interface that declares type parameters is no bound by its name alone.
+		let generic = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface)).typeParams.count() > 0
+		let bound = "" if generic else "bound the type parameter by '{ifaceName}' ('implements {ifaceName}') and give it a '{ifaceName}' value, or "
+		pushInstanceError(p, module: module, site: site, code: diag.errTypeMismatch, message: "a value of '{name}' cannot be put in a '{ifaceName}' value here: an interface value converts to no other interface; {bound}give the generic code the value as its own type, before it is put in an interface value", errs: errs)
+		return false
+	end 'other'
+	if lent or ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.builtinFrozen then return true
+	pushInstanceError(p, module: module, site: site, code: diag.errFrozenChange, message: "a value of '{name}' cannot be kept in a '{ifaceName}' value, which would own the contents of a frozen value, which are immutable and shared; give the generic code an owned value", errs: errs)
+	return false
+end 'requireSameInterface'
+
 // noteCastTables notes the tables of the boxes that a cast at site makes element by element at the instance's types: a tuple
 // cast's, and those of the elements of a tuple literal cast to its type that are tuples converted by their elements. A box
 // that an element of the literal is put in itself is recorded at the element.
@@ -631,8 +674,14 @@ function noteElementTables(p ast.Project, mutates ms ast.ModuleState, module dia
 	return true
 end 'noteElementTables'
 
-// noteTable notes the instances that the methods of the table of a value of the type src boxed at site run.
+// noteTable notes the instances that the methods of the table of a value of the type src boxed at site run: none where it
+// holds an interface value already, which has its table (requireSameInterface).
 function noteTable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, iface ast.TypeID, lent bool, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	let applied = ast.substituteType(ms.types, reads: p.types, t: src, params: bindParams, args: bindArgs)
+	if standsForInterface(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: applied)) 'asItIs'
+		let wanted = ast.substituteType(ms.types, reads: p.types, t: iface, params: bindParams, args: bindArgs)
+		return requireSameInterface(p, ms: ms, module: module, site: site, t: applied, iface: wanted, lent: lent, errs: errs)
+	end 'asItIs'
 	var methods = ast.FuncIDList.create(0)
 	match consumes witnessTable(p, ms: ms, module: module, site: site, src: src, iface: iface, lent: lent, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs) 'table'
 		some(t) then methods = t.methods
