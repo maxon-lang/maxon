@@ -1188,6 +1188,7 @@ watch reads the control right after that row.
 
 | Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines | C2 spread % | Cached spread % | Peak spread % | Lint ms | Lint spread % | After |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| 2026-12-20 | e0a4bb10 | Close remaining old test corpora gaps, delete stale plan, and record final #421 accounting | 301487 | 5438 | 5978 | 5491 | 13611172 | 1239.3 | 1289.5 | eric-pc x64-windows |  | 3177 | 86588 | 3.5 | 1.1 | 2.1 | 12253 | — | 5581628c |
 
 ## Growth with the size of a program
 
