@@ -9,6 +9,14 @@ let main = "origin/main"
 // head is the checkout's tip, as a revision.
 let head = "HEAD"
 
+// The commands that list the files of a checkout that git does not track, those tracked whose content is not HEAD's, and those
+// that a merge left in conflict.
+let untrackedListing = "ls-files --others --exclude-standard"
+
+let differingListing = "diff --name-only --no-renames HEAD"
+
+let unmergedListing = "diff --name-only --diff-filter=U"
+
 // tipAbbrev is how many digits of a commit the landing's lines give.
 let tipAbbrev = "8"
 
@@ -25,6 +33,44 @@ union Rebased
 	clean(resolved StringArray)
 	conflicted(files StringArray)
 end 'Rebased'
+
+// RebaseTry is one try of a rebase: its end, or what git said as it stopped on no conflict, the checkout put back.
+union RebaseTry
+	done(rebased Rebased)
+	unconflicted(said String)
+end 'RebaseTry'
+
+// heldAttempts is how many times a step of git that another program may stand in the way of is tried, and heldPauseMs how long
+// that program has to let go before the next try.
+let heldAttempts = 5 as Count
+
+let heldPauseMs = 2000
+
+// HeldFilePause lets the time pass in which another program may let go of a file that git could not write.
+export interface HeldFilePause
+	function pause(mutates self)
+end 'HeldFilePause'
+
+// TimedPause is the pause on the machine's clock.
+type TimedPause implements HeldFilePause
+	static function make() returns TimedPause
+		return TimedPause{}
+	end 'make'
+
+	function pause(mutates self)
+		sleep(heldPauseMs)
+	end 'pause'
+end 'TimedPause'
+
+// StoppedRebase is a rebase that is under way: the commit it replays onto and the tip it began from.
+type StoppedRebase
+	export var onto as String
+	export var tip as String
+
+	static function make(onto String, tip String) returns StoppedRebase
+		return StoppedRebase{onto: onto.clone(), tip: tip.clone()}
+	end 'make'
+end 'StoppedRebase'
 
 // gitDeadlineMs is how long a git command of a landing may run: a fetch or a push that hangs on the network or on a hook would
 // otherwise hold the landing without end.
@@ -105,13 +151,13 @@ type Repo
 		return (try self.git("rev-parse {main}")) == (try self.git("rev-parse {head}"))
 	end 'mainIsHead'
 
-	// mainInHead is whether origin/main is part of the history of HEAD.
-	export function mainInHead() returns bool throws sys.Failure
-		let out = try self.ran("merge-base --is-ancestor {main} {head}".splitOn(), env: sys.noEnvironment())
+	// isAncestor is whether the commit is part of the history of the other.
+	export function isAncestor(commit String, of String) returns bool throws sys.Failure
+		let out = try self.ran("merge-base --is-ancestor {commit} {of}".splitOn(), env: sys.noEnvironment())
 		if out.succeeded then return true
 		if out.exitedWith(1) then return false
 		throw sys.fail("git merge-base --is-ancestor: {out.ending}: {out.output.trim()}")
-	end 'mainInHead'
+	end 'isAncestor'
 
 	// changedPaths are the files that differ between the commit base and to (HEAD or origin/main), which descend from it.
 	export function changedPaths(base String, to String) returns StringArray throws sys.Failure
@@ -156,26 +202,48 @@ type Repo
 	end 'squash'
 
 	// rebase rebases onto main. Where it stops on files that a tool merges (resolutionOf) it resolves them and continues; where it
-	// stops on any other file it is aborted and names every file that conflicted.
-	export function rebase() returns Rebased throws sys.Failure
+	// stops on any other file it is aborted and names every file that conflicted. A stop on no conflict is what passes, such as a
+	// file that another program holds: the checkout is put back and the rebase tried again. It takes a checkout at rest only, since
+	// putting it back would else undo what others had done.
+	export function rebase(mutates pause P) uses P returns Rebased throws sys.Failure where P implements HeldFilePause
+		try self.requireAtRest()
+		let untracked = try self.paths(untrackedListing)
+		var said = ""
+		for attempt in 1 to heldAttempts 'attempts'
+			if attempt > 1 then pause.pause()
+			let tried = try self.rebaseOnce(untracked, pause: pause)
+			match tried 'tried'
+				done(rebased) then return rebased.clone()
+				unconflicted(why) then said = why.clone()
+			end 'tried'
+		end 'attempts'
+		throw sys.fail("git rebase {main} stopped on no conflict in each of {heldAttempts} tries, and the checkout is as it was: {said}")
+	end 'rebase'
+
+	function rebaseOnce(untracked StringArray, mutates pause P) uses P returns RebaseTry throws sys.Failure where P implements HeldFilePause
 		var resolved = StringArray.create(0)
 		var out = try self.ran("rebase --quiet {main}".splitOn(), env: sys.noEnvironment())
 		while not out.succeeded 'stops'
-			let files = (try self.git("diff --name-only --diff-filter=U")).splitOn()
-			var mechanical = files.count() > 0
+			let files = try self.paths(unmergedListing)
+			if files.count() == 0 'unconflicted'
+				let said = "{out.ending}: {out.output.trim()}"
+				try self.putBack("git rebase {main} stopped: {said}", onto: main, untracked: untracked, pause: pause)
+				return RebaseTry.unconflicted(said)
+			end 'unconflicted'
+			var mechanical = true
 			for path in files 'files'
 				if resolutionOf(path) == Resolution.byHand then mechanical = false
 			end 'files'
 			if mechanical 'resolve'
 				mechanical = try self.resolveConflicts(files) otherwise (error) 'unresolved'
-					_ = try self.ran("rebase --abort".splitOn(), env: sys.noEnvironment())
-					throw sys.fail("the conflicts in {files.joined(separator: ", ")} could not be resolved: {error.text()}")
+					let why = "the conflicts in {files.joined(separator: ", ")} could not be resolved: {error.text()}"
+					try self.putBack(why, onto: main, untracked: untracked, pause: pause)
+					throw sys.fail("{why}; the rebase is aborted")
 				end 'unresolved'
 			end 'resolve'
 			if not mechanical 'abort'
-				_ = try self.ran("rebase --abort".splitOn(), env: sys.noEnvironment())
-				if files.count() == 0 then throw sys.fail("git rebase {main}: {out.ending}: {out.output.trim()}")
-				return Rebased.conflicted(files)
+				try self.putBack("it conflicts in {files.joined(separator: ", ")}", onto: main, untracked: untracked, pause: pause)
+				return RebaseTry.done(Rebased.conflicted(files))
 			end 'abort'
 			resolved.append(files)
 			// The commit's message is kept as it is.
@@ -183,8 +251,86 @@ type Repo
 			editor.upsert("GIT_EDITOR", value: "true")
 			out = try self.ran("rebase --continue".splitOn(), env: editor)
 		end 'stops'
-		return Rebased.clean(resolved)
-	end 'rebase'
+		return RebaseTry.done(Rebased.clean(resolved))
+	end 'rebaseOnce'
+
+	// requireAtRest fails when a rebase is under way or a tracked file differs from its commit.
+	function requireAtRest() throws sys.Failure
+		if (try self.stoppedRebase()).isSome() then throw sys.fail("a rebase is under way already, and is left as it is: finish it or `git rebase --abort` it first")
+		let changed = try self.trackedChanges()
+		if changed != "" then throw sys.fail("the checkout has tracked files that differ from their commit:\n{changed}")
+	end 'requireAtRest'
+
+	// stoppedRebase is the rebase that is under way, where one is.
+	export function stoppedRebase() returns Option with StoppedRebase throws sys.Failure
+		for state in ["rebase-merge", "rebase-apply"] 'states'
+			let at = try sys.absolute(dir, path: try self.git("rev-parse --git-path {state}"))
+			if not Directory.isDirectory(try sys.pathOf(at)) then continue 'states'
+			let onto = try sys.readText(FilePath.joinedSpelling(at, name: "onto"))
+			let tip = try sys.readText(FilePath.joinedSpelling(at, name: "orig-head"))
+			return Option.some(StoppedRebase.make(onto.trim(), tip: tip.trim()))
+		end 'states'
+		return Option.none
+	end 'stoppedRebase'
+
+	// paths are the files that the git command lists, a line each.
+	export function paths(command String) returns StringArray throws sys.Failure
+		return (try self.git(command)).lines()
+	end 'paths'
+
+	// isGone is whether the checkout has no file at the path.
+	export function isGone(path String) returns bool throws sys.Failure
+		return not File.exists(try sys.pathOf(sys.inRoot(dir, path: path)))
+	end 'isGone'
+
+	// holds is whether the file in the checkout has the content that the commit gives the path.
+	export function holds(path String, commit String) returns bool throws sys.Failure
+		if (try self.isGone(path)) then return false
+		let there = try self.ran(words("rev-parse --verify --quiet", then: "{commit}:{path}"), env: sys.noEnvironment())
+		if not there.succeeded then return false
+		return there.standardOutput.trim() == (try self.out(words("hash-object --", then: path)))
+	end 'holds'
+
+	// putBack leaves the checkout at rest after what why stopped: the rebase under way aborted, and the files that a checkout of
+	// onto got part way through as they were, the untracked ones it added removed. It tries again after a pause where git or the
+	// system cannot, and where it never can it fails saying why and what the checkout is left as.
+	export function putBack(why String, onto String, untracked StringArray, mutates pause P) uses P throws sys.Failure where P implements HeldFilePause
+		var said = ""
+		for attempt in 1 to heldAttempts 'attempts'
+			if attempt > 1 then pause.pause()
+			match try self.putBackOnce(onto, untracked: untracked) 'tried'
+				some(refusal) then said = refusal.clone()
+				none then return
+			end 'tried'
+		end 'attempts'
+		let stopped = try self.stoppedRebase()
+		let underWay = ", in the middle of the rebase" if stopped.isSome() else ""
+		let at = try self.git("rev-parse --short={tipAbbrev} {head}")
+		throw sys.fail("{why}; the checkout is NOT put back after {heldAttempts} tries: {said}\nIt is left at {at}{underWay}, with these tracked files differing:\n{try self.trackedChanges()}\nOnce no program holds its files, run `git rebase --abort` there, or restore them")
+	end 'putBack'
+
+	// putBackOnce is putBack's one try, and what refused it where something did. It restores a file that is gone or holds what
+	// onto has, which loses nothing that a checkout of onto did not write.
+	function putBackOnce(onto String, untracked StringArray) returns Option with String throws sys.Failure
+		if (try self.stoppedRebase()).isSome() 'underWay'
+			let aborted = try self.ran("rebase --abort".splitOn(), env: sys.noEnvironment())
+			if not aborted.succeeded then return Option.some("git rebase --abort: {aborted.ending}: {aborted.output.trim()}")
+		end 'underWay'
+		for path in try self.paths(differingListing) 'changed'
+			if not (try self.isGone(path)) and not (try self.holds(path, commit: onto)) then continue 'changed'
+			let restored = try self.ran(words("checkout --quiet {head} --", then: path), env: sys.noEnvironment())
+			if not restored.succeeded then return Option.some("git checkout -- {path}: {restored.ending}: {restored.output.trim()}")
+		end 'changed'
+		for path in try self.paths(untrackedListing) 'added'
+			if untracked.contains(path) or not try self.holds(path, commit: onto) then continue 'added'
+			let added = try sys.pathOf(sys.inRoot(dir, path: path))
+			try File.delete(added) otherwise (e) 'undeleted'
+				return Option.some("cannot remove {path}: {e.name}")
+			end 'undeleted'
+		end 'added'
+		if (try self.trackedChanges()) != "" then return Option.some("tracked files still differ from their commit")
+		return Option.none
+	end 'putBackOnce'
 
 	// resolveConflicts resolves each file and stages it, and tells whether it could: false is a conflict by hand, as for a file
 	// that one side deleted, which has nothing to unite, and for release notes that a side did more to than add bullets.
@@ -197,22 +343,22 @@ type Repo
 
 	function resolveConflict(path String) returns bool throws sys.Failure
 		let resolution = resolutionOf(path)
-		if resolution == Resolution.regenerate 'regenerate'
-			// Main's copy stays for the regeneration to overwrite, and a file that main deleted goes, to be made again if it is to exist.
-			let kept = try self.ran(words("checkout --ours --", then: path), env: sys.noEnvironment())
-			if not kept.succeeded 'deleted'
-				_ = try self.out(words("rm --quiet --force --", then: path))
-				return true
-			end 'deleted'
-			_ = try self.out(words("add --", then: path))
-			return true
-		end 'regenerate'
 		let listed = try self.out(words("ls-files --unmerged --", then: path))
 		var stages = StringArray.create(0)
 		for line in listed.lines() 'lines'
 			let fields = line.splitOn()
 			if fields.count() >= 3 then stages.push(fields.get(2).clone())
 		end 'lines'
+		if resolution == Resolution.regenerate 'regenerate'
+			// Main's copy stays for the regeneration to overwrite, and a file that main deleted goes, to be made again if it is to exist.
+			if stages.contains(mainStage) 'kept'
+				_ = try self.out(words("checkout --ours --", then: path))
+				_ = try self.out(words("add --", then: path))
+			end 'kept' else 'deleted'
+				_ = try self.out(words("rm --quiet --force --", then: path))
+			end 'deleted'
+			return true
+		end 'regenerate'
 		if not stages.contains(mainStage) or not stages.contains(landingStage) then return false
 		// A file that both sides added has no common ancestor: rows are united over none, and bullets are merged by hand.
 		var base = ""

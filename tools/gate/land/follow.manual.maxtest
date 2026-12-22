@@ -48,10 +48,15 @@ type ScriptedTimer implements CommitTimer
 	export var events as StringArray
 	// said are the lines of the watch that the follow says, in order.
 	export var said as StringArray
+	export var pausing as ScriptedPause
 
 	static function make(checkout String) returns ScriptedTimer
-		return ScriptedTimer{checkout: checkout.clone(), rises: StringArray.create(0), cachedRises: StringArray.create(0), failing: StringArray.create(0), during: Option.none, events: StringArray.create(0), said: StringArray.create(0)}
+		return ScriptedTimer{checkout: checkout.clone(), rises: StringArray.create(0), cachedRises: StringArray.create(0), failing: StringArray.create(0), during: Option.none, events: StringArray.create(0), said: StringArray.create(0), pausing: ScriptedPause.none()}
 	end 'make'
+
+	function pause(mutates self)
+		pausing.pause()
+	end 'pause'
 
 	function host() returns String throws sys.Failure
 		return testHost.clone()
@@ -356,7 +361,7 @@ test 'a row that main moves before at every push stops after its rounds, stays o
 	if tableOfMain(b.r).contains("| the specs |") then panic("the row is on main")
 	b.r.expectMainMoved(5)
 	var said = ""
-	try b.follower.pushRows() otherwise (error) 'stopped'
+	try b.follower.pushRows(b.timer) otherwise (error) 'stopped'
 		said = error.text().clone()
 	end 'stopped'
 	if said != "the rows stopped: main moved before the push in each of 5 rounds" then panic("the rows' rounds stopped saying \"{said}\"")
@@ -426,3 +431,81 @@ test 'the follow takes no other argument'
 	let table = try hosts.Targets.read("../../..") otherwise panic("no table of targets")
 	if follow(".", args: given, table: table) != 1 then panic("an argument beside the follow's is taken")
 end 'the follow takes no other argument'
+
+// leftRebasing is a follow whose checkout has a row that main lacks and a rebase of it left unfinished, onto a main that changed
+// a.txt meanwhile.
+function leftRebasing() returns Repos
+	let r = followed()
+	pendingRow(r)
+	r.pushOther("a.txt", text: "main\n")
+	try r.work.fetchMain() otherwise panic("main is not fetched")
+	leaveRebasing(r.work)
+	return r
+end 'leftRebasing'
+
+// leaveRebasing starts a rebase onto origin/main that stops after its first commit, and leaves it.
+function leaveRebasing(repo Repo)
+	_ = try repo.git("rebase --exec false origin/main") otherwise ""
+	if not underWay(repo) then panic("no rebase is left under way")
+end 'leaveRebasing'
+
+function underWay(repo Repo) returns bool
+	return (try repo.stoppedRebase() otherwise panic("no state")).isSome()
+end 'underWay'
+
+test 'a rebase of the rows left unfinished is aborted at the next step, and the rows go with the next push'
+	let r = leftRebasing()
+	var b = Bench.on(r)
+	b.steps([Step.caughtUp])
+	if underWay(r.work) or not r.subjectsOfMain().contains("the row pending") then panic("the rebase is left, or the pending row is not on main")
+	b.remove()
+end 'a rebase of the rows left unfinished is aborted at the next step, and the rows go with the next push'
+
+test 'a rebase that replays more than rows stops the follow, which leaves it as it is'
+	let r = followed()
+	commitFile(r.work, path: "maxon-bin/x.maxon", text: "x\n", message: "not a row")
+	r.pushOther("a.txt", text: "main\n")
+	try r.work.fetchMain() otherwise panic("main is not fetched")
+	leaveRebasing(r.work)
+	var b = Bench.on(r)
+	b.stops("cannot prove to be its own, since it replays other than rows")
+	if not underWay(r.work) then panic("the follow ended a rebase that is not its own")
+	b.remove()
+end 'a rebase that replays more than rows stops the follow, which leaves it as it is'
+
+test 'a rebase of the rows with a change that it did not make stops the follow, which keeps the change'
+	let r = leftRebasing()
+	try sys.writeText(FilePath.joinedSpelling(r.work.dir, name: "specs/README.md"), text: "mine\n") otherwise panic("cannot write")
+	var b = Bench.on(r)
+	b.stops("specs/README.md has a change that it did not make")
+	if not underWay(r.work) or textIn(r.work, path: "specs/README.md") != "mine\n" then panic("the follow undid a change that is not its own")
+	b.remove()
+end 'a rebase of the rows with a change that it did not make stops the follow, which keeps the change'
+
+#if os(Windows)
+	// heldAgainstAbort is a follow that left a rebase, with a file that its abort writes held until the pause numbered letGoAt.
+	function heldAgainstAbort(letGoAt Count) returns Bench
+		let r = leftRebasing()
+		var b = Bench.on(r)
+		b.timer.pausing = ScriptedPause.holding(FilePath.joinedSpelling(r.work.dir, name: "a.txt"), letGoAt: letGoAt)
+		return b
+	end 'heldAgainstAbort'
+
+	test 'an abort that a held file stops is tried again, and the follow goes on'
+		var b = heldAgainstAbort(1)
+		b.steps([Step.caughtUp])
+		if b.timer.pausing.pauses != 1 or underWay(b.r.work) or not b.r.subjectsOfMain().contains("the row pending") then panic("after {b.timer.pausing.pauses} pauses the rebase is left, or the pending row is not on main")
+		b.remove()
+	end 'an abort that a held file stops is tried again, and the follow goes on'
+
+	test 'an abort that a file stays held against is tried again at the next step, the rows kept on the branch'
+		var b = heldAgainstAbort(0)
+		let r = b.r.clone()
+		b.steps([Step.gitFailed])
+		if not underWay(r.work) or r.subjectsOfMain().contains("the row pending") then panic("the rebase ended, or the pending row is on main")
+		b.timer.pausing.letGo()
+		b.steps([Step.caughtUp])
+		if underWay(r.work) or not r.subjectsOfMain().contains("the row pending") then panic("the rebase is left, or the pending row is still not on main")
+		b.remove()
+	end 'an abort that a file stays held against is tried again at the next step, the rows kept on the branch'
+#endif

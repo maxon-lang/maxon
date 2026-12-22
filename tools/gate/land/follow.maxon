@@ -2,7 +2,8 @@
 // and the one writer of the rows of the self compile times. It takes the first-parent commits of origin/main after the newest that
 // this machine has a row of, the oldest first: each is checked out in a worktree of its own (bin/follow-tree/), measured under the
 // machine's lock, and its row committed on the checkout's branch and pushed. It waits for main to move once it has caught up, ends
-// with exit 0 when main's gate is not the one that runs, to be started again, and with exit 1 when it cannot go on.
+// with exit 0 when main's gate is not the one that runs, to be started again, and with exit 1 when it cannot go on. A rebase of
+// its own that was left unfinished it aborts before a step; any other rebase stops it.
 
 // followFlag is the argument of `gate selftime` that follows main.
 export let followFlag = "--follow"
@@ -11,7 +12,7 @@ export let followFlag = "--follow"
 let pollMs = 60000
 
 // CommitTimer is what the follow times a commit with and says what the watch says through, which its tests script.
-interface CommitTimer
+interface CommitTimer extends HeldFilePause
 	// host is the Host cell of the rows of the machine that times.
 	function host() returns String throws sys.Failure
 	// hold takes the machine's lock of the heavy commands for one measurement, giving way to every other user of it, and release
@@ -55,6 +56,10 @@ type MachineTimer implements CommitTimer
 	function say(mutates self, line String)
 		print("{line}\n")
 	end 'say'
+
+	function pause(mutates self)
+		sleep(heldPauseMs)
+	end 'pause'
 end 'MachineTimer'
 
 // Step is what one step of the follow came to: a commit's turn taken, nothing left to time, a failure of git's that the next poll
@@ -89,22 +94,28 @@ type Follower
 
 	static function make(repo Repo) returns Follower throws sys.Failure
 		var f = Follower{repo: repo.clone(), push: MainPush.of(repo, what: "the rows"), built: try repo.gateSource(head), untimed: StringArray.create(0), start: Option.none}
-		try f.requireClean()
 		_ = try f.worktree()
 		return f
 	end 'make'
 
 	// step brings the checkout up to main, pushing the rows that are not yet there, and gives the oldest commit that wants a row its turn.
 	function step(mutates self, mutates timer T) uses T returns Step throws sys.Failure where T implements CommitTimer
+		let left = try self.ownRebaseLeft()
+		var recovered = true
+		match left 'left'
+			some(stopped) then recovered = self.abortedLeft(stopped, pause: timer)
+			none then break
+		end 'left'
+		if not recovered then return Step.gitFailed
 		try push.fetch() otherwise (error) 'unfetched'
 			print("{error.text()}\n")
 			return Step.gitFailed
 		end 'unfetched'
 		try selftime.checkTableText(try repo.textOnMain(selftime.tablePath), table: "{main}:{selftime.tablePath}")
 		try self.requireClean()
-		if (try self.pendingRows()) > 0 then self.pushPending()
-		if not try repo.mainInHead() 'behind'
-			let resolved = try push.rebase("") otherwise (error) 'unrebased'
+		if (try self.pendingRows()) > 0 then self.pushPending(timer)
+		if not try repo.isAncestor(main, of: head) 'behind'
+			let resolved = try push.rebase("", pause: timer) otherwise (error) 'unrebased'
 				print("{error.text()}\n")
 				return Step.gitFailed
 			end 'unrebased'
@@ -127,7 +138,7 @@ type Follower
 		end 'unchecked'
 		let judged = try self.measuredTwiceOnWatch(timer, name: name)
 		match judged 'judged'
-			some(j) then try self.keep(j)
+			some(j) then try self.keep(j, pause: timer)
 			none then untimed.push(commit.clone())
 		end 'judged'
 		return Step.timed
@@ -172,11 +183,11 @@ type Follower
 	end 'attempt'
 
 	// keep writes the measurement's rows, commits them and pushes them.
-	function keep(mutates self, judged Judged) throws sys.Failure
+	function keep(mutates self, judged Judged, mutates pause P) uses P throws sys.Failure where P implements HeldFilePause
 		try selftime.writeRow(repo.dir, table: selftime.tablePath, record: judged.record)
 		selftime.sayRecord(judged.record, watch: judged.watch)
 		try repo.commitSelfTimes(selftime.commitMessage(judged.record, watch: judged.watch))
-		self.pushPending()
+		self.pushPending(pause)
 	end 'keep'
 
 	// waiting are the commits of main that want a row of the host, the oldest first: those after the newest that has one, or, with no
@@ -227,21 +238,60 @@ type Follower
 	end 'pendingRows'
 
 	// pushPending pushes the rows, and says why when it cannot: they stay on the branch and go with the next push.
-	function pushPending(mutates self)
-		try self.pushRows() otherwise (error) 'unpushed'
+	function pushPending(mutates self, mutates pause P) uses P where P implements HeldFilePause
+		try self.pushRows(pause) otherwise (error) 'unpushed'
 			print("The rows are not pushed, and go with the next push: {error.text()}\n")
 		end 'unpushed'
 	end 'pushPending'
 
 	// pushRows pushes the rows in rounds, each a rebase onto main, which is no change for a check, and the push.
-	function pushRows(mutates self) throws sys.Failure
+	function pushRows(mutates self, mutates pause P) uses P throws sys.Failure where P implements HeldFilePause
 		for _ in 1 to defaultRounds 'rounds'
 			try push.fetch()
-			if not try repo.mainInHead() then sayResolved(try push.rebase(""))
+			if not try repo.isAncestor(main, of: head) then sayResolved(try push.rebase("", pause: pause))
 			if (try push.push()) == PushOutcome.pushed then return
 		end 'rounds'
 		throw sys.fail(push.movedInEvery(defaultRounds, fix: ""))
 	end 'pushRows'
+
+	// ownRebaseLeft is the rebase of the follow's own that was left unfinished, where one is under way. It fails for any other,
+	// which it leaves as it is.
+	function ownRebaseLeft() returns Option with StoppedRebase throws sys.Failure
+		let found = try repo.stoppedRebase()
+		match found 'found'
+			some(stopped) then try self.requireOwn(stopped)
+			none then break
+		end 'found'
+		return found
+	end 'ownRebaseLeft'
+
+	// abortedLeft aborts a rebase of the follow's own that was left unfinished, saying so, and is false where it cannot.
+	function abortedLeft(stopped StoppedRebase, mutates pause P) uses P returns bool where P implements HeldFilePause
+		try repo.putBack("a rebase of the rows was left unfinished", onto: stopped.onto, untracked: StringArray.create(0), pause: pause) otherwise (error) 'unrecovered'
+			print("{error.text()}\n")
+			return false
+		end 'unrecovered'
+		print("A rebase of the rows that was left unfinished is aborted\n")
+		return true
+	end 'abortedLeft'
+
+	// requireOwn fails unless the rebase is provably the follow's: it replays rows alone, that main lacks, onto a commit of main,
+	// with no commit of another's on top, and every tracked file that differs is one that such a rebase leaves so, so that
+	// aborting it loses nothing.
+	function requireOwn(stopped StoppedRebase) throws sys.Failure
+		let rows = "{main}..{stopped.tip}"
+		if (try repo.commits(rows)).count() == 0 or (try repo.commitsBeyond(rows, path: selftime.tablePath)).count() > 0 then throw notOwn("it replays other than rows of {selftime.tablePath} that {main} lacks")
+		if not try repo.isAncestor(stopped.onto, of: main) then throw notOwn("it is onto a commit that {main} lacks")
+		if (try repo.commitsBeyond("{stopped.onto}..{head}", path: selftime.tablePath)).count() > 0 then throw notOwn("it has commits of its own on top")
+		let written = try repo.changedPaths(stopped.onto, to: stopped.tip)
+		let unmerged = try repo.paths(unmergedListing)
+		for path in try repo.paths(differingListing) 'differing'
+			if path == selftime.tablePath and unmerged.contains(path) then continue 'differing'
+			if (try repo.isGone(path)) and written.contains(path) then continue 'differing'
+			if (try repo.holds(path, commit: stopped.onto)) or (try repo.holds(path, commit: stopped.tip)) then continue 'differing'
+			throw notOwn("{path} has a change that it did not make")
+		end 'differing'
+	end 'requireOwn'
 
 	// requireClean fails when the checkout has a tracked file that differs from its commit, which no rebase of the rows takes.
 	function requireClean() throws sys.Failure
@@ -264,6 +314,11 @@ type Follower
 		try Repo.at(try self.worktree()).checkOutDetached(commit)
 	end 'checkOut'
 end 'Follower'
+
+// notOwn is the failure of a follow that meets a rebase it cannot prove to be its own.
+function notOwn(why String) returns sys.Failure
+	return sys.fail("the follow stops: a rebase is under way that it cannot prove to be its own, since {why}: finish it or `git rebase --abort` it, then start the follow again")
+end 'notOwn'
 
 // sayStanding says the rises that stand since an earlier commit, of a commit that marks no new one.
 function sayStanding(mutates timer T, watch selftime.Watch, name String) uses T where T implements CommitTimer

@@ -77,8 +77,9 @@ Run it in the worktree of the branch to land, with the work committed (a changed
    writes again (a generator's `*_gen.*`, the rows its spec step records in `specs/passed.txt`) are amended into your commit and
    printed, as after a rebase; any other tracked file it changes stops the landing;
 2. at most `--rounds` rounds (default 5). A round:
-   1. fetches and rebases onto `origin/main`. A conflict in a file that no tool merges aborts the
-      rebase and exits 1, naming the files. It prints the **tier** and why: **none** when main has not moved since the tip
+   1. fetches and rebases onto `origin/main`. A rebase that stops on no conflict (a file that another program holds) is put
+      back and tried again, up to five times; an abort that fails is said as none, with what the checkout is left as. A conflict
+      in a file that no tool merges aborts the rebase and exits 1, naming the files. It prints the **tier** and why: **none** when main has not moved since the tip
       was checked, or gained only rows of `docs/self-compile-times.md`; **rebased** for anything else. A rebased tip is
       rechecked over what the rebase calls for (`check.rebasedPaths`): the exact paths that both your commits and main's
       change, the files whose conflict a tool resolved, and whether either side changed a generator, a file one reads or a

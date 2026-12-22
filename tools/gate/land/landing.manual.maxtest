@@ -500,3 +500,174 @@ test 'a push that origin took but that git says failed is a landing that pushed'
 	end 'landed'
 	r.remove()
 end 'a push that origin took but that git says failed is a landing that pushed'
+
+// holderDeadlineMs ends a test whose holder of a file does not end.
+let holderDeadlineMs = 120000 as WaitDeadlineMs
+
+// ScriptedPause lets go of what stands in the way of git at the pause numbered letGoAt (0 for none of them): a program that holds a
+// file, or a file that the test put where a checkout writes one.
+type ScriptedPause implements HeldFilePause
+	var letGoAt as Count
+	var holder as Option with StreamingSubprocess
+	var inTheWay as Option with String
+	export var pauses as Count
+
+	static function none() returns ScriptedPause
+		return ScriptedPause{letGoAt: 0, holder: Option.none, inTheWay: Option.none, pauses: 0}
+	end 'none'
+
+	static function removing(path String, letGoAt Count) returns ScriptedPause
+		return ScriptedPause{letGoAt: letGoAt, holder: Option.none, inTheWay: Option.some(path.clone()), pauses: 0}
+	end 'removing'
+
+	// holding has a program of its own open the file of the path as a reader that does not share its deletion does, which is how a
+	// scanner or an editor may hold one, and Windows then lets no other delete it.
+	static function holding(path String, letGoAt Count) returns ScriptedPause
+		let script = "$held = [System.IO.File]::Open('{path}', 'Open', 'Read', 'ReadWrite'); Write-Output held; $null = [Console]::In.ReadLine(); $held.Close()"
+		var child = try StreamingSubprocess.spawn(Executable.name("powershell"), arguments: ["-NoProfile", "-Command", script]) otherwise (error) 'unstarted'
+			panic("no holder of {path}: {error.displayReason()}")
+		end 'unstarted'
+		var output = try child.takeStdout() otherwise panic("no output of the holder")
+		let read = try output.readLine() otherwise panic("the holder of {path} cannot be read")
+		let said = match read 'read'
+			line(text) gives text.clone()
+			ended gives panic("the holder of {path} ended")
+		end 'read'
+		if said != "held" then panic("the holder of {path} said \"{said}\"")
+		return ScriptedPause{letGoAt: letGoAt, holder: Option.some(child), inTheWay: Option.none, pauses: 0}
+	end 'holding'
+
+	function pause(mutates self)
+		pauses = try pauses + 1 otherwise panic("too many pauses")
+		if pauses == letGoAt then self.letGo()
+	end 'pause'
+
+	function letGo(mutates self)
+		let held = exchange(holder, value: Option.none as Option with StreamingSubprocess)
+		match consumes held 'holder'
+			some(child) then endHolder(child)
+			none then break
+		end 'holder'
+		match inTheWay 'file'
+			some(path) then try File.delete(try sys.pathOf(path) otherwise panic("no path")) otherwise panic("cannot remove {path}")
+			none then break
+		end 'file'
+		inTheWay = Option.none
+	end 'letGo'
+end 'ScriptedPause'
+
+function endHolder(consumes child StreamingSubprocess)
+	var holder = child
+	try holder.writeStdinLine("go") otherwise panic("the holder cannot be told to let go")
+	let code = try holder.wait(deadline: WaitDeadline.within(holderDeadlineMs)) otherwise panic("the holder of a file did not end")
+	if code != 0 then panic("the holder of a file ended {code}")
+	holder.release()
+end 'endHolder'
+
+// movedMain is a checkout with a commit that main lacks, under a main that changed a.txt and specs/README.md and added a file,
+// which a rebase writes in that order.
+function movedMain() returns Repos
+	let r = branch()
+	r.pushOther("a.txt", text: "main\n")
+	r.pushOther("docs/added.md", text: "main\n")
+	r.pushOther("specs/README.md", text: "main\n")
+	try r.work.fetchMain() otherwise panic("main is not fetched")
+	return r
+end 'movedMain'
+
+// expectAtRest fails unless the checkout has no rebase under way, no tracked file that differs and no untracked file.
+function expectAtRest(repo Repo)
+	if (try repo.stoppedRebase() otherwise panic("no state")).isSome() then panic("a rebase is under way")
+	let changed = try repo.trackedChanges() otherwise panic("no status")
+	let untracked = try repo.paths(untrackedListing) otherwise panic("no status")
+	if changed != "" or untracked.count() != 0 then panic("the checkout is left with {changed} and {untracked.joined(separator: " ")}")
+end 'expectAtRest'
+
+function rebasedClean(repo Repo, mutates pause ScriptedPause)
+	let rebased = try repo.rebase(pause) otherwise (error) 'failed'
+		panic("the rebase failed: {error.text()}")
+	end 'failed'
+	match rebased 'rebased'
+		clean(_) then break
+		conflicted(files) then panic("the rebase conflicted in {files.joined(separator: " ")}")
+	end 'rebased'
+	expectAtRest(repo)
+end 'rebasedClean'
+
+// refusedRebase is what a rebase that fails says.
+function refusedRebase(repo Repo, mutates pause ScriptedPause) returns String
+	_ = try repo.rebase(pause) otherwise (error) 'failed'
+		return error.text().clone()
+	end 'failed'
+	panic("the rebase went through")
+end 'refusedRebase'
+
+function textIn(repo Repo, path String) returns String
+	return try sys.readText(FilePath.joinedSpelling(repo.dir, name: path)) otherwise panic("cannot read {path}")
+end 'textIn'
+
+test 'a rebase that stops on no conflict is tried again after a pause'
+	let r = movedMain()
+	let path = FilePath.joinedSpelling(r.work.dir, name: "docs/added.md")
+	try sys.makeDirectories(try sys.directoryOf(path) otherwise panic("no directory")) otherwise panic("no directory")
+	try sys.writeText(path, text: "in the way\n") otherwise panic("cannot write")
+	var pause = ScriptedPause.removing(path, letGoAt: 1)
+	rebasedClean(r.work, pause: pause)
+	if pause.pauses != 1 or textIn(r.work, path: "docs/added.md") != "main\n" then panic("after {pause.pauses} pauses the file holds {textIn(r.work, path: "docs/added.md")}")
+	r.remove()
+end 'a rebase that stops on no conflict is tried again after a pause'
+
+test 'a conflict in a generated file that main deleted is resolved by deleting it'
+	let r = Repos.make()
+	commitFile(r.work, path: "maxon-bin/ir/ops_gen.maxon", text: "base\n", message: "generated")
+	git(r.work, args: ["push", "--quiet", "origin", "HEAD:main"])
+	commitFile(r.work, path: "maxon-bin/ir/ops_gen.maxon", text: "landing\n", message: "the landing")
+	git(r.other, args: ["pull", "--quiet", "origin", "main"])
+	git(r.other, args: ["rm", "--quiet", "maxon-bin/ir/ops_gen.maxon"])
+	git(r.other, args: ["commit", "--quiet", "-m", "main deletes it"])
+	git(r.other, args: ["push", "--quiet", "origin", "HEAD:main"])
+	try r.work.fetchMain() otherwise panic("main is not fetched")
+	var pause = ScriptedPause.none()
+	rebasedClean(r.work, pause: pause)
+	if not (try r.work.isGone("maxon-bin/ir/ops_gen.maxon") otherwise panic("no path")) then panic("the deleted file is back")
+	r.remove()
+end 'a conflict in a generated file that main deleted is resolved by deleting it'
+
+#if os(Windows)
+	test 'a rebase stopped by a file that another program holds is put back, and tried again once the file is let go'
+		let r = movedMain()
+		var pause = ScriptedPause.holding(FilePath.joinedSpelling(r.work.dir, name: "specs/README.md"), letGoAt: 1)
+		rebasedClean(r.work, pause: pause)
+		if pause.pauses != 1 or textIn(r.work, path: "specs/README.md") != "main\n" then panic("after {pause.pauses} pauses the file holds {textIn(r.work, path: "specs/README.md")}")
+		r.remove()
+	end 'a rebase stopped by a file that another program holds is put back, and tried again once the file is let go'
+
+	test 'a rebase stopped by a file that stays held fails after its tries, with the checkout as it was'
+		let r = movedMain()
+		let tip = tipOf(r.work)
+		var pause = ScriptedPause.holding(FilePath.joinedSpelling(r.work.dir, name: "specs/README.md"), letGoAt: 0)
+		let said = refusedRebase(r.work, pause: pause)
+		if not said.contains("stopped on no conflict in each of 5 tries, and the checkout is as it was") or not said.contains("unable to unlink old 'specs/README.md'") then panic("the rebase said \"{said}\"")
+		if pause.pauses != 4 or tipOf(r.work) != tip then panic("after {pause.pauses} pauses the tip is {tipOf(r.work)}, not {tip}")
+		expectAtRest(r.work)
+		pause.letGo()
+		r.remove()
+	end 'a rebase stopped by a file that stays held fails after its tries, with the checkout as it was'
+
+	test 'an abort that fails is said as no abort, with what the checkout is left as'
+		let r = movedMain()
+		_ = try r.work.git("rebase --exec false origin/main") otherwise ""
+		let onto = try r.work.git("rev-parse origin/main") otherwise panic("no main")
+		var pause = ScriptedPause.holding(FilePath.joinedSpelling(r.work.dir, name: "a.txt"), letGoAt: 0)
+		var said = ""
+		try r.work.putBack("it stopped", onto: onto, untracked: StringArray.create(0), pause: pause) otherwise (error) 'failed'
+			said = error.text().clone()
+		end 'failed'
+		if not said.startsWith("it stopped; the checkout is NOT put back after 5 tries: git rebase --abort: ") or not said.contains(", in the middle of the rebase") then panic("putting back said \"{said}\"")
+		if not (try r.work.stoppedRebase() otherwise panic("no state")).isSome() then panic("no rebase is under way")
+		pause.letGo()
+		try r.work.putBack("it stopped", onto: onto, untracked: StringArray.create(0), pause: pause) otherwise panic("the checkout is not put back once the file is let go")
+		expectAtRest(r.work)
+		r.remove()
+	end 'an abort that fails is said as no abort, with what the checkout is left as'
+#endif
