@@ -1153,6 +1153,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | 2f7b1242 | Every call states which arguments it takes and who owns its result (#583) | 324598 | 5549 | 6227 | 6133 | 14298596 | 1310.8 | 1368.5 | eric-pc x64-windows | C2 +4.7% since 42bc844c, Cached +14.8% since 42bc844c, Lint +16.4% since 42bc844c | 3906 | 88919 | 0.9 | 7.1 | 1.5 | 14408 | — |
 | 2026-12-21 | dbd75378 | The land skill asks of every run-time bug why the interpreter did not see it | 324598 | 5535 | 6474 | 6335 | 14298596 | 1303.2 | 1359.8 | eric-pc x64-windows | C2 +8.2% since 42bc844c, Cached +16.7% since 42bc844c, Lint +17.0% since 42bc844c | 3969 | 88919 | 4.5 | 1.3 | 0.3 | 14483 | — |
 | 2026-12-21 | 3b591069 | Check for zero steals while main still holds the strand | 324598 | 5616 | 6250 | 6265 | 14298596 | 1298.8 | 1357.3 | eric-pc x64-windows | C2 +7.0% since 42bc844c, Cached +14.8% since 42bc844c, Lint +14.7% since 42bc844c | 3905 | 88919 | 2.5 | 1.8 | 2.0 | 14204 | — |
+| 2026-12-21 | eb4f8c35 | A change to what compiles runs the whole corpus and the specs before it lands | 324598 | 6039 | 6722 | 6156 | 14298596 | 1301.2 | 1361.1 | eric-pc x64-windows | C2 +5.1% since 42bc844c, Cached +13.5% since 42bc844c, Lint +17.9% since 42bc844c | 3860 | 88919 | 2.1 | 1.4 | 0.4 | 14601 | — |
 | 2026-12-22 | 64b359ef | Only an interface parameter its members hand out as a borrowing value may hold a borrow | 318335 | 9493 | 10629 | 9939 | 14101052 | 1258.8 | — | vm x64-linux | C2 +29.6% | 4541 | 88697 | 13.1 | 3.9 | 1.2 | 19511 | — |
 | 2026-12-22 | 75740db7 | A precondition exists only where every caller proves it | 318454 | 9557 | 9939 | 9915 | 14110524 | 1257.7 | — | vm x64-linux | Cached +24.0% | 5524 | 88697 | 3.4 | 12.6 | 1.1 | 22070 | — |
 | 2026-12-22 | 75740db7 | A precondition exists only where every caller proves it | 318454 | 5746 | 6881 | 6122 | 14092964 | 1284.9 | 1339.5 | eric-pc x64-windows |  | 3761 | 88697 | 2.5 | 0.9 | 1.2 | 14075 | — |
@@ -1496,6 +1497,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-21 | 2f7b1242 | eric-pc x64-windows | 6 | 77450505 | 10741.8 | 12531 | 1138.6 | 2.023 | 2.07 | 1.83 | — | 58040879 | 2.028 |
 | 2026-12-21 | dbd75378 | eric-pc x64-windows | 6 | 77450505 | 10741.8 | 12484 | 1132.6 | 2.023 | 2.06 | 1.84 | — | 58040879 | 2.028 |
 | 2026-12-21 | 3b591069 | eric-pc x64-windows | 6 | 77450505 | 10741.8 | 12828 | 1133.7 | 2.023 | 1.92 | 1.82 | — | 58040879 | 2.028 |
+| 2026-12-21 | eb4f8c35 | eric-pc x64-windows | 6 | 77450505 | 10741.8 | 12109 | 1132.7 | 2.023 | 2.17 | 1.83 | — | 58040879 | 2.028 |
 | 2026-12-22 | 64b359ef | vm x64-linux | 6 | 71408641 | 10410.9 | 18168 | 1122.6 | 2.025 | 2.50 | 2.15 | — | 52617953 | 2.031 |
 | 2026-12-22 | 75740db7 | vm x64-linux | 6 | 71445934 | 10411.7 | 16634 | 1131.2 | 2.025 | 1.74 | 1.80 | — | 52652141 | 2.031 |
 | 2026-12-22 | 75740db7 | eric-pc x64-windows | 6 | 71505793 | 10417.1 | 12734 | 1123.1 | 2.025 | 2.17 | 1.87 | — | 52655734 | 2.031 |
