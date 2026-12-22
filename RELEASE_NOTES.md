@@ -127,11 +127,12 @@ release's version as its heading when the release is cut.
   Fix: keep the value in a local beside the variable, or store a copy (`toArray()`).
 - An error that holds a borrow (a union with an iterator as a payload) borrows what a result of the failing call would:
   the arguments the call is lent, or what the thrown value borrows. Changing one of those in the handler that names the
-  error is `E3186`; an error that borrows a value declared inside the `try`, or one passed on to the caller that borrows a
-  local, is `E3927`. 0.6.0 compiled these programs, which could read freed memory. It is refused too where the case that is
-  thrown holds no borrow, where the handler does not name the error, and where the handler changes a value after its last
-  use of the error.
-  Fix: declare the value outside the `try`, or take it as a `let` parameter so the caller keeps it; change it after the
+  error is `E3186`; an error that its handler names and that borrows a value declared inside the `try`, or one passed on
+  to the caller that borrows a local, is `E3927`. 0.6.0 compiled these programs, which could read freed memory. It is
+  refused too where the case that is thrown holds no borrow, where the handler names the error and never uses the name,
+  and where the handler changes a value after its last use of the error.
+  Fix: leave the error unnamed (`otherwise 'h'` in place of `otherwise (e) 'h'`) where the handler does not read it;
+  declare the value outside the `try`, or take it as a `let` parameter so the caller keeps it; change it after the
   handler; throw an error that holds a copy of what it needs in place of the borrow.
 - A part of a tuple, of a record literal or of a case's payload holds what it borrows, or the place it names, while the
   parts after it are evaluated, as an argument of a call does, so a later part that changes or moves it is `E3186`, as

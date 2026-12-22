@@ -983,10 +983,15 @@ and an index, and nothing counts references.
   (`E3927`); it may be given what it carries, as `p.rest = p.rest.slice(..)` does where `rest` is a view.
 - **An error borrows what a result of its call would** (`check.errorBorrows`): a call that fails gives its error in place
   of its result, so where the error's type holds a borrow it borrows what the lenders of the call lend, and a `throw`
-  what the thrown value borrows. The name a handler binds it to holds those borrows while the handler runs (`E3186` for a
-  change of what it borrows there). The handler runs once what is declared inside the `try` has ended, so an error that
-  borrows one of those is `E3927`, and so is one passed on to the caller that borrows anything the caller did not lend. A
-  payload binding, the variable of a `for` and a `let` bound to a borrowed result borrow what they stand for, so an error
+  what the thrown value borrows. A `throw` goes to the `try` that takes it, as a call's failure does, and is judged there.
+  The name a handler binds the error to holds those borrows while the handler runs (`E3186` for a change of what it
+  borrows there). The handler runs once what is declared inside the `try` has ended, so an error that borrows one of those
+  is `E3927` where the handler names it, and so is one passed on to the caller that borrows anything the caller did not
+  lend. A name is judged alike whether the handler reads it or not, since it could. Where the handler names no error
+  (`OwnCatch.names`), nothing can read the error, so it holds nothing there and may borrow what ends with the `try`: it is
+  dropped, in no order that the language promises, and the drop of a value reads nothing of what the value borrows, as no
+  code of the program runs when a value dies. An error with a destructor, which could read it, cannot be dropped, so it
+  is named (`E3919`). A payload binding, the variable of a `for` and a `let` bound to a borrowed result borrow what they stand for, so an error
   made from one over a value declared outside the `try` is sound; a capture of a closure is declared outside it. The
   variable of a `for` is followed to what the loop walks only where its element certainly lies there: an array or a view,
   a source that is its own cursor, or a collection whose cursor owns no storage (`ast.ownsLendable`). A cursor that owns

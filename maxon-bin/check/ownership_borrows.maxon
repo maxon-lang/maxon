@@ -551,12 +551,13 @@ end 'requireAbsorbedBy'
 function requireBorrowsStay(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, dest OwnDest, s OwnState)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	match dest.kind 'kind'
-		destReturn or
-		destThrow then requireReturnable(o, p: p, ms: ms, e: e, site: site)
+		destReturn then requireReturnable(o, p: p, ms: ms, e: e, site: site)
+		// The failure that the throw is, which goes where any other does (throwStmtOwn): destCaught or destPassedOn.
+		destThrow then break
 		destClosure then failTakenOver(o, p: p, site: site, dest: dest)
 		destMatch then fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this value holds a borrow, which 'match consumes' would give to the bindings of its arms; match on it without 'consumes'")
-		destPassedOn then requireErrorOutlivesCall(o, p: p, ms: ms, e: e, site: site, s: s)
-		destCaught then catchError(o, p: p, ms: ms, e: e, site: site, s: s)
+		destPassedOn then requireErrorOutlivesCall(o, p: p, ms: ms, e: e, s: s)
+		destCaught then catchError(o, p: p, ms: ms, e: e, s: s)
 		// An assignment: requireStoredBorrows. The binding of an 'if try': ifTryStmtOwn.
 		destVariable then break
 		// An assignment: requireStoredBorrows. A part of a literal or a payload: whatever takes the literal (addPartBorrows).
@@ -602,23 +603,33 @@ function errorBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	return out
 end 'errorBorrows'
 
-function requireErrorOutlivesCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, s OwnState)
+// errorSite is where an error that the node e fails with is refused: at the value that a throw throws, and else at e.
+function errorSite(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns diag.U32
+	let at = ast.throwStmtValue(ms.tree(), id: e) if ms.tree().kindOf(e) == ast.NodeKind.throwStmt else e
+	return offsetOfOwn(o, p: p, ms: ms, node: at)
+end 'errorSite'
+
+function requireErrorOutlivesCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, s OwnState)
 	// Everything the function declares ends before its caller has the error.
 	let thrown = errorBorrows(o, p: p, ms: ms, e: e)
 	let b = standingBorrows(o, p: p, ms: ms, b: thrown, from: 0 as diag.U32, s: s)
-	requireOutlivesCall(o, p: p, ms: ms, b: b, site: site, what: "passed on to the caller as an error")
+	requireOutlivesCall(o, p: p, ms: ms, b: b, site: errorSite(o, p: p, ms: ms, e: e), what: "passed on to the caller as an error")
 end 'requireErrorOutlivesCall'
 
 // catchError joins what the error of the node e borrows into the catch it goes to, whose handler runs once what is
-// declared inside the try has ended.
-function catchError(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, s OwnState)
+// declared inside the try has ended. An error that the handler does not name borrows nothing there: nothing can read it, and
+// its drop, whenever it runs, reads nothing of what it borrows.
+function catchError(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, s OwnState)
 	let last = try o.catches.count() - 1 otherwise panic("ownership: an error caught by no try")
+	if not o.catchAt(last).names then return
+	let site = errorSite(o, p: p, ms: ms, e: e)
+	let error = "the thrown error" if ms.tree().kindOf(e) == ast.NodeKind.throwStmt else "the error of this call"
 	let from = o.catchAt(last).start
 	let block = o.catchAt(last).block
 	let thrown = errorBorrows(o, p: p, ms: ms, e: e)
 	let b = standingBorrows(o, p: p, ms: ms, b: thrown, from: from, s: s)
 	if b.untracked and not thrown.untracked 'held'
-		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "the error of this call borrows a temporary that a 'match' or a 'for' inside the 'try' holds, which ends before the handler runs; bind it to a variable before the 'try'")
+		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "{error} borrows a temporary that a 'match' or a 'for' inside the 'try' holds, which ends before the handler runs; bind it to a variable before the 'try'")
 		return
 	end 'held'
 	var judged = b.roots.clone()
@@ -626,7 +637,7 @@ function catchError(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	for local in judged 'locals'
 		if endsBeforeHandler(o, p: p, ms: ms, local: local, from: from, block: block) 'inside'
 			let name = o.c.typing.localAt(local as Count).name.clone()
-			fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "the error of this call borrows '{name}', which ends before the handler runs; handle the failure inside the scope of '{name}', or make the error from a value that outlives the try")
+			fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "{error} borrows '{name}', which ends before the handler runs; handle the failure inside the scope of '{name}', or make the error from a value that outlives the try")
 			return
 		end 'inside'
 	end 'locals'

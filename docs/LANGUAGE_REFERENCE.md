@@ -6786,9 +6786,11 @@ A variable, a field of it or `self` is not given a value that borrows that same 
 among them (**E3927**): a later change of `items` would free what `shown` points into. A view may be given a part of itself,
 `p.rest = p.rest.slice(..)`, which borrows what `rest` borrows and nothing of `p`.
 
-An error that holds a borrow borrows what a result of the failing call would have: the name a handler gives it holds those
-borrows while the handler runs (**E3186** for a change of them there), it does not borrow a value declared inside the `try`,
-which has ended by then, and it is passed on to the caller only where the caller lent everything it borrows (**E3927**).
+An error that holds a borrow borrows what a result of the failing call would have, and a thrown one what its value borrows:
+the name a handler gives it holds those borrows while the handler runs (**E3186** for a change of them there), an error that
+the handler names, whether it uses the name or not, does not borrow a value declared inside the `try`, which has ended by
+then, and an error is passed on to the caller only where the caller lent everything it borrows (**E3927**). A handler that
+names no error cannot read it, so there the error may borrow what the `try` declares, and the handler may change it.
 A binding of a match, the variable of a `for` and a `let` bound to a borrowed result borrow what they stand for. Where
 the loop makes a cursor that owns storage of its own, the element may lie in the cursor, so the variable ends with the loop.
 

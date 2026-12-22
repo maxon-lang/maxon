@@ -1,0 +1,87 @@
+// The drop of a value runs no code of the program, so an error that its handler does not name may borrow what has ended. A
+// type with a destructor, which may read what the value borrows, has no drop: a handler that does not name an error of one
+// is refused, in each form of a handler, and nothing ends the value unseen.
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias Walk = ArrayIterator with Num
+
+type Reader
+	export var walk as Walk
+
+	static function make(walk Walk) returns Reader
+		return Reader{walk: walk.clone()}
+	end 'make'
+
+	export function close(destructs self)
+		print("closed at {self.walk.current()}\n")
+	end 'close'
+end 'Reader'
+
+union Bad implements Error
+	plain
+	held(reader Reader)
+end 'Bad'
+
+function numbers() returns Nums
+	return [7, 8]
+end 'numbers'
+
+function reader(items Nums) returns Reader
+	return Reader.make(try items.createIterator() otherwise panic("no element"))
+end 'reader'
+
+function check(items Nums) returns Num throws Bad
+	if items.count() > 1 then throw Bad.held(reader(items))
+	return 1
+end 'check'
+
+function block()
+	try 'b'
+		let items = numbers()
+		print("{check(items)}\n")
+	end 'b' otherwise 'h'
+		print("failed\n")
+	end 'h'
+end 'block'
+
+function thrown()
+	try 'b'
+		let items = numbers()
+		throw Bad.held(reader(items))
+	end 'b' otherwise 'h'
+		print("failed\n")
+	end 'h'
+end 'thrown'
+
+function expression() returns Num
+	let items = numbers()
+	return try check(items) otherwise 0
+end 'expression'
+
+function ignored()
+	let items = numbers()
+	try check(items) otherwise ignore
+end 'ignored'
+
+function parallels()
+	try 'b'
+		parallel i in 0 upto 4 'l'
+			let items = numbers()
+			print("{i}{check(items)}\n")
+		end 'l'
+	end 'b' otherwise 'h'
+		print("failed\n")
+	end 'h'
+end 'parallels'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3919 at 41:2
+// expect-error: E3919 at 50:2
+// expect-error: E3919 at 60:9
+// expect-error: E3919 at 65:2
+// expect-error: E3919 at 69:2

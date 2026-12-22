@@ -1,0 +1,292 @@
+// The drop of a value that holds a borrow gives back what the value owns and reads nothing of what it borrows, so it may
+// run after what is borrowed has ended. An iteration of a parallel loop that fails ends its own locals before its error is
+// dropped, by the loop's handler or, for an error that the lowest index's stands in for, by the runtime: each kind of value
+// that an error may carry borrows such a local here. A view, a closure and a borrowed frozen value, which no error carries
+// past what they borrow, are dropped before it, and it is read and dropped after them.
+//> cursor
+//> cursor of a frozen value
+//> String cursor
+//> cursors of a map, a set and a list
+//> record that owns storage too
+//> tuple that owns storage too
+//> union in a record in a union
+//> generic instance
+//> replaced error
+//> view: 1, 2
+//> closure: 2, 2
+//> frozen: 2, 2
+typealias Num = int(0 to 1000000)
+
+typealias Names = Array with String
+
+typealias Walk = ArrayIterator with String
+
+typealias View = ArrayView with String
+
+typealias Ages = Map with (String, String)
+
+typealias AgeWalk = MapIterator with (String, String)
+
+typealias Tags = Set with String
+
+typealias TagWalk = SetIterator with String
+
+typealias Chain = List with String
+
+typealias ChainWalk = ListIterator with String
+
+typealias Counter = function() returns Count
+
+typealias Pair = (Walk, Names)
+
+// Look owns storage beside what it borrows.
+type Look
+	export var walk as Walk
+	export var own as Names
+
+	static function make(walk Walk, consumes own Names) returns Look
+		return Look{walk: walk.clone(), own: own}
+	end 'make'
+end 'Look'
+
+type Viewer
+	export var view as View
+	export var name as String
+
+	static function make(view View, consumes name String) returns Viewer
+		return Viewer{view: view, name: name}
+	end 'make'
+end 'Viewer'
+
+union Inner
+	nothing
+	some_(walk Walk, own String)
+end 'Inner'
+
+type Middle
+	export var inner as Inner
+
+	static function make(consumes inner Inner) returns Middle
+		return Middle{inner: inner}
+	end 'make'
+end 'Middle'
+
+// Tagged is generic over what it owns, beside a borrow.
+type Tagged uses T where T implements Copyable and Droppable
+	export var walk as Walk
+	export var own as T
+
+	static function make(walk Walk, consumes own T) returns Self
+		return Self{walk: walk.clone(), own: own}
+	end 'make'
+end 'Tagged'
+
+typealias TaggedNames = Tagged with Names
+
+union Bad implements Error
+	plain
+	cursor(walk Walk)
+	text(walk StringIterator)
+	map(walk AgeWalk)
+	set_(walk TagWalk)
+	list_(walk ChainWalk)
+	look(look Look)
+	pair(pair Pair)
+	nested(middle Middle)
+	tagged(tagged TaggedNames)
+end 'Bad'
+
+function names(n Num) returns Names
+	return ["a string that is too long to lie in its words {n}", "another one that is too long to lie in its words {n}"]
+end 'names'
+
+function agesOf(n Num) returns Ages
+	var ages = Ages.create()
+	try ages.insert("a key that is too long to lie in its words {n}", value: "a value that is too long to lie in its words {n}") otherwise panic("not a new key")
+	return ages
+end 'agesOf'
+
+function tagsOf(n Num) returns Tags
+	var tags = Tags.create()
+	_ = tags.insert("a tag that is too long to lie in its words {n}")
+	return tags
+end 'tagsOf'
+
+function chainOf(n Num) returns Chain
+	var chain = Chain.create()
+	_ = chain.append("a link that is too long to lie in its words {n}")
+	return chain
+end 'chainOf'
+
+function walk(items Names) returns Walk
+	return try items.createIterator() otherwise panic("no element")
+end 'walk'
+
+function failCursor(items Names) returns Num throws Bad
+	if items.count() > 1 then throw Bad.cursor(walk(items))
+	return 0
+end 'failCursor'
+
+function failFrozen(items frozen with Names) returns Num throws Bad
+	if items.count() > 1 then throw Bad.cursor(try items.createIterator() otherwise panic("no element"))
+	return 0
+end 'failFrozen'
+
+function failText(text String) returns Num throws Bad
+	if text.count() > 1 then throw Bad.text(try text.createIterator() otherwise panic("no cluster"))
+	return 0
+end 'failText'
+
+function failMap(ages Ages) returns Num throws Bad
+	if ages.count() > 0 then throw Bad.map(try ages.createIterator() otherwise panic("no entry"))
+	return 0
+end 'failMap'
+
+function failSet(tags Tags) returns Num throws Bad
+	if tags.count() > 0 then throw Bad.set_(try tags.createIterator() otherwise panic("no tag"))
+	return 0
+end 'failSet'
+
+function failList(chain Chain) returns Num throws Bad
+	if chain.count() > 0 then throw Bad.list_(try chain.createIterator() otherwise panic("no link"))
+	return 0
+end 'failList'
+
+function failLook(items Names) returns Num throws Bad
+	if items.count() > 1 then throw Bad.look(Look.make(walk(items), own: items.clone()))
+	return 0
+end 'failLook'
+
+function failPair(items Names) returns Num throws Bad
+	if items.count() > 1 then throw Bad.pair((walk(items), items.clone()))
+	return 0
+end 'failPair'
+
+function failNested(items Names) returns Num throws Bad
+	if items.count() > 1 then throw Bad.nested(Middle.make(Inner.some_(walk(items), own: "too long to lie in its words {items.count()}")))
+	return 0
+end 'failNested'
+
+function failTagged(items Names) returns Num throws Bad
+	if items.count() > 1 then throw Bad.tagged(TaggedNames.make(walk(items), own: items.clone()))
+	return 0
+end 'failTagged'
+
+function cursors()
+	try 'b'
+		parallel i in 0 upto 64 'l'
+			let items = names(i)
+			print("{failCursor(items)}\n")
+		end 'l'
+	end 'b' otherwise 'h'
+		print("cursor\n")
+	end 'h'
+	try 'b'
+		parallel i in 0 upto 64 'l'
+			let items = freeze(names(i))
+			print("{failFrozen(items)}\n")
+		end 'l'
+	end 'b' otherwise 'h'
+		print("cursor of a frozen value\n")
+	end 'h'
+	try 'b'
+		parallel i in 0 upto 64 'l'
+			let text = "a string that is too long to lie in its words {i}"
+			print("{failText(text)}\n")
+		end 'l'
+	end 'b' otherwise 'h'
+		print("String cursor\n")
+	end 'h'
+end 'cursors'
+
+function collections()
+	try 'b'
+		parallel i in 0 upto 64 'l'
+			let ages = agesOf(i)
+			let tags = tagsOf(i)
+			let chain = chainOf(i)
+			if i mod 3 == 0 then print("{failMap(ages)}\n")
+			if i mod 3 == 1 then print("{failSet(tags)}\n")
+			print("{failList(chain)}\n")
+		end 'l'
+	end 'b' otherwise 'h'
+		print("cursors of a map, a set and a list\n")
+	end 'h'
+end 'collections'
+
+function holders()
+	try 'b'
+		parallel i in 0 upto 64 'l'
+			let items = names(i)
+			print("{failLook(items)}\n")
+		end 'l'
+	end 'b' otherwise 'h'
+		print("record that owns storage too\n")
+	end 'h'
+	try 'b'
+		parallel i in 0 upto 64 'l'
+			let items = names(i)
+			print("{failPair(items)}\n")
+		end 'l'
+	end 'b' otherwise 'h'
+		print("tuple that owns storage too\n")
+	end 'h'
+	try 'b'
+		parallel i in 0 upto 64 'l'
+			let items = names(i)
+			print("{failNested(items)}\n")
+		end 'l'
+	end 'b' otherwise 'h'
+		print("union in a record in a union\n")
+	end 'h'
+	try 'b'
+		parallel i in 0 upto 64 'l'
+			let items = names(i)
+			print("{failTagged(items)}\n")
+		end 'l'
+	end 'b' otherwise 'h'
+		print("generic instance\n")
+	end 'h'
+end 'holders'
+
+// replaced fails at the lowest index last, so that where the loop has a second processor the errors of the others are kept
+// first and then dropped for it.
+function replaced()
+	try 'b'
+		parallel i in 0 upto 64 'l'
+			let items = names(i)
+			if i == 0 then sleep(10)
+			print("{failLook(items)}\n")
+		end 'l'
+	end 'b' otherwise 'h'
+		print("replaced error\n")
+	end 'h'
+end 'replaced'
+
+function views(items Names) returns Count
+	let viewer = Viewer.make(try items.slice(0, endIndex: 1) otherwise panic("no slice"), name: "too long to lie in its words {items.count()}")
+	return viewer.view.count()
+end 'views'
+
+function closures(items Names) returns Count
+	let counter = (function() gives items.count()) as Counter
+	return counter()
+end 'closures'
+
+function frozenLent(items frozen with Names) returns Count
+	let w = try items.createIterator() otherwise panic("no element")
+	return try w.index() + items.count() otherwise 0
+end 'frozenLent'
+
+function main() returns ExitCode
+	cursors()
+	collections()
+	holders()
+	replaced()
+	let items = names(1)
+	print("view: {views(items)}, {items.count()}\n")
+	print("closure: {closures(items)}, {items.count()}\n")
+	let shared = freeze(names(2))
+	print("frozen: {frozenLent(shared)}, {shared.count()}\n")
+	return 0
+end 'main'
