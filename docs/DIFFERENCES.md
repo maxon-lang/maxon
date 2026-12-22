@@ -529,7 +529,7 @@
   has neither: `async` may start any function, and CPU work is spread over the processors by a
   parallel loop or a service; and a green thread's stack is fixed and never moves, so it has no size to read.
 - **An async call lends its coroutine what it passes, instead of sharing it** (see "Coroutines: async and await" in SUBSET.md): a place
-  at a `let` parameter is the coroutine's to read until the promise is awaited, so the caller may read it but not change
+  at a `let` parameter, an element or what a method lends among them, is the coroutine's to read until the promise is awaited, so the caller may read it but not change
   it, move it or pass it `mutates` meanwhile (`E3943`, minimaxon's), where maxon lets the caller write a `var` its
   coroutine reads, kept alive by reference counts. A tied
   promise is any whose call lent a place, not only mutable data, and it may not be assigned to a variable declared before

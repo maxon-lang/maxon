@@ -15,6 +15,11 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- An `async` call that passes a `let` parameter a view that a call lends (`async look(shelf.view())`) lends the coroutine
+  what the view comes from, the receiver or the argument that holds it, as well as what it borrows: changing it before the
+  await is `E3943`. Such a program compiled, and its coroutine read whatever view was there by the time it read.
+  Fix: change it after the await, or bind the view to a local first and pass the local.
+
 - On Windows, `Directory.list` returns an empty array for an empty drive root even when Windows supplies no dot
   entries. In 0.6.0 it threw `DirectoryListError.notFound` in that case.
   Fix: check `isEmpty()` on the returned array to detect an empty root.
@@ -25,6 +30,9 @@ release's version as its heading when the release is cut.
   literals (`[1, 2] if c else [300]` read `513`).
   Fix: give every value one written element type, as `Nums from [300]` does beside a variable made as
   `Nums from [1, 2]`.
+- A `try` that covers nothing that can fail is refused (`E3944`) in the value of a constant or of a static `let` too, and in a
+  raw value. 0.6.0 compiled `let Two = (try 5 mod 3 otherwise 8) as Tag`.
+  Fix: remove the `try` and its handler, as `maxon fix` does.
 - A service declares no message (an `export` or `public` instance method) named `stopped`, `notifyStopped`, `post`,
   `mostQueued` or `isStopRequested` (`E3973`). Each names a built-in method of every handle, which a call through a handle
   finds in place of the message; `isStopRequested()` is new, and says whether a service was asked to stop. 0.6.0 compiled
@@ -101,6 +109,15 @@ release's version as its heading when the release is cut.
   is proven to be one of the table's as any stored key is, and is `E3057` where the table is not known to have the element.
   0.6.0 compiled these programs, and an access by such a key read past the table.
   Fix: store the key that the table's `push` gave, or convert the number with `try t.items.check(n)`.
+- A table that a method of its owner lends is the owner's table: giving it to `exchange` or to a function that may replace it
+  (`exchange(t.table(), value: Nodes.create())`) is `E3057` where the owner holds keys of it elsewhere, as giving `t.nodes` is.
+  0.6.0 compiled these programs, and an access by such a key read past the new table.
+  Fix: replace the owner whole, with a value made from its parts.
+- An element read at an index that a `var` holds (`xs.get(i)`) is another element once `i` changes, also where the same
+  expression or a later part of its statement changes it (`let k = xs.get(i).nodes.push(next(i))`, `xs.get(i).n = next(i)`):
+  what was known of the element that the code read proves nothing of the one it names afterwards, and an access that rested on
+  it is `E3057`. 0.6.0 compiled these programs, and the access could read past the end.
+  Fix: change the index in a statement of its own, or check the access with `try`.
 - `Type from "text"` where the type's `init` takes a parameter of another type than `String` is `E3005`. 0.6.0 compiled
   these programs, and `init` was given the address of the text as its value.
   Fix: declare `static function init(value String) returns Self`, and make the value from the text there.

@@ -4306,7 +4306,9 @@ end 'loop'
 - The loop variable is a `let` that lends each element read-only: reassigning it, calling a `mutates` method on it
   or storing into a field of it is **E2013**. `for mutates x in xs` lends each element to change in place, and needs
   a source that is a `var`, a `mutates` parameter or a field of a mutable `self`.
-- The loop holds its source while the body runs, so a body that changes the collection itself is **E3186**.
+- The loop holds its source while the body runs where its iterator borrows the collection, as every library collection's
+  does, so a body that changes the collection itself is **E3186**. An iterator that holds only values of its own leaves the
+  collection free to change.
 - The type's own `createIterator()` or one that an extension of it adds makes the iterator.
 - Where `createIterator()` returns an iterator of its own (`returns Iter`, as every library collection's does), each loop
   obtains a fresh one, so a collection can be re-iterated and nested loops over one collection are safe.
@@ -5468,8 +5470,10 @@ run at once.
 **What the coroutine takes of its caller.** An async call lends, instead of copying:
 
 - a scalar is copied, and a value passed to a `consumes` parameter moves into the coroutine;
-- a place passed to a `let` parameter is lent to the coroutine to read until the promise is awaited. The caller may
-  read it meanwhile, but changing it, moving it or passing it `mutates` is **E3943**;
+- a place passed to a `let` parameter is lent to the coroutine to read until the promise is awaited: a variable or a
+  field, an element of a collection, or what a method lends. The caller may read it meanwhile, but changing what it lies
+  in (the collection, or the method's receiver), moving it or passing it `mutates` is **E3943**. An element of a value the
+  statement makes is no place to lend: bind the value to a local first;
 - a temporary passed to a `let` parameter, and a managed default the statement fills in for one, belong to the coroutine,
   which drops them when the function has returned, or at a cancel before it started;
 - an argument that holds a borrow, such as a view of an array, lends what it borrows, as a place is lent: the array's

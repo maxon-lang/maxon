@@ -354,9 +354,10 @@ function addPlaceBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.Nod
 end 'addPlaceBases'
 
 // lenders are the arguments that a call of a function returning a borrowed place may lend it from: each one it passes to a
-// let or a mutates parameter, the receiver among them, and for a place lent to be changed the receiver alone. Which one the place is in is the callee's to decide and is not
-// known at the call, so the place borrows all of them, as a let projection borrows its let arguments in Hylo. A scalar
-// argument lends nothing to a place that is not a scalar, as a position given to a slice of a String does not.
+// let or a mutates parameter, the receiver among them. A built-in's lend and a place lent to be changed lie in the receiver
+// alone. Otherwise which one the place is in is the callee's to decide and is not known at the call, so the place borrows all
+// of them, as a let projection borrows its let arguments in Hylo. A scalar argument lends nothing to a place that is not a
+// scalar.
 function lenders(o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns ast.NodeIDList
 	let info = ownCall(o, node: call)
 	return lendersOf(o, p: p, ms: ms, info: info, receiver: ast.callReceiver(ms.tree(), e: call, kind: info.kind), result: ownType(o, node: call))
@@ -367,9 +368,9 @@ end 'lenders'
 function lendersOf(o Ownership, p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo, receiver ast.NodeID, result ast.TypeID) returns ast.NodeIDList
 	let resultLends = ast.lendsPlace(ms.types, reads: p.types, t: result)
 	var out = ast.NodeIDList.create(0)
-	if ast.lendsToChange(info.result, selfConv: info.selfConv) or (info.kind != ast.CallKind.callBound and ast.lendsByAddress(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn)) 'inSelf'
-		// A place lent to be changed, or one that lies in self, lies in the receiver alone (requireLentByParameters,
-		// check.lendsInSelf).
+	if ast.lendsToChange(info.result, selfConv: info.selfConv) or info.intrinsic != ast.Intrinsic.intrNone or (info.kind != ast.CallKind.callBound and ast.lendsByAddress(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn)) 'inSelf'
+		// A built-in that lends is a row with 'lends'. A place lent to be changed, or one that lies in self, lies in the receiver
+		// (requireLentByParameters, check.lendsInSelf).
 		out.push(receiver)
 		return out
 	end 'inSelf'
@@ -389,12 +390,17 @@ function mayLend(o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast
 	return not resultLends or ast.lendsPlace(ms.types, reads: p.types, t: ownType(o, node: arg))
 end 'mayLend'
 
-// standsForBorrows is whether lender, which a call lends its result of the type result from, stands for what it borrows: a managed result
-// lent from a value that is not managed, a view, lies in what the view borrows, since the view's own words hold no managed
-// value.
-function standsForBorrows(o Ownership, p ast.Project, ms ast.ModuleState, result ast.TypeID, lender ast.NodeID) returns bool
-	return ast.isManagedType(ms.types, reads: p.types, t: result) and not ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: lender))
+// standsForBorrows is whether lender, which a call lends its result of the type result from, stands for what it borrows: a
+// view, whose own words hold none of an element it lends, of any type, so the element lies in what the view borrows. A view
+// that the call lends may be the lender's own words, which lie in the lender.
+function standsForBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, result ast.TypeID, lender ast.NodeID) returns bool
+	return not isUnmanagedView(o, p: p, ms: ms, t: result) and isUnmanagedView(o, p: p, ms: ms, t: ownType(o, node: lender))
 end 'standsForBorrows'
+
+// isUnmanagedView is whether a value of type t holds a borrow and owns nothing, as a view does.
+function isUnmanagedView(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	return not ast.isManagedType(ms.types, reads: p.types, t: t) and holdsBorrowOf(o, p: p, ms: ms, t: t)
+end 'isUnmanagedView'
 
 // addBorrowedPaths adds the places that e, a value that holds a borrow, holds: each local it borrows, and each whose borrows
 // it carries.

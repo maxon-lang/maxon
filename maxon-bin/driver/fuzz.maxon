@@ -465,6 +465,7 @@ function compareNative(shared SharedRuntime, source String, outcome GeneratedRun
 	scratch.registered(shared.scratches, path: exe)
 	var options = testOptions(shared.blankOptions())
 	options.stagesInLibrary = true
+	options.verifyIr = shared.verifiesIr
 	var errs = diag.ErrorList.create(0)
 	_ = compileSourceWith(shared, path: generatedPath, text: source, output: exe, options: options, errs: errs)
 	diag.sortErrors(errs)
@@ -670,11 +671,21 @@ function fixedProgram(source String, libraries FixLibraries, only Option with di
 	return outcome.fileAt(0).text.clone()
 end 'fixedProgram'
 
+// nativeBase is the options that every compile to native code of a run starts from. It verifies the IR (--verify-ir), since
+// a program may run right while its IR breaks a rule that a pass of the optimizer trusts, which no run of it shows.
+function nativeBase(options FuzzOptions) returns Options
+	var base = options.base.blank()
+	base.verifyIr = true
+	return base
+end 'nativeBase'
+
 // nativeRuntime is the runtime that executables of generated programs link with, which only a run with --native makes, since
 // checking and compiling it is what no other run needs. With --sanitize it is the runtime of the sanitized build, as the corpus's.
 function nativeRuntime(options FuzzOptions) returns SharedRuntime
 	if not options.native then return SharedRuntime.none(options.base.scratches)
-	return runtimeSwitched(CorpusOptions.new(options.base.blank()), cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: options.sanitizes)
+	var corpus = CorpusOptions.new(nativeBase(options))
+	corpus.verifiesIr = corpus.base.verifyIr
+	return runtimeSwitched(corpus, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: options.sanitizes)
 end 'nativeRuntime'
 
 // JudgedProgram is the program of a seed as a run judges it: the source the checker took, and what

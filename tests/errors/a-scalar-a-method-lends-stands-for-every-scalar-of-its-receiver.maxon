@@ -1,0 +1,67 @@
+// Which scalar place a method lends to be changed lies in its body, so it stands for every scalar place of its receiver: a
+// scalar read out of the receiver beside it overlaps it. A copy and a local go beside it, a scalar goes beside an array that
+// the receiver lends, and two fields named by their paths are two places.
+// expect-error: E3186 at 48:22
+// expect-error: E3186 at 49:23
+// expect-error: E3186 at 50:25
+// expect-error: E3186 at 51:25
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+type Shelf
+	var word as Tag
+	var cells as Tags
+	var beside as Tag
+	var other as Count
+
+	static function make() returns Self
+		return Self{word: 1, cells: [1, 2, 3], beside: 77, other: 5}
+	end 'make'
+
+	function lent(mutates self) returns borrowed Tag
+		return self.word
+	end 'lent'
+
+	function outer(mutates self) returns borrowed Tag
+		return self.lent()
+	end 'outer'
+
+	function element(mutates self) returns borrowed Tag
+		return try self.cells.get(1) otherwise panic("cell")
+	end 'element'
+
+	function all(mutates self) returns borrowed Tags
+		return self.cells
+	end 'all'
+end 'Shelf'
+
+function both(mutates x Tag, y Tag)
+	x = y
+end 'both'
+
+function counted(mutates x Tag, y Count)
+	x = 3 if y > 2 else 4
+end 'counted'
+
+function refused(mutates s Shelf)
+	both(s.lent(), y: s.beside)
+	both(s.outer(), y: s.beside)
+	both(s.element(), y: s.beside)
+	counted(s.lent(), y: s.other)
+end 'refused'
+
+function pushed(mutates x Tags, y Tag)
+	x.push(y)
+end 'pushed'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	both(s.lent(), y: s.beside.clone())
+	let beside = s.beside
+	both(s.element(), y: beside)
+	pushed(s.all(), y: s.beside)
+	both(s.word, y: s.beside)
+	refused(s)
+	return 0
+end 'main'

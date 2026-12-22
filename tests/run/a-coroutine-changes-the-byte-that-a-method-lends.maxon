@@ -1,0 +1,155 @@
+// A coroutine given a place of a byte-sized type that a method lends writes its byte, a field's or one of a packed array's,
+// however long it is suspended, whatever its function takes besides and gives, also where it throws, and in an instance of a
+// generic function that gives its type parameter such a type. One cancelled before it starts writes nothing.
+// unsupported-targets: wasm32-wasi
+typealias Spot = int(0 to 200)
+
+typealias Spots = Array with Spot
+
+typealias Sum = int(0 to 1000000)
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+enum Refusal implements Error
+	late
+end 'Refusal'
+
+type Shelf
+	export var cells as Spots
+	export var spot as Spot
+	export var color as Color
+
+	static function make() returns Self
+		return Self{cells: [1, 2, 3], spot: 2, color: Color.red}
+	end 'make'
+
+	function second() returns borrowed Spot
+		return try self.cells.get(1) otherwise panic("no cell")
+	end 'second'
+
+	function chained() returns borrowed Spot
+		return self.second()
+	end 'chained'
+
+	function theSpot(mutates self) returns borrowed Spot throws Refusal
+		if self.cells.isEmpty() then throw Refusal.late
+		return self.spot
+	end 'theSpot'
+
+	function theColor() returns borrowed Color
+		return self.color
+	end 'theColor'
+
+	function text() returns String
+		return "{self.cells.get(0)} {self.cells.get(1)} {self.cells.get(2)} {self.spot} {self.color == Color.blue}" if self.cells.count() == 3 else "no cells"
+	end 'text'
+end 'Shelf'
+
+type Pair
+	export let a as Sum
+	export let b as Sum
+
+	static function of(a Sum, b Sum) returns Self
+		return Self{a: a, b: b}
+	end 'of'
+end 'Pair'
+
+type Box uses T where T implements Droppable
+	export var held as T
+
+	static function of(consumes held T) returns Self
+		return Self{held: held}
+	end 'of'
+
+	function inside() returns borrowed T
+		return self.held
+	end 'inside'
+end 'Box'
+
+function raise(mutates x Spot)
+	x = 101
+	sleep(1)
+	x = 102
+end 'raise'
+
+function paint(mutates x Color)
+	x = Color.blue
+end 'paint'
+
+function named(mutates x Spot, mutates c Color, consumes name String, note String) returns String
+	sleep(1)
+	x = 50
+	c = Color.green
+	return "{name}, {note}"
+end 'named'
+
+function paired(mutates x Spot, by Sum) returns Pair
+	x = 60
+	return Pair.of(by, b: 8)
+end 'paired'
+
+function refused(mutates x Spot) returns String throws Refusal
+	x = 70
+	sleep(1)
+	throw Refusal.late
+end 'refused'
+
+function put(mutates x T, consumes y T) uses T where T implements Droppable
+	sleep(1)
+	x = y
+end 'put'
+
+function later(mutates b Box with T, consumes y T) uses T where T implements Droppable
+	let q = async put(b.inside(), y: y)
+	await q
+end 'later'
+
+typealias SpotBox = Box with Spot
+
+typealias SumBox = Box with Sum
+
+typealias TextBox = Box with String
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	let element = async raise(s.chained())
+	await element
+	let field = async raise(try s.theSpot() otherwise panic("no spot"))
+	await field
+	let color = async paint(s.theColor())
+	await color
+	print("{s.text()}\n")
+	var other = Shelf.make()
+	let greeting = async named(s.second(), c: other.theColor(), name: "a name that is held on the heap", note: "a note {other.spot} made for the call")
+	print("{await greeting}\n")
+	let pair = async paired(s.second(), by: 7)
+	let given = await pair
+	print("{given.a} {given.b} {s.text()} {other.color == Color.green}\n")
+	let thrown = async refused(s.second())
+	print("{try await thrown otherwise "refused"} {s.text()}\n")
+	let unstarted = async raise(s.second())
+	unstarted.cancel()
+	let started = async raise(s.second())
+	sleep(0)
+	started.cancel()
+	print("{s.text()}\n")
+	var spot = SpotBox.of(1)
+	later(spot, y: 3)
+	var sum = SumBox.of(1)
+	later(sum, y: 100000)
+	var text = TextBox.of("one")
+	later(text, y: "another that is held on the heap")
+	print("{spot.held} {sum.held} {text.held}\n")
+	return 0
+end 'main'
+
+//> 1 102 3 102 true
+//> a name that is held on the heap, a note 2 made for the call
+//> 7 8 1 60 3 102 true true
+//> refused 1 70 3 102 true
+//> 1 102 3 102 true
+//> 3 100000 another that is held on the heap

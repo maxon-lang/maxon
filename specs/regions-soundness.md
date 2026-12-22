@@ -5424,8 +5424,8 @@ end 'main'
 error E3901: <fragment>:48:27: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 
-<!-- test: error.a-borrowed-method-result-is-not-given-to-an-async-call -->
-An `async` call is not given what a method of a field returns `borrowed`, although its promise answers a count (E3901).
+<!-- test: a-borrowed-method-result-is-lent-to-an-async-call -->
+An `async` call lends its coroutine what a method of a field returns `borrowed`, until its promise is awaited.
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5463,8 +5463,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3901: <fragment>:32:42: 'inner' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'bytes'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+```exitcode
+0
+```
+```stdout
+1
 ```
 
 <!-- test: error.a-borrowed-method-result-is-not-joined-with-fresh-data -->

@@ -1,0 +1,203 @@
+// A lent place given to a 'let' parameter of an async call holds what it lies in until the await: a change of that is E3943,
+// and what a statement makes and drops is no place to lend, so the coroutine would take it, which E3901 refuses.
+// unsupported-targets: wasm32-wasi
+// expect-error: E3943 at 94:2
+// expect-error: E3943 at 100:4
+// expect-error: E3943 at 106:2
+// expect-error: E3943 at 112:2
+// expect-error: E3943 at 118:2
+// expect-error: E3943 at 126:2
+// expect-error: E3943 at 132:2
+// expect-error: E3943 at 138:21
+// expect-error: E3943 at 145:2
+// expect-error: E3186 at 152:2
+// expect-error: E3943 at 152:2
+// expect-error: E3943 at 158:2
+// expect-error: E3943 at 164:2
+// expect-error: E3900 at 169:38
+// expect-error: E3901 at 174:42
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+typealias Lists = Array with Tags
+
+typealias Names = Array with String
+
+type Shelf
+	export var word as Tags
+	export var view as ArrayView with Tag
+
+	static function make(view ArrayView with Tag) returns Self
+		return Self{word: [1, 2, 3], view: view}
+	end 'make'
+
+	function lent() returns borrowed Tags
+		return self.word
+	end 'lent'
+
+	function seen() returns borrowed ArrayView with Tag
+		return self.view
+	end 'seen'
+
+	function grow(mutates self)
+		self.word.push(4)
+	end 'grow'
+end 'Shelf'
+
+interface Lends
+	function lent() returns borrowed Tags
+	function grow(mutates self)
+end 'Lends'
+
+extension Shelf implements Lends
+end 'Shelf'
+
+type Box implements Lends
+	var word as Tags
+
+	static function new() returns Self
+		return Self{word: [1]}
+	end 'new'
+
+	function lent() returns borrowed Tags
+		return self.word
+	end 'lent'
+
+	function grow(mutates self)
+		self.word.push(4)
+	end 'grow'
+end 'Box'
+
+function itself(x ArrayView with Tag) returns borrowed ArrayView with Tag
+	return x
+end 'itself'
+
+function look(x Tags)
+	print("{x.count()}\n")
+end 'look'
+
+function seen(x ArrayView with Tag)
+	print("{x.count()}\n")
+end 'seen'
+
+function text(x String)
+	print("{x}\n")
+end 'text'
+
+function fill(mutates x Lists)
+	x.push([9])
+end 'fill'
+
+function replaced(mutates s Shelf, other ArrayView with Tag)
+	let q = async look(s.lent())
+	s = Shelf.make(other)
+	await q
+end 'replaced'
+
+function pushed(mutates s Shelf)
+	let q = async look(s.lent())
+	s.word.push(4)
+	await q
+end 'pushed'
+
+function changed(mutates s Shelf)
+	let q = async look(s.lent())
+	s.grow()
+	await q
+end 'changed'
+
+function throughABound(mutates s T) uses T where T implements Lends
+	let q = async look(s.lent())
+	s.grow()
+	await q
+end 'throughABound'
+
+function throughAValue(mutates s Lends)
+	let q = async look(s.lent())
+	s.grow()
+	await q
+end 'throughAValue'
+
+function element()
+	var all = Lists.create(0)
+	all.push([1])
+	let q = async look(all.get(0))
+	all.push([2])
+	await q
+end 'element'
+
+function cleared(mutates all Lists, at Count)
+	let q = async look(try all.get(at) otherwise panic("list"))
+	all.clear()
+	await q
+end 'cleared'
+
+function filled(mutates all Lists, at Count)
+	let q = async look(try all.get(at) otherwise panic("list"))
+	let r = async fill(all)
+	await q
+	await r
+end 'filled'
+
+function fallback(all Lists, mutates other Tags, at Count)
+	let q = async look(try all.get(at) otherwise other)
+	other.push(1)
+	await q
+end 'fallback'
+
+function viewed(mutates names Names)
+	let w = try names.slice(0, endIndex: names.count()) otherwise panic("slice")
+	let q = async text(try w.get(0) otherwise panic("name"))
+	names.push("late")
+	await q
+end 'viewed'
+
+function lentView(mutates s Shelf, other ArrayView with Tag)
+	let q = async seen(s.seen())
+	s = Shelf.make(other)
+	await q
+end 'lentView'
+
+function viewItself(mutates v ArrayView with Tag, other ArrayView with Tag)
+	let q = async seen(itself(v))
+	v = other
+	await q
+end 'viewItself'
+
+function temporary(view ArrayView with Tag)
+	let q = async look(Shelf.make(view).lent())
+	await q
+end 'temporary'
+
+function temporaryElement(at Count)
+	let q = async look(try ([[1]] as Lists).get(at) otherwise panic("list"))
+	await q
+end 'temporaryElement'
+
+function main() returns ExitCode
+	let a = [1, 2, 3] as Tags
+	var v = try a.slice(0, endIndex: 3) otherwise panic("slice")
+	var s = Shelf.make(v)
+	replaced(s, other: v)
+	pushed(s)
+	changed(s)
+	var box = Box.new()
+	throughABound(box)
+	var boxed = Box.new() as Lends
+	throughAValue(boxed)
+	element()
+	var all = Lists.create(0)
+	cleared(all, at: 0)
+	filled(all, at: 0)
+	var other = [1] as Tags
+	fallback(all, other: other, at: 0)
+	var names = ["n"] as Names
+	viewed(names)
+	lentView(s, other: v)
+	let w = try a.slice(0, endIndex: 1) otherwise panic("slice")
+	viewItself(v, other: w)
+	temporary(v)
+	temporaryElement(0)
+	return 0
+end 'main'

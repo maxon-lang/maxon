@@ -3,9 +3,9 @@
 // must carry a code that case expects; a refusal of a case that breaks nothing through a door the check claims to judge
 // precisely is false. The program then runs with every refused case written with the fix its codes name, which the checker must
 // accept whole and which must end clean under the interpreter and, with --native, as an executable with the same output and exit
-// code. A case the checker accepted that breaks the rule is a hole, which fails the run whatever the oracle says; each hole runs
-// alone, every other case calmed, and the interpreter must report one of the violations the case expects (Miri's role as the
-// oracle of the borrow rules: the verdict on a hole is never the checker's own).
+// code. A case the checker accepted that the rule refuses fails the run. One that breaks the rule is a hole, which fails it
+// whatever the oracle says; each hole runs alone, every other case calmed, and the interpreter must report one of the
+// violations the case expects (Miri's role as the oracle of the borrow rules: the verdict on a hole is never the checker's own).
 
 // ownershipGenerated is the program of a seed of the ownership generator as a run's generator gives one.
 function ownershipGenerated(seed Count, library String) returns fuzz.GeneratedProgram
@@ -88,6 +88,16 @@ function holeFault(options FuzzOptions, seed Count, library String, program fuzz
 	return text
 end 'holeFault'
 
+// faultLenient fails the run for the cases that the rule refuses, that break nothing and that the checker accepted: the rule
+// refuses each whatever its run does, so the checker or the case is wrong.
+function faultLenient(cases fuzz.OwnershipCases, refused project.CountList, mutates faults ast.StringList)
+	var lenient = project.CountList.create(0)
+	for unit in cases 'cases'
+		if unit.refused() and not unit.breaks() and not refused.contains(unit.unitNumber()) then lenient.push(unit.unitNumber())
+	end 'cases'
+	if lenient.count() > 0 then faults.push("the checker accepted cases that the rule refuses, which break nothing:{unitsText(cases, numbers: lenient)}")
+end 'faultLenient'
+
 // calmedOwnershipFault is why the program of the seed with every refused case and every hole calmed fails the run, or none:
 // the check must accept it, it must end clean under the interpreter and, with --native, as an executable.
 function calmedOwnershipFault(options FuzzOptions, seed Count, library String, calmed project.CountList, shared SharedRuntime, mutates tally FuzzTally) returns Option with String throws ast.OutputRefusal
@@ -104,13 +114,43 @@ function calmedOwnershipFault(options FuzzOptions, seed Count, library String, c
 	return Option.none
 end 'calmedOwnershipFault'
 
+// roundVerdict is what the errors of the check of the seed's program, the cases numbered in calmed written with their fix,
+// say of the others.
+function roundVerdict(options FuzzOptions, seed Count, library String, calmed project.CountList) returns UnitVerdict
+	let program = fuzz.generateOwnership(seed, library: library, calmed: calmed)
+	var asWritten = fuzz.OwnershipCases.create(0)
+	for unit in program.cases 'cases'
+		if not unit.calmed() then asWritten.push(unit.clone())
+	end 'cases'
+	return errorVerdict(checkedUnrun(options, source: program.source), units: asWritten)
+end 'roundVerdict'
+
+// ownershipRefusals is what the check made of the cases of a program: in one check, or in two where some case is refused late
+// and another at once, the latter's error keeping the check from reporting the former's.
+function ownershipRefusals(options FuzzOptions, seed Count, library String, program fuzz.OwnershipProgram, mutates tally UnitTally) returns UnitVerdict
+	var late = project.CountList.create(0)
+	var atOnce = project.CountList.create(0)
+	for unit in program.cases 'cases'
+		if unit.refusedLate() 'late'
+			late.push(unit.unitNumber())
+		end 'late' else if unit.refused() 'now'
+			atOnce.push(unit.unitNumber())
+		end 'now'
+	end 'cases'
+	if late.count() == 0 or atOnce.count() == 0 then return checkedVerdict(options, source: program.source, units: program.cases, tally: tally)
+	var verdict = roundVerdict(options, seed: seed, library: library, calmed: late)
+	verdict.join(roundVerdict(options, seed: seed, library: library, calmed: atOnce))
+	return truthVerdict(verdict, units: program.cases, tally: tally)
+end 'ownershipRefusals'
+
 // ownershipFault is why the program of a seed fails the run, or none, each of its cases judged by its truth. With holes, the
 // program with only the refused cases calmed is checked too, so that a hole that a calmed case moves is told apart from one that
 // the checker misses.
 function ownershipFault(options FuzzOptions, seed Count, library String, program fuzz.OwnershipProgram, shared SharedRuntime, mutates tally FuzzTally) returns Option with String throws ast.OutputRefusal
-	var verdict = checkedVerdict(options, source: program.source, units: program.cases, tally: tally.judged)
+	var verdict = ownershipRefusals(options, seed: seed, library: library, program: program, tally: tally.judged)
 	if not verdict.explained then return joinedFaults(verdict.faults)
 	let refused = verdict.refused.clone()
+	faultLenient(program.cases, refused: refused, faults: verdict.faults)
 	let holes = holesOf(program.cases, refused: refused)
 	if holes.count() > 0 'holes'
 		verdict.faults.push(try holeFault(options, seed: seed, library: library, program: program, holes: holes, shared: shared))

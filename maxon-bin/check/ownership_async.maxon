@@ -6,7 +6,8 @@
 // - a temporary or a managed default at a let parameter moves in too, as Go's go statement keeps its arguments: the
 //   coroutine drops it once its function returns (ast.Typing.asyncOwned);
 // - a place passed to a let parameter is lent to be read: until the await the caller may read it but not change it,
-//   move it or pass it mutates; so is each local that an argument holding a borrow, a view, borrows;
+//   move it or pass it mutates; a borrowed result or an element is a place, which lends what it lies in, and so is each
+//   local that an argument holding a borrow, a view, borrows;
 // - a local variable or a mutates parameter passed to a mutates parameter is lent to be changed: until the await the
 //   caller may not use it.
 //
@@ -154,10 +155,13 @@ end 'ownedLets'
 
 // movesIntoCoroutine is whether the value arg is a temporary the coroutine of an async call owns: a managed value that is no
 // place, no promise, which a let parameter refuses (lendToRead), and no string literal, which is in the executable for good.
+// A borrowed result or an element is a place, unless it lies in a value that the statement drops: the coroutine cannot own
+// it either, so it moves in, which refuses it.
 function movesIntoCoroutine(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID) returns bool
 	let t = ownType(o, node: arg)
 	if not ast.isManagedType(ms.types, reads: p.types, t: t) or ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) then return false
 	if isPlainLiteral(ms.tree(), e: arg) then return false
+	if projectionOf(o, ms: ms, e: arg) != 0 then return temporaryIn(o, p: p, ms: ms, e: arg, fallback: false).isSome()
 	return not pathOf(o, p: p, ms: ms, e: arg).isPlace()
 end 'movesIntoCoroutine'
 
@@ -192,11 +196,8 @@ function lendBorrowed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	end 'untracked'
 	var out = lendToReadEach(o, p: p, ms: ms, locals: b.roots, site: site, argSite: argSite, s: s)
 	out = lendToReadEach(o, p: p, ms: ms, locals: b.inherits, site: site, argSite: argSite, s: out)
-	// A view is the address of its words, so the coroutine reads the place that holds them; lendToRead lends a managed one.
-	let path = pathOf(o, p: p, ms: ms, e: arg)
-	if path.isPlace() and not ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: arg)) 'place'
-		out = lend(o, p: p, ms: ms, root: path.root, exclusive: false, site: site, argSite: argSite, s: out)
-	end 'place'
+	// A view is the address of its words, so the coroutine reads the places that hold them; lendToRead lends a managed one.
+	if not ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: arg)) then out = lendPlacesToRead(o, p: p, ms: ms, arg: arg, site: site, argSite: argSite, s: out)
 	return out
 end 'lendBorrowed'
 
@@ -213,6 +214,16 @@ function refuseSetsArgument(mutates o Ownership, p ast.Project, site diag.U32, n
 	return s
 end 'refuseSetsArgument'
 
+// lendPlacesToRead lends the coroutine, to read, each place that arg lies in: the place it names, or what a borrowed
+// result or an element may be lent from.
+function lendPlacesToRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, site diag.U32, argSite diag.U32, consumes s OwnState) returns OwnState
+	var out = s
+	for path in lentPaths(o, p: p, ms: ms, e: arg) 'places'
+		out = lend(o, p: p, ms: ms, root: path.root, exclusive: false, site: site, argSite: argSite, s: out)
+	end 'places'
+	return out
+end 'lendPlacesToRead'
+
 // lendToRead lends a place passed to a let parameter to be read; a scalar is a copy, a string literal is in the executable
 // for good, a view is lent through what it borrows (lendBorrowed), and a temporary is the coroutine's (ownedLets), which
 // passes it to a consumes parameter.
@@ -223,9 +234,8 @@ function lendToRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		fail(o, p: p, site: argSite, code: diag.errPromiseBorrowed, msg: "this argument is a promise, and the parameter '{name}' only reads it, while a promise has one owner that awaits it: pass it to a parameter that takes it ('consumes'), or await it and pass the result")
 		return s
 	end 'promise'
-	let path = pathOf(o, p: p, ms: ms, e: arg)
-	if not path.isPlace() then panic("check: a temporary at a let parameter of an async call that its coroutine does not own")
-	return lend(o, p: p, ms: ms, root: path.root, exclusive: false, site: site, argSite: argSite, s: s)
+	if projectionOf(o, ms: ms, e: arg) == 0 and not pathOf(o, p: p, ms: ms, e: arg).isPlace() then panic("check: a temporary at a let parameter of an async call that its coroutine does not own")
+	return lendPlacesToRead(o, p: p, ms: ms, arg: arg, site: site, argSite: argSite, s: s)
 end 'lendToRead'
 
 // hasInterpolation is whether a string literal has a part that is an expression, which makes it a new string.

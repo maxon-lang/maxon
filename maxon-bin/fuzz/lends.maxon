@@ -1,0 +1,1772 @@
+// The cases of the ownership generator (ownership.maxon) that lend a place through a method that returns it borrowed, and use
+// or change it. Each is composed: a draw picks what is lent (LentWord), where it lies (LentPlace), how the caller reaches the
+// method (LentReach) and how the method lends it (its receiver, a conversion, a throw), and the door picks a use of the lend
+// and a conflict with it. A LentDraw is settled for its door before it is written, so that what does not go together becomes
+// what does, and each part of a case is written by one function that knows nothing of the others. What a lend wrote is read
+// back from where it lies, so a wrong native write shows against the interpreter's.
+
+// LentWord is the kind of value a method lends, or that the array it lends holds.
+enum LentWord
+	text
+	pair
+	tag
+	level
+	spot
+	real
+	flag
+	hue
+	// position is an index of an array, and nodes a table, which the proven door alone lends.
+	position
+	nodes
+end 'LentWord'
+
+// LentPlace is where in its receiver the place a method lends lies.
+enum LentPlace
+	field
+	part
+	tuplePart
+	element
+	first
+	last
+	cursor
+	view
+end 'LentPlace'
+
+// LentReach is how a caller reaches a method that lends.
+enum LentReach
+	direct
+	declared
+	extended
+	bound
+	interfaceValue
+	generic
+	genericChain
+	innerFirst
+	outerFirst
+	rackAfter
+	rackBefore
+	boundRack
+end 'LentReach'
+
+// LentChange is what changes a place that is lent, or the value it lies in.
+enum LentChange
+	whole
+	method
+	assigned
+	lent
+	helper
+	beside
+end 'LentChange'
+
+// lentFormChoices is the range of a draw that picks a form of a use: a multiple of how many forms, or pairs of forms, each
+// door has.
+let lentFormChoices = 13860 as Count
+
+// lentWriteForms is how many forms a write through a lend has, of which the first wholeWriteForms replace what the place held.
+let lentWriteForms = 5 as Count
+
+let wholeWriteForms = 3 as Count
+
+// lentOneIn is the share of the draws that lend an array, or whose receiver may only be read, as 1 in this many.
+let lentOneIn = 4 as Count
+
+// madeValue, changedValue and laterValue number the values that a receiver is made with, that a change puts in its place, and
+// that another receiver or a second change does. A receiver of three elements takes the two numbers after its own too.
+let madeValue = 1 as Count
+
+let changedValue = 4 as Count
+
+let laterValue = 8 as Count
+
+// besideValue is what the field beside the lent place holds.
+let besideValue = 77 as Count
+
+// middleIndex is the element that a method lends by index, of the lentCells that an array is made with.
+let middleIndex = 1 as Count
+
+let lentCells = 3 as Count
+
+// LentDraw is what the generator chose for the lender of a case and for the use of what it lends.
+type LentDraw
+	var word as LentWord
+	// listed is whether the method lends an array of the word, and deep whether that array is of arrays of it.
+	var listed as bool
+	var deep as bool
+	var place as LentPlace
+	var reach as LentReach
+	// converts is 0 where the method lends the place as its own type, and else which of the word's other types it declares.
+	var converts as Count
+	// late is whether the outer of two chained methods converts, and not the inner.
+	var late as bool
+	// mutating is whether the method's receiver is 'mutates self'.
+	var mutating as bool
+	var throwing as bool
+	// fixed is whether the caller may only read the receiver.
+	var fixed as bool
+	// inner is whether the use is in a function that is given the receiver.
+	var inner as bool
+	var change as LentChange
+	var form as Count
+	var write as Count
+
+	static function draw(mutates rng Rand) returns LentDraw
+		let words = [LentWord.text, LentWord.pair, LentWord.tag, LentWord.level, LentWord.spot, LentWord.real, LentWord.flag, LentWord.hue]
+		let word = try words.get(rng.pick(words.count())) otherwise panic("fuzz: a draw past the lent words")
+		let listed = rng.pick(lentOneIn) == 0
+		let places = LentPlace.allCases
+		let place = try places.get(rng.pick(places.count())) otherwise panic("fuzz: a draw past the lent places")
+		let reaches = LentReach.allCases
+		let reach = try reaches.get(rng.pick(reaches.count())) otherwise panic("fuzz: a draw past the reaches")
+		let converts = rng.pick(convertedTypes + 1)
+		let late = rng.chance(halfTheTime)
+		let mutating = rng.chance(halfTheTime)
+		let throwing = rng.chance(halfTheTime)
+		let fixed = rng.pick(lentOneIn) == 0
+		let inner = rng.chance(halfTheTime)
+		let changes = LentChange.allCases
+		let change = try changes.get(rng.pick(changes.count())) otherwise panic("fuzz: a draw past the changes")
+		let form = rng.pick(lentFormChoices)
+		return LentDraw{word: word, listed: listed, deep: false, place: place, reach: reach, converts: converts, late: late, mutating: mutating, throwing: throwing, fixed: fixed, inner: inner, change: change, form: form, write: rng.pick(lentWriteForms)}
+	end 'draw'
+
+	// formOf is which of count forms of its use a door writes.
+	function formOf(count Count) returns Count
+		return try form mod count otherwise panic("fuzz: a door of no forms")
+	end 'formOf'
+
+	// formAfter is which of count forms a second choice of the door writes, the first having taken one of first.
+	function formAfter(first Count, count Count) returns Count
+		let rest = try form / first otherwise panic("fuzz: a door of no forms")
+		return try rest mod count otherwise panic("fuzz: a door of no second forms")
+	end 'formAfter'
+
+	// racked is whether the receiver holds the value that owns the place, which lends through that value's method.
+	function racked() returns bool
+		return reach == LentReach.rackAfter or reach == LentReach.rackBefore or reach == LentReach.boundRack
+	end 'racked'
+
+	// chained is whether the method the caller names lends what another one does.
+	function chained() returns bool
+		return self.racked() or reach == LentReach.genericChain or reach == LentReach.innerFirst or reach == LentReach.outerFirst
+	end 'chained'
+
+	// genericShelf is whether the type that owns the place takes its type as a parameter.
+	function genericShelf() returns bool
+		return reach == LentReach.generic or reach == LentReach.genericChain
+	end 'genericShelf'
+
+	// abstract is whether the caller names the receiver by an interface and not by its type.
+	function abstract() returns bool
+		return reach == LentReach.bound or reach == LentReach.interfaceValue
+	end 'abstract'
+
+	// managed is whether what is lent is held where it lies, and not copied out as a scalar is.
+	function managed() returns bool
+		return listed or managedWord(word)
+	end 'managed'
+
+	function ofCells() returns bool
+		return place == LentPlace.element or place == LentPlace.first or place == LentPlace.last or place == LentPlace.cursor
+	end 'ofCells'
+
+	// boxed is whether the caller holds the receiver as an interface value, so that it names no field of it.
+	function boxed() returns bool
+		return reach == LentReach.interfaceValue and not fixed
+	end 'boxed'
+
+	// writable is whether the caller may change the place through the lend: the receiver may change, and the method lends the
+	// place itself, as its own type. A requirement whose receiver is 'let' lends only to be read, whoever calls it, and so
+	// does a method with such a receiver whose result is a String, a view of its bytes: a generic type's is its parameter,
+	// at every instance.
+	function writable() returns bool
+		if fixed or converts > 0 or place == LentPlace.view then return false
+		if mutating then return true
+		return not self.abstract() and reach != LentReach.boundRack and (listed or word != LentWord.text or self.genericShelf())
+	end 'writable'
+
+	// settle makes the draw one that a method can be written for.
+	function settle(mutates self)
+		if listed or not convertible(word) then converts = 0
+		if fixed or place == LentPlace.cursor or place == LentPlace.view then mutating = false
+		if place == LentPlace.view and (self.abstract() or self.racked() or self.genericShelf()) then reach = LentReach.extended
+		if mutating or self.genericShelf() then converts = 0
+		// The requirement that a rack's bound names declares the type its owner lends, and only an iterator's lends a cursor.
+		if reach == LentReach.boundRack 'bounded'
+			late = false
+			if place == LentPlace.cursor then place = LentPlace.element
+		end 'bounded'
+		if self.racked() and place == LentPlace.part then place = LentPlace.field
+		if not self.ofCells() or place == LentPlace.cursor then throwing = false
+		if self.abstract() then change = LentChange.method
+		if change == LentChange.lent and not self.writable() then change = LentChange.method
+	end 'settle'
+
+	// settleOwned is settle for a use that names the receiver's type or its fields.
+	function settleOwned(mutates self)
+		if self.abstract() then reach = LentReach.extended
+		self.settle()
+	end 'settleOwned'
+
+	// settleWritable makes the draw one whose lend the caller may change the place through.
+	function settleWritable(mutates self)
+		fixed = false
+		converts = 0
+		let read = word == LentWord.text and not listed
+		if place == LentPlace.view or (place == LentPlace.cursor and (self.abstract() or read)) then place = LentPlace.element
+		self.settle()
+		if not self.writable() then mutating = true
+	end 'settleWritable'
+end 'LentDraw'
+
+// convertedTypes is how many other types a method may declare a place of a word as, where the word has any.
+let convertedTypes = 2 as Count
+
+function convertible(word LentWord) returns bool
+	return word == LentWord.tag or word == LentWord.level or word == LentWord.spot
+end 'convertible'
+
+function managedWord(word LentWord) returns bool
+	return word == LentWord.text or word == LentWord.pair or word == LentWord.nodes
+end 'managedWord'
+
+// Lending is a case's lender: its draw, and the number that names what the case declares.
+type Lending
+	var d as LentDraw
+	var number as Count
+
+	static function make(d LentDraw, number Count) returns Lending
+		return Lending{d: d.clone(), number: number}
+	end 'make'
+
+	// named is the name of a type of the case, and helper that of a function of it.
+	function named(what String) returns String
+		return "{what}{number}"
+	end 'named'
+
+	function helper(what String) returns String
+		return "{caseFunction(number)}{what}"
+	end 'helper'
+
+	// rootType is the type of the receiver that the case makes.
+	function rootType() returns String
+		if d.reach == LentReach.boundRack then return self.named("RackOf")
+		if d.racked() then return self.named("Rack")
+		return self.named("Shelf")
+	end 'rootType'
+
+	// placeType is the type of the place, and givenType the one the method declares.
+	function placeType() returns String
+		if d.deep then return self.named("Grid")
+		if d.listed then return self.named("List")
+		return wordType(d.word)
+	end 'placeType'
+
+	// rowType is the type of an element of the array of arrays that a deep lender lends.
+	function rowType() returns String
+		if d.deep then return self.named("List")
+		return self.placeType()
+	end 'rowType'
+
+	function givenType() returns String
+		if d.converts == 0 then return self.placeType()
+		return convertedType(d.word, which: d.converts)
+	end 'givenType'
+
+	// interfaceText is the interface that the receiver implements: the library's, for a cursor, or the case's own.
+	function interfaceText() returns String
+		if d.place == LentPlace.cursor then return "Iterator {kwWith} {self.givenType()}"
+		return self.named("Lends")
+	end 'interfaceText'
+
+	// lentName is the method that lends the place itself, and usedName the one the caller names.
+	function lentName() returns String
+		if d.place == LentPlace.cursor then return "current"
+		return "lent"
+	end 'lentName'
+
+	function usedName() returns String
+		if d.chained() then return "outer"
+		return self.lentName()
+	end 'usedName'
+
+	// requiredName is the method that the case's interface requires: the one a caller names on a value of the interface or of a
+	// bound, or the one a rack calls through its bound.
+	function requiredName() returns String
+		if d.reach == LentReach.boundRack then return self.lentName()
+		return self.usedName()
+	end 'requiredName'
+
+	// owner is the value that holds the place, in the receiver named root.
+	function owner(root String) returns String
+		if d.racked() then return "{root}.shelf"
+		return root.clone()
+	end 'owner'
+end 'Lending'
+
+function wordType(word LentWord) returns String
+	return match word 'word'
+		text gives "String"
+		pair gives "Pair"
+		tag gives "Tag"
+		level gives "Level"
+		spot gives "Spot"
+		real gives "Real"
+		flag gives "bool"
+		hue gives "Hue"
+		position gives "ElementIndex"
+		nodes gives "Nodes"
+	end 'word'
+end 'wordType'
+
+// convertedType is another type that a place of the word is lent as: a float or another typealias of its range for an int, and
+// a wider int or a float for a range that an array packs in a byte.
+function convertedType(word LentWord, which Count) returns String
+	if word == LentWord.tag 'tag'
+		if which == 1 then return "Real"
+		return "Same"
+	end 'tag'
+	if which == 1 then return "Tag"
+	if word == LentWord.spot then return "Level"
+	return "Real"
+end 'convertedType'
+
+// pastSpot is a value of a converted type past the range of a Spot, whose bits are past it too where the type is a float.
+function pastSpot(given String) returns String
+	if given == "Real" then return "150.5"
+	return "150"
+end 'pastSpot'
+
+// wordValue is the expression of a word's value numbered k.
+function wordValue(word LentWord, k Count) returns String
+	return match word 'word'
+		text gives made("w{k}")
+		pair gives "Pair.make({k})"
+		tag gives "{k}01"
+		level gives "{k}1"
+		spot gives "{k mod 4}"
+		real gives "{k}.5"
+		flag gives kwTrue if k mod 2 == 0 else kwFalse
+		hue gives "Hue.{hueName(k mod 4)}"
+		position gives "0"
+		nodes gives "nodesOf({k})"
+	end 'word'
+end 'wordValue'
+
+function hueName(at Count) returns String
+	let names = ["red", "green", "blue", "gray"]
+	return (try names.get(at) otherwise panic("fuzz: a hue past its names")).clone()
+end 'hueName'
+
+// lentValue is a value of the lent place's type: a word's, an array of three, or an array of three of those.
+function lentValue(l Lending, k Count) returns String
+	if not l.d.listed then return wordValue(l.d.word, k: k)
+	if not l.d.deep then return rowValue(l, k: k)
+	return "([{threeValues([rowValue(l, k: k), rowValue(l, k: table.successor(k)), rowValue(l, k: table.successor(table.successor(k)))])}] {kwAs} {l.placeType()})"
+end 'lentValue'
+
+function rowValue(l Lending, k Count) returns String
+	return "([{threeValues([wordValue(l.d.word, k: k), wordValue(l.d.word, k: table.successor(k)), wordValue(l.d.word, k: table.successor(table.successor(k)))])}] {kwAs} {l.rowType()})"
+end 'rowValue'
+
+function threeValues(values StringList) returns String
+	return values.joined(separator: ", ")
+end 'threeValues'
+
+// cellValues is the array of three places that a receiver over a view reads.
+function cellValues(l Lending, k Count) returns String
+	return "[{threeValues([lentValue(l, k: k), lentValue(l, k: table.successor(k)), lentValue(l, k: table.successor(table.successor(k)))])}] {kwAs} {l.named("Cells")}"
+end 'cellValues'
+
+// wordRead is an expression of what a word holds: a digest of the bytes of one that has them, and the value of a scalar.
+function wordRead(word LentWord, e String) returns String
+	return match word 'word'
+		text gives "digestText({e})"
+		pair gives "digestText({e}.left)"
+		tag or
+		level or
+		spot or
+		real or
+		flag or
+		hue or
+		position gives e.clone()
+		nodes gives "{e}.count()"
+	end 'word'
+end 'wordRead'
+
+// lentReads prints what a place of the lent type holds.
+function lentReads(l Lending, e String) returns StringList
+	if not l.d.listed then return [printed(wordRead(l.d.word, e: e))]
+	if not l.d.deep then return rowReads(l, e: e)
+	return labelled("{kwFor} line {kwIn} {e}", label: "lines", body: rowReads(l, e: "line"))
+end 'lentReads'
+
+function rowReads(l Lending, e String) returns StringList
+	return labelled("{kwFor} cell {kwIn} {e}", label: "cells", body: [printed(wordRead(l.d.word, e: "cell"))])
+end 'rowReads'
+
+// lend is what the caller's call of the method on root gives, as an operand.
+function lend(l Lending, root String) returns String
+	let call = "{root}.{l.usedName()}()"
+	if l.d.throwing then return "({tried(call, fallback: panicking("lent"))})"
+	return call
+end 'lend'
+
+// placeOf is the place itself, named through the fields of the value that holds it.
+function placeOf(l Lending, root String) returns String
+	let owner = l.owner(root)
+	return match l.d.place 'place'
+		field gives "{owner}.word"
+		part gives "{owner}.inner.word"
+		tuplePart gives "{owner}.both.0"
+		element or
+		first or
+		last or
+		cursor gives cellOf("{owner}.cells", index: cellIndex(l.d.place))
+		view gives cellOf("a", index: middleIndex)
+	end 'place'
+end 'placeOf'
+
+// cellOf is an element of an array, as an operand.
+function cellOf(cells String, index Count) returns String
+	return "({tried("{cells}.get({index})", fallback: panicking("cell"))})"
+end 'cellOf'
+
+// cellIndex is the element of the array that a method lends: the first a cursor stands at, and the ends or the middle.
+function cellIndex(place LentPlace) returns Count
+	if place == LentPlace.first or place == LentPlace.cursor then return 0
+	if place == LentPlace.last then return lentCells - 1
+	return middleIndex
+end 'cellIndex'
+
+// placeSet is the statement that writes value to the place in owner, with no lend.
+function placeSet(place LentPlace, owner String, value String) returns String
+	return match place 'place'
+		field gives "{owner}.word = {value}"
+		part gives "{owner}.inner.word = {value}"
+		tuplePart gives "{owner}.both = ({value}, 9)"
+		element or
+		first or
+		last or
+		cursor gives tried("{owner}.cells.set({cellIndex(place)}, value: {value})", fallback: panicking("cell"))
+		view gives panic("fuzz: the place a view lends is written in the array it views")
+	end 'place'
+end 'placeSet'
+
+// madeReceiver is a receiver whose place holds the value numbered k, as the caller holds it.
+function madeReceiver(l Lending, k Count) returns String
+	var values = lentValue(l, k: k)
+	if l.d.ofCells() then values = "{values}, second: {lentValue(l, k: table.successor(k))}, third: {lentValue(l, k: table.successor(table.successor(k)))}"
+	if l.d.place == LentPlace.view then values = slice("a", count: lentCells)
+	let shelf = "{l.named("Shelf")}.make({values})"
+	if l.d.racked() then return "{l.rootType()}.make({shelf})"
+	if l.d.boxed() then return "{shelf} {kwAs} {l.interfaceText()}"
+	return shelf
+end 'madeReceiver'
+
+// receiverBound is the statements that make a receiver named root.
+function receiverBound(l Lending, root String, k Count) returns StringList
+	var lines = onlyIf(l.d.place == LentPlace.view, line: "{kwLet} a = {cellValues(l, k: k)}")
+	lines.push("{introducer(not l.d.fixed)} {root} = {madeReceiver(l, k: k)}")
+	return lines
+end 'receiverBound'
+
+// ownedReads prints everything the receiver root owns, so that a write past the place shows too.
+function ownedReads(l Lending, root String) returns StringList
+	if l.d.boxed() then return StringList.create(0)
+	let owner = l.owner(root)
+	var lines = match l.d.place 'place'
+		field or
+		part gives lentReads(l, e: placeOf(l, root: root))
+		tuplePart gives joined(lentReads(l, e: placeOf(l, root: root)), after: [printed("{owner}.both.1")])
+		element or
+		first or
+		last or
+		cursor gives cellReads(l, cells: "{owner}.cells")
+		view gives cellReads(l, cells: "a")
+	end 'place'
+	lines.push(printed("{owner}.beside"))
+	return lines
+end 'ownedReads'
+
+function cellReads(l Lending, cells String) returns StringList
+	return labelled("{kwFor} one {kwIn} {cells}", label: "each", body: lentReads(l, e: "one"))
+end 'cellReads'
+
+// lentDeclarations is the types of a case's lender: the arrays it names, its interface, the value that owns the place with the
+// methods that lend it, and the one that holds that value.
+function lentDeclarations(l Lending) returns Blocks
+	let generic = l.d.genericShelf()
+	let shelf = l.named("Shelf")
+	let part = l.named("Part")
+	var out = Blocks.create(0)
+	if l.d.listed then out.push([aliased(l.named("List"), to: "Array {kwWith} {wordType(l.d.word)}")])
+	if l.d.deep then out.push([aliased(l.named("Grid"), to: "Array {kwWith} {l.named("List")}")])
+	if l.d.place == LentPlace.view or (l.d.ofCells() and not generic) then out.push([aliased(l.named("Cells"), to: "Array {kwWith} {l.placeType()}")])
+	let conforms = l.d.reach == LentReach.declared or l.d.reach == LentReach.extended or l.d.reach == LentReach.boundRack or l.d.abstract()
+	if conforms and l.d.place != LentPlace.cursor then out.push(lendsInterface(l))
+	if l.d.place == LentPlace.part then out.push(block("{kwType} {part}{heldParameter(generic)}", label: part, body: joined(["{kwVar} word {kwAs} {heldType(l)}"], after: partMake(l))))
+	if l.d.reach == LentReach.rackBefore then out.push(rackType(l))
+	out.push(shelfType(l))
+	if generic then out.push([aliased(shelf, to: "{l.named("Kept")} {kwWith} {l.placeType()}")])
+	if conforms and not declares(l) then out.push(block("{kwExtension} {shelf} {kwImplements} {l.interfaceText()}", label: shelf, body: StringList.create(0)))
+	if l.d.reach == LentReach.rackAfter then out.push(rackType(l))
+	if l.d.reach == LentReach.boundRack 'bounded'
+		out.push(rackType(l))
+		out.push([aliased(l.rootType(), to: "{l.named("Rack")} {kwWith} {shelf}")])
+	end 'bounded'
+	return out
+end 'lentDeclarations'
+
+function aliased(name String, to String) returns String
+	return "{kwTypealias} {name} = {to}"
+end 'aliased'
+
+// declares is whether the lender's type names its interface itself, and not an extension of it: a caller that reaches the
+// lender by the interface has either.
+function declares(l Lending) returns bool
+	return l.d.reach == LentReach.declared or (l.d.abstract() and l.d.late)
+end 'declares'
+
+// heldType is the type of the place in the type that owns it: its type parameter, for a generic one.
+function heldType(l Lending) returns String
+	if l.d.genericShelf() then return "T"
+	return l.placeType()
+end 'heldType'
+
+function heldParameter(generic bool) returns String
+	if generic then return " {kwUses} T {kwWhere} T {kwImplements} Droppable"
+	return ""
+end 'heldParameter'
+
+// lentHead is the head of a method that lends a place declared as given.
+function lentHead(l Lending, name String, given String) returns String
+	let receiver = "{kwMutates} {kwSelf}" if l.d.mutating else ""
+	let fails = " {kwThrows} ArrayError" if l.d.throwing else ""
+	return "{kwFunction} {name}({receiver}) {kwReturns} {kwBorrowed} {given}{fails}"
+end 'lentHead'
+
+function changeHead(held String) returns String
+	return "{kwFunction} change({kwMutates} {kwSelf}, {kwConsumes} to {held})"
+end 'changeHead'
+
+function lendsInterface(l Lending) returns StringList
+	let name = l.named("Lends")
+	var body = [lentHead(l, name: l.requiredName(), given: l.givenType())]
+	if l.d.place != LentPlace.view then body.push(changeHead(l.placeType()))
+	return block("{kwInterface} {name}", label: name, body: body)
+end 'lendsInterface'
+
+// shelfType is the type that owns the place, and lends it. A chain's inner method lends the place as its own type where the
+// outer one converts it.
+function shelfType(l Lending) returns StringList
+	let generic = l.d.genericShelf()
+	let held = heldType(l)
+	let name = l.named("Kept") if generic else l.named("Shelf")
+	let exact = l.d.converts == 0 or (l.d.chained() and l.d.late)
+	let lent = member(block(lentHead(l, name: l.lentName(), given: held.clone() if exact else l.givenType()), label: l.lentName(), body: ["{kwReturn} {lentReturn(l)}"]))
+	var body = joined(shelfFields(l, held: held), after: shelfMake(l, held: held))
+	if l.d.reach == LentReach.outerFirst then body.append(outerMethod(l, through: kwSelf, given: l.givenType()))
+	body.append(lent)
+	if l.d.reach == LentReach.innerFirst or l.d.reach == LentReach.genericChain then body.append(outerMethod(l, through: kwSelf, given: held.clone() if generic else l.givenType()))
+	if l.d.place == LentPlace.cursor then body.append(member(advanceMethod()))
+	if l.d.place != LentPlace.view then body.append(member(block(changeHead(held), label: "change", body: [placeSet(l.d.place, owner: kwSelf, value: "to")])))
+	let named = " {kwImplements} {l.interfaceText()}" if declares(l) else ""
+	return block("{kwType} {name}{heldParameter(generic)}{named}", label: name, body: body)
+end 'shelfType'
+
+// member is a method of a type, after the line that parts it from what is before.
+function member(method StringList) returns StringList
+	return joined([""], after: method)
+end 'member'
+
+// outerMethod lends as given what the method that lends the place itself does, called on through.
+function outerMethod(l Lending, through String, given String) returns StringList
+	let covered = "{kwTry} " if l.d.throwing else ""
+	return member(block(lentHead(l, name: "outer", given: given), label: "outer", body: ["{kwReturn} {covered}{through}.{l.lentName()}()"]))
+end 'outerMethod'
+
+function shelfFields(l Lending, held String) returns StringList
+	let generic = l.d.genericShelf()
+	let part = "{l.named("Part")} {kwWith} T" if generic else l.named("Part")
+	let cells = "Array {kwWith} T" if generic else l.named("Cells")
+	var fields = match l.d.place 'place'
+		field gives ["{kwVar} word {kwAs} {held}"]
+		part gives ["{kwVar} inner {kwAs} {part}"]
+		tuplePart gives ["{kwVar} both {kwAs} ({held}, Tag)"]
+		element or
+		first or
+		last or
+		cursor gives ["{kwVar} cells {kwAs} {cells}", "{kwVar} at {kwAs} ElementIndex"]
+		view gives ["{kwVar} view {kwAs} ArrayView {kwWith} {held}"]
+	end 'place'
+	fields.push("{kwVar} beside {kwAs} Tag")
+	return fields
+end 'shelfFields'
+
+// shelfMake is the factory of the type that owns the place, which is given the value of each place that could be lent.
+function shelfMake(l Lending, held String) returns StringList
+	let at = 0 as Count if l.d.place == LentPlace.cursor else middleIndex
+	let fields = match l.d.place 'place'
+		field gives "word: word"
+		part gives "inner: {l.named("Part")}.make(word)"
+		tuplePart gives "both: (word, 8)"
+		element or
+		first or
+		last or
+		cursor gives "cells: [word, second, third], at: {at}"
+		view gives "view: word"
+	end 'place'
+	var parameters = "{kwConsumes} word {held}"
+	if l.d.ofCells() then parameters = "{parameters}, {kwConsumes} second {held}, {kwConsumes} third {held}"
+	if l.d.place == LentPlace.view then parameters = "word ArrayView {kwWith} {held}"
+	return makeMethod(parameters, fields: "{fields}, beside: {besideValue}")
+end 'shelfMake'
+
+function partMake(l Lending) returns StringList
+	return makeMethod("{kwConsumes} word {heldType(l)}", fields: "word: word")
+end 'partMake'
+
+function makeMethod(parameters String, fields String) returns StringList
+	return member(block("{kwStatic} {kwFunction} make({parameters}) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced(fields)}"]))
+end 'makeMethod'
+
+// lentReturn is the place that the lending method returns.
+function lentReturn(l Lending) returns String
+	return match l.d.place 'place'
+		field gives "{kwSelf}.word"
+		part gives "{kwSelf}.inner.word"
+		tuplePart gives "{kwSelf}.both.0"
+		element or
+		cursor gives cellReturn(l, read: "cells.get({kwSelf}.at)")
+		first gives cellReturn(l, read: "cells.first()")
+		last gives cellReturn(l, read: "cells.last()")
+		view gives cellReturn(l, read: "view.get({middleIndex})")
+	end 'place'
+end 'lentReturn'
+
+function cellReturn(l Lending, read String) returns String
+	if l.d.throwing then return "{kwTry} {kwSelf}.{read}"
+	return tried("{kwSelf}.{read}", fallback: panicking("no cell"))
+end 'cellReturn'
+
+// advanceMethod moves a cursor to its next element, which fails at the last.
+function advanceMethod() returns StringList
+	return block("{kwFunction} advance({kwMutates} {kwSelf}) {kwThrows} IterationError", label: "advance", body: ["{kwIf} {kwSelf}.at >= {lentCells - 1} {kwThen} {kwThrow} IterationError.exhausted", "{kwSelf}.at = {kwSelf}.at + 1"])
+end 'advanceMethod'
+
+// rackType is a type that holds the owner of the place, by its type or by the bound of a type parameter, and lends what the
+// owner's method does.
+function rackType(l Lending) returns StringList
+	let name = l.named("Rack")
+	let bounded = l.d.reach == LentReach.boundRack
+	let shelf = "T" if bounded else l.named("Shelf")
+	var body = joined(["{kwVar} shelf {kwAs} {shelf}"], after: makeMethod("{kwConsumes} shelf {shelf}", fields: "shelf: shelf"))
+	body.append(outerMethod(l, through: "{kwSelf}.shelf", given: l.givenType()))
+	body.append(member(block(changeHead(l.placeType()), label: "change", body: ["{kwSelf}.shelf.change(to)"])))
+	let parameter = " {kwUses} T {kwWhere} T {kwImplements} {l.interfaceText()} {kwAnd} Droppable" if bounded else ""
+	return block("{kwType} {name}{parameter}", label: name, body: body)
+end 'rackType'
+
+// receiverFunction is a function of the case that takes the receiver as s, by its type, a bound or its interface, to change it
+// or to read it.
+function receiverFunction(l Lending, name String, returned String, body StringList) returns StringList
+	let passed = "" if l.d.fixed else "{kwMutates} "
+	var held = l.rootType()
+	if l.d.reach == LentReach.bound then held = "T"
+	if l.d.reach == LentReach.interfaceValue then held = l.interfaceText()
+	let parameter = " {kwUses} T" if l.d.reach == LentReach.bound else ""
+	let bounds = " {kwWhere} T {kwImplements} {l.interfaceText()}" if l.d.reach == LentReach.bound else ""
+	return block("{kwFunction} {name}({passed}s {held}, pick Tag){parameter}{returned}{bounds}", label: name, body: body)
+end 'receiverFunction'
+
+function givingTag() returns String
+	return " {kwReturns} Tag"
+end 'givingTag'
+
+// LendUse is what a case does with a lend and the truth of it: the statements, on a receiver named s, whether the rule refuses
+// them, whether they break at run time, and the code and the violations that show it.
+type LendUse
+	var lines as StringList
+	var facts as String
+	var ruled as bool
+	var breaks as bool
+	var code as String
+	var kinds as project.CountList
+
+	// allowed is a use that no rule refuses.
+	static function allowed(consumes lines StringList, consumes facts String) returns LendUse
+		return LendUse{lines: lines, facts: facts, ruled: false, breaks: false, code: diag.errExclusivity, kinds: heldLendKinds()}
+	end 'allowed'
+
+	// held is a use that E3186 refuses where ruled holds.
+	static function held(consumes lines StringList, consumes facts String, ruled bool, breaks bool) returns LendUse
+		return LendUse{lines: lines, facts: facts, ruled: ruled, breaks: breaks, code: diag.errExclusivity, kinds: heldLendKinds()}
+	end 'held'
+
+	static function coded(consumes lines StringList, consumes facts String, ruled bool, breaks bool, code String) returns LendUse
+		return LendUse{lines: lines, facts: facts, ruled: ruled, breaks: breaks, code: code.clone(), kinds: heldLendKinds()}
+	end 'coded'
+end 'LendUse'
+
+// staged is a case whose receiver is made, then used, in a function of its own where the caller names the receiver by an
+// interface or the draw puts it there, and then read whole.
+function staged(l Lending, use LendUse) returns CaseText
+	var body = receiverBound(l, root: "s", k: madeValue)
+	var helpers = lentDeclarations(l)
+	if l.d.inner or l.d.abstract() 'inner'
+		let name = l.helper("In")
+		helpers.push(receiverFunction(l, name: name, returned: "", body: use.lines))
+		body.push("{name}(s, pick: pick)")
+	end 'inner' else 'here'
+		body.append(use.lines.clone())
+	end 'here'
+	body.append(ownedReads(l, root: "s"))
+	return lentText(l, helpers: helpers, body: body, use: use)
+end 'staged'
+
+// lentText is the case of a lender's helpers and body, with the case's own functions that they call.
+function lentText(l Lending, consumes helpers Blocks, consumes body StringList, use LendUse) returns CaseText
+	var out = CaseText.make(body, facts: "{lenderText(l.d)}, {use.facts}")
+	out.helpers = helpers
+	for helper in ownHelpers(l) 'helpers'
+		let called = callName(helper)
+		if callsHelper(out, call: called) then out.helpers.push(helper.clone())
+	end 'helpers'
+	out.judged(use.ruled, broken: use.breaks, code: use.code, shown: use.kinds)
+	return out
+end 'lentText'
+
+// callName is how a call of the function that a block declares begins.
+function callName(helper StringList) returns String
+	let head = try helper.first() otherwise panic("fuzz: a helper of no lines")
+	let from = textPosition(head, needle: " ")
+	let to = textPosition(head, needle: "(")
+	if not from.isSome() or not to.isSome() then panic("fuzz: a helper that is no function: {head}")
+	return head.sliceBytes(table.successor(from.unwrap()), endPos: table.successor(to.unwrap())).clone()
+end 'callName'
+
+function callsHelper(out CaseText, call String) returns bool
+	for helper in out.helpers 'helpers'
+		if callsIn(helper, call: call) then return true
+	end 'helpers'
+	return callsIn(out.body, call: call)
+end 'callsHelper'
+
+function callsIn(lines StringList, call String) returns bool
+	for line in lines 'lines'
+		if containsText(line, needle: call) then return true
+	end 'lines'
+	return false
+end 'callsIn'
+
+// ownHelpers is the functions a case may declare for its lender: Put writes a value of the lent type, Look reads a place it is
+// lent and gives n, Fill writes a place it is lent to change and gives a number, and Change changes the receiver it is given.
+function ownHelpers(l Lending) returns Blocks
+	let given = l.givenType()
+	let held = l.placeType()
+	let change = joined([methodChange(l, root: "s", k: changedValue)], after: ["{kwReturn} 6"])
+	return [block("{kwFunction} {l.helper("Put")}({kwMutates} x {held}, {kwConsumes} to {held})", label: l.helper("Put"), body: ["x = to"]), block("{kwFunction} {l.helper("Look")}(x {given}, n Tag){givingTag()}", label: l.helper("Look"), body: joined(lentReads(l, e: "x"), after: ["{kwReturn} n"])), block("{kwFunction} {l.helper("Fill")}({kwMutates} x {given}, pick Tag){givingTag()}", label: l.helper("Fill"), body: ["x = {lentValue(l, k: changedValue)}", "{kwReturn} 5"]), receiverFunction(l, name: l.helper("Change"), returned: givingTag(), body: change)]
+end 'ownHelpers'
+
+// lentWrites is the statement that writes the value numbered k through a lend, in one of lentWriteForms: a call that takes the
+// place 'mutates', an exchange, or a change of a part of a record or an array.
+function lentWrites(l Lending, k Count, form Count) returns String
+	let place = lend(l, root: "s")
+	let value = lentValue(l, k: k)
+	if form == 1 then return "{l.helper("Put")}({place}, to: {value})"
+	if form == 2 'exchanged'
+		let exchanged = "exchange({place}, value: {value})"
+		if l.d.managed() then return "_ = {exchanged}"
+		return printed(exchanged)
+	end 'exchanged'
+	if form >= wholeWriteForms and l.d.listed 'listed'
+		if form != wholeWriteForms then return "{place}.clear()"
+		return "{place}.push({rowValue(l, k: k) if l.d.deep else wordValue(l.d.word, k: k)})"
+	end 'listed'
+	if form >= wholeWriteForms and l.d.word == LentWord.pair then return "{place}.left = {made("left {k}")}" if form == wholeWriteForms else "grow({place}.left)"
+	return "put({place}, to: {value})"
+end 'lentWrites'
+
+// receiverChanged is the statement that changes the receiver root, its place being given the value numbered changedValue.
+function receiverChanged(l Lending, root String, change LentChange) returns String
+	return match change 'change'
+		whole gives "{root} = {madeReceiver(l, k: changedValue)}"
+		method gives methodChange(l, root: root, k: changedValue)
+		assigned gives placeSet(l.d.place, owner: l.owner(root), value: lentValue(l, k: changedValue))
+		lent gives "put({lend(l, root: root)}, to: {lentValue(l, k: changedValue)})"
+		helper gives printed("{l.helper("Change")}({root}, pick: pick)")
+		beside gives "{l.owner(root)}.beside = 5"
+	end 'change'
+end 'receiverChanged'
+
+// methodChange is a change by a method: the one that gives the place a value, or a cursor's advance.
+function methodChange(l Lending, root String, k Count) returns String
+	if advances(l.d) then return tried("{root}.advance()", fallback: panicking("end"))
+	return "{root}.change({lentValue(l, k: k)})"
+end 'methodChange'
+
+function advances(d LentDraw) returns bool
+	return d.place == LentPlace.cursor and not d.racked()
+end 'advances'
+
+// replaces is whether a change ends what the place held: one of a field beside it does not, and neither does the advance of a
+// cursor, which moves on to another element.
+function replaces(d LentDraw, change LentChange) returns bool
+	if change == LentChange.beside then return false
+	return not advances(d) or (change != LentChange.method and change != LentChange.helper)
+end 'replaces'
+
+// heldLendKinds are the violations that show a place read, walked or passed on after the change that ended what it held.
+function heldLendKinds() returns project.CountList
+	return [ir.useAfterFreeViolation, ir.staleBorrowViolation, ir.exclusivityViolation]
+end 'heldLendKinds'
+
+function provenKinds() returns project.CountList
+	return [ir.provenAccessViolation]
+end 'provenKinds'
+
+// lendReadCase reads a place through a lend, before and after a change of the receiver, and walks a cursor to its end: a lend
+// that nothing changes while it is used is refused nowhere.
+function lendReadCase(d CaseDraw, number Count) returns CaseText
+	var s = d.lent.clone()
+	s.settle()
+	let l = Lending.make(s, number: number)
+	let read = lentReads(l, e: lend(l, root: "s"))
+	let changes = d.changes and not s.fixed and s.place != LentPlace.view
+	var lines = read.clone()
+	if changes then lines.append(joined([receiverChanged(l, root: "s", change: s.change)], after: read))
+	if advances(s) and not s.fixed and not s.chained() then lines.append(labelled("{kwFor} step {kwIn} s", label: "walk", body: lentReads(l, e: "step")))
+	return staged(l, use: LendUse.allowed(lines, facts: "read{writtenText(changes, what: "{changeText(s.change)} between two reads")}"))
+end 'lendReadCase'
+
+// ConvertedUse is what a case does with a lend of another type than the place's: reads it, writes through it, or declares the
+// method to lend it to be changed.
+enum ConvertedUse
+	read
+	written
+	lentToChange
+end 'ConvertedUse'
+
+// lendConvertedCase lends a place as another type than its own. Read, it gives the converted value; written through, it is
+// E2013, and lent to be changed, E3926. A write of a Spot past its range breaks the read of an array by it, whose check the
+// range proves away. Calmed, the method declares the place's own type.
+function lendConvertedCase(d CaseDraw, number Count, calm bool) returns CaseText
+	var s = d.lent.clone()
+	let forms = ConvertedUse.allCases
+	let use = try forms.get(s.formOf(forms.count())) otherwise panic("fuzz: a form past the converted uses")
+	let ruled = use != ConvertedUse.read
+	s.listed = false
+	s.mutating = false
+	if not convertible(s.word) then s.word = LentWord.spot
+	if s.converts == 0 then s.converts = 1
+	if s.genericShelf() or (ruled and (s.abstract() or s.reach == LentReach.boundRack)) then s.reach = LentReach.extended
+	// A view lends only to be read, so no calm makes a write through one accepted.
+	if ruled 'ruled'
+		s.fixed = false
+		if s.place == LentPlace.cursor or s.place == LentPlace.view then s.place = LentPlace.element
+	end 'ruled'
+	s.settle()
+	if calm and ruled then s.converts = 0
+	s.mutating = use == ConvertedUse.lentToChange
+	let l = Lending.make(s, number: number)
+	let writes = use == ConvertedUse.written or (use == ConvertedUse.lentToChange and d.changes)
+	let read = lentReads(l, e: lend(l, root: "s"))
+	var lines = read.clone()
+	if writes 'writes'
+		let value = lentValue(l, k: changedValue) if calm else pastSpot(l.givenType())
+		lines.push("put({lend(l, root: "s")}, to: {value})")
+		lines.append(read.clone())
+	end 'writes'
+	let indexes = s.word == LentWord.spot and s.place != LentPlace.view and not s.abstract()
+	if indexes then lines.push(printed("fourTags.get({placeOf(l, root: "s")} {kwAs} ElementIndex)"))
+	let how = match use 'how'
+		read gives "read"
+		written gives "written through"
+		lentToChange gives "by a method that lends it to be changed{writtenText(writes, what: "write through it")}"
+	end 'how'
+	let code = diag.errBorrowedReturn if use == ConvertedUse.lentToChange else diag.errAssignToImmutable
+	var out = LendUse.coded(lines, facts: how, ruled: ruled, breaks: writes and indexes, code: code)
+	out.kinds = provenKinds()
+	return staged(l, use: out)
+end 'lendConvertedCase'
+
+// lendWrittenCase writes through a lend and reads the place back, through the lend and where it lies. It is E2013 where the
+// caller may only read the receiver, and where the method lends no place that the caller could write. Calmed, the receiver may
+// change and the method lends the place to be changed.
+function lendWrittenCase(d CaseDraw, number Count, calm bool) returns CaseText
+	var s = d.lent.clone()
+	s.converts = 0
+	s.settle()
+	let ruled = not s.writable()
+	if ruled and calm then s.settleWritable()
+	let l = Lending.make(s, number: number)
+	let read = lentReads(l, e: lend(l, root: "s"))
+	let lines = joined(joined(read, after: [lentWrites(l, k: changedValue, form: s.write)]), after: read)
+	return staged(l, use: LendUse.coded(lines, facts: "written through", ruled: ruled, breaks: false, code: diag.errAssignToImmutable))
+end 'lendWrittenCase'
+
+// Beside is what a lend that is passed to be changed is passed beside.
+enum Beside
+	lend
+	receiver
+	scalar
+end 'Beside'
+
+// lendOverlapCase passes a lend to be changed beside another lend of the same receiver, the receiver itself or a scalar of it,
+// which is copied into the call, or beside another receiver's: E3186 for the first two, which break. A scalar lent stands for
+// every scalar of its receiver, so a scalar beside it is E3186 too, and breaks nothing. Calmed, the other argument is another
+// receiver's.
+function lendOverlapCase(d CaseDraw, number Count, calm bool) returns CaseText
+	var s = d.lent.clone()
+	let besides = Beside.allCases
+	let beside = try besides.get(s.formOf(besides.count())) otherwise panic("fuzz: a form past what is beside a lend")
+	if s.abstract() and beside != Beside.lend then s.reach = LentReach.extended
+	s.settleWritable()
+	if s.boxed() then s.reach = LentReach.declared
+	let l = Lending.make(s, number: number)
+	let breaks = d.same and beside != Beside.scalar
+	let overlaps = breaks or (d.same and not s.managed())
+	let apart = not d.same or (calm and overlaps)
+	let other = "t" if apart else "s"
+	let name = l.helper("Both")
+	let parameter = match beside 'parameter'
+		lend gives "{kwMutates} y {l.placeType()}"
+		receiver gives "y {l.rootType()}"
+		scalar gives "y Tag"
+	end 'parameter'
+	let argument = match beside 'argument'
+		lend gives lend(l, root: other)
+		receiver gives other.clone()
+		scalar gives "{l.owner(other)}.beside"
+	end 'argument'
+	let after = match beside 'after'
+		lend gives ["y = {lentValue(l, k: laterValue)}"]
+		receiver gives ownedReads(l, root: "y")
+		scalar gives [printed("y")]
+	end 'after'
+	var lines = StringList.create(0)
+	if apart then lines.append(receiverBound(l, root: "t", k: laterValue))
+	lines.push("{name}({lend(l, root: "s")}, y: {argument}, pick: pick)")
+	if apart and not s.abstract() then lines.append(ownedReads(l, root: "t"))
+	let what = match beside 'what'
+		lend gives "another lend"
+		receiver gives "the receiver"
+		scalar gives "a scalar of the receiver"
+	end 'what'
+	let of = "" if d.same else ", of another receiver"
+	var out = staged(l, use: LendUse.held(lines, facts: "to be changed beside {what}{of}", ruled: overlaps, breaks: breaks))
+	out.helpers.push(block("{kwFunction} {name}({kwMutates} x {l.placeType()}, {parameter}, pick Tag)", label: name, body: joined(["x = {lentValue(l, k: changedValue)}"], after: after)))
+	return out
+end 'lendOverlapCase'
+
+// HeldBy is what holds a lend while its receiver changes: a let or a var read after the change, an argument whose later one is
+// the change, or a part of a string whose later part is.
+enum HeldBy
+	letBinding
+	varBinding
+	argument
+	part
+end 'HeldBy'
+
+// lendHeldCase holds what a method lends across a change of the receiver. A scalar is copied out, and any other place is E3186,
+// which breaks where the change ends what the place held. Calmed, a copy is held.
+function lendHeldCase(d CaseDraw, number Count, calm bool) returns CaseText
+	var s = d.lent.clone()
+	let holds = HeldBy.allCases
+	var by = try holds.get(s.formOf(holds.count())) otherwise panic("fuzz: a form past what holds a lend")
+	if by == HeldBy.part and (s.listed or s.word == LentWord.pair) then by = HeldBy.argument
+	if d.changes or by == HeldBy.argument or by == HeldBy.part then s.fixed = false
+	s.settle()
+	if s.place == LentPlace.view then return lendViewCase(Lending.make(s, number: number), d: d, calm: calm)
+	let l = Lending.make(s, number: number)
+	let lent = copiedIf(lend(l, root: "s"), calm: calm and s.managed())
+	let use = match by 'by'
+		letBinding gives lendBound(l, d: d, introduced: kwLet, lent: lent)
+		varBinding gives lendBound(l, d: d, introduced: kwVar, lent: lent)
+		argument gives lendNested(l, d: d, facts: "an argument", line: printed("{l.helper("Look")}({lent}, n: {changeCall(l, d: d)})"))
+		part gives lendNested(l, d: d, facts: "a part of a string", line: printedText("{braced(lent)} {braced(changeCall(l, d: d))}"))
+	end 'by'
+	return staged(l, use: use)
+end 'lendHeldCase'
+
+// changeCall changes the receiver whose place an operand before it lends, or another one, in a call that gives a number.
+function changeCall(l Lending, d CaseDraw) returns String
+	let root = "s" if d.changes else "t"
+	return "{l.helper("Change")}({root}, pick: pick)"
+end 'changeCall'
+
+function lendBound(l Lending, d CaseDraw, introduced String, lent String) returns LendUse
+	let read = lentReads(l, e: "v")
+	var lines = joined(["{introduced} v = {lent}"], after: read)
+	lines.append(arranged(d, conflict: onlyIf(d.changes, line: receiverChanged(l, root: "s", change: l.d.change)), read: read))
+	let ruled = l.d.managed() and d.changes and d.readsAfter
+	return LendUse.held(lines, facts: "bound with {introduced}{writtenText(d.changes, what: changeText(l.d.change))}{writtenText(d.readsAfter, what: "read after it")}", ruled: ruled, breaks: ruled and d.condition == OwnershipCondition.straight and replaces(l.d, change: l.d.change))
+end 'lendBound'
+
+function lendNested(l Lending, d CaseDraw, facts String, line String) returns LendUse
+	var lines = StringList.create(0)
+	if not d.changes then lines.append(changedReceiver(l, root: "t"))
+	lines.push(line.clone())
+	let ruled = l.d.managed() and d.changes
+	let changed = "the receiver" if d.changes else "another"
+	return LendUse.held(lines, facts: "{facts} beside a call that changes {changed}", ruled: ruled, breaks: ruled and replaces(l.d, change: LentChange.helper))
+end 'lendNested'
+
+// changedReceiver makes a second receiver, which a call changes.
+function changedReceiver(l Lending, root String) returns StringList
+	return ["{kwVar} {root} = {madeReceiver(l, k: laterValue)}"]
+end 'changedReceiver'
+
+// lendViewCase holds a value over a view of an array, whose method lends an element of the array, and changes the array: E3186
+// for as long as the value lives, which breaks where it lends after that. Calmed, the value ends before the change.
+function lendViewCase(l Lending, d CaseDraw, calm bool) returns CaseText
+	let read = lentReads(l, e: lend(l, root: "s"))
+	let conflict = onlyIf(d.changes, line: "a = {cellValues(l, k: changedValue)}")
+	let bound = joined(["{kwLet} s = {madeReceiver(l, k: madeValue)}"], after: read)
+	var body = ["{introducer(d.changes)} a = {cellValues(l, k: madeValue)}"]
+	if calm 'calm'
+		body.append(labelled("{kwIf} pick < neverBelow", label: "held", body: bound))
+		body.append(conflict)
+	end 'calm' else 'held'
+		body.append(bound)
+		body.append(arranged(d, conflict: conflict, read: read))
+	end 'held'
+	body.append(cellReads(l, cells: "a"))
+	let facts = "of an array{writtenText(d.changes, what: "change of the array")}{writtenText(d.readsAfter, what: "lend after it")}"
+	var use = LendUse.held(StringList.create(0), facts: facts, ruled: d.changes, breaks: d.straightRead())
+	use.kinds = holderKinds()
+	return lentText(l, helpers: lentDeclarations(l), body: body, use: use)
+end 'lendViewCase'
+
+// AsyncUse is what a coroutine is lent: a place to read, the receiver, or a place to change.
+enum AsyncUse
+	read
+	receiver
+	filled
+end 'AsyncUse'
+
+// AsyncGiven is how a coroutine that reads is given a lend: by a let bound to it, itself, or an element of the array of arrays
+// that it is.
+enum AsyncGiven
+	bound
+	itself
+	row
+end 'AsyncGiven'
+
+function asyncGivenText(given AsyncGiven) returns String
+	return match given 'given'
+		bound gives "by a let bound to it"
+		itself gives "itself"
+		row gives "a row of it"
+	end 'given'
+end 'asyncGivenText'
+
+// lendAsyncCase lends a place to a coroutine to read, the receiver of one that then changes through a lend, or a place to
+// change. A change before the await is E3186 or E3943, and a use of a receiver lent to be changed is E3102. Calmed,
+// the coroutine is given a copy, or the use is left out.
+function lendAsyncCase(d CaseDraw, number Count, calm bool) returns CaseText
+	var s = d.lent.clone()
+	let forms = AsyncUse.allCases
+	let use = try forms.get(s.formOf(forms.count())) otherwise panic("fuzz: a form past what a coroutine is lent")
+	if s.place == LentPlace.view then s.place = LentPlace.element
+	s.fixed = false
+	let ways = AsyncGiven.allCases
+	let way = try ways.get(s.formAfter(forms.count(), count: ways.count())) otherwise panic("fuzz: a form past how a coroutine is given a lend")
+	if use == AsyncUse.receiver then s.settleOwned()
+	if use == AsyncUse.read 'read'
+		s.deep = way == AsyncGiven.row
+		s.listed = s.listed or s.deep
+		s.settle()
+	end 'read'
+	if use == AsyncUse.filled then s.settleWritable()
+	let l = Lending.make(s, number: number)
+	let given = match use 'use'
+		read gives lendAsyncRead(l, d: d, calm: calm, way: way)
+		receiver gives lendAsyncReceiver(l, d: d, calm: calm)
+		filled gives lendAsyncFilled(l, d: d, calm: calm)
+	end 'use'
+	var out = staged(l, use: given)
+	let whole = l.helper("Whole")
+	if use == AsyncUse.receiver then out.helpers.push(block("{kwFunction} {whole}(s {l.rootType()}){givingTag()}", label: whole, body: joined(ownedReads(l, root: "s"), after: ["{kwReturn} 5"])))
+	let row = l.helper("Row")
+	if use == AsyncUse.read and way == AsyncGiven.row then out.helpers.push(block("{kwFunction} {row}(x {l.rowType()}, n Tag){givingTag()}", label: row, body: joined(rowReads(l, e: "x"), after: ["{kwReturn} n"])))
+	return out
+end 'lendAsyncCase'
+
+// awaited is the start of a coroutine, what is done before its await, the await and a read of the place through a lend.
+function awaited(l Lending, started String, before StringList) returns StringList
+	let lines = joined(joined(["{kwLet} q = {kwAsync} {started}"], after: before), after: [printed("{kwAwait} q")])
+	return joined(lines, after: lentReads(l, e: lend(l, root: "s")))
+end 'awaited'
+
+// lendAsyncRead gives a coroutine a scalar, which is copied, or a managed place lent, which holds the receiver until the
+// await: through a let bound to it a change is E3186, and given itself or a row of it E3943. Calmed, it is given a copy.
+function lendAsyncRead(l Lending, d CaseDraw, calm bool, way AsyncGiven) returns LendUse
+	let managed = l.d.managed()
+	let named = way == AsyncGiven.bound and managed
+	var lines = onlyIf(named, line: "{kwLet} v = {copiedIf(lend(l, root: "s"), calm: calm)}")
+	let given = match way 'way'
+		bound gives "v" if managed else lend(l, root: "s")
+		itself gives copiedIf(lend(l, root: "s"), calm: calm and managed)
+		row gives copiedIf(cellOf(lend(l, root: "s"), index: middleIndex), calm: calm)
+	end 'way'
+	let look = l.helper("Row" if way == AsyncGiven.row else "Look")
+	lines.append(awaited(l, started: "{look}({given}, n: 5)", before: onlyIf(d.changes, line: receiverChanged(l, root: "s", change: l.d.change))))
+	let ruled = d.changes and managed
+	let facts = "read by a coroutine given {asyncGivenText(way)}{writtenText(d.changes, what: "{changeText(l.d.change)} before the await")}"
+	let code = diag.errExclusivity if named else diag.errLentToCoroutine
+	return LendUse.coded(lines, facts: facts, ruled: ruled, breaks: ruled and replaces(l.d, change: l.d.change), code: code)
+end 'lendAsyncRead'
+
+function lendAsyncReceiver(l Lending, d CaseDraw, calm bool) returns LendUse
+	let lines = awaited(l, started: "{l.helper("Whole")}({copiedIf("s", calm: calm)})", before: onlyIf(d.changes, line: receiverChanged(l, root: "s", change: l.d.change)))
+	return LendUse.coded(lines, facts: "the receiver read by a coroutine{writtenText(d.changes, what: "{changeText(l.d.change)} before the await")}", ruled: d.changes, breaks: d.changes and l.d.change == LentChange.whole, code: diag.errLentToCoroutine)
+end 'lendAsyncReceiver'
+
+function lendAsyncFilled(l Lending, d CaseDraw, calm bool) returns LendUse
+	let used = lentReads(l, e: lend(l, root: "s")) if d.changes and not calm else StringList.create(0)
+	let lines = awaited(l, started: "{l.helper("Fill")}({lend(l, root: "s")}, pick: pick)", before: used)
+	return LendUse.coded(lines, facts: "changed by a coroutine{writtenText(d.changes, what: "read of the receiver before the await")}", ruled: d.changes, breaks: false, code: diag.errUseAfterMove)
+end 'lendAsyncFilled'
+
+// ClosureUse is what a closure does with a lend of a receiver it captures: writes through it, reads through it while the place
+// changes, writes through it where its type does not let it, or reads through it once the receiver was replaced.
+enum ClosureUse
+	writes
+	reads
+	writesUnasked
+	readsReplaced
+end 'ClosureUse'
+
+// lendCapturedCase lends in a closure of a function that is given the receiver. A write by a closure whose type does not mutate
+// its captures is E3210, and a replacement of the receiver while the closure lives E3186, which breaks where it runs again.
+// Calmed, the closure's type mutates its captures, or the closure ends before the replacement.
+function lendCapturedCase(d CaseDraw, number Count, calm bool) returns CaseText
+	var s = d.lent.clone()
+	let forms = ClosureUse.allCases
+	let use = try forms.get(s.formOf(forms.count())) otherwise panic("fuzz: a form past the closures")
+	if use == ClosureUse.reads or use == ClosureUse.readsReplaced 'reading'
+		if s.place == LentPlace.view then s.place = LentPlace.field
+		s.fixed = false
+		s.mutating = false
+		s.settleOwned()
+		if s.change != LentChange.lent and s.change != LentChange.beside then s.change = LentChange.assigned
+	end 'reading' else 'writing'
+		s.settleWritable()
+	end 'writing'
+	s.inner = true
+	let l = Lending.make(s, number: number)
+	let lent = lend(l, root: "s")
+	let filling = "{kwFunction}() {kwGives} {l.helper("Fill")}({lent}, pick: pick)"
+	let reading = ["{kwLet} f = {kwFunction}() {kwReturns} Tag {kwGives} {l.helper("Look")}({lent}, n: 5)", printed("f()")]
+	let replaced = receiverChanged(l, root: "s", change: LentChange.whole)
+	let given = match use 'use'
+		writes gives LendUse.allowed([printed("doing({filling})")], facts: "written through by a closure that mutates its captures")
+		reads gives LendUse.allowed(joined(reading, after: [receiverChanged(l, root: "s", change: s.change), printed("f()")]), facts: "read by a closure, {changeText(s.change)} between two calls")
+		writesUnasked gives LendUse.coded([printed("{"doing" if calm else "asking"}({filling})")], facts: "written through by a closure that does not mutate its captures", ruled: true, breaks: false, code: diag.errCapabilityConversion)
+		readsReplaced gives LendUse.held(joined(labelled("{kwIf} pick < neverBelow", label: "held", body: reading), after: [replaced]) if calm else joined(joined(reading, after: [replaced]), after: onlyIf(d.readsAfter, line: printed("f()"))), facts: "read by a closure, replacement of the receiver after it{writtenText(d.readsAfter, what: "call after that")}", ruled: true, breaks: d.readsAfter)
+	end 'use'
+	return staged(l, use: given)
+end 'lendCapturedCase'
+
+// lendTriedCase binds a try whose call lends and whose fallback is another receiver's lend, then changes one of the two: E3186,
+// which breaks where it is the one lent at run time. Written through, such a try is E2013. Calmed, a copy is bound, or the try
+// leaves on a failure.
+function lendTriedCase(d CaseDraw, number Count, calm bool) returns CaseText
+	var s = d.lent.clone()
+	let writes = s.formOf(lentOneIn) == 0
+	if not s.managed() then s.word = LentWord.pair
+	s.place = LentPlace.element
+	s.fixed = false
+	if s.abstract() then s.reach = LentReach.declared
+	s.throwing = true
+	s.settle()
+	if writes then s.settleWritable()
+	let fails = d.fails and not writes
+	let onReceiver = d.same
+	if s.change == LentChange.lent and fails and onReceiver then s.change = LentChange.method
+	let l = Lending.make(s, number: number)
+	let either = "({tried("s.{l.usedName()}()", fallback: lend(l, root: "t"))})"
+	var lines = receiverBound(l, root: "t", k: laterValue)
+	if fails then lines.push("{l.owner("s")}.at = {missingIndex}")
+	if writes 'writes'
+		lines.push("put({lend(l, root: "s") if calm else either}, to: {lentValue(l, k: changedValue)})")
+		return staged(l, use: LendUse.coded(lines, facts: "or of another receiver, written through", ruled: true, breaks: false, code: diag.errAssignToImmutable))
+	end 'writes'
+	let read = lentReads(l, e: "v")
+	let changed = "s" if onReceiver else "t"
+	lines.push("{kwLet} v = {copiedIf(either, calm: calm)}")
+	lines.append(read.clone())
+	lines.append(arranged(d, conflict: onlyIf(d.changes, line: receiverChanged(l, root: changed, change: s.change)), read: read))
+	lines.append(ownedReads(l, root: "t"))
+	let whose = "the receiver" if onReceiver else "the fallback's receiver"
+	let facts = "or of another receiver, {failsText(fails)}{writtenText(d.changes, what: "{changeText(s.change)} on {whose}")}{writtenText(d.readsAfter, what: "read after it")}"
+	return staged(l, use: LendUse.held(lines, facts: facts, ruled: d.changes and d.readsAfter, breaks: d.straightRead() and fails != onReceiver and replaces(s, change: s.change)))
+end 'lendTriedCase'
+
+// WalkUse is what the body of a loop over a lent array does: reads its variable, while the receiver changes or not, writes it,
+// with its number or while the receiver changes, passes it beside an array, changes it while a let or a coroutine has an
+// element or the array, or walks each row of an array of arrays in a loop of its own.
+enum WalkUse
+	reads
+	readsChanged
+	writes
+	numbered
+	writesChanged
+	besideArray
+	besideLet
+	besideCoroutine
+	nested
+end 'WalkUse'
+
+// NestedUse is what two loops to change, one over each row of the other's array, do: write through both, change the
+// receiver or grow the row while the inner one walks it, or pass the inner variable beside its row.
+enum NestedUse
+	written
+	receiverChanged
+	rowPushed
+	besideRow
+end 'NestedUse'
+
+// WalkedArray is the array a case walks: its lender, its expression, the place it lies at, whether the loop names that place
+// and not what a method lends, and a write and a read of the loop's variable.
+type WalkedArray
+	var l as Lending
+	var walked as String
+	var own as String
+	var direct as bool
+	var write as String
+	var read as String
+
+	static function make(l Lending, consumes own String, direct bool) returns WalkedArray
+		return WalkedArray{l: l.clone(), walked: own.clone() if direct else lend(l, root: "s"), own: own, direct: direct, write: elementWritten(l.d), read: printed(wordRead(l.d.word, e: "x"))}
+	end 'make'
+
+	// holds is whether the loop holds what a change changes: a lend holds the whole receiver, and a loop that names the place
+	// leaves the field beside it free.
+	function holds(change LentChange) returns bool
+		return not direct or change != LentChange.beside
+	end 'holds'
+
+	// loop is a loop over the array, to be changed or read.
+	function loop(changed bool, body StringList) returns StringList
+		let how = "{kwMutates} " if changed else ""
+		return labelled("{kwFor} {how}x {kwIn} {walked}", label: "walk", body: body)
+	end 'loop'
+end 'WalkedArray'
+
+// lendWalkedCase walks an array that a method lends, or the array where it lies, with for or for mutates, whose variable is an
+// element of the array: a change of the receiver in the body, the variable passed to be changed beside its array, and a let of
+// an element read after a change through the variable are E3186, and a change through it before the await of a coroutine that
+// reads the array is E3943. An array of arrays is walked by a loop over each row inside the loop over the rows.
+function lendWalkedCase(d CaseDraw, number Count, calm bool) returns CaseText
+	var s = d.lent.clone()
+	let forms = WalkUse.allCases
+	let use = try forms.get(s.formOf(forms.count())) otherwise panic("fuzz: a form past the walks")
+	s.listed = true
+	s.deep = use == WalkUse.nested
+	if use == WalkUse.reads or use == WalkUse.readsChanged 'read'
+		if use == WalkUse.readsChanged then s.fixed = false
+		if s.place == LentPlace.view then s.place = LentPlace.element
+		s.settle()
+	end 'read' else 'changed'
+		if s.abstract() and (use == WalkUse.besideArray or use == WalkUse.besideLet or use == WalkUse.besideCoroutine or use == WalkUse.nested) then s.reach = LentReach.extended
+		s.settleWritable()
+	end 'changed'
+	let l = Lending.make(s, number: number)
+	let own = placeOf(l, root: "s") if not s.abstract() else ""
+	let direct = d.same and not s.abstract()
+	let array = WalkedArray.make(l, own: own, direct: direct)
+	let reads = [array.read.clone()]
+	let writes = [array.write.clone(), array.read.clone()]
+	var given = match use 'use'
+		reads gives LendUse.allowed(array.loop(false, body: reads), facts: "read")
+		readsChanged gives walkChanged(array, readsAfter: d.readsAfter, calm: calm)
+		writes gives LendUse.allowed(array.loop(true, body: joined(reads, after: writes)), facts: "changed")
+		numbered gives LendUse.allowed(labelled("{kwFor} {kwMutates} (i, x) {kwIn} {array.walked}.enumerated()", label: "walk", body: joined([printed("i")], after: writes)), facts: "changed and numbered")
+		writesChanged gives walkWritesChanged(array, calm: calm)
+		besideArray gives walkBesideArray(array, d: d, calm: calm)
+		besideLet gives walkBesideLet(array, d: d, calm: calm)
+		besideCoroutine gives walkBesideCoroutine(array, d: d, calm: calm)
+		nested gives walkNested(array, calm: calm)
+	end 'use'
+	let walked = "walked where it lies" if direct else "walked"
+	given.facts = "{walked}, each element {given.facts}"
+	var out = staged(l, use: given)
+	let among = l.helper("Among")
+	let beside = "{kwFunction} {among}({kwMutates} x {wordType(s.word)}, all {l.rowType()}, pick Tag)"
+	let amongBody = joined([array.write.clone()], after: rowReads(l, e: "all"))
+	if callsHelper(out, call: "{among}(") then out.helpers.push(block(beside, label: among, body: amongBody))
+	return out
+end 'lendWalkedCase'
+
+// elementWritten changes the variable of a for mutates, whole or, of a record, in a part.
+function elementWritten(d LentDraw) returns String
+	let value = wordValue(d.word, k: laterValue)
+	if d.write == 1 then return "put(x, to: {value})"
+	if writesPart(d) then return "x.left = {made("left")}"
+	return "x = {value}"
+end 'elementWritten'
+
+function writesPart(d LentDraw) returns bool
+	return d.write >= wholeWriteForms and d.word == LentWord.pair
+end 'writesPart'
+
+function walkChanged(a WalkedArray, readsAfter bool, calm bool) returns LendUse
+	let change = a.l.d.change
+	let body = joined([a.read.clone(), receiverChanged(a.l, root: "s", change: change)], after: onlyIf(readsAfter, line: a.read))
+	let lines = labelled("{kwFor} x {kwIn} {copiedIf(a.walked, calm: calm and a.holds(change))}", label: "walk", body: body)
+	return LendUse.held(lines, facts: "read, {changeText(change)} in the body", ruled: a.holds(change), breaks: a.holds(change) and replaces(a.l.d, change: change))
+end 'walkChanged'
+
+function walkWritesChanged(a WalkedArray, calm bool) returns LendUse
+	let change = a.l.d.change
+	let changed = receiverChanged(a.l, root: "s", change: change)
+	let after = calm and a.holds(change)
+	let lines = joined(a.loop(true, body: [a.write.clone(), a.read.clone()]), after: [changed]) if after else a.loop(true, body: [a.write.clone(), changed, a.read.clone()])
+	return LendUse.held(lines, facts: "changed, {changeText(change)} in the body", ruled: a.holds(change), breaks: a.holds(change) and replaces(a.l.d, change: change))
+end 'walkWritesChanged'
+
+function walkBesideArray(a WalkedArray, d CaseDraw, calm bool) returns LendUse
+	let apart = calm or not d.changes
+	var lines = StringList.create(0)
+	if apart then lines.append(receiverBound(a.l, root: "t", k: laterValue))
+	let all = placeOf(a.l, root: "t" if apart else "s")
+	lines.append(a.loop(true, body: ["{a.l.helper("Among")}(x, all: {all}, pick: pick)", a.read.clone()]))
+	let whose = "its array" if d.changes else "another array"
+	return LendUse.held(lines, facts: "passed to be changed beside {whose}", ruled: d.changes, breaks: d.changes)
+end 'walkBesideArray'
+
+// walkBesideLet holds the first element, which the loop's first pass changes. A change of a part of a record leaves the record
+// where it is, so a read of it then reads nothing freed.
+function walkBesideLet(a WalkedArray, d CaseDraw, calm bool) returns LendUse
+	let managed = managedWord(a.l.d.word)
+	let held = printed(wordRead(a.l.d.word, e: "h"))
+	var body = ["{kwLet} h = {copiedIf(cellOf(a.own, index: 0), calm: calm and managed)}", held.clone()]
+	if d.changes then body.push(a.write.clone())
+	if d.readsAfter then body.push(held)
+	let ruled = managed and d.changes and d.readsAfter
+	return LendUse.held(a.loop(true, body: body), facts: "to be changed beside a let of the first{writtenText(d.changes, what: "change of the variable")}{writtenText(d.readsAfter, what: "read of the let after it")}", ruled: ruled, breaks: ruled and not writesPart(a.l.d))
+end 'walkBesideLet'
+
+// walkBesideCoroutine changes the variable before the await of a coroutine that reads the array: the field itself, which
+// the coroutine then has (E3943), or an element of a collection, which it is given by a let that holds it (E3186).
+function walkBesideCoroutine(a WalkedArray, d CaseDraw, calm bool) returns LendUse
+	let element = a.l.d.ofCells()
+	var body = onlyIf(element, line: "{kwLet} h = {copiedIf(a.own, calm: calm)}")
+	let given = "h" if element else copiedIf(a.own, calm: calm)
+	body.push("{kwLet} q = {kwAsync} {a.l.helper("Look")}({given}, n: 5)")
+	if d.changes then body.push(a.write.clone())
+	body.push(printed("{kwAwait} q"))
+	body.push(a.read.clone())
+	let code = diag.errExclusivity if element else diag.errLentToCoroutine
+	return LendUse.coded(a.loop(true, body: body), facts: "to be changed beside a coroutine that reads the array{writtenText(d.changes, what: "change of the variable before the await")}", ruled: d.changes, breaks: false, code: code)
+end 'walkBesideCoroutine'
+
+// NestedBody is what a NestedUse writes: the statements before the inner loop and inside it, and the case's truth.
+type NestedBody
+	var before as StringList
+	var inner as StringList
+	var use as LendUse
+
+	static function make(consumes before StringList, consumes inner StringList, consumes use LendUse) returns NestedBody
+		return NestedBody{before: before, inner: inner, use: use}
+	end 'make'
+end 'NestedBody'
+
+// walkNested walks an array of arrays to change each row, and each row to change each of its words, x, and grows the row after.
+function walkNested(a WalkedArray, calm bool) returns LendUse
+	let forms = NestedUse.allCases
+	let use = try forms.get(a.l.d.formAfter(WalkUse.allCases.count(), count: forms.count())) otherwise panic("fuzz: a form past the nested walks")
+	let written = [a.write.clone(), a.read.clone()]
+	var shape = match use 'use'
+		written gives NestedBody.make(StringList.create(0), inner: written.clone(), use: LendUse.allowed(StringList.create(0), facts: "grown after it"))
+		receiverChanged gives nestedReceiverChanged(a, calm: calm)
+		rowPushed gives nestedRowPushed(a, calm: calm)
+		besideRow gives nestedBesideRow(a, calm: calm)
+	end 'use'
+	var rows = shape.before.clone()
+	rows.append(labelled("{kwFor} {kwMutates} x {kwIn} row", label: "within", body: shape.inner))
+	rows.push(grownRow(a.l.d))
+	rows.append(rowReads(a.l, e: "row"))
+	var lines = labelled("{kwFor} {kwMutates} row {kwIn} {a.walked}", label: "walk", body: rows)
+	// The change that a calmed case does not make inside the loops is made after them.
+	if calm and use == NestedUse.receiverChanged and a.holds(a.l.d.change) then lines.push(receiverChanged(a.l, root: "s", change: a.l.d.change))
+	var out = exchange(shape.use, value: LendUse.allowed(StringList.create(0), facts: ""))
+	out.lines = lines
+	out.facts = "changed by a loop over each row, {out.facts}"
+	return out
+end 'walkNested'
+
+function grownRow(d LentDraw) returns String
+	return "row.push({wordValue(d.word, k: changedValue)})"
+end 'grownRow'
+
+function nestedReceiverChanged(a WalkedArray, calm bool) returns NestedBody
+	let change = a.l.d.change
+	var inner = [a.write.clone(), a.read.clone()]
+	if not (calm and a.holds(change)) then inner = [a.write.clone(), receiverChanged(a.l, root: "s", change: change), a.read.clone()]
+	return NestedBody.make(StringList.create(0), inner: inner, use: LendUse.held(StringList.create(0), facts: "{changeText(change)} inside the inner one", ruled: a.holds(change), breaks: a.holds(change) and replaces(a.l.d, change: change)))
+end 'nestedReceiverChanged'
+
+function nestedRowPushed(a WalkedArray, calm bool) returns NestedBody
+	var inner = [a.write.clone(), a.read.clone()]
+	if not calm then inner = [a.write.clone(), grownRow(a.l.d), a.read.clone()]
+	return NestedBody.make(StringList.create(0), inner: inner, use: LendUse.held(StringList.create(0), facts: "its row grown inside the inner one", ruled: true, breaks: true))
+end 'nestedRowPushed'
+
+function nestedBesideRow(a WalkedArray, calm bool) returns NestedBody
+	let before = onlyIf(calm, line: "{kwLet} other = row.clone()")
+	let all = "other" if calm else "row"
+	let inner = ["{a.l.helper("Among")}(x, all: {all}, pick: pick)", a.read.clone()]
+	return NestedBody.make(before, inner: inner, use: LendUse.held(StringList.create(0), facts: "its variable passed to be changed beside its row", ruled: true, breaks: true))
+end 'nestedBesideRow'
+
+// ProvenFact is what a test or a push says that a change through a lend ends: that an index lies in the lent array, or in the
+// lent array of arrays, that the lent index lies in another array or below a constant, and that a key is one of the lent
+// table's.
+enum ProvenFact
+	count
+	rows
+	position
+	below
+	key
+end 'ProvenFact'
+
+// ProvenChange is what comes between what proves an access and the access: a change through the lend, the same made by a
+// function that is given the receiver, after the access in a loop, whose next pass follows it, or in a closure, a change that
+// keeps the fact, one of another receiver, and a read through the lend.
+enum ProvenChange
+	here
+	helper
+	looped
+	closure
+	keeps
+	elsewhere
+	read
+end 'ProvenChange'
+
+// provenLent makes the draw the one of a place that the range analysis follows: a field, or a field of a field, that holds what
+// the fact is of.
+function provenLent(d LentDraw, fact ProvenFact, change ProvenChange) returns LentDraw
+	var s = d.clone()
+	if s.place != LentPlace.part then s.place = LentPlace.field
+	if s.abstract() then s.reach = LentReach.declared
+	s.word = match fact 'fact'
+		count or
+		rows gives LentWord.tag
+		position or
+		below gives LentWord.position
+		key gives LentWord.nodes
+	end 'fact'
+	s.deep = fact == ProvenFact.rows
+	s.listed = fact == ProvenFact.count or s.deep
+	// A mutates self method is given the receiver to change, whatever its caller does with the lend, and a rack over a bound
+	// lends to be changed only through one.
+	if change == ProvenChange.read or change == ProvenChange.keeps 'unchanged'
+		s.mutating = false
+		if s.reach == LentReach.boundRack then s.reach = LentReach.rackBefore
+	end 'unchanged'
+	s.settleWritable()
+	return s
+end 'provenLent'
+
+// lendProvenCase tests an index or pushes a key, makes a change through a lend that ends what that proved, and then an access
+// with no try: E3057, which reads past the array. A change of an element of an array of arrays through a lend ends what is
+// known of every count the receiver has, so the access is refused though the array it was proven of keeps its rows. A change
+// that keeps what is known, one of another receiver and a read leave the access proven. Calmed, the access is proven again
+// after the change.
+function lendProvenCase(d CaseDraw, number Count, calm bool) returns CaseText
+	let facts = ProvenFact.allCases
+	let changes = ProvenChange.allCases
+	let fact = try facts.get(d.lent.formOf(facts.count())) otherwise panic("fuzz: a form past the facts")
+	let change = try changes.get(d.lent.formAfter(facts.count(), count: changes.count())) otherwise panic("fuzz: a form past the changes of a fact")
+	let l = Lending.make(provenLent(d.lent, fact: fact, change: change), number: number)
+	let place = placeOf(l, root: "s")
+	let ended = change == ProvenChange.here or change == ProvenChange.helper or change == ProvenChange.looped or change == ProvenChange.closure
+	// Whether the change empties what the access reads, or only one row of an array of arrays.
+	let whole = fact != ProvenFact.rows or d.same
+	let accessed = match fact 'access'
+		count gives printed("{place}.get({middleIndex})")
+		rows gives printed("{place}.get({middleIndex}).count()")
+		position gives printed("xs.get({place})")
+		below gives printed("fourTags.get({place})")
+		key gives printed("{place}.get(k)")
+	end 'access'
+	let access = [accessed]
+	let changing = provenChanged(l, fact: fact, change: change, whole: whole)
+	var lines = onlyIf(fact == ProvenFact.position, line: "{kwLet} xs = tagsOf(pick)")
+	if change == ProvenChange.elsewhere then lines.append(changedReceiver(l, root: "t"))
+	if change == ProvenChange.looped 'looped'
+		let again = guarded(fact, place: place, body: access) if calm else access.clone()
+		let loop = labelled("{kwFor} _ {kwIn} 0 {kwUpto} 2", label: "again", body: joined(again, after: [changing]))
+		lines.append(loop if calm else guarded(fact, place: place, body: loop))
+	end 'looped' else 'once'
+		let again = guarded(fact, place: place, body: access) if calm and ended else access.clone()
+		lines.append(joined(guarded(fact, place: place, body: [changing]), after: again) if calm and ended else guarded(fact, place: place, body: joined([changing], after: access)))
+	end 'once'
+	var use = LendUse.coded(lines, facts: "{provenFactText(fact)}, {provenChangeText(change)}{"" if whole else " of one row"}", ruled: ended, breaks: ended and whole, code: diag.errUncheckedFailure)
+	use.kinds = provenKinds()
+	var out = staged(l, use: use)
+	let ending = l.helper("End")
+	if change == ProvenChange.helper then out.helpers.push(receiverFunction(l, name: ending, returned: givingTag(), body: [provenEnd(fact, lent: lend(l, root: "s"), whole: whole), "{kwReturn} 6"]))
+	let cut = l.helper("Cut")
+	if change == ProvenChange.closure then out.helpers.push(block("{kwFunction} {cut}({kwMutates} x {l.placeType()}){givingTag()}", label: cut, body: [provenEnd(fact, lent: "x", whole: whole), "{kwReturn} 6"]))
+	return out
+end 'lendProvenCase'
+
+// guarded is the body where the fact is known: under its test, or after the push that gives the key.
+function guarded(fact ProvenFact, place String, body StringList) returns StringList
+	return match fact 'fact'
+		count or
+		rows gives labelled("{kwIf} {middleIndex} < {place}.count()", label: "in", body: body)
+		position gives labelled("{kwIf} {place} < xs.count()", label: "in", body: body)
+		below gives labelled("{kwIf} {place} < 4", label: "in", body: body)
+		key gives labelled("{kwIf} pick < neverBelow", label: "in", body: joined(["{kwLet} k = {place}.push(3)"], after: body))
+	end 'fact'
+end 'guarded'
+
+// provenChanged is the statement between what proves the access and the access.
+function provenChanged(l Lending, fact ProvenFact, change ProvenChange, whole bool) returns String
+	let lent = lend(l, root: "s")
+	return match change 'change'
+		here or
+		looped gives provenEnd(fact, lent: lent, whole: whole)
+		helper gives printed("{l.helper("End")}(s, pick: pick)")
+		closure gives printed("doing({kwFunction}() {kwGives} {l.helper("Cut")}({lent}))")
+		keeps gives provenKept(fact, lent: lent, place: placeOf(l, root: "s"))
+		elsewhere gives provenEnd(fact, lent: lend(l, root: "t"), whole: whole)
+		read gives printed(provenRead(fact, lent: lent))
+	end 'change'
+end 'provenChanged'
+
+// provenEnd is a change through the lend that ends what was known: the access then lies past the array, but where only one
+// row of an array of arrays is emptied.
+function provenEnd(fact ProvenFact, lent String, whole bool) returns String
+	return match fact 'fact'
+		count gives "{lent}.clear()"
+		rows gives "{lent}.clear()" if whole else "{lastRow(lent)}.clear()"
+		position or
+		below gives "put({lent}, to: 900)"
+		key gives "put({lent}, to: Nodes.create())"
+	end 'fact'
+end 'provenEnd'
+
+function lastRow(rows String) returns String
+	return "({tried("{rows}.get({lentCells - 1})", fallback: panicking("row"))})"
+end 'lastRow'
+
+// provenKept is a change that leaves the fact known: a push to a table, a change of an element of the array, a change of a row
+// of the array of arrays where it lies, and a read of an index.
+function provenKept(fact ProvenFact, lent String, place String) returns String
+	return match fact 'fact'
+		count gives "put({tried("{lent}.get(0)", fallback: panicking("cell"))}, to: 5)"
+		rows gives "{lastRow(place)}.clear()"
+		position or
+		below gives printed(lent)
+		key gives "_ = {lent}.push(4)"
+	end 'fact'
+end 'provenKept'
+
+function provenRead(fact ProvenFact, lent String) returns String
+	return match fact 'fact'
+		count or
+		rows or
+		key gives "{lent}.count()"
+		position or
+		below gives lent.clone()
+	end 'fact'
+end 'provenRead'
+
+function provenFactText(fact ProvenFact) returns String
+	return match fact 'fact'
+		count gives "an index tested against the lent array"
+		rows gives "an index tested against the lent array of arrays"
+		position gives "the lent index tested against an array"
+		below gives "the lent index tested against a constant"
+		key gives "a key pushed to the lent table"
+	end 'fact'
+end 'provenFactText'
+
+function provenChangeText(change ProvenChange) returns String
+	return match change 'change'
+		here gives "then a change through the lend"
+		helper gives "then a change through the lend in a function given the receiver"
+		looped gives "then a change through the lend at the end of a loop's body"
+		closure gives "then a change through the lend in a closure"
+		keeps gives "then a use of the lend that keeps it"
+		elsewhere gives "then a change through another receiver's lend"
+		read gives "then a read through the lend"
+	end 'change'
+end 'provenChangeText'
+
+// KeyStore is a way to store a key in the record that owns its table.
+enum KeyStore
+	pushed
+	literal
+	set
+	grown
+	refilled
+	inserted
+	recordField
+	recordPushed
+	option
+	lentPushed
+end 'KeyStore'
+
+// KeyFrom is where a stored key comes from: the push that gave it, a number, a cast of one, or a let of one.
+enum KeyFrom
+	push
+	number
+	cast
+	named
+end 'KeyFrom'
+
+// keyStoredCase stores a key in a part of the record that owns its table, then reads it out of there and indexes the table with
+// no test, as a read of an owner's key is known to be one of its table's. A key that no push or check gave is E3057 at the
+// store, which breaks the read. Calmed, the key is the one the table gave.
+function keyStoredCase(d CaseDraw, number Count, calm bool) returns CaseText
+	let stores = KeyStore.allCases
+	let store = try stores.get(d.lent.formOf(stores.count())) otherwise panic("fuzz: a form past the stores of a key")
+	let sources = KeyFrom.allCases
+	let source = try sources.get(d.lent.formAfter(stores.count(), count: sources.count())) otherwise panic("fuzz: a form past where a key comes from")
+	let from = KeyFrom.push if calm else source
+	let ruled = source != KeyFrom.push
+	let owner = "Owner{number}"
+	let link = "Link{number}"
+	let keys = "Keys{number}"
+	let links = "Links{number}"
+	let key = match from 'key'
+		push gives "k"
+		number gives "4000"
+		cast gives "4000 {kwAs} NodeKey"
+		named gives "n"
+	end 'key'
+	var body = ["{kwVar} s = {owner}.make()", "{kwLet} k = s.nodes.push(3)"]
+	if from == KeyFrom.named then body.push("{kwLet} n = 4000 {kwAs} NodeKey")
+	body.append(keyStored(store, key: key, link: link))
+	body.append(keyRead(store))
+	var out = CaseText.make(body, facts: "{keyFromText(source)}, {keyStoreText(store)}")
+	out.helpers.push(block("{kwType} {link}", label: link, body: joined(["{kwVar} to {kwAs} NodeKey"], after: makeMethod("to NodeKey", fields: "to: to"))))
+	out.helpers.push([aliased(keys, to: "Array {kwWith} NodeKey")])
+	out.helpers.push([aliased(links, to: "Array {kwWith} {link}")])
+	var owned = joined(["{kwVar} nodes {kwAs} Nodes", "{kwVar} kids {kwAs} {keys}", "{kwVar} links {kwAs} {links}", "{kwVar} root {kwAs} Option {kwWith} NodeKey"], after: makeMethod("", fields: "nodes: Nodes.create(), kids: {keys}.create(0), links: {links}.create(0), root: Option.none"))
+	owned.append(member(block("{kwFunction} list() {kwReturns} {kwBorrowed} {keys}", label: "list", body: ["{kwReturn} {kwSelf}.kids"])))
+	out.helpers.push(block("{kwType} {owner}", label: owner, body: owned))
+	out.judged(ruled, broken: ruled, code: diag.errUncheckedFailure, shown: provenKinds())
+	return out
+end 'keyStoredCase'
+
+function keyStoreText(store KeyStore) returns String
+	return match store 'store'
+		pushed gives "pushed to an array"
+		literal gives "in an array literal"
+		set gives "set in an array"
+		grown gives "that fills an array's growth"
+		refilled gives "that refills an array"
+		inserted gives "inserted in an array"
+		recordField gives "assigned to a field of an element"
+		recordPushed gives "in a record pushed to an array"
+		option gives "in an Option"
+		lentPushed gives "pushed to an array a method lends"
+	end 'store'
+end 'keyStoreText'
+
+function keyFromText(source KeyFrom) returns String
+	return match source 'source'
+		push gives "a key its push gave"
+		number gives "a number"
+		cast gives "a cast of a number"
+		named gives "a let of a number"
+	end 'source'
+end 'keyFromText'
+
+// keyStored is the statements that store key in the owner s, whose table gave k.
+function keyStored(store KeyStore, key String, link String) returns StringList
+	return match store 'store'
+		pushed gives ["s.kids.push({key})"]
+		literal gives ["s.kids = [{key}]"]
+		set gives joined(["s.kids.push(k)"], after: held("s.kids", body: ["s.kids.set(0, value: {key})"]))
+		grown gives ["s.kids.growFilled(2, value: {key})"]
+		refilled gives ["s.kids.refill(2, value: {key})"]
+		inserted gives ["s.kids.insert(0, value: {key})"]
+		recordField gives joined(["s.links.push({link}.make(k))"], after: held("s.links", body: ["s.links.get(0).to = {key}"]))
+		recordPushed gives ["s.links.push({link}.make({key}))"]
+		option gives ["s.root = Option.some({key})"]
+		lentPushed gives ["s.list().push({key})"]
+	end 'store'
+end 'keyStored'
+
+// keyRead reads the key stored out of the owner and indexes its table with it.
+function keyRead(store KeyStore) returns StringList
+	let access = printed("s.nodes.get(back)")
+	return match store 'store'
+		pushed or
+		literal or
+		set or
+		grown or
+		refilled or
+		inserted or
+		lentPushed gives held("s.kids", body: ["{kwLet} back = s.kids.get(0)", access])
+		recordField or
+		recordPushed gives held("s.links", body: ["{kwLet} back = s.links.get(0).to", access])
+		option gives ["{kwLet} back = s.root.clone().unwrap()", access]
+	end 'store'
+end 'keyRead'
+
+// held is the body where the array cells is known to have a first element. Which stores leave the count known is not the
+// generator's to say, and a try on an access that is proven is refused (E3944).
+function held(cells String, body StringList) returns StringList
+	return labelled("{kwIf} 0 < {cells}.count()", label: "filled", body: body)
+end 'held'
+
+// lenderText says what is lent, how the caller reaches it and how the method lends it.
+function lenderText(d LentDraw) returns String
+	let rows = "an array of arrays of" if d.deep else "an array of"
+	let what = "{rows} {wordType(d.word)}" if d.listed else "a {wordType(d.word)}"
+	let given = " as a {convertedType(d.word, which: d.converts)}" if d.converts > 0 else ""
+	let how = " by a mutates self method" if d.mutating else ""
+	let read = ", the receiver only read" if d.fixed else ""
+	return "{what}{given}, {placeText(d.place)}, lent{how} {reachText(d.reach)}{read}"
+end 'lenderText'
+
+function placeText(place LentPlace) returns String
+	return match place 'place'
+		field gives "a field"
+		part gives "a field of a field"
+		tuplePart gives "a part of a tuple"
+		element gives "an element"
+		first gives "the first element"
+		last gives "the last element"
+		cursor gives "a cursor's current element"
+		view gives "an element of a view"
+	end 'place'
+end 'placeText'
+
+function reachText(reach LentReach) returns String
+	return match reach 'reach'
+		direct gives "directly"
+		declared gives "for an interface its type declares"
+		extended gives "for an interface an extension declares"
+		bound gives "through a bound"
+		interfaceValue gives "through an interface value"
+		generic gives "by a generic type"
+		genericChain gives "through a method of a generic type that lends what another of its methods does"
+		innerFirst gives "through a method declared after the one it calls"
+		outerFirst gives "through a method declared before the one it calls"
+		rackAfter gives "through a type declared after the one it holds"
+		rackBefore gives "through a type declared before the one it holds"
+		boundRack gives "through a generic type that calls the one it holds through its bound"
+	end 'reach'
+end 'reachText'
+
+function changeText(change LentChange) returns String
+	return match change 'change'
+		whole gives "replacement of the receiver"
+		method gives "change by a method"
+		assigned gives "assignment of the place"
+		lent gives "change through another lend"
+		helper gives "change by a function given the receiver"
+		beside gives "change of another field"
+	end 'change'
+end 'changeText'

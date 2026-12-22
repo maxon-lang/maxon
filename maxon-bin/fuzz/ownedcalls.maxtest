@@ -1,0 +1,172 @@
+// The shapes of the composed doors and their verdicts, held without the checker: its verdicts on their programs are the fuzz
+// lane's.
+
+// drawnShapes is how many shapes of each door the tests draw, which is enough for every part that they list to come out.
+let drawnShapes = 4000 as Count
+
+typealias Givens = Array with Given
+
+// GivenOutcomes are the givens that a door's shapes drew, and of them those of a shape accepted and of a shape refused.
+type GivenOutcomes
+	var drawn as Givens
+	var accepted as Givens
+	var refused as Givens
+
+	static function new() returns Self
+		return Self{drawn: Givens.create(0), accepted: Givens.create(0), refused: Givens.create(0)}
+	end 'new'
+
+	function add(mutates self, given Given, verdict HookVerdict)
+		if not drawn.contains(given) then drawn.push(given)
+		if verdict.refused 'refuses'
+			if not refused.contains(given) then refused.push(given)
+		end 'refuses' else 'accepts'
+			if not accepted.contains(given) then accepted.push(given)
+		end 'accepts'
+	end 'add'
+end 'GivenOutcomes'
+
+// holdVerdict panics where a shape's verdict or the verdict of its calmed form contradicts itself.
+function holdVerdict(verdict HookVerdict, calmed HookVerdict, what String)
+	if verdict.broken and not verdict.refused then panic("fuzz: {what}: it breaks and is accepted")
+	if verdict.broken != (verdict.shown.count() > 0) then panic("fuzz: {what}: a break no violation shows, or violations where it does not break")
+	if verdict.late and not verdict.refused then panic("fuzz: {what}: refused late and not refused")
+	if calmed.refused then panic("fuzz: {what}: its calmed form is refused with {calmed.code}")
+end 'holdVerdict'
+
+test 'a refused shape of an unwritten call is accepted calmed, and one that breaks names its violations'
+	var rng = Rand.new(1)
+	for i in 0 upto drawnShapes 'shapes'
+		let text = TextShape.draw(rng)
+		holdVerdict(textVerdict(text), calmed: textVerdict(textCalmed(text)), what: "interpolation {i}")
+		let compared = CompareShape.draw(rng)
+		holdVerdict(compareVerdict(compared), calmed: compareVerdict(compareCalmed(compared)), what: "comparison {i}")
+		let walked = WalkShape.draw(rng)
+		holdVerdict(walkVerdict(walked), calmed: walkVerdict(walkCalmed(walked)), what: "for {i}")
+		let scope = ScopeShape.draw(rng)
+		var ended = scope.clone()
+		ended.ended = true
+		holdVerdict(scopeVerdict(scope), calmed: scopeVerdict(ended), what: "scope {i}")
+	end 'shapes'
+end 'a refused shape of an unwritten call is accepted calmed, and one that breaks names its violations'
+
+test 'each given of a door comes out accepted and refused, but an interface value compared, which is only refused'
+	var rng = Rand.new(2)
+	var text = GivenOutcomes.new()
+	var compared = GivenOutcomes.new()
+	var walked = GivenOutcomes.new()
+	for _ in 0 upto drawnShapes 'shapes'
+		let t = TextShape.draw(rng)
+		text.add(t.given, verdict: textVerdict(t))
+		let c = CompareShape.draw(rng)
+		compared.add(c.given, verdict: compareVerdict(c))
+		let w = WalkShape.draw(rng)
+		walked.add(w.given, verdict: walkVerdict(w))
+	end 'shapes'
+	for given in Given.allCases 'every'
+		if not text.drawn.contains(given) and not compared.drawn.contains(given) and not walked.drawn.contains(given) then panic("fuzz: no door draws {givenText(given)}")
+		for (at, door) in [text.clone(), compared.clone(), walked.clone()].enumerated() 'doors'
+			if not door.drawn.contains(given) then continue 'doors'
+			if not door.refused.contains(given) then panic("fuzz: door {at} never refuses {givenText(given)}")
+			let onlyRefused = at == 1 and isInterfaceGiven(given)
+			if door.accepted.contains(given) == onlyRefused then panic("fuzz: door {at} accepts {givenText(given)} where it should not, or never does")
+		end 'doors'
+	end 'every'
+end 'each given of a door comes out accepted and refused, but an interface value compared, which is only refused'
+
+test 'every part of a shape is drawn'
+	var rng = Rand.new(3)
+	var parts = StringList.create(0)
+	for _ in 0 upto drawnShapes 'shapes'
+		let text = TextShape.draw(rng)
+		parts.push("text {convText(text.conv)}")
+		if text.lends then parts.push("text {convText(HookConv.borrows)}")
+		if text.laterChange and text.lends then parts.push("lent text then changed")
+		if text.laterChange and not text.lends then parts.push("text read then changed")
+		parts.push("text {originText(text.origin)}")
+		let compared = CompareShape.draw(rng)
+		parts.push("compared {comparedConvText(compared.conv)}")
+		parts.push("compared {operatorText(compared.op)}")
+		let walked = WalkShape.draw(rng)
+		parts.push("walked {walkedName(walked.bent)}")
+		parts.push("walked {convText(walked.conv)}")
+		if walked.lends then parts.push("lent cursor, moved {walkMoves(walked)}")
+		if walked.change == BodyChange.renewed then parts.push("renewed, lent {walked.lends}")
+		if walked.change == BodyChange.walkedAgain then parts.push("walked again, lent {walked.lends}")
+		if walked.keeps then parts.push("kept, moved {walkMoves(walked)}")
+		if walked.twice and walked.lends then parts.push("lent cursor walked twice")
+		let scope = ScopeShape.draw(rng)
+		parts.push(scopeEndText(scope.leaves))
+		let copied = CopiedShape.draw(rng)
+		for between in copied.between 'between'
+			parts.push(betweenText(between))
+			if between == Between.borrowedPart and copied.borrowsFirst then parts.push("borrowed first")
+		end 'between'
+		let laid = LaidShape.draw(rng)
+		parts.push("laid {laid.container.ordinal} {laidTypeName(laid.at, helper: "own")}")
+	end 'shapes'
+	var wanted = StringList.create(0)
+	for conv in HookConv.allCases 'convs'
+		wanted.push("text {convText(conv)}")
+		wanted.push("walked {convText(conv)}")
+	end 'convs'
+	for origin in HookOrigin.allCases 'origins'
+		wanted.push("text {originText(origin)}")
+	end 'origins'
+	for conv in ComparedConv.allCases 'comparisons'
+		wanted.push("compared {comparedConvText(conv)}")
+	end 'comparisons'
+	for op in Operator.allCases 'operators'
+		wanted.push("compared {operatorText(op)}")
+	end 'operators'
+	for m in WalkedMethod.allCases 'methods'
+		wanted.push("walked {walkedName(m)}")
+	end 'methods'
+	for leaves in ScopeEnd.allCases 'ends'
+		wanted.push(scopeEndText(leaves))
+	end 'ends'
+	for between in Between.allCases 'betweens'
+		wanted.push(betweenText(between))
+	end 'betweens'
+	wanted.push("borrowed first")
+	for part in ["lent text then changed", "text read then changed", "lent cursor walked twice"] 'once'
+		wanted.push(part.clone())
+	end 'once'
+	for of in [true, false] 'both'
+		wanted.push("lent cursor, moved {of}")
+		wanted.push("renewed, lent {of}")
+		wanted.push("walked again, lent {of}")
+		wanted.push("kept, moved {of}")
+	end 'both'
+	for container in Container.allCases 'containers'
+		for at in LaidType.allCases 'types'
+			wanted.push("laid {container.ordinal} {laidTypeName(at, helper: "own")}")
+		end 'types'
+	end 'containers'
+	for part in wanted 'every'
+		if not parts.contains(part) then panic("fuzz: no shape draws {part}")
+	end 'every'
+end 'every part of a shape is drawn'
+
+// lineStarting is the place of the first line of body from place from that starts with start or, where one is given, with or.
+function lineStarting(body StringList, start String, from Count, or String = "") returns Count
+	for at in from upto body.count() 'lines'
+		let line = body.get(at)
+		if line.startsWith(start) or (or != "" and line.startsWith(or)) then return at as Count
+	end 'lines'
+	panic("fuzz: no line starts with {start}:\n{body.joined(separator: "\n")}")
+end 'lineStarting'
+
+test 'an elided copy allocates a String after the call and then reads the copy and every field'
+	var rng = Rand.new(4)
+	for _ in 0 upto drawnShapes / 10 'cases'
+		let written = elidedCopyCase(CaseDraw.draw(rng, door: OwnershipDoor.elidedCopy), helper: "own")
+		let call = lineStarting(written.body, start: "{kwLet} got = ", from: 0)
+		let after = lineStarting(written.body, start: "{kwLet} after = {made("after")}", from: call + 1)
+		for value in ["got", "value.held", "value.other"] 'values'
+			// A String is read by its digest and a list element by element.
+			_ = lineStarting(written.body, start: readText(value), from: after + 1, or: "{kwFor} each {kwIn} {value} ")
+		end 'values'
+		_ = lineStarting(written.body, start: readText("after"), from: after + 1)
+	end 'cases'
+end 'an elided copy allocates a String after the call and then reads the copy and every field'

@@ -3102,11 +3102,68 @@ type Generator
 		return true
 	end 'actSet'
 
-	// writeLazyFunction writes a function with a lazy parameter, which it reads on none, one or both of two paths, or on its one
-	// path, and in a careless program twice on one. A read prints the value, copies it, or passes it on to the lazy parameter of
-	// one written before, which reads it in turn.
+	// writeLazyFunction writes a function with a lazy parameter, or two, which it reads in one of the ways of lazyShapes, and in
+	// a careless program twice on one path. A read prints the value, copies it, or passes it on to the lazy parameter of one
+	// written before, which reads it in turn.
 	function writeLazyFunction(mutates self, index Count)
 		let name = "lazy{index}"
+		var shape = self.pick(lazyShapes)
+		if self.careless() then shape = readsTwice
+		var params = LazyParamList.create(0)
+		params.push(self.lazyParam(name, param: lazyFirst))
+		if shape == readsTwoInBothOrders then params.push(self.lazyParam(name, param: lazySecond))
+		let t = params.get(0).t
+		let changes = self.chance(30)
+		let returnsCount = self.chance(40)
+		var header = "{kwFunction} {name}(cond bool"
+		for param in params 'params'
+			header = "{header}, {kwLazy} {param.name} {self.tyAt(param.t).src}{param.defaultText}"
+		end 'params'
+		if changes then header = "{header}, {kwMutates} changed Count"
+		header = "{header})"
+		if returnsCount then header = "{header} {kwReturns} Count"
+		self.line(header)
+		self.indentMore()
+		let start = self.pick(10)
+		if changes then self.line("changed = {literal(start)} {kwAs} Count")
+		if shape == readsNone 'none'
+			self.line(printedText("{name} reads nothing"))
+		end 'none' else if shape == readsOneOfTwo 'one'
+			let label = self.openLazyBlock("{kwIf} cond")
+			self.lazyRead(t, param: lazyFirst)
+			self.closeLazyBlock(label)
+		end 'one' else if shape == readsBoth 'both'
+			let label = self.openLazyBlock("{kwIf} cond")
+			self.lazyRead(t, param: lazyFirst)
+			let label2 = self.nextLazyBlock(label, keyword: kwElse)
+			self.lazyRead(t, param: lazyFirst)
+			self.closeLazyBlock(label2)
+		end 'both' else if shape == readsStraight 'straight'
+			self.lazyRead(t, param: lazyFirst)
+		end 'straight' else if shape == readsInText 'text'
+			self.lazyReadsInText(t)
+		end 'text' else if shape == readsTwoInBothOrders 'two'
+			self.lazyReadsInBothOrders(params)
+		end 'two' else if shape == readsBeforeReturn 'returns'
+			self.lazyReadsBeforeReturn(t, returnsCount: returnsCount)
+		end 'returns' else if shape == readsInTry 'try'
+			self.lazyReadsInTry(t)
+		end 'try' else if shape == readsTwice 'twice'
+			self.lazyRead(t, param: lazyFirst)
+			self.lazyRead(t, param: lazyFirst)
+		end 'twice' else 'unknown'
+			panic("fuzz: no way {shape} of reading a lazy parameter")
+		end 'unknown'
+		let result = self.pick(10)
+		if returnsCount then self.line("{kwReturn} {literal(result)}")
+		self.indentLess()
+		self.line("{kwEnd} '{name}'")
+		self.blank()
+		lazyFns.push(LazyFn.make(name, params: params, changes: changes, hasRet: returnsCount))
+	end 'writeLazyFunction'
+
+	// lazyParam picks the type of the lazy parameter param of the function name, and whether it has a default.
+	function lazyParam(mutates self, name String, param String) returns LazyParam
 		var t = tString
 		let n = self.pick(10)
 		if n >= 4 and n < 6 then t = tCount
@@ -3117,89 +3174,192 @@ type Generator
 		end 'other'
 		var defaultText = ""
 		if self.chance(40) 'default'
-			if t == tString then defaultText = " = {quoted("{name} default")}"
+			if t == tString then defaultText = " = {quoted("{name} default {param}")}"
 			if t == tCount then defaultText = " = {literal(self.pick(10))} {kwAs} Count"
 			if t == tBool then defaultText = " = {kwTrue}"
 		end 'default'
-		let changes = self.chance(30)
-		let returnsCount = self.chance(40)
-		var header = "{kwFunction} {name}(cond bool, {kwLazy} message {self.tyAt(t).src}{defaultText}"
-		if changes then header = "{header}, {kwMutates} changed Count"
-		header = "{header})"
-		if returnsCount then header = "{header} {kwReturns} Count"
-		self.line(header)
-		self.indentMore()
-		let start = self.pick(10)
-		if changes then self.line("changed = {literal(start)} {kwAs} Count")
-		var shape = self.pick(lazyShapes)
-		if self.careless() then shape = readsTwice
-		if shape == readsNone 'none'
-			self.line(printedText("{name} reads nothing"))
-		end 'none' else if shape == readsOneOfTwo 'one'
-			let label = self.label()
-			self.line("{kwIf} cond {label}")
-			self.indentMore()
-			self.lazyRead(t)
-			self.indentLess()
-			self.line("{kwEnd} {label}")
-		end 'one' else if shape == readsBoth 'both'
-			let label = self.label()
-			let label2 = self.label()
-			self.line("{kwIf} cond {label}")
-			self.indentMore()
-			self.lazyRead(t)
-			self.indentLess()
-			self.line("{kwEnd} {label} {kwElse} {label2}")
-			self.indentMore()
-			self.lazyRead(t)
-			self.indentLess()
-			self.line("{kwEnd} {label2}")
-		end 'both' else if shape == readsStraight 'straight'
-			self.lazyRead(t)
-		end 'straight' else 'twice'
-			self.lazyRead(t)
-			self.lazyRead(t)
-		end 'twice'
-		let result = self.pick(10)
-		if returnsCount then self.line("{kwReturn} {literal(result)}")
-		self.indentLess()
-		self.line("{kwEnd} '{name}'")
-		self.blank()
-		lazyFns.push(LazyFn.make(name, t: t, hasDefault: defaultText != "", changes: changes, hasRet: returnsCount))
-	end 'writeLazyFunction'
+		return LazyParam.make(param.clone(), t: t, defaultText: defaultText)
+	end 'lazyParam'
 
-	// lazyRead writes a read of the lazy parameter `message` of type t.
-	function lazyRead(mutates self, t Count)
+	// openLazyBlock starts a block of a function with a lazy parameter, headed by head, and gives its label.
+	function openLazyBlock(mutates self, head String) returns String
+		let label = self.label()
+		self.line("{head} {label}")
+		self.indentMore()
+		return label
+	end 'openLazyBlock'
+
+	// nextLazyBlock ends the block label and starts the one that follows it after keyword.
+	function nextLazyBlock(mutates self, label String, keyword String) returns String
+		let next = self.label()
+		self.indentLess()
+		self.line("{kwEnd} {label} {keyword} {next}")
+		self.indentMore()
+		return next
+	end 'nextLazyBlock'
+
+	function closeLazyBlock(mutates self, label String)
+		self.indentLess()
+		self.line("{kwEnd} {label}")
+	end 'closeLazyBlock'
+
+	// pickedCount declares a count below limit that cond picks, so it is not known before the program runs.
+	function pickedCount(mutates self, limit Count) returns String
+		let name = self.fresh("n")
+		let held = self.pick(limit)
+		let second = self.pick(limit)
+		self.line("{kwLet} {name} = ({literal(held)} {kwAs} Count) {kwIf} cond {kwElse} ({literal(second)} {kwAs} Count)")
+		return name
+	end 'pickedCount'
+
+	// passTarget is now and then a function written before whose one lazy parameter has type t, to pass a read on to; with
+	// needsValue, one that returns a value.
+	function passTarget(mutates self, t Count, needsValue bool) returns Option with Count
 		var earlier = project.CountList.create(0)
 		for i in 0 upto lazyFns.count() 'earlier'
-			if lazyFns.get(i).t == t then earlier.push(i)
+			let params = lazyFns.get(i).params.clone()
+			if params.count() != 1 or params.get(0).t != t then continue 'earlier'
+			if needsValue and not lazyFns.get(i).hasRet then continue 'earlier'
+			earlier.push(i)
 		end 'earlier'
-		if earlier.count() > 0 and self.chance(30) 'passed'
-			let at = self.pickIn(earlier)
-			let f = (try lazyFns.get(at) otherwise panic("lazyFns: index out of range")).clone()
-			var call = "{f.name}(cond, message: message"
-			if f.changes 'changes'
-				let k = self.fresh("k")
-				self.line("{kwVar} {k} = 0 {kwAs} Count")
-				call = "{call}, changed: {k}"
-			end 'changes'
-			self.writeCall("{call})", hasValue: f.hasRet)
+		if earlier.count() == 0 or not self.chance(30) then return Option.none
+		return Option.some(self.pickIn(earlier))
+	end 'passTarget'
+
+	// passedCall is a call of the function at, which takes the lazy parameter param for its own.
+	function passedCall(mutates self, at Count, param String) returns String
+		let f = (try lazyFns.get(at) otherwise panic("lazyFns: index out of range")).clone()
+		var call = "{f.name}(cond, {lazyFirst}: {param}"
+		if f.changes 'changes'
+			let k = self.fresh("k")
+			self.line("{kwVar} {k} = 0 {kwAs} Count")
+			call = "{call}, changed: {k}"
+		end 'changes'
+		return "{call})"
+	end 'passedCall'
+
+	// shownRead is how a string shows the lazy parameter param of type t, a scalar or a String.
+	function shownRead(mutates self, t Count, param String) returns String
+		if t == tString and self.chance(halfTheTime) then return "{param}.byteLength()"
+		return param.clone()
+	end 'shownRead'
+
+	// lazyRead writes a statement that reads the lazy parameter param of type t.
+	function lazyRead(mutates self, t Count, param String)
+		let target = self.passTarget(t, needsValue: false)
+		if target.isSome() 'passed'
+			let at = target.unwrap()
+			let valued = (try lazyFns.get(at) otherwise panic("lazyFns: index out of range")).hasRet
+			let call = self.passedCall(at, param: param)
+			self.writeCall(call, hasValue: valued)
 			return
 		end 'passed'
-		if self.scalar(t) 'scalar'
-			self.line(printed("message"))
-			return
-		end 'scalar'
-		if t == tString 'string'
-			var shown = "message"
-			if self.chance(halfTheTime) then shown = "message.byteLength()"
+		if self.scalar(t) or t == tString 'shown'
+			let shown = self.shownRead(t, param: param)
 			self.line(printed(shown))
 			return
-		end 'string'
+		end 'shown'
 		let copy = self.fresh("c")
-		self.line("{kwLet} {copy} = message.clone()")
+		self.line("{kwLet} {copy} = {param}.clone()")
 		self.line(printedText("{copy} copied"))
 	end 'lazyRead'
+
+	// lazyValue is an expression that reads the lazy parameter param of type t and can stand in a string.
+	function lazyValue(mutates self, t Count, param String) returns String
+		let target = self.passTarget(t, needsValue: true)
+		if target.isSome() then return self.passedCall(target.unwrap(), param: param)
+		if self.scalar(t) or t == tString then return self.shownRead(t, param: param)
+		return "measured({param})"
+	end 'lazyValue'
+
+	// lazyReadBetween writes a print of one string that reads param between the parts before and after.
+	function lazyReadBetween(mutates self, t Count, param String, before String, after String)
+		let value = self.lazyValue(t, param: param)
+		self.line(printedText("{before}{braced(value)}{after}"))
+	end 'lazyReadBetween'
+
+	// lazyReadsInText reads inside a string that holds parts made before and after the read, on one of two paths, and in any way
+	// on the other.
+	function lazyReadsInText(mutates self, t Count)
+		let n = self.pickedCount(10)
+		let label = self.openLazyBlock("{kwIf} cond")
+		self.lazyReadBetween(t, param: lazyFirst, before: braced("{n} + 1"), after: braced(n))
+		let label2 = self.nextLazyBlock(label, keyword: kwElse)
+		if self.chance(halfTheTime) 'alone'
+			self.lazyRead(t, param: lazyFirst)
+		end 'alone' else 'text'
+			self.lazyReadBetween(t, param: lazyFirst, before: braced(n), after: braced("{n} + 2"))
+		end 'text'
+		self.closeLazyBlock(label2)
+	end 'lazyReadsInText'
+
+	// lazyReadsInBothOrders reads two lazy parameters in one order on one path and in the other order on the other.
+	function lazyReadsInBothOrders(mutates self, params LazyParamList)
+		let n = self.pickedCount(10)
+		let first = (try params.get(0) otherwise panic("fuzz: a function with no first lazy parameter")).clone()
+		let second = (try params.get(1) otherwise panic("fuzz: a function with no second lazy parameter")).clone()
+		let label = self.openLazyBlock("{kwIf} cond")
+		self.lazyReadsInOrder(first, b: second, n: n)
+		let label2 = self.nextLazyBlock(label, keyword: kwElse)
+		self.lazyReadsInOrder(second, b: first, n: n)
+		self.closeLazyBlock(label2)
+	end 'lazyReadsInBothOrders'
+
+	// lazyReadsInOrder reads a then b, in two statements or in one string.
+	function lazyReadsInOrder(mutates self, a LazyParam, b LazyParam, n String)
+		if self.chance(halfTheTime) 'statements'
+			self.lazyRead(a.t, param: a.name)
+			self.lazyRead(b.t, param: b.name)
+			return
+		end 'statements'
+		let left = self.lazyValue(a.t, param: a.name)
+		let right = self.lazyValue(b.t, param: b.name)
+		self.line(printedText("{braced(n)}{braced(left)}{braced(right)}{braced(n)}"))
+	end 'lazyReadsInOrder'
+
+	// lazyReadsBeforeReturn reads in a statement of a loop that returns after it, and often again on the path that runs the
+	// loop out, which a pick of the loop's bound takes.
+	function lazyReadsBeforeReturn(mutates self, t Count, returnsCount bool)
+		let stop = self.pickedCount(table.successor(lazyLoopBound))
+		let index = self.fresh("i")
+		let loopLabel = self.openLazyBlock("{kwFor} {index} {kwIn} 0 {kwUpto} {lazyLoopBound}")
+		let label = self.openLazyBlock("{kwIf} {index} == {stop}")
+		self.lazyReadBetween(t, param: lazyFirst, before: braced(index), after: braced(stop))
+		let result = self.pick(10)
+		if returnsCount 'value'
+			self.line("{kwReturn} {literal(result)}")
+		end 'value' else 'plain'
+			self.line(kwReturn)
+		end 'plain'
+		self.closeLazyBlock(label)
+		self.line(printed(index))
+		self.closeLazyBlock(loopLabel)
+		if self.chance(60) then self.lazyRead(t, param: lazyFirst)
+	end 'lazyReadsBeforeReturn'
+
+	// lazyReadsInTry reads on each of two paths in a statement of a try block, beside a call that fails for an odd count, before
+	// the read or after it.
+	function lazyReadsInTry(mutates self, t Count)
+		let n = self.pickedCount(10)
+		let label = self.openLazyBlock("{kwIf} cond")
+		self.lazyReadInTry(t, count: n.clone())
+		let label2 = self.nextLazyBlock(label, keyword: kwElse)
+		self.lazyReadInTry(t, count: "{n} + 1")
+		self.closeLazyBlock(label2)
+	end 'lazyReadsInTry'
+
+	function lazyReadInTry(mutates self, t Count, count String)
+		let label = self.openLazyBlock(kwTry)
+		let failing = braced("refuseOdd({count})")
+		if self.chance(halfTheTime) 'first'
+			self.lazyReadBetween(t, param: lazyFirst, before: failing, after: "")
+		end 'first' else 'last'
+			self.lazyReadBetween(t, param: lazyFirst, before: "", after: failing)
+		end 'last'
+		let handler = self.nextLazyBlock(label, keyword: kwOtherwise)
+		self.line(printedText("{braced(count)} refused"))
+		self.closeLazyBlock(handler)
+	end 'lazyReadInTry'
 
 	// actConstCopy copies the constant of a record into a var, pushes to an array field of the copy, and prints how many
 	// elements the field holds in the copy and in the constant, which the push leaves alone: a copy of a constant whose
@@ -3240,11 +3400,12 @@ type Generator
 		var parts = StringList.create(0)
 		parts.push(self.boolExpr(1))
 		var roots = project.CountList.create(0)
-		if not f.hasDefault or self.chance(70) 'given'
-			let arg = self.lazyArgument(f.t, roots: roots)
+		for param in f.params 'params'
+			if param.defaultText != "" and not self.chance(70) then continue 'params'
+			let arg = self.lazyArgument(param.t, roots: roots)
 			if not arg.isSome() then return false
-			parts.push("message: {arg.unwrap()}")
-		end 'given'
+			parts.push("{param.name}: {arg.unwrap()}")
+		end 'params'
 		if f.changes 'changes'
 			var changed = ""
 			if roots.count() > 0 and self.adversarial() 'overlapping'

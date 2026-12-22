@@ -21,6 +21,13 @@ function rangeLoopTop(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast
 		let bounded = r.states.spanAt(st, slot: slot).clamp(r.bounds.get(i).span)
 		r.states.setSpan(st, slot: slot, v: bounded)
 	end 'bounds'
+	for e in r.readOrder.clone() 'reads'
+		// A let bound to what a get lent before the loop is read inside it after the body moved the index.
+		var slot as Count
+		if not elementIndex(r, ms: ms, e: e, slot: slot) or elementMoved(r, e: e, slot: slot) then continue 'reads'
+		let index = Place.local(slot)
+		if r.scans.effectOn(loop, q: index, mutable: r.mutable) != ast.CountEffect.countKeep then r.written.push(index)
+	end 'reads'
 end 'rangeLoopTop'
 
 // rangeLoopOf is the loop s among the scans, its body scanned the first time it is asked for: a loop inside one already
@@ -504,7 +511,7 @@ end 'rangeSideOf'
 
 function rangeOffsetSide(r Ranges, p ast.Project, ms ast.ModuleState, o Offset, s Count) returns Option with CompareSide
 	if not o.exact then return Option.none
-	let span = rangeSpanAt(r, p: p, ms: ms, s: s, place: o.at, t: typeOf(r, e: o.node))
+	let span = rangeSpanAt(r, p: p, ms: ms, s: s, place: o.at, t: bareTypeOf(r, ms: ms, e: o.node))
 	return Option.some(CompareSide.placed(o.at.clone(), span: span, by: o.by.clone()))
 end 'rangeOffsetSide'
 
@@ -569,7 +576,7 @@ function rangeLoopCounters(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 end 'rangeLoopCounters'
 
 function counterTerms(mutates r Ranges, p ast.Project, ms ast.ModuleState, c ast.NodeID, mutates out LoopCounters)
-	let e = ast.through(ms.tree(), e: c)
+	let e = unwrapNeedless(r, ms: ms, e: ast.through(ms.tree(), e: c))
 	if ms.tree().kindOf(e) != ast.NodeKind.binaryExpr then return
 	let op = ast.binaryExprOp(ms.tree(), id: e)
 	if op == "and" 'both'
@@ -578,14 +585,14 @@ function counterTerms(mutates r Ranges, p ast.Project, ms ast.ModuleState, c ast
 		return
 	end 'both'
 	if op != "<" and op != "<=" then return
-	var name = ast.through(ms.tree(), e: ast.binaryExprL(ms.tree(), id: e))
-	name = ast.throughPanicTry(ms.tree(), e: name)
+	var name = ast.throughPanicTry(ms.tree(), e: ast.through(ms.tree(), e: ast.binaryExprL(ms.tree(), id: e)))
+	name = unwrapNeedless(r, ms: ms, e: name)
 	var offset = ast.I128.zero()
 	if ms.tree().kindOf(name) == ast.NodeKind.binaryExpr and ast.binaryExprOp(ms.tree(), id: name) == "+" 'moved'
 		let k = rangePeek(r, p: p, ms: ms, s: r.st, e: ast.binaryExprR(ms.tree(), id: name))
 		if not k.lo.eq(k.hi) or k.lo.isNeg() then return
 		offset = k.lo.clone()
-		name = ast.through(ms.tree(), e: ast.binaryExprL(ms.tree(), id: name))
+		name = unwrapNeedless(r, ms: ms, e: ast.through(ms.tree(), e: ast.binaryExprL(ms.tree(), id: name)))
 	end 'moved'
 	if ms.tree().kindOf(name) != ast.NodeKind.nameExpr or not ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: name)) then return
 	if not ast.isIntType(ms.types, reads: p.types, t: typeOf(r, e: ast.binaryExprR(ms.tree(), id: e))) then return
@@ -656,7 +663,7 @@ function counterStep(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.
 	let target = rangePlaceOf(r, p: p, ms: ms, e: ast.assignStmtTarget(ms.tree(), id: s))
 	if not target.isSome() or not target.unwrap().same(counter.place) then return
 	var v = ast.through(ms.tree(), e: ast.assignStmtValue(ms.tree(), id: s))
-	v = ast.throughPanicTry(ms.tree(), e: v)
+	v = unwrapNeedless(r, ms: ms, e: ast.throughPanicTry(ms.tree(), e: v))
 	if ms.tree().kindOf(v) != ast.NodeKind.binaryExpr or ast.binaryExprOp(ms.tree(), id: v) != "+" 'other'
 		steps.ok = false
 		return

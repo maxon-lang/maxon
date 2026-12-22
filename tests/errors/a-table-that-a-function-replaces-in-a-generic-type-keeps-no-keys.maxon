@@ -1,0 +1,150 @@
+// A function that may replace what a generic type holds, by the type's own method, through its lend, whole or in a nested type,
+// ends what was known of the keys of its tables, also of those beside the one it replaces.
+// unsupported-targets: wasm32-wasi
+// expect-error: E3057 at 107:22
+// expect-error: E3057 at 113:22
+// expect-error: E3057 at 119:22
+// expect-error: E3057 at 125:22
+// expect-error: E3057 at 131:22
+// expect-error: E3057 at 138:22
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+type Inner uses T where T implements Droppable
+	export var a as T
+	export var b as T
+
+	static function of(consumes a T, consumes b T) returns Self
+		return Self{a: a, b: b}
+	end 'of'
+
+	function la(mutates self) returns borrowed T
+		return self.a
+	end 'la'
+
+	function lb() returns borrowed T
+		return self.b
+	end 'lb'
+end 'Inner'
+
+type Mixed uses T where T implements Droppable
+	export var table as Nodes
+	export var word as T
+	export var deep as Inner with T
+
+	static function of(consumes word T, consumes a T, consumes b T) returns Self
+		return Self{table: Nodes.create(), word: word, deep: Inner.of(a, b: b)}
+	end 'of'
+
+	function growTable(mutates self)
+		_ = self.table.push(9)
+	end 'growTable'
+
+	function give(mutates self, consumes v T)
+		self.word = v
+	end 'give'
+
+	function giveDeep(mutates self, consumes v T)
+		self.deep.a = v
+	end 'giveDeep'
+
+	function giveLent(mutates self, consumes v T)
+		_ = exchange(self.deep.la(), value: v)
+	end 'giveLent'
+
+	function lw() returns borrowed T
+		return self.word
+	end 'lw'
+
+	function ld() returns borrowed Inner with T
+		return self.deep
+	end 'ld'
+end 'Mixed'
+
+typealias M = Mixed with Nodes
+
+type Holder
+	export var m as M
+	export var own as Nodes
+
+	static function new() returns Self
+		return Self{m: M.of(Nodes.create(), a: Nodes.create(), b: Nodes.create()), own: Nodes.create()}
+	end 'new'
+
+	function growOwn(mutates self)
+		_ = self.own.push(5)
+	end 'growOwn'
+
+	function badM(mutates self)
+		self.m.give(Nodes.create())
+	end 'badM'
+
+	function lm(mutates self) returns borrowed M
+		return self.m
+	end 'lm'
+end 'Holder'
+
+function growN(mutates n Nodes)
+	for i in 0 upto 50 'g'
+		_ = n.push(8)
+	end 'g'
+end 'growN'
+
+function resetN(mutates n Nodes)
+	n = Nodes.create()
+end 'resetN'
+
+function resetT(mutates n T, consumes v T) uses T where T implements Droppable
+	n = v
+end 'resetT'
+
+function theGive(mutates h Holder)
+	let k = h.m.word.push(1)
+	h.m.give(Nodes.create())
+	print("{h.m.word.get(k)}\n")
+end 'theGive'
+
+function theDeep(mutates h Holder)
+	let k = h.m.word.push(1)
+	h.m.giveDeep(Nodes.create())
+	print("{h.m.word.get(k)}\n")
+end 'theDeep'
+
+function theLent(mutates h Holder)
+	let k = h.m.word.push(1)
+	h.m.giveLent(Nodes.create())
+	print("{h.m.word.get(k)}\n")
+end 'theLent'
+
+function theHolder(mutates h Holder)
+	let k = h.m.word.push(1)
+	h.badM()
+	print("{h.m.word.get(k)}\n")
+end 'theHolder'
+
+function theGeneric(mutates h Holder)
+	let k = h.m.word.push(1)
+	resetT(h.m.lw(), v: Nodes.create())
+	print("{h.m.word.get(k)}\n")
+end 'theGeneric'
+
+function theCoroutine(mutates h Holder)
+	let k = h.m.word.push(1)
+	let q = async resetN(h.m.lw())
+	await q
+	print("{h.m.word.get(k)}\n")
+end 'theCoroutine'
+
+function main() returns ExitCode
+	var h = Holder.new()
+	theGive(h)
+	theDeep(h)
+	theLent(h)
+	theHolder(h)
+	theGeneric(h)
+	theCoroutine(h)
+	return 0
+end 'main'

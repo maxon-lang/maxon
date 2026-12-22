@@ -66,13 +66,30 @@ enum OwnershipDoor
 	heldTarget
 	heldSubject
 	heldLoop
+	lendRead
+	lendConverted
+	lendWritten
+	lendOverlap
+	lendHeld
+	lendAsync
+	lendCaptured
+	lendTried
+	lendWalked
+	lendProven
+	keyStored
+	hookText
+	hookCompare
+	hookWalk
+	hookScope
+	elidedCopy
+	genericLayout
 end 'OwnershipDoor'
 
 typealias OwnershipDoors = Array with OwnershipDoor
 
 // everyOwnershipDoor is every door, in the order of the enum, which the swarm draws its half of.
 function everyOwnershipDoor() returns OwnershipDoors
-	return [OwnershipDoor.viewNarrow, OwnershipDoor.viewOuterPlace, OwnershipDoor.viewInnerBlock, OwnershipDoor.viewKept, OwnershipDoor.viewInPlace, OwnershipDoor.lentTry, OwnershipDoor.lentTryReturned, OwnershipDoor.lentTrySlice, OwnershipDoor.lentTryMovedOut, OwnershipDoor.lentTryLoop, OwnershipDoor.holderBound, OwnershipDoor.holderReturned, OwnershipDoor.holderInField, OwnershipDoor.holderCaptured, OwnershipDoor.holderInInterface, OwnershipDoor.holderTypeArgument, OwnershipDoor.holderIfTry, OwnershipDoor.holderInUnion, OwnershipDoor.holderAsync, OwnershipDoor.moveThenRead, OwnershipDoor.exclusiveFields, OwnershipDoor.exclusiveElements, OwnershipDoor.scalarBesideMutates, OwnershipDoor.destructs, OwnershipDoor.borrowReturned, OwnershipDoor.heldPart, OwnershipDoor.heldOperand, OwnershipDoor.heldArgument, OwnershipDoor.heldTarget, OwnershipDoor.heldSubject, OwnershipDoor.heldLoop]
+	return OwnershipDoor.allCases
 end 'everyOwnershipDoor'
 
 // ownershipDoorName is how a report names a door.
@@ -109,6 +126,23 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		heldTarget gives "the target of an assignment or an exchange whose value moves or replaces it"
 		heldSubject gives "the subject of a match whose arm moves or replaces it"
 		heldLoop gives "the collection of a for whose body moves or replaces it"
+		lendRead gives "a place a method lends, read"
+		lendConverted gives "a place a method lends as another type than its own"
+		lendWritten gives "a place a method lends, written through the lend"
+		lendOverlap gives "a place a method lends, passed to be changed beside another argument"
+		lendHeld gives "a place a method lends, held across a change of the receiver"
+		lendAsync gives "a place a method lends, given to a coroutine"
+		lendCaptured gives "a place a method lends, used by a closure that captured the receiver"
+		lendTried gives "a try that lends a place of one receiver or of another"
+		lendWalked gives "an array a method lends, walked"
+		lendProven gives "an access proven before a change through a lend, made after it"
+		keyStored gives "a key stored in the record that owns its table"
+		hookText gives "the toString that an interpolation calls"
+		hookCompare gives "the equals or compare that a comparison operator calls"
+		hookWalk gives "the createIterator, current and advance that a for calls"
+		hookScope gives "the end of a scope that holds a value with a destructor"
+		elidedCopy gives "a copy of a field made before the field is assigned"
+		genericLayout gives "a generic record or union written and read field by field"
 	end 'door'
 end 'ownershipDoorName'
 
@@ -146,13 +180,31 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		heldTarget gives "the target of x.f = v [stays borrowed] while the value is [evaluated] ...: a call in there that changes an overlapping place is refused (E3186)"
 		heldSubject gives "a match binding of it ... the subject cannot be assigned, moved or passed mutates while the arm runs (E3186)"
 		heldLoop gives "While the body runs, a place the loop walks is held as a match subject is: changing or moving it is E3186 ... Using it afterwards is E3102: a use on another path, such as the way out of a loop that moved it in an earlier iteration, says nothing more"
+		lendRead gives "read, the result is a let borrow, a base of a field, a method with a let receiver, and an argument to a let parameter"
+		lendConverted gives "A method that returns a place of another type ... lends the value that the return converts, read-only: writing through it is E2013; and where the method is 'mutates self', one that the return would convert ... is E3926"
+		lendWritten gives "Called on a receiver the caller may change ..., the place may be assigned through and passed mutates ...; called on a receiver the caller may only read (a let, a let parameter, a let receiver), the place is read-only; ... one whose declared result is a String (a view of bytes; a generic method's T is not one, at any instance) ... stay[s] read-only (E2013)"
+		lendOverlap gives "the result borrows every argument the call passes to a let or mutates parameter, the receiver among them ... and an argument passed mutates, consumes or sets beside it that overlaps one is E3186"
+		lendHeld gives "while a let or a var bound to what the receiver lends is still used, or a for, a match, an argument, an operand, a part of a string ... holds the receiver, it is E3186"
+		lendAsync gives "a place passed to a let parameter, a field, an element or what a method lends among them, is lent to be read until the promise is awaited ...; while a coroutine has the receiver it is E3943 or E3102, and a change of what a let lends is refused at once where the let is lent to an async call's coroutine until its await (E3186)"
+		lendCaptured gives "a closure that reads the receiver allows it, as it allows a change of its parts; ... a change through the lend that may not be made is refused as a change of that place itself is (E3210 ...); a variable it reads may not be replaced as a whole (E3186)"
+		lendTried gives "The borrow ... holds what either may lend from ..., so changing either meanwhile is E3186 ...; Either is lent only to be read: assigning through it or passing it mutates is E2013"
+		lendWalked gives "While the body runs, a place the loop walks is held ...: changing or moving it is E3186 ...; for mutates x in a lends each element to change ... x is the element of a: it overlaps a and what holds a, in the arguments of a call, for a let bound in the body to an element of a, and for a coroutine that has what holds a (E3943)"
+		lendProven gives "A change of what a call lends ..., through any chain of lends, fields, elements and tries, is a change of the receiver the place lies in ... what is known goes of all of the receiver that may lie in a value of the changed type: of every count where the type can hold a collection or a String; an access that needs it is E3057"
+		keyStored gives "An assignment to a part of an owner at any depth ..., a built-in that changes a part (a table's push and set, an array's push or set, exchange) ... prove each key ... the stored value holds below the count of the owner's table; a key that the range analysis does not know is one of the table's is E3057"
+		hookText gives "for a type parameter or an interface value the one that its interfaces require, or else the one that an extension of them adds ... A toString that takes mutates self changes the value as the written call ... does, and is judged as it is (E2013 on a let, E3197 on a frozen value, E3186 where an earlier part reads what it changes). The interpolation never gives the value up, so one that takes consumes self, or its format as mutates, sets or lazy, is E3187 at the part. A text that toString lends (returns borrowed String) is copied into the string from where it lies, and the part holds the places that the result of the written call would hold (check.lendersOf) until the string is joined, so a later part that changes, replaces or moves one is E3186 ... A part of a type parameter is held as a String would be, since an instance may make it one"
+		hookCompare gives "Two values of one record type or one array type compare the same way through the type's own equals or compare ... and a type without one cannot be compared (E3005) ... Interface values are not compared (E3005); and of docs/LANGUAGE_REFERENCE.md: A method of either name that takes one operand besides its receiver may not write that operand or its receiver ... (E3187, reported at the method)"
+		hookWalk gives "Where createIterator() returns borrowed ... Moving it on changes the collection, which must then be a place that lends it to be changed (E2013 for a let, a let parameter or a temporary, and through a bound or an interface value whose requirement does not take mutates self; E3197 for a frozen value) and is held while the body runs, so a change of it there, a loop over it included, is E3186; a cursor that current() and advance() only read may be lent by any value. The collection is passed as the receiver convention of createIterator() says ... either one taking its receiver (consumes self or destructs self) is E3996 ... A value of a type parameter or of an interface is walked only through what its bounds or the interface require ; and of docs/LANGUAGE_REFERENCE.md: A loop changes what it walks where the calls it makes would, and what was lent before the change is not read after it (E3186)"
+		hookScope gives "An implicit drop needs Droppable. These drop a value, and each is E3919 when its type lacks Droppable: the end of a scope that still holds an owned local ... freeze needs a Droppable content, because the last owner drops it"
+		elidedCopy gives "x.clone() is a deep copy that every type has ... so that every value has an owner of its own to free it"
+		genericLayout gives "An instance is lowered by monomorphization: the checked body is lowered again for each list of type arguments with the parameters bound, so a slot is scalar or managed for the instance's type"
 	end 'door'
 end 'ownershipDoorRule'
 
 // ownershipDoorSeen is whether the rule SUBSET.md states for the door refuses a case on a straight line exactly where it
 // breaks at run time, so that a refusal of one that does not break is a false one. The others refuse on a fact the generator
 // decides and the rule does not ask: what a try lent at run time (the rule holds both), whether a place is read after it
-// changes (a hold for a whole scope), whether a place held as itself, which a replacement leaves where it was, is moved, or
+// changes (a hold for a whole scope), whether a place held as itself, which a replacement leaves where it was, is moved,
+// whether a change through a lend empties what an access reads (the rule forgets what it knows of the receiver), or
 // nothing at all (a refusal stated unconditionally); their refusals of cases that do not break are the check's stated
 // conservatism.
 function ownershipDoorSeen(door OwnershipDoor) returns bool
@@ -168,7 +220,11 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		heldPart or
 		heldOperand or
 		heldArgument or
-		heldLoop gives true
+		heldLoop or
+		lendRead or
+		keyStored or
+		elidedCopy or
+		genericLayout gives true
 		viewOuterPlace or
 		viewInnerBlock or
 		viewKept or
@@ -187,7 +243,20 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		exclusiveElements or
 		scalarBesideMutates or
 		heldTarget or
-		heldSubject gives false
+		heldSubject or
+		lendConverted or
+		lendWritten or
+		lendOverlap or
+		lendHeld or
+		lendAsync or
+		lendCaptured or
+		lendTried or
+		lendWalked or
+		lendProven or
+		hookText or
+		hookCompare or
+		hookWalk or
+		hookScope gives false
 	end 'door'
 end 'ownershipDoorSeen'
 
@@ -197,7 +266,9 @@ function takesCondition(door OwnershipDoor) returns bool
 		viewNarrow or
 		lentTry or
 		holderBound or
-		moveThenRead gives true
+		moveThenRead or
+		lendHeld or
+		lendTried gives true
 		viewOuterPlace or
 		viewInnerBlock or
 		viewKept or
@@ -224,7 +295,22 @@ function takesCondition(door OwnershipDoor) returns bool
 		heldArgument or
 		heldTarget or
 		heldSubject or
-		heldLoop gives false
+		heldLoop or
+		lendRead or
+		lendConverted or
+		lendWritten or
+		lendOverlap or
+		lendAsync or
+		lendCaptured or
+		lendWalked or
+		lendProven or
+		keyStored or
+		hookText or
+		hookCompare or
+		hookWalk or
+		hookScope or
+		elidedCopy or
+		genericLayout gives false
 	end 'door'
 end 'takesCondition'
 
@@ -246,8 +332,8 @@ function conditionText(condition OwnershipCondition) returns String
 end 'conditionText'
 
 // arranged is the conflict and, where d reads after it, the read, as d's condition arranges them.
-function arranged(d CaseDraw, conflict StringList, read String) returns StringList
-	let after = onlyIf(d.readsAfter, line: read)
+function arranged(d CaseDraw, conflict StringList, read StringList) returns StringList
+	let after = read.clone() if d.readsAfter else StringList.create(0)
 	if conflict.count() == 0 and after.count() == 0 then return StringList.create(0)
 	return match d.condition 'condition'
 		straight gives joined(conflict, after: after)
@@ -387,6 +473,9 @@ type CaseDraw
 	var use as SecondUse
 	var held as Count
 	var replaces as bool
+	var lent as LentDraw
+	// parts seeds the draws of a door that composes its case from parts of its own.
+	var parts as Count
 
 	// draw chooses a case of door.
 	static function draw(mutates rng Rand, door OwnershipDoor) returns CaseDraw
@@ -407,13 +496,14 @@ type CaseDraw
 		let holders = [Holder.arrayView, Holder.record, Holder.tuple, Holder.iterator]
 		let froms = [ReturnFrom.letParameter, ReturnFrom.mutatesParameter, ReturnFrom.local, ReturnFrom.consumesParameter]
 		let seconds = [SecondUse.none, SecondUse.destruct, SecondUse.read]
-		var d = CaseDraw{door: door, condition: condition, fails: fails, innerFails: innerFails, changes: changes, readsAfter: readsAfter, same: same, bind: try bind.get(rng.pick(bind.count())) otherwise panic("fuzz: a draw past the binds"), fallback: try fallbacks.get(rng.pick(fallbacks.count())) otherwise panic("fuzz: a draw past the fallbacks"), target: Lender.receiver, holder: try holders.get(rng.pick(holders.count())) otherwise panic("fuzz: a draw past the holders"), from: try froms.get(rng.pick(froms.count())) otherwise panic("fuzz: a draw past the returns"), lend: AsyncLend.view, into: MoveInto.binding, use: try seconds.get(rng.pick(seconds.count())) otherwise panic("fuzz: a draw past the uses"), held: 0, replaces: false}
+		var d = CaseDraw{door: door, condition: condition, fails: fails, innerFails: innerFails, changes: changes, readsAfter: readsAfter, same: same, bind: try bind.get(rng.pick(bind.count())) otherwise panic("fuzz: a draw past the binds"), fallback: try fallbacks.get(rng.pick(fallbacks.count())) otherwise panic("fuzz: a draw past the fallbacks"), target: Lender.receiver, holder: try holders.get(rng.pick(holders.count())) otherwise panic("fuzz: a draw past the holders"), from: try froms.get(rng.pick(froms.count())) otherwise panic("fuzz: a draw past the returns"), lend: AsyncLend.view, into: MoveInto.binding, use: try seconds.get(rng.pick(seconds.count())) otherwise panic("fuzz: a draw past the uses"), held: 0, replaces: false, lent: LentDraw.draw(rng), parts: 0}
 		let toOwner = rng.chance(halfTheTime)
 		if toOwner and (d.fallback == Fallback.local or d.fallback == Fallback.nested) then d.target = Lender.fallbackOwner
 		if rng.chance(halfTheTime) then d.lend = AsyncLend.place
 		if rng.chance(halfTheTime) then d.into = MoveInto.consumes
 		d.held = rng.pick(heldChoices)
 		d.replaces = rng.chance(halfTheTime)
+		d.parts = rng.uint64()
 		return d
 	end 'draw'
 
@@ -427,7 +517,8 @@ typealias CaseDraws = Array with CaseDraw
 
 // CaseText is a case's code and its truth: the declarations before its function, the function's body, whether the rule as
 // SUBSET.md states it refuses the case (ruled), whether it breaks at run time (breaks), the codes the checker must give and
-// the interpreter's violations that may show the break.
+// the interpreter's violations that may show the break. late is a refusal that the check reports only for a program with no
+// error of an earlier stage and none that halts a body.
 type CaseText
 	var helpers as Blocks
 	var body as StringList
@@ -436,9 +527,10 @@ type CaseText
 	var breaks as bool
 	var codes as StringList
 	var kinds as project.CountList
+	var late as bool
 
 	static function make(consumes body StringList, consumes facts String) returns CaseText
-		return CaseText{helpers: Blocks.create(0), body: body, facts: facts, ruled: false, breaks: false, codes: StringList.create(0), kinds: project.CountList.create(0)}
+		return CaseText{helpers: Blocks.create(0), body: body, facts: facts, ruled: false, breaks: false, codes: StringList.create(0), kinds: project.CountList.create(0), late: false}
 	end 'make'
 
 	// judged records the truth: refused by the stated rule or not, and broken at run time as one of shown shows. code is the
@@ -486,9 +578,9 @@ function movedOutKinds() returns project.CountList
 	return [ir.doubleFreeViolation, ir.useAfterFreeViolation, ir.ownershipViolation]
 end 'movedOutKinds'
 
-// made is a String the case makes at run time, named by what.
-function made(what String) returns String
-	return "textOf(pick, what: {quoted(what)})"
+// made is a String the case makes at run time of the number from, named by what.
+function made(what String, from String = "pick") returns String
+	return "textOf({from}, what: {quoted(what)})"
 end 'made'
 
 // copiedIf is e, or a copy of it where calm, which is the fix the codes of a refused case name.
@@ -542,7 +634,7 @@ function viewNarrowCase(d CaseDraw, calm bool) returns CaseText
 		sliced gives "s.sliceBytes(1, endPos: s.byteLength())"
 	end 'bind'
 	var body = ["{introducer(d.changes)} s = {made("lender")}", "{kwVar} v = {copiedIf(bound, calm: calm)}", "v = {copiedIf("v.sliceBytes(1, endPos: v.byteLength())", calm: calm)}", readText("v")]
-	body.append(arranged(d, conflict: onlyIf(d.changes, line: "s = {made("changed")}"), read: readText("v")))
+	body.append(arranged(d, conflict: onlyIf(d.changes, line: "s = {made("changed")}"), read: [readText("v")]))
 	var out = CaseText.make(body, facts: "bound by {bound}{writtenText(d.changes, what: "change of the lender")}{writtenText(d.readsAfter, what: "read after it")}")
 	out.judged(d.changes and d.readsAfter, broken: d.straightRead(), code: diag.errExclusivity, shown: staleKinds())
 	return out
@@ -632,7 +724,7 @@ function lentTryCase(d CaseDraw, calm bool) returns CaseText
 	if changesReceiver then conflict.push("shelf.rename({made("renamed")})")
 	if changesOwner and d.fallback == Fallback.local then conflict.push("spare = {made("other")}")
 	if changesOwner and d.fallback == Fallback.nested then conflict.push("other.rename({made("renamed")})")
-	body.append(arranged(d, conflict: conflict, read: readText("v")))
+	body.append(arranged(d, conflict: conflict, read: [readText("v")]))
 	let changed = "the fallback's owner changes" if changesOwner else "the receiver changes"
 	var inner = ""
 	if d.fallback == Fallback.nested then inner = " ({failsText(d.innerFails)} inside it)"
@@ -732,7 +824,7 @@ function holderBoundCase(d CaseDraw, calm bool) returns CaseText
 		body.append(changed.clone())
 	end 'calm' else 'held'
 		body.append(bound)
-		body.append(arranged(d, conflict: changed, read: read))
+		body.append(arranged(d, conflict: changed, read: [read]))
 	end 'held'
 	let changeText = "growth of what it borrows" if grows else "change of what it borrows"
 	var out = CaseText.make(body, facts: "{holderText(d.holder)}{writtenText(d.changes, what: changeText)}{writtenText(d.readsAfter, what: "read after it")}")
@@ -869,7 +961,24 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		heldArgument or
 		heldTarget or
 		heldSubject or
-		heldLoop gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
+		heldLoop or
+		lendRead or
+		lendConverted or
+		lendWritten or
+		lendOverlap or
+		lendHeld or
+		lendAsync or
+		lendCaptured or
+		lendTried or
+		lendWalked or
+		lendProven or
+		keyStored or
+		hookText or
+		hookCompare or
+		hookWalk or
+		hookScope or
+		elidedCopy or
+		genericLayout gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
 	end 'door'
 end 'heldOnward'
 
@@ -908,7 +1017,7 @@ function moveThenReadCase(d CaseDraw, calm bool) returns CaseText
 		consumes gives [printed("swallow({moved})")]
 	end 'move'
 	if reassigned then move.push("s = {made("again")}")
-	body.append(arranged(d, conflict: move, read: readText("s")))
+	body.append(arranged(d, conflict: move, read: [readText("s")]))
 	let into = match d.into 'into'
 		binding gives "into a binding"
 		consumes gives "into a consumes parameter"
@@ -1035,7 +1144,24 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		exclusiveElements or
 		scalarBesideMutates or
 		destructs or
-		borrowReturned gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
+		borrowReturned or
+		lendRead or
+		lendConverted or
+		lendWritten or
+		lendOverlap or
+		lendHeld or
+		lendAsync or
+		lendCaptured or
+		lendTried or
+		lendWalked or
+		lendProven or
+		keyStored or
+		hookText or
+		hookCompare or
+		hookWalk or
+		hookScope or
+		elidedCopy or
+		genericLayout gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
 	end 'door'
 end 'heldShapesOf'
 
@@ -1260,8 +1386,9 @@ function heldCase(d CaseDraw, calm bool) returns CaseText
 	return out
 end 'heldCase'
 
-// caseText writes the case d, its helper function named helper, in its calmed form where calm.
-function caseText(d CaseDraw, helper String, calm bool) returns CaseText
+// caseText writes the case d, numbered number, in its calmed form where calm.
+function caseText(d CaseDraw, number Count, calm bool) returns CaseText
+	let helper = caseHelper(number)
 	return match d.door 'door'
 		viewNarrow gives viewNarrowCase(d, calm: calm)
 		viewOuterPlace gives viewOuterCase(calm)
@@ -1294,6 +1421,23 @@ function caseText(d CaseDraw, helper String, calm bool) returns CaseText
 		heldTarget or
 		heldSubject or
 		heldLoop gives heldCase(d, calm: calm)
+		lendRead gives lendReadCase(d, number: number)
+		lendConverted gives lendConvertedCase(d, number: number, calm: calm)
+		lendWritten gives lendWrittenCase(d, number: number, calm: calm)
+		lendOverlap gives lendOverlapCase(d, number: number, calm: calm)
+		lendHeld gives lendHeldCase(d, number: number, calm: calm)
+		lendAsync gives lendAsyncCase(d, number: number, calm: calm)
+		lendCaptured gives lendCapturedCase(d, number: number, calm: calm)
+		lendTried gives lendTriedCase(d, number: number, calm: calm)
+		lendWalked gives lendWalkedCase(d, number: number, calm: calm)
+		lendProven gives lendProvenCase(d, number: number, calm: calm)
+		keyStored gives keyStoredCase(d, number: number, calm: calm)
+		hookText gives hookTextCase(d, helper: helper, calm: calm)
+		hookCompare gives hookCompareCase(d, helper: helper, calm: calm)
+		hookWalk gives hookWalkCase(d, helper: helper, calm: calm)
+		hookScope gives hookScopeCase(d, helper: helper, calm: calm)
+		elidedCopy gives elidedCopyCase(d, helper: helper)
+		genericLayout gives genericLayoutCase(d, helper: helper)
 	end 'door'
 end 'caseText'
 
@@ -1311,9 +1455,10 @@ export type OwnershipCase implements TruthUnit
 	var first as Count
 	var last as Count
 	var calming as bool
+	var late as bool
 
 	static function make(number Count, d CaseDraw, written CaseText, first Count, last Count, calming bool) returns OwnershipCase
-		return OwnershipCase{number: number, door: d.door, condition: d.condition, facts: written.facts.clone(), ruled: written.ruled, broken: written.breaks, codes: written.codes.clone(), kinds: written.kinds.clone(), first: first, last: last, calming: calming}
+		return OwnershipCase{number: number, door: d.door, condition: d.condition, facts: written.facts.clone(), ruled: written.ruled, broken: written.breaks, codes: written.codes.clone(), kinds: written.kinds.clone(), first: first, last: last, calming: calming, late: written.late}
 	end 'make'
 
 	export function unitNumber() returns Count
@@ -1349,6 +1494,12 @@ export type OwnershipCase implements TruthUnit
 	export function refused() returns bool
 		return ruled
 	end 'refused'
+
+	// refusedLate is whether the refusal of the case is one that the check reports only for a program with no error of an
+	// earlier stage and none that halts a body, so that no other case's refusal may stand beside it.
+	export function refusedLate() returns bool
+		return late
+	end 'refusedLate'
 
 	// expectedKinds are the interpreter's violations (ir's numbering) of which one shows the break of a case that breaks.
 	export function expectedKinds() returns project.CountList
@@ -1436,7 +1587,7 @@ type OwnershipGen
 	// writeCase writes the case numbered number, its helpers and then its function, and keeps its truth and its lines.
 	function writeCase(mutates self, number Count, d CaseDraw)
 		let calm = calmed.contains(number)
-		let written = caseText(d, helper: caseHelper(number), calm: calm)
+		let written = caseText(d, number: number, calm: calm)
 		let first = self.line()
 		for helper in written.helpers 'helpers'
 			lines.append(helper.clone())

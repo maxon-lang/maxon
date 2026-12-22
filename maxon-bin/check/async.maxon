@@ -18,6 +18,15 @@ function checkAsync(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if not requireStartable(c, p: p, ms: ms, e: e, call: call, info: info, result: result, errs: errs) 'refused'
 		return ast.noType
 	end 'refused'
+	// The instances stage makes the function of a coroutine that is given a place one byte wide (ir.lentByteParams). The
+	// arguments are read as they are written: those of a call into another module are not bound before the verify.
+	let written = ast.callExprArgsRef(ms.tree(), id: call)
+	for i in 0 upto ms.tree().listLen(written) 'lent'
+		let arg = ast.argValue(ms.tree(), id: ms.tree().listAt(written, index: i) as ast.NodeID)
+		if ms.tree().kindOf(ast.throughPlace(ms.tree(), typing: c.typing, e: arg)) != ast.NodeKind.callExpr then continue 'lent'
+		recordUse(c, call: e)
+		break 'lent'
+	end 'lent'
 	// The coroutine runs on the caller's strand, so the caller waits where it does.
 	recordTypedCall(c, p: p, ms: ms, call: call)
 	noteConstruct(c, p: p, at: call, construct: Construct.asyncStart)

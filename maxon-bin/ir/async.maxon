@@ -21,16 +21,25 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		if moves then c.info.paramSpecs.get(i).conv = ast.Convention.convConsumes
 		if viewed then c.info.paramSpecs.get(i).ty = appliedTypeOf(l, p: p, ms: ms, node: c.orderedAt(i))
 	end 'owned'
-	let target = callee(l, p: p, ms: ms, node: node, info: c.info, receiver: 0 as ast.NodeID)
+	let bytes = lentByteParams(p, ms: ms, module: l.module, info: c.info, bindParams: l.bindParams, bindArgs: l.bindArgs)
+	let called = callee(l, p: p, ms: ms, node: node, info: c.info, receiver: 0 as ast.NodeID)
+	let started = startedFunction(p, ms: ms, module: l.module, target: called, bytes: bytes)
+	let target = checkedCallee(l, p: p, ms: ms, target: started)
 	let mark = l.pending.count()
 	let base = l.args.count()
 	let places = l.writeBacks.count()
 	pushCountAndArgs(l, p: p, ms: ms, c: c, target: target)
-	if l.writeBacks.count() != places 'writeBack'
-		panic("lower: an async call passes an element by address, which the ownership pass lends only from a local")
-	end 'writeBack'
 	var args = argsSince(l, base: base)
 	let leading = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target))
+	if l.writeBacks.count() != places + bytes.count() 'writeBack'
+		panic("lower: an async call passes an element by address, which the ownership pass lends only from a local")
+	end 'writeBack'
+	for (k, i) in bytes.enumerated() 'bytes'
+		// The stub takes the byte's address where a call takes that of the word it is copied to.
+		let place = l.writeBackAt(try places + k otherwise panic("lower: a write-back past memory")).at
+		try args.set(try leading + i otherwise panic("lower: an argument past memory"), value: place) otherwise panic("lower: an async call's argument past its list")
+	end 'bytes'
+	l.writeBacks.truncate(places)
 	for i in 0 upto c.ordered.count() 'views'
 		let viewTy = try viewTypes.get(i) otherwise panic("lower: an async call's argument past its parameters")
 		if viewTy != ast.noType 'view'
@@ -63,6 +72,30 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	popPending(l, n: mark)
 	return promise
 end 'visitAsyncExpr'
+
+// lentByteParams are the parameters that an async call, info in the code of module with its type parameters bound, gives
+// a place one byte wide that a method lends (lentInByte). A call stores back what its callee left in the word it was given
+// for such a place, but this call returns before the coroutine runs, so the coroutine is given the byte's address and runs a
+// stub that does it (ast.byteStub).
+function lentByteParams(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList) returns ast.ParamIndexList
+	var out = ast.ParamIndexList.create(0)
+	let mi = ast.modIndex(module)
+	for (i, arg) in info.ordered.enumerated() 'args'
+		if arg == 0 or not ast.isByAddress(info.paramSpecAt(i as Count).conv) then continue 'args'
+		let place = ast.throughPlace(p.moduleAt(mi).tree, typing: p.typingAt(mi), e: arg)
+		if p.moduleAt(mi).tree.kindOf(place) != ast.NodeKind.callExpr or not ast.lendsByAddress(p, typing: p.typingAt(mi), module: module, ft: ms.funcs, funcReads: p.funcs, f: callInfoAt(p, module: module, node: place).signature()) then continue 'args'
+		let ty = ast.substituteType(ms.types, reads: p.types, t: exprType(p, module: module, node: arg), params: bindParams, args: bindArgs)
+		if fitsByte(p, ms: ms, t: ty) then out.push(i as Count)
+	end 'args'
+	return out
+end 'lentByteParams'
+
+// startedFunction is the function that the coroutine of an async call of target runs: target, or its stub for the
+// parameters bytes that it is given a byte's address for.
+function startedFunction(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, target ast.FuncID, bytes ast.ParamIndexList) returns ast.FuncID
+	if bytes.count() == 0 then return target
+	return ast.byteStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: module, f: target, byteParams: bytes)
+end 'startedFunction'
 
 // ownsArrayOfView is whether the argument at index of an async call is an array that its coroutine owns and that its let
 // parameter takes as a view of the whole array.

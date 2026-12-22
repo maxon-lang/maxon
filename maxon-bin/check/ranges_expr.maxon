@@ -40,27 +40,28 @@ end 'rangeNarrowed'
 
 // rangeNarrow narrows st, which is from or a copy of it made on the first change, by c having the value truth.
 function rangeNarrow(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutates st Count, from Count, c ast.NodeID, truth bool, since Count)
-	let k = ms.tree().kindOf(c)
+	let bare = unwrapNeedless(r, ms: ms, e: c)
+	let k = ms.tree().kindOf(bare)
 	if k == ast.NodeKind.unaryExpr 'unary'
-		if ast.unaryExprOp(ms.tree(), id: c) == "not" and typeOf(r, e: c) == p.builtins.boolTy 'not'
-			rangeNarrow(r, p: p, ms: ms, st: st, from: from, c: ast.unaryExprE(ms.tree(), id: c), truth: not truth, since: since)
+		if ast.unaryExprOp(ms.tree(), id: bare) == "not" and typeOf(r, e: bare) == p.builtins.boolTy 'not'
+			rangeNarrow(r, p: p, ms: ms, st: st, from: from, c: ast.unaryExprE(ms.tree(), id: bare), truth: not truth, since: since)
 		end 'not'
 		return
 	end 'unary'
 	if k == ast.NodeKind.callExpr 'call'
-		match consumes rangeMeasuredPlace(r, p: p, ms: ms, e: c, measure: ast.MeasureKind.measureIsEmpty) 'emptiness'
+		match consumes rangeMeasuredPlace(r, p: p, ms: ms, e: bare, measure: ast.MeasureKind.measureIsEmpty) 'emptiness'
 			some(count) then rangeNarrowCount(r, p: p, ms: ms, st: st, from: from, count: count, op: emptyComparison(truth), since: since)
 			none then break
 		end 'emptiness'
-		if truth then rangeNarrowAffix(r, p: p, ms: ms, st: st, from: from, c: c, since: since)
+		if truth then rangeNarrowAffix(r, p: p, ms: ms, st: st, from: from, c: bare, since: since)
 		return
 	end 'call'
 	if k != ast.NodeKind.binaryExpr then return
-	let op = ast.binaryExprOp(ms.tree(), id: c)
-	let l = ast.binaryExprL(ms.tree(), id: c)
-	let right = ast.binaryExprR(ms.tree(), id: c)
+	let op = ast.binaryExprOp(ms.tree(), id: bare)
+	let l = ast.binaryExprL(ms.tree(), id: bare)
+	let right = ast.binaryExprR(ms.tree(), id: bare)
 	if (op == "and" and truth) or (op == "or" and not truth) 'both'
-		if typeOf(r, e: c) == p.builtins.boolTy 'logical'
+		if typeOf(r, e: bare) == p.builtins.boolTy 'logical'
 			rangeNarrow(r, p: p, ms: ms, st: st, from: from, c: l, truth: truth, since: since)
 			rangeNarrow(r, p: p, ms: ms, st: st, from: from, c: right, truth: truth, since: since)
 		end 'logical'
@@ -69,7 +70,7 @@ function rangeNarrow(mutates r Ranges, p ast.Project, ms ast.ModuleState, mutate
 	if ast.isComparisonOp(op) 'comparison'
 		var holds = op.clone()
 		if not truth then holds = negatedComparison(op)
-		if not ast.holdsOfNumbers(ms.types, reads: p.types, l: typeOf(r, e: l), op: holds, r: typeOf(r, e: right)) then return
+		if not ast.holdsOfNumbers(ms.types, reads: p.types, l: bareTypeOf(r, ms: ms, e: l), op: holds, r: bareTypeOf(r, ms: ms, e: right)) then return
 		rangeCompare(r, p: p, ms: ms, st: st, from: from, x: l, op: holds, y: right, since: since)
 		rangeCompare(r, p: p, ms: ms, st: st, from: from, x: right, op: flippedComparison(holds), y: l, since: since)
 	end 'comparison'
@@ -142,16 +143,17 @@ end 'Offset'
 
 // rangeOffsetOf is the place and the constant an expression is, if it is a place moved by a constant.
 function rangeOffsetOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Offset
-	match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
+	let bare = unwrapNeedless(r, ms: ms, e: e)
+	match consumes rangePlaceOf(r, p: p, ms: ms, e: bare) 'place'
 		some(place) then return Option.some(Offset.make(place, node: e, by: ast.I128.zero(), exact: true))
 		none then break
 	end 'place'
-	if ms.tree().kindOf(e) != ast.NodeKind.binaryExpr or not r.typing.arith.has(e as Count) then return Option.none
-	let op = ast.binaryExprOp(ms.tree(), id: e)
+	if ms.tree().kindOf(bare) != ast.NodeKind.binaryExpr or not r.typing.arith.has(bare as Count) then return Option.none
+	let op = ast.binaryExprOp(ms.tree(), id: bare)
 	if op != "+" and op != "-" then return Option.none
-	let exact = not ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: e).operand)
-	let l = ast.binaryExprL(ms.tree(), id: e)
-	let right = ast.binaryExprR(ms.tree(), id: e)
+	let exact = not ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: bare).operand)
+	let l = ast.binaryExprL(ms.tree(), id: bare)
+	let right = ast.binaryExprR(ms.tree(), id: bare)
 	match consumes rangeConstantOf(r, p: p, ms: ms, e: right) 'right'
 		some(c) then return offsetBy(rangePlaceOf(r, p: p, ms: ms, e: l), node: l, by: c.neg() if op == "-" else c, exact: exact)
 		none then break
@@ -172,18 +174,19 @@ end 'offsetBy'
 
 // rangeConstantOf is the value of an integer expression that is a constant: a literal or the name of a constant.
 function rangeConstantOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with ast.I128
-	let t = typeOf(r, e: e)
+	let bare = unwrapNeedless(r, ms: ms, e: e)
+	let t = bareTypeOf(r, ms: ms, e: e)
 	if not ast.isIntType(ms.types, reads: p.types, t: t) then return Option.none
 	var v as Span
 	if isConstInt(p, ms: ms, t: t) 'literalType'
 		v = heldSpan(ms.types, reads: p.types, t: t)
-	end 'literalType' else if ms.tree().kindOf(e) == ast.NodeKind.intLit 'literal'
-		v = Span.exactly(ast.intLitValue(ms.tree(), id: e))
-	end 'literal' else if ms.tree().kindOf(e) == ast.NodeKind.nameExpr and nameInfoOf(r.typing, node: e).kind == ast.NameKind.nameConst 'constant'
-		v = constSpan(p, ms: ms, ref: nameInfoOf(r.typing, node: e).decl, t: t)
-	end 'constant' else if ms.tree().kindOf(e) == ast.NodeKind.castExpr 'cast'
+	end 'literalType' else if ms.tree().kindOf(bare) == ast.NodeKind.intLit 'literal'
+		v = Span.exactly(ast.intLitValue(ms.tree(), id: bare))
+	end 'literal' else if ms.tree().kindOf(bare) == ast.NodeKind.nameExpr and nameInfoOf(r.typing, node: bare).kind == ast.NameKind.nameConst 'constant'
+		v = constSpan(p, ms: ms, ref: nameInfoOf(r.typing, node: bare).decl, t: t)
+	end 'constant' else if ms.tree().kindOf(bare) == ast.NodeKind.castExpr 'cast'
 		// A cast keeps the number of a constant that its type holds on every target.
-		let operand = rangeConstantOf(r, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e))
+		let operand = rangeConstantOf(r, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: bare))
 		if not operand.isSome() or not everyTargetFitSpan(ms.types, reads: p.types, t: t).has(operand.clone().unwrap()) then return Option.none
 		return operand
 	end 'cast' else 'other'
@@ -217,12 +220,13 @@ end 'Difference'
 // rangeDifferenceOf is the two places and the constant an expression is, if it is a difference of two offsets of different
 // places that is computed exactly.
 function rangeDifferenceOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Difference
-	if ms.tree().kindOf(e) != ast.NodeKind.binaryExpr or not r.typing.arith.has(e as Count) then return Option.none
-	if ast.binaryExprOp(ms.tree(), id: e) != "-" or ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: e).operand) 'wrapping'
+	let bare = unwrapNeedless(r, ms: ms, e: e)
+	if ms.tree().kindOf(bare) != ast.NodeKind.binaryExpr or not r.typing.arith.has(bare as Count) then return Option.none
+	if ast.binaryExprOp(ms.tree(), id: bare) != "-" or ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: bare).operand) 'wrapping'
 		return Option.none
 	end 'wrapping'
-	let above = rangeOffsetOf(r, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: e))
-	let below = rangeOffsetOf(r, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: e))
+	let above = rangeOffsetOf(r, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: bare))
+	let below = rangeOffsetOf(r, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: bare))
 	if not above.isSome() or not below.isSome() then return Option.none
 	let a = above.unwrap()
 	let b = below.unwrap()
@@ -259,7 +263,7 @@ function rangeCompareAt(mutates r Ranges, p ast.Project, ms ast.ModuleState, mut
 		some(o) then rangeRelateUnchanged(r, st: st, from: from, x: ox, op: op, y: o, since: since)
 		none then break
 	end 'y'
-	let cur = rangeSpanAt(r, p: p, ms: ms, s: st, place: ox.at, t: typeOf(r, e: ox.node))
+	let cur = rangeSpanAt(r, p: p, ms: ms, s: st, place: ox.at, t: bareTypeOf(r, ms: ms, e: ox.node))
 	let other = rangeSidePeek(r, p: p, ms: ms, s: st, e: y, side: oy, since: since)
 	rangeRefineAt(r, st: st, from: from, place: ox.at, cur: cur, next: comparedSpan(cur, op: op, other: other, dx: ox.by, exact: ox.exact))
 end 'rangeCompareAt'
@@ -276,9 +280,9 @@ end 'rangeSidePeek'
 
 function rangeOffsetSpan(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e ast.NodeID, o Offset, since Count) returns Span
 	if changedIn(o.at, written: r.written, since: since) or not o.exact 'unknown'
-		return heldSpan(ms.types, reads: p.types, t: typeOf(r, e: e))
+		return heldSpan(ms.types, reads: p.types, t: bareTypeOf(r, ms: ms, e: e))
 	end 'unknown'
-	return shiftedSpan(rangeSpanAt(r, p: p, ms: ms, s: s, place: o.at, t: typeOf(r, e: o.node)), by: o.by)
+	return shiftedSpan(rangeSpanAt(r, p: p, ms: ms, s: s, place: o.at, t: bareTypeOf(r, ms: ms, e: o.node)), by: o.by)
 end 'rangeOffsetSpan'
 
 // rangeRefineAt gives a place the span next in st, where it had cur: a span that holds no value means no path gets here.
@@ -322,13 +326,14 @@ end 'rangeRelateBy'
 // rangePeek is the span of an operand of a condition that has been evaluated already: a local's, a constant's, or else
 // its type's.
 function rangePeek(r Ranges, p ast.Project, ms ast.ModuleState, s Count, e ast.NodeID) returns Span
-	let t = typeOf(r, e: e)
+	let bare = unwrapNeedless(r, ms: ms, e: e)
+	let t = bareTypeOf(r, ms: ms, e: e)
 	if isConstInt(p, ms: ms, t: t) then return heldSpan(ms.types, reads: p.types, t: t)
-	match consumes rangeKnownSpan(r, p: p, ms: ms, s: s, e: e, t: t) 'known'
+	match consumes rangeKnownSpan(r, p: p, ms: ms, s: s, e: bare, t: t) 'known'
 		some(v) then return v
 		none then break
 	end 'known'
-	if ms.tree().kindOf(e) == ast.NodeKind.callExpr and r.typing.calls.has(e as Count) then return lengthBounded(r, e: e, typed: heldSpan(ms.types, reads: p.types, t: t))
+	if ms.tree().kindOf(bare) == ast.NodeKind.callExpr and r.typing.calls.has(bare as Count) then return lengthBounded(r, e: bare, typed: heldSpan(ms.types, reads: p.types, t: t))
 	return heldSpan(ms.types, reads: p.types, t: t)
 end 'rangePeek'
 
@@ -556,6 +561,7 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 		if chosen == ast.Intrinsic.intrNone then runs = provenThroughView(r, p: p, ms: ms, info: call, receiver: receiver, args: args)
 	end 'receiver'
 	rangeCallEffects(r, p: p, ms: ms, info: call, receiver: receiver, chosen: runs)
+	rangeNoteElement(r, ms: ms, e: e)
 	if chosen != ast.Intrinsic.intrNone then return anySpan()
 	rangeCallFailure(r, p: p, ms: ms, e: e, info: call)
 	return rangeCountOrTyped(r, p: p, ms: ms, e: e)
@@ -971,9 +977,10 @@ function rangeGapSince(r Ranges, p ast.Project, ms ast.ModuleState, hi Place, e 
 		none then break
 	end 'offset'
 	let t = ms.tree()
-	if not isOperation(r, t: t, e: e, op: "+") or ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: e).operand) then return Option.none
-	let left = ast.binaryExprL(t, id: e)
-	let right = ast.binaryExprR(t, id: e)
+	let sum = unwrapNeedless(r, ms: ms, e: e)
+	if not isOperation(r, t: t, e: sum, op: "+") or ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: sum).operand) then return Option.none
+	let left = ast.binaryExprL(t, id: sum)
+	let right = ast.binaryExprR(t, id: sum)
 	let leftBase = rangeSummedGap(r, p: p, ms: ms, hi: hi, base: left, added: right, since: since)
 	let rightBase = rangeSummedGap(r, p: p, ms: ms, hi: hi, base: right, added: left, since: since)
 	if not leftBase.isSome() then return rightBase
@@ -1005,7 +1012,7 @@ end 'rangeSummedGap'
 // those, where each place is as the state knows it and none changed since the expression was evaluated, or none for any other
 // expression. A bit pattern's operation wraps and has no span of its own here.
 function rangeAddedSpan(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns Option with Span
-	let ty = typeOf(r, e: e)
+	let ty = bareTypeOf(r, ms: ms, e: e)
 	if not ast.isIntType(ms.types, reads: p.types, t: ty) then return Option.none
 	match consumes rangeConstantOf(r, p: p, ms: ms, e: e) 'constant'
 		some(c) then return Option.some(Span.exactly(c))
@@ -1016,11 +1023,12 @@ function rangeAddedSpan(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeI
 		none then break
 	end 'place'
 	let t = ms.tree()
-	if t.kindOf(e) != ast.NodeKind.binaryExpr or not r.typing.arith.has(e as Count) then return Option.none
-	let op = ast.binaryExprOp(t, id: e)
-	if (op != "+" and op != "-" and op != "*") or ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: e).operand) then return Option.none
-	let l = rangeAddedSpan(r, p: p, ms: ms, e: ast.binaryExprL(t, id: e), since: since)
-	let rs = rangeAddedSpan(r, p: p, ms: ms, e: ast.binaryExprR(t, id: e), since: since)
+	let sum = unwrapNeedless(r, ms: ms, e: e)
+	if t.kindOf(sum) != ast.NodeKind.binaryExpr or not r.typing.arith.has(sum as Count) then return Option.none
+	let op = ast.binaryExprOp(t, id: sum)
+	if (op != "+" and op != "-" and op != "*") or ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: sum).operand) then return Option.none
+	let l = rangeAddedSpan(r, p: p, ms: ms, e: ast.binaryExprL(t, id: sum), since: since)
+	let rs = rangeAddedSpan(r, p: p, ms: ms, e: ast.binaryExprR(t, id: sum), since: since)
 	if not l.isSome() or not rs.isSome() then return Option.none
 	return Option.some(arithmetic(op, l: l.unwrap(), r: rs.unwrap()).span.clamp(heldSpan(ms.types, reads: p.types, t: ty)))
 end 'rangeAddedSpan'
@@ -1090,7 +1098,8 @@ function rangeChangedKeeping(mutates r Ranges, p ast.Project, ms ast.ModuleState
 end 'rangeChangedKeeping'
 
 // tablesWithin are the places of the tables that the place of the type t is or holds in its fields, to the depth the analysis
-// follows.
+// follows. A field of an instance of a generic record has the type the instance gives it; one that still names a type
+// parameter holds no table the analysis follows.
 function tablesWithin(p ast.Project, ms ast.ModuleState, place Place, t ast.TypeID) returns PlaceList
 	var tables = PlaceList.create(0)
 	addTablesWithin(p, ms: ms, place: place, t: t, tables: tables)
@@ -1104,10 +1113,12 @@ function addTablesWithin(p ast.Project, ms ast.ModuleState, place Place, t ast.T
 		tables.push(place.clone())
 		return
 	end 'table'
-	if not ast.isPlainRecord(ms.types, reads: p.types, t: content) then return
-	for (f, field) in ast.typeEntry(ms.types, reads: p.types, t: content).fields.enumerated() 'fields'
+	if ast.typeKind(ms.types, reads: p.types, t: content) != ast.TypeKind.record then return
+	for (f, field) in ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: content)).fields.enumerated() 'fields'
+		let held = ast.boundType(ms.types, reads: p.types, owner: content, declared: field.ty)
+		if ast.mentionsTypeParam(ms.types, reads: p.types, t: held) then continue 'fields'
 		match consumes placeField(place, field: f as Count) 'field'
-			some(inner) then addTablesWithin(p, ms: ms, place: inner, t: field.ty, tables: tables)
+			some(inner) then addTablesWithin(p, ms: ms, place: inner, t: held, tables: tables)
 			none then return
 		end 'field'
 	end 'fields'
@@ -1121,10 +1132,14 @@ end 'rangeCondExpr'
 // is assigned to it too, an arm that is a conditional expression again through its own arms.
 function rangeArm(mutates r Ranges, p ast.Project, ms ast.ModuleState, arm ast.NodeID, target Option with Place, t ast.TypeID) returns Span
 	if not target.isSome() then return rangeEval(r, p: p, ms: ms, e: arm)
-	if ms.tree().kindOf(arm) == ast.NodeKind.condExpr then return rangeCondValue(r, p: p, ms: ms, e: arm, target: target, t: t)
+	let bare = unwrapNeedless(r, ms: ms, e: arm)
+	if ms.tree().kindOf(bare) == ast.NodeKind.condExpr 'arms'
+		rangePassTries(r, p: p, ms: ms, e: arm)
+		return rangeCondValue(r, p: p, ms: ms, e: bare, target: target, t: t)
+	end 'arms'
 	let v = rangeEval(r, p: p, ms: ms, e: arm)
 	match target 'place'
-		some(place) then rangeAssignTo(r, p: p, ms: ms, place: place, value: arm, v: v, t: t)
+		some(place) then rangeAssignTo(r, p: p, ms: ms, place: place, value: unwrapNeedless(r, ms: ms, e: arm), v: v, t: t)
 		none then break
 	end 'place'
 	return v
@@ -1233,11 +1248,11 @@ function rangeMidpointOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.Node
 	if isDead(r, s: r.st) or not isOperation(r, t: t, e: e, op: "+") or ast.isBitPattern(ms.types, reads: p.types, t: arithOf(r, e: e).operand) 'other'
 		return Option.none
 	end 'other'
-	let half = ast.binaryExprR(t, id: e)
+	let half = unwrapNeedless(r, ms: ms, e: ast.binaryExprR(t, id: e))
 	if not isOperation(r, t: t, e: half, op: "/") or not isTwo(r, p: p, ms: ms, e: ast.binaryExprR(t, id: half)) 'notHalf'
 		return Option.none
 	end 'notHalf'
-	let gap = ast.binaryExprL(t, id: half)
+	let gap = unwrapNeedless(r, ms: ms, e: ast.binaryExprL(t, id: half))
 	if not isOperation(r, t: t, e: gap, op: "-") then return Option.none
 	let low = rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprL(t, id: e))
 	let again = rangePlaceOf(r, p: p, ms: ms, e: ast.binaryExprR(t, id: gap))
@@ -1248,8 +1263,8 @@ function rangeMidpointOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.Node
 	if not a.same(again.unwrap()) or changedIn(a, written: r.written, since: since) or changedIn(b, written: r.written, since: since) 'apart'
 		return Option.none
 	end 'apart'
-	let lowSpan = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: a, t: typeOf(r, e: ast.binaryExprL(t, id: e)))
-	let highSpan = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: b, t: typeOf(r, e: ast.binaryExprL(t, id: gap)))
+	let lowSpan = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: a, t: bareTypeOf(r, ms: ms, e: ast.binaryExprL(t, id: e)))
+	let highSpan = rangeSpanAt(r, p: p, ms: ms, s: r.st, place: b, t: bareTypeOf(r, ms: ms, e: ast.binaryExprL(t, id: gap)))
 	let lowSide = CompareSide.placed(a, span: lowSpan, by: ast.I128.zero())
 	let highSide = CompareSide.placed(b, span: highSpan, by: ast.I128.zero())
 	if not r.states.provesMidpoint(r.st, low: lowSide, high: highSide) then return Option.none

@@ -293,8 +293,9 @@ end 'heldPlace'
 
 // holderText is how the code names what the holder h names.
 function holderText(r Ranges, ms ast.ModuleState, h Holder) returns String
-	if h.node != 0 then return exprText(ms.tree(), e: h.node)
-	return "self"
+	// The receiver of a method called by its bare name is a self that the code writes no word of.
+	if h.node == 0 or ms.tree().kindOf(h.node) == ast.NodeKind.selfExpr then return "self"
+	return exprText(ms.tree(), e: h.node)
 end 'holderText'
 
 // tablePlaceOf is the place of the table at field f of what the holder h names, where the analysis follows it.
@@ -623,7 +624,7 @@ function rangeCheckStore(mutates r Ranges, p ast.Project, ms ast.ModuleState, s 
 	if not rangeMentionsKey(r, p: p, ms: ms, t: ty) then return
 	var w = KeyHolders.over(r, p: p, ms: ms, part: target)
 	while w.advance(r, p: p, ms: ms) 'keys'
-		if w.isTable() and w.keysElsewhere(p, ms: ms).isSome() 'table'
+		if w.mayBeTable(p, ms: ms) and w.keysElsewhere(p, ms: ms).isSome() 'table'
 			rangeRaiseReplaced(r, p: p, ms: ms, node: s, w: w, what: "the assignment to '{exprText(ms.tree(), e: target)}' replaces")
 			return
 		end 'table'
@@ -646,13 +647,15 @@ type KeyHolders
 	export var key as ast.TypeID
 	export var table as Count
 	var first as bool
+	var whole as bool
+	var partTy as ast.TypeID
 	var partAt as Count
 	var claimed as ast.TypeIDList
 	var keys as ast.TypeIDList
 	var at as Count
 
 	static function over(r Ranges, p ast.Project, ms ast.ModuleState, part ast.NodeID) returns KeyHolders
-		var w = KeyHolders{h: holderOf(r, p: p, ms: ms, part: part, reads: false), holderTy: ast.noType, key: ast.noType, table: noField, first: true, partAt: partField(r, ms: ms, part: part), claimed: ownedKeys(p, ms: ms, t: typeOf(r, e: part)), keys: ast.TypeIDList.create(0), at: 0 as Count}
+		var w = KeyHolders{h: holderOf(r, p: p, ms: ms, part: part, reads: false), holderTy: ast.noType, key: ast.noType, table: noField, first: true, whole: true, partTy: ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: part)), partAt: partField(r, ms: ms, part: part), claimed: ownedKeys(p, ms: ms, t: typeOf(r, e: part)), keys: ast.TypeIDList.create(0), at: 0 as Count}
 		if w.h.found then w.enter(r, p: p, ms: ms)
 		return w
 	end 'over'
@@ -669,8 +672,10 @@ type KeyHolders
 				return true
 			end 'keys'
 			if h.node == 0 then return false
-			h = holderOf(r, p: p, ms: ms, part: h.node, reads: false)
+			let part = h.node
+			h = holderOf(r, p: p, ms: ms, part: part, reads: false)
 			first = false
+			whole = whole and ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: part)) == partTy
 			if h.found then self.enter(r, p: p, ms: ms)
 		end 'up'
 		return false
@@ -686,6 +691,11 @@ type KeyHolders
 	function isTable() returns bool
 		return first and partAt == table
 	end 'isTable'
+
+	// mayBeTable is whether the part is the owner's table itself, or what a method lends that has the table's type and may be it.
+	function mayBeTable(p ast.Project, ms ast.ModuleState) returns bool
+		return whole and tableKeyOf(p, ms: ms, t: partTy) == key
+	end 'mayBeTable'
 
 	// keysElsewhere is the first field of the owner but its table that can hold a key of the table.
 	function keysElsewhere(p ast.Project, ms ast.ModuleState) returns Option with Count
@@ -819,8 +829,7 @@ function rangeCheckGiven(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 	var w = KeyHolders.over(r, p: p, ms: ms, part: given)
 	let builtin = info.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic != ast.Intrinsic.intrNone
 	while w.advance(r, p: p, ms: ms) 'keys'
-		let isTable = w.isTable()
-		if isTable and not (builtin and index == ast.selfIndex) and not keepsGiven(p, ms: ms, info: info, index: index) and w.keysElsewhere(p, ms: ms).isSome() 'replaced'
+		if w.mayBeTable(p, ms: ms) and not (builtin and index == ast.selfIndex) and not keepsGiven(p, ms: ms, info: info, index: index) and w.keysElsewhere(p, ms: ms).isSome() 'replaced'
 			rangeRaiseReplaced(r, p: p, ms: ms, node: e, w: w, what: "'{exprText(ms.tree(), e: e)}' may replace")
 			return
 		end 'replaced'
@@ -830,7 +839,7 @@ function rangeCheckGiven(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 			return
 		end 'zeros'
 		if builtin 'builtin'
-			let inclusive = isTable and info.intrinsic == ast.Intrinsic.intrTablePush
+			let inclusive = w.isTable() and info.intrinsic == ast.Intrinsic.intrTablePush
 			let proof = StoreProof.make(w.key, table: tablePlaceOf(r, p: p, ms: ms, h: w.h, f: w.table), inclusive: inclusive, since: since)
 			let bad = unprovenArguments(r, p: p, ms: ms, info: info, receiver: receiver, given: given, proof: proof)
 			if bad != 0 'unproven'

@@ -1,0 +1,1933 @@
+// The doors of the ownership generator whose cases are composed from drawn parts: the calls a program writes no call of (an
+// interpolation, a comparison operator, a for and the end of a scope), a copy of a field made before the field is assigned,
+// and the layouts of generic records and unions. A door draws a shape, its verdict is a function of the shape and of the
+// rules alone, and the calmed form is another shape that the same function accepts. A combination that two rules would each
+// refuse is not drawn, so that a case carries one code.
+
+// HookConv is how a drawn method takes what a call that nobody writes gives it, or what it gives back to one.
+enum HookConv
+	reads
+	mutates
+	consumes
+	borrows
+end 'HookConv'
+
+// HookOrigin is where a drawn method is declared.
+enum HookOrigin
+	own
+	extended
+	interfaceExtended
+end 'HookOrigin'
+
+// Given is the value the method is called on: a local, a temporary, a field, a frozen value, an interface value, or a value
+// that reaches the call through a type parameter's bound, whose parameter has a convention of its own.
+enum Given
+	letLocal
+	varLocal
+	temporary
+	field
+	frozen
+	interfaceLet
+	interfaceVar
+	frozenInterface
+	bound
+	boundMutates
+	boundConsumes
+	boundFrozen
+	boundFrozenInterface
+end 'Given'
+
+// FormatConv is how a drawn toString takes the format an interpolation gives it, where it takes one.
+enum FormatConv
+	unformatted
+	reads
+	mutates
+	sets
+	lazy
+end 'FormatConv'
+
+// HookVerdict is what the rules say of a shape: whether it is refused, with which code, whether the accepted program would
+// break at run time and which violations would show it. late is a refusal that the check reports only for a program with no
+// error of an earlier stage and none that halts a body.
+type HookVerdict
+	var refused as bool
+	var code as String
+	var broken as bool
+	var shown as project.CountList
+	var late as bool
+
+	static function legal() returns HookVerdict
+		return HookVerdict{refused: false, code: diag.errBorrowEscapes.clone(), broken: false, shown: project.CountList.create(0), late: false}
+	end 'legal'
+
+	// breaking is the refusal of a program that would break as one of shown shows.
+	static function breaking(code String, consumes shown project.CountList) returns HookVerdict
+		return HookVerdict{refused: true, code: code.clone(), broken: true, shown: shown, late: false}
+	end 'breaking'
+
+	// unbroken is the refusal of a program that would run as it reads.
+	static function unbroken(code String) returns HookVerdict
+		return HookVerdict{refused: true, code: code.clone(), broken: false, shown: project.CountList.create(0), late: false}
+	end 'unbroken'
+end 'HookVerdict'
+
+// hookCase is the case of a body and its helpers, with the truth of its verdict.
+function hookCase(consumes body StringList, consumes helpers Blocks, consumes facts String, verdict HookVerdict) returns CaseText
+	var out = CaseText.make(body, facts: facts)
+	out.helpers = helpers
+	out.judged(verdict.refused, broken: verdict.broken, code: verdict.code, shown: verdict.shown)
+	out.late = verdict.late
+	return out
+end 'hookCase'
+
+// chosen is one of from, each as likely.
+function chosen(mutates rng Rand, from Array with T) uses T returns T where T implements Copyable and Droppable
+	let one = try from.get(rng.pick(from.count())) otherwise panic("fuzz: a draw past its choices")
+	return one.clone()
+end 'chosen'
+
+// The interpreter's violations that may show a break through a call nobody wrote: a value changed that may not be, a value
+// given up that its owner still drops.
+function changedKinds() returns project.CountList
+	var kinds = inPlaceKinds()
+	kinds.push(ir.immutabilityViolation)
+	return kinds
+end 'changedKinds'
+
+// A value given up is also one changed: a second owner of it, or a frozen one taken.
+function takenKinds() returns project.CountList
+	var kinds = changedKinds()
+	kinds.push(ir.movedUseViolation)
+	return kinds
+end 'takenKinds'
+
+function isFrozenGiven(given Given) returns bool
+	return given == Given.frozen or given == Given.frozenInterface or given == Given.boundFrozen or given == Given.boundFrozenInterface
+end 'isFrozenGiven'
+
+function isInterfaceGiven(given Given) returns bool
+	return given == Given.interfaceLet or given == Given.interfaceVar or given == Given.frozenInterface
+end 'isInterfaceGiven'
+
+function isBoundGiven(given Given) returns bool
+	return given == Given.bound or given == Given.boundMutates or given == Given.boundConsumes or given == Given.boundFrozen or given == Given.boundFrozenInterface
+end 'isBoundGiven'
+
+// throughTable is whether the call reaches the method through an interface's requirements.
+function throughTable(given Given) returns bool
+	return isInterfaceGiven(given) or isBoundGiven(given)
+end 'throughTable'
+
+// changeable is given in the form that lends the value to be changed.
+function changeable(given Given) returns Given
+	return match given 'given'
+		letLocal or
+		frozen or
+		temporary gives Given.varLocal
+		interfaceLet or
+		frozenInterface gives Given.interfaceVar
+		bound or
+		boundConsumes or
+		boundFrozen or
+		boundFrozenInterface gives Given.boundMutates
+		varLocal or
+		field or
+		interfaceVar or
+		boundMutates gives given
+	end 'given'
+end 'changeable'
+
+// parameterConv is the word, and its space, of the parameter a generic function takes the value of a bound given as, the
+// method it calls taking its receiver as conv.
+function parameterConv(given Given, conv HookConv) returns String
+	if given == Given.boundMutates then return "{kwMutates} "
+	if given == Given.boundConsumes then return "{kwConsumes} "
+	if not isFrozenGiven(given) then return ""
+	// A frozen argument goes to the parameter that lets the generic body make its call, so that the bound alone refuses it.
+	return match conv 'conv'
+		reads or
+		borrows gives ""
+		mutates gives "{kwMutates} "
+		consumes gives "{kwConsumes} "
+	end 'conv'
+end 'parameterConv'
+
+// bindGiven declares name as the value that made makes, held as given holds it. parameter is the convention of the generic
+// parameter it goes to.
+function bindGiven(given Given, name String, made String, iface String, parameter String) returns String
+	let changes = parameter == "{kwMutates} "
+	return match given 'given'
+		letLocal or
+		bound or
+		boundConsumes gives "{kwLet} {name} = {made}"
+		varLocal or
+		boundMutates gives "{kwVar} {name} = {made}"
+		frozen gives "{kwLet} {name} = freeze({made})"
+		boundFrozen gives "{introducer(changes)} {name} = freeze({made})"
+		interfaceLet gives "{kwLet} {name} = {made} {kwAs} {iface}"
+		interfaceVar gives "{kwVar} {name} = {made} {kwAs} {iface}"
+		frozenInterface gives "{kwLet} {name} = freeze({made} {kwAs} {iface})"
+		boundFrozenInterface gives "{introducer(changes)} {name} = freeze({made} {kwAs} {iface})"
+		temporary or
+		field gives panic("fuzz: a temporary and a field are bound by no statement of their own")
+	end 'given'
+end 'bindGiven'
+
+function givenText(given Given) returns String
+	return match given 'given'
+		letLocal gives "a let"
+		varLocal gives "a var"
+		temporary gives "a temporary"
+		field gives "a field"
+		frozen gives "a frozen value"
+		interfaceLet gives "an interface value"
+		interfaceVar gives "an interface value in a var"
+		frozenInterface gives "a frozen interface value"
+		bound gives "a value through a bound"
+		boundMutates gives "a value through a bound, mutates"
+		boundConsumes gives "a value through a bound, consumes"
+		boundFrozen gives "a frozen value through a bound"
+		boundFrozenInterface gives "a frozen interface value through a bound"
+	end 'given'
+end 'givenText'
+
+function convText(conv HookConv) returns String
+	return match conv 'conv'
+		reads gives "reads its receiver"
+		mutates gives "takes it mutates"
+		consumes gives "takes it consumes"
+		borrows gives "returns a borrowed value"
+	end 'conv'
+end 'convText'
+
+function originText(origin HookOrigin) returns String
+	return match origin 'origin'
+		own gives "the type's own"
+		extended gives "an extension's"
+		interfaceExtended gives "an interface extension's"
+	end 'origin'
+end 'originText'
+
+// receiverWord is the receiver a method of conv declares, or nothing for one that reads it.
+function receiverWord(conv HookConv) returns String
+	return match conv 'conv'
+		reads or
+		borrows gives ""
+		mutates gives "{kwMutates} {kwSelf}"
+		consumes gives "{kwConsumes} {kwSelf}"
+	end 'conv'
+end 'receiverWord'
+
+// returnedType is the result type named as a method of conv returns it.
+function returnedType(conv HookConv, named String) returns String
+	if conv == HookConv.borrows then return "{kwBorrowed} {named}"
+	return named.clone()
+end 'returnedType'
+
+// signature is a method's head without its end: its receiver where it is written, its parameters and its result, which a
+// throws clause may follow.
+function signature(name String, receiver String, parameters String, result String) returns String
+	var all = receiver.clone()
+	if parameters != "" then all = parameters.clone() if receiver == "" else "{receiver}, {parameters}"
+	var head = "{kwFunction} {name}({all})"
+	if result != "" then head = "{head} {kwReturns} {result}"
+	return head
+end 'signature'
+
+function method(head String, name String, body StringList) returns StringList
+	return block(head, label: name, body: body)
+end 'method'
+
+// factory is the static function make of a type, which makes it of the fields written.
+function factory(parameters String, fields String) returns StringList
+	let head = "{kwStatic} {signature("make", receiver: "", parameters: parameters, result: "Self")}"
+	return method(head, name: "make", body: ["{kwReturn} Self{openBrace}{fields}{closeBrace}"])
+end 'factory'
+
+// numberHead is the method that gives the number of the value a case calls its drawn method on, which reads it.
+function numberHead() returns String
+	return signature("number", receiver: "", parameters: "", result: "Tag")
+end 'numberHead'
+
+// changingHead is a method of no argument that changes its receiver, which a clause may follow.
+function changingHead(name String) returns String
+	return signature(name, receiver: receiverWord(HookConv.mutates), parameters: "", result: "")
+end 'changingHead'
+
+// typeDeclaration is a type, its fields and then each of its methods.
+function typeDeclaration(header String, name String, fields StringList, methods Blocks) returns StringList
+	var body = fields.clone()
+	for each in methods 'methods'
+		if body.count() > 0 then body.push("")
+		body.append(each.clone())
+	end 'methods'
+	return block(header, label: name, body: body)
+end 'typeDeclaration'
+
+// conforming is header with the interfaces it implements.
+function conforming(header String, interfaces StringList) returns String
+	if interfaces.count() == 0 then return header.clone()
+	return "{header} {kwImplements} {interfaces.joined(separator: ", ")}"
+end 'conforming'
+
+// droppableInterface is an interface that extends Droppable, so that its values may be dropped whatever its methods take.
+function droppableInterface(name String, requirements StringList) returns StringList
+	return block("{kwInterface} {name} extends Droppable", label: name, body: requirements)
+end 'droppableInterface'
+
+// extensionOf is an extension of target that adds methods.
+function extensionOf(target String, conformances StringList, methods Blocks) returns StringList
+	let header = conforming("{kwExtension} {target}", interfaces: conformances)
+	return typeDeclaration(header, name: target, fields: StringList.create(0), methods: methods)
+end 'extensionOf'
+
+// Hooked is the type a case declares to call a drawn method on: the methods it declares itself, those an extension of it
+// gives, and what the interface it may be reached through requires.
+type Hooked
+	var requirements as StringList
+	var methods as Blocks
+	var conformances as StringList
+	var added as Blocks
+	var addedConformances as StringList
+
+	// make is a type made by the factory of parameters and fields, whose number is number.
+	static function make(parameters String, fields String, number String) returns Self
+		let numbered = method(numberHead(), name: "number", body: ["{kwReturn} {number}"])
+		return Self{requirements: [numberHead()], methods: [factory(parameters, fields: fields), numbered], conformances: StringList.create(0), added: Blocks.create(0), addedConformances: StringList.create(0)}
+	end 'make'
+
+	// declare declares a method of the type's own, which the interface requires too where required.
+	function declare(mutates self, head String, name String, body StringList, required bool)
+		if required then requirements.push(head.clone())
+		methods.push(method(head, name: name, body: body))
+	end 'declare'
+
+	// declareDrawn declares the drawn methods where origin says: in an extension of the interface iface, which the type then
+	// implements, or in the type or an extension of it, which implements iface only where the case reaches them through it,
+	// and iface then requires heads.
+	function declareDrawn(mutates self, origin HookOrigin, iface String, through bool, heads StringList, consumes drawn Blocks, mutates helpers Blocks)
+		if origin == HookOrigin.interfaceExtended 'extends'
+			helpers.push(droppableInterface(iface, requirements: requirements.clone()))
+			helpers.push(extensionOf(iface, conformances: StringList.create(0), methods: drawn))
+			conformances.push(iface.clone())
+			return
+		end 'extends'
+		if through 'table'
+			requirements.append(heads.clone())
+			helpers.push(droppableInterface(iface, requirements: requirements.clone()))
+			if origin == HookOrigin.extended 'extension'
+				addedConformances.push(iface.clone())
+			end 'extension' else 'declaration'
+				conformances.push(iface.clone())
+			end 'declaration'
+		end 'table'
+		if origin == HookOrigin.own 'own'
+			methods.append(drawn)
+		end 'own' else 'added'
+			added.append(drawn)
+		end 'added'
+	end 'declareDrawn'
+
+	function declarations(name String, fields StringList) returns Blocks
+		var out = [typeDeclaration(conforming("{kwType} {name}", interfaces: conformances), name: name, fields: fields, methods: methods)]
+		if added.count() > 0 or addedConformances.count() > 0 then out.push(extensionOf(name, conformances: addedConformances, methods: added))
+		return out
+	end 'declarations'
+end 'Hooked'
+
+// genericCall is the function helper, which takes the value of a bound given and makes body with it.
+function genericCall(helper String, parameter String, iface String, body StringList) returns StringList
+	return block("{kwFunction} {helper}({parameter}x T) uses T {kwWhere} T {kwImplements} {iface}", label: helper, body: body)
+end 'genericCall'
+
+// ---- An interpolation's toString ----
+
+// TextShape is a case of the interpolation door: how the toString takes its receiver, whether it lends its text, and what
+// stands beside it in the string. cloned is a copy of a part read before the method changes it, laterChange a later part
+// that replaces the String of the value, and copied the written call with its text copied, which holds nothing.
+type TextShape
+	var conv as HookConv
+	var lends as bool
+	var origin as HookOrigin
+	var given as Given
+	var format as FormatConv
+	var readsBefore as bool
+	var readsAfter as bool
+	var laterChange as bool
+	var cloned as bool
+	var copied as bool
+
+	static function draw(mutates rng Rand) returns TextShape
+		let givens = [Given.letLocal, Given.varLocal, Given.frozen, Given.interfaceLet, Given.interfaceVar, Given.frozenInterface, Given.bound, Given.boundMutates, Given.boundConsumes, Given.boundFrozen, Given.boundFrozenInterface]
+		let conv = chosen(rng, from: [HookConv.reads, HookConv.mutates, HookConv.consumes])
+		let lends = rng.chance(halfTheTime)
+		let origin = chosen(rng, from: HookOrigin.allCases)
+		let given = chosen(rng, from: givens)
+		let formatted = rng.chance(formattedPercent)
+		let format = chosen(rng, from: FormatConv.allCases)
+		let before = rng.chance(halfTheTime)
+		let after = rng.chance(halfTheTime)
+		let later = rng.chance(halfTheTime)
+		var s = TextShape{conv: conv, lends: false, origin: origin, given: given, format: FormatConv.unformatted, readsBefore: false, readsAfter: false, laterChange: false, cloned: false, copied: false}
+		if formatted then s.format = format
+		// A requirement takes no lazy parameter, and a toString that meets one is its own or an extension's.
+		if s.format == FormatConv.lazy and throughTable(given) and origin != HookOrigin.interfaceExtended then s.format = FormatConv.reads
+		if formatTaken(s.format) then s.conv = HookConv.reads
+		s.lends = lends and s.conv != HookConv.consumes
+		// A frozen value is not taken either, a second rule beside the interpolation's: a toString that takes its receiver is
+		// drawn on a value that is not frozen.
+		if s.conv == HookConv.consumes then s.given = thawed(s.given)
+		// The later part calls a method that mutates, which only a value that may change takes.
+		let changes = s.given == Given.varLocal or s.given == Given.interfaceVar or s.given == Given.boundMutates
+		s.laterChange = later and changes and s.conv != HookConv.consumes and not formatTaken(s.format)
+		// A field is read beside the value only on a value of the type, and only where the read can be the sole fault.
+		let reads = s.conv == HookConv.reads
+		let fieldReadable = (s.given == Given.varLocal and (reads or s.conv == HookConv.mutates)) or ((s.given == Given.letLocal or s.given == Given.frozen) and reads)
+		if fieldReadable and s.format == FormatConv.unformatted and not s.laterChange 'beside'
+			s.readsBefore = before
+			s.readsAfter = after
+		end 'beside'
+		return s
+	end 'draw'
+end 'TextShape'
+
+// thawed is given without the freeze, where it has one.
+function thawed(given Given) returns Given
+	if given == Given.frozen then return Given.letLocal
+	if given == Given.frozenInterface then return Given.interfaceLet
+	if given == Given.boundFrozen or given == Given.boundFrozenInterface then return Given.boundConsumes
+	return given
+end 'thawed'
+
+// formattedPercent is how often an interpolation gives a format.
+let formattedPercent = 30 as Count
+
+// formatTaken is whether the method takes its format by a convention an interpolation does not give.
+function formatTaken(format FormatConv) returns bool
+	return format == FormatConv.mutates or format == FormatConv.sets or format == FormatConv.lazy
+end 'formatTaken'
+
+// lentResult is the convention of a method's result: borrows where it lends, else reads.
+function lentResult(lends bool) returns HookConv
+	return HookConv.borrows if lends else HookConv.reads
+end 'lentResult'
+
+function textVerdict(s TextShape) returns HookVerdict
+	if s.conv == HookConv.consumes or formatTaken(s.format) then return HookVerdict.breaking(diag.errComparisonMethodWrites, shown: takenKinds())
+	if s.conv == HookConv.mutates 'writes'
+		let changed = textChangeVerdict(s)
+		if changed.refused then return changed.clone()
+	end 'writes'
+	if s.laterChange and not s.copied 'held'
+		if s.lends then return HookVerdict.breaking(diag.errExclusivity, shown: staleKinds())
+		// A part of a type parameter is held as a String would be, since an instance may make it one.
+		if isBoundGiven(s.given) then return HookVerdict.unbroken(diag.errExclusivity)
+	end 'held'
+	return HookVerdict.legal()
+end 'textVerdict'
+
+// textChangeVerdict is the verdict of a toString that takes mutates self, which is judged as the written call is.
+function textChangeVerdict(s TextShape) returns HookVerdict
+	return match s.given 'given'
+		letLocal or
+		interfaceLet or
+		bound or
+		boundConsumes gives HookVerdict.breaking(diag.errAssignToImmutable, shown: changedKinds())
+		frozen or
+		frozenInterface gives HookVerdict.breaking(diag.errFrozenChange, shown: changedKinds())
+		boundFrozen or
+		boundFrozenInterface gives HookVerdict.breaking(diag.errBoundNotMet, shown: changedKinds())
+		varLocal gives HookVerdict.breaking(diag.errExclusivity, shown: staleKinds()) if s.readsBefore and not s.cloned else HookVerdict.legal()
+		interfaceVar or
+		boundMutates gives HookVerdict.legal()
+		temporary or
+		field gives panic("fuzz: an interpolation is given no temporary and no field")
+	end 'given'
+end 'textChangeVerdict'
+
+// textCalmed is s with the fix that the code of its refusal names.
+function textCalmed(s TextShape) returns TextShape
+	let code = textVerdict(s).code.clone()
+	var c = s.clone()
+	if code == diag.errAssignToImmutable or code == diag.errFrozenChange or code == diag.errBoundNotMet then c.given = changeable(s.given)
+	if code == diag.errExclusivity 'overlap'
+		if s.readsBefore 'earlier'
+			c.cloned = true
+		end 'earlier' else 'later'
+			c.copied = true
+		end 'later'
+	end 'overlap'
+	if code == diag.errComparisonMethodWrites 'taken'
+		c.conv = HookConv.reads
+		if formatTaken(s.format) then c.format = FormatConv.reads
+	end 'taken'
+	return c
+end 'textCalmed'
+
+// textMethodBody is the body of the toString of a shape, in its type or in an extension of it, which reach its fields, or in
+// an extension of its interface, which reaches the value through requirements alone.
+function textMethodBody(s TextShape) returns StringList
+	// What a format taken to be written needs, which every body has.
+	var body = match s.format 'format'
+		unformatted or
+		reads or
+		lazy gives StringList.create(0)
+		mutates gives ["format = {quoted("{braced("format")}!")}"]
+		sets gives ["format = {quoted("y")}"]
+	end 'format'
+	if s.origin == HookOrigin.interfaceExtended 'required'
+		if s.conv == HookConv.mutates then body.push("{kwSelf}.change()")
+		body.push("{kwReturn} {kwSelf}.label()" if s.lends else "{kwReturn} {quoted("item {braced("{kwSelf}.number()")}")}")
+		return body
+	end 'required'
+	if s.conv == HookConv.mutates then body.push(textChange())
+	if s.lends 'lent'
+		body.push("{kwReturn} text")
+		return body
+	end 'lent'
+	let shownFormat = s.format == FormatConv.reads or s.format == FormatConv.lazy
+	let tail = braced("format") if shownFormat else braced("text")
+	body.push("{kwReturn} {quoted("item {braced("n")} {tail}")}")
+	return body
+end 'textMethodBody'
+
+// textChange replaces the String of the value a toString is called on.
+function textChange() returns String
+	return "text = {made("changed", from: "n")}"
+end 'textChange'
+
+function formatParameter(format FormatConv) returns String
+	return match format 'format'
+		unformatted gives ""
+		reads gives "format String"
+		mutates gives "{kwMutates} format String"
+		sets gives "{kwSets} format String"
+		lazy gives "{kwLazy} format String"
+	end 'format'
+end 'formatParameter'
+
+// textTypes declares the type a shape interpolates, the interface it is reached through, and where its toString is.
+function textTypes(s TextShape, item String, iface String) returns Blocks
+	let head = signature("toString", receiver: receiverWord(s.conv), parameters: formatParameter(s.format), result: returnedType(lentResult(s.lends), named: "String"))
+	let toString = method(head, name: "toString", body: textMethodBody(s))
+	var subject = Hooked.make("pick Tag", fields: "n: pick, text: {made("item")}", number: "n")
+	var helpers = Blocks.create(0)
+	if s.laterChange 'later'
+		let bump = signature("bump", receiver: receiverWord(HookConv.mutates), parameters: "", result: "Tag")
+		subject.declare(bump, name: "bump", body: ["text = {made("bumped", from: "n")}", "{kwReturn} n"], required: throughTable(s.given))
+	end 'later'
+	if s.origin == HookOrigin.interfaceExtended 'required'
+		if s.lends 'lends'
+			// A method that changes its receiver lends only what a requirement lends to be changed.
+			let label = signature("label", receiver: receiverWord(s.conv), parameters: "", result: "{kwBorrowed} String")
+			subject.declare(label, name: "label", body: ["{kwReturn} text"], required: true)
+		end 'lends'
+		if s.conv == HookConv.mutates then subject.declare(changingHead("change"), name: "change", body: [textChange()], required: true)
+	end 'required'
+	subject.declareDrawn(s.origin, iface: iface, through: throughTable(s.given), heads: [head], drawn: [toString], helpers: helpers)
+	helpers.append(subject.declarations(item, fields: ["{kwVar} n {kwAs} Tag", "{kwVar} text {kwAs} String"]))
+	return helpers
+end 'textTypes'
+
+// textString is the statement that interpolates name, with the parts beside it.
+function textString(s TextShape, name String) returns String
+	var value = braced(name)
+	if s.format != FormatConv.unformatted then value = braced("{name}:x")
+	if s.copied 'copied'
+		let argument = "" if s.format == FormatConv.unformatted else quoted("x")
+		value = braced("{name}.toString({argument}).clone()")
+	end 'copied'
+	var parts = StringList.create(0)
+	if s.readsBefore then parts.push(braced("{name}.text.clone()") if s.cloned else braced("{name}.text"))
+	parts.push(value)
+	if s.readsAfter then parts.push(braced("{name}.text"))
+	if s.laterChange then parts.push(braced("{name}.bump()"))
+	return printedText(parts.joined(separator: " "))
+end 'textString'
+
+function hookTextCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let drawn = TextShape.draw(rng)
+	let verdict = textVerdict(drawn)
+	let s = textCalmed(drawn) if calm and verdict.refused else drawn.clone()
+	let item = "{helper}Item"
+	let iface = "{helper}Shown"
+	let parameter = parameterConv(s.given, conv: s.conv)
+	var helpers = textTypes(s, item: item, iface: iface)
+	var body = [bindGiven(s.given, name: "v", made: "{item}.make(pick)", iface: iface, parameter: parameter)]
+	if isBoundGiven(s.given) 'bound'
+		helpers.push(genericCall(helper, parameter: parameter, iface: iface, body: [textString(s, name: "x")]))
+		body.push("{helper}(v)")
+	end 'bound' else 'direct'
+		body.push(textString(s, name: "v"))
+	end 'direct'
+	let moved = parameter == "{kwConsumes} "
+	if not moved and s.conv != HookConv.consumes then body.push(printed("v.number()"))
+	var facts = "{givenText(drawn.given)}, its toString {originText(drawn.origin)}, which {convText(drawn.conv)}"
+	if drawn.lends then facts = "{facts} and {convText(HookConv.borrows)}"
+	if drawn.format != FormatConv.unformatted then facts = "{facts}, given a format it declares '{formatParameter(drawn.format)}'"
+	if drawn.readsBefore then facts = "{facts}, a field read in an earlier part"
+	if drawn.laterChange then facts = "{facts}, a later part that replaces its String"
+	return hookCase(body, helpers: helpers, facts: facts, verdict: verdict)
+end 'hookTextCase'
+
+// ---- A comparison operator's equals or compare ----
+
+// ComparedConv is how a drawn equals or compare takes its receiver and its operand.
+enum ComparedConv
+	reads
+	borrows
+	mutatesSelf
+	consumesSelf
+	mutatesOther
+	consumesOther
+end 'ComparedConv'
+
+// Operator is a comparison operator, which calls equals or compare.
+enum Operator
+	equal
+	unequal
+	below
+	atMost
+	above
+	atLeast
+end 'Operator'
+
+function operatorText(op Operator) returns String
+	return match op 'op'
+		equal gives "=="
+		unequal gives "!="
+		below gives "<"
+		atMost gives "<="
+		above gives ">"
+		atLeast gives ">="
+	end 'op'
+end 'operatorText'
+
+function comparedMethod(op Operator) returns String
+	return match op 'op'
+		equal or
+		unequal gives "equals"
+		below or
+		atMost or
+		above or
+		atLeast gives "compare"
+	end 'op'
+end 'comparedMethod'
+
+function comparedConvText(conv ComparedConv) returns String
+	return match conv 'conv'
+		reads gives "reads both"
+		borrows gives "returns a borrowed value"
+		mutatesSelf gives "takes its receiver mutates"
+		consumesSelf gives "takes its receiver consumes"
+		mutatesOther gives "takes its operand mutates"
+		consumesOther gives "takes its operand consumes"
+	end 'conv'
+end 'comparedConvText'
+
+function comparisonReads(conv ComparedConv) returns bool
+	return conv == ComparedConv.reads or conv == ComparedConv.borrows
+end 'comparisonReads'
+
+// CompareShape is a case of the comparison door. conformed is whether an interface requires the method, and written the
+// comparison of the two numbers in the operator's place.
+type CompareShape
+	var conv as ComparedConv
+	var origin as HookOrigin
+	var given as Given
+	var op as Operator
+	var conformed as bool
+	var alike as bool
+	var written as bool
+
+	static function draw(mutates rng Rand) returns CompareShape
+		let givens = [Given.letLocal, Given.varLocal, Given.temporary, Given.field, Given.frozen, Given.interfaceLet, Given.frozenInterface, Given.bound, Given.boundFrozen]
+		let conv = chosen(rng, from: ComparedConv.allCases)
+		let origin = chosen(rng, from: HookOrigin.allCases)
+		let given = chosen(rng, from: givens)
+		let op = chosen(rng, from: Operator.allCases)
+		let conformed = rng.chance(halfTheTime)
+		let alike = rng.chance(halfTheTime)
+		var s = CompareShape{conv: conv, origin: origin, given: given, op: op, conformed: conformed, alike: alike, written: false}
+		// An interface's extension adds methods that read, and a requirement that names Self makes its interface no value type.
+		if origin == HookOrigin.interfaceExtended or isInterfaceGiven(given) then s.conv = ComparedConv.reads
+		if isBoundGiven(given) then s.conformed = true
+		if isInterfaceGiven(given) or origin == HookOrigin.interfaceExtended then s.conformed = false
+		// A frozen value given to a method that writes what it is given is refused by the rule of frozen values too.
+		if given == Given.frozen and not comparisonReads(s.conv) then s.given = Given.letLocal
+		if given == Given.boundFrozen and not comparisonReads(s.conv) then s.given = Given.bound
+		return s
+	end 'draw'
+end 'CompareShape'
+
+function compareVerdict(s CompareShape) returns HookVerdict
+	if s.written then return HookVerdict.legal()
+	let uncompared = isInterfaceGiven(s.given) or s.origin == HookOrigin.interfaceExtended
+	if uncompared then return HookVerdict.unbroken(diag.errTypeMismatch)
+	if comparisonReads(s.conv) then return HookVerdict.legal()
+	let taken = s.conv == ComparedConv.consumesSelf or s.conv == ComparedConv.consumesOther
+	return HookVerdict.breaking(diag.errComparisonMethodWrites, shown: takenKinds() if taken else changedKinds())
+end 'compareVerdict'
+
+function compareCalmed(s CompareShape) returns CompareShape
+	var c = s.clone()
+	let code = compareVerdict(s).code.clone()
+	if code == diag.errTypeMismatch then c.written = true
+	if code == diag.errComparisonMethodWrites then c.conv = ComparedConv.reads
+	return c
+end 'compareCalmed'
+
+// compareHead is the head of the method a shape's operator calls.
+function compareHead(s CompareShape) returns String
+	let name = comparedMethod(s.op)
+	var result = "bool" if name == "equals" else "Ordering"
+	if s.conv == ComparedConv.borrows then result = "{kwBorrowed} {result}"
+	var receiver = ""
+	var operand = "other Self"
+	match s.conv 'conv'
+		reads or
+		borrows then break
+		mutatesSelf then receiver = receiverWord(HookConv.mutates)
+		consumesSelf then receiver = receiverWord(HookConv.consumes)
+		mutatesOther then operand = "{kwMutates} {operand}"
+		consumesOther then operand = "{kwConsumes} {operand}"
+	end 'conv'
+	return signature(name, receiver: receiver, parameters: operand, result: result)
+end 'compareHead'
+
+// compareBody is the body of the method, which compares the numbers; a mutating one writes what it may, and a borrowing one
+// gives a field.
+function compareBody(s CompareShape) returns StringList
+	let equals = comparedMethod(s.op) == "equals"
+	if s.conv == ComparedConv.borrows then return ["{kwReturn} same" if equals else "{kwReturn} order"]
+	let ours = "{kwSelf}.number()"
+	let theirs = "other.number()"
+	var body = StringList.create(0)
+	if s.conv == ComparedConv.mutatesSelf then body.push("n = n / 2")
+	if s.conv == ComparedConv.mutatesOther then body.push("other.n = other.n / 2")
+	if equals 'equals'
+		body.push("{kwReturn} {ours} == {theirs}")
+	end 'equals' else 'orders'
+		body.push("{kwIf} {ours} < {theirs} {kwThen} {kwReturn} Ordering.lessThan")
+		body.push("{kwIf} {ours} > {theirs} {kwThen} {kwReturn} Ordering.greaterThan")
+		body.push("{kwReturn} Ordering.equalTo")
+	end 'orders'
+	return body
+end 'compareBody'
+
+function compareTypes(s CompareShape, item String, iface String) returns Blocks
+	let head = compareHead(s)
+	let name = comparedMethod(s.op)
+	let compares = method(head, name: name, body: compareBody(s))
+	// The String keeps the value a box of its own, so that taking it frees something.
+	var subject = Hooked.make("n Tag", fields: "n: n, same: n < neverBelow, order: Ordering.equalTo, name: textOf(n, what: {quoted("compared")})", number: "n")
+	var helpers = Blocks.create(0)
+	var heads = StringList.create(0)
+	if s.conformed then heads.push(head.clone())
+	subject.declareDrawn(s.origin, iface: iface, through: s.conformed or isInterfaceGiven(s.given), heads: heads, drawn: [compares], helpers: helpers)
+	helpers.append(subject.declarations(item, fields: ["{kwVar} n {kwAs} Tag", "{kwVar} same {kwAs} bool", "{kwVar} order {kwAs} Ordering", "{kwVar} name {kwAs} String"]))
+	return helpers
+end 'compareTypes'
+
+// compared is the comparison of two operands, by the operator or, where written, of their numbers.
+function compared(s CompareShape, left String, right String) returns String
+	if s.written then return "{left}.number() {operatorText(s.op)} {right}.number()"
+	return "{left} {operatorText(s.op)} {right}"
+end 'compared'
+
+function hookCompareCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let drawn = CompareShape.draw(rng)
+	let verdict = compareVerdict(drawn)
+	let s = compareCalmed(drawn) if calm and verdict.refused else drawn.clone()
+	let item = "{helper}Item"
+	let iface = "{helper}Cmp"
+	var helpers = compareTypes(s, item: item, iface: iface)
+	let first = "{item}.make(pick)"
+	let second = "{item}.make(pick)" if s.alike else "{item}.make(pick / 2)"
+	var body = StringList.create(0)
+	if s.given == Given.temporary 'temporaries'
+		body.push(printed(compared(s, left: first, right: second)))
+	end 'temporaries' else if s.given == Given.field 'fields'
+		let holder = "{helper}Both"
+		let make = factory("pick Tag", fields: "left: {first}, right: {second}")
+		helpers.push(typeDeclaration("{kwType} {holder}", name: holder, fields: ["{kwVar} left {kwAs} {item}", "{kwVar} right {kwAs} {item}"], methods: [make]))
+		body.push("{kwLet} both = {holder}.make(pick)")
+		body.push(printed(compared(s, left: "both.left", right: "both.right")))
+	end 'fields' else 'locals'
+		body.push(bindGiven(s.given, name: "a", made: first, iface: iface, parameter: ""))
+		body.push(bindGiven(s.given, name: "b", made: second, iface: iface, parameter: ""))
+		if isBoundGiven(s.given) 'bound'
+			helpers.push(block("{kwFunction} {helper}(a T, b T) uses T {kwReturns} bool {kwWhere} T {kwImplements} {iface}", label: helper, body: ["{kwReturn} {compared(s, left: "a", right: "b")}"]))
+			body.push(printed("{helper}(a, b: b)"))
+		end 'bound' else 'direct'
+			body.push(printed(compared(s, left: "a", right: "b")))
+		end 'direct'
+		body.push(printed("a.number()"))
+	end 'locals'
+	let required = "required by a conformance" if drawn.conformed else "required by no conformance"
+	let facts = "{givenText(drawn.given)}, '{operatorText(drawn.op)}', its {comparedMethod(drawn.op)} {originText(drawn.origin)}, {required}, which {comparedConvText(drawn.conv)}"
+	return hookCase(body, helpers: helpers, facts: facts, verdict: verdict)
+end 'hookCompareCase'
+
+// ---- A for's createIterator, current and advance ----
+
+// WalkedMethod is the method of the iteration protocol whose convention a case draws.
+enum WalkedMethod
+	createIterator
+	current
+	advance
+end 'WalkedMethod'
+
+function walkedName(m WalkedMethod) returns String
+	return match m 'm'
+		createIterator gives "createIterator"
+		current gives "current"
+		advance gives "advance"
+	end 'm'
+end 'walkedName'
+
+// usualConv is the convention a protocol method has where the case draws another one's.
+function usualConv(m WalkedMethod) returns HookConv
+	return match m 'm'
+		createIterator or
+		current gives HookConv.reads
+		advance gives HookConv.mutates
+	end 'm'
+end 'usualConv'
+
+// BodyChange is what the body of a for does to the value the loop walks: nothing, a call that replaces what the loop reads
+// from, or a second loop over it.
+enum BodyChange
+	none
+	renewed
+	walkedAgain
+end 'BodyChange'
+
+// WalkShape is a case of the for door: a collection, or a cursor that is walked itself, one method of the protocol drawn
+// (bent, taking its receiver as conv), and what is done around the loop. factory is the receiver of createIterator, which
+// lends the collection's own cursor where lends. still is an advance that only reads, whatever method is drawn. origin places the protocol's methods of the walked value. change is made by
+// the body, keeps binds what the walk lends before the loop and reads it after, copied makes that binding a copy, and twice
+// walks the value again.
+type WalkShape
+	var ownCursor as bool
+	var bent as WalkedMethod
+	var conv as HookConv
+	var factory as HookConv
+	var lends as bool
+	var still as bool
+	var origin as HookOrigin
+	var given as Given
+	var readsAfter as bool
+	var change as BodyChange
+	var keeps as bool
+	var copied as bool
+	var twice as bool
+
+	static function draw(mutates rng Rand) returns WalkShape
+		let givens = [Given.letLocal, Given.varLocal, Given.temporary, Given.frozen, Given.interfaceLet, Given.interfaceVar, Given.frozenInterface, Given.bound, Given.boundMutates, Given.boundConsumes, Given.boundFrozen]
+		let ownCursor = rng.chance(ownCursorPercent)
+		let bent = chosen(rng, from: WalkedMethod.allCases)
+		let conv = chosen(rng, from: HookConv.allCases)
+		let origin = chosen(rng, from: HookOrigin.allCases)
+		let given = chosen(rng, from: givens)
+		let after = rng.chance(halfTheTime)
+		let lends = rng.chance(halfTheTime)
+		let factoryMutates = rng.chance(halfTheTime)
+		let change = chosen(rng, from: BodyChange.allCases)
+		let keeps = rng.chance(halfTheTime)
+		let twice = rng.chance(halfTheTime)
+		let still = rng.chance(halfTheTime)
+		var s = WalkShape{ownCursor: ownCursor, bent: bent, conv: conv, factory: HookConv.reads, lends: false, still: false, origin: origin, given: given, readsAfter: after, change: change, keeps: keeps, copied: false, twice: twice}
+		if ownCursor and bent == WalkedMethod.createIterator then s.bent = WalkedMethod.current
+		// advance gives nothing to borrow, and a cursor walked itself is moved on in place.
+		if s.bent == WalkedMethod.advance and (conv == HookConv.borrows or (ownCursor and conv == HookConv.reads)) then s.conv = HookConv.mutates
+		if s.bent == WalkedMethod.createIterator and conv != HookConv.borrows then s.factory = conv
+		s.lends = not ownCursor and s.factory != HookConv.consumes and (lends or (s.bent == WalkedMethod.createIterator and conv == HookConv.borrows))
+		if s.lends and factoryMutates then s.factory = HookConv.mutates
+		s.still = still and s.lends and s.bent != WalkedMethod.advance
+		s.settleGiven()
+		// A method that takes the cursor is refused; a value that may not be walked in place would be refused beside it.
+		if s.bent != WalkedMethod.createIterator and s.conv == HookConv.consumes 'takes'
+			s.given = changeable(s.given)
+			if s.lends and (throughTable(s.given) or s.origin == HookOrigin.interfaceExtended) then s.factory = HookConv.mutates
+		end 'takes'
+		s.settleAround()
+		return s
+	end 'draw'
+
+	// settleGiven gives the walk a value of which its verdict has one rule to say.
+	function settleGiven(mutates self)
+		// A temporary is walked where the collection lends its cursor to be read; no sentence says what a createIterator that
+		// changes a temporary is.
+		if given == Given.temporary and (not lends or factory != HookConv.reads) then given = Given.letLocal
+		// A bound whose extension adds the walk requires what changes the value, which a frozen one cannot meet: a second
+		// refusal beside the walk's.
+		let requiresChange = ownCursor or factory == HookConv.mutates
+		if origin == HookOrigin.interfaceExtended and given == Given.boundFrozen and requiresChange then given = Given.boundMutates
+		// A frozen value whose requirement only reads lends no cursor to be moved on, which the requirement refuses too.
+		let frozenTable = given == Given.frozenInterface or given == Given.boundFrozen
+		// An advance that takes its receiver is refused, and its fix moves the cursor.
+		let onlyRead = walkConv(self, m: WalkedMethod.advance) == HookConv.reads and not walkMoves(self)
+		let movedThroughRead = lends and factory == HookConv.reads and not onlyRead
+		if movedThroughRead and frozenTable then given = changeable(given)
+		// A frozen value is a second reason beside the extension's requirement, which lends only to be read.
+		if movedThroughRead and origin == HookOrigin.interfaceExtended and given == Given.frozen then given = Given.letLocal
+		if given == Given.boundConsumes or given == Given.boundFrozen or given == Given.temporary then readsAfter = false
+	end 'settleGiven'
+
+	// settleAround leaves what is done around the loop only where the walk itself is accepted and the value takes it.
+	function settleAround(mutates self)
+		let refused = walkBaseVerdict(self).refused
+		let named = given != Given.temporary
+		let taken = factory == HookConv.consumes
+		let held = ownCursor or lends
+		// The documents differ on whether a loop holds a collection whose cursor borrows nothing of it, so neither a change of
+		// one nor a loop that changes one is drawn there.
+		let fits = match change 'change'
+			none gives true
+			renewed gives held and changeable(given) == given
+			walkedAgain gives not taken and (held or factory == HookConv.reads)
+		end 'change'
+		if refused or not named or not fits then change = BodyChange.none
+		keeps = keeps and not refused and held and change == BodyChange.none and named and not throughTable(given) and walkConv(self, m: WalkedMethod.current) == HookConv.borrows
+		twice = twice and not refused and named and not taken
+	end 'settleAround'
+end 'WalkShape'
+
+// ownCursorPercent is how often the value a for walks is a cursor itself.
+let ownCursorPercent = 40 as Count
+
+// walkConv is the convention s gives the protocol method m.
+function walkConv(s WalkShape, m WalkedMethod) returns HookConv
+	return match m 'm'
+		createIterator gives s.factory
+		current gives s.conv if s.bent == m else HookConv.reads
+		advance gives advanceConv(s)
+	end 'm'
+end 'walkConv'
+
+function advanceConv(s WalkShape) returns HookConv
+	if s.bent == WalkedMethod.advance then return s.conv
+	return HookConv.reads if s.still else HookConv.mutates
+end 'advanceConv'
+
+// walkMoves is whether a pass of the loop changes its cursor.
+function walkMoves(s WalkShape) returns bool
+	return walkConv(s, m: WalkedMethod.current) == HookConv.mutates or walkConv(s, m: WalkedMethod.advance) == HookConv.mutates
+end 'walkMoves'
+
+// walkBaseVerdict is the verdict of the loop itself, whatever is done around it.
+function walkBaseVerdict(s WalkShape) returns HookVerdict
+	if s.origin == HookOrigin.interfaceExtended and throughTable(s.given) then return HookVerdict.unbroken(diag.errUnsupportedFeature)
+	if s.bent != WalkedMethod.createIterator and s.conv == HookConv.consumes then return HookVerdict.breaking(diag.errCursorTaken, shown: takenKinds())
+	if s.ownCursor then return walkInPlaceVerdict(s.given)
+	return match s.factory 'factory'
+		reads gives walkLentVerdict(s) if s.lends and walkMoves(s) else HookVerdict.legal()
+		mutates gives walkInPlaceVerdict(s.given)
+		consumes gives walkTakenVerdict(s)
+		borrows gives panic("fuzz: a factory that lends says so in lends")
+	end 'factory'
+end 'walkBaseVerdict'
+
+function walkVerdict(s WalkShape) returns HookVerdict
+	let base = walkBaseVerdict(s)
+	if base.refused then return base.clone()
+	let currentLends = walkConv(s, m: WalkedMethod.current) == HookConv.borrows
+	let moves = walkMoves(s)
+	let changes = moves or s.factory == HookConv.mutates
+	if s.change == BodyChange.renewed then return walkHeldVerdict(currentLends)
+	if s.change == BodyChange.walkedAgain and changes and (s.ownCursor or s.lends) then return walkHeldVerdict(currentLends and moves)
+	if s.keeps and not s.copied and changes then return walkHeldVerdict(moves)
+	return HookVerdict.legal()
+end 'walkVerdict'
+
+// walkHeldVerdict is the refusal of a change of what the loop or a binding holds, which broken says a run would meet.
+function walkHeldVerdict(broken bool) returns HookVerdict
+	if broken then return HookVerdict.breaking(diag.errExclusivity, shown: staleKinds())
+	return HookVerdict.unbroken(diag.errExclusivity)
+end 'walkHeldVerdict'
+
+// walkInPlaceVerdict is the verdict of a for that changes the value it is given.
+function walkInPlaceVerdict(given Given) returns HookVerdict
+	return match given 'given'
+		letLocal or
+		temporary or
+		interfaceLet or
+		bound or
+		boundConsumes gives HookVerdict.breaking(diag.errAssignToImmutable, shown: changedKinds())
+		frozen or
+		frozenInterface gives HookVerdict.breaking(diag.errFrozenChange, shown: changedKinds())
+		boundFrozen or
+		boundFrozenInterface gives HookVerdict.breaking(diag.errBoundNotMet, shown: changedKinds())
+		varLocal or
+		interfaceVar or
+		boundMutates gives HookVerdict.legal()
+		field gives panic("fuzz: a for is given no field")
+	end 'given'
+end 'walkInPlaceVerdict'
+
+// walkLentVerdict is the verdict of a for that moves on a cursor lent by a createIterator that reads its receiver: a value
+// of the type itself may still lend it to be changed, and one reached through a requirement may not, nor may what an
+// extension of an interface lends of a requirement.
+function walkLentVerdict(s WalkShape) returns HookVerdict
+	if s.origin == HookOrigin.interfaceExtended then return HookVerdict.breaking(diag.errAssignToImmutable, shown: changedKinds())
+	return match s.given 'given'
+		letLocal or
+		temporary or
+		interfaceLet or
+		interfaceVar or
+		bound or
+		boundMutates or
+		boundConsumes gives HookVerdict.breaking(diag.errAssignToImmutable, shown: changedKinds())
+		frozen gives HookVerdict.breaking(diag.errFrozenChange, shown: changedKinds())
+		varLocal gives HookVerdict.legal()
+		frozenInterface or
+		boundFrozen or
+		boundFrozenInterface or
+		field gives panic("fuzz: a lent cursor is moved on through no frozen requirement and no field")
+	end 'given'
+end 'walkLentVerdict'
+
+// walkTakenVerdict is the verdict of a for whose createIterator takes the collection.
+function walkTakenVerdict(s WalkShape) returns HookVerdict
+	return match s.given 'given'
+		frozen or
+		frozenInterface gives HookVerdict.breaking(diag.errFrozenChange, shown: changedKinds())
+		boundFrozen or
+		boundFrozenInterface gives HookVerdict.breaking(diag.errBoundNotMet, shown: changedKinds())
+		bound or
+		boundMutates gives HookVerdict.breaking(diag.errMoveOutOfBorrow, shown: takenKinds())
+		boundConsumes gives HookVerdict.legal()
+		letLocal or
+		varLocal or
+		interfaceLet or
+		interfaceVar gives HookVerdict.breaking(diag.errUseAfterMove, shown: movedKinds()) if s.readsAfter else HookVerdict.legal()
+		temporary or
+		field gives panic("fuzz: a for takes no temporary and no field")
+	end 'given'
+end 'walkTakenVerdict'
+
+// walkCalmed is s with the fix that the code of its refusal names, and then with the fix of what that fix meets.
+function walkCalmed(s WalkShape) returns WalkShape
+	let verdict = walkVerdict(s)
+	if not verdict.refused then return s.clone()
+	var c = s.clone()
+	let code = verdict.code.clone()
+	if code == diag.errUnsupportedFeature then c.origin = HookOrigin.own
+	if code == diag.errCursorTaken then c.conv = usualConv(s.bent)
+	// Through a requirement, a lent cursor is moved on where the requirement takes mutates self.
+	if code == diag.errAssignToImmutable and s.lends and (throughTable(s.given) or s.origin == HookOrigin.interfaceExtended) then c.factory = HookConv.mutates
+	if code == diag.errAssignToImmutable or code == diag.errFrozenChange then c.given = changeable(s.given)
+	if code == diag.errBoundNotMet then c.given = Given.boundConsumes if s.factory == HookConv.consumes and not s.ownCursor else Given.boundMutates
+	if code == diag.errMoveOutOfBorrow then c.given = Given.boundConsumes
+	if code == diag.errUseAfterMove or c.given == Given.boundConsumes then c.readsAfter = false
+	if code == diag.errExclusivity 'held'
+		c.change = BodyChange.none
+		c.copied = s.keeps
+	end 'held'
+	return walkCalmed(c)
+end 'walkCalmed'
+
+// WalkNames are the names a for case declares.
+type WalkNames
+	var cursor as String
+	var coll as String
+	var iface as String
+
+	static function of(helper String) returns WalkNames
+		return WalkNames{cursor: "{helper}Cursor", coll: "{helper}Coll", iface: "{helper}Walked"}
+	end 'of'
+end 'WalkNames'
+
+// walkedMethod is the protocol method m as s declares it, with body.
+function walkedMethod(s WalkShape, m WalkedMethod, names WalkNames, body StringList) returns StringList
+	return method(walkedHead(s, m: m, names: names), name: walkedName(m), body: body)
+end 'walkedMethod'
+
+// walkedHead is the head of the protocol method m as s declares it.
+function walkedHead(s WalkShape, m WalkedMethod, names WalkNames) returns String
+	let conv = walkConv(s, m: m)
+	let result = match m 'm'
+		createIterator gives returnedType(lentResult(s.lends), named: names.cursor)
+		current gives returnedType(conv, named: "String")
+		advance gives ""
+	end 'm'
+	let head = signature(walkedName(m), receiver: receiverWord(conv), parameters: "", result: result)
+	if m == WalkedMethod.advance then return "{head} {kwThrows} IterationError"
+	return head
+end 'walkedHead'
+
+// currentBody is the body of current, which reads the cursor's String where held says it is.
+function currentBody(conv HookConv, held String) returns StringList
+	var body = StringList.create(0)
+	if conv == HookConv.mutates then body.push("{kwSelf}.touch()")
+	body.push("{kwReturn} {held}" if conv == HookConv.borrows else "{kwReturn} {held}.clone()")
+	return body
+end 'currentBody'
+
+// stepBody moves a cursor on by one.
+function stepBody() returns StringList
+	return ["{kwIf} left == 0 {kwThen} {kwThrow} IterationError.exhausted", "left = left - 1", "item = {made("cursor", from: "left")}"]
+end 'stepBody'
+
+// advanceBody is the body of advance: one that changes the cursor moves it on, by moves, and any other ends the walk.
+function advanceBody(conv HookConv, moves StringList) returns StringList
+	if conv != HookConv.mutates then return ["{kwThrow} IterationError.exhausted"]
+	return moves.clone()
+end 'advanceBody'
+
+// declareRenew declares the method by which a body replaces what its loop reads from, with body.
+function declareRenew(mutates subject Hooked, s WalkShape, consumes body StringList)
+	subject.declare(changingHead("renew"), name: "renew", body: body, required: throughTable(s.given))
+end 'declareRenew'
+
+// cursorTypes declares the cursor, with the protocol of a case that walks it itself placed as the case says.
+function cursorTypes(s WalkShape, names WalkNames) returns Blocks
+	let origin = s.origin if s.ownCursor else HookOrigin.own
+	let required = origin == HookOrigin.interfaceExtended
+	let current = walkConv(s, m: WalkedMethod.current)
+	let advance = walkConv(s, m: WalkedMethod.advance)
+	let protocol = [walkedMethod(s, m: WalkedMethod.current, names: names, body: currentBody(current, held: "{kwSelf}.lentItem()" if required else "item")), walkedMethod(s, m: WalkedMethod.advance, names: names, body: advanceBody(advance, moves: ["{kwTry} {kwSelf}.step()"] if required else stepBody()))]
+	var subject = Hooked.make("pick Tag", fields: "left: 2, item: {made("cursor")}", number: "left")
+	if current == HookConv.mutates then subject.declare(changingHead("touch"), name: "touch", body: ["left = left / 2 * 2"], required: required)
+	if required 'extended'
+		let lent = signature("lentItem", receiver: "", parameters: "", result: "{kwBorrowed} String")
+		subject.declare(lent, name: "lentItem", body: ["{kwReturn} item"], required: true)
+		subject.declare("{changingHead("step")} {kwThrows} IterationError", name: "step", body: stepBody(), required: true)
+	end 'extended'
+	if s.ownCursor and s.change == BodyChange.renewed then declareRenew(subject, s: s, body: ["item = {made("renewed", from: "left")}"])
+	var helpers = Blocks.create(0)
+	let heads = [walkedHead(s, m: WalkedMethod.current, names: names), walkedHead(s, m: WalkedMethod.advance, names: names)]
+	subject.declareDrawn(origin, iface: names.iface, through: s.ownCursor and throughTable(s.given), heads: heads, drawn: protocol, helpers: helpers)
+	helpers.append(subject.declarations(names.cursor, fields: ["{kwVar} left {kwAs} Tag", "{kwVar} item {kwAs} String"]))
+	return helpers
+end 'cursorTypes'
+
+// collectionTypes declares the collection of a case that walks one, its createIterator placed as the case says.
+function collectionTypes(s WalkShape, names WalkNames) returns Blocks
+	let conv = walkConv(s, m: WalkedMethod.createIterator)
+	let required = s.origin == HookOrigin.interfaceExtended
+	var making = StringList.create(0)
+	if conv == HookConv.mutates then making.push("{kwSelf}.touch()")
+	if s.lends 'kept'
+		making.push("{kwReturn} {kwSelf}.kept()" if required else "{kwReturn} stored")
+	end 'kept' else 'made'
+		making.push("{kwReturn} {names.cursor}.make({"{kwSelf}.number()" if required else "n"})")
+	end 'made'
+	let createIterator = walkedMethod(s, m: WalkedMethod.createIterator, names: names, body: making)
+	var subject = Hooked.make("pick Tag", fields: "n: pick, stored: {names.cursor}.make(pick)", number: "n")
+	if conv == HookConv.mutates then subject.declare(changingHead("touch"), name: "touch", body: ["n = n / 2"], required: required)
+	if required and s.lends 'lends'
+		// A method that changes its receiver lends only what a requirement lends to be changed.
+		let kept = signature("kept", receiver: receiverWord(conv), parameters: "", result: "{kwBorrowed} {names.cursor}")
+		subject.declare(kept, name: "kept", body: ["{kwReturn} stored"], required: true)
+	end 'lends'
+	if s.change == BodyChange.renewed then declareRenew(subject, s: s, body: ["stored = {names.cursor}.make(n)"])
+	var helpers = Blocks.create(0)
+	subject.declareDrawn(s.origin, iface: names.iface, through: throughTable(s.given), heads: [walkedHead(s, m: WalkedMethod.createIterator, names: names)], drawn: [createIterator], helpers: helpers)
+	helpers.append(subject.declarations(names.coll, fields: ["{kwVar} n {kwAs} Tag", "{kwVar} stored {kwAs} {names.cursor}"]))
+	return helpers
+end 'collectionTypes'
+
+// walkOver is a for over walked, labelled, with the statements its body runs ahead of the read of its variable.
+function walkOver(walked String, variable String, label String, first StringList) returns StringList
+	return labelled("{kwFor} {variable} {kwIn} {walked}", label: label, body: joined(first, after: [readText(variable)]))
+end 'walkOver'
+
+// walkLines is the loop of a shape over name and what stands around it.
+function walkLines(s WalkShape, name String) returns StringList
+	var lines = StringList.create(0)
+	if s.keeps 'keeps'
+		let lent = "{name}.current()" if s.ownCursor else "{name}.createIterator().current()"
+		lines.push("{kwLet} seen = {copiedIf(lent, calm: s.copied)}")
+	end 'keeps'
+	let changed = match s.change 'change'
+		none gives StringList.create(0)
+		renewed gives ["{name}.renew()"]
+		walkedAgain gives walkOver(name, variable: "again", label: "again", first: StringList.create(0))
+	end 'change'
+	lines.append(walkOver(name, variable: "got", label: "walk", first: changed))
+	if s.keeps then lines.push(readText("seen"))
+	if s.twice then lines.append(walkOver(name, variable: "more", label: "more", first: StringList.create(0)))
+	return lines
+end 'walkLines'
+
+function hookWalkCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let drawn = WalkShape.draw(rng)
+	let verdict = walkVerdict(drawn)
+	let s = walkCalmed(drawn) if calm and verdict.refused else drawn.clone()
+	let names = WalkNames.of(helper)
+	var helpers = cursorTypes(s, names: names)
+	if not s.ownCursor then helpers.append(collectionTypes(s, names: names))
+	let walked = names.cursor.clone() if s.ownCursor else names.coll.clone()
+	let parameter = parameterConv(s.given, conv: HookConv.mutates if s.ownCursor else walkConv(s, m: WalkedMethod.createIterator))
+	var body = StringList.create(0)
+	if s.given == Given.temporary 'temporary'
+		body = walkLines(s, name: "{walked}.make(pick)")
+	end 'temporary' else 'named'
+		body.push(bindGiven(s.given, name: "v", made: "{walked}.make(pick)", iface: names.iface, parameter: parameter))
+		if isBoundGiven(s.given) 'bound'
+			helpers.push(genericCall(helper, parameter: parameter, iface: names.iface, body: walkLines(s, name: "x")))
+			body.push("{helper}(v)")
+		end 'bound' else 'direct'
+			body.append(walkLines(s, name: "v"))
+		end 'direct'
+		if s.readsAfter then body.push(printed("v.number()"))
+	end 'named'
+	let value = "a cursor walked itself" if drawn.ownCursor else "a collection"
+	var facts = "{givenText(drawn.given)}, {value}, its protocol {originText(drawn.origin)}, its {walkedName(drawn.bent)} {convText(drawn.conv)}"
+	if drawn.lends then facts = "{facts}, its createIterator lending the cursor it holds, which {convText(drawn.factory)}"
+	if drawn.still then facts = "{facts}, an advance that only reads"
+	if drawn.change == BodyChange.renewed then facts = "{facts}, a body that replaces what the loop reads from"
+	if drawn.change == BodyChange.walkedAgain then facts = "{facts}, a body that walks the value again"
+	if drawn.keeps then facts = "{facts}, what the walk lends bound before the loop and read after it"
+	if drawn.twice then facts = "{facts}, the value walked twice"
+	if drawn.readsAfter then facts = "{facts}, the value read after the loop"
+	return hookCase(body, helpers: helpers, facts: facts, verdict: verdict)
+end 'hookWalkCase'
+
+// ---- The end of a scope that holds a value with a destructor ----
+
+// ScopeEnd is the way a value with a destructor comes to where it would be dropped, or to where only a value that can be
+// dropped may go.
+enum ScopeEnd
+	functionEnd
+	innerBlock
+	earlyReturn
+	brokenLoop
+	continuedLoop
+	overwritten
+	discarded
+	temporaryValue
+	fieldOfRecord
+	onePath
+	frozenValue
+	interfaceValue
+	genericParameter
+	droppableBound
+end 'ScopeEnd'
+
+// ScopeShape is a case of the scope door. taken is whether the path that leaves the value unended runs, isVar whether the
+// value is bound to a var, and ended the calmed form, which ends the value with its destructor before it would die.
+type ScopeShape
+	var leaves as ScopeEnd
+	var taken as bool
+	var isVar as bool
+	var ended as bool
+
+	static function draw(mutates rng Rand) returns ScopeShape
+		let leaves = chosen(rng, from: ScopeEnd.allCases)
+		let taken = rng.chance(halfTheTime)
+		let isVar = rng.chance(halfTheTime)
+		return ScopeShape{leaves: leaves, taken: taken, isVar: isVar, ended: false}
+	end 'draw'
+end 'ScopeShape'
+
+function scopeEndText(leaves ScopeEnd) returns String
+	return match leaves 'leaves'
+		functionEnd gives "the end of a function"
+		innerBlock gives "the end of an inner block"
+		earlyReturn gives "a return"
+		brokenLoop gives "a break"
+		continuedLoop gives "a continue"
+		overwritten gives "an assignment over it"
+		discarded gives "a discard"
+		temporaryValue gives "the end of the statement that made it"
+		fieldOfRecord gives "the end of the record that holds it"
+		onePath gives "a destructor called on one path only"
+		frozenValue gives "freeze"
+		interfaceValue gives "an interface value"
+		genericParameter gives "a consumes parameter of a type with no Droppable bound"
+		droppableBound gives "a type parameter bounded by Droppable"
+	end 'leaves'
+end 'scopeEndText'
+
+// refusedAsADrop is whether the refusal is of a drop that the lowering would make, which the check reports only for a module
+// with no other error.
+function refusedAsADrop(leaves ScopeEnd) returns bool
+	return match leaves 'leaves'
+		functionEnd or
+		innerBlock or
+		earlyReturn or
+		brokenLoop or
+		continuedLoop or
+		overwritten or
+		discarded or
+		temporaryValue or
+		fieldOfRecord or
+		genericParameter gives true
+		onePath or
+		frozenValue or
+		interfaceValue or
+		droppableBound gives false
+	end 'leaves'
+end 'refusedAsADrop'
+
+// leftOnATakenPathOnly is whether the value is left unended on a path the shape draws as running or not.
+function leftOnATakenPathOnly(leaves ScopeEnd) returns bool
+	return leaves == ScopeEnd.earlyReturn or leaves == ScopeEnd.onePath
+end 'leftOnATakenPathOnly'
+
+function scopeVerdict(s ScopeShape) returns HookVerdict
+	if s.ended then return HookVerdict.legal()
+	var verdict = HookVerdict.breaking(diag.errNotDroppable, shown: takenKinds())
+	if leftOnATakenPathOnly(s.leaves) and not s.taken then verdict = HookVerdict.unbroken(diag.errNotDroppable)
+	if s.leaves == ScopeEnd.frozenValue or s.leaves == ScopeEnd.droppableBound then verdict.code = diag.errBoundNotMet.clone()
+	verdict.late = refusedAsADrop(s.leaves)
+	return verdict
+end 'scopeVerdict'
+
+// madeTxn is the value with a destructor that the scope door's cases make.
+let madeTxn = "Txn.make(pick)"
+
+function heldTxn(s ScopeShape) returns String
+	return "{introducer(s.isVar)} t = {madeTxn}"
+end 'heldTxn'
+
+function endsTxn() returns String
+	return printed("t.commit()")
+end 'endsTxn'
+
+function readsTxn() returns String
+	return readText("t.note")
+end 'readsTxn'
+
+// endedFirst is the call that ends the value before it would die, in the calmed form.
+function endedFirst(s ScopeShape) returns StringList
+	return onlyIf(s.ended, line: endsTxn())
+end 'endedFirst'
+
+function leftByReturn(s ScopeShape) returns StringList
+	var leave = endedFirst(s)
+	leave.push(kwReturn.clone())
+	var body = [heldTxn(s), readsTxn()]
+	body.append(labelled("{kwIf} {"pick < neverBelow" if s.taken else "pick > neverBelow"}", label: "early", body: leave))
+	body.push(endsTxn())
+	return body
+end 'leftByReturn'
+
+function leftByJump(s ScopeShape, jump String) returns StringList
+	var leave = endedFirst(s)
+	leave.push("{jump} 'loop'")
+	var loop = [heldTxn(s)]
+	loop.append(labelled("{kwIf} i == 0", label: "first", body: leave))
+	loop.push(endsTxn())
+	return labelled("{kwFor} i {kwIn} 0 {kwUpto} 2", label: "loop", body: loop)
+end 'leftByJump'
+
+function leftByAssignment(s ScopeShape) returns StringList
+	var body = joined(["{kwVar} t = {madeTxn}"], after: endedFirst(s))
+	body.push("t = {madeTxn}")
+	body.push(endsTxn())
+	return body
+end 'leftByAssignment'
+
+function leftByATemporary(s ScopeShape, helper String, mutates helpers Blocks) returns StringList
+	helpers.push(block("{kwFunction} {helper}(t Txn) {kwReturns} Tag", label: helper, body: ["{kwReturn} digestText(t.note)"]))
+	if s.ended then return [heldTxn(s), printed("{helper}(t)"), endsTxn()]
+	return [printed("{helper}({madeTxn})")]
+end 'leftByATemporary'
+
+function leftInARecord(s ScopeShape, helper String, mutates helpers Blocks) returns StringList
+	let holder = "{helper}Holder"
+	let make = factory("pick Tag", fields: "txn: {madeTxn}, n: pick")
+	helpers.push(typeDeclaration("{kwType} {holder}", name: holder, fields: ["{kwVar} txn {kwAs} Txn", "{kwVar} n {kwAs} Tag"], methods: [make]))
+	var body = ["{introducer(s.isVar)} h = {holder}.make(pick)", printed("h.n")]
+	if s.ended then body.push(printed("h.txn.commit()"))
+	return body
+end 'leftInARecord'
+
+function leftOnOnePath(s ScopeShape) returns StringList
+	var body = [heldTxn(s), readsTxn()]
+	if s.ended 'ends'
+		body.push(endsTxn())
+	end 'ends' else 'one'
+		body.append(labelled("{kwIf} {"pick > neverBelow" if s.taken else "pick < neverBelow"}", label: "one", body: [endsTxn()]))
+	end 'one'
+	return body
+end 'leftOnOnePath'
+
+function leftInAnInterfaceValue(s ScopeShape, helper String, mutates helpers Blocks) returns StringList
+	let iface = "{helper}Ends"
+	helpers.push(block("{kwInterface} {iface}", label: iface, body: [signature("commit", receiver: "{kwDestructs} {kwSelf}", parameters: "", result: "Tag")]))
+	helpers.push(extensionOf("Txn", conformances: [iface.clone()], methods: Blocks.create(0)))
+	if s.ended then return [heldTxn(s), endsTxn()]
+	return ["{kwLet} t = {madeTxn} {kwAs} {iface}", printedText("held")]
+end 'leftInAnInterfaceValue'
+
+function leftToATypeParameter(s ScopeShape, helper String, mutates helpers Blocks) returns StringList
+	let bound = "" if s.leaves == ScopeEnd.genericParameter else " {kwWhere} T {kwImplements} Droppable"
+	let concrete = "{kwFunction} {helper}({kwConsumes} x Txn) {kwReturns} Tag"
+	let generic = "{kwFunction} {helper}({kwConsumes} x T) uses T {kwReturns} Tag{bound}"
+	helpers.push(block(concrete if s.ended else generic, label: helper, body: ["{kwReturn} x.commit()" if s.ended else "{kwReturn} 1"]))
+	return [printed("{helper}({madeTxn})")]
+end 'leftToATypeParameter'
+
+// scopeBody is the statements of a scope case, whose declarations it adds to helpers.
+function scopeBody(s ScopeShape, helper String, mutates helpers Blocks) returns StringList
+	return match s.leaves 'leaves'
+		functionEnd gives joined([heldTxn(s), readsTxn()], after: endedFirst(s))
+		innerBlock gives joined(labelled("{kwIf} pick < neverBelow", label: "held", body: joined([heldTxn(s), readsTxn()], after: endedFirst(s))), after: [printedText("out")])
+		earlyReturn gives leftByReturn(s)
+		brokenLoop gives leftByJump(s, jump: kwBreak)
+		continuedLoop gives leftByJump(s, jump: kwContinue)
+		overwritten gives leftByAssignment(s)
+		discarded gives [printed("{madeTxn}.commit()") if s.ended else "_ = {madeTxn}"]
+		temporaryValue gives leftByATemporary(s, helper: helper, helpers: helpers)
+		fieldOfRecord gives leftInARecord(s, helper: helper, helpers: helpers)
+		onePath gives leftOnOnePath(s)
+		frozenValue gives [heldTxn(s), readsTxn(), endsTxn()] if s.ended else ["{kwLet} t = freeze({madeTxn})", readsTxn()]
+		interfaceValue gives leftInAnInterfaceValue(s, helper: helper, helpers: helpers)
+		genericParameter gives leftToATypeParameter(s, helper: helper, helpers: helpers)
+		droppableBound gives leftToATypeParameter(s, helper: helper, helpers: helpers)
+	end 'leaves'
+end 'scopeBody'
+
+function hookScopeCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let drawn = ScopeShape.draw(rng)
+	let verdict = scopeVerdict(drawn)
+	var s = drawn.clone()
+	if calm then s.ended = true
+	var helpers = Blocks.create(0)
+	let body = scopeBody(s, helper: helper, helpers: helpers)
+	var facts = scopeEndText(drawn.leaves)
+	if leftOnATakenPathOnly(drawn.leaves) then facts = "{facts}{writtenText(drawn.taken, what: "way out that leaves it taken")}"
+	return hookCase(body, helpers: helpers, facts: facts, verdict: verdict)
+end 'hookScopeCase'
+
+// ---- A copy of a field made before the field is assigned ----
+
+// Between is a statement between the copy of a field and the field's assignment.
+enum Between
+	returningCheck
+	throwingCheck
+	indexCheck
+	borrowedPart
+	movedAway
+	droppedEarly
+	readOld
+	readAgain
+	looped
+	changedCall
+end 'Between'
+
+typealias Betweens = Array with Between
+
+// betweenMost is the most statements between the copy and the assignment.
+let betweenMost = 3 as Count
+
+// keepingBetweens are the statements that leave the copy one that the compiler may make the field's own value, which the
+// others, a read or a loop between, keep it from. Half of the shapes draw from these alone.
+function keepingBetweens() returns Betweens
+	return [Between.returningCheck, Between.throwingCheck, Between.indexCheck, Between.borrowedPart, Between.droppedEarly]
+end 'keepingBetweens'
+
+// levelBeforeCheck is the level of a copy case before a check narrows it, over half of the most a Level holds.
+let levelBeforeCheck = 150 as Count
+
+// listIndexPastEnd is an index past the elements of the list a copy case checks an index of.
+let listIndexPastEnd = 7 as Count
+
+// CopiedShape is a case of the elided copy door: whether the field is a list of Strings or a String, the statements between
+// the copy and the assignment in their order, whether its checks that leave narrow a sum or divide, which the compiler
+// writes differently, and whether they and the index check fail.
+type CopiedShape
+	var isList as bool
+	var between as Betweens
+	var narrows as bool
+	var fails as bool
+	var indexes as bool
+	// borrowsFirst is whether a part of the field is borrowed before the copy is made, not between it and the store.
+	var borrowsFirst as bool
+
+	static function draw(mutates rng Rand) returns CopiedShape
+		let isList = rng.chance(halfTheTime)
+		var between = Betweens.create(0)
+		let most = rng.atLeast(1, extra: betweenMost)
+		let from = keepingBetweens() if rng.chance(halfTheTime) else Between.allCases
+		for at in rng.shuffled(from.count()) 'each'
+			let one = try from.get(at) otherwise panic("fuzz: a shuffle past its list")
+			// A call that changes the field's owner would be refused while a part of the field is borrowed.
+			let clashes = (one == Between.changedCall and between.contains(Between.borrowedPart)) or (one == Between.borrowedPart and between.contains(Between.changedCall))
+			if between.count() < most and not clashes then between.push(one)
+		end 'each'
+		let narrows = rng.chance(halfTheTime)
+		let fails = rng.chance(halfTheTime)
+		let indexes = rng.chance(halfTheTime)
+		let borrowsFirst = rng.chance(halfTheTime)
+		return CopiedShape{isList: isList, between: between, narrows: narrows, fails: fails, indexes: indexes, borrowsFirst: borrowsFirst}
+	end 'draw'
+end 'CopiedShape'
+
+function betweenText(between Between) returns String
+	return match between 'between'
+		returningCheck gives "a check that returns"
+		throwingCheck gives "a check that throws"
+		indexCheck gives "an index check with a handler"
+		borrowedPart gives "a borrow of a part of the field read later"
+		movedAway gives "the copy moved away"
+		droppedEarly gives "the copy dropped early"
+		readOld gives "the copy read"
+		readAgain gives "the field read again"
+		looped gives "a loop"
+		changedCall gives "a call that changes the value"
+	end 'between'
+end 'betweenText'
+
+// printedValue prints every String of value, a String or a list of them.
+function printedValue(value String, isList bool, label String) returns StringList
+	if not isList then return [readText(value)]
+	return labelled("{kwFor} each {kwIn} {value}", label: label, body: [readText("each")])
+end 'printedValue'
+
+// freshValue is a value of the field's type made where it is written, named by what.
+function freshValue(isList bool, what String) returns String
+	if isList then return "[{made(what)}, {made("{what} too")}]"
+	return made(what)
+end 'freshValue'
+
+// CopiedStep is the method that copies the field, as it is written: its statements, the reads of the borrowed parts, which
+// come last before the store, what they read, printed after it, and whether the copy was moved on or dropped.
+type CopiedStep
+	var body as StringList
+	var later as StringList
+	var shown as StringList
+	var gone as bool
+
+	static function make() returns Self
+		return Self{body: StringList.create(0), later: StringList.create(0), shown: StringList.create(0), gone: false}
+	end 'make'
+
+	// kept is what a check that leaves returns: the copy, or once it is gone a copy of another field.
+	function kept() returns String
+		if gone then return "{kwSelf}.other.clone()"
+		return "old"
+	end 'kept'
+
+	function borrowPart(mutates self, s CopiedShape, at Count)
+		let part = tried("{kwSelf}.held.get(0)", fallback: panicking("no element")) if s.isList else "{kwSelf}.held.trim()"
+		body.push("{kwLet} part{at} = {part}")
+		// A print between the copy and the store would keep the copy, so the part is read into a String of its own there.
+		later.push("{kwLet} seen{at} = {quoted(braced("part{at}"))}")
+		shown.push(printed("seen{at}"))
+	end 'borrowPart'
+
+	// borrowBetween borrows the part where the shape does not borrow it before the copy.
+	function borrowBetween(mutates self, s CopiedShape, at Count)
+		if not s.borrowsFirst then self.borrowPart(s, at: at)
+	end 'borrowBetween'
+
+	// check is a statement that writes another field and, failing, leaves by leaving.
+	function check(mutates self, s CopiedShape, leaving String)
+		let checked = "level = {kwTry} (level + by) {kwAs} Level" if s.narrows else "count = {kwTry} 100 mod divisor"
+		body.push("{checked} {kwOtherwise} {leaving}")
+	end 'check'
+
+	function checkIndex(mutates self, label String)
+		body.push("count = {kwTry} sizes.get(at {kwAs} ElementIndex) {kwOtherwise} '{label}'")
+		body.push("\t{kwReturn} {self.kept()}")
+		body.push("{kwEnd} '{label}'")
+	end 'checkIndex'
+
+	function moveAway(mutates self)
+		if not gone then body.push("{kwSelf}.other = old")
+		gone = true
+	end 'moveAway'
+
+	// dropEarly ends the copy in a block of its own, which the compiler folds into the method's, after a read that is no call.
+	function dropEarly(mutates self, s CopiedShape, label String)
+		if gone then return
+		let length = "moved.count()" if s.isList else "moved.byteLength()"
+		body.append(labelled("{kwIf} {kwTrue}", label: label, body: ["{kwLet} moved = old", "last = {length}"]))
+		gone = true
+	end 'dropEarly'
+
+	function readCopy(mutates self, s CopiedShape, label String)
+		if not gone then body.append(printedValue("old", isList: s.isList, label: label))
+	end 'readCopy'
+
+	function readRepeatedly(mutates self, s CopiedShape, label String)
+		var inner = printedValue("{kwSelf}.held", isList: s.isList, label: "each{label}")
+		inner.push("count = (count + 1) mod digestModulus")
+		body.append(labelled("{kwFor} _ {kwIn} 0 {kwUpto} 2", label: label, body: inner))
+	end 'readRepeatedly'
+
+	// statement writes the statement numbered at between the copy and the store.
+	function statement(mutates self, s CopiedShape, between Between, at Count)
+		let label = "step{at}"
+		match between 'between'
+			returningCheck then self.check(s, leaving: "{kwReturn} {self.kept()}")
+			throwingCheck then self.check(s, leaving: "{kwThrow} ArrayError.emptySlot")
+			indexCheck then self.checkIndex(label)
+			borrowedPart then self.borrowBetween(s, at: at)
+			movedAway then self.moveAway()
+			droppedEarly then self.dropEarly(s, label: label)
+			readOld then self.readCopy(s, label: label)
+			readAgain then body.append(printedValue("{kwSelf}.held", isList: s.isList, label: label))
+			looped then self.readRepeatedly(s, label: label)
+			changedCall then body.push("{kwSelf}.grow()")
+		end 'between'
+	end 'statement'
+end 'CopiedStep'
+
+// copiedStep is the body of the method that copies the field, runs the statements between and assigns the field.
+function copiedStep(s CopiedShape) returns StringList
+	var step = CopiedStep.make()
+	if s.borrowsFirst and s.between.contains(Between.borrowedPart) then step.borrowPart(s, at: 0)
+	step.body.push("{kwLet} old = {kwSelf}.held.clone()")
+	for (at, between) in s.between.enumerated() 'between'
+		step.statement(s, between: between, at: at as Count)
+	end 'between'
+	step.body.append(step.later.clone())
+	step.body.push("{kwSelf}.held = to")
+	step.body.append(step.shown.clone())
+	step.body.push("{kwReturn} {step.kept()}")
+	return step.body.clone()
+end 'copiedStep'
+
+function elidedCopyCase(d CaseDraw, helper String) returns CaseText
+	var rng = Rand.new(d.parts)
+	let s = CopiedShape.draw(rng)
+	let owner = "{helper}Held"
+	let held = "Texts" if s.isList else "String"
+	let throwing = s.between.contains(Between.throwingCheck)
+	var head = signature("step", receiver: receiverWord(HookConv.mutates), parameters: "divisor Tag, by Level, at Tag, {kwConsumes} to {held}", result: held)
+	if throwing then head = "{head} {kwThrows} ArrayError"
+	let make = factory("pick Tag", fields: "held: {freshValue(s.isList, what: "held")}, other: {freshValue(s.isList, what: "other")}, sizes: tagsOf(pick), count: 0, level: {levelBeforeCheck}, last: 0")
+	let grown = "{kwSelf}.held.push({made("grown", from: "count")})" if s.isList else "count = (count + 7) mod digestModulus"
+	let methods = [make, method(changingHead("grow"), name: "grow", body: [grown]), method(head, name: "step", body: copiedStep(s))]
+	let helpers = [typeDeclaration("{kwType} {owner}", name: owner, fields: ["{kwVar} held {kwAs} {held}", "{kwVar} other {kwAs} {held}", "{kwVar} sizes {kwAs} Tags", "{kwVar} count {kwAs} Tag", "{kwVar} level {kwAs} Level", "{kwVar} last {kwAs} Count"], methods: methods)]
+	let divisor = 0 if s.fails else 7 as Count
+	// The sum that a narrowing check holds fits a Level unless it is to fail.
+	let by = levelBeforeCheck if s.fails else 1 as Count
+	let index = listIndexPastEnd if s.indexes else 1 as Count
+	let call = "value.step({divisor}, by: {by}, at: {index}, to: {freshValue(s.isList, what: "new")})"
+	let got = tried(call, fallback: freshValue(s.isList, what: "refused")) if throwing else call.clone()
+	var body = ["{kwVar} value = {owner}.make(pick)", "{kwLet} got = {got}", "{kwLet} after = {made("after")}"]
+	body.append(printedValue("got", isList: s.isList, label: "got"))
+	body.append(printedValue("value.held", isList: s.isList, label: "held"))
+	body.append(printedValue("value.other", isList: s.isList, label: "other"))
+	body.push(readText("after"))
+	body.push(printed("value.count"))
+	body.push(printed("value.level"))
+	body.push(printed("value.last"))
+	var names = StringList.create(0)
+	for between in s.between 'between'
+		let first = between == Between.borrowedPart and s.borrowsFirst
+		names.push("{betweenText(between)}, borrowed before the copy" if first else betweenText(between))
+	end 'between'
+	let field = "a list" if s.isList else "a String"
+	let check = "a sum of {levelBeforeCheck} and {by} held to 200" if s.narrows else "a divisor of {divisor}"
+	let facts = "the field {field}, then {names.joined(separator: ", ")}; {check}, an index of {index}"
+	return hookCase(body, helpers: helpers, facts: facts, verdict: HookVerdict.legal())
+end 'elidedCopyCase'
+
+// ---- The layout of a generic record or union ----
+
+// LaidType is the type argument a generic record or union is made at.
+enum LaidType
+	text
+	character
+	scalar
+	smallRange
+	flag
+	real
+	record
+end 'LaidType'
+
+// Laid is a way a field of a generic value holds the type parameter.
+enum Laid
+	optional
+	plain
+	list
+end 'Laid'
+
+typealias LaidOrder = Array with Laid
+
+// Container is what holds the fields: a record, a union, or a record that holds a union beside a field.
+enum Container
+	record
+	union
+	wrapped
+end 'Container'
+
+// offset is at moved on by by, which numbers a write apart from the others.
+function offset(at Count, by Count) returns Count
+	return try at + by otherwise panic("fuzz: a write past memory")
+end 'offset'
+
+// laidWrites is the most writes a layout case makes after the value is made.
+let laidWrites = 4 as Count
+
+// LaidShape is a case of the layout door: the container, its type argument, the order of its fields or cases, whether the
+// writes to a record go through generic methods, which field each write is of, and whether an Option is emptied after.
+type LaidShape
+	var container as Container
+	var at as LaidType
+	var order as LaidOrder
+	var methods as bool
+	var writes as LaidOrder
+	var empties as bool
+
+	static function draw(mutates rng Rand) returns LaidShape
+		let container = chosen(rng, from: Container.allCases)
+		let at = chosen(rng, from: LaidType.allCases)
+		var order = LaidOrder.create(0)
+		for place in rng.shuffled(Laid.allCases.count()) 'order'
+			order.push(try Laid.allCases.get(place) otherwise panic("fuzz: a shuffle past its list"))
+		end 'order'
+		let methods = rng.chance(halfTheTime)
+		var writes = LaidOrder.create(0)
+		for _ in 0 upto rng.atLeast(2, extra: laidWrites - 1) 'writes'
+			writes.push(chosen(rng, from: Laid.allCases))
+		end 'writes'
+		let empties = rng.chance(halfTheTime)
+		return LaidShape{container: container, at: at, order: order, methods: methods, writes: writes, empties: empties}
+	end 'draw'
+end 'LaidShape'
+
+function laidTypeName(at LaidType, helper String) returns String
+	return match at 'at'
+		text gives "String"
+		character gives "Character"
+		scalar gives "Tag"
+		smallRange gives "{helper}Small"
+		flag gives "bool"
+		real gives "FullRangeFloat"
+		record gives "Counter"
+	end 'at'
+end 'laidTypeName'
+
+// laidCharacter is a character of one byte or of several, as n picks.
+function laidCharacter(n Count) returns String
+	return match n mod 4 'n'
+		0 gives "'a'"
+		1 gives "'é'"
+		2 gives "'🎉'"
+		default gives "'z'"
+	end 'n'
+end 'laidCharacter'
+
+// laidValue is the value of the type at that the write numbered n makes, each unlike the one before it.
+function laidValue(at LaidType, helper String, n Count) returns String
+	let odd = (n and 1) == 1
+	return match at 'at'
+		text gives made("value{n}")
+		character gives laidCharacter(n)
+		scalar gives "{n} {kwAs} Tag" if odd else "pick"
+		smallRange gives "{n mod 4} {kwAs} {helper}Small"
+		flag gives kwTrue.clone() if odd else kwFalse.clone()
+		real gives "{n}.5 {kwAs} FullRangeFloat"
+		record gives "Counter.make({n})"
+	end 'at'
+end 'laidValue'
+
+// laidRead prints every byte of the value the expression e holds.
+function laidRead(at LaidType, e String) returns String
+	return match at 'at'
+		text gives readText(e)
+		record gives printed("{e}.v")
+		character or
+		scalar or
+		smallRange or
+		flag or
+		real gives printed(e)
+	end 'at'
+end 'laidRead'
+
+function laidFieldName(field Laid) returns String
+	return match field 'field'
+		optional gives "maybe"
+		plain gives "one"
+		list gives "many"
+	end 'field'
+end 'laidFieldName'
+
+function laidFieldType(field Laid, parameter String) returns String
+	return match field 'field'
+		optional gives "Option {kwWith} {parameter}"
+		plain gives parameter.clone()
+		list gives "Array {kwWith} {parameter}"
+	end 'field'
+end 'laidFieldType'
+
+// laidFieldValue is what a field holds when it is given value.
+function laidFieldValue(field Laid, value String) returns String
+	return match field 'field'
+		optional gives "Option.some({value})"
+		plain gives value.clone()
+		list gives "[{value}]"
+	end 'field'
+end 'laidFieldValue'
+
+// laidShown is the statements that print what the field or payload e holds.
+function laidShown(field Laid, at LaidType, e String, label String) returns StringList
+	return match field 'field'
+		optional gives ["{kwMatch} {e} '{label}'", "\tsome(x) {kwThen} {laidRead(at, e: "x")}", "\tnone {kwThen} {printedText("none")}", "{kwEnd} '{label}'"]
+		plain gives [laidRead(at, e: e)]
+		list gives labelled("{kwFor} x {kwIn} {e}", label: label, body: [laidRead(at, e: "x")])
+	end 'field'
+end 'laidShown'
+
+// laidRecord is a generic record with a field after each of its fields that hold the parameter, and a method that writes
+// each of those.
+function laidRecord(s LaidShape, name String) returns StringList
+	var fields = StringList.create(0)
+	var given = StringList.create(0)
+	var parameters = StringList.create(0)
+	var methods = Blocks.create(0)
+	for field in s.order 'fields'
+		let own = laidFieldName(field)
+		fields.push("{kwVar} {own} {kwAs} {laidFieldType(field, parameter: "T")}")
+		fields.push("{kwVar} {own}Then {kwAs} Tag")
+		parameters.push("{kwConsumes} {own}Of T")
+		given.push("{own}: {laidFieldValue(field, value: "{own}Of")}, {own}Then: after")
+		let write = "{own}.push(next)" if field == Laid.list else "{own} = {laidFieldValue(field, value: "next")}"
+		methods.push(method(signature("put{own}", receiver: receiverWord(HookConv.mutates), parameters: "{kwConsumes} next T", result: ""), name: "put{own}", body: [write]))
+	end 'fields'
+	parameters.push("after Tag")
+	var all = [factory(parameters.joined(separator: ", "), fields: given.joined(separator: ", "))]
+	all.append(methods)
+	return typeDeclaration("{kwType} {name} uses T {kwWhere} T {kwImplements} Copyable and Droppable", name: name, fields: fields, methods: all)
+end 'laidRecord'
+
+// laidRecordBody makes a record, then writes a field at a time and reads every field back after each write.
+function laidRecordBody(s LaidShape, helper String, name String) returns StringList
+	var arguments = StringList.create(0)
+	for (at, field) in s.order.enumerated() 'made'
+		let value = laidValue(s.at, helper: helper, n: at as Count)
+		arguments.push(value if at == 0 else "{laidFieldName(field)}Of: {value}")
+	end 'made'
+	arguments.push("after: 11")
+	var body = ["{kwVar} r = {name}.make({arguments.joined(separator: ", ")})", "{helper}(r)"]
+	for (at, field) in s.writes.enumerated() 'writes'
+		let value = laidValue(s.at, helper: helper, n: offset(at as Count, by: 3))
+		let own = laidFieldName(field)
+		var write = "r.put{own}({value})"
+		if not s.methods 'direct'
+			write = "r.{own}.push({value})" if field == Laid.list else "r.{own} = {laidFieldValue(field, value: value)}"
+		end 'direct'
+		body.push(write)
+		body.push("r.{own}Then = {offset(at as Count, by: 20)}")
+		body.push("{helper}(r)")
+		if s.empties and field == Laid.optional 'empties'
+			body.push("r.{own} = Option.none")
+			body.push("{helper}(r)")
+		end 'empties'
+	end 'writes'
+	return body
+end 'laidRecordBody'
+
+// laidRecordShown is the function that prints every field of the record.
+function laidRecordShown(s LaidShape, helper String, name String) returns StringList
+	var body = StringList.create(0)
+	for field in s.order 'fields'
+		let own = laidFieldName(field)
+		body.append(laidShown(field, at: s.at, e: "r.{own}", label: own))
+		body.push(printed("r.{own}Then"))
+	end 'fields'
+	return block("{kwFunction} {helper}(r {name} {kwWith} {laidTypeName(s.at, helper: helper)})", label: helper, body: body)
+end 'laidRecordShown'
+
+// laidUnion is a generic union with a case for each way of holding the parameter, a payload after it.
+function laidUnion(s LaidShape, name String) returns StringList
+	var cases = StringList.create(0)
+	for field in s.order 'cases'
+		cases.push("{laidFieldName(field)}(value {laidFieldType(field, parameter: "T")}, after Tag)")
+	end 'cases'
+	return block("{kwUnion} {name} uses T", label: name, body: cases)
+end 'laidUnion'
+
+// laidUnionDeclarations are the union and the function that prints the payloads of its case, by a function of its own for
+// each case since an arm holds one statement.
+function laidUnionDeclarations(s LaidShape, helper String, name String) returns Blocks
+	let of = laidTypeName(s.at, helper: helper)
+	var arms = StringList.create(0)
+	var shownCases = Blocks.create(0)
+	for field in s.order 'cases'
+		let own = laidFieldName(field)
+		var shown = laidShown(field, at: s.at, e: "value", label: own)
+		shown.push(printed("after"))
+		shownCases.push(block("{kwFunction} {helper}{own}(value {laidFieldType(field, parameter: of)}, after Tag)", label: "{helper}{own}", body: shown))
+		arms.push("\t{own}(value, after) {kwThen} {helper}{own}(value, after: after)")
+	end 'cases'
+	var body = ["{kwMatch} u 'held'"]
+	body.append(arms)
+	body.push("{kwEnd} 'held'")
+	var out = [block("{kwFunction} {helper}(u {name} {kwWith} {of})", label: helper, body: body)]
+	out.append(shownCases)
+	out.push(laidUnion(s, name: name))
+	return out
+end 'laidUnionDeclarations'
+
+// laidCaseValue is the union's case of the field, holding the value of the write numbered n.
+function laidCaseValue(s LaidShape, field Laid, helper String, name String, n Count) returns String
+	let value = laidValue(s.at, helper: helper, n: n)
+	return "{name}.{laidFieldName(field)}({laidFieldValue(field, value: value)}, after: {offset(n, by: 30)})"
+end 'laidCaseValue'
+
+// laidUnionBody makes a union, then gives it another case at a time and prints its payloads each time.
+function laidUnionBody(s LaidShape, helper String, name String, first Laid) returns StringList
+	var body = ["{kwVar} u = {laidCaseValue(s, field: first, helper: helper, name: name, n: 0)}", "{helper}(u)"]
+	for (at, field) in s.writes.enumerated() 'writes'
+		body.push("u = {laidCaseValue(s, field: field, helper: helper, name: name, n: offset(at as Count, by: 1))}")
+		body.push("{helper}(u)")
+	end 'writes'
+	return body
+end 'laidUnionBody'
+
+// laidWrapped is a record that holds the union beside a field after it.
+function laidWrapped(name String, wrap String) returns StringList
+	let make = factory("{kwConsumes} held {name} {kwWith} T", fields: "held: held, after: 17")
+	return typeDeclaration("{kwType} {wrap} uses T {kwWhere} T {kwImplements} Droppable", name: wrap, fields: ["{kwVar} held {kwAs} {name} {kwWith} T", "{kwVar} after {kwAs} Tag"], methods: [make])
+end 'laidWrapped'
+
+// laidWrappedBody writes the union in the record, and the field after it, and reads both after each write.
+function laidWrappedBody(s LaidShape, helper String, name String, wrap String, first Laid) returns StringList
+	var body = ["{kwVar} w = {wrap}.make({laidCaseValue(s, field: first, helper: helper, name: name, n: 0)})", "{helper}(w.held)", printed("w.after")]
+	for (at, field) in s.writes.enumerated() 'writes'
+		body.push("w.held = {laidCaseValue(s, field: field, helper: helper, name: name, n: offset(at as Count, by: 1))}")
+		body.push("{helper}(w.held)")
+		body.push(printed("w.after"))
+		body.push("w.after = {offset(at as Count, by: 40)}")
+		body.push("{helper}(w.held)")
+		body.push(printed("w.after"))
+	end 'writes'
+	return body
+end 'laidWrappedBody'
+
+function genericLayoutCase(d CaseDraw, helper String) returns CaseText
+	var rng = Rand.new(d.parts)
+	let s = LaidShape.draw(rng)
+	let name = "{helper}Laid"
+	let first = try s.order.get(0) otherwise panic("fuzz: a layout of no field")
+	let wrap = "{helper}Wrap"
+	var helpers = match s.container 'declared'
+		record gives [laidRecordShown(s, helper: helper, name: name), laidRecord(s, name: name)]
+		union gives laidUnionDeclarations(s, helper: helper, name: name)
+		wrapped gives laidUnionDeclarations(s, helper: helper, name: name)
+	end 'declared'
+	if s.container == Container.wrapped then helpers.push(laidWrapped(name, wrap: wrap))
+	let body = match s.container 'used'
+		record gives laidRecordBody(s, helper: helper, name: name)
+		union gives laidUnionBody(s, helper: helper, name: name, first: first)
+		wrapped gives laidWrappedBody(s, helper: helper, name: name, wrap: wrap, first: first)
+	end 'used'
+	if s.at == LaidType.smallRange then helpers.push(["{kwTypealias} {helper}Small = int(0 {kwTo} 3)"])
+	var order = StringList.create(0)
+	for field in s.order 'order'
+		order.push(laidFieldName(field))
+	end 'order'
+	let container = match s.container 'kind'
+		record gives "a record"
+		union gives "a union"
+		wrapped gives "a record that holds a union"
+	end 'kind'
+	let written = "through generic methods" if s.methods and s.container == Container.record else "directly"
+	let facts = "{container} of {laidTypeName(s.at, helper: helper)}, in the order {order.joined(separator: ", ")}, written {written}"
+	return hookCase(body, helpers: helpers, facts: facts, verdict: HookVerdict.legal())
+end 'genericLayoutCase'
