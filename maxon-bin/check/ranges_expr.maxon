@@ -548,11 +548,14 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	end 'args'
 	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: receiver, since: sinceArgs)
 	var chosen = ast.Intrinsic.intrNone
+	var runs = ast.Intrinsic.intrNone
 	if receiver != 0 'receiver'
 		let args = AccessArguments.make(first, sinceFirst: afterFirst, second: second, sinceSecond: afterSecond)
 		chosen = rangeAccess(r, p: p, ms: ms, e: e, info: call, receiver: receiver, args: args)
+		runs = chosen
+		if chosen == ast.Intrinsic.intrNone then runs = provenThroughView(r, p: p, ms: ms, info: call, receiver: receiver, args: args)
 	end 'receiver'
-	rangeCallEffects(r, p: p, ms: ms, info: call, receiver: receiver, chosen: chosen)
+	rangeCallEffects(r, p: p, ms: ms, info: call, receiver: receiver, chosen: runs)
 	if chosen != ast.Intrinsic.intrNone then return anySpan()
 	let err = callErrorType(p, ms: ms, info: call)
 	if err != ast.noType 'throws'
@@ -570,12 +573,12 @@ function rangeCallChecks(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 end 'rangeCallChecks'
 
 // rangeCallEffects forgets what a call may change: each argument taken to change, and a receiver taken to change, by the count
-// effect of chosen, the access rangeAccess chose, or of what the call runs where it chose none.
+// effect of chosen, the access rangeAccess chose or provenThroughView found, or of what the call runs where there is none.
 function rangeCallEffects(mutates r Ranges, p ast.Project, ms ast.ModuleState, info ast.CallInfo, receiver ast.NodeID, chosen ast.Intrinsic)
 	rangeArgumentEffects(r, p: p, ms: ms, info: info)
 	if receiverChanges(info, receiver: receiver) 'receiverChanges'
 		var effect = ast.intrinsicCountEffect(chosen)
-		if chosen == ast.Intrinsic.intrNone then effect = receiverEffect(p, ms: ms, info: info, receiverType: typeOf(r, e: receiver))
+		if chosen == ast.Intrinsic.intrNone then effect = receiverEffect(p, ms: ms, info: info, receiverType: typeOf(r, e: viewedValue(r, ms: ms, e: receiver)))
 		rangeForget(r, p: p, ms: ms, e: receiver, effect: effect, keepsTables: receiverKeepsTables(p, ms: ms, info: info))
 		if info.intrinsic == ast.Intrinsic.intrSideTableExtend then rangeExtended(r, p: p, ms: ms, side: receiver, table: orderedAt(info.ordered, i: 0))
 	end 'receiverChanges'
@@ -717,9 +720,9 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 	let width = ast.intrinsicWidth(info.intrinsic)
 	let index = args.first.clone()
 	let endAt = orderedAt(info.ordered, i: 1)
-	let proof = rangeProof(r, p: p, ms: ms, at: orderedAt(info.ordered, i: 0), receiver: receiver, requirement: requirement, index: index, since: args.sinceFirst, endAt: endAt, endSpan: args.second, endSince: args.sinceSecond)
+	let proof = rangeCallProof(r, p: p, ms: ms, info: info, collection: receiver, args: args)
 	let keyed = ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: receiver))) == p.builtins.tableOrigin
-	let proven = not isDead(r, s: r.st) and (provesPrecondition(requirement, least: proof.least, lowest: proof.lowest, width: width, between: proof.between) or keyed and provesStoredKey(r, p: p, ms: ms, at: orderedAt(info.ordered, i: 0), receiver: receiver))
+	let proven = not isDead(r, s: r.st) and (provesCall(info, proof: proof) or keyed and provesStoredKey(r, p: p, ms: ms, at: orderedAt(info.ordered, i: 0), receiver: receiver))
 	if not r.probing 'record'
 		var chosen = info.clone()
 		chosen.fn = checked
@@ -766,6 +769,33 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 	rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.access(receiver, index: orderedAt(info.ordered, i: 0), requirement: requirement, width: width, count: countText(p, ms: ms, t: t), guardable: guardable))
 	return checkedIntrinsic
 end 'rangeAccess'
+
+// rangeCallProof is what the state proves (rangeProof) of the access that the call info makes on collection, its receiver or the
+// value its receiver is a view of.
+function rangeCallProof(r Ranges, p ast.Project, ms ast.ModuleState, info ast.CallInfo, collection ast.NodeID, args AccessArguments) returns Proof
+	return rangeProof(r, p: p, ms: ms, at: orderedAt(info.ordered, i: 0), receiver: collection, requirement: ast.intrinsicRequires(info.intrinsic), index: args.first, since: args.sinceFirst, endAt: orderedAt(info.ordered, i: 1), endSpan: args.second, endSince: args.sinceSecond)
+end 'rangeCallProof'
+
+// provesCall is whether proof is all that the built-in row of the call info requires.
+function provesCall(info ast.CallInfo, proof Proof) returns bool
+	return provesPrecondition(ast.intrinsicRequires(info.intrinsic), least: proof.least, lowest: proof.lowest, width: ast.intrinsicWidth(info.intrinsic), between: proof.between)
+end 'provesCall'
+
+// provenThroughView is the access that cannot fail which the call info of a view of a collection (viewedValue) does, where the
+// analysis proves its index to be the collection's, or none: the view's row throws still, and the count moves as the
+// collection's own row says.
+function provenThroughView(r Ranges, p ast.Project, ms ast.ModuleState, info ast.CallInfo, receiver ast.NodeID, args AccessArguments) returns ast.Intrinsic
+	let viewed = viewedValue(r, ms: ms, e: receiver)
+	let t = ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: viewed))
+	if viewed == receiver or info.intrinsic == ast.Intrinsic.intrNone or not isMeasuredType(p, ms: ms, t: t) or ast.hasPrimitiveMethods(p.builtins, t: t) then return ast.Intrinsic.intrNone
+	if ast.intrinsicRequires(info.intrinsic) != ast.Precondition.requiresIndexBelow then return ast.Intrinsic.intrNone
+	let own = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findMethod(callTargetName(p, ms: ms, info: info))
+	if not own.isSome() then return ast.Intrinsic.intrNone
+	let checked = own.unwrap()
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).intrinsic != info.intrinsic then return ast.Intrinsic.intrNone
+	if isDead(r, s: r.st) or not provesCall(info, proof: rangeCallProof(r, p: p, ms: ms, info: info, collection: viewed, args: args)) then return ast.Intrinsic.intrNone
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: accessTwin(p, ms: ms, checked: checked)).intrinsic
+end 'provenThroughView'
 
 // accessTwin is the row that does what the checked access does where the analysis proves its precondition: its twin, or the
 // row itself where it has no checked form, as a Table's get and set have none.
@@ -999,7 +1029,7 @@ end 'rangeAddedPlaceSpan'
 // isMeasuredType is whether the count of a collection of the type t is a place the analysis follows: an Array's or a
 // FixedArray's, an ArrayView's, or a String's bytes. A view's count never changes while the view lives, as it borrows its array
 // and has no method that changes it. A '__ManagedMemory' shares Array's intrinsics, but it is an Array's storage, so its length
-// would be a second place for one quantity; a change through it overlaps the Array that holds it instead. A '__SlotArray''s get
+// would be a second place for one quantity; a change through it is one of the Array that holds it instead (viewedValue). A '__SlotArray''s get
 // also fails on an empty slot, so a proven index would remove none of its failures.
 function isMeasuredType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
@@ -1022,6 +1052,13 @@ function readsCount(p ast.Project, ms ast.ModuleState, consumes found Option wit
 		none gives false
 	end 'method'
 end 'readsCount'
+
+// viewedValue is the value that the expression e is a view of (`xs.managed` is xs), or e itself where it is no view.
+function viewedValue(r Ranges, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
+	let n = ast.throughPlace(ms.tree(), typing: r.typing, e: e)
+	if ms.tree().kindOf(n) != ast.NodeKind.memberExpr or rangeMemberKind(r, e: n) != ast.MemberKind.memberView then return e
+	return ast.memberExprObj(ms.tree(), id: n)
+end 'viewedValue'
 
 // receiverEffect is what a call that takes its receiver to change does to the receiver's count: the built-in row's
 // effect on a collection whose count is followed, and a change of everything in the receiver otherwise.

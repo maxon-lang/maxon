@@ -32,10 +32,11 @@ release's version as its heading when the release is cut.
   itself.
 - The variable of a `for mutates` is an element of the array it walks. A call that passes it `mutates` beside the array, or
   beside anything that holds the array, is `E3186`; so is a change through it while a `let` bound in the body to an element
-  of the array is still used; and while a coroutine started in the body has what holds the array, a change through it is
-  `E3943` or `E3102`. 0.6.0 compiled these programs, and some read freed memory.
+  of the array is still used, or in an inner `for` over the same array; and while a coroutine started in the body has what
+  holds the array, a change through it is `E3943` or `E3102`. 0.6.0 compiled these programs, and some read freed memory.
   Fix: read what the call needs into a `let` before the loop, or pass a copy with `.clone()`; change the element after the
-  last use of the `let`; await the coroutine before changing the element.
+  last use of the `let`; walk the array in a loop of its own first, keep what it gives in a `var`, and change the elements
+  in the `for mutates` after it; await the coroutine before changing the element.
 - A change through a place that a method or a collection's `get` lends (assigning through it, passing it `mutates`,
   calling a `mutates self` method or a function value that mutates its captures on it, through any chain of such calls) is
   a change of the receiver. While a `let` or `var` bound to what the receiver lends is still used, or a `for`, a `match`,

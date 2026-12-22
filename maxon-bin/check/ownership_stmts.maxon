@@ -798,6 +798,7 @@ function returnStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		out = expr(o, p: p, ms: ms, e: value, s: out)
 		let mark = o.errs.count()
 		requireLentByParameters(o, p: p, ms: ms, e: value)
+		if o.errs.count() == mark then requireSelfInPlace(o, p: p, ms: ms, e: value)
 		if o.errs.count() == mark then requireLentAsDeclared(o, p: p, ms: ms, e: value)
 	end 'lent' else if value != 0 'value'
 		out = consume(o, p: p, ms: ms, e: value, dest: OwnDest.of(OwnDestKind.destReturn), s: out)
@@ -836,8 +837,6 @@ end 'requireLentAsDeclared'
 
 // requireLentToChange is the law of a place that a 'mutates self' method lends to be changed: it lies in 'self', which the
 // caller passed mutates and holds while it uses the place, so the place is writable and reached through no other name.
-// 'self' itself is such a place only where it is held in place, its value the address of the caller's words; lowering asks
-// the same of each instance of a generic type.
 function requireLentToChange(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, site diag.U32, fnName String, text String, root ast.LocalEntry, path AccessPath)
 	if not root.isSelf 'notSelf'
 		fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, which lies in 'self', and '{text}' lies in '{root.name}'; return a place in 'self', or declare 'returns T' to give a value")
@@ -845,13 +844,31 @@ function requireLentToChange(mutates o Ownership, p ast.Project, ms ast.ModuleSt
 	end 'notSelf'
 	if liesInFrozen(o, p: p, ms: ms, e: e, path: path) 'frozen'
 		failLentFrozen(o, p: p, site: site, fnName: fnName, text: text)
-		return
 	end 'frozen'
-	if path.steps.count() == 0 and not ast.mentionsTypeParam(ms.types, reads: p.types, t: root.ty) and not ast.heldInPlace(ms.types, reads: p.types, t: root.ty) 'whole'
-		let typeName = nameOfType(p, ms: ms, t: root.ty)
-		fail(o, p: p, site: site, code: diag.errUnsupported, msg: diag.selfLentToChange(fnName, typeName: typeName))
-	end 'whole'
 end 'requireLentToChange'
+
+// requireSelfInPlace refuses the return of 'self' itself, e, to be changed where 'self' is not held in place, its value the
+// address of the caller's words. A place that a call lends from 'self' is the called method's to judge, at its own return, and
+// lowering asks the same of each instance of a generic type.
+function requireSelfInPlace(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
+	if not lendsToBeChanged(o, p: p, ms: ms) then return
+	for base in placeBases(o, p: p, ms: ms, e: e, byAddress: true) 'bases'
+		match base 'base'
+			own(value, _) then requireValueInPlace(o, p: p, ms: ms, e: value)
+			lent(_, _, _) then break
+			held(_, _) then break
+		end 'base'
+	end 'bases'
+end 'requireSelfInPlace'
+
+function requireValueInPlace(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID)
+	let path = pathOf(o, p: p, ms: ms, e: e)
+	if not path.isPlace() or path.steps.count() > 0 then return
+	let root = o.c.typing.localAt(path.root as Count).clone()
+	if not root.isSelf or ast.mentionsTypeParam(ms.types, reads: p.types, t: root.ty) or ast.heldInPlace(ms.types, reads: p.types, t: root.ty) then return
+	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).name.clone()
+	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errUnsupported, msg: diag.selfLentToChange(fnName, typeName: nameOfType(p, ms: ms, t: root.ty)))
+end 'requireValueInPlace'
 
 // liesInFrozen is whether the place e, whose path is path, is a frozen value or lies in the contents of one.
 function liesInFrozen(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, path AccessPath) returns bool

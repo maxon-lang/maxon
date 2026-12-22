@@ -2785,7 +2785,7 @@ error E2013: specs/model-regions/model-hand-al-nl-for-for-same.maxon:33:4: 'xs.g
 ```
 
 <!-- test: model-hand-al-nl-for-for-read -->
-The model (`core-m3w-fa25`) accepts it and its oracle runs it clean; the compiler accepts it and the program exits 0. Model program `nl-for-for-read` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
+The compiler refuses it with E3186, where the model (`core-m3w-fa25`) accepts it, by the rule of docs/LANGUAGE_REFERENCE.md "Exclusivity: No Two Names Reach One Place": the variable of the outer `for mutates` is an element of `xs`, two elements of one collection always overlap, and the inner `for` holds the elements it lends while its body runs. Model program `nl-for-for-read` of redteamAL/hand_al3.txt, in capmodel `reggio/REPORTRTAL.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -2823,6 +2823,56 @@ function main() returns ExitCode
 	end 'f1'
 	return 0
 end 'main'
+```
+```maxoncstderr
+error E3186: specs/model-regions/model-hand-al-nl-for-for-read.maxon:32:4: 'xs.get(..).n' is borrowed by the enclosing loop over 'xs', which lends its elements while the body runs; 'Array with Tq' cannot be copied ('Array with Tq' holds 'Tq' as its elements; 'Tq' is declared 'is noncopyable'), so change it after the loop
+```
+
+<!-- test: model-hand-al-nl-for-then-for-mutates -->
+The program of `model-hand-al-nl-for-for-read` with its inner loop ended before the elements change: it keeps what the loop read in a variable, and the change comes after.
+
+```maxon
+typealias Num = int(i64.min to i64.max)
+
+typealias TqArray = Array with Tq
+
+type Bx
+	var n as Num
+
+	static function create(n Num) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Bx'
+
+type Tq is noncopyable
+	var n as Num
+	var b as Bx
+
+	static function create(n Num, b Bx) returns Self
+		return Self{n: n, b: b.clone()}
+	end 'create'
+end 'Tq'
+
+function rdQ(t Tq) returns Num
+	return t.n
+end 'rdQ'
+
+function main() returns ExitCode
+	var xs = TqArray.create(0)
+	xs.push(Tq.create(1, b: Bx.create(2)))
+	var read = 0 as Num
+	for bV in xs 'f1'
+		read = rdQ(bV)
+	end 'f1'
+	for mutates a in xs 'f2'
+		a.n = read
+	end 'f2'
+	print("{xs.count()} {read}\n")
+	return 0
+end 'main'
+```
+```stdout
+1 1
 ```
 ```exitcode
 0
