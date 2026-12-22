@@ -123,6 +123,11 @@ default. Passing a value breaks the cycle, so `function a(x Num = a(1))` compile
 compiled call leaves out is never built. A generic type's default that calls itself on an ever deeper type
 argument is **E2015**.
 
+What a default makes ends with the statement of the call, as an argument made there does. A call that gives a place or an
+iterator out of a defaulted argument can be read in its own statement (`print("{longest().count()}\n")`), and binding, returning or
+storing what it gives is **E3927** (**E3926** in a function that `returns borrowed`). Copy the result with `.clone()`, or pass the
+argument a variable that holds the value.
+
 ## Caller-Location Defaults (`__line__`, `__file__`)
 
 `__line__` and `__file__` are legal **only** as a parameter's default value. They expand at each **call
