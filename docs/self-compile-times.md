@@ -1240,6 +1240,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 15:36:08 | 073e6086 | check --tests refuses what check refuses | 341116 | 5667 | 6561 | 6507 | 15188708 | 1381.8 | 1443.5 | eric-pc x64-windows | C2 +6.7% since 313895cd, Cached +17.4% since 42bc844c, Lint +62.8% since b297a20e | 4159 | 89489 | 1.2 | 1.4 | 0.7 | 24432 | — |
 | 2026-12-22 15:50:08 | 19dc0ac2 | A question about what a type holds makes no walk where the type alone answers it | 341243 | 5703 | 6468 | 6479 | 15191716 | 1365.9 | 1422.9 | eric-pc x64-windows | C2 +6.2% since 313895cd, Cached +16.6% since 42bc844c, Lint +55.8% since b297a20e | 4129 | 89489 | 0.4 | 1.6 | 0.6 | 23378 | — |
 | 2026-12-22 16:02:44 | d17d172d | gate land refuses a checkout with a rebase, a merge or a cherry-pick under way | 341243 | 5735 | 6457 | 6436 | 15191716 | 1379.0 | 1437.8 | eric-pc x64-windows | C2 +5.5% since 313895cd, Cached +17.2% since 42bc844c, Lint +55.6% since b297a20e | 4152 | 89489 | 0.6 | 1.1 | 2.0 | 23357 | — |
+| 2026-12-22 16:30:48 | 3d559725 | A take of a constant moves it at its last use and copies it otherwise | 341617 | 5662 | 6472 | 6462 | 15234852 | 1379.1 | 1441.8 | eric-pc x64-windows | C2 +5.8% since 313895cd, Cached +16.2% since 42bc844c, Lint +55.5% since b297a20e | 4120 | 89489 | 1.1 | 1.1 | 0.2 | 23359 | — |
 
 ## Accepted rises
 
@@ -1652,6 +1653,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 15:36:08 | 073e6086 | eric-pc x64-windows | 6 | 78308843 | 10868.8 | 12593 | 1149.9 | 2.022 | 2.15 | 1.87 | — | 58011999 | 2.028 |
 | 2026-12-22 15:50:08 | 19dc0ac2 | eric-pc x64-windows | 6 | 76688478 | 10811.3 | 12750 | 1164.9 | 2.023 | 2.32 | 1.92 | — | 56595456 | 2.029 |
 | 2026-12-22 16:02:44 | d17d172d | eric-pc x64-windows | 6 | 76688478 | 10811.3 | 12906 | 1166.7 | 2.023 | 2.16 | 1.89 | — | 56595456 | 2.029 |
+| 2026-12-22 16:30:48 | 3d559725 | eric-pc x64-windows | 6 | 76693423 | 10811.4 | 13046 | 1149.5 | 2.023 | 1.83 | 1.82 | — | 56600340 | 2.029 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
