@@ -364,6 +364,7 @@ q1} ; + (= * foo,) bar
 ```
 ```maxoncstderr
 error E1010: specs/lexer-parser-robustness/random-printable-garbage-1.maxon:2:5: unexpected character ';'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: random-printable-garbage-2 -->
@@ -372,6 +373,7 @@ abc 123 def ! ? xyz
 ```
 ```maxoncstderr
 error E1010: specs/lexer-parser-robustness/random-printable-garbage-2.maxon:2:15: unexpected character '?'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: random-printable-garbage-3 -->
@@ -380,6 +382,7 @@ foo: bar baz ; qux | zap
 ```
 ```maxoncstderr
 error E1010: specs/lexer-parser-robustness/random-printable-garbage-3.maxon:2:14: unexpected character ';'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: random-operator-soup-1 -->
@@ -400,6 +403,7 @@ error E2010: <fragment>:6:1: Expected a declaration but got '+'
 ```
 ```maxoncstderr
 error E1010: specs/lexer-parser-robustness/random-operator-soup-2.maxon:2:13: unexpected character '&'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: random-operator-soup-3 -->
@@ -408,6 +412,7 @@ error E1010: specs/lexer-parser-robustness/random-operator-soup-2.maxon:2:13: un
 ```
 ```maxoncstderr
 error E1010: specs/lexer-parser-robustness/random-operator-soup-3.maxon:2:11: unexpected character ';'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: random-mixed-delim-1 -->

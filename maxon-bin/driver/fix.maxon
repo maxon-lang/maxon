@@ -118,12 +118,15 @@ type FixProgram
 	var onlyFile as Option with String
 	// checkedTier is the widest tier of codes the program is checked for (Options.checkedTier): lint for `lint --fix`.
 	var checkedTier as diag.CodeTier
+	// reportsAll is whether the check reports every error it meets (Options.reportsAll), as the fixes need. A check that
+	// only reports, `lint`'s, halts where a build halts and so prints what `check` prints, with the lint tier.
+	var reportsAll as bool
 	// entry is the function the program is checked to start in: `main`, or the first target or task of a driver file named as the
 	// path (programRead).
 	var entry as ast.ProgramEntry
 
 	static function make(consumes root String, consumes name String, single bool, consumes files project.SourceFileList, candidates ast.TargetList, given Options) returns FixProgram
-		return FixProgram{base: given.checking(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: candidates.clone(), kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, checkedTier: diag.CodeTier.build, entry: ast.ProgramEntry.main()}
+		return FixProgram{base: given.checking(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: candidates.clone(), kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, checkedTier: diag.CodeTier.build, reportsAll: true, entry: ast.ProgramEntry.main()}
 	end 'make'
 
 	// ofText is the program of one file of text, path naming it in the diagnostics, for every target of the compiler.
@@ -325,6 +328,7 @@ function checkFixing(prog FixProgram, libraries FixLibraries, lanes CheckLanes, 
 		found.push(own)
 	end 'targets'
 	if runsOnSomeTarget(found) then all = errorsOfTargetsThatRun(found)
+	all = check.withoutSilencedAudits(all)
 	reportTimings(timed, errs: all)
 	diag.sortErrors(all)
 	return FixCheck.of(all, reads: reads, targets: found)
@@ -427,7 +431,8 @@ function fixOptions(prog FixProgram, target ast.Target) returns Options
 	options.target = target.clone()
 	options.stagesInLibrary = prog.inLibrary
 	options.stagedModule = prog.stagedModule.clone()
-	options.reportsAll = true
+	options.reportsAll = prog.reportsAll
+	options.everyTarget = true
 	options.reportsOwners = prog.endsOwners
 	options.checkedTier = prog.checkedTier
 	options.entry = prog.entry.clone()

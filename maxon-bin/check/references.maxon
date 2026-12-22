@@ -876,6 +876,29 @@ export function judgeReferences(found ModuleReferencesList, inactive InactiveRef
 	reportUnusedDeclarations(facts, judged: judged, index: index, verdicts: verdicts, errs: errs)
 end 'judgeReferences'
 
+// withoutSilencedAudits is found, what the checks of a program for several targets reported, without the findings of the audits
+// of unused declarations that another of them silences, as one target's check keeps them (judgeReferences and the lint that
+// calls it): both audits beside any other finding, and E3219 beside E3092. A target that reports nothing but an audit does not
+// know what another target's check refused.
+export function withoutSilencedAudits(found diag.ErrorList) returns diag.ErrorList
+	var refused = false
+	var exports = false
+	for e in found 'seen'
+		if e.code == diag.errUnusedExportedSymbol 'export'
+			exports = true
+		end 'export' else if e.code != diag.errUnusedUnexportedDeclaration 'other'
+			refused = true
+		end 'other'
+	end 'seen'
+	var kept = diag.ErrorList.create(0)
+	for e in found 'each'
+		if e.code == diag.errUnusedExportedSymbol and refused then continue 'each'
+		if e.code == diag.errUnusedUnexportedDeclaration and (refused or exports) then continue 'each'
+		kept.push(e.clone())
+	end 'each'
+	return kept
+end 'withoutSilencedAudits'
+
 // withInactive is facts with the references that inactive holds of each module among the module's own.
 function withInactive(facts ModuleReferencesList, inactive InactiveReferences) returns ModuleReferencesList
 	var joined = ModuleReferencesList.create(0)

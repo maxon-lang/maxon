@@ -204,9 +204,13 @@ function aliasSelf(c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.A
 	end 'owner'
 end 'aliasSelf'
 
+// selfOfOwner is the type that 'Self' names inside the type of the name ownerName, or none where the module declares no such
+// type (declaredOwnerType).
 function selfOfOwner(c Checker, p ast.Project, mutates ms ast.ModuleState, ownerName String) returns ast.TypeID
-	let ord = try p.moduleAt(c.modIdx).names.get(ownerName) otherwise panic("the owner '{ownerName}' of a nested typealias is not declared")
-	return selfOfDecl(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
+	return match consumes ast.declarationNamed(p, module: c.modID, name: ownerName) 'owner'
+		some(ref) gives selfOfDecl(p, ms: ms, ref: ref)
+		none gives ast.noType
+	end 'owner'
 end 'selfOfOwner'
 
 function selfOfDecl(p ast.Project, mutates ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
@@ -452,12 +456,14 @@ function bodyOwnerOf(c Checker, p ast.Project, mutates ms ast.ModuleState, ad as
 	end 'owner'
 end 'bodyOwnerOf'
 
+// declaredOwnerType is the type of the name ownerName that the module declares, or none where it declares none, or one that
+// was refused. The owner of a nested name need not be the module's: an extension adds names to another module's type, and
+// such a name is read here where no extension files it, as a duplicate of one is not, nor one of an extension filed later.
 function declaredOwnerType(c Checker, p ast.Project, mutates ms ast.ModuleState, ownerName String) returns ast.TypeID
-	let ord = try p.moduleAt(c.modIdx).names.get(ownerName) otherwise panic("the owner '{ownerName}' of a nested typealias is not declared")
-	match consumes ast.declType(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord)) 'declared'
-		some(t) then return t
+	match consumes ast.declarationNamed(p, module: c.modID, name: ownerName) 'owner'
+		some(ref) then return declTypeOrNone(p, ms: ms, ref: ref)
 		none then return ast.noType
-	end 'declared'
+	end 'owner'
 end 'declaredOwnerType'
 
 // declareAliases gives each typealias of an instance that the module declares its type, and the brand of its elements, after

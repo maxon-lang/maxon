@@ -4231,8 +4231,9 @@ a project held in memory, as a spec test's files, names its files itself and its
 `TestDispatcher`, `SelectedRun`, `TestExecutor`, `TestProtocolReader`, `TestRunReport` and `TestRender`). It finds the tests
 of the files of tests under the directory from the parse of each file for the run's target, the build's own view of its `#if`
 branches, and the tests that a branch the target does not build holds from a parse of every branch: those it never compiles,
-selects or runs, and it counts and names them (`discoverTests`). A file of tests that does not parse stops the run with its
-diagnostics and exit 2. It copies every source file of the project around the
+selects or runs, and it counts and names them (`discoverTests`). Where a file of tests does not parse, the run compiles the
+program all the same, so its diagnostics are those every compile of it gives, runs no test and exits 2; a `--list` that builds
+nothing gives the parse's diagnostics alone. A syntax error in a branch that the target does not build is no error. It copies every source file of the project around the
 directory (its root is the source root of the project it is in, `driver.projectOfPath`) into a staged tree of the run's own,
 `<dir>/.maxon/test/scratch-<space>-<pid>/staged` (`<dir>/.maxon/test/<file>/scratch-<space>-<pid>/staged` for one file of tests), in the run's
 scratch directory in the build directory, named by the runner's pid space and process id (`scratch.ownAfterSweep`), so that two runs of one directory at once never

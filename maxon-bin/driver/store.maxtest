@@ -158,6 +158,12 @@ type EditSequence
 	function ended(destructs self)
 		process.ended()
 	end 'ended'
+
+	// sideEdited edits the module `side`, which the root alone names, and holds the check after it to places.
+	function sideEdited(mutates self, was String, now String, what String, places StringArray)
+		self.edited("side", file: "side.maxon", was: was, now: now, what: what, rechecked: ",side".split(commaText))
+		self.reported(what, places: places)
+	end 'sideEdited'
 end 'EditSequence'
 
 // recordedCheck is the store's check of files, which reads the disk through a record of its own.
@@ -260,21 +266,42 @@ let discardedPure = "E3064: <edits>/k/judged.maxon:6:2: "
 
 let brokenBody = "E2004: <edits>/side/side.maxon:2:12: "
 
-test 'while a module does not parse the store reports the needless try and the discarded results of one that does not reach it, and keeps it across the break and the fix'
+// judgedSequence is a sequence whose module k, which `side` is no part of, holds the two findings of judgedText.
+function judgedSequence() returns EditSequence
 	var s = EditSequence.start()
 	s.put("k", file: "judged.maxon", text: judgedText)
 	s.put("", file: "main.maxon", text: "function main() returns ExitCode\n\tprint(\"\{top.run(2)\} \{side.side(1)\} \{k.easy(1)\} \{k.add(1, b: 2)\} \{k.bit()\}\")\n\treturn 0\nend 'main'\n")
+	return s
+end 'judgedSequence'
+
+test 'while a module does not parse the store reports the needless try and the discarded results of one that does not reach it, and keeps it across the break and the fix'
+	var s = judgedSequence()
 	s.replace("side", file: "side.maxon", was: "\treturn n\n", now: "\treturn n +\n")
 	s.step("the first check, of a broken module", rechecked: everyModule.split(commaText))
 	s.reported("the first check, of a broken module", places: [brokenBody, needlessTry, discardedPure])
 	s.edited("side", file: "side.maxon", was: "\treturn n +\n", now: "\treturn n\n", what: "the broken module fixed", rechecked: ",side".split(commaText))
-	s.edited("side", file: "side.maxon", was: "\treturn n\n", now: "\treturn n +\n", what: "the module broken again", rechecked: ",side".split(commaText))
-	s.reported("the module broken again", places: [brokenBody, needlessTry, discardedPure])
+	s.sideEdited("\treturn n\n", now: "\treturn n +\n", what: "the module broken again", places: [brokenBody, needlessTry, discardedPure])
 	s.edited("k", file: "judged.maxon", was: "\tdoubled(n)\n", now: "", what: "an edit of the unrelated module beside the broken one, which is kept", rechecked: ",k".split(commaText))
 	s.edited("k", file: "judged.maxon", was: "try 1 + 1 otherwise 0", now: "doubled(n)", what: "the unrelated module mended beside the broken one", rechecked: ",k".split(commaText))
 	s.reported("the unrelated module mended beside the broken one", places: [brokenBody])
 	s.ended()
 end 'while a module does not parse the store reports the needless try and the discarded results of one that does not reach it, and keeps it across the break and the fix'
+
+let unclosedString = "E1002: <edits>/side/side.maxon:2:10: "
+
+let unclosedComment = "E1007: <edits>/side/side.maxon:1:1: "
+
+test 'a lexical error reaches the module it is in and those that name it, across the break and the mend'
+	var s = judgedSequence()
+	s.step("the first check", rechecked: everyModule.split(commaText))
+	s.reported("the first check", places: [needlessTry, discardedPure])
+	s.sideEdited("\treturn n\n", now: "\tlet t = \"never closed\n\treturn n\n", what: "an unterminated string", places: [unclosedString, needlessTry, discardedPure])
+	s.sideEdited("\tlet t = \"never closed\n", now: "", what: "the string mended", places: [needlessTry, discardedPure])
+	// The comment takes the declaration of the name that the root writes, so the root's use of it is no error of its own.
+	s.sideEdited("export function side", now: "/* never closed\nexport function side", what: "a block comment that is never closed", places: [unclosedComment, needlessTry, discardedPure])
+	s.sideEdited("/* never closed\n", now: "", what: "the comment mended", places: [needlessTry, discardedPure])
+	s.ended()
+end 'a lexical error reaches the module it is in and those that name it, across the break and the mend'
 
 test 'a check stopped before it begins leaves the store as it was, and the next check reports what a fresh check reports'
 	var s = EditSequence.start()

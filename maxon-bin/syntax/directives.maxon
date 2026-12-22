@@ -34,7 +34,8 @@ let hashEndifText = "#endif"
 // Resolved is the tokens of a module once its directives are resolved, the text of each directive line in the order of
 // the source, which a formatting parser writes back, the names written in the branches the target leaves out (inactive), and
 // the code lines the lexer read, of every branch (codeLines), and the known targets that choose the branch of some directive
-// otherwise than the target compiled for does (conditionalOtherwise).
+// otherwise than the target compiled for does (conditionalOtherwise), and whether an error took the rest of a file with the
+// names it declares (lostNames).
 export type Resolved
 	export var toks as Tokens
 	export var lines as ast.StringList
@@ -43,9 +44,10 @@ export type Resolved
 	export var leftOut as ast.Extents
 	export var codeLines as ast.LineSpans
 	export var conditionalOtherwise as ast.TargetSet
+	export var lostNames as bool
 
 	export static function make(consumes toks Tokens, consumes lines ast.StringList) returns Resolved
-		return Resolved{toks: toks, lines: lines, inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), codeLines: ast.LineSpans.create(0), conditionalOtherwise: ast.TargetSet.none()}
+		return Resolved{toks: toks, lines: lines, inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), codeLines: ast.LineSpans.create(0), conditionalOtherwise: ast.TargetSet.none(), lostNames: false}
 	end 'make'
 end 'Resolved'
 
@@ -88,16 +90,27 @@ type Answer
 	end 'differing'
 end 'Answer'
 
+// Cut is where a broken directive takes the rest of its file from: the token at `at` of the file, before which `kept`
+// tokens were passed on.
+type Cut
+	var at as Count
+	var kept as Count
+
+	static function make(at Count, kept Count) returns Cut
+		return Cut{at: at, kept: kept}
+	end 'make'
+end 'Cut'
+
 // DirectiveFrame is a `#if` that is open: whether the branch being read is part of the program, which includes every `#if`
-// around it, and whether a branch of it has been taken.
+// around it, whether a branch of it has been taken, and where the file is cut if nothing closes it.
 type DirectiveFrame
 	var live as bool
 	var taken as bool
 	var parentLive as bool
-	var at as Count
+	var opened as Cut
 
-	static function make(live bool, taken bool, parentLive bool, at Count) returns DirectiveFrame
-		return DirectiveFrame{live: live, taken: taken, parentLive: parentLive, at: at}
+	static function make(live bool, taken bool, parentLive bool, consumes opened Cut) returns DirectiveFrame
+		return DirectiveFrame{live: live, taken: taken, parentLive: parentLive, opened: opened}
 	end 'make'
 end 'DirectiveFrame'
 
@@ -108,9 +121,11 @@ function isDirective(kind TokenKind) returns bool
 	return kind == TokenKind.hashIf or kind == TokenKind.hashElse or kind == TokenKind.hashEndif
 end 'isDirective'
 
+// holdsDirective is whether the tokens hold a directive, or a refused line, which may be one.
 function holdsDirective(toks Tokens) returns bool
 	for i in 0 upto toks.count() 'each'
-		if isDirective(toks.get(i).kind) then return true
+		let kind = toks.get(i).kind
+		if isDirective(kind) or kind == TokenKind.refused then return true
 	end 'each'
 	return false
 end 'holdsDirective'
@@ -144,9 +159,16 @@ type DirectiveWalker
 	var conditions as BuildConditions
 	var formatting as bool
 	var errors as diag.ErrorList
+	// recovers is whether a broken directive takes the rest of its file, whose branches it leaves unknown, and the walk goes
+	// on with the next; otherwise it abandons the module. cut is where the file is cut then, and lostNames whether one was.
+	var recovers as bool
+	var cut as Cut
+	var lostNames as bool
+	// fileFirst is the number of tokens passed on before the file being read.
+	var fileFirst as Count
 
-	static function make(src Source, consumes raw Tokens, conditions BuildConditions, formatting bool) returns DirectiveWalker
-		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), conditionalOtherwise: ast.TargetSet.none(), frames: DirectiveFrames.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0)}
+	static function make(src Source, consumes raw Tokens, conditions BuildConditions, formatting bool, recovers bool) returns DirectiveWalker
+		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), conditionalOtherwise: ast.TargetSet.none(), frames: DirectiveFrames.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0), recovers: recovers, cut: Cut.make(0 as Count, kept: 0 as Count), lostNames: false, fileFirst: 0 as Count}
 	end 'make'
 
 	function kindAt(at Count) returns TokenKind
@@ -157,11 +179,23 @@ type DirectiveWalker
 		return (try raw.get(at) otherwise panic("raw: index out of range")).text(src.text)
 	end 'textOf'
 
-	// refuse records the error at the token and abandons the module.
+	// refuse records the error at the token, but for one on a line that the lexer refused, which follows from that line's own.
 	function refuse(mutates self, code String, message String, at Count) returns SyntaxError
-		errors.push(src.errorAt(code.clone(), message: message.clone(), file: file, offset: (try raw.get(at) otherwise panic("raw: index out of range")).start as Count))
+		if not self.lineRefused(at) 'own'
+			errors.push(src.errorAt(code.clone(), message: message.clone(), file: file, offset: (try raw.get(at) otherwise panic("raw: index out of range")).start as Count))
+		end 'own'
 		return SyntaxError.refused
 	end 'refuse'
+
+	// lineRefused is whether the line of the token at at holds, at that token or after it, one that the lexer refused.
+	function lineRefused(at Count) returns bool
+		for i in at upto raw.count() 'line'
+			let kind = self.kindAt(i)
+			if kind == TokenKind.refused then return true
+			if kind == TokenKind.newline then return false
+		end 'line'
+		return false
+	end 'lineRefused'
 
 	// live is whether the token being read is part of the program. A formatting walk keeps every branch, since it only
 	// lays the code out.
@@ -204,7 +238,7 @@ type DirectiveWalker
 			return
 		end 'branch'
 		let here = pos
-		if not formatting and not self.endsBranch(here) 'flat'
+		if not formatting and self.kindAt(here) != TokenKind.refused and not self.endsBranch(here) 'flat'
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("an indented line, one tab deeper than the directive", got: self.describeAt(here)), at: here)
 		end 'flat'
 	end 'endLine'
@@ -250,35 +284,106 @@ type DirectiveWalker
 
 	function walk(mutates self) throws SyntaxError
 		while pos < raw.count() 'tokens'
-			let kind = self.kindAt(pos)
-			if kind == TokenKind.hashIf 'open'
-				try self.open()
-			end 'open' else if kind == TokenKind.hashElse 'alternate'
-				try self.continueOrClose(hashElseText, closes: false)
-			end 'alternate' else if kind == TokenKind.hashEndif 'close'
-				try self.continueOrClose(hashEndifText, closes: true)
-			end 'close' else if kind == TokenKind.dedent and table.successor(pos) < raw.count() and (self.kindAt(table.successor(pos)) == TokenKind.hashElse or self.kindAt(table.successor(pos)) == TokenKind.hashEndif) 'branchEnd'
-				pos = pos + 1
-			end 'branchEnd' else 'token'
-				let here = pos
-				if self.live() 'live'
-					self.keep(here)
-				end 'live' else 'inactive'
-					let token = raw.get(here).clone()
-					try self.addInactive(token)
-					if table.successor(here) < raw.count() then self.leaveOut(here, until: table.successor(here))
-				end 'inactive'
-				if kind == TokenKind.fileEnd 'file'
-					if frames.count() > 0 'unterminated'
-						let openAt = frames.get(frames.count() - 1).at
-						throw self.refuse(diag.errDirectiveUnbalanced, message: diag.directiveUnterminated(), at: openAt)
-					end 'unterminated'
-					file = table.successor(file)
-				end 'file'
-				pos = here + 1
-			end 'token'
+			cut = Cut.make(pos, kept: out.count())
+			var broken = recovers and self.atRefusedDirective(pos)
+			if not broken 'read'
+				try 'token'
+					self.walkToken()
+				end 'token' otherwise 'refused'
+					if not recovers then throw SyntaxError.refused
+					broken = true
+				end 'refused'
+			end 'read'
+			if broken then self.cutFile()
 		end 'tokens'
 	end 'walk'
+
+	// endsBranchLines is whether the token after the one at pos ends a branch, so that a dedent at pos is the end of the
+	// branch's indentation: a directive that goes on or closes, or a refused line that may be one.
+	function endsBranchLines() returns bool
+		let next = table.successor(pos)
+		if next >= raw.count() then return false
+		let kind = self.kindAt(next)
+		return kind == TokenKind.hashElse or kind == TokenKind.hashEndif or (recovers and self.atRefusedDirective(next))
+	end 'endsBranchLines'
+
+	// atRefusedDirective is whether the line that the token at at refused may be a conditional's, which leaves the
+	// branches of the file unknown: a `#` line that names one of the directives, or any inside an `#if`, as a misspelled
+	// `#endif` is; and a comment that runs to the end of the file, past any `#endif` there was.
+	function atRefusedDirective(at Count) returns bool
+		if self.kindAt(at) != TokenKind.refused then return false
+		let token = try raw.get(at) otherwise panic("raw: index out of range")
+		let text = token.text(src.text)
+		if text.startsWith("/*") then return token.endOffset() == src.fileAt(file).endOff as Count
+		if not text.startsWith("#") or not self.atLineStart(at) then return false
+		return frames.count() > 0 or text.startsWith("#if") or text.startsWith(hashElseText) or text.startsWith(hashEndifText)
+	end 'atRefusedDirective'
+
+	// cutFile takes the file from the token at cut.at: the tokens kept before it are followed by one that no rule accepts and
+	// the ends of the blocks left open, and the walk goes on with the next file.
+	function cutFile(mutates self)
+		var fileEndAt = cut.at
+		while self.kindAt(fileEndAt) != TokenKind.fileEnd 'rest'
+			fileEndAt = table.successor(fileEndAt)
+		end 'rest'
+		out.truncate(cut.kept)
+		var depth = 0 as Count
+		for i in fileFirst upto out.count() 'blocks'
+			depth = depthAfter(depth, kind: out.get(i).kind)
+		end 'blocks'
+		let broken = (try raw.get(cut.at) otherwise panic("raw: index out of range")).clone()
+		let fileEnd = (try raw.get(fileEndAt) otherwise panic("raw: index out of range")).clone()
+		out.push(Token.make(TokenKind.refused, start: broken.start, length: broken.length))
+		out.push(Token.make(TokenKind.newline, start: fileEnd.start, length: 0 as diag.U32))
+		for _ in 0 upto depth 'dedents'
+			out.push(Token.make(TokenKind.dedent, start: fileEnd.start, length: 0 as diag.U32))
+		end 'dedents'
+		out.push(fileEnd.clone())
+		if cut.at < fileEndAt then self.leaveOut(cut.at, until: fileEndAt)
+		frames.truncate(0)
+		lostNames = true
+		pos = fileEndAt
+		self.endFile()
+	end 'cutFile'
+
+	// endFile passes the fileEnd at pos, after which the tokens of the next file start.
+	function endFile(mutates self)
+		file = table.successor(file)
+		fileFirst = out.count()
+		pos = table.successor(pos)
+	end 'endFile'
+
+	function walkToken(mutates self) throws SyntaxError
+		let kind = self.kindAt(pos)
+		if kind == TokenKind.hashIf 'open'
+			try self.open()
+		end 'open' else if kind == TokenKind.hashElse 'alternate'
+			try self.continueOrClose(hashElseText, closes: false)
+		end 'alternate' else if kind == TokenKind.hashEndif 'close'
+			try self.continueOrClose(hashEndifText, closes: true)
+		end 'close' else if kind == TokenKind.dedent and self.endsBranchLines() 'branchEnd'
+			pos = table.successor(pos)
+		end 'branchEnd' else 'token'
+			let here = pos
+			if self.live() 'live'
+				self.keep(here)
+			end 'live' else 'inactive'
+				let token = (try raw.get(here) otherwise panic("raw: index out of range")).clone()
+				try self.addInactive(token)
+				if table.successor(here) < raw.count() then self.leaveOut(here, until: table.successor(here))
+			end 'inactive'
+			if kind != TokenKind.fileEnd 'next'
+				pos = table.successor(here)
+				return
+			end 'next'
+			if frames.count() > 0 'unterminated'
+				let opened = frames.get(frames.count() - 1).opened.clone()
+				cut = opened.clone()
+				throw self.refuse(diag.errDirectiveUnbalanced, message: diag.directiveUnterminated(), at: opened.at)
+			end 'unterminated'
+			self.endFile()
+		end 'token'
+	end 'walkToken'
 
 	// addInactive records the names of token, in a branch the target leaves out: the token's own where it is a name, and those of
 	// the interpolations of a string, which is one token until the parser lexes its interpolations.
@@ -297,8 +402,15 @@ type DirectiveWalker
 		end 'string'
 	end 'addInactive'
 
+	// addInterpolation records the names of the interpolation from begin until until, which a walk that recovers passes over
+	// where it does not lex.
 	function addInterpolation(mutates self, begin Count, until Count) throws SyntaxError
-		let toks = try lexInterpolation(src, errs: errors, file: file, begin: begin, until: until)
+		var toks = Tokens.create(0)
+		try 'lexed'
+			toks = lexInterpolation(src, errs: errors, file: file, begin: begin, until: until)
+		end 'lexed' otherwise 'refused'
+			if not recovers then throw SyntaxError.refused
+		end 'refused'
 		for token in toks 'tokens'
 			try self.addInactive(token)
 		end 'tokens'
@@ -325,7 +437,7 @@ type DirectiveWalker
 				pos = table.successor(pos)
 			end 'line'
 		end 'skip'
-		frames.push(DirectiveFrame.make(holds, taken: holds, parentLive: parentLive, at: at))
+		frames.push(DirectiveFrame.make(holds, taken: holds, parentLive: parentLive, opened: cut.clone()))
 		try self.endLine(at, opens: true)
 	end 'open'
 
@@ -437,7 +549,7 @@ end 'DirectiveWalker'
 // with them. A formatting walk leaves every branch in, as the formatter lays the code of all of them out, and gives the text
 // of each directive line.
 function resolveDirectives(src Source, consumes toks Tokens, target ast.Target, formatting bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
-	return try resolveBuildDirectives(src, toks: toks, conditions: BuildConditions.make(target, debugStream: false, bootstrap: false), formatting: formatting, errs: errs)
+	return try resolveBuildDirectives(src, toks: toks, conditions: BuildConditions.make(target, debugStream: false, bootstrap: false), formatting: formatting, recovers: false, errs: errs)
 end 'resolveDirectives'
 
 // BuildConditions is what the conditions of a build's directives read: the target it compiles for, whether it is given
@@ -454,18 +566,20 @@ end 'BuildConditions'
 
 // buildTokens is the tokens that src holds for a build under conditions: lexed, and its directives resolved, or with
 // everyBranch every branch kept. Whatever reads the declarations of a source for a build reads them here, so that it never
-// sees one that the build leaves out or misses one that the build compiles.
-export function buildTokens(src Source, conditions BuildConditions, everyBranch bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
-	var lexed = try lexSourceLines(src, errs: errs)
-	var resolved = try resolveBuildDirectives(src, toks: exchange(lexed.toks, value: Tokens.create(0)), conditions: conditions, formatting: everyBranch, errs: errs)
+// sees one that the build leaves out or misses one that the build compiles. One that recovers records every error of the
+// lexing and the directives and goes on past it; otherwise the first is thrown.
+export function buildTokens(src Source, conditions BuildConditions, everyBranch bool, recovers bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
+	var lexed = try lexSourceLines(src, recovers: recovers, errs: errs)
+	var resolved = try resolveBuildDirectives(src, toks: exchange(lexed.toks, value: Tokens.create(0)), conditions: conditions, formatting: everyBranch, recovers: recovers, errs: errs)
 	resolved.codeLines = exchange(lexed.lines, value: ast.LineSpans.create(0))
+	resolved.lostNames = resolved.lostNames or lexed.lostNames
 	return resolved
 end 'buildTokens'
 
 // resolveBuildDirectives is resolveDirectives of a build under conditions, which the conditions of the directives read.
-function resolveBuildDirectives(src Source, consumes toks Tokens, conditions BuildConditions, formatting bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
+function resolveBuildDirectives(src Source, consumes toks Tokens, conditions BuildConditions, formatting bool, recovers bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
 	if not holdsDirective(toks) then return Resolved.make(toks, lines: ast.StringList.create(0))
-	var w = DirectiveWalker.make(src, raw: toks, conditions: conditions, formatting: formatting)
+	var w = DirectiveWalker.make(src, raw: toks, conditions: conditions, formatting: formatting, recovers: recovers)
 	var failed = false
 	try 'walk'
 		w.walk()
@@ -480,5 +594,6 @@ function resolveBuildDirectives(src Source, consumes toks Tokens, conditions Bui
 	resolved.inactive = exchange(w.inactive, value: ast.NameUses.create(0))
 	resolved.leftOut = exchange(w.leftOut, value: ast.Extents.create(0))
 	resolved.conditionalOtherwise = w.conditionalOtherwise.clone()
+	resolved.lostNames = w.lostNames
 	return resolved
 end 'resolveBuildDirectives'

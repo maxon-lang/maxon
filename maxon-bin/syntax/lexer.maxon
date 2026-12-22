@@ -28,6 +28,10 @@ let byteNine = 57 as Byte
 
 let byteColon = 58 as Byte
 
+let byteComma = 44 as Byte
+
+let byteAssign = 61 as Byte
+
 let byteUpperA = 65 as Byte
 
 let byteUpperF = 70 as Byte
@@ -227,9 +231,11 @@ type Hold
 	var began as Count
 	var indent as Count
 	var headers as Offsets
+	var refusedLine as bool
+	var broken as Option with Byte
 
 	static function make() returns Hold
-		return Hold{at: 0 as Count, tokens: 0 as Count, lines: 0 as Count, errors: 0 as Count, bang: 0 as Count, depth: 0 as Count, brackets: 0 as Count, began: 0 as Count, indent: 0 as Count, headers: Offsets.create(0)}
+		return Hold{at: 0 as Count, tokens: 0 as Count, lines: 0 as Count, errors: 0 as Count, bang: 0 as Count, depth: 0 as Count, brackets: 0 as Count, began: 0 as Count, indent: 0 as Count, headers: Offsets.create(0), refusedLine: false, broken: Option.none}
 	end 'make'
 end 'Hold'
 
@@ -272,9 +278,21 @@ type Lexer
 	// bang holds the error for the first '!' with no '=' after it, or none: maxon lexes it as a token that its parser refuses,
 	// after its lexer has read the whole file, so a character that starts no token anywhere in the file is refused first (E1010).
 	var bang as diag.ErrorList
+	// recovers is whether an error takes only what its line holds from the lexeme it is in, as one refused token
+	// (refuseRest), and the lexer goes on; otherwise the first error ends the lexing.
+	var recovers as bool
+	// lexemeAt is where the lexeme being read starts.
+	var lexemeAt as Count
+	// refusedLine is whether the last code line holds a refused token: the lines indented under such a line, deeper than
+	// the layout allows, go on from what was refused and are refused with it, unreported.
+	var refusedLine as bool
+	// lostNames is whether an error took the rest of a file, so that the names it declares there are unknown.
+	var lostNames as bool
+	// broken is the quote of the last quoted literal that its line ended, until the quote that closes it.
+	var broken as Option with Byte
 
-	static function make(file Count, pos Count, limit Count, inline bool) returns Lexer
-		return Lexer{file: file, pos: pos, limit: limit, inline: inline, depth: 0 as Count, brackets: 0 as Count, opener: 0 as Count, openerToken: 0 as Count, holding: false, held: Hold.make(), decided: false, closing: Closes.create(0), closingFrom: 0 as Count, rewinds: 0 as Count, indent: 0 as Count, headers: Offsets.create(0), blocks: KeptBlocks.create(0), began: 0 as Count, tokens: Tokens.create(0), lines: ast.LineSpans.create(0), errors: diag.ErrorList.create(0), bang: diag.ErrorList.create(0)}
+	static function make(file Count, pos Count, limit Count, inline bool, recovers bool) returns Lexer
+		return Lexer{file: file, pos: pos, limit: limit, inline: inline, depth: 0 as Count, brackets: 0 as Count, opener: 0 as Count, openerToken: 0 as Count, holding: false, held: Hold.make(), decided: false, closing: Closes.create(0), closingFrom: 0 as Count, rewinds: 0 as Count, indent: 0 as Count, headers: Offsets.create(0), blocks: KeptBlocks.create(0), began: 0 as Count, tokens: Tokens.create(0), lines: ast.LineSpans.create(0), errors: diag.ErrorList.create(0), bang: diag.ErrorList.create(0), recovers: recovers, lexemeAt: pos, refusedLine: false, lostNames: false, broken: Option.none}
 	end 'make'
 
 	// fail records the error at the offset, which is what the lexer then throws.
@@ -302,6 +320,8 @@ type Lexer
 		indent = 0 as Count
 		headers.truncate(0)
 		blocks.truncate(0)
+		refusedLine = false
+		broken = Option.none
 		var codeFrom = from
 		if startsWithByteOrderMark(src.text, at: from, limit: until) then codeFrom = try from + byteOrderMarkLength otherwise panic("a source offset overflows")
 		pos = afterShebang(src.text, from: codeFrom, until: until)
@@ -338,7 +358,16 @@ type Lexer
 			end 'tabs'
 			let tabs = try pos - lineBegin otherwise panic("a line starts after its tabs")
 			let first = pos
-			let at = try self.skipSpace(src, from: first)
+			var at = first
+			try 'blank'
+				at = self.skipSpace(src, from: first)
+			end 'blank' otherwise 'unclosed'
+				began = lineBegin
+				try self.refuseRest(src)
+				// The comment took the rest of the file, so no read of this line records its end.
+				try self.endLine(src, start: limit, stop: limit)
+				return
+			end 'unclosed'
 			if at >= limit 'fileEnd'
 				pos = at
 				return
@@ -353,15 +382,26 @@ type Lexer
 				pos = table.successor(stop)
 				continue 'lines'
 			end 'comment'
+			lexemeAt = at
 			if src.text.byteAt(first) == byteSpace 'space'
-				throw self.fail(src, message: "a line is indented with a space; indent with tabs only", at: first)
+				began = lineBegin
+				try self.refuseLine(src, message: "a line is indented with a space; indent with tabs only", at: first)
+				return
 			end 'space'
 			pos = at
 			self.endBlocks(tabs)
 			let deeper = table.successor(indent)
 			if tabs > deeper 'tooDeep'
-				throw self.fail(src, message: "a line is indented more than one tab deeper than the line above", at: lineBegin)
-			end 'tooDeep' else if tabs == deeper 'indented'
+				began = lineBegin
+				if recovers and refusedLine 'under'
+					try self.refuseRest(src)
+					return
+				end 'under'
+				try self.refuseLine(src, message: "a line is indented more than one tab deeper than the line above", at: lineBegin)
+				return
+			end 'tooDeep'
+			refusedLine = false
+			if tabs == deeper 'indented'
 				try self.emit(src, kind: TokenKind.indent, start: at, stop: at)
 			end 'indented' else 'dedented'
 				for _ in tabs upto indent 'dedents'
@@ -383,8 +423,9 @@ type Lexer
 			if c == byteSpace or c == byteTab 'blank'
 				at = table.successor(at)
 			end 'blank' else if c == byteCR 'cr'
-				at = try textCharacter(src, errs: errors, file: file, at: at, limit: limit)
+				at = try self.spaceCharacter(src, at: at)
 			end 'cr' else if c == byteSlash and table.successor(at) < limit and src.text.byteAt(table.successor(at)) == byteStar 'block'
+				lexemeAt = at
 				var state = dfaStart
 				let stop = longestMatch(src.text, from: at, limit: limit, state: state)
 				if dfaAccept(state) != TokenKind.blockComment then throw self.unfinished(src, state: state, start: at)
@@ -397,19 +438,106 @@ type Lexer
 	end 'skipSpace'
 
 	// blockComment checks the text of the block comment from start until stop, which may hold newlines, and returns stop.
+	// Nothing of the code is lost with a character that a comment may not hold, so a lexer that recovers goes on after the
+	// comment that has one.
 	function blockComment(mutates self, src Source, start Count, stop Count) returns Count throws SyntaxError
 		var at = start
-		while at < stop 'lines'
-			at = try textRunEnd(src, errs: errors, file: file, from: at, limit: stop, close: ast.byteNewline)
-			if at < stop then at = table.successor(at)
-		end 'lines'
+		try 'text'
+			while at < stop 'lines'
+				at = textRunEnd(src, errs: errors, file: file, from: at, limit: stop, close: ast.byteNewline)
+				if at < stop then at = table.successor(at)
+			end 'lines'
+		end 'text' otherwise 'refused'
+			if not recovers then throw SyntaxError.refused
+		end 'refused'
 		return stop
 	end 'blockComment'
 
-	// comment checks the text of the comment at start, which runs to the end of its line, and returns where the line ends.
+	// comment checks the text of the comment at start, which runs to the end of its line, and returns where the line ends,
+	// which a lexer that recovers goes on at past a character that a comment may not hold.
 	function comment(mutates self, src Source, start Count) returns Count throws SyntaxError
-		return try textRunEnd(src, errs: errors, file: file, from: start, limit: limit, close: ast.byteNewline)
+		var stop = start
+		try 'text'
+			stop = textRunEnd(src, errs: errors, file: file, from: start, limit: limit, close: ast.byteNewline)
+		end 'text' otherwise 'refused'
+			if not recovers then throw SyntaxError.refused
+			stop = lineEndFrom(src.text, from: start, limit: limit)
+		end 'refused'
+		return stop
 	end 'comment'
+
+	// spaceCharacter is textCharacter of the character at `at` in whitespace, which a lexer that recovers passes over.
+	function spaceCharacter(mutates self, src Source, at Count) returns Count throws SyntaxError
+		var next = table.successor(at)
+		try 'character'
+			next = textCharacter(src, errs: errors, file: file, at: at, limit: limit)
+		end 'character' otherwise 'refused'
+			if not recovers then throw SyntaxError.refused
+		end 'refused'
+		return next
+	end 'spaceCharacter'
+
+	// refuseLine records the error at the offset and refuses what the line holds from the lexeme being read (refuseRest).
+	function refuseLine(mutates self, src Source, consumes message String, at Count) throws SyntaxError
+		errors.push(src.errorAt(diag.errUnexpectedToken, message: message, file: file, offset: at))
+		try self.refuseRest(src)
+	end 'refuseLine'
+
+	// refuseRest goes on past the error just recorded, taking what the line holds from the lexeme being read as one
+	// refused token, or throws where the lexer does not recover.
+	function refuseRest(mutates self, src Source) throws SyntaxError
+		if not recovers then throw SyntaxError.refused
+		self.judgeBroken(src)
+		let stop = self.restEnd(src, from: lexemeAt)
+		let longest = try lexemeAt + maxTokenLength otherwise panic("a source offset overflows")
+		try self.emit(src, kind: TokenKind.refused, start: lexemeAt, stop: longest if stop > longest else stop)
+		pos = stop
+		refusedLine = true
+	end 'refuseRest'
+
+	// judgeBroken notes a quoted literal that the line being refused ended, and drops the error of the quote that closes
+	// one that an earlier line ended, which follows from that line's: it stands after the text it closes, where one that
+	// opens a literal stands after a space or a mark that a value follows.
+	function judgeBroken(mutates self, src Source)
+		if self.errorAt(table.predecessor(errors.count())).code != diag.errUnterminatedString then return
+		var at = lexemeAt
+		if src.text.byteAt(at) == byteLowerB then at = table.successor(at)
+		let quote = src.text.byteAt(at)
+		if broken.isSome() and broken.clone().unwrap() == quote and at > 0 and not opensAfter(src.text.byteAt(table.predecessor(at))) 'closes'
+			_ = try errors.pop() otherwise panic("a refused line has no error")
+			broken = Option.none
+			return
+		end 'closes'
+		broken = Option.some(quote)
+	end 'judgeBroken'
+
+	// restEnd is where what a refused line holds from `from` ends: at its newline, or at the newline that follows the block
+	// comments it opens, which may end on a later line. One that never ends takes the rest of the file, whose names are then
+	// lost.
+	function restEnd(mutates self, src Source, from Count) returns Count
+		var at = from
+		while at < limit and src.text.byteAt(at) != ast.byteNewline 'rest'
+			let c = src.text.byteAt(at)
+			let next = table.successor(at)
+			if c == byteQuote 'string'
+				at = quotedEnd(src.text, from: next, limit: limit)
+				if at < limit and src.text.byteAt(at) == byteQuote then at = table.successor(at)
+			end 'string' else if c == byteSlash and next < limit and src.text.byteAt(next) == byteSlash 'comment'
+				return lineEndFrom(src.text, from: at, limit: limit)
+			end 'comment' else if c == byteSlash and next < limit and src.text.byteAt(next) == byteStar 'block'
+				var state = dfaStart
+				let stop = longestMatch(src.text, from: at, limit: limit, state: state)
+				if dfaAccept(state) != TokenKind.blockComment 'unclosed'
+					lostNames = true
+					return limit
+				end 'unclosed'
+				at = stop
+			end 'block' else 'other'
+				at = next
+			end 'other'
+		end 'rest'
+		return at
+	end 'restEnd'
 
 	// lexLine reads a line, and the lines its brackets join to it. A break inside brackets joins the next line only when
 	// every bracket open at it closes later in the file; after one that never closes, the line ends there, as if the bracket
@@ -420,17 +548,31 @@ type Lexer
 		let lineFirst = tokens.count()
 		var refused = false
 		try 'read'
-			self.lexTokens(src, lineFirst: lineFirst)
+			self.readTokens(src, lineFirst: lineFirst)
 		end 'read' otherwise 'refused'
 			refused = true
 		end 'refused'
 		if holding 'unclosed'
 			self.rewind()
-			try self.lexTokens(src, lineFirst: lineFirst)
+			try self.readTokens(src, lineFirst: lineFirst)
 		end 'unclosed' else if refused 'failed'
 			throw SyntaxError.refused
 		end 'failed'
 	end 'lexLine'
+
+	// readTokens is lexTokens, which a lexer that recovers goes on with past each token it refuses.
+	function readTokens(mutates self, src Source, lineFirst Count) throws SyntaxError
+		while true 'attempts'
+			var refused = false
+			try 'read'
+				self.lexTokens(src, lineFirst: lineFirst)
+			end 'read' otherwise 'refused'
+				refused = true
+			end 'refused'
+			if not refused then return
+			try self.refuseRest(src)
+		end 'attempts'
+	end 'readTokens'
 
 	// lexTokens runs the generated DFA (tokens_gen.maxon) from each position to the longest token there, up to the end
 	// of the line. It never backs off: a match that stops in a state accepting no token is an error naming the
@@ -444,6 +586,7 @@ type Lexer
 				let c = src.text.byteAt(table.successor(start))
 				if c != byteSpace and c != byteTab and c != byteCR and c != ast.byteNewline then start = table.successor(start)
 			end 'oneSpace'
+			lexemeAt = start
 			var state = dfaStart
 			var i = longestMatch(src.text, from: start, limit: limit, state: state)
 			var kind = dfaAccept(state)
@@ -455,6 +598,7 @@ type Lexer
 				end 'digits'
 			end 'integer'
 			if kind == TokenKind.noToken and src.text.byteAt(start) == byteBang and dfaIncomplete(state) == "" 'bang'
+				if recovers then throw self.refusedBang(src, at: start)
 				if bang.count() == 0 then bang.push(src.errorAt(diag.errUnexpectedToken, message: "unexpected character '!'", file: file, offset: start))
 				pos = table.successor(start)
 				continue 'tokens'
@@ -603,6 +747,8 @@ type Lexer
 			held.brackets = brackets
 			held.began = began
 			held.indent = indent
+			held.refusedLine = refusedLine
+			held.broken = broken.clone()
 			held.headers.truncate(0)
 			for place in headers 'headers'
 				held.headers.push(place)
@@ -647,6 +793,8 @@ type Lexer
 		brackets = held.brackets
 		began = held.began
 		indent = held.indent
+		refusedLine = held.refusedLine
+		broken = held.broken.clone()
 		headers.truncate(0)
 		for place in held.headers 'headers'
 			headers.push(place)
@@ -678,15 +826,24 @@ type Lexer
 	function skipped(mutates self, src Source, kind TokenKind, start Count, stop Count) returns Count throws SyntaxError
 		if kind == TokenKind.whitespace 'space'
 			for at in start upto stop 'each'
-				if src.text.byteAt(at) == byteCR 'cr'
-					_ = try textCharacter(src, errs: errors, file: file, at: at, limit: limit)
-				end 'cr'
+				if src.text.byteAt(at) == byteCR then _ = try self.spaceCharacter(src, at: at)
 			end 'each'
 			return stop
 		end 'space'
 		if kind == TokenKind.blockComment then return try self.blockComment(src, start: start, stop: stop)
 		return try self.comment(src, start: start)
 	end 'skipped'
+
+	// refusedBang is the error of a line that holds, at the offset, a '!' that starts no token: the one maxon's lexer, which
+	// reads on past it, refuses the rest of the line for, where it does.
+	function refusedBang(mutates self, src Source, at Count) returns SyntaxError
+		try 'rest'
+			_ = lexInterpolation(src, errs: errors, file: file, begin: at, until: lineEndFrom(src.text, from: at, limit: limit))
+		end 'rest' otherwise 'refused'
+			return SyntaxError.refused
+		end 'refused'
+		panic("a line holding a '!' that starts no token lexed")
+	end 'refusedBang'
 
 	// unfinished is the error for input that stops in a state accepting no token.
 	function unfinished(mutates self, src Source, state Count, start Count) returns SyntaxError
@@ -724,12 +881,22 @@ end 'Lexer'
 // maxon's shebang `#!`, at the newline that ends that line, which is kept so that the lines below keep their numbers.
 function afterShebang(text String, from Count, until Count) returns Count
 	if table.successor(from) >= until or text.byteAt(from) != byteHash or text.byteAt(table.successor(from)) != byteBang then return from
+	return lineEndFrom(text, from: from, limit: until)
+end 'afterShebang'
+
+// opensAfter is whether a quote that the byte stands before may open a literal.
+function opensAfter(c Byte) returns bool
+	return c == byteSpace or c == byteTab or c == byteLParen or c == byteLBracket or c == byteLBrace or c == byteComma or c == byteAssign or c == byteColon
+end 'opensAfter'
+
+// lineEndFrom is where the line that holds `from` ends before limit: at its newline, or at limit.
+function lineEndFrom(text String, from Count, limit Count) returns Count
 	var at = from
-	while at < until and text.byteAt(at) != ast.byteNewline 'line'
-		at = at + 1
+	while at < limit and text.byteAt(at) != ast.byteNewline 'line'
+		at = table.successor(at)
 	end 'line'
 	return at
-end 'afterShebang'
+end 'lineEndFrom'
 
 // longestMatch runs the generated DFA (tokens_gen.maxon) over text from `from` to the longest token there, leaving in state
 // the state it stopped in, and returns where that token ends.
@@ -743,6 +910,13 @@ function longestMatch(text String, from Count, limit Count, mutates state Count)
 	end 'run'
 	return i
 end 'longestMatch'
+
+// firstKind is the kind of the token that the text from `from` starts with, or noToken where it starts none.
+function firstKind(text String, from Count, limit Count) returns TokenKind
+	var state = dfaStart
+	_ = longestMatch(text, from: from, limit: limit, state: state)
+	return dfaAccept(state)
+end 'firstKind'
 
 export function opensBracket(kind TokenKind) returns bool
 	return kind == TokenKind.lParen or kind == TokenKind.lBracket or kind == TokenKind.lBrace
@@ -831,29 +1005,32 @@ end 'scanByteString'
 // with an indent, and one indented less starts with a dedent for each tab. Each file ends with a fileEnd and the module
 // with an eof.
 export function lexSource(src Source, mutates errs diag.ErrorList) returns Tokens throws SyntaxError
-	var lx = try lexFiles(src, errs: errs)
+	var lx = try lexFiles(src, recovers: false, errs: errs)
 	return exchange(lx.tokens, value: Tokens.create(0))
 end 'lexSource'
 
-// Lexed is the tokens of a source and its code lines as the lexer read them (ast.Tree.lines).
+// Lexed is the tokens of a source, its code lines as the lexer read them (ast.Tree.lines), and whether an error took the
+// rest of a file, with the names it declares.
 type Lexed
 	var toks as Tokens
 	var lines as ast.LineSpans
+	var lostNames as bool
 
-	static function make(consumes toks Tokens, consumes lines ast.LineSpans) returns Lexed
-		return Lexed{toks: toks, lines: lines}
+	static function make(consumes toks Tokens, consumes lines ast.LineSpans, lostNames bool) returns Lexed
+		return Lexed{toks: toks, lines: lines, lostNames: lostNames}
 	end 'make'
 end 'Lexed'
 
-// lexSourceLines is lexSource with the code lines it read.
-function lexSourceLines(src Source, mutates errs diag.ErrorList) returns Lexed throws SyntaxError
-	var lx = try lexFiles(src, errs: errs)
-	return Lexed.make(exchange(lx.tokens, value: Tokens.create(0)), lines: exchange(lx.lines, value: ast.LineSpans.create(0)))
+// lexSourceLines is lexSource with the code lines it read; a lexer that recovers records every error and goes on.
+function lexSourceLines(src Source, recovers bool, mutates errs diag.ErrorList) returns Lexed throws SyntaxError
+	var lx = try lexFiles(src, recovers: recovers, errs: errs)
+	return Lexed.make(exchange(lx.tokens, value: Tokens.create(0)), lines: exchange(lx.lines, value: ast.LineSpans.create(0)), lostNames: lx.lostNames)
 end 'lexSourceLines'
 
-// lexFiles is the lexer that has read every file of src, or the error it stopped at, moved to errs.
-function lexFiles(src Source, mutates errs diag.ErrorList) returns Lexer throws SyntaxError
-	var lx = Lexer.make(0 as Count, pos: 0 as Count, limit: 0 as Count, inline: false)
+// lexFiles is the lexer that has read every file of src, with every error it recovered from moved to errs, or the error it
+// stopped at moved there.
+function lexFiles(src Source, recovers bool, mutates errs diag.ErrorList) returns Lexer throws SyntaxError
+	var lx = Lexer.make(0 as Count, pos: 0 as Count, limit: 0 as Count, inline: false, recovers: recovers)
 	var failed = false
 	try 'files'
 		for i in 0 upto src.files.count() 'each'
@@ -870,7 +1047,7 @@ end 'lexFiles'
 // lexInterpolation lexes the expression of an interpolation from begin to until in the file of the index: part of one
 // line, with no layout of its own.
 function lexInterpolation(src Source, mutates errs diag.ErrorList, file Count, begin Count, until Count) returns Tokens throws SyntaxError
-	var lx = Lexer.make(file, pos: begin, limit: until, inline: true)
+	var lx = Lexer.make(file, pos: begin, limit: until, inline: true, recovers: false)
 	var failed = false
 	try 'line'
 		lx.lexLine(src)
@@ -894,6 +1071,7 @@ function refuseFailed(mutates lx Lexer, failed bool, mutates errs diag.ErrorList
 		errs.push(try lx.errors.pop() otherwise panic("the lexer failed with no error"))
 		throw SyntaxError.refused
 	end 'refused'
+	errs.append(lx.errors.clone())
 end 'refuseFailed'
 
 // sourceOf is the source of a module with one file.

@@ -68,6 +68,8 @@
 //
 // The lexer takes the longest match at each position, a keyword before a token rule and an earlier token rule
 // before a later one. It never backs off to a shorter match: input that stops partway through a token is an error.
+// A parse that recovers from syntax errors goes on past such an error: what the line holds from there is one Refused
+// token, which no rule accepts.
 //
 // The compiler requires only indentation, one statement per line, labels, directives at the start of their line, and
 // the encoding rules; layout is what `maxon fmt` writes. A line is indented with one tab per level; the lexer makes
@@ -79,7 +81,7 @@
 
 grammar Maxon;
 
-tokens { FileEnd, /** an indented line */ Indent, /** the end of the indented lines */ Dedent }
+tokens { FileEnd, /** an indented line */ Indent, /** the end of the indented lines */ Dedent, /** a line that the lexer refused */ Refused }
 
 // Declarations
 

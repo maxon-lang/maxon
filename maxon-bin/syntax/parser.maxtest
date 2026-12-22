@@ -257,3 +257,139 @@ test 'a module writes the names of its code, and none that only a comment or the
 		if m.tree.writes(unwritten) then panic("the module's code does not write {unwritten}")
 	end 'unwritten'
 end 'a module writes the names of its code, and none that only a comment or the text of a string holds'
+
+// expectKept parses text, which holds the functions before and after, and holds that the parse kept both, refused it for errors
+// of the codes, each written after a space, and lost no name.
+function expectKept(label String, text String, codes String)
+	match consumes parsedOneFile(text, recovers: true) 'parsed'
+		ok(_) then panic("{label}: the text parsed clean")
+		err(_, _) then panic("{label}: a parse that recovers was refused")
+		recovered(m, errors) then checkKeptNames(label, m: m, errors: errors, codes: codes)
+	end 'parsed'
+end 'expectKept'
+
+function checkKeptNames(label String, m ast.ParsedModule, errors diag.ErrorList, codes String)
+	var found = ""
+	for e in errors 'errors'
+		found = "{found} {e.code}"
+	end 'errors'
+	table.assertEqStr(found, expected: codes, label: "{label}: codes")
+	table.assertEqStr(declNames(m), expected: "before after m.maxon ", label: "{label}: declarations")
+	if m.lostNames then panic("{label}: the parse lost no name")
+end 'checkKeptNames'
+
+let afterFunction = "\nfunction after()\n\treturn\nend 'after'\n"
+
+// inBefore is a module of a function before, whose body is the line, and a function after.
+function inBefore(line String) returns String
+	return "function before()\n\t{line}\nend 'before'\n{afterFunction}"
+end 'inBefore'
+
+test 'a line the lexer refuses is the only error, and the declarations around it are kept'
+	expectKept("an unterminated string", text: inBefore("let s = \"abc"), codes: " E1002")
+	expectKept("an unterminated byte string", text: inBefore("let s = b\"abc"), codes: " E1002")
+	expectKept("an unterminated label", text: inBefore("if true 'a"), codes: " E1002")
+	expectKept("an unterminated character", text: inBefore("let s = 'a"), codes: " E1002")
+	expectKept("an unterminated interpolation", text: inBefore("let s = \"a\{c"), codes: " E1002")
+	expectKept("an unescaped brace", text: inBefore("let s = \"a\{c\""), codes: " E1006")
+	expectKept("a bare closing brace", text: inBefore("let s = \"a\}c\""), codes: " E2001")
+	expectKept("an unknown escape", text: inBefore("let s = \"a\\qc\""), codes: " E2001")
+	expectKept("a short escape", text: inBefore("let s = \"a\\x1\""), codes: " E1004")
+	expectKept("a surrogate escape", text: inBefore("let s = \"a\\ud800\""), codes: " E1004")
+	expectKept("a byte string's character past a byte", text: inBefore("let s = b\"\\u0100\""), codes: " E1004")
+	expectKept("an unfinished number", text: inBefore("let s = 0x"), codes: " E2001")
+	expectKept("a bang", text: inBefore("let s = !true"), codes: " E2001")
+	expectKept("a stray character", text: inBefore("let s = 1 $ 2"), codes: " E1010")
+	expectKept("a backslash in code", text: inBefore("let s = 1 \\ 2"), codes: " E2001")
+	expectKept("a character no name takes", text: inBefore("let s = 1 \u00e9 2"), codes: " E1010")
+	expectKept("an unknown directive", text: inBefore("#foo"), codes: " E1009")
+	expectKept("a control character", text: inBefore("let s = 1 \u0001"), codes: " E1900")
+	expectKept("a control character in a string", text: inBefore("let s = \"\u0001\""), codes: " E1900")
+	expectKept("a line separator", text: inBefore("let s = \"\u2028\""), codes: " E1901")
+	expectKept("a bidirectional control", text: inBefore("let s = \"\u202e\""), codes: " E1902")
+	expectKept("a control character in a comment", text: inBefore("let s = 1 // \u0001"), codes: " E1900")
+	expectKept("a bang before a stray character", text: inBefore("let s = ! ? 1"), codes: " E1010")
+	expectKept("a literal that its line breaks", text: inBefore("let s = \"a\n\tb\""), codes: " E1002")
+	expectKept("a literal broken over three lines", text: inBefore("let s = b\"a\n\tb\n\tc\""), codes: " E1002")
+	expectKept("a quoted literal that its line breaks", text: inBefore("let s = 'a\n\tb'"), codes: " E1002")
+	expectKept("two literals that their lines end", text: inBefore("let s = \"a\n\tlet t = \"b"), codes: " E1002 E1002")
+	expectKept("a lone carriage return", text: inBefore("let s = 1 \r + 2"), codes: " E1900")
+	expectKept("a test name's control character", text: inBefore("test 'a\u0001'"), codes: " E1900")
+	expectKept("a space indentation", text: inBefore("let s = 1\n  let t = 2"), codes: " E2001")
+	expectKept("a line too deep", text: inBefore("\t\tlet t = 2"), codes: " E2001")
+	expectKept("a block too deep", text: inBefore("\t\tlet t = 2\n\t\t\tif true 'a'\n\t\t\tend 'a'"), codes: " E2001")
+	expectKept("a block header", text: inBefore("while true $ 'a'\n\t\tbreak\n\tend 'a'"), codes: " E1010")
+	expectKept("a block header's indentation", text: inBefore(" while true 'a'\n\t\tbreak\n\tend 'a'"), codes: " E2001")
+	expectKept("a line that brackets join", text: inBefore("f(1,\n\t\t\"abc,\n\t\t2)"), codes: " E1002")
+	expectKept("a line that opens brackets", text: inBefore("f(1, $\n\t\t2,\n\t\t3)"), codes: " E1010")
+	expectKept("a character literal of two characters", text: inBefore("let s = 'ab'"), codes: " E2016")
+	expectKept("an integer past the range", text: inBefore("let s = 99999999999999999999999"), codes: " E2011")
+	expectKept("an interpolation's character", text: inBefore("let s = \"\{1 $ 2\}\""), codes: " E1010")
+	expectKept("a function's header", text: "function before(a Count $)\n\treturn\nend 'before'\n{afterFunction}", codes: " E1010")
+	expectKept("a function's end", text: "function before()\n\treturn\nend 'before\n{afterFunction}", codes: " E1002")
+	expectKept("a function's end indented with spaces", text: "function before()\n\treturn\n  end 'before'\n{afterFunction}", codes: " E2001")
+	expectKept("two refused lines", text: "function before()\n\tlet s = $\n\treturn\nend 'before'\n\nfunction after()\n\treturn $\nend 'after'\n", codes: " E1010 E1010")
+end 'a line the lexer refuses is the only error, and the declarations around it are kept'
+
+test 'a token longer than the lexer holds refuses its line alone'
+	var long = "a"
+	for _ in 0 upto 24 'doubling'
+		long = "{long}{long}"
+	end 'doubling'
+	expectKept("a long token", text: inBefore("let {long} = 1"), codes: " E2001")
+end 'a token longer than the lexer holds refuses its line alone'
+
+test 'an error in a comment or in a line alone keeps what the module declares'
+	expectKept("a comment that is its own line", text: "function before()\n\t// \u0001\n\treturn\nend 'before'\n{afterFunction}", codes: " E1900")
+	let mixed = recoveredModule("function before()\n\treturn $\nend 'before'\n\nfunction middle()\n\treturn (\nend 'middle'\n{afterFunction}")
+	table.assertEqStr(declNames(mixed), expected: "before middle after m.maxon ", label: "an independent error keeps its own report")
+end 'an error in a comment or in a line alone keeps what the module declares'
+
+// expectLost parses text, which the lexer or a directive refuses, and holds whether it lost names, with the codes of its errors.
+function expectLost(label String, text String, lost bool, codes String)
+	match consumes parsedOneFile(text, recovers: true) 'parsed'
+		ok(_) then panic("{label}: the text parsed clean")
+		err(_, _) then panic("{label}: a parse that recovers was refused")
+		recovered(m, errors) then checkLost(label, m: m, errors: errors, lost: lost, codes: codes)
+	end 'parsed'
+end 'expectLost'
+
+function checkLost(label String, m ast.ParsedModule, errors diag.ErrorList, lost bool, codes String)
+	var found = ""
+	for e in errors 'errors'
+		found = "{found} {e.code}"
+	end 'errors'
+	table.assertEqStr(found, expected: codes, label: "{label}: codes")
+	if m.lostNames != lost then panic("{label}: lost names is {m.lostNames}, expected {lost}")
+	if m.decls.count() == 0 then panic("{label}: the declaration before the error was not kept")
+end 'checkLost'
+
+let beforeFunction = "function before()\n\treturn\nend 'before'\n"
+
+test 'an error that takes the rest of a file, or a declaration before its name, loses names'
+	expectLost("an unterminated block comment", text: "{beforeFunction}\n/* a\n{afterFunction}", lost: true, codes: " E1007")
+	expectLost("an #if with no #endif", text: "{beforeFunction}\n#if os(windows)\n\tfunction w()\n\t\treturn\n\tend 'w'\n", lost: true, codes: " E2063")
+	expectLost("an #endif with no #if", text: "{beforeFunction}\n#endif\n{afterFunction}", lost: true, codes: " E2063")
+	expectLost("an #else with no #if", text: "{beforeFunction}\n#else\n{afterFunction}", lost: true, codes: " E2063")
+	expectLost("a condition that is malformed", text: "{beforeFunction}\n#if os windows\n#endif\n{afterFunction}", lost: true, codes: " E2065")
+	expectLost("a condition with text after it", text: "{beforeFunction}\n#if os(windows) zz\n#endif\n{afterFunction}", lost: true, codes: " E2065")
+	expectLost("an unknown predicate", text: "{beforeFunction}\n#if colour(red)\n#endif\n{afterFunction}", lost: true, codes: " E2064")
+	expectLost("a branch that is not indented", text: "{beforeFunction}\n#if os(windows)\nfunction w()\n\treturn\nend 'w'\n#endif\n{afterFunction}", lost: true, codes: " E2010")
+	expectLost("a condition the lexer refuses", text: "{beforeFunction}\n#if os(windows) $\n#endif\n{afterFunction}", lost: true, codes: " E1010")
+	expectLost("an #else the lexer refuses", text: "{beforeFunction}\n#if os(windows)\n\tlet a = 1\n#else $\n\tlet a = 2\n#endif\n{afterFunction}", lost: true, codes: " E1010")
+	expectLost("an #if indented with spaces", text: "{beforeFunction}\n  #if os(windows)\n\tlet a = 1\n#endif\n{afterFunction}", lost: true, codes: " E2001")
+	expectLost("a misspelled #endif", text: "{beforeFunction}\n#if os(windows)\n\tlet a = 1\n#endfi\n{afterFunction}", lost: true, codes: " E1009")
+	expectLost("a directive that is none", text: "{beforeFunction}\n#region\n{afterFunction}", lost: true, codes: " E1009")
+	expectLost("an #endif indented with spaces", text: "{beforeFunction}\n#if os(windows)\n\tlet a = 1\n  #endif\n{afterFunction}", lost: true, codes: " E2001")
+	expectLost("an #endif inside a comment that never ends", text: "{beforeFunction}\n#if os(windows)\n\t/* a\n#endif\n", lost: true, codes: " E1007")
+	expectLost("a declaration that writes no name", text: "{beforeFunction}\nfunction (a Count)\n\treturn\nend 'f'\n{afterFunction}", lost: true, codes: " E2010")
+	expectLost("a modified declaration that writes no name", text: "{beforeFunction}\nexport type = 1\n{afterFunction}", lost: true, codes: " E2010")
+	expectLost("a line that starts no declaration", text: "{beforeFunction}\nview limit = 3\n{afterFunction}", lost: false, codes: " E2010")
+	expectLost("a stray word before a declaration", text: "{beforeFunction}\nmodule function gone()\n\treturn\nend 'gone'\n{afterFunction}", lost: false, codes: " E2010")
+	expectLost("a line refused before a name", text: "{beforeFunction}\n$function gone()\n\treturn\nend 'gone'\n{afterFunction}", lost: true, codes: " E1010")
+	expectLost("an extension's header", text: "{beforeFunction}\nextension $Count\n\tfunction gone()\n\t\treturn\n\tend 'gone'\nend 'Count'\n{afterFunction}", lost: true, codes: " E1010")
+	expectLost("a member of an extension before its name", text: "{beforeFunction}\nextension Count\n\t$function gone()\n\t\treturn\n\tend 'gone'\nend 'Count'\n{afterFunction}", lost: true, codes: " E1010")
+	expectLost("a member of a type before its name", text: "{beforeFunction}\ntype T\n\t$function gone()\n\t\treturn\n\tend 'gone'\nend 'T'\n{afterFunction}", lost: false, codes: " E1010")
+	expectLost("a name read before the error", text: "{beforeFunction}\nfunction gone(a $)\n\treturn\nend 'gone'\n{afterFunction}", lost: false, codes: " E1010")
+	expectLost("a test's header", text: "{beforeFunction}\ntest 'gone' $\n\treturn\nend 'gone'\n{afterFunction}", lost: false, codes: " E1010")
+end 'an error that takes the rest of a file, or a declaration before its name, loses names'

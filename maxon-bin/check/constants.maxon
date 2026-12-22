@@ -399,15 +399,10 @@ function constOwner(c Checker, p ast.Project, mutates ms ast.ModuleState, ord as
 		return ast.selfType(ms.types, reads: p.types, declTy: extended)
 	end 'extension'
 	match consumes ast.nestedAliasOwner(name) 'owner'
-		some(typeName) then return ownerSelfType(c, p: p, ms: ms, typeName: typeName)
+		some(typeName) then return selfOfOwner(c, p: p, ms: ms, ownerName: typeName)
 		none then return ast.noType
 	end 'owner'
 end 'constOwner'
-
-function ownerSelfType(c Checker, p ast.Project, mutates ms ast.ModuleState, typeName String) returns ast.TypeID
-	let ord = try p.moduleAt(c.modIdx).names.get(typeName) otherwise panic("the type '{typeName}' of a static let is not among the declarations of its module")
-	return ast.selfType(ms.types, reads: p.types, declTy: declTypeOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord)))
-end 'ownerSelfType'
 
 // constRefsUnlessAbandoned adds to out the constants that the value of cd reads, which has none where a syntax error abandoned
 // the declaration.
@@ -453,7 +448,8 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		c.storedNow = Option.some(ast.StoredCode.make(c.modID, node: cd.value, params: params.clone(), args: params, declaredBy: ast.noFunc))
 	end 'perInstance'
 	let runsCode = finishStoredWaits(c) or c.typing.fieldUses.has(cd.value as Count)
-	if t == ast.noType then return
+	// A closure gives its value a type whatever its body reaches, which holds expressions with no type or record.
+	if t == ast.noType or c.typing.unsoundValues.has(cd.value as Count) then return
 	var s = anySpan()
 	var ranged = false
 	var refused = false

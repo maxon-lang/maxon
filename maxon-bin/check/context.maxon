@@ -24,13 +24,13 @@ export type PendingCall
 	export var dead as bool
 	export var boundedFn as ast.FuncID
 	// readerFn and readerStored are the function or the stored code the call was checked in (Checker.rootFn, storedNow): the
-	// verify binds its arguments in readerFn, and its facts take the stored code the call runs once they are bound
+	// verify binds its arguments in them, and their facts take the stored code the call runs once they are bound
 	// (noteStoredReads).
 	export var readerFn as ast.FuncID
-	export var readerStored as ast.NodeID
+	export var readerStored as Option with ast.StoredCode
 
 	export static function make(modID diag.ModuleID, callNode ast.NodeID, consumes calleeName String, fnID ast.FuncID, consumes params ast.ParamSpecList) returns PendingCall
-		return PendingCall{modID: modID, callNode: callNode, calleeName: calleeName, fnID: fnID, params: params, hasUses: false, usesNode: 0 as ast.NodeID, usesField: false, dead: false, boundedFn: ast.noFunc, readerFn: ast.noFunc, readerStored: 0 as ast.NodeID}
+		return PendingCall{modID: modID, callNode: callNode, calleeName: calleeName, fnID: fnID, params: params, hasUses: false, usesNode: 0 as ast.NodeID, usesField: false, dead: false, boundedFn: ast.noFunc, readerFn: ast.noFunc, readerStored: Option.none}
 	end 'make'
 end 'PendingCall'
 
@@ -45,6 +45,8 @@ export type PendingBound
 	export var withinFn as ast.FuncID
 	// inFn is the function whose body gives the type arguments, where the fix of an argument that lacks a bound writes it.
 	export var inFn as ast.FuncID
+	// inStored is, for a carried bound, the stored code the call was checked in (Checker.storedNow).
+	export var inStored as Option with ast.StoredCode
 	export var hasMethod as bool
 	export var methodFn as ast.FuncID
 	// callee is the function whose call gave the bound, whether as its type parameter's bound or as its own 'where', and none for the bound of a type's instance.
@@ -63,12 +65,13 @@ export type PendingBound
 	export var memberArgs as ast.TypeIDList
 
 	export static function make(modID diag.ModuleID, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, withinFn ast.FuncID, inFn ast.FuncID, hasMethod bool, methodFn ast.FuncID, callee ast.FuncID) returns PendingBound
-		return PendingBound{modID: modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: withinFn, inFn: inFn, hasMethod: hasMethod, methodFn: methodFn, callee: callee, receiverTy: ast.noType, regionWord: Option.none, carried: false, memberArgs: ast.TypeIDList.create(0)}
+		return PendingBound{modID: modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: withinFn, inFn: inFn, hasMethod: hasMethod, methodFn: methodFn, callee: callee, receiverTy: ast.noType, regionWord: Option.none, carried: false, memberArgs: ast.TypeIDList.create(0), inStored: Option.none}
 	end 'make'
 
-	export static function carriedBy(modID diag.ModuleID, off diag.U32, instance ast.TypeID, withinFn ast.FuncID, inFn ast.FuncID) returns PendingBound
+	export static function carriedBy(modID diag.ModuleID, off diag.U32, instance ast.TypeID, withinFn ast.FuncID, inFn ast.FuncID, consumes inStored Option with ast.StoredCode) returns PendingBound
 		var held = PendingBound.make(modID, off: off, paramTy: ast.noType, argTy: instance, ifaceTy: ast.noType, withinFn: withinFn, inFn: inFn, hasMethod: false, methodFn: ast.noFunc, callee: ast.noFunc)
 		held.carried = true
+		held.inStored = inStored
 		return held
 	end 'carriedBy'
 
@@ -299,12 +302,33 @@ function markPending(mutates c Checker)
 	c.bodyMarks.heldMisfits = c.heldMisfits.count()
 end 'markPending'
 
-// noteReachesRefused marks the body being checked as one that reaches what an error refused without an error of its own: the
-// passes that follow values do not run on it (ast.Typing.unsoundBodies).
+// noteReachesRefused marks the code being checked as code that reaches what an error refused without an error of its own
+// (noteUnsoundCode).
 function noteReachesRefused(mutates c Checker)
 	if c.tries.count() > 0 then c.tries.get(c.tries.count() - 1).errors.unknown = true
-	if c.rootFn != ast.noFunc then c.typing.unsoundBodies.insert(c.rootFn as Count, value: true)
+	noteUnsoundCode(c, fn: c.rootFn, stored: c.storedNow.clone())
 end 'noteReachesRefused'
+
+// noteUnsoundCode marks, as code that the passes after the check do not read, the body of the function fn, or where fn is
+// none the stored code stored: a parameter's default marks its function, which is then skipped whole
+// (ast.Typing.unsoundBodies), and a field's default or a constant's value, which is in no function, marks its node
+// (ast.Typing.unsoundValues).
+function noteUnsoundCode(mutates c Checker, fn ast.FuncID, consumes stored Option with ast.StoredCode)
+	var held = fn
+	if held == ast.noFunc 'value'
+		var code as ast.StoredCode
+		match consumes stored 'stored'
+			some(s) then code = s
+			none then return
+		end 'stored'
+		held = code.declaredBy
+		if held == ast.noFunc 'alone'
+			c.typing.unsoundValues.insert(code.node as Count, value: true)
+			return
+		end 'alone'
+	end 'value'
+	c.typing.unsoundBodies.insert(held as Count, value: true)
+end 'noteUnsoundCode'
 
 // dropPendingSince drops the checks left for the verify since c.bodyMarks: those of a body the check found an error in.
 function dropPendingSince(mutates c Checker)
@@ -1430,9 +1454,11 @@ function spanningRange(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, 
 end 'spanningRange'
 
 // refusedReaching is whether a use of what t has is a consequence of an error: ast.refusedReach over the interfaces that code of
-// the module sees t reach, the bounds of a type parameter, an interface itself, or what a type implements.
+// the module sees t reach, the bounds of a type parameter, an interface itself, or what a type implements; or a syntax error
+// left unread what may give t the member (ast.lostMembers).
 function refusedReaching(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	if t == ast.noType then return false
+	if ast.lostMembers(p, ms: ms, from: c.modID, t: t) then return true
 	var have = ast.TypeIDList.create(0)
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.typeParam) 'parameter'
 		have = boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: t)
@@ -1453,6 +1479,16 @@ function failUnlessRefused(c Checker, p ast.Project, ms ast.ModuleState, t ast.T
 	end 'refused'
 	checkFailFixed(c.modID, off: off, code: code, msg: msg, fix: fix, errs: errs)
 end 'failUnlessRefused'
+
+// failUnlessDeclRefused refuses at off a use of the declaration ref as what it does not declare, or, where its own
+// declaration was refused, which left it without that and reported why, files the use as a consequence.
+function failUnlessDeclRefused(c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, off diag.U32, consumes code String, consumes msg String, mutates errs diag.ErrorList)
+	if ast.declRefused(p, ms: ms, ref: ref) 'refused'
+		diag.pushConsequence(errs, code: code, message: msg, module: c.modID, offset: off)
+		return
+	end 'refused'
+	checkFail(c.modID, off: off, code: code, msg: msg, errs: errs)
+end 'failUnlessDeclRefused'
 
 function boundsOfParam(p ast.Project, ms ast.ModuleState, boundedFn ast.FuncID, paramTy ast.TypeID) returns ast.TypeIDList
 	var out = ast.TypeIDList.create(0)
@@ -1862,7 +1898,7 @@ end 'queueBounds'
 // 'where'. An interface extension's method is held by its implementer's bound at the call (callExtensionWith).
 function queueInstanceBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, method ast.FuncID, args ast.TypeIDList)
 	match consumes ownerInstance(p, ms: ms, method: method, args: args) 'instance'
-		some(instance) then c.pendingBounds.push(PendingBound.carriedBy(c.modID, off: off, instance: instance, withinFn: c.boundedFn, inFn: c.rootFn))
+		some(instance) then c.pendingBounds.push(PendingBound.carriedBy(c.modID, off: off, instance: instance, withinFn: c.boundedFn, inFn: c.rootFn, inStored: c.storedNow.clone()))
 		none then break
 	end 'instance'
 	queueMethodBounds(c, p: p, ms: ms, off: off, method: method, args: args)
@@ -2031,16 +2067,16 @@ function failUnknownType(c Checker, p ast.Project, ms ast.ModuleState, tr ast.No
 	let off = ms.tree().startOf(tr)
 	let tName = ast.typeRefName(ms.tree(), id: tr)
 	let message = diag.unknownType(tName)
-	if ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr)) == 0 'bare'
-		diag.pushUnqualifiedError(errs, code: diag.errUnknownType, message: message, module: c.modID, offset: off, name: tName.clone())
-		return
-	end 'bare'
-	if ast.resolutionOf(p, ms: ms).refusedTypeRefs.has(tr as Count) or ms.tables.memberRefused(tr) 'refused'
-		// The resolve refused the qualified name, which it finds no visible declaration for (E3008, E2073), or the aliases
+	if ast.nameRefused(p, ms: ms, node: tr) or ms.tables.memberRefused(tr) 'refused'
+		// The resolve refused the name, which it finds no visible declaration for (E3008, E2073), or the aliases
 		// stage found no typealias for Owner.member, and reported why: that is why the check finds none.
 		diag.pushConsequence(errs, code: diag.errUnknownType, message: message, module: c.modID, offset: off)
 		return
 	end 'refused'
+	if ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr)) == 0 'bare'
+		ast.pushNameMiss(p, errs: errs, code: diag.errUnknownType, message: message, module: c.modID, offset: off, name: tName.clone(), at: off)
+		return
+	end 'bare'
 	if namesMemberTypealias(p, ms: ms, tr: tr) then ast.readBeforeDeclared(ms, what: "typealias", name: tName, declaring: "aliases")
 	checkFail(c.modID, off: off, code: diag.errUnknownType, msg: message, errs: errs)
 end 'failUnknownType'
@@ -2067,7 +2103,7 @@ function checkInterfaceRef(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		some(tid) then return verifyInterfaceTarget(c, p: p, ms: ms, tr: tr, off: off, tName: tName, tid: tid, selfTy: selfTy, errs: errs)
 		none then break
 	end 'dt'
-	checkFail(c.modID, off: off, code: diag.errGenericDeclaration, msg: "'{tName}' is not an interface, and only an interface can be a bound or be implemented", errs: errs)
+	failUnlessDeclRefused(c, p: p, ms: ms, ref: ref, off: off, code: diag.errGenericDeclaration, msg: "'{tName}' is not an interface, and only an interface can be a bound or be implemented", errs: errs)
 	return ast.noType
 end 'checkInterfaceRef'
 

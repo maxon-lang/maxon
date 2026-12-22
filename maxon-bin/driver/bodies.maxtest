@@ -175,14 +175,24 @@ function expectOnlyCheckError(path String, code String, line Count, col Count)
 	expectFirstErrorAt(path, errs: errs, code: code, line: line, col: col)
 end 'expectOnlyCheckError'
 
-// expectCheckCodes holds the errors of a program that was parsed before its check to codes, in order.
-function expectCheckCodes(path String, codes String)
+// expectCodes holds errs, the errors of the program at path, to codes, in order.
+function expectCodes(path String, errs diag.ErrorList, codes String)
 	var found = StringArray.create(0)
-	for e in checkedErrors(path) 'errors'
+	for e in errs 'errors'
 		found.push(e.code.clone())
 	end 'errors'
 	table.assertEqStr(found.joined(separator: " "), expected: codes, label: "{path}: the codes of the errors")
-end 'expectCheckCodes'
+end 'expectCodes'
+
+// expectLintCodes is expectCodes of what a lint of the program finds, which lowers its sound bodies past a failure.
+function expectLintCodes(path String, codes String)
+	var process = TestProcess.start()
+	var options = process.options(checkoutHome())
+	options.checkedTier = diag.CodeTier.lint
+	let linted = checkedPath(path, options: options, shared: false, checks: Checks.first, lanes: CheckLanes.everyCore)
+	process.ended()
+	expectCodes(path, errs: linted.errs, codes: codes)
+end 'expectLintCodes'
 
 function expectFirstErrorAt(path String, errs diag.ErrorList, code String, line Count, col Count)
 	let first = try errs.get(0) otherwise panic("{path}: expected {code}, got none")
@@ -213,12 +223,25 @@ test 'what a refused clause would have given is no error of its own'
 end 'what a refused clause would have given is no error of its own'
 
 test 'the use of a typealias that a syntax error abandoned is no error of its own'
-	expectCheckCodes("../../tests/errors/a-use-of-a-typealias-that-a-syntax-error-abandoned-is-a-consequence-of-it.maxon", codes: "E2011 E2010")
+	let path = "../../tests/errors/a-use-of-a-typealias-that-a-syntax-error-abandoned-is-a-consequence-of-it.maxon"
+	expectCodes(path, errs: checkedErrors(path), codes: "E2011 E2010")
 end 'the use of a typealias that a syntax error abandoned is no error of its own'
 
 test 'an error that a load went on past refuses the module it stands in and those that reach it, and no other'
-	expectCheckCodes("../../tests/modules/a-syntax-error-refuses-no-module-that-does-not-reach-it", codes: "E2004 E3213 E3944")
+	let path = "../../tests/modules/a-syntax-error-refuses-no-module-that-does-not-reach-it"
+	expectCodes(path, errs: checkedErrors(path), codes: "E2004 E3213 E3944")
 end 'an error that a load went on past refuses the module it stands in and those that reach it, and no other'
+
+test 'a default or a constant that reaches what an error refused gives no error of its own'
+	let syntax = "../../tests/modules/a-default-that-reaches-a-syntax-error-is-not-followed"
+	expectCodes(syntax, errs: checkedErrors(syntax), codes: "E2010")
+	let signature = "../../tests/errors/a-default-that-reaches-a-refused-signature-is-not-followed.maxon"
+	expectCodes(signature, errs: checkedErrors(signature), codes: "E3011")
+	expectLintCodes(signature, codes: "E3011")
+	let bound = "../../tests/errors/a-bound-an-instance-fails-is-reported-once-where-a-default-calls-on-it.maxon"
+	expectCodes(bound, errs: checkedErrors(bound), codes: "E3017")
+	expectLintCodes(bound, codes: "E3017")
+end 'a default or a constant that reaches what an error refused gives no error of its own'
 
 let emptyMain = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
 

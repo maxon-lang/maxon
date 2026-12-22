@@ -333,22 +333,18 @@ end 'LeftOutTest'
 
 typealias LeftOutTests = Array with LeftOutTest
 
-// Discovery is what the files of a run declare: a group for each file that declares a test the target builds, and the tests
-// that `#if` leaves out of the target's build, in the order of the files and of the tests in each.
+// Discovery is what the files of a run declare: a group for each file that declares a test the target builds, the tests
+// that `#if` leaves out of the target's build, in the order of the files and of the tests in each, and the diagnostics of the
+// files that could not be read or parsed, which have neither.
 type Discovery
 	var groups as TestGroups
 	var leftOut as LeftOutTests
+	var unparsed as diag.ErrorList
 
 	static function new() returns Discovery
-		return Discovery{groups: TestGroups.create(0), leftOut: LeftOutTests.create(0)}
+		return Discovery{groups: TestGroups.create(0), leftOut: LeftOutTests.create(0), unparsed: diag.ErrorList.create(0)}
 	end 'new'
 end 'Discovery'
-
-// Discovered is what discovery found in the files of a run, or the diagnostics of the files that could not be read or parsed.
-union Discovered
-	found(discovery Discovery)
-	unparsed(errs diag.ErrorList)
-end 'Discovered'
 
 // DeclaredTest is a test that a parse of a file of tests holds: its name and its line.
 type DeclaredTest
@@ -367,16 +363,15 @@ let discoveredModule = 0 as diag.ModuleID
 
 // discoverTests are the tests of the files as the build for the target sees them, from the target's parse of each file, and
 // those a branch of a directive leaves out of it, from a parse of every branch. A test is known by its file and its line, since
-// one name may be declared in an `#if` and in its `#else`. A file that cannot be read or parsed stops discovery, with its
-// diagnostics: what the build would see is never guessed.
-function discoverTests(files ast.StringList, conditions syntax.BuildConditions) returns Discovered
+// one name may be declared in an `#if` and in its `#else`. What the build would see of a file that cannot be read or parsed is
+// never guessed.
+function discoverTests(files ast.StringList, conditions syntax.BuildConditions) returns Discovery
 	var discovery = Discovery.new()
-	var errs = diag.ErrorList.create(0)
 	var index = 0 as Count
 	for file in files 'files'
 		let path = try FilePath.from(file) otherwise panic("test: {file}, a file of tests, is not a path")
 		let text = try File.readText(path) otherwise 'unread'
-			project.pushUnreadableSource(errs, path: file)
+			project.pushUnreadableSource(discovery.unparsed, path: file)
 			continue 'files'
 		end 'unread'
 		var paths = ast.StringList.create(0)
@@ -385,8 +380,10 @@ function discoverTests(files ast.StringList, conditions syntax.BuildConditions) 
 		texts.push(text.clone())
 		// Every tier refuses the names that the library tier refuses, so the library tier's parse refuses nothing that the
 		// build accepts: a name the build refuses outside the tier is reported by the build.
-		let built = declaredTests(syntax.parseModuleFiles(discoveredModule, path: file.clone(), filePaths: paths, fileTexts: texts, conditions: conditions, order: ast.SourceOrder.forward, libraryTier: true, recovers: false, minted: ast.StringList.create(0)), errs: errs)
-		let every = declaredTests(syntax.parseFile(discoveredModule, path: file, text: text.clone(), everyBranch: true), errs: errs)
+		let parsedBefore = discovery.unparsed.count()
+		let built = builtTests(syntax.parseModuleFiles(discoveredModule, path: file.clone(), filePaths: paths, fileTexts: texts, conditions: conditions, order: ast.SourceOrder.forward, libraryTier: true, recovers: false, minted: ast.StringList.create(0)), errs: discovery.unparsed)
+		if discovery.unparsed.count() > parsedBefore then continue 'files'
+		let every = writtenTests(syntax.parseFile(discoveredModule, path: file, text: text.clone(), everyBranch: true))
 		var group = TestGroup.make(file.clone(), runner: "{maxonTestFileRunnerPrefix}{discovery.groups.count()}")
 		group.alone = saysRunsAlone(text) or project.isManualTestFile(file)
 		for test in built 'built'
@@ -398,8 +395,7 @@ function discoverTests(files ast.StringList, conditions syntax.BuildConditions) 
 		end 'every'
 		if group.tests.count() > 0 then discovery.groups.push(group)
 	end 'files'
-	if errs.count() > 0 then return Discovered.unparsed(errs)
-	return Discovered.found(discovery)
+	return discovery
 end 'discoverTests'
 
 // Chosen is what the lowered patterns of a run select of a discovery: the tests the target builds and those `#if` leaves out,
@@ -455,8 +451,9 @@ function refuseOtherProjects(subject TestSubject, others ProjectTestsList, comma
 	return refuseTestRun("{reportPathDisplay(subject.dir)} holds files of tests of other projects, which compile from their own roots: {named.joined(separator: ", ")}; run `{commandline.programName} {command}` on each of them, which `{commandline.programName} {command} {reportPathDisplay(subject.dir)} --list --json` lists as `roots`", command: command)
 end 'refuseOtherProjects'
 
-// declaredTests are the tests of a parse of a file of tests, in source order; a parse that found errors adds them and holds none.
-function declaredTests(consumes parsed syntax.ParseResult, mutates errs diag.ErrorList) returns DeclaredTests
+// builtTests are the tests of the target's parse of a file of tests, in source order; a parse that found errors adds them
+// and holds none.
+function builtTests(consumes parsed syntax.ParseResult, mutates errs diag.ErrorList) returns DeclaredTests
 	var tests = DeclaredTests.create(0)
 	match consumes parsed 'parsed'
 		ok(m) then addDeclaredTests(m, into: tests)
@@ -464,7 +461,19 @@ function declaredTests(consumes parsed syntax.ParseResult, mutates errs diag.Err
 		err(_, found) then appendErrors(errs, found: found)
 	end 'parsed'
 	return tests
-end 'declaredTests'
+end 'builtTests'
+
+// writtenTests are the tests that the parse of every branch of a file of tests reads, in source order. Its errors are none of
+// the build's: those in a branch that the target builds are the target's parse's, and no compile reads the other branches.
+function writtenTests(consumes parsed syntax.ParseResult) returns DeclaredTests
+	var tests = DeclaredTests.create(0)
+	match consumes parsed 'parsed'
+		ok(m) then addDeclaredTests(m, into: tests)
+		recovered(m, _) then addDeclaredTests(m, into: tests)
+		err(_, _) then break
+	end 'parsed'
+	return tests
+end 'writtenTests'
 
 function addDeclaredTests(m ast.ParsedModule, mutates into DeclaredTests)
 	for d in m.decls 'decls'
@@ -521,11 +530,8 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 	var others = ProjectTestsList.create(0)
 	let files = ownTests(subject, walked: walked, options: options, others: others)
 	if others.count() > 0 and not flags.listOnly then return refuseOtherProjects(subject, others: others, command: flags.command)
-	var discovery as Discovery
-	match consumes discoverTests(files, conditions: options.conditions()) 'discovered'
-		found(found) then discovery = found
-		unparsed(errs) then return unparsedExit(errs, command: flags.command)
-	end 'discovered'
+	let discovery = discoverTests(files, conditions: options.conditions())
+	if not discovery.unparsed.isEmpty() then return unparsedRun(subject, discovery: discovery, options: options, flags: flags)
 	let total = testCount(discovery.groups)
 	var lowered = ast.StringList.create(0)
 	for pattern in patterns 'lowered'
@@ -573,6 +579,22 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 	recordAfter(flags.recordedProject, code: code)
 	return code
 end 'runSubject'
+
+// unparsedRun is a run whose files of tests do not all parse, which runs no test. Where it would build them it compiles the
+// program as every run does, so that it reports what the compile finds and not the parse's errors alone; a listing that
+// builds nothing reports those.
+function unparsedRun(subject TestSubject, discovery Discovery, options Options, flags TestFlags) returns ExitCode
+	if flags.listOnly and not flags.build then return unparsedExit(discovery.unparsed.clone(), command: flags.command)
+	if not flags.listOnly and reportRecordedProject(flags.recordedProject) == RecordVerdict.refused then return commandline.refusedExitCode
+	let prepared = preparedRun(subject, scratches: options.scratches, command: flags.command)
+	if not prepared.isSome() then return commandline.refusedExitCodeOf(flags.command)
+	let scratch = prepared.unwrap()
+	let built = buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags, scratch: scratch, exe: scratch.runBinary(options.target))
+	scratch.end()
+	// The compile refuses every file that discovery could not parse, so one that built took none of them.
+	if built then return unparsedExit(discovery.unparsed.clone(), command: flags.command)
+	return commandline.refusedExitCodeOf(flags.command)
+end 'unparsedRun'
 
 // admitted is whether the lowered patterns select the test of the name in the file shown so, every test when there are none;
 // the count of each pattern that matches it goes up.
@@ -854,10 +876,9 @@ function listedProject(other ProjectTests, lowered ast.StringList, options Optio
 end 'listedProject'
 
 function listedRoot(root String, files ast.StringList, lowered ast.StringList, options Options) returns ListedProject
-	return match consumes discoverTests(files, conditions: options.conditions()) 'discovered'
-		found(discovery) gives ListedProject.listed(root.clone(), files: selectedListing(discovery, lowered: lowered))
-		unparsed(errs) gives ListedProject.refused(root.clone(), text: refusalText(projectfile.Refusal.coded(errs, text: "")))
-	end 'discovered'
+	let discovery = discoverTests(files, conditions: options.conditions())
+	if not discovery.unparsed.isEmpty() then return ListedProject.refused(root.clone(), text: refusalText(projectfile.Refusal.coded(discovery.unparsed.clone(), text: "")))
+	return ListedProject.listed(root.clone(), files: selectedListing(discovery, lowered: lowered))
 end 'listedRoot'
 
 function selectedListing(discovery Discovery, lowered ast.StringList) returns ListedFiles

@@ -480,7 +480,7 @@ end 'anchorFix'
 function unknownFunction(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, name String, qualifiers Count, consumes fix diag.Fix, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = offsetOf(c, p: p, ms: ms, node: call)
 	if qualifiers == 0 'bare'
-		diag.pushUnqualifiedError(errs, code: diag.errUnknownFunction, message: undefinedFunctionText(name), module: c.modID, offset: off, name: name.clone())
+		ast.pushNameMiss(p, errs: errs, code: diag.errUnknownFunction, message: undefinedFunctionText(name), module: c.modID, offset: off, name: name.clone(), at: off)
 		let last = table.predecessor(errs.count())
 		(try errs.get(last) otherwise panic("check: no element {last} in errs")).provisional = true
 		return ast.noType
@@ -789,11 +789,16 @@ function chainNamesNothing(c Checker, p ast.Project, ms ast.ModuleState, head as
 		if refusesAbsentRawType(c, p: p, ms: ms, head: head, errs: errs) then return true
 		// The head may still be a raw type that another module of the library declares (`__ManagedHandle`), which is written
 		// with its module, so the error names the head as a bare name, which the qualify fix writes the module before.
-		diag.pushUnqualifiedErrorAt(errs, code: diag.errUnknownFunction, message: diag.undefinedReservedFunction(written), module: c.modID, offset: off, name: name.clone(), at: offsetOf(c, p: p, ms: ms, node: head))
+		ast.pushNameMiss(p, errs: errs, code: diag.errUnknownFunction, message: diag.undefinedReservedFunction(written), module: c.modID, offset: off, name: name.clone(), at: offsetOf(c, p: p, ms: ms, node: head))
 		return true
 	end 'reserved'
 	if ms.tree().kindOf(obj) != ast.NodeKind.memberExpr then return false
-	diag.pushUnqualifiedErrorAt(errs, code: diag.errUnknownFunction, message: diag.undefinedQualifiedFunction(written, qualifier: qualifier), module: c.modID, offset: off, name: name.clone(), at: offsetOf(c, p: p, ms: ms, node: head))
+	if ast.nameRefused(p, ms: ms, node: head) 'refused'
+		// The resolve refused the qualified name, which is why it calls nothing.
+		diag.pushConsequence(errs, code: diag.errUnknownFunction, message: diag.undefinedQualifiedFunction(written, qualifier: qualifier), module: c.modID, offset: off)
+		return true
+	end 'refused'
+	ast.pushNameMiss(p, errs: errs, code: diag.errUnknownFunction, message: diag.undefinedQualifiedFunction(written, qualifier: qualifier), module: c.modID, offset: off, name: name.clone(), at: offsetOf(c, p: p, ms: ms, node: head))
 	return true
 end 'chainNamesNothing'
 
@@ -1059,7 +1064,7 @@ function unknownTypeFunction(c Checker, p ast.Project, ms ast.ModuleState, call 
 	if ms.tree().kindOf(callee) == ast.NodeKind.memberExpr 'member'
 		let head = ast.memberExprObj(ms.tree(), id: callee)
 		if ms.tree().kindOf(head) == ast.NodeKind.nameExpr and not isQualifiedName(c, p: p, ms: ms, e: head) and not p.moduleAt(c.modIdx).names.has(ast.nameExprName(ms.tree(), id: head)) 'builtIn'
-			diag.pushUnqualifiedErrorAt(errs, code: diag.errUnknownFunction, message: undefinedFunctionText(written), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: call), name: ast.nameExprName(ms.tree(), id: head).clone(), at: offsetOf(c, p: p, ms: ms, node: head))
+			ast.pushNameMiss(p, errs: errs, code: diag.errUnknownFunction, message: undefinedFunctionText(written), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: call), name: ast.nameExprName(ms.tree(), id: head).clone(), at: offsetOf(c, p: p, ms: ms, node: head))
 			return ast.noType
 		end 'builtIn'
 		if ms.tree().kindOf(head) == ast.NodeKind.memberExpr or isQualifiedName(c, p: p, ms: ms, e: head) 'qualified'

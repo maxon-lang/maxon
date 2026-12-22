@@ -1,0 +1,29 @@
+// The audits of unused declarations read a whole program, so the check of one target reports none of them beside what the
+// check of another target refuses, and E3219 none beside an E3092 of another.
+
+let LintSilencedCaseDirName = "cli-lint-an-error-of-one-target-silences-the-audits-of-another"
+
+let LintSilencedMain = "function main() returns ExitCode\n\tprint(\"\{other.other()\}\")\n\treturn 0\nend 'main'\n"
+
+let LintSilencedByError = "#if os(Windows)\n\ttypealias Low = int(1 to 3)\n#endif\n\nexport typealias Low = int(1 to 2)\n\nexport function other() returns Low\n\treturn 2\nend 'other'\n\nexport function idle() returns Low\n\treturn 2\nend 'idle'\n"
+
+let LintSilencedByErrorReport = "error E3061: app/other/other.maxon:5:18: Duplicate typealias 'Low'\n"
+
+let LintSilencedByExport = "export function other() returns Count\n\treturn 2\nend 'other'\n\n#if os(Windows)\n\texport function idle() returns Count\n\t\treturn 2\n\tend 'idle'\n#else\n\tfunction forgotten() returns Count\n\t\treturn 2\n\tend 'forgotten'\n#endif\n"
+
+let LintSilencedByExportReport = "error E3092: app/other/other.maxon:6:18: exported function 'other.idle' is never referenced outside its declaring directory\n"
+
+function requireLinted(name String, other String, report String)
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintSilencedMain), harness.TreeFile.make("app/other/other.maxon", content: other)]
+	let treeCase = harness.TreeCase.staged("{LintSilencedCaseDirName}-{name}", files: files)
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: report, left: files, what: "`maxon lint app` of a program whose targets differ")
+	treeCase.discard()
+end 'requireLinted'
+
+test 'lint reports no unused declaration where the check of another target refuses the program'
+	requireLinted("error", other: LintSilencedByError, report: LintSilencedByErrorReport)
+end 'lint reports no unused declaration where the check of another target refuses the program'
+
+test 'lint reports no unused unexported declaration where the check of another target reports an unused export'
+	requireLinted("export", other: LintSilencedByExport, report: LintSilencedByExportReport)
+end 'lint reports no unused unexported declaration where the check of another target reports an unused export'

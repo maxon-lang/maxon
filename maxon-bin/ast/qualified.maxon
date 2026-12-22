@@ -153,3 +153,47 @@ export function typeRefWritten(t Tree, tr NodeID) returns String
 	end 'qualifiers'
 	return "{text}{typeRefName(t, id: tr)}"
 end 'typeRefWritten'
+
+// lostNamesOn is the module, among first and the modules that the first passed names of rest lead to from it, that a syntax
+// error left names unread in, the one nearest the end, or none.
+export function lostNamesOn(p Project, first diag.ModuleID, rest StringList, passed Count) returns Option with diag.ModuleID
+	var lost = Option.none as Option with diag.ModuleID
+	var at = first
+	for i in 0 upto passed 'walk'
+		if lostNames(p, module: at) then lost = Option.some(at)
+		at = match p.moduleAt(modIndex(at)).findChild(try rest.get(i) otherwise panic("rest: index out of range")) 'sub'
+			some(child) gives child
+			none gives panic("a qualified name passes a module that is not there")
+		end 'sub'
+	end 'walk'
+	if lostNames(p, module: at) then lost = Option.some(at)
+	return lost
+end 'lostNamesOn'
+
+// lostNames is whether a syntax error left names that module declares unread (ParsedModule.lostNames): a name that it does
+// not declare then follows from that error. The one question for every name a module does not find.
+export function lostNames(p Project, module diag.ModuleID) returns bool
+	return module != diag.stdlibID and p.moduleAt(modIndex(module)).lostNames
+end 'lostNames'
+
+// lostMembers is whether the type t may lack a member that a syntax error left unread, as module from sees it: the module
+// that declares t, or one that from names, whose extensions it sees, lost names.
+export function lostMembers(p Project, ms ModuleState, from diag.ModuleID, t TypeID) returns bool
+	let entry = typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t))
+	if entry.hasDecl and lostNames(p, module: entry.decl.module) then return true
+	if from == diag.stdlibID then return false
+	for i in 0 upto namedCount(p, ms: ms, module: from) 'named'
+		if lostNames(p, module: namedModule(p, ms: ms, module: from, index: i)) then return true
+	end 'named'
+	return false
+end 'lostMembers'
+
+// pushNameMiss reports a name that module did not find (diag.pushUnqualifiedErrorAt), or a consequence where module lost names,
+// which the name may be one of.
+export function pushNameMiss(p Project, mutates errs diag.ErrorList, consumes code String, consumes message String, module diag.ModuleID, offset diag.U32, consumes name String, at diag.U32)
+	if not lostNames(p, module: module) 'error'
+		diag.pushUnqualifiedErrorAt(errs, code: code, message: message, module: module, offset: offset, name: name, at: at)
+		return
+	end 'error'
+	diag.pushInPlaceOf(errs, code: code, message: message, module: module, offset: offset)
+end 'pushNameMiss'

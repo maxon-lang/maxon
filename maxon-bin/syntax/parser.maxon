@@ -203,13 +203,15 @@ type Parser
 	// recovers is whether a syntax error abandons only what it is in, a function body or a declaration, and the parse goes on
 	// with the next declaration (recoverDeclaration); otherwise it abandons the rest of its file.
 	var recovers as bool
+	// lostNames is whether a declaration was abandoned that may declare a name the parse did not read.
+	var lostNames as bool
 
 	static function new(consumes src Source, consumes toks Tokens, module diag.ModuleID) returns Parser
 		let text = src.text.clone()
 		let lineTable = src.lines.clone()
 		var prevEnd = 0 as Count
 		if src.files.count() > 0 then prevEnd = src.files.get(0).start as Count
-		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text, lineTable: lineTable), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: ast.StringList.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), unionNames: ast.StringList.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), recovers: false}
+		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text, lineTable: lineTable), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: ast.StringList.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), unionNames: ast.StringList.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), recovers: false, lostNames: false}
 	end 'new'
 
 	function fileNumber() returns Count
@@ -298,13 +300,8 @@ type Parser
 		var depth = format.depth
 		for i in pos upto toks.count() 'scan'
 			let kind = toks.get(i).kind
-			if kind == TokenKind.indent 'indent'
-				depth = table.successor(depth)
-			end 'indent' else if kind == TokenKind.dedent 'dedent'
-				depth = table.predecessor(depth)
-			end 'dedent' else 'code'
-				return depth
-			end 'code'
+			if kind != TokenKind.indent and kind != TokenKind.dedent then return depth
+			depth = depthAfter(depth, kind: kind)
 		end 'scan'
 		return depth
 	end 'logicalDepthAfterIndentTokens'
@@ -1258,6 +1255,13 @@ function charLitParts(mutates p Parser, t Token) returns diag.U32 throws SyntaxE
 	return b.finish(p.tree)
 end 'charLitParts'
 
+// depthAfter is the depth of the indented blocks past a token of kind, depth being the depth before it.
+function depthAfter(depth Count, kind TokenKind) returns Count
+	if kind == TokenKind.indent then return table.successor(depth)
+	if kind == TokenKind.dedent then return table.predecessor(depth)
+	return depth
+end 'depthAfter'
+
 // lexemeStart and lexemeEnd are where a token's source text begins and ends: a label's token leaves out its quotes.
 function lexemeStart(t Token) returns Count
 	if t.kind == TokenKind.label or t.kind == TokenKind.testName then return table.predecessor(t.start as Count)
@@ -1591,10 +1595,6 @@ function parseProgram(mutates p Parser, order ast.SourceOrder) returns ast.DeclL
 		fileDecls.push(decls.count())
 		if not parsesDeclaration(p, decls: decls) 'refused'
 			failed = true
-			if p.errorAt(table.predecessor(p.errors.count())).code.startsWith(lexicalCodePrefix) 'lexical'
-				// A lexical error ends the lexing of the module, as maxon's does: nothing after it is read.
-				p.recovers = false
-			end 'lexical'
 			if p.recovers 'recovers'
 				recoverDeclaration(p, mark: mark, rule: blanksBefore(count), decls: decls)
 			end 'recovers' else 'rest'
@@ -1682,10 +1682,6 @@ function refusesMisclosure(mutates p Parser, d ast.Decl) returns bool
 	return true
 end 'refusesMisclosure'
 
-// lexicalCodePrefix starts the codes of lexical errors, which the parse meets in the text it lexes as it goes, an
-// interpolation's.
-let lexicalCodePrefix = "E1"
-
 // ParseMark is what the parser held before a declaration: where it was, how much the tree held, and the layout, which a
 // parse that recovers from a syntax error in the declaration starts again from.
 type ParseMark
@@ -1715,6 +1711,19 @@ function rewindTo(mutates p Parser, mark ParseMark)
 	p.lists.reset()
 end 'rewindTo'
 
+// followsRefusedLine is whether the error that the parser stopped at only follows from a line that the lexer refused: one
+// stands at or after the token from, on the line of the error or before it, so what the error refuses is missing what that
+// line held, and the line's own error says why.
+function followsRefusedLine(p Parser, from Count) returns bool
+	let line = p.errorAt(table.predecessor(p.errors.count())).line
+	for i in from upto p.toks.count() 'tokens'
+		let t = p.toks.get(i)
+		if t.kind != TokenKind.refused then continue 'tokens'
+		return ast.locateTextOffset(p.tree.lineTable, files: p.src.files, offset: t.start).line <= line
+	end 'tokens'
+	return false
+end 'followsRefusedLine'
+
 // recoverDeclaration goes on past the syntax error that refused the declaration that starts at mark, as maxon does: an error in
 // a function's body refuses that body alone, so the function keeps its signature, and an error in a member of a type, an enum,
 // a union, an interface or an extension refuses that member alone, so the declaration keeps its other members; the
@@ -1729,14 +1738,26 @@ function recoverDeclaration(mutates p Parser, mark ParseMark, rule BlankRule, mu
 	while true 'attempts'
 		let errorAt = p.pos
 		let body = outermostBodyAround(p, at: errorAt)
+		// What follows a refused body fails only for what the error there left, as the end of a truncated file does: it is
+		// no error of its own.
+		let followsBody = passedBody and body == noBody
 		passedBody = body != noBody
+		var member = Option.none as Option with MemberSpan
+		if not passedBody then member = memberAround(p, at: errorAt, keepsNames: keepsNames)
+		// The part that the error refuses: the body or the member it is in, or else all of the declaration up to it.
+		var from = mark.pos
+		if passedBody then from = body
+		if member.isSome() then from = member.clone().unwrap().start
+		if followsBody or followsRefusedLine(p, from: from) 'consequence'
+			_ = try p.errors.pop() otherwise panic("a declaration that a syntax error refused has no error")
+		end 'consequence'
 		if passedBody 'body'
 			passed.push(body)
 		end 'body' else 'member'
-			match consumes memberAround(p, at: errorAt, keepsNames: keepsNames) 'held'
+			match consumes member 'passes'
 				some(span) then passMember(span, bodies: passed, members: passedMembers)
 				none then break 'attempts'
-			end 'held'
+			end 'passes'
 		end 'member'
 		rewindTo(p, mark: mark)
 		p.passing = passed.clone()
@@ -1749,16 +1770,13 @@ function recoverDeclaration(mutates p Parser, mark ParseMark, rule BlankRule, mu
 			if passedMembers.count() > 0 'members'
 				p.tree.refusedMembers.push(decl.nodeID())
 				p.tree.abandoned.append(p.keptMembers.clone())
+				// A type keeps a use of a member it lost a consequence; what an extension adds, no one declaration stands for.
+				if decl.isExtension() and p.keptMembers.count() < passedMembers.count() then p.lostNames = true
 			end 'members'
 			p.passing = Offsets.create(0)
 			p.passingMembers = MemberSpans.create(0)
 			return
 		end 'recovered'
-		if passedBody and outermostBodyAround(p, at: p.pos) == noBody 'outside'
-			// What follows a refused body fails only for what the error there left, as the end of a truncated file does: it is
-			// no error of its own.
-			_ = try p.errors.pop() otherwise panic("a declaration that a syntax error refused again has no error")
-		end 'outside'
 	end 'attempts'
 	let errorAt = p.pos
 	rewindTo(p, mark: mark)
@@ -1918,9 +1936,28 @@ end 'noteRefusedBodies'
 function abandonDeclaration(mutates p Parser, mutates decls ast.DeclList)
 	match consumes stubWords(p, at: p.pos, until: p.toks.count(), member: false) 'words'
 		some(words) then keepAbandoned(p.tree, decls: decls, words: words)
-		none then return
+		none then p.lostNames = p.lostNames or declaresUnread(p, at: p.pos)
 	end 'words'
 end 'abandonDeclaration'
+
+// declaresUnread is whether what stands at the token at may declare a name that was not read: a declaration's keyword,
+// after its attribute and modifiers, or a line that the lexer refused. Any other word starts no declaration, and a test is
+// named by no use of it.
+function declaresUnread(p Parser, at Count) returns bool
+	let kind = p.tokAt(keywordAfterModifiers(p.toks, at: afterAttribute(p, at: at, until: p.toks.count()))).kind
+	return kind == TokenKind.refused or (kind != TokenKind.at and startsDeclaration(kind))
+end 'declaresUnread'
+
+// afterAttribute is where the declaration or the member at the token at goes on past its attribute, which stands on the line
+// above what it applies to, read no further than until.
+function afterAttribute(p Parser, at Count, until Count) returns Count
+	if p.tokAt(at).kind != TokenKind.at then return at
+	var from = at
+	while from < until and p.tokAt(from).kind != TokenKind.newline 'line'
+		from = from + 1
+	end 'line'
+	return table.successor(from)
+end 'afterAttribute'
 
 function keepAbandoned(mutates tree ast.Tree, mutates decls ast.DeclList, words StubWords)
 	let stub = stubDecl(tree, words: words)
@@ -1946,14 +1983,7 @@ end 'StubWords'
 // stubWords are the words of the declaration or the member at the token at, read no further than until, where they name what
 // a stub keeps: a function, a constant or a type of any kind at the top level, and a method or a static let among members.
 function stubWords(p Parser, at Count, until Count, member bool) returns Option with StubWords
-	var from = at
-	if p.tokAt(from).kind == TokenKind.at 'attribute'
-		// An attribute stands on the line above what it applies to.
-		while from < until and p.tokAt(from).kind != TokenKind.newline 'line'
-			from = from + 1
-		end 'line'
-		from = table.successor(from)
-	end 'attribute'
+	let from = afterAttribute(p, at: at, until: until)
 	let keyword = keywordAfterModifiers(p.toks, at: from)
 	var kind = p.tokAt(keyword).kind
 	var nameAt = table.successor(keyword)
@@ -2019,15 +2049,25 @@ function startsDeclaration(kind TokenKind) returns bool
 	return kind == TokenKind.kw_function or kind == TokenKind.kw_let or kind == TokenKind.kw_type or kind == TokenKind.kw_service or kind == TokenKind.kw_enum or kind == TokenKind.kw_union or kind == TokenKind.kw_typealias or kind == TokenKind.kw_interface or kind == TokenKind.kw_extension or kind == TokenKind.kw_export or kind == TokenKind.kw_public or kind == TokenKind.at
 end 'startsDeclaration'
 
+// refusedMayDeclare is whether the refused line at the token at may be a declaration: it starts at the margin, or with a
+// word that only a declaration starts with, which a line of a body indented wrong does not.
+function refusedMayDeclare(p Parser, at Count) returns bool
+	let start = p.tokAt(at).start as Count
+	if start == 0 or p.src.text.byteAt(table.predecessor(start)) == ast.byteNewline then return true
+	let kind = firstKind(p.src.text, from: start, limit: p.tokAt(at).endOffset())
+	return kind != TokenKind.kw_let and startsDeclaration(kind)
+end 'refusedMayDeclare'
+
 // skipToNextDeclaration moves the parser from the declaration that starts at start to the next line, at or after the token
 // from, that starts a declaration at the margin: past the declaration's lines and its end, and any line that starts none.
 function skipToNextDeclaration(mutates p Parser, from Count, start Count)
 	var depth = 0 as Count
 	while not p.atEndOfInput() 'tokens'
 		let kind = p.tokAt(p.pos).kind
-		if depth == 0 and p.pos >= from and p.pos > start and startsLine(p.tokAt(p.pos - 1).kind) and (startsDeclaration(kind) or p.atTestDecl()) 'next'
-			return
-		end 'next'
+		if depth == 0 and p.pos >= from and p.pos > start and startsLine(p.tokAt(p.pos - 1).kind) 'line'
+			if startsDeclaration(kind) or p.atTestDecl() then return
+			if kind == TokenKind.refused and refusedMayDeclare(p, at: p.pos) then p.lostNames = true
+		end 'line'
 		if kind == TokenKind.indent 'deeper'
 			depth = table.successor(depth)
 		end 'deeper' else if kind == TokenKind.dedent and depth > 0 'shallower'
@@ -2073,7 +2113,7 @@ let reservedPrefix = "__"
 // branch of a directive, as the formatter does, and the target chooses none.
 function parseSourceInto(module diag.ModuleID, consumes path String, consumes src Source, conditions BuildConditions, order ast.SourceOrder, libraryTier bool, recovers bool, minted ast.StringList, everyBranch bool) returns ParseResult
 	var errs = diag.ErrorList.create(0)
-	var resolved = try buildTokens(src, conditions: conditions, everyBranch: everyBranch, errs: errs) otherwise return ParseResult.err(src.unparsed(module), errors: errs)
+	var resolved = try buildTokens(src, conditions: conditions, everyBranch: everyBranch, recovers: recovers, errs: errs) otherwise return ParseResult.err(src.unparsed(module), errors: errs)
 	let files = src.files.clone()
 	var p = Parser.new(src, toks: exchange(resolved.toks, value: Tokens.create(0)), module: module)
 	p.libraryTier = libraryTier
@@ -2093,8 +2133,11 @@ function parseSourceInto(module diag.ModuleID, consumes path String, consumes sr
 	m.decls = decls
 	m.tree.nameUses = exchange(p.nameUses, value: ast.NameUses.create(0))
 	m.leftOut = exchange(resolved.leftOut, value: ast.Extents.create(0))
-	if p.errors.count() > 0 'recovered'
-		return ParseResult.recovered(m, errors: exchange(p.errors, value: diag.ErrorList.create(0)))
+	m.lostNames = resolved.lostNames or p.lostNames
+	errs.append(p.errors)
+	if errs.count() > 0 'recovered'
+		diag.sortErrors(errs)
+		return ParseResult.recovered(m, errors: errs)
 	end 'recovered'
 	return ParseResult.ok(m)
 end 'parseSourceInto'

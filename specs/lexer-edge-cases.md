@@ -43,6 +43,7 @@ let x = 'hello
 ```
 ```maxoncstderr
 error E1002: specs/lexer-edge-cases/unterminated-squote-eof.maxon:2:9: Unterminated string literal
+error E3001: No 'main' function found
 ```
 
 <!-- test: unterminated-dquote-eof -->
@@ -51,6 +52,7 @@ let x = "hello
 ```
 ```maxoncstderr
 error E1002: specs/lexer-edge-cases/unterminated-dquote-eof.maxon:2:9: Unterminated string literal
+error E3001: No 'main' function found
 ```
 
 <!-- test: a-single-quoted-string-ends-at-its-line -->
@@ -62,6 +64,7 @@ lo'
 ```
 ```maxoncstderr
 error E1002: <fragment>:2:9: Unterminated string literal
+error E3001: No 'main' function found
 ```
 
 <!-- test: unterminated-escape-eof -->
@@ -70,6 +73,7 @@ let x = "hello\
 ```
 ```maxoncstderr
 error E1002: specs/lexer-edge-cases/unterminated-escape-eof.maxon:2:9: Unterminated string literal
+error E3001: No 'main' function found
 ```
 
 <!-- test: empty-squote-string -->
@@ -306,6 +310,7 @@ function f(a Count ?, b Count)
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-question-mark-after-type.maxon:2:20: unexpected character '?'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: stray-question-mark-after-expression -->
@@ -314,6 +319,7 @@ let x = 5 ?
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-question-mark-after-expression.maxon:2:11: unexpected character '?'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: stray-question-mark-before-more-source -->
@@ -324,6 +330,7 @@ let y = 6
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-question-mark-before-more-source.maxon:2:11: unexpected character '?'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: stray-question-mark-in-interpolation -->
@@ -332,6 +339,7 @@ let s = "n{5 ?}"
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-question-mark-in-interpolation.maxon:2:14: unexpected character '?'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: stray-question-mark-in-function-body -->
@@ -351,6 +359,7 @@ let x = 1 ;
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-semicolon.maxon:2:11: unexpected character ';'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: stray-pipe -->
@@ -359,6 +368,7 @@ let x = a | b
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-pipe.maxon:2:11: unexpected character '|'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: stray-ampersand -->
@@ -367,6 +377,7 @@ let x = a & & b
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-ampersand.maxon:2:11: unexpected character '&'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: stray-dollar -->
@@ -375,6 +386,7 @@ let x = $ y
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-dollar.maxon:2:9: unexpected character '$'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: stray-percent -->
@@ -383,6 +395,7 @@ let x = 7 % 2
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-percent.maxon:2:11: unexpected character '%'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: stray-tilde -->
@@ -391,6 +404,7 @@ let x = ~ 1
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-tilde.maxon:2:9: unexpected character '~'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: stray-caret -->
@@ -399,6 +413,7 @@ let x = 1 ^ 2
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-caret.maxon:2:11: unexpected character '^'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: stray-backtick -->
@@ -407,6 +422,7 @@ let x = ` y `
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-backtick.maxon:2:9: unexpected character '`'; remove it, or move it into a string literal or a comment
+error E3001: No 'main' function found
 ```
 
 <!-- test: stray-non-ascii-letter -->
@@ -415,6 +431,7 @@ let x = é
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-non-ascii-letter.maxon:2:9: unexpected character 'é': a name is ASCII letters, digits and '_', and any other character goes only in a comment or a string literal
+error E3001: No 'main' function found
 ```
 
 <!-- test: stray-curly-quote -->
@@ -423,6 +440,7 @@ let x = “ hello ”
 ```
 ```maxoncstderr
 error E1010: specs/lexer-edge-cases/stray-curly-quote.maxon:2:9: unexpected character '“': a name is ASCII letters, digits and '_', and any other character goes only in a comment or a string literal
+error E3001: No 'main' function found
 ```
 
 <!-- test: question-mark-is-text-in-strings-and-comments -->

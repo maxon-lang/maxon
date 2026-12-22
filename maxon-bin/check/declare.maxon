@@ -585,8 +585,13 @@ function refusesUnknownInterface(c Checker, p ast.Project, ms ast.ModuleState, i
 		let tName = ast.typeRefName(ms.tree(), id: tr).clone()
 		let message = diag.unknownInterface(ast.typeEntry(ms.types, reads: p.types, t: nt).name.clone(), iface: tName.clone())
 		let at = ms.tree().declNameStart(decl)
+		if ast.nameRefused(p, ms: ms, node: tr) 'refused'
+			// The resolve refused the name, which is why it names nothing.
+			diag.pushConsequence(errs, code: diag.errUnknownInterface, message: message, module: c.modID, offset: at)
+			return true
+		end 'refused'
 		if ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr)) == 0 'bare'
-			diag.pushUnqualifiedErrorAt(errs, code: diag.errUnknownInterface, message: message, module: c.modID, offset: at, name: tName, at: ms.tree().startOf(tr))
+			ast.pushNameMiss(p, errs: errs, code: diag.errUnknownInterface, message: message, module: c.modID, offset: at, name: tName, at: ms.tree().startOf(tr))
 			return true
 		end 'bare'
 		checkFail(c.modID, off: at, code: diag.errUnknownInterface, msg: message, errs: errs)
@@ -783,11 +788,16 @@ function errorOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s
 	if requirement and (t == ast.noType or (ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.interfaceTy and not ast.isErrorType(ms.types, reads: p.types, t: t))) 'deferred'
 		return ast.noType
 	end 'deferred'
+	if t == ast.noType and unresolved.count() > 0 and not diag.shownSince(unresolved, mark: 0) 'consequence'
+		// The clause's name follows from another error, which reported it.
+		errs.append(unresolved)
+		return ast.noType
+	end 'consequence'
 	if t == ast.noType 'unresolved'
 		// A name that another module declares is written with its module, as any other type name is, which the error's fix does.
 		for missed in unresolved 'bare'
 			if missed.unqualified != "" 'another'
-				diag.pushUnqualifiedErrorAt(errs, code: diag.errThrowsNotAnErrorEnum, message: diag.throwsNamesNoError(ast.typeRefName(ms.tree(), id: throwsRef)), module: c.modID, offset: off, name: missed.unqualified.clone(), at: missed.unqualifiedAt)
+				ast.pushNameMiss(p, errs: errs, code: diag.errThrowsNotAnErrorEnum, message: diag.throwsNamesNoError(ast.typeRefName(ms.tree(), id: throwsRef)), module: c.modID, offset: off, name: missed.unqualified.clone(), at: missed.unqualifiedAt)
 				return ast.noType
 			end 'another'
 		end 'bare'

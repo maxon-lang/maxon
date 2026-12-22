@@ -144,10 +144,15 @@ test 'a directive line never joins the next'
 	expectKinds("#if a(\n)\n", label: "first", at: [3, 4], kinds: [TokenKind.newline, TokenKind.rParen])
 end 'a directive line never joins the next'
 
+// lexedOf is the lexing of text, which records in errs what it recovers from where it recovers.
+function lexedOf(text String, recovers bool, mutates errs diag.ErrorList) returns Lexed
+	return try lexSourceLines(sourceOf(text.clone(), path: ""), recovers: recovers, errs: errs) otherwise panic("lexedOf: the lexer refused the text")
+end 'lexedOf'
+
 // linesOf is the code lines the lexer reads in text, each written begin-until.
 function linesOf(text String) returns String
 	var errs = diag.ErrorList.create(0)
-	let lexed = try lexSourceLines(sourceOf(text.clone(), path: ""), errs: errs) otherwise panic("linesOf: the lexer refused the text")
+	let lexed = lexedOf(text, recovers: false, errs: errs)
 	var written = ""
 	for line in lexed.lines 'lines'
 		written = "{written} {line.begin}-{line.until}"
@@ -182,7 +187,7 @@ test 'thousands of brackets that never close are lexed in linear time'
 		assertKind(toks, index: line * unclosedLineTokens + unclosedLineTokens - 1, expected: TokenKind.newline, label: "thousands")
 	end 'each'
 	let src = sourceOf(text.clone(), path: "")
-	var lx = Lexer.make(0 as Count, pos: 0 as Count, limit: 0 as Count, inline: false)
+	var lx = Lexer.make(0 as Count, pos: 0 as Count, limit: 0 as Count, inline: false, recovers: false)
 	try 'lexed'
 		lx.lexFile(src, index: 0, from: 0 as Count, until: text.byteLength())
 	end 'lexed' otherwise 'refused'
@@ -331,3 +336,33 @@ test 'a header that a later label does not end is dead, and leaves no block to o
 	expectKinds("let x = f(match a 'm'\n\tb gives 1\nend 'm', 'b'\n)\n", label: "a character after a kept match", at: [16, 17, 18, 19], kinds: [TokenKind.label, TokenKind.comma, TokenKind.label, TokenKind.rParen])
 	expectKinds("let x = f(try g() otherwise 'h'\n\ti\nend 'h', 'b'\n)\n", label: "a character after a kept handler", at: [17, 18, 19, 20], kinds: [TokenKind.label, TokenKind.comma, TokenKind.label, TokenKind.rParen])
 end 'a header that a later label does not end is dead, and leaves no block to open at a later break'
+
+// recoveredKinds are the kinds of the tokens of a lexing of src that recovers, each after a space, with the number of errors it
+// records and whether it lost names.
+function recoveredKinds(src String) returns String
+	var errs = diag.ErrorList.create(0)
+	let lexed = lexedOf(src, recovers: true, errs: errs)
+	var written = ""
+	for t in lexed.toks 'tokens'
+		written = "{written} {t.kind.name}"
+	end 'tokens'
+	return "{written}; {errs.count()} errors, lost names {lexed.lostNames}"
+end 'recoveredKinds'
+
+test 'a lexing that recovers takes the rest of a refused line as one token and goes on at the next'
+	table.assertEqStr(recoveredKinds("a $ b c\nd\n"), expected: " name refused newline name newline fileEnd eof; 1 errors, lost names false", label: "a stray character")
+	table.assertEqStr(recoveredKinds("\"a\ny = !z\n"), expected: " refused newline name assign refused newline fileEnd eof; 2 errors, lost names false", label: "a string and a bang")
+	table.assertEqStr(recoveredKinds("  a\nb\n"), expected: " refused newline name newline fileEnd eof; 1 errors, lost names false", label: "a space indentation")
+	table.assertEqStr(recoveredKinds("a\n\t\t\tb\n\t\t\t\tc\nd\n"), expected: " name newline refused newline refused newline name newline fileEnd eof; 1 errors, lost names false", label: "lines too deep under one")
+	table.assertEqStr(recoveredKinds("f(a, $\n\t\t\tb)\nc\n"), expected: " name lParen name comma refused name rParen newline name newline fileEnd eof; 1 errors, lost names false", label: "a bracket whose line is refused")
+	table.assertEqStr(recoveredKinds("a $ /* b\n c */ d\ne\n"), expected: " name refused newline name newline fileEnd eof; 1 errors, lost names false", label: "a refused line that opens a comment")
+	table.assertEqStr(recoveredKinds("a\n/* b\nc\n"), expected: " name newline refused newline fileEnd eof; 1 errors, lost names true", label: "a comment that never ends")
+	table.assertEqStr(recoveredKinds("a\nb $ /* c\nd\n"), expected: " name newline name refused newline fileEnd eof; 1 errors, lost names true", label: "a refused line that opens a comment that never ends")
+end 'a lexing that recovers takes the rest of a refused line as one token and goes on at the next'
+
+test 'a character that a comment or a blank may not hold refuses no code'
+	table.assertEqStr(recoveredKinds("a // \u0001\nb\n"), expected: " name newline name newline fileEnd eof; 1 errors, lost names false", label: "a line comment")
+	table.assertEqStr(recoveredKinds("a /* \u0001 */ b\n"), expected: " name name newline fileEnd eof; 1 errors, lost names false", label: "a block comment")
+	table.assertEqStr(recoveredKinds("// \u0001\nb\n"), expected: " name newline fileEnd eof; 1 errors, lost names false", label: "a comment's own line")
+	table.assertEqStr(recoveredKinds("a \r b\n"), expected: " name name newline fileEnd eof; 1 errors, lost names false", label: "a carriage return")
+end 'a character that a comment or a blank may not hold refuses no code'
