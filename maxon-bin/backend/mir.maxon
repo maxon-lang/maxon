@@ -792,9 +792,14 @@ type MirPlaces
 	var startOffset as project.CountList
 	var endBlock as project.CountList
 	var endOffset as project.CountList
+	// afterBlock and afterOffset are, by IR block, the place past its terminator's code.
+	var afterBlock as project.CountList
+	var afterOffset as project.CountList
+	// heldTo is, by IR block, the entry past the last one at its end that is no end of scopes.
+	var heldTo as project.CountList
 
 	static function new() returns MirPlaces
-		return MirPlaces{active: false, slots: ir.SuccessorVisitor.new(), termBlock: ir.noAnchor, termSwitch: false, slotFirst: project.CountList.create(0), slotEdge: project.CountList.create(0), slotBlock: project.CountList.create(0), slotOffset: project.CountList.create(0), startBlock: project.CountList.create(0), startOffset: project.CountList.create(0), endBlock: project.CountList.create(0), endOffset: project.CountList.create(0)}
+		return MirPlaces{active: false, slots: ir.SuccessorVisitor.new(), termBlock: ir.noAnchor, termSwitch: false, slotFirst: project.CountList.create(0), slotEdge: project.CountList.create(0), slotBlock: project.CountList.create(0), slotOffset: project.CountList.create(0), startBlock: project.CountList.create(0), startOffset: project.CountList.create(0), endBlock: project.CountList.create(0), endOffset: project.CountList.create(0), afterBlock: project.CountList.create(0), afterOffset: project.CountList.create(0), heldTo: project.CountList.create(0)}
 	end 'new'
 
 	function begin(mutates self, f ir.IrFunction)
@@ -805,6 +810,9 @@ type MirPlaces
 		table.resetCounts(endBlock, n: f.blocks.count())
 		table.resetCounts(endOffset, n: f.blocks.count())
 		table.resetCounts(slotFirst, n: f.blocks.count())
+		table.resetCounts(afterBlock, n: f.blocks.count())
+		table.resetCounts(afterOffset, n: f.blocks.count())
+		table.resetCounts(heldTo, n: f.blocks.count())
 		slotEdge.clear()
 		slotBlock.clear()
 		slotOffset.clear()
@@ -824,6 +832,13 @@ type MirPlaces
 		table.setItemAt(endBlock, at: block, value: fn.writing())
 		table.setItemAt(endOffset, at: block, value: writingOffset(fn))
 	end 'noteEnd'
+
+	// noteTerm says that the code of IR block block's terminator ends where fn is being written.
+	function noteTerm(mutates self, fn MirFunction, block Count)
+		if not active then return
+		table.setItemAt(afterBlock, at: block, value: fn.writing())
+		table.setItemAt(afterOffset, at: block, value: writingOffset(fn))
+	end 'noteTerm'
 
 	// writingOffset is how many instructions of the block fn is writing come before the next one it writes.
 	function writingOffset(fn MirFunction) returns Count
@@ -882,8 +897,9 @@ type MirPlaces
 
 	// anchor gives fn the place of the anchor of each entry of f's debug list: for one that happens on one edge alone, the place
 	// of the instruction that takes the machine edge its slot became, which prepareBlocks moves into the edge's own block.
-	function anchor(f ir.IrFunction, mutates fn MirFunction)
+	function anchor(mutates self, f ir.IrFunction, mutates fn MirFunction)
 		if not active then return
+		self.findHeld(f)
 		fn.anchorBlock.clear()
 		fn.anchorOffset.clear()
 		fn.anchorEdge.clear()
@@ -925,7 +941,10 @@ type MirPlaces
 			if edge != ir.noAnchor 'edge'
 				fn.anchorBlock.push(table.itemAt(slotBlock, at: at))
 				fn.anchorOffset.push(table.itemAt(slotOffset, at: at))
-			end 'edge' else if k >= f.blockAt(b).endAt 'end'
+			end 'edge' else if self.happensAfterJump(f, i: i) 'jumped'
+				fn.anchorBlock.push(table.itemAt(afterBlock, at: b))
+				fn.anchorOffset.push(table.itemAt(afterOffset, at: b))
+			end 'jumped' else if k >= f.blockAt(b).endAt 'end'
 				fn.anchorBlock.push(table.itemAt(endBlock, at: b))
 				fn.anchorOffset.push(table.itemAt(endOffset, at: b))
 			end 'end' else 'start'
@@ -934,7 +953,30 @@ type MirPlaces
 			end 'start'
 		end 'entries'
 	end 'anchor'
+
+	// findHeld finds heldTo of each block of f.
+	function findHeld(mutates self, f ir.IrFunction)
+		for i in 0 upto f.debug.count() 'entries'
+			if atBlockEnd(f, i: i) and not f.debugAt(i).endsScopes() then table.setItemAt(heldTo, at: f.debugAt(i).block, value: table.successor(i))
+		end 'entries'
+	end 'findHeld'
+
+	// happensAfterJump is whether entry i of f's debug list is an end of the scopes that its block's jump leaves, which
+	// takes effect once the jump's code has run: a stop on a `break` still has the locals it leaves. An end that another
+	// entry at the block's end follows stays before the jump's code, ahead of what that entry says.
+	function happensAfterJump(f ir.IrFunction, i Count) returns bool
+		if not atBlockEnd(f, i: i) or not f.debugAt(i).endsScopes() then return false
+		let b = f.debugAt(i).block
+		return f.blockAt(b).term.kind == ir.TermKind.termJump and i >= table.itemAt(heldTo, at: b)
+	end 'happensAfterJump'
 end 'MirPlaces'
+
+// atBlockEnd is whether entry i of f's debug list happens where its block's instructions end, on whichever edge it leaves.
+function atBlockEnd(f ir.IrFunction, i Count) returns bool
+	if not f.debugAt(i).anchored() or f.debugAt(i).block == ir.noAnchor or f.debugAt(i).edge != ir.noAnchor then return false
+	let b = f.debugAt(i).block
+	return addCounts(f.blockAt(b).first, b: f.debugAt(i).offset) >= f.blockAt(b).endAt
+end 'atBlockEnd'
 
 // padSpans gives the instructions a pass has added since the last whose span it kept, up to count of them, no span, when
 // fn keeps spans: what allocation adds is the code of the statement whose code it is among.
