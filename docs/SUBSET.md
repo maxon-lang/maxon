@@ -1131,8 +1131,13 @@ instance (a parameter, a field, a result as declared, a local as its value, a ca
 receiver of the call, or of the field read, that the member typealias is declared through (`w.getTag()`, `w.tag`), or the typealias
 the member is written through (`IntWrapper.Idx`). A value that came through no instance typealias has no brand and fits every
 instance: a literal, `3 as Wrapper.Idx` (the bare generic name, which spells the member and brands nothing), and the result of a
-call that declares `Wrapper.Idx`. A typealias of the member that is not scalar is named through the type that declares it alone: `Wrapper.Items` is `E2015` and
-`IntWrapper.Items` `E3011`.
+call that declares `Wrapper.Idx`.
+
+A typealias of an instance names every typealias of its generic type at that instance, in a type and at the head of an expression:
+`IntWrapper.Items`, where `Wrapper uses T` declares `typealias Items = Array with T`, is `Array with Integer`, what `Items` is inside
+`Wrapper with Integer`. So it is one type with the member of another alias of the same instance, and a member that is not scalar
+carries no brand of the instance: a field declared with it is branded as one declared `Items` in the type is. Through the generic
+type's bare name such a member would be over parameters nothing names, and `Wrapper.Items` is `E2015`.
 
 **What a closure captures.** A closure's body is a function of its own that sees the variables around it by capturing them when the closure is made. A closure
 never copies what it captures on its own:
@@ -1365,7 +1370,8 @@ end 'wrap'
   The same name twice in the extensions of one module, or in an extension and in the body of its type, is `E3061` at
   the extension's declaration. An extension of an `enum` or a `union` declares none (`E2010`). A scalar typealias of an
   extension of a generic type is a type each instance has, as in the body of one. `Type.Level` names a scalar typealias of a
-  generic type, with no brand, and any other typealias of one is `E2015` (write it inside the type or an extension of it).
+  generic type, with no brand, and any other typealias of one is `E2015` (write it inside the type or an extension of it, or name it
+  through a typealias of an instance).
 - **Calls infer.** An expression writes no type arguments. A call takes them from
   its arguments' types (`swap(a, b: c)`, `Option.some(x)`, `Box.make(x)`), and the ones the arguments leave open from
   the type the call's result must have where it is used: a return value, an argument of a function that is not

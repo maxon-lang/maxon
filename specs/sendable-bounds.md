@@ -3004,10 +3004,9 @@ end 'main'
 error E3215: specs/sendable-bounds/a-sendable-bound-refuses-a-type-parameter-its-owner-does-not-bound-under-an-interface-base.maxon:19:30: 'T' of 'Outer' is not bounded `sendable`, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: declare `where T implements sendable` on 'Outer'
 ```
 
-<!-- test: a-sendable-bound-names-a-function-alias-through-an-instance-of-a-generic-type-as-unknown -->
-Only a ranged alias declared inside a generic type is named through one of its instances. `TallyWrapper.Step`,
-an alias of a function type reached through `Wrapper with Tally`, names no type: it is reported once, as an
-unknown type.
+<!-- test: a-sendable-bound-judges-a-function-alias-named-through-an-instance-of-a-generic-type -->
+`TallyWrapper.Step`, an alias of a function type reached through `Wrapper with Tally`, is `function(Tally) returns Tally`,
+which the bound refuses as any function type.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -3039,12 +3038,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3011: specs/sendable-bounds/a-sendable-bound-names-a-function-alias-through-an-instance-of-a-generic-type-as-unknown.maxon:23:32: Unknown type 'TallyWrapper.Step': 'TallyWrapper' is not a type, an enum or a union, so it declares no typealias; name it through the type that declares it
+error E3215: <fragment>:23:11: 'fn(Tally) returns Tally' is a function type, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: the bound takes a value, a service handle, or a `frozen with` type that is not `noncopyable`
 ```
 
-<!-- test: a-sendable-bound-names-a-container-alias-through-an-instance-of-a-generic-type-as-unknown -->
-`TallyWrapper.Items`, an alias of `Array with T` reached through `Wrapper with Tally`, names no type: it is
-reported once, as an unknown type.
+<!-- test: a-sendable-bound-judges-a-container-alias-named-through-an-instance-of-a-generic-type -->
+`TallyWrapper.Items`, an alias of `Array with T` reached through `Wrapper with Tally`, is `Array with Tally`, which
+the bound refuses as that type.
 
 ```maxon
 typealias Tally = int(0 to 1024)
@@ -3076,7 +3075,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3011: specs/sendable-bounds/a-sendable-bound-names-a-container-alias-through-an-instance-of-a-generic-type-as-unknown.maxon:23:33: Unknown type 'TallyWrapper.Items': 'TallyWrapper' is not a type, an enum or a union, so it declares no typealias; name it through the type that declares it
+error E3215: <fragment>:23:11: 'Array with Tally' is not sendable, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: a plain value is shared with the caller; use `frozen with Array with Tally`, or a value or a service handle
 ```
 
 <!-- test: a-sendable-bound-names-an-interface-function-alias-as-unknown -->

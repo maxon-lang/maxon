@@ -541,8 +541,17 @@ function refuseNonTypeOwner(mutates c Checker, p ast.Project, ms ast.ModuleState
 	checkFail(c.modID, off: off, code: diag.errUnknownType, msg: "{diag.unknownType("{ownerName}.{word}")}: '{ownerName}' is not a type, an enum or a union, so it declares no typealias; name it through the type that declares it", errs: errs)
 end 'refuseNonTypeOwner'
 
-// instanceOwner is the declaration that the typealias alias names an instance of, which the typealiases that each instance has
-// are named through (`IntWrapper.Idx`), or none where alias names no instance.
+// declaringOwner is the declaration whose type declares the member of a type written written.member: the generic type where
+// written is a typealias of an instance of one, else written itself.
+function declaringOwner(p ast.Project, ms ast.ModuleState, written ast.DeclRef) returns ast.DeclRef
+	match consumes instanceOwner(p, ms: ms, alias: written) 'instance'
+		some(generic) then return generic
+		none then return written.clone()
+	end 'instance'
+end 'declaringOwner'
+
+// instanceOwner is the declaration that the typealias alias names an instance of, through which its typealiases are named at
+// that instance (`IntWrapper.Idx`, `IntWrapper.Items`), or none where alias names no instance.
 function instanceOwner(p ast.Project, ms ast.ModuleState, alias ast.DeclRef) returns Option with ast.DeclRef
 	if alias.module == diag.stdlibID then return Option.none
 	let named = ast.aliasInstanceNode(p, ref: alias)
@@ -556,9 +565,8 @@ end 'instanceOwner'
 union MemberSpelling
 	// declaration is `Owner.member`, through the declaration that owns the member.
 	declaration
-	// instanceAlias is `Alias.member`, through a typealias of an instance of the owner: it names the typealiases that each
-	// instance has, and the instance's gives the value its brand. Any other member is named through the type itself, which an
-	// alias is not.
+	// instanceAlias is `Alias.member`, through a typealias of an instance of the owner: it names every typealias of the owner,
+	// at that instance.
 	instanceAlias(alias ast.DeclRef)
 
 	function isDeclaration() returns bool
@@ -656,28 +664,20 @@ end 'MemberAlias'
 // the two positions cannot disagree.
 function memberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, spelling MemberSpelling, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
 	match consumes declaredMemberAlias(c, p: p, ms: ms, owner: owner, ownerTy: ownerTy, member: member, off: off, errs: errs) 'declared'
-		found(decl) then return admittedMemberAlias(c, p: p, ms: ms, decl: decl, owner: owner, ownerTy: ownerTy, member: member, spelling: spelling, off: off, errs: errs)
+		found(decl) then return admittedMemberAlias(c, p: p, ms: ms, decl: decl, ownerTy: ownerTy, member: member, spelling: spelling, off: off, errs: errs)
 		refused then return MemberAlias.refused
 		absent then return MemberAlias.absent
 	end 'declared'
 end 'memberAlias'
 
-// admittedMemberAlias is the typealias decl found as spelling.member, unless it is no scalar that each instance has and the
-// spelling refuses it (refusesUnnamedMember), or the module may not name it: one admission for both spellings, which differ
-// only in how they word a refusal.
-function admittedMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes decl ast.DeclRef, owner ast.DeclRef, ownerTy ast.TypeID, member String, spelling MemberSpelling, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
-	if not isInstanceScalar(p, ms: ms, decl: decl) and refusesUnnamedMember(c, p: p, ms: ms, owner: owner, ownerTy: ownerTy, member: member, spelling: spelling, off: off, errs: errs) then return MemberAlias.refused
+// admittedMemberAlias is the typealias decl found as spelling.member, unless the module may not name it, or the spelling is
+// the declaration's and names no instance for a member whose type may name the parameters of its generic type: a scalar's
+// names none.
+function admittedMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes decl ast.DeclRef, ownerTy ast.TypeID, member String, spelling MemberSpelling, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+	if spelling.isDeclaration() and not isInstanceScalar(p, ms: ms, decl: decl) and refusesGenericMemberOwner(c, p: p, ms: ms, ownerTy: ownerTy, member: member, off: off, errs: errs) then return MemberAlias.refused
 	if refusesHiddenDecl(c, p: p, ref: decl, off: off, bare: false, errs: errs) then return MemberAlias.refused
 	return MemberAlias.found(decl)
 end 'admittedMemberAlias'
-
-// refusesUnnamedMember refuses the typealias that is no scalar of each instance, written spelling.member, and is whether it
-// did: a typealias of an instance names no other, and the declaration of a generic type names no other at its own parameters.
-function refusesUnnamedMember(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, spelling MemberSpelling, off diag.U32, mutates errs diag.ErrorList) returns bool
-	if spelling.isDeclaration() then return refusesGenericMemberOwner(c, p: p, ms: ms, ownerTy: ownerTy, member: member, off: off, errs: errs)
-	refuseNonTypeOwner(c, p: p, ms: ms, owner: spelling.written(owner), word: member, off: off, errs: errs)
-	return true
-end 'refusesUnnamedMember'
 
 function declaredMemberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
 	match consumes ast.bodyAlias(p, ms: ms, t: ownerTy, member: member) 'body'
@@ -760,20 +760,30 @@ function memberAliasType(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if not memberOwnerType(p, ms: ms, owner: decl).isSome() then return ast.noType
 	let off = exprOffset(c, p: p, ms: ms, node: e)
 	match consumes memberAlias(c, p: p, ms: ms, owner: decl, ownerTy: owner, member: member, spelling: MemberSpelling.declaration, off: off, errs: errs) 'alias'
-		found(ref) then return boundMemberAliasType(c, p: p, ms: ms, e: e, owner: decl, member: member, off: off, ref: ref, errs: errs)
+		found(ref) then return boundMemberAliasType(c, p: p, ms: ms, e: e, owner: decl, instance: owner, member: member, off: off, ref: ref, errs: errs)
 		refused then return ast.noType
 		absent then return ast.noType
 	end 'alias'
 end 'memberAliasType'
 
-function boundMemberAliasType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, owner ast.DeclRef, member String, off diag.U32, ref ast.DeclRef, mutates errs diag.ErrorList) returns ast.TypeID
+function boundMemberAliasType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, owner ast.DeclRef, instance ast.TypeID, member String, off diag.U32, ref ast.DeclRef, mutates errs diag.ErrorList) returns ast.TypeID
 	ms.tables.bindMemberDecl(e, d: ref.clone())
 	let declared = ast.declType(p, ms: ms, ref: ref.clone())
 	if not declared.isSome() then return ast.noType
-	let through = conformerAliasOf(p, ms: ms, owner: owner, member: member, ref: ref)
-	if not through.isSome() then return declared.unwrap()
-	return atConformerBinding(c, p: p, ms: ms, owner: owner, found: through.unwrap(), off: off, tName: "{ast.declName(p, ref: owner)}.{member}", target: declared.unwrap(), errs: errs)
+	return memberTypeAt(c, p: p, ms: ms, owner: owner, instance: instance, member: member, off: off, ref: ref, target: declared.unwrap(), errs: errs)
 end 'boundMemberAliasType'
+
+// memberTypeAt is the type that the typealias ref of the declaration owner, declared as target, gives as a member of the type
+// instance: at the conformer's binding where an extension of an interface declares it for owner (conformerAliasOf), then at
+// instance's type arguments, which are the type's own parameters where nothing names an instance.
+function memberTypeAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, instance ast.TypeID, member String, off diag.U32, ref ast.DeclRef, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	var declared = target
+	match consumes conformerAliasOf(p, ms: ms, owner: owner, member: member, ref: ref) 'conformer'
+		some(found) then declared = atConformerBinding(c, p: p, ms: ms, owner: owner, found: found, off: off, tName: "{ast.declName(p, ref: owner)}.{member}", target: target, errs: errs)
+		none then break
+	end 'conformer'
+	return ast.atInstance(ms.types, reads: p.types, instance: instance, t: declared)
+end 'memberTypeAt'
 
 // ConformerAlias is a typealias that an extension of the interface iface declares for each conformer, found through the site
 // that gives a conformer its conformance to iface.
@@ -965,13 +975,13 @@ function memberOwnerRef(p ast.Project, ms ast.ModuleState, tr ast.NodeID) return
 	return Option.some(ast.resolutionOf(p, ms: ms).memberRefAt(slot.unwrap()).owner.clone())
 end 'memberOwnerRef'
 
-// conformerAliasAt is the typealias ref where the type written Owner.member at tr names it through Owner's conformance
-// (conformerAliasOf).
+// conformerAliasAt is the typealias ref where the type written Owner.member at tr names it through the conformance of the
+// type that declares it (conformerAliasOf).
 function conformerAliasAt(p ast.Project, ms ast.ModuleState, tr ast.NodeID, ref ast.DeclRef) returns Option with ConformerAlias
 	if not ms.tables.memberDecl(tr as Count).isSome() then return Option.none
-	let owner = memberOwnerRef(p, ms: ms, tr: tr)
-	if not owner.isSome() then return Option.none
-	return conformerAliasOf(p, ms: ms, owner: owner.unwrap(), member: ast.typeRefName(ms.tree(), id: tr), ref: ref)
+	let written = memberOwnerRef(p, ms: ms, tr: tr)
+	if not written.isSome() then return Option.none
+	return conformerAliasOf(p, ms: ms, owner: declaringOwner(p, ms: ms, written: written.unwrap()), member: ast.typeRefName(ms.tree(), id: tr), ref: ref)
 end 'conformerAliasAt'
 
 // conformerAliasOf is the typealias ref where Owner.member, in a type or an expression head, names it through Owner's
@@ -984,11 +994,19 @@ function conformerAliasOf(p ast.Project, ms ast.ModuleState, owner ast.DeclRef, 
 	return Option.none
 end 'conformerAliasOf'
 
-function throughConformer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, off diag.U32, tName String, ref ast.DeclRef, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let through = conformerAliasAt(p, ms: ms, tr: tr, ref: ref)
-	if not through.isSome() then return target
-	return atConformerBinding(c, p: p, ms: ms, owner: memberOwnerRef(p, ms: ms, tr: tr).unwrap(), found: through.unwrap(), off: off, tName: tName, target: target, errs: errs)
-end 'throughConformer'
+// writtenMemberType is the type that the type reference tr gives where it names the typealias ref, declared as target: where
+// tr is written Owner.member, the member's at Owner (memberTypeAt), and target itself otherwise.
+function writtenMemberType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, off diag.U32, ref ast.DeclRef, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if not ms.tables.memberDecl(tr as Count).isSome() then return target
+	let written = memberOwnerRef(p, ms: ms, tr: tr).unwrap()
+	let member = ast.typeRefName(ms.tree(), id: tr).clone()
+	let instance = declTypeOrNone(p, ms: ms, ref: written)
+	if instance == ast.noType 'untypedOwner'
+		refuseUntypedAlias(c, p: p, ms: ms, ref: written, written: "{ast.declName(p, ref: written)}.{member}", off: off, errs: errs)
+		return ast.noType
+	end 'untypedOwner'
+	return memberTypeAt(c, p: p, ms: ms, owner: declaringOwner(p, ms: ms, written: written), instance: instance, member: member, off: off, ref: ref, target: target, errs: errs)
+end 'writtenMemberType'
 
 // atConformerBinding is the type target of the typealias found, which an extension of an interface declares, at the types
 // that owner's conformance binds the interface's associated types to. Before the declare stage gives owner its conformances,

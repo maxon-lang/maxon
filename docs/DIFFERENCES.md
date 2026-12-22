@@ -749,7 +749,8 @@
   extension's method, reported when the modules are verified. A typealias of an extension is a member of the type for the
   modules that see it, where maxon has one member of each name for the whole program: two extensions of different modules that
   add one name are `E3942` at the use that sees both and not `E3061`, and `Type.name` of a generic type, where it names a
-  typealias that is not scalar and would need the type's arguments, is `E2015`. A function
+  typealias that is not scalar and would need the type's arguments, is `E2015`. A typealias of an instance names every typealias of
+  its generic type at that instance (`IntWrapper.Items`), where maxon names only the ranged ones so. A function
   typealias of a non-generic type or extension is a type of its own, as a top-level one is; in the body of a generic type it is not.
   A typealias that an extension of a generic type declares over its type parameter is not a name at file scope, so naming it
   there is `E3011` (an unknown type), where maxon reaches the alias and refuses it at the door (`E3005`).

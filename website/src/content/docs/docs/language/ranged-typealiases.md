@@ -443,7 +443,39 @@ function main() returns ExitCode
 end 'main'
 ```
 
-A member that is not scalar is named through the type that declares it alone: `Pool.Items` is **E2015** and `IntPool.Items` **E3011**.
+A typealias of an instance names every typealias of its generic type at that instance, in a type and at the head of an
+expression: where `Pool uses T` declares `typealias Items = Array with T`, `IntPool.Items` is `Array with Small`, what `Items`
+is inside `Pool with Small`. A member that is not scalar carries no instance of its own, so `IntPool.Items` and the `Items` of
+another alias of the same instance are one type. Through the generic type's bare name such a member would be over parameters
+that nothing names: `Pool.Items` is **E2015**.
+
+```maxon
+typealias Small = int(0 to 100)
+
+type Pool uses T
+	export typealias Items = Array with T
+	export var held as Items
+
+	static function create() returns Self
+		return Self{held: Items.create(0)}
+	end 'create'
+end 'Pool'
+
+typealias IntPool = Pool with Small
+
+function count(items IntPool.Items) returns Count
+	return items.count()
+end 'count'
+
+function main() returns ExitCode
+	var ints = IntPool.Items.create(0)
+	ints.push(7)
+	var pool = IntPool.create()
+	pool.held = ints.clone()
+	print("{count(pool.held)}\n")
+	return 0
+end 'main'
+```
 
 A ranged alias declared in a type or extension body is a nominal type by the same rule as a file-scope
 one: a value of any other alias, over the same range or not, crosses into it with a cast.

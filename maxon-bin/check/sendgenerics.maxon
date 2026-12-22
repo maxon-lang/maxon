@@ -142,14 +142,63 @@ function followWritten(p ast.Project, mutates ms ast.ModuleState, mutates search
 		if table.itemAt(search.sources, at: by).inside then nameParam(ms, search: search, by: by)
 		return
 	end 'service'
-	// A typealias written Owner.member is of an Owner with no type parameters, or a range (bindMemberRefs refuses any other), and
-	// neither names one of the service's.
-	if namesMemberTypealias(p, ms: ms, tr: tr) then return
+	if namesMemberTypealias(p, ms: ms, tr: tr) 'typealiasMember'
+		followMemberAlias(p, ms: ms, search: search, by: by, tr: tr)
+		return
+	end 'typealiasMember'
 	match consumes serviceMemberSiteAt(p, ms: ms, tr: tr) 'member'
 		some(site) then followMember(p, ms: ms, search: search, by: by, tr: tr, site: site)
 		none then followDecl(p, ms: ms, search: search, by: by, tr: tr)
 	end 'member'
 end 'followWritten'
+
+// followMemberAlias follows tr, a typealias written Owner.member. It is over a parameter of the service only where Owner is a
+// typealias of an instance, of this module, whose type arguments name one, and the member's type names a parameter of the type
+// that declares it, which the instance gives an argument.
+function followMemberAlias(p ast.Project, mutates ms ast.ModuleState, mutates search NamingSearch, by Count, tr ast.NodeID)
+	let written = memberOwnerRef(p, ms: ms, tr: tr).unwrap()
+	if written.module != ms.module then return
+	let generic = instanceOwner(p, ms: ms, alias: written)
+	if not generic.isSome() then return
+	let arguments = NamingVisit.make(by, step: NamingStep.aliased(written))
+	for member in memberTypealiases(p, ms: ms, owner: generic.unwrap(), member: ast.typeRefName(ms.tree(), id: tr)) 'declared'
+		if member.module == ms.module 'own'
+			let source = aliasSource(p, ms: ms, search: search, by: by, ref: member.clone())
+			search.work.addBehind(source, work: arguments.clone())
+			continue 'declared'
+		end 'own'
+		let typed = declTypeOrNone(p, ms: ms, ref: member.clone())
+		if typed != ast.noType and ast.mentionsTypeParam(ms.types, reads: p.types, t: typed) then search.work.add(arguments.clone())
+	end 'declared'
+end 'followMemberAlias'
+
+// memberTypealiases are the typealiases named member that the body or an extension of the type owner declares, or an extension
+// of an interface that owner conforms to, in the modules the module sees. Which of them the member names is the aliases stage's
+// to say (bindMemberRefs).
+function memberTypealiases(p ast.Project, ms ast.ModuleState, owner ast.DeclRef, member String) returns ast.DeclRefList
+	var owners = ast.StringList.create(0)
+	owners.push(ast.declName(p, ref: owner).clone())
+	for site in conformanceSites(p, ms: ms, owner: owner) 'sites'
+		match consumes siteInterface(p, ms: ms, site: site) 'named'
+			some(iface) then owners.push(ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone())
+			none then continue 'sites'
+		end 'named'
+	end 'sites'
+	var modules = ast.ModuleIDList.create(0)
+	modules.push(owner.module)
+	modules.push(ms.module)
+	for i in 0 upto ast.namedCount(p, ms: ms, module: ms.module) 'named'
+		modules.push(ast.namedModule(p, ms: ms, module: ms.module, index: i))
+	end 'named'
+	var out = ast.DeclRefList.create(0)
+	for declarer in owners 'owners'
+		for module in modules 'modules'
+			let found = ast.declarationNamed(p, module: module, name: ast.nestedAliasName(declarer, name: member))
+			if found.isSome() and ast.declIsAlias(p, ref: found.clone().unwrap()) then out.push(found.clone().unwrap())
+		end 'modules'
+	end 'owners'
+	return out
+end 'memberTypealiases'
 
 // followList has each of the types that the list refs writes followed.
 function followList(ms ast.ModuleState, mutates search NamingSearch, by Count, refs diag.U32)

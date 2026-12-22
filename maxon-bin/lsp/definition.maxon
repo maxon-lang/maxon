@@ -300,7 +300,7 @@ function referentOf(p ast.Project, m ast.Module, typing ast.Typing, resolution a
 		if kind == ast.NodeKind.nameExpr then return namedReferent(p, m: m, typing: typing, resolution: resolution, id: id)
 		let member = memberReferent(p, tree: m.tree, typing: typing, id: id)
 		if member.isSome() then return member
-		return nestedAliasReferent(p, tree: m.tree, resolution: resolution, id: id)
+		return nestedAliasReferent(p, m: m, resolution: resolution, id: id)
 	end 'used'
 	if kind == ast.NodeKind.typeRef or kind == ast.NodeKind.structLitExpr then return typeReferent(p, typing: typing, resolution: resolution, id: id)
 	return Option.some(declaredReferent(m, typing: typing, id: id))
@@ -413,15 +413,25 @@ function fieldWritten(p ast.Project, tree ast.Tree, id ast.NodeID, info ast.Memb
 	return Option.some(Referent.field(info.ownerTy, index: info.fieldIndex))
 end 'fieldWritten'
 
-// nestedAliasReferent is the typealias of a type's body that `Type.Name` writes, which resolve leaves to the check, and the
-// check records on the call alone.
-function nestedAliasReferent(p ast.Project, tree ast.Tree, resolution ast.Resolution, id ast.NodeID) returns Option with Referent
-	if tree.kindOf(id) != ast.NodeKind.memberExpr then return Option.none
-	match consumes resolution.decls.copied(ast.memberExprObj(tree, id: id) as Count) 'owner'
-		some(owner) then return memberDeclNamed(p, owner: owner, word: ast.memberExprName(tree, id: id))
+// nestedAliasReferent is the typealias of a type's body that `Type.Name` writes, which resolve leaves to the check.
+function nestedAliasReferent(p ast.Project, m ast.Module, resolution ast.Resolution, id ast.NodeID) returns Option with Referent
+	if m.tree.kindOf(id) != ast.NodeKind.memberExpr then return Option.none
+	let bound = boundMemberReferent(p, m: m, node: id)
+	if bound.isSome() then return bound
+	match consumes resolution.decls.copied(ast.memberExprObj(m.tree, id: id) as Count) 'owner'
+		some(owner) then return memberDeclNamed(p, owner: owner, word: ast.memberExprName(m.tree, id: id))
 		none then return Option.none
 	end 'owner'
 end 'nestedAliasReferent'
+
+// boundMemberReferent is the declaration that the check bound the node of the module m to as a member of a type, which the
+// written name does not say where it writes a typealias of an instance, or none.
+function boundMemberReferent(p ast.Project, m ast.Module, node ast.NodeID) returns Option with Referent
+	match consumes m.tables.memberDecl(node as Count) 'bound'
+		some(ref) then return declRefReferent(p, ref: ref)
+		none then return Option.none
+	end 'bound'
+end 'boundMemberReferent'
 
 // viewReferent is the view of the built-in table that the member read id names on a value of owner, which the check read only
 // where the module may (E3185).

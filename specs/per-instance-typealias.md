@@ -13,19 +13,23 @@ category: type-system
 
 A `typealias` declared in the body of a type, or in an `extension` of it, is a member of the type, named
 `Type.name`. A ranged typealias that a type without type parameters declares is a type of its own, as a top-level
-one is. A ranged typealias declared in a generic type, or in an extension of one, is refused (`E2015`): each instance
-of the type would have a type of its own, which the compiler does not implement, so a ranged alias is declared outside the type.
+one is. One declared in a generic type, or in an extension of one, is one type that every instance has, whose values
+carry the brand of the instance typealias they came through.
 
 ### Syntax
 
 ```text
 type Container uses T
-	export typealias Idx = int(0 to u64.max)   // E2015: declare Idx outside the type
+	export typealias Idx = int(0 to u64.max)
+	export typealias Items = Array with T
 
 	export function get(index Idx) returns T
 		// ...
 	end 'get'
 end 'Container'
+
+typealias Names = Container with String
+// `Names.Idx` and `Names.Items` are the members of this instance.
 ```
 
 A type that declares one member of a name, in its body or in any of its extensions, cannot declare a second of that
@@ -757,12 +761,16 @@ end 'main'
 error E3005: <fragment>:31:4: argument type mismatch for 't': expected 'WB.Idx', got 'WA.Small'
 ```
 
-### Only a scalar member is per-instance
+## A member named through an instance alias is that instance's
 
-A member that is a generic instance is named through the type that declares it, and through an instance alias it is
-no type: the bare generic name refuses it as unsupported, and an instance alias refuses it as unknown.
+`IntWrapper.Items`, where `typealias IntWrapper = Wrapper with Integer` and `Wrapper` declares `Items`, is the type that
+`Items` is inside `Wrapper with Integer`, in a type and at the head of an expression alike. A scalar member also carries the
+brand of the instance alias; any other is branded only as a field, as inside the type, so the members of two instance
+aliases of one argument list are one type.
 
-<!-- test: error.a-generic-instance-member-through-an-instance-alias-is-unknown -->
+### A member that is a generic instance is named through an instance alias
+
+<!-- test: a-generic-instance-member-through-an-instance-alias-is-the-instances -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -777,16 +785,717 @@ end 'Holder'
 
 typealias IntHolder = Holder with Integer
 
-function count(items IntHolder.Items) returns Integer
-	return 0
+function count(items IntHolder.Items) returns Count
+	return items.count()
 end 'count'
+
+function main() returns ExitCode
+	var items = IntHolder.Items.create(0)
+	items.push(IntHolder.create(4).first)
+	print("{count(items)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1
+```
+
+### Every position a type is written in
+
+<!-- test: a-member-named-through-an-instance-alias-is-written-in-every-position -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T
+	export typealias Items = Array with T
+	export typealias Maybe = Option with T
+	export var items as Items
+
+	static function create() returns Self
+		return Self{items: Items.create(0)}
+	end 'create'
+end 'Wrapper'
+
+typealias IntWrapper = Wrapper with Integer
+typealias StrWrapper = Wrapper with String
+typealias ItemsList = Array with IntWrapper.Items
+
+type Holder
+	export var held as IntWrapper.Items
+	export var names as StrWrapper.Items
+
+	static let seeded = IntWrapper.Items from [6]
+
+	static function create() returns Self
+		return Self{held: IntWrapper.Items.create(0), names: StrWrapper.Items.create(0)}
+	end 'create'
+end 'Holder'
+
+let top = StrWrapper.Items from ["t", "u"]
+
+function count(items IntWrapper.Items) returns Count
+	return items.count()
+end 'count'
+
+function make() returns StrWrapper.Items
+	var out = StrWrapper.Items.create(0)
+	out.push("made")
+	return out
+end 'make'
+
+function unwrap(m IntWrapper.Maybe) returns Integer
+	return match m 'kind'
+		some(x) gives x
+		none gives 0
+	end 'kind'
+end 'unwrap'
+
+function main() returns ExitCode
+	var a = IntWrapper.Items.create(0)
+	a.push(1)
+	a.push(2)
+
+	var b as IntWrapper.Items
+	b = IntWrapper.Items from [3, 4, 5]
+
+	var w = IntWrapper.create()
+	w.items.push(7)
+	print("{count(a)} {count(b)} {count(w.items)} {count(Array from [1 as Integer])}\n")
+
+	var h = Holder.create()
+	h.held.push(9)
+	h.names.push("n")
+	print("{count(h.held)} {h.names.count()} {make().count()} {Holder.seeded.count()} {top.count()}\n")
+
+	var list = ItemsList.create(0)
+	list.push(a.clone())
+	let casted = b as IntWrapper.Items
+	print("{list.count()} {casted.count()} {sizeof(IntWrapper.Items)} {unwrap(IntWrapper.Maybe.some(4))}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2 3 1 1
+1 1 1 1 2
+1 3 8 4
+```
+
+### What the member names follows the instance
+
+A member that names another member, a tuple, a function type or a map of the parameter, one an extension declares, a member of a
+member at the head of an expression, and an instance written over the enclosing type's own parameter.
+
+<!-- test: a-member-named-through-an-instance-alias-follows-what-it-names -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Seq uses Element
+	function size() returns Count
+end 'Seq'
+
+extension Seq
+	export typealias Elements = Array with Element
+end 'Seq'
+
+type Pool uses P
+	export typealias Slots = Array with P
+	export var one as P
+
+	static function create(consumes one P) returns Self
+		return Self{one: one}
+	end 'create'
+end 'Pool'
+
+type Wrapper uses T implements Seq with T where T implements Hashable and Equatable and Droppable
+	export typealias Items = Array with T
+	export typealias Nested = Array with Items
+	export typealias Table = Map with (T, Array with T)
+	export typealias Pair = (T, Items)
+	export typealias Step = function(T) returns T
+	export typealias Sub = Pool with T
+	export typealias Plain = Array with Integer
+	export var seen as Count
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	function size() returns Count
+		return self.seen
+	end 'size'
+end 'Wrapper'
+
+extension Wrapper
+	export typealias Extended = Array with (Array with T)
+end 'Wrapper'
+
+extension Wrapper where T implements Comparable
+	export typealias Sorted = Array with T
+end 'Wrapper'
+
+type Outer uses U where U implements Hashable and Equatable and Droppable
+	typealias Mine = Wrapper with U
+	export var held as Mine.Items
+
+	static function create() returns Self
+		return Self{held: Mine.Items.create(0)}
+	end 'create'
+
+	function add(mutates self, consumes item U)
+		var more = Mine.Items.create(0)
+		more.push(item)
+		self.held.append(more)
+	end 'add'
+end 'Outer'
+
+typealias IntWrapper = Wrapper with Integer
+typealias StrWrapper = Wrapper with String
+typealias StrOuter = Outer with String
+
+function double(x Integer) returns Integer
+	return try x * 2 otherwise 0
+end 'double'
+
+function apply(f IntWrapper.Step, x Integer) returns Integer
+	return f(x)
+end 'apply'
+
+function first(p IntWrapper.Pair) returns Integer
+	return p.0
+end 'first'
+
+function main() returns ExitCode
+	var nested = IntWrapper.Nested.create(0)
+	nested.push(IntWrapper.Items from [1, 2])
+
+	var table = StrWrapper.Table.create()
+	try table.insert("k", value: StrWrapper.Items from ["x", "y", "z"]) otherwise panic("a new key")
+	let found = try table.get("k") otherwise panic("the key just inserted")
+	print("{nested.count()} {found.count()} {apply(double, x: 21)} {first((8, IntWrapper.Items.create(0)))}\n")
+
+	var slots = IntWrapper.Sub.Slots.create(0)
+	slots.push(5)
+	var strSlots = StrWrapper.Sub.Slots.create(0)
+	strSlots.push("z")
+	let sub = StrWrapper.Sub.create("s")
+	var plain = StrWrapper.Plain.create(0)
+	plain.push(4)
+	print("{slots.get(0)} {strSlots.count()} {sub.one} {plain.count()}\n")
+
+	var extended = StrWrapper.Extended.create(0)
+	extended.push(StrWrapper.Items from ["e"])
+	var sorted as StrWrapper.Sorted
+	sorted = StrWrapper.Sorted from ["b", "a"]
+	sorted.sort()
+	var elements = IntWrapper.Elements.create(0)
+	elements.push(3)
+	print("{extended.count()} {try sorted.get(0) otherwise "?"} {elements.count()}\n")
+
+	var outer = StrOuter.create()
+	outer.add("q")
+	outer.add("r")
+	print("{outer.held.count()} {try outer.held.get(1) otherwise "?"}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1 3 42 8
+5 1 s 1
+1 a 1
+2 r
+```
+
+### Two aliases of one instance give one member type
+
+<!-- test: the-members-of-two-aliases-of-one-instance-are-one-type -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Shown uses Item
+	function show(item Item) returns Item
+end 'Shown'
+
+type Wrapper uses T
+	export typealias Items = Array with T
+	export typealias Showing = Shown with T
+	export var items as Items
+
+	static function create() returns Self
+		return Self{items: Items.create(0)}
+	end 'create'
+end 'Wrapper'
+
+typealias A = Wrapper with Integer
+typealias B = Wrapper with Integer
+typealias IntArr = Array with Integer
+
+type Doubler implements A.Showing
+	export var k as Integer
+
+	static function create() returns Self
+		return Self{k: 2}
+	end 'create'
+
+	function show(item Integer) returns Integer
+		return try item * self.k otherwise 0
+	end 'show'
+end 'Doubler'
+
+type Holder
+	export var a as A.Items
+	export var plain as IntArr
+
+	static function create() returns Self
+		return Self{a: A.Items.create(0), plain: IntArr.create(0)}
+	end 'create'
+end 'Holder'
+
+function takesA(x A.Items) returns Count
+	return x.count()
+end 'takesA'
+
+function takesB(x B.Items) returns Count
+	return x.count()
+end 'takesB'
+
+function takesArr(x IntArr) returns Count
+	return x.count()
+end 'takesArr'
+
+function shown(s S, v Integer) uses S returns Integer where S implements B.Showing
+	return s.show(v)
+end 'shown'
+
+function main() returns ExitCode
+	var w = A.create()
+	var u = B.create()
+	let ws = A.Items from [4]
+	let us = B.Items from [5, 6]
+	let arr = IntArr from [7, 8, 9]
+	var h = Holder.create()
+	h.a = us.clone()
+	h.a = arr.clone()
+	h.plain = ws.clone()
+	w.items = us.clone()
+	u.items = h.a.clone()
+	print("{takesA(w.items)} {takesB(u.items)} {takesA(us)} {takesB(ws)} {takesArr(ws)} {takesA(arr)} {takesArr(h.plain)}\n")
+	print("{shown(Doubler.create(), v: 21)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2 3 2 1 1 3 1
+42
+```
+
+### The member holds the instance's types
+
+Inside `Wrapper`, `IntWrapper.Items` is still the array of `Integer`, not of the parameter.
+
+<!-- test: error.a-member-named-through-an-instance-alias-is-of-that-instances-types -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T where T implements Droppable
+	export typealias Items = Array with T
+	export var items as Items
+
+	static function create() returns Self
+		return Self{items: Items.create(0)}
+	end 'create'
+
+	function reset(mutates self)
+		self.items = IntWrapper.Items.create(0)
+	end 'reset'
+end 'Wrapper'
+
+typealias IntWrapper = Wrapper with Integer
+typealias StrWrapper = Wrapper with String
+
+function count(items IntWrapper.Items) returns Count
+	return items.count()
+end 'count'
+
+function main() returns ExitCode
+	var a = IntWrapper.Items.create(0)
+	a.push("no")
+	var b = StrWrapper.Items.create(0)
+	print("{count(b)}\n")
+	var c as StrWrapper.Items
+	c = IntWrapper.Items.create(0)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:13:8: cannot assign a value of type 'Array with Integer' to field 'items' of 'Wrapper', which holds 'Wrapper.Items'
+error E3005: <fragment>:26:4: argument type mismatch for 'value': expected 'Integer', got 'String'
+error E3005: <fragment>:28:10: argument type mismatch for 'items': expected 'Array with Integer', got 'Array with String'
+error E3005: <fragment>:30:2: cannot assign a value of type 'Array with Integer' to variable 'c', which holds 'Array with String'
+```
+
+### The generic and the alias may be of other modules
+
+<!-- test: a-member-named-through-an-instance-alias-of-another-module -->
+```maxon
+// --- file: shapes/shapes.maxon
+export typealias Octet = int(0 to 255)
+
+export type Wrapper uses T
+	export typealias Items = Array with T
+	export typealias Nested = Array with Items
+	export var held as Items
+
+	export static function create() returns Self
+		return Self{held: Items.create(0)}
+	end 'create'
+end 'Wrapper'
+
+// --- file: shelf/shelf.maxon
+export typealias Words = shapes.Wrapper with String
+
+export function filled() returns Words.Items
+	var out = Words.Items.create(0)
+	out.push("a")
+	out.push("b")
+	return out
+end 'filled'
+
+export function count(items Words.Nested) returns Count
+	return items.count()
+end 'count'
+
+// --- file: main.maxon
+typealias Octets = shapes.Wrapper with shapes.Octet
+
+function main() returns ExitCode
+	var a as shelf.Words.Items
+	a = shelf.filled()
+
+	var b = shelf.Words.Items.create(0)
+	b.push("c")
+
+	var n = shelf.Words.Nested.create(0)
+	n.push(a.clone())
+
+	var c = Octets.Items.create(0)
+	c.push(200)
+	c.push(1)
+
+	var w = Octets.create()
+	w.held = c.clone()
+	print("{a.count()} {b.count()} {shelf.count(n)} {c.get(0)} {w.held.count()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+2 1 1 200 2
+```
+
+### A member keeps its visibility
+
+<!-- test: error.a-hidden-member-is-hidden-through-an-instance-alias -->
+```maxon
+// --- file: shapes/shapes.maxon
+export type Wrapper uses T
+	typealias Own = Array with T
+	export var v as T
+end 'Wrapper'
+
+// --- file: main.maxon
+typealias Words = shapes.Wrapper with String
+
+function count(items Words.Own) returns Count
+	return items.count()
+end 'count'
+
+function main() returns ExitCode
+	let made = Words.Own.create(0)
+	print("{count(made)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3008: <fragment>:11:22: 'Wrapper.Own' is not exported from module shapes: mark it 'export' to use it from the project root
+error E3008: <fragment>:16:13: 'Wrapper.Own' is not exported from module shapes: mark it 'export' to use it from the project root
+```
+
+### A member that names itself is circular
+
+<!-- test: error.a-member-that-names-itself-through-an-instance-alias-is-circular -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T
+	export typealias Kids = Array with IntWrapper.Kids
+	export typealias Items = Array with T
+	export var v as T
+end 'Wrapper'
+
+typealias IntWrapper = Wrapper with Integer
+
+typealias Loop = Wrapper with Inner
+typealias Inner = Array with Loop.Items
 
 function main() returns ExitCode
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3011: <fragment>:15:22: Unknown type 'IntHolder.Items': 'IntHolder' is not a type, an enum or a union, so it declares no typealias; name it through the type that declares it
+error E2012: <fragment>:5:37: Circular typealias dependency: Wrapper.Kids
+error E2012: <fragment>:13:30: Circular typealias dependency: Loop -> Inner -> Loop
+```
+
+### A refused member or instance is reported once
+
+<!-- test: error.a-refused-member-or-instance-is-reported-once-through-an-instance-alias -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T
+	export typealias Broken = Array with Nope
+	export typealias Items = Array with T
+	export var v as T
+end 'Wrapper'
+
+typealias IntWrapper = Wrapper with Integer
+typealias Unmade = Wrapper with Missing
+
+function broken(x IntWrapper.Broken) returns ExitCode
+	var y as IntWrapper.Broken
+	let z = IntWrapper.Broken.create(0)
+	return 0
+end 'broken'
+
+function unmade(x Unmade.Items) returns ExitCode
+	let z = Unmade.Items.create(0)
+	return 0
+end 'unmade'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3011: <fragment>:5:39: Unknown type 'Nope'
+error E3011: <fragment>:11:33: Unknown type 'Missing'
+```
+
+### A type may hold itself through a member
+
+<!-- test: a-type-holds-itself-through-a-member-named-through-an-instance-alias -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T
+	export typealias Items = Array with T
+	export typealias Maybe = Option with T
+	export var n as Integer
+end 'Wrapper'
+
+typealias NodeWrapper = Wrapper with Node
+typealias TreeWrapper = Wrapper with Tree
+
+type Node
+	export var kids as NodeWrapper.Items
+	export var next as NodeWrapper.Maybe
+	export var n as Integer
+
+	static function leaf(n Integer) returns Self
+		return Self{kids: NodeWrapper.Items.create(0), next: NodeWrapper.Maybe.none, n: n}
+	end 'leaf'
+end 'Node'
+
+union Tree
+	tip(n Integer)
+	branch(kids TreeWrapper.Items)
+end 'Tree'
+
+function count(t Tree) returns Count
+	return match t 'kind'
+		tip(_) gives 1
+		branch(kids) gives kids.count()
+	end 'kind'
+end 'count'
+
+function main() returns ExitCode
+	var a = Node.leaf(1)
+	a.kids.push(Node.leaf(2))
+	var kids = TreeWrapper.Items.create(0)
+	kids.push(Tree.tip(3))
+	kids.push(Tree.tip(4))
+	print("{a.kids.count()} {count(Tree.branch(kids))}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+1 2
+```
+
+### A member that needs its holder has no value
+
+<!-- test: error.a-type-that-needs-itself-through-a-member-named-through-an-instance-alias -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+type Wrapper uses T
+	export typealias Pair = (T, T)
+	export var n as Integer
+end 'Wrapper'
+
+typealias LoopWrapper = Wrapper with Loop
+
+type Loop
+	export var both as LoopWrapper.Pair
+end 'Loop'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E4014: <fragment>:11:6: no value of 'Loop' can exist: making one needs another first (via Loop → both: (Loop, Loop) → 0: Loop); hold it in a union that has a case without it, or in an Array
+```
+
+### A service's message may take a member of an instance over its parameter
+
+The message takes values of `T`, so a send that fails hands them back with an error that is over `T`: a member the
+type's body declares, one an extension adds and one an interface's extension gives each conformer.
+
+<!-- test: a-message-takes-a-member-of-an-instance-of-its-parameter -->
+<!-- unsupported-targets: wasm32-wasi -->
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+interface Seq uses Element
+	function size() returns Count
+end 'Seq'
+
+extension Seq
+	export typealias Elements = Array with Element
+end 'Seq'
+
+type Wrapper uses U implements Seq with U where U implements sendable
+	export typealias Items = Array with U
+	export var u as U
+
+	function size() returns Count
+		return 1
+	end 'size'
+end 'Wrapper'
+
+extension Wrapper
+	export typealias Added = Array with U
+end 'Wrapper'
+
+type Token
+	var id as Integer
+
+	static function make(id Integer) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+service Box uses T where T implements sendable
+	typealias Mine = Wrapper with T
+	typealias Kept = Array with Mine.Items
+	typealias KeptAdded = Array with Mine.Added
+	typealias KeptElements = Array with Mine.Elements
+
+	var items as Kept
+	var added as KeptAdded
+	var elements as KeptElements
+
+	static function create(like T) returns Self
+		return Self{items: Kept.create(0), added: KeptAdded.create(0), elements: KeptElements.create(0)}
+	end 'create'
+
+	export function take(mutates self, consumes token Token, consumes values Mine.Items)
+		token.end()
+		self.items.push(values)
+	end 'take'
+
+	export function add(mutates self, consumes token Token, consumes values Mine.Added)
+		token.end()
+		self.added.push(values)
+	end 'add'
+
+	export function give(mutates self, consumes token Token, consumes values Mine.Elements)
+		token.end()
+		self.elements.push(values)
+	end 'give'
+end 'Box'
+
+typealias Names = Array with String
+
+function back(consumes token Token, consumes items Names) returns Count
+	token.end()
+	return items.count()
+end 'back'
+
+function main() returns ExitCode
+	let h = spawn Box.create("a")
+	let stopped = h.stopped()
+	h.handle.shutdown()
+	await stopped
+
+	var taken = 0 as Count
+	try h.take(Token.make(1), values: Names from ["b"]) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(token, values) then taken = back(token, items: values)
+			cancelled(token, values) then taken = back(token, items: values)
+		end 'why'
+	end 'refused'
+
+	var added = 0 as Count
+	try h.add(Token.make(2), values: Names from ["c"]) otherwise (e) 'refusedAdd'
+		match consumes e 'why'
+			serviceStopped(token, values) then added = back(token, items: values)
+			cancelled(token, values) then added = back(token, items: values)
+		end 'why'
+	end 'refusedAdd'
+
+	var given = 0 as Count
+	try h.give(Token.make(3), values: Names from ["d"]) otherwise (e) 'refusedGive'
+		match consumes e 'why'
+			serviceStopped(token, values) then given = back(token, items: values)
+			cancelled(token, values) then given = back(token, items: values)
+		end 'why'
+	end 'refusedGive'
+	print("back {taken} {added} {given}\n")
+	h.wait()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+ended 1
+ended 2
+ended 3
+back 1 1 1
 ```
 
 <!-- test: error.a-generic-instance-member-through-the-bare-generic-name-is-unsupported -->
