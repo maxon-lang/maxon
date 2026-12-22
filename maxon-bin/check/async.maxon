@@ -18,9 +18,12 @@ function checkAsync(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if not requireStartable(c, p: p, ms: ms, e: e, call: call, info: info, result: result, errs: errs) 'refused'
 		return ast.noType
 	end 'refused'
-	// The instances stage makes the function of a coroutine that is given a place one byte wide (ir.lentByteParams).
-	for (i, arg) in info.ordered.enumerated() 'lent'
-		if arg == 0 or not ast.isByAddress(info.paramSpecAt(i as Count).conv) or ms.tree().kindOf(ast.throughPlace(ms.tree(), typing: c.typing, e: arg)) != ast.NodeKind.callExpr then continue 'lent'
+	// The instances stage makes the function of a coroutine that is given a place one byte wide (ir.lentByteParams). The
+	// arguments are read as they are written: those of a call into another module are not bound before the verify.
+	let written = ast.callExprArgsRef(ms.tree(), id: call)
+	for i in 0 upto ms.tree().listLen(written) 'lent'
+		let arg = ast.argValue(ms.tree(), id: ms.tree().listAt(written, index: i) as ast.NodeID)
+		if ms.tree().kindOf(ast.throughPlace(ms.tree(), typing: c.typing, e: arg)) != ast.NodeKind.callExpr then continue 'lent'
 		recordUse(c, call: e)
 		break 'lent'
 	end 'lent'
@@ -107,6 +110,11 @@ function requireStartable(mutates c Checker, p ast.Project, mutates ms ast.Modul
 			return false
 		end 'undroppable'
 	end 'owned'
+	// The promise gives its result to whoever awaits it, who drops it: a place that the function only lends has its owner.
+	if info.result == ast.ResultConv.resultBorrowed and ast.isManagedType(ms.types, reads: p.types, t: result) 'lentResult'
+		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "`async {name}(…)` gives a place that '{name}' returns 'borrowed', and the promise carries it past what lends it: start a function that returns a value of its own, '.clone()' of the place for one", errs: errs)
+		return false
+	end 'lentResult'
 	if holdsBorrow(p, ms: ms, t: result) 'borrowResult'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "`async {name}(…)` gives a value that holds a borrow, and the promise carries it past the scope of what it borrows: give the buffer, and make the cursor where it is used", errs: errs)
 		return false

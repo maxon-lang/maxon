@@ -1,0 +1,115 @@
+// A function that only grows the table a generic type lends it, also as a coroutine and in a loop, keeps the keys of every table of
+// the value: the one it grows, one of the generic type's own and one of the record around it.
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+type Inner uses T where T implements Droppable
+	export var a as T
+	export var b as T
+
+	static function of(consumes a T, consumes b T) returns Self
+		return Self{a: a, b: b}
+	end 'of'
+
+	function la(mutates self) returns borrowed T
+		return self.a
+	end 'la'
+
+	function lb() returns borrowed T
+		return self.b
+	end 'lb'
+end 'Inner'
+
+type Mixed uses T where T implements Droppable
+	export var table as Nodes
+	export var word as T
+	export var deep as Inner with T
+
+	static function of(consumes word T, consumes a T, consumes b T) returns Self
+		return Self{table: Nodes.create(), word: word, deep: Inner.of(a, b: b)}
+	end 'of'
+
+	function growTable(mutates self)
+		_ = self.table.push(9)
+	end 'growTable'
+
+	function give(mutates self, consumes v T)
+		self.word = v
+	end 'give'
+
+	function giveDeep(mutates self, consumes v T)
+		self.deep.a = v
+	end 'giveDeep'
+
+	function giveLent(mutates self, consumes v T)
+		_ = exchange(self.deep.la(), value: v)
+	end 'giveLent'
+
+	function lw() returns borrowed T
+		return self.word
+	end 'lw'
+
+	function ld() returns borrowed Inner with T
+		return self.deep
+	end 'ld'
+end 'Mixed'
+
+typealias M = Mixed with Nodes
+
+type Holder
+	export var m as M
+	export var own as Nodes
+
+	static function new() returns Self
+		return Self{m: M.of(Nodes.create(), a: Nodes.create(), b: Nodes.create()), own: Nodes.create()}
+	end 'new'
+
+	function growOwn(mutates self)
+		_ = self.own.push(5)
+	end 'growOwn'
+
+	function badM(mutates self)
+		self.m.give(Nodes.create())
+	end 'badM'
+
+	function lm(mutates self) returns borrowed M
+		return self.m
+	end 'lm'
+end 'Holder'
+
+function growN(mutates n Nodes)
+	for i in 0 upto 50 'g'
+		_ = n.push(8)
+	end 'g'
+end 'growN'
+
+function main() returns ExitCode
+	var h = Holder.new()
+	_ = h.m.word.push(0)
+	let k = h.m.word.push(41)
+	let j = h.m.table.push(42)
+	let o = h.own.push(44)
+	growN(h.m.lw())
+	print("{h.m.word.get(k)} {h.m.table.get(j)} {h.own.get(o)}\n")
+	growN(h.m.deep.lb())
+	print("{h.m.word.get(k)} {h.m.table.get(j)} {h.own.get(o)}\n")
+	h.growOwn()
+	print("{h.m.word.get(k)} {h.m.table.get(j)} {h.own.get(o)}\n")
+	for i in 0 upto 3 'l'
+		growN(h.lm().lw())
+	end 'l'
+	print("{h.m.word.get(k)} {h.m.table.get(j)} {h.own.get(o)}\n")
+	let q = async growN(h.m.lw())
+	await q
+	print("{h.m.word.get(k)} {h.m.table.get(j)} {h.own.get(o)}\n")
+	return 0
+end 'main'
+
+//> 41 42 44
+//> 41 42 44
+//> 41 42 44
+//> 41 42 44
+//> 41 42 44

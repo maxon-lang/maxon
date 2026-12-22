@@ -1,0 +1,134 @@
+// The byte that a coroutine changes may be lent through a bound, an interface value or a generic type's method, one of an
+// extension among them; the same generic code gives the coroutine a word or a String of an instance whose elements are those.
+typealias Small = int(0 to 200)
+
+typealias Smalls = Array with Small
+
+typealias Big = int(0 to 1000000)
+
+typealias Names = Array with String
+
+interface Lends
+	function second(mutates self) returns borrowed Small
+	function third() returns borrowed Small
+end 'Lends'
+
+interface Source uses T
+	function top(mutates self) returns borrowed T
+end 'Source'
+
+type Shelf implements Lends
+	export var cells as Smalls
+	export var spot as Small
+
+	static function make() returns Self
+		return Self{cells: [1, 2, 3], spot: 2}
+	end 'make'
+
+	export function second(mutates self) returns borrowed Small
+		return try self.cells.get(1) otherwise panic("no cell")
+	end 'second'
+
+	export function third() returns borrowed Small
+		return self.spot
+	end 'third'
+
+	function text() returns String
+		return "{try self.cells.get(0) otherwise 9} {try self.cells.get(1) otherwise 9} {try self.cells.get(2) otherwise 9} {self.spot}"
+	end 'text'
+end 'Shelf'
+
+type Stack uses T where T implements Droppable
+	export var items as Array with T
+
+	static function of(consumes items Array with T) returns Self
+		return Self{items: items}
+	end 'of'
+
+	function top() returns borrowed T
+		return try self.items.last() otherwise panic("t")
+	end 'top'
+end 'Stack'
+
+typealias SmallStack = Stack with Small
+
+typealias BigStack = Stack with Big
+
+typealias NameStack = Stack with String
+
+extension Stack
+	function above(mutates self) returns borrowed T
+		return self.top()
+	end 'above'
+end 'Stack'
+
+function slow(mutates x Small) returns Small
+	x = 100
+	sleep(1)
+	x = 101
+	return 5
+end 'slow'
+
+function put(mutates x T, consumes v T) uses T returns Big where T implements Droppable
+	sleep(1)
+	let old = exchange(x, value: v)
+	sleep(1)
+	return 6
+end 'put'
+
+function viaBound(mutates s T) uses T where T implements Lends
+	let q = async slow(s.second())
+	print("{await q} {s.second()} {s.third()}\n")
+end 'viaBound'
+
+function viaValue(mutates s Lends)
+	let q = async slow(s.second())
+	print("{await q} {s.second()} {s.third()}\n")
+end 'viaValue'
+
+function viaStack(mutates s Stack with T, consumes v T) uses T where T implements Droppable
+	let q = async put(s.top(), v: v)
+	print("{await q}\n")
+end 'viaStack'
+
+function viaAbove(mutates s Stack with T, consumes v T, consumes w T) uses T where T implements Droppable
+	let q = async put(s.above(), v: v)
+	_ = await q
+	let r = async put(s.top(), v: w)
+	r.cancel()
+end 'viaAbove'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	viaBound(s)
+	print("{s.text()}\n")
+	var b = Shelf.make() as Lends
+	viaValue(b)
+	var st = SmallStack.of([1, 2, 3])
+	viaStack(st, v: 90)
+	viaAbove(st, v: 91, w: 92)
+	print("{try st.items.get(0) otherwise 0} {try st.items.get(1) otherwise 0} {try st.items.get(2) otherwise 0}\n")
+	var bt = BigStack.of([1, 2, 300000])
+	viaStack(bt, v: 90)
+	print("{try bt.items.get(2) otherwise 0}\n")
+	viaAbove(bt, v: 91000, w: 1)
+	print("{try bt.items.get(0) otherwise 0} {try bt.items.get(1) otherwise 0} {try bt.items.get(2) otherwise 0}\n")
+	var nt = NameStack.of(["a-{1}", "b-{2}"])
+	viaStack(nt, v: "c-{3}")
+	print("{try nt.items.get(1) otherwise "x"}\n")
+	viaAbove(nt, v: "d-{3}", w: "e-{5}")
+	print("{try nt.items.get(0) otherwise "x"} {try nt.items.get(1) otherwise "x"}\n")
+	return 0
+end 'main'
+
+//> 5 101 2
+//> 1 101 3 2
+//> 5 101 2
+//> 6
+//> 1 2 91
+//> 6
+//> 90
+//> 1 2 91000
+//> 6
+//> c-3
+//> a-1 d-3

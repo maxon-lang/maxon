@@ -1,0 +1,152 @@
+// A coroutine that is given a byte a method lends gives what its function gives: a record, a union and a tuple held in place, an
+// Option, a word, and the error of a function that throws, with the byte written back each time.
+typealias Small = int(0 to 200)
+
+typealias Smalls = Array with Small
+
+typealias Big = int(0 to 1000000)
+
+typealias Bigs = Array with Big
+
+typealias Real = float(f64.min to f64.max)
+
+enum Refusal implements Error
+	late
+end 'Refusal'
+
+enum Color
+	red
+	green
+	blue
+end 'Color'
+
+typealias Colors = Array with Color
+
+type Shelf
+	export var cells as Smalls
+	export var spot as Small
+	export var colors as Colors
+
+	static function make() returns Self
+		return Self{cells: [1, 2, 3], spot: 2, colors: [Color.red, Color.green]}
+	end 'make'
+
+	function second() returns borrowed Small
+		return try self.cells.get(1) otherwise panic("no cell")
+	end 'second'
+
+	function theSpot() returns borrowed Small
+		return self.spot
+	end 'theSpot'
+
+	function theColor() returns borrowed Color
+		return try self.colors.get(1) otherwise panic("no color")
+	end 'theColor'
+
+	function text() returns String
+		return "{try self.cells.get(0) otherwise 9} {try self.cells.get(1) otherwise 9} {try self.cells.get(2) otherwise 9} {self.spot} {(try self.colors.get(0) otherwise Color.blue) == Color.red} {(try self.colors.get(1) otherwise Color.red) == Color.blue}"
+	end 'text'
+end 'Shelf'
+
+type Rec
+	export var a as Big
+	export var b as String
+	export var c as Real
+
+	static function make(a Big) returns Self
+		return Self{a: a, b: "rec-{a}", c: 1.25}
+	end 'make'
+end 'Rec'
+
+union Out
+	rec(r Rec)
+	num(n Big)
+	none
+end 'Out'
+
+union Bad implements Error
+	why(text String)
+end 'Bad'
+
+function r1(mutates x Small) returns Rec
+	sleep(1)
+	x = 11
+	return Rec.make(5)
+end 'r1'
+
+function r2(mutates x Small, k Big) returns Out throws Bad
+	sleep(1)
+	x = 12
+	if k == 0 then return Out.none
+	if k == 1 then return Out.rec(Rec.make(6))
+	if k == 2 then return Out.num(8)
+	throw Bad.why("bad-{k}")
+end 'r2'
+
+function r3(mutates x Small) returns (String, Big, Real)
+	x = 13
+	sleep(1)
+	return ("tup-{1}", 9, 2.5)
+end 'r3'
+
+function r4(mutates x Small) returns Option with String
+	x = 14
+	return Option.some("opt-{1}")
+end 'r4'
+
+function r5(mutates x Small) returns Small
+	x = 15
+	return x
+end 'r5'
+
+function r6(mutates x Small) returns bool
+	x = 16
+	return true
+end 'r6'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	let a = async r1(s.second())
+	let av = await a
+	print("{av.a} {av.b} {av.c} {s.text()}\n")
+	for k in 0 to 3 'l'
+		let b = async r2(s.second(), k: k)
+		try 'body'
+			let o = await b
+			match o 'm'
+				rec(r) then print("{r.b}\n")
+				num(n) then print("{n}\n")
+				none then print("none\n")
+			end 'm'
+		end 'body' otherwise 'e'
+			print("failed\n")
+		end 'e'
+		print("{s.text()}\n")
+	end 'l'
+	let c = async r3(s.second())
+	let cv = await c
+	print("{cv.0} {cv.1} {cv.2} {s.text()}\n")
+	let d = async r4(s.theSpot())
+	print("{(await d).unwrap()} {s.text()}\n")
+	let e = async r5(s.theSpot())
+	print("{await e} {s.text()}\n")
+	let f = async r6(s.theSpot())
+	print("{await f} {s.text()}\n")
+	print("{await async r5(s.second())} {s.text()}\n")
+	return 0
+end 'main'
+
+//> 5 rec-5 1.25 1 11 3 2 true false
+//> none
+//> 1 12 3 2 true false
+//> rec-6
+//> 1 12 3 2 true false
+//> 8
+//> 1 12 3 2 true false
+//> failed
+//> 1 12 3 2 true false
+//> tup-1 9 2.5 1 13 3 2 true false
+//> opt-1 1 13 3 14 true false
+//> 15 1 13 3 15 true false
+//> true 1 13 3 16 true false
+//> 15 1 15 3 16 true false
