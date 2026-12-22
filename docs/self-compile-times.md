@@ -1286,6 +1286,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 20:55:28 | ebb33a94 | Give an interpreted program the machine's executable as its name | 351104 | 6377 | 7728 | 6952 | 15817508 | 1422.5 | 1485.4 | eric-pc x64-windows | C2 +11.2% since a255eb91, Cached +24.2% since a255eb91, Lint +8.7% since a255eb91 | 4507 | 90207 | 5.3 | 1.6 | 0.9 | 16715 | — |
 | 2026-12-22 21:01:40 | 95db3211 | A key stored through a lend that hides its table's owner is refused | 352111 | 6369 | 7236 | 7005 | 15898980 | 1439.7 | 1501.7 | eric-pc x64-windows | C2 +11.8% since a255eb91, Cached +26.0% since a255eb91, Lint +9.8% since a255eb91 | 4584 | 90207 | 1.6 | 3.3 | 0.4 | 16927 | — |
 | 2026-12-22 21:02:51 | 9462053b | A spawn judges what crosses at a sendable-bounded type parameter | 352183 | 6318 | 6961 | 6993 | 15898148 | 1430.2 | 1495.2 | eric-pc x64-windows | busy machine | 4511 | 90207 | 7.9 | 5.5 | 2.3 | 16720 | — |
+| 2026-12-22 21:08:54 | cb392db0 | Select the compiler chain by input, show gate help and refresh shared error pins | 352156 | 6334 | 7145 | 6992 | 15896868 | 1436.3 | 1500.0 | eric-pc x64-windows | C2 +11.6% since a255eb91, Cached +24.0% since a255eb91, Lint +9.4% since a255eb91 | 4511 | 90207 | 0.6 | 3.4 | 1.6 | 16868 | — |
 
 ## Accepted rises
 
@@ -1744,6 +1745,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 20:55:28 | ebb33a94 | eric-pc x64-windows | 6 | 79177717 | 10945.3 | 14234 | 1161.6 | 2.022 | 1.95 | 1.84 | — | 58543528 | 2.028 |
 | 2026-12-22 21:01:40 | 95db3211 | eric-pc x64-windows | 6 | 79394186 | 10951.1 | 13546 | 1155.6 | 2.022 | 1.91 | 1.80 | — | 58695450 | 2.028 |
 | 2026-12-22 21:02:51 | 9462053b | eric-pc x64-windows | 6 | 79395382 | 10951.1 | 13828 | 1167.4 | 2.022 | 2.04 | 1.84 | — | 58696642 | 2.028 |
+| 2026-12-22 21:08:54 | cb392db0 | eric-pc x64-windows | 6 | 79395382 | 10951.1 | 14218 | 1167.4 | 2.022 | 2.20 | 1.87 | — | 58696642 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
