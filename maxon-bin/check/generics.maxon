@@ -879,8 +879,46 @@ function memberRegionBounds(p ast.Project, ms ast.ModuleState, method ast.FuncID
 	let last = tree.startOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).endNode)
 	if home == ms.module then collectMemberBounds(ms.tables, iface: iface, first: first, last: last, out: out)
 	if home != ms.module then collectMemberBounds(p.moduleAt(ast.modIndex(home)).tables, iface: iface, first: first, last: last, out: out)
+	var reached = ast.StringList.create(0)
+	collectNames(tree, first: first, last: last, reached: reached)
+	var known = 0 as Count
+	while known < reached.count() 'aliases'
+		let name = reached.get(known).clone()
+		known = known + 1
+		for i in 1 upto tree.records.count() 'nodes'
+			let id = try i as ast.NodeID otherwise panic("too many nodes")
+			if tree.kindOf(id) != ast.NodeKind.aliasDecl then continue 'nodes'
+			let start = tree.declNameStart(id)
+			let lineLast = lineEnd(tree, at: start)
+			if not tree.text.sliceBytes(start as Count, endPos: lineLast as Count).startsWith("{name} =") then continue 'nodes'
+			collectNames(tree, first: start, last: lineLast, reached: reached)
+			if home == ms.module then collectMemberBounds(ms.tables, iface: iface, first: start, last: lineLast, out: out)
+			if home != ms.module then collectMemberBounds(p.moduleAt(ast.modIndex(home)).tables, iface: iface, first: start, last: lineLast, out: out)
+		end 'nodes'
+	end 'aliases'
 	return out
 end 'memberRegionBounds'
+
+function lineEnd(tree ast.Tree, at diag.U32) returns diag.U32
+	var stop = at as Count
+	while stop < tree.text.byteLength() and tree.text.byteAt(stop) != 10 'line'
+		stop = stop + 1
+	end 'line'
+	return try stop as diag.U32 otherwise panic("a line past the end")
+end 'lineEnd'
+
+// collectNames adds to reached each name written, as a type or a value, by a node of the tree between first and last, once.
+function collectNames(tree ast.Tree, first diag.U32, last diag.U32, mutates reached ast.StringList)
+	for i in 1 upto tree.records.count() 'nodes'
+		let id = try i as ast.NodeID otherwise panic("too many nodes")
+		if tree.startOf(id) < first or tree.startOf(id) > last then continue 'nodes'
+		var name = ""
+		if tree.kindOf(id) == ast.NodeKind.typeRef and not ast.typeRefIsTuple(tree, id: id) then name = ast.typeRefName(tree, id: id).clone()
+		if tree.kindOf(id) == ast.NodeKind.nameExpr then name = ast.nameExprName(tree, id: id).clone()
+		if tree.kindOf(id) == ast.NodeKind.memberExpr then name = ast.memberExprName(tree, id: id).clone()
+		if name != "" and not reached.contains(name) then reached.push(name)
+	end 'nodes'
+end 'collectNames'
 
 function collectMemberBounds(tables ast.ModuleTables, iface ast.TypeID, first diag.U32, last diag.U32, mutates out ast.AssociatedRegionBoundList)
 	for k in 0 upto tables.partCount() 'parts'
