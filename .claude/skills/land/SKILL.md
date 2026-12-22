@@ -195,7 +195,8 @@ for a `.manual.maxtest`: a file of tests may call its siblings' helpers, which `
 project of tests of its own is run as that project (`test tests/servers --filter=<file>...`), whose other modules it may name; a changed
 file that declares no test runs its directory, or its project, unfiltered. A case step that selects nothing prints `ran no case` and why.
 
-**By the paths changed** (each step whose subject changed): a path of `maxon-bin/`, `runtime/` or `stdlib/`, or the seed pin
+**By the paths changed** (each step whose subject changed): a compiler build input under `maxon-bin/`, `runtime/` or `stdlib/`
+(source, project or ignore file, table or generator input), or the seed pin
 `tools/scripts/seed-tag`, adds the chain (`compiler reproduces itself`: C2 is built by the changed back end, linked with the changed
 runtime, and builds a byte-identical C3); `tools/gate/land/` or what a landing merges and regenerates by (`tools/gate/main.maxon`,
 `programs/`, `rows/`, `passedrows/`, `selftime/`, `check/record.maxon`) adds `real git tests`; a generator change, a path of

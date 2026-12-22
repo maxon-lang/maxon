@@ -19,7 +19,8 @@ The runner holds a ```` ```maxoncstderr ```` block to the compiler's diagnostics
 the order it prints them, with the file made `<fragment>`. The message, the notes, the lines that continue a message, the place
 (`<fragment>:line:column`) and the count of errors all match. `maxon spec-test --update-errors` writes the compiler's text into a block that
 lists the compiler's codes in order and words or places them otherwise, and counts the test as passed; a block that lists other codes
-fails and is not rewritten. A text that differs on one target is a block of its own, ```` ```Maxoncstderr:<target> ````.
+fails and is not rewritten. The command updates the default unless the target has its own block.
+Add a ```` ```Maxoncstderr:<target> ```` block only for a diagnostic that differs on that target.
 
 `maxon fix <file.md>` checks the program of every test that runs a program, applies the change that each diagnostic's message
 names (a `try ... otherwise panic(...)` around arithmetic or a cast that may fail, `as T` where an integer of another alias is

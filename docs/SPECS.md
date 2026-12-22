@@ -404,7 +404,10 @@ prefix of each file ahead of the name (`app/specs/arrays/push.maxon:10:13`).
 The block is the compiler's diagnostics exactly, trimmed: the lines `maxon` prints for them in the order it prints them, so the message,
 every note and continuation line, the place and the count of errors all match. A text that differs on one target is a block qualified for
 it, ` ```Maxoncstderr:<target> `, which holds on that target alone. `maxon spec-test --update-errors` writes the compiler's text into the block of a test that
-fails only for its text, one that lists the compiler's codes in order; a block that lists other codes fails and is not rewritten.
+fails only for its text, one that lists the compiler's codes in order. A block that lists other codes fails and is not rewritten.
+The command updates the target's existing block if it has one. Otherwise it updates the default, even on a different host
+from the one that wrote it. Add a qualified block by hand only when the diagnostic depends on the target.
+An override that now repeats the default is removed. `gate specs --record` records passes in the list, leaving these blocks alone.
 
 ### What a case leaves behind
 

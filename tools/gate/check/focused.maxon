@@ -50,6 +50,7 @@ union Match
 	sampleDocument
 	// generated is a file a generator reads outside tools/gen/, or a file a generator writes.
 	generated
+	compilerInput
 	// driverFile is a project file or a file of tasks that the repository ships, not a case of the corpus (suites.isDriverFilePath).
 	driverFile
 	// testedLibraryModule is a file of a module of the library whose tests the step `stdlib's tests` runs (testedLibraryModule).
@@ -62,11 +63,17 @@ union Match
 			classedAs(kind) gives classify(root, path: path) == kind
 			sampleDocument gives isSampleDocument(root, path: path)
 			generated gives generatorInputs().contains(path) or sys.isGeneratedPath(path)
+			compilerInput gives isCompilerInput(path)
 			driverFile gives suites.isDriverFilePath(path)
 			testedLibraryModule gives testedLibraryModule(root, path: path).isSome()
 		end 'match'
 	end 'holds'
 end 'Match'
+
+function isCompilerInput(path String) returns bool
+	if not startsWithOne(path, prefixes: ["maxon-bin/", "runtime/", "stdlib/"]) then return false
+	return endsWithOne(path, suffixes: [programExtension, ".maxonignore", ".maxproj", ".tsv"]) or generatorInputs().contains(path)
+end 'isCompilerInput'
 
 function startsWithOne(path String, prefixes StringArray) returns bool
 	for prefix in prefixes 'prefixes'
@@ -246,7 +253,10 @@ function ruleOf(c Candidate) returns Rule
 		if name == step.name() then return Rule.always
 	end 'cases'
 	// The chain builds the compiler with the pinned seed, so its subject is what that build reads and the pin.
-	if name == chainStep().name then return Rule.when(Trigger.under("maxon-bin/ runtime/ stdlib/ tools/scripts/seed-tag"))
+	if name == chainStep().name 'chain'
+		let input = Trigger.of("maxon-bin/, runtime/ or stdlib/ (build inputs only)", kind: Match.compilerInput)
+		return Rule.when(input.plus(Trigger.under("tools/scripts/seed-tag")))
+	end 'chain'
 	if name == generatorsStep then return Rule.onGeneratorChange
 	// The landing, its git and its lock, run on repositories of their own, with what a rebase merges by tool (the rows of the tables),
 	// the regeneration after one (gate generate and the build of tools/gen/) and the record of the focused gates that --gated reads. A

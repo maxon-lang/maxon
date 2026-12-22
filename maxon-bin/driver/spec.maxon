@@ -2344,41 +2344,26 @@ function checkSpecError(test SpecTest, text String, stem String, target ast.Targ
 	let wanted = trimSpace(replaceText(expected, needle: "specs/{stem}/{test.name}.maxon", replacement: fragmentToken)).clone()
 	if wanted == actual then return TestResult.of(TestOutcome.testPassed)
 	var result = TestResult.failed("wrong compile error: {firstDifference(wanted, actual: actual)}")
-	result.mint = errorsMint(test, text: text, fence: fence, target: target, wanted: wanted, actual: replaceText(actual, needle: fragmentToken, replacement: "specs/{stem}/{test.name}.maxon"))
+	result.mint = errorsMint(test, text: text, fence: fence, wanted: wanted, actual: replaceText(actual, needle: fragmentToken, replacement: "specs/{stem}/{test.name}.maxon"))
 	return result
 end 'checkSpecError'
 
-// compilerErrorTargetFence is the name of a block of the compiler's errors for one target, which follows targetSeparator and
-// the target.
-let compilerErrorTargetFence = "Maxoncstderr"
-
-// errorsMint is the edits that give the test's maxoncstderr block the compiler's text actual for target, when the block's text
-// wanted lists the codes of actual in order, and none when it lists others: minting rewords and moves an error, and never
-// changes which errors a program has. The block that holds for target is rewritten when it is target's own or when target is the
-// one the unqualified block is written for (unqualifiedTarget); for any other target the unqualified block is the other targets' text, so
-// the text of target is a block of its own after it. A block qualified for a target never has the text of the unqualified block
-// (repeatsUnqualified): the target's own block that would is deleted, and where the unqualified block is rewritten, so is every
-// qualified block that now has its text.
-function errorsMint(test SpecTest, text String, fence SpecFence, target ast.Target, wanted String, actual String) returns syntax.Edits
+// A run only knows that the block it read is stale. It cannot infer a target difference from a mismatch.
+// Keep the codes in order and remove overrides that would repeat the default (checkRepeatedBlocks).
+function errorsMint(test SpecTest, text String, fence SpecFence, wanted String, actual String) returns syntax.Edits
 	var edits = syntax.Edits.create(0)
 	if not sameCodes(listedCodes(wanted), b: listedCodes(actual)) then return edits
-	if fenceTarget(fence.name) == target.name() 'own'
-		if unqualifiedHas(test, text: text, base: compilerErrorFence, block: actual) 'repeats'
-			edits.push(deletedFence(fence))
-			return edits
-		end 'repeats'
-		edits.push(rewrittenFence(text, fence: fence, actual: actual))
+	let plain = fenceTarget(fence.name).isEmpty()
+	if not plain and unqualifiedHas(test, text: text, base: compilerErrorFence, block: actual) 'repeats'
+		edits.push(deletedFence(fence))
 		return edits
-	end 'own'
-	if target.name() == unqualifiedTarget(test).name() 'plain'
-		edits.push(rewrittenFence(text, fence: fence, actual: actual))
-		for held in test.fences 'held'
-			if fenceBase(held.name) == compilerErrorFence and not fenceTarget(held.name).isEmpty() and blockText(text, fence: held) == actual then edits.push(deletedFence(held))
-		end 'held'
-		edits.sortBy(function(a syntax.Edit, b syntax.Edit) gives table.countOrder(a.begin, b: b.begin))
-		return edits
-	end 'plain'
-	edits.push(syntax.Edit.make(fence.after, until: fence.after, replacement: "```{compilerErrorTargetFence}{targetSeparator}{target.name()}\n{actual}\n```\n"))
+	end 'repeats'
+	edits.push(rewrittenFence(text, fence: fence, actual: actual))
+	if not plain then return edits
+	for held in test.fences 'held'
+		if fenceBase(held.name) == compilerErrorFence and not fenceTarget(held.name).isEmpty() and blockText(text, fence: held) == actual then edits.push(deletedFence(held))
+	end 'held'
+	edits.sortBy(function(a syntax.Edit, b syntax.Edit) gives table.countOrder(a.begin, b: b.begin))
 	return edits
 end 'errorsMint'
 
@@ -2412,20 +2397,6 @@ function repeatsUnqualified(test SpecTest, text String, fence SpecFence) returns
 	if fenceTarget(fence.name).isEmpty() then return false
 	return unqualifiedHas(test, text: text, base: fenceBase(fence.name), block: blockText(text, fence: fence))
 end 'repeatsUnqualified'
-
-// unqualifiedTarget is the first target the test runs for that has no maxoncstderr block of its own: the one whose run writes the
-// unqualified block, so that a run on any system leaves the same text there.
-function unqualifiedTarget(test SpecTest) returns ast.Target
-	let runs = runTargets(test)
-	for i in 0 upto runs.count() 'runs'
-		let held = match resultFence(test, base: compilerErrorFence, target: runs.get(i)) 'held'
-			some(found) gives fenceTarget(found.name) == runs.get(i).name()
-			none gives false
-		end 'held'
-		if not held then return runs.get(i).clone()
-	end 'runs'
-	panic("spec: {test.name} has a {compilerErrorFence} block for every target it runs for, so none is unqualified")
-end 'unqualifiedTarget'
 
 // toolRunsPrefix begins the line that finishSpecs prints of the runs of the tests that start a process of the host, in the order of the tests,
 // the first of them the one that starts its process cold: the gate repeats the line (tools/gate/specs), which the log of a run of CI reads it from.

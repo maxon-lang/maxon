@@ -238,6 +238,42 @@ test 'gate locked that waits for the machine lock says who holds it, and runs on
 	sys.removeTree(dir)
 end 'gate locked that waits for the machine lock says who holds it, and runs once it is given up'
 
+test 'gate help precedes repository checks and every command through the built gate'
+	let gate = [builtGate()]
+	let all = launched(".", command: gate, args: ["--help"])
+	if not all.succeeded or not all.standardOutput.contains("gate dupes") then panic("gate --help: {all.output}")
+	for form in commandForms() 'forms'
+		let words = form.split(" ")
+		let command = try words.get(0) otherwise panic("a gate command without a name")
+		var args = [command.clone()]
+		if words.count() > 1 'variant'
+			let second = words.get(1)
+			if second != lockedSeparator and not second.startsWith("[") and not second.startsWith("<") then args.push(second.clone())
+		end 'variant'
+		args.push("--help")
+		let out = launched(".", command: gate, args: args)
+		let expected = "gate {form}"
+		if not out.succeeded or not out.standardOutput.contains(expected) or not all.standardOutput.contains(expected) then panic("{expected}: {out.ending}\n{out.output}")
+	end 'forms'
+end 'gate help precedes repository checks and every command through the built gate'
+
+test 'gate help reaches the command through its launchers and leaves a locked program its own help flag'
+	for command in wordCommands() 'commands'
+		let out = launched(repositoryRoot, command: command, args: ["locked", "--help"])
+		if not out.succeeded or not out.standardOutput.contains("usage: gate locked -- <program>") then panic("locked --help: {out.output}")
+	end 'commands'
+	if requestsHelp(lockedCommand, rest: ["--", "program", "--help"]) then panic("gate took the program's help flag")
+end 'gate help reaches the command through its launchers and leaves a locked program its own help flag'
+
+test 'gate dupes takes no argument before the standalone ledger step'
+	let verdict = ran(".", command: "dupes", args: ["extra"], table: hosts.fixtureTargets())
+	let refusal = match consumes verdict 'result'
+		passed gives panic("gate dupes took an extra argument")
+		failed(why) gives why
+	end 'result'
+	if not refusal.contains("gate dupes") then panic("gate dupes: {refusal}")
+end 'gate dupes takes no argument before the standalone ledger step'
+
 test 'gate locked without a separator or without a program is a usage error'
 	var cases = Commands.create(0)
 	cases.push(["locked"])

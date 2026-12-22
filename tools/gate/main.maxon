@@ -10,8 +10,6 @@ let exitUsage = 2 as ExitCode
 // runRoot is the repository's root as the gate names it: the directory it runs in, which atRoot holds it to.
 let runRoot = "."
 
-let usage = "usage: gate locked -- <program> [args...] | gate selfab [flags] | gate stdlib [--check] | gate selftime [--control] [--tree=<dir>] [--commit=<rev>] [--note=<text>] [--table=<file>] | gate selftime --follow | gate selftime accept --commit=<rev> --host=<machine and target> --figure=<name>... --reason=<text> [--table=<file>] | gate selftime union <base> <ours> <theirs> <out> | gate scale [--rungs=<n>] [--knob=<name>] [--compiler=<path>] | gate build | gate generate | gate preempt [--runs=<n>] | gate program <source> [<compiler>] | gate selfargs <compiler> <path> [flags] | gate digest [--exclude=<file>] [--exclude-suffix=<suffix>] <path>... | gate cache <compiler> | gate specs --record [<file.md>...] | gate specstep [--record] [--sanitize] [--names-scoped] <compiler> | gate passedrows union <base> <ours> <theirs> <out> | gate chain | gate dupes | gate waits | gate settled | gate suites <compiler> [flags] [corpus args] | gate check [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args] | gate check --focused [--since=<rev>] | gate land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>]"
-
 let lockedCommand = "locked"
 
 let settledCommand = "settled"
@@ -60,23 +58,82 @@ let excludeFlag = "--exclude="
 
 let excludeSuffixFlag = "--exclude-suffix="
 
-// commands are the commands of the gate in Maxon.
-function commands() returns StringArray
-	return [lockedCommand, selfabCommand, selfTimeCommand, scaleCommand, stdlibCommand, buildCommand, generateCommand, preemptCommand, programCommand, selfArgsCommand, digestCommand, cacheCommand, specsCommand, specStepCommand, passedRowsCommand, chainCommand, dupesCommand, waitsCommand, settledCommand, suitesCommand, checkCommand, landCommand]
-end 'commands'
+let helpFlag = "--help"
+
+function commandForms() returns StringArray
+	var forms = StringArray.create(0)
+	forms.push("{lockedCommand} -- <program> [args...]")
+	forms.push("{selfabCommand} [--base=<rev>] [--base-compiler=<path>] [--runs=N] [--full] [--root=.] [--note=TEXT]")
+	forms.push("{stdlibCommand} [--check]")
+	forms.push("{selfTimeCommand} [--control] [--tree=<dir>] [--commit=<rev>] [--note=<text>] [--table=<file>]")
+	forms.push("{selfTimeCommand} --follow")
+	forms.push("{selfTimeCommand} accept --commit=<rev> --host=<machine and target> --figure=<name>... --reason=<text> [--table=<file>]")
+	forms.push("{selfTimeCommand} union <base> <ours> <theirs> <out>")
+	forms.push("{scaleCommand} [--rungs=<n>] [--knob=<name>] [--compiler=<path>]")
+	forms.push("{buildCommand}")
+	forms.push("{generateCommand}")
+	forms.push("{preemptCommand} [--runs=<n>]")
+	forms.push("{programCommand} <source> [<compiler>]")
+	forms.push("{selfArgsCommand} <compiler> <path> [flags]")
+	forms.push("{digestCommand} [--exclude=<file>] [--exclude-suffix=<suffix>] <path>...")
+	forms.push("{cacheCommand} <compiler>")
+	forms.push("{specsCommand} --record [<file.md>...]")
+	forms.push("{specStepCommand} [--record] [--sanitize] [--names-scoped] <compiler>")
+	forms.push("{passedRowsCommand} union <base> <ours> <theirs> <out>")
+	forms.push("{chainCommand}")
+	forms.push("{dupesCommand}")
+	forms.push("{waitsCommand}")
+	forms.push("{settledCommand}")
+	forms.push("{suitesCommand} <compiler> [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args...]")
+	forms.push("{checkCommand} [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args]")
+	forms.push("{checkCommand} --focused [--since=<rev>]")
+	forms.push("{landCommand} [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>]")
+	return forms
+end 'commandForms'
+
+function usage() returns String
+	return "usage: gate {commandForms().joined(separator: "\n       gate ")}"
+end 'usage'
+
+function commandUsage(command String) returns Option with String
+	var matches = StringArray.create(0)
+	for form in commandForms() 'forms'
+		if form == command or form.startsWith("{command} ") then matches.push(form.clone())
+	end 'forms'
+	if matches.count() == 0 then return Option.none
+	return Option.some("usage: gate {matches.joined(separator: "\n       gate ")}")
+end 'commandUsage'
+
+function requestsHelp(command String, rest StringArray) returns bool
+	for word in rest 'words'
+		// After locked's separator every word belongs to the child.
+		if command == lockedCommand and word == lockedSeparator then return false
+		if word == helpFlag then return true
+	end 'words'
+	return false
+end 'requestsHelp'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
 	let rest = wordsFrom(args, first: 2)
 	if args.count() < 2 'none'
-		printError("{usage}\n")
+		printError("{usage()}\n")
 		return exitUsage
 	end 'none'
 	let command = args.get(1).clone()
-	if not commands().contains(command) 'unknown'
-		printError("gate: no command {command}\n{usage}\n")
+	if command == helpFlag 'all'
+		print("{usage()}\n")
+		return exitOK
+	end 'all'
+	let help = commandUsage(command)
+	if not help.isSome() 'unknown'
+		printError("gate: no command {command}\n{usage()}\n")
 		return exitUsage
 	end 'unknown'
+	if requestsHelp(command, rest: rest) 'help'
+		print("{help.unwrap()}\n")
+		return exitOK
+	end 'help'
 	if not atRoot() 'elsewhere'
 		printError("gate: run it in the repository's root, which holds {rootMarks().joined(separator: " and ")}: .\\tools\\gate.ps1 or ./tools/gate.sh go there\n")
 		return exitUsage
@@ -86,7 +143,7 @@ function main() returns ExitCode
 	// settled asks git alone, as publish-seed.sh does before it tags HEAD: it needs no seed or table and takes no lock.
 	if command == settledCommand 'settled'
 		if rest.count() == 0 then return land.settled(runRoot)
-		printError("{usage}\n")
+		printError("{usage()}\n")
 		return exitUsage
 	end 'settled'
 	let table = try hosts.Targets.read(runRoot) otherwise (error) 'unread'
@@ -139,7 +196,7 @@ let signalExitBase = 128 as ExitInt
 // command does. The program names the gate as the lock's holder, and a gate it starts takes none.
 function locked(args StringArray) returns ExitCode
 	if args.count() < 2 or args.get(0) != lockedSeparator 'usage'
-		printError("{usage}\n")
+		printError("{usage()}\n")
 		return exitUsage
 	end 'usage'
 	var held = try sys.holdMachineLock() otherwise (error) 'unlocked'
@@ -274,8 +331,8 @@ function runCommand(root String, command String, args StringArray, table hosts.T
 		try requireArgs(args, count: 0)
 		try programs.generate(root, table: table)
 	end 'generate' else if command == programCommand 'program'
-		if args.count() != 1 and args.count() != 2 then throw sys.fail(usage)
-		let source = try args.get(0) otherwise throw sys.fail(usage)
+		if args.count() != 1 and args.count() != 2 then throw sys.fail(usage())
+		let source = try args.get(0) otherwise throw sys.fail(usage())
 		var compiler = ""
 		if args.count() == 2 'given'
 			compiler = args.get(1).clone()
@@ -284,7 +341,7 @@ function runCommand(root String, command String, args StringArray, table hosts.T
 		end 'current'
 		print("{try programs.program(root, compiler: compiler, source: source)}\n")
 	end 'program' else if command == selfArgsCommand 'selfargs'
-		if args.count() < 2 then throw sys.fail(usage)
+		if args.count() < 2 then throw sys.fail(usage())
 		var extra = StringArray.create(0)
 		for (i, arg) in args.enumerated() 'extra'
 			if i > 1 then extra.push(arg.clone())
@@ -297,7 +354,7 @@ function runCommand(root String, command String, args StringArray, table hosts.T
 		print("{try digest(root, args: args)}\n")
 	end 'digest' else if command == cacheCommand 'cache'
 		try requireArgs(args, count: 1)
-		try cachetest.run(root, compiler: try sys.absolute(root, path: try args.get(0) otherwise throw sys.fail(usage)))
+		try cachetest.run(root, compiler: try sys.absolute(root, path: try args.get(0) otherwise throw sys.fail(usage())))
 	end 'cache' else if command == dupesCommand or command == waitsCommand 'ledger'
 		try requireArgs(args, count: 0)
 		try ledgerStep(root, command: command, table: table)
@@ -309,7 +366,7 @@ function runCommand(root String, command String, args StringArray, table hosts.T
 end 'runCommand'
 
 function requireArgs(args StringArray, count Count) throws sys.Failure
-	if args.count() != count then throw sys.fail(usage)
+	if args.count() != count then throw sys.fail(usage())
 end 'requireArgs'
 
 // ledgerStep runs the step of one ledger alone, on the compiler built from the sources as they are.
@@ -329,7 +386,7 @@ end 'ledgerStep'
 // passedRows merges the three sides of specs/passed.txt in conflict, read from the files base, ours and theirs, and writes the
 // merge to out (passedrows.union): the landing's resolution of a conflict in the list.
 function passedRows(args StringArray) throws sys.Failure
-	if args.count() != 5 or args.get(0) != "union" then throw sys.fail(usage)
+	if args.count() != 5 or args.get(0) != "union" then throw sys.fail(usage())
 	let merged = try passedrows.union(try sys.readText(args.get(1)), ours: try sys.readText(args.get(2)), theirs: try sys.readText(args.get(3)))
 	try sys.writeText(args.get(4), text: merged)
 end 'passedRows'
@@ -348,6 +405,6 @@ function digest(root String, args StringArray) returns String throws sys.Failure
 			paths.push(arg.clone())
 		end 'path'
 	end 'args'
-	if paths.count() == 0 then throw sys.fail(usage)
+	if paths.count() == 0 then throw sys.fail(usage())
 	return try stamp.pathsDigest(root, paths: paths, omit: stamp.Omitted.make(files, suffixes: suffixes))
 end 'digest'
