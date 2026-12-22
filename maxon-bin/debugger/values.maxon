@@ -296,7 +296,7 @@ function localRecords(reader mxdbg.MxdbgReader, scope LocalScope, name String) r
 			continue 'locals'
 		end 'gone'
 		if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeStart) as Count <= scope.offset and scope.offset < reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeEnd) as Count 'live'
-			if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalPieceOffset) != mxdbg.MxdbgWholeLocal 'piece'
+			if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalPieceOffset) != mxdbg.MxdbgWholeLocal and not byReference(reader, record: k) 'piece'
 				records.pieces.push(k)
 				if not records.held.isSome() then records.typeId = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalTypeId) as Count
 			end 'piece' else if (reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagSecondWord) != 0 'second'
@@ -309,6 +309,11 @@ function localRecords(reader mxdbg.MxdbgReader, scope LocalScope, name String) r
 	end 'locals'
 	return records
 end 'localRecords'
+
+// byReference is whether a local's record is of a parameter whose value the caller's place holds.
+function byReference(reader mxdbg.MxdbgReader, record Count) returns bool
+	return (reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagByRef) != 0
+end 'byReference'
 
 // LocalPlace is where a local's value is at a stop, or why it has none there, with the name of its type that `print` shows.
 union LocalPlace
@@ -328,7 +333,7 @@ function localPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading 
 		return LocalPlace.missing("", reason: notLiveHereReason.clone())
 	end 'notWhole'
 	let record = records.held.unwrap()
-	let byRef = (reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagByRef) != 0
+	let byRef = byReference(reader, record: record)
 	let stringWords = not byRef and mxdbg.mxdbgTypeKindIsStringWords(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord))
 	var held = [record]
 	if stringWords and records.second.isSome() then held.push(records.second.unwrap())
@@ -339,7 +344,10 @@ function localPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading 
 		words.push(word.unwrap())
 	end 'words'
 	let first = try words.get(0) otherwise panic("debugger: a held local's first record is read before its place")
-	if byRef then return LocalPlace.placed(typeId, place: Place.value(Source.memory(first)))
+	if byRef 'elsewhere'
+		let past = reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalPieceOffset)
+		return LocalPlace.placed(typeId, place: Place.value(Source.memory(first if past == mxdbg.MxdbgWholeLocal else plus(first, by: past as Count))))
+	end 'elsewhere'
 	if not stringWords then return LocalPlace.placed(typeId, place: Place.value(Source.words(first, second: 0)))
 	if words.count() < 2 then return LocalPlace.missing(typeName.clone(), reason: notLiveHereReason.clone())
 	return LocalPlace.placed(typeId, place: Place.value(Source.words(first, second: words.get(1))))

@@ -582,6 +582,60 @@ test 'split piece harvesting emits distinct word-level pieces and suppresses who
 	if not hasPieceRecord(sel, name: "allDead", piece: ir.noPiece, kind: mxdbg.MxdbgLocKind.optimizedOut) then panic("allDead missing whole-local optimizedOut")
 end 'split piece harvesting emits distinct word-level pieces and suppresses whole-local optimized-out when placed'
 
+// The two names of a parameter by reference (ir.nameHolders) are one to the debugger: a record of the one given last stands
+// where both hold, and the same register holds the place itself before that and an address short of it after.
+test 'a parameter by reference with a second name past a box has one record at each place'
+	var p = ir.irProject()
+	var span as ir.Word
+	var v as ir.Reg
+	var b = paramFunction(p, name: "twoNames", span: span, param: v)
+	let first = b.loadWord(v, offset: 0)
+	let more = b.loadWord(v, offset: 8)
+	b.storeWord(v, offset: 0, src: more)
+	b.storeWord(v, offset: 8, src: first)
+	let passed = ir.passedAddress(b.f, name: "passed", r: v, offset: 1)
+	_ = ir.passedField(b.f, first: passed, offset: 8, r: v, before: 2)
+	spannedReturn(b, r: v, span: span)
+	let sel = harvested(p, f: b.f, symbol: "twoNames")
+	let records = recordsOf(sel, name: "passed", kind: mxdbg.MxdbgLocKind.register)
+	if records.count() < 2 or records.get(0).piece != ir.noPiece then panic("the parameter has {records.count()} records in a register, the first not at its address")
+	if records.get(1).value != records.get(0).value then panic("the register that holds the address has no record of the place past it")
+	for r in 1 upto records.count() 'records'
+		let record = records.get(r)
+		if record.piece != 8 or not record.byRef then panic("record {r} is {record.piece} bytes past an address")
+		if record.start != records.get(r - 1).stop then panic("record {r} starts at {record.start}, where the one before stops at {records.get(r - 1).stop}")
+	end 'records'
+end 'a parameter by reference with a second name past a box has one record at each place'
+
+// givenRecords are the records in a register of a parameter that its function takes by sets, whose place v is written at the
+// second instruction (stores), or never.
+function givenRecords(stores bool) returns DebugLocalList
+	var p = ir.irProject()
+	var span as ir.Word
+	var v as ir.Reg
+	var b = paramFunction(p, name: "givenRecords", span: span, param: v)
+	let given = b.f.debug.count()
+	b.f.debug.push(ir.DebugEntry.local("given", ty: ast.noType, param: 0, slot: ir.noBinding, byRef: true, body: ir.ownBody))
+	b.f.debug.push(ir.DebugEntry.awaited(given, block: 0, offset: 0))
+	let one = b.loadWord(v, offset: 8)
+	b.storeWord(v, offset: 0, src: one)
+	if stores then ir.holdIn(b.f, binding: given, r: v, block: 0, offset: 3)
+	b.storeWord(v, offset: 16, src: one)
+	spannedReturn(b, r: v, span: span)
+	let sel = harvested(p, f: b.f, symbol: "givenRecords")
+	let frame = try sel.u.debugFrames.get(0) otherwise panic("a function with no frame")
+	let records = recordsOf(sel, name: "given", kind: mxdbg.MxdbgLocKind.register)
+	for record in records 'records'
+		if record.start <= frame.start then panic("the parameter is shown from its function's start")
+	end 'records'
+	return records
+end 'givenRecords'
+
+test 'a parameter that awaits its value is shown from the store that gives it, and never where nothing does'
+	if givenRecords(true).count() == 0 then panic("the parameter is not shown after its store")
+	if givenRecords(false).count() > 0 then panic("the parameter is shown though nothing gives it a value")
+end 'a parameter that awaits its value is shown from the store that gives it, and never where nothing does'
+
 let removedText = "a literal too long to be held in the two words of its String"
 
 let removedRootMark = 0x1122 as ir.Word

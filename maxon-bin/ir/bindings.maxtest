@@ -75,3 +75,125 @@ test 'a block laid at the end of another leaves the definitions of both in the o
 	secondAfterFirst(f)
 	expectListed(f, want: "%0@b0+1;%1@b0+1;%0@b0+4;")
 end 'a block laid at the end of another leaves the definitions of both in the order of the code'
+
+function expectPlace(f IrFunction, binding Count, slot Count, what String)
+	let local = f.debugAt(binding)
+	if local.slot != slot or local.byRef != (slot == noBinding) then panic("{what} is in slot {local.slot}, by reference: {local.byRef}, not in slot {slot}")
+	for i in 0 upto f.debug.count() 'definitions'
+		let entry = f.debugAt(i)
+		if entry.kind == DebugKind.debugValue and entry.binding == binding and (entry.reg == noReg) == local.byRef then panic("{what} is defined to %{entry.reg}")
+	end 'definitions'
+end 'expectPlace'
+
+// The caller's variable stays the name whose stores define the slot.
+test 'a parameter by reference that has one slot s address on every way names the slot after its variable'
+	let slot = 1 as Count
+	var f = keptFunction(1)
+	for of in [slot, slot, 0 as Count] 'addresses'
+		let address = f.newReg(IrKind.kindScalar)
+		f.instrs.push(newSlotAddr(address, slot: of))
+	end 'addresses'
+	_ = f.newSlot(IrKind.kindScalar)
+	_ = f.newSlot(IrKind.kindScalar)
+	let elsewhere = f.newReg(IrKind.kindScalar)
+	f.instrs.push(newLoadParam(elsewhere, param: 0))
+	f.blocks.push(Block.make(0, endAt: f.instrs.count(), params: 0, paramCount: 0, term: newRet(elsewhere)))
+	let variable = declaredLocal(f, name: "variable", slot: slot)
+	let twice = passedAddress(f, name: "passed", r: regOf(0), offset: 1)
+	holdIn(f, binding: twice, r: regOf(1), block: 0, offset: 2)
+	let either = passedAddress(f, name: "passed", r: regOf(0), offset: 1)
+	holdIn(f, binding: either, r: regOf(2), block: 0, offset: 3)
+	let ended = passedAddress(f, name: "passed", r: regOf(0), offset: 1)
+	f.debug.push(DebugEntry.valueEnd(ended, block: 0, offset: 2))
+	let other = passedAddress(f, name: "passed", r: elsewhere, offset: 4)
+	let given = passedAddress(f, name: "passed", r: regOf(0), offset: 2)
+	f.debug.push(DebugEntry.awaited(given, block: 0, offset: 0))
+	bindPlaces(f)
+	expectPlace(f, binding: twice, slot: slot, what: "a parameter with two addresses of one slot")
+	expectPlace(f, binding: either, slot: noBinding, what: "a parameter with the addresses of two slots")
+	expectPlace(f, binding: ended, slot: noBinding, what: "a parameter whose value a pass ended")
+	expectPlace(f, binding: other, slot: noBinding, what: "a parameter at an address of no slot")
+	expectPlace(f, binding: given, slot: slot, what: "a parameter that awaits its value")
+	var names = SlotNames.create(0)
+	slotNames(f, names: names)
+	if names.get(slot) != variable then panic("the slot is entry {names.get(slot)}'s, not the variable's {variable}")
+end 'a parameter by reference that has one slot s address on every way names the slot after its variable'
+
+// GivenFunction is a function being built whose first block, entry, loads its parameter, given.
+type GivenFunction
+	export var p as ast.Project
+	export var b as BpFn
+	export var entry as BlockID
+	export var given as Reg
+
+	static function new() returns GivenFunction
+		var p = irProject()
+		var b = BpFn.new(p)
+		let entry = b.block()
+		let given = b.loadedParam(entry, param: 0)
+		return GivenFunction{p: p, b: b, entry: entry, given: given}
+	end 'new'
+
+	// returning ends the function with a return of result.
+	function returning(mutates self, result Reg) returns IrFunction
+		b.b.terminate(entry, t: newRet(result))
+		return b.b.finish()
+	end 'returning'
+end 'GivenFunction'
+
+// A box is read at the field after the field's address is gone, and the second name follows each definition of the first,
+// ending where that has its place elsewhere.
+test 'a parameter by reference passed a field s address has a second name past the box'
+	var made = GivenFunction.new()
+	let box = made.given
+	let inner = made.b.b.f.newReg(IrKind.kindScalar)
+	made.b.b.emit(made.entry, i: newFieldAddr(inner, obj: box, offset: 8))
+	let field = made.b.b.f.newReg(IrKind.kindScalar)
+	made.b.b.emit(made.entry, i: newFieldAddr(field, obj: inner, offset: 16))
+	var f = made.returning(box)
+	let nested = passedAddress(f, name: "nested", r: field, offset: 3)
+	let twice = passedAddress(f, name: "twice", r: inner, offset: 2)
+	holdIn(f, binding: twice, r: field, block: 0, offset: 3)
+	f.debug.push(DebugEntry.valueEnd(twice, block: 0, offset: 3))
+	let whole = passedAddress(f, name: "whole", r: box, offset: 1)
+	bindPlaces(f)
+	expectVerified("two names", p: made.p, f: f, optimized: true)
+	let named = f.debug.count()
+	expectSecondName(f, first: nested, offset: 24, want: "%{box}@3;")
+	expectSecondName(f, first: twice, offset: 8, want: "%{box}@2;end@3;end@3;")
+	for i in 0 upto named 'locals'
+		if f.debugAt(i).kind == DebugKind.debugLocal and f.debugAt(i).binding == whole then panic("a parameter passed the box has a second name")
+	end 'locals'
+	bindPlaces(f)
+	if f.debug.count() != named then panic("a parameter that has a second name is given another")
+end 'a parameter by reference passed a field s address has a second name past the box'
+
+// expectSecondName requires first to have one second name, offset bytes past what its definitions, want, give.
+function expectSecondName(f IrFunction, first Count, offset Count, want String)
+	var found = Option.none as Option with Count
+	for i in 0 upto f.debug.count() 'locals'
+		if f.debugAt(i).kind != DebugKind.debugLocal or f.debugAt(i).binding != first then continue 'locals'
+		if found.isSome() then panic("{f.debugAt(first).name} has two second names")
+		found = Option.some(i)
+	end 'locals'
+	if not found.isSome() then panic("{f.debugAt(first).name} has no second name")
+	let second = found.unwrap()
+	if not f.debugAt(second).byRef or f.debugAt(second).piece != offset then panic("the second name of {f.debugAt(first).name} is {f.debugAt(second).piece} bytes past its address, not {offset}")
+	var text = ""
+	for i in 0 upto f.debug.count() 'definitions'
+		let e = f.debugAt(i)
+		if e.anchored() and e.binding == second then text = "{text}{"%{e.reg}" if e.kind == DebugKind.debugValue else "end"}@{e.offset};"
+	end 'definitions'
+	if text != want then panic("the second name of {f.debugAt(first).name} is defined '{text}', not '{want}'")
+end 'expectSecondName'
+
+test 'an entry carried to another place still says that a binding awaits its value'
+	var f = constantsFunction([1, 1])
+	let x = declaredLocal(f, name: "x", slot: noBinding)
+	f.debug.push(DebugEntry.awaited(x, block: 1, offset: 0))
+	var anchors = PastAnchors.new()
+	anchors.begin(f)
+	anchors.carryWithTerm(f, past: 1, block: 0, offset: 1)
+	let carried = f.debugAt(table.predecessor(f.debug.count()))
+	if carried.block != 0 or not carried.awaiting then panic("the entry carried to b{carried.block} awaits a value: {carried.awaiting}")
+end 'an entry carried to another place still says that a binding awaits its value'

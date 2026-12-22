@@ -1,0 +1,251 @@
+// copiedIn adds to f the inline site of a copy of a callee, whose call is at the span around, and gives a span of its code.
+function copiedIn(mutates f ir.IrFunction, around ir.Word) returns ir.Word
+	f.inlineSites = table.successor(f.inlineSites)
+	f.debug.push(ir.DebugEntry.site(f.decl, call: around))
+	f.origins.push(ir.SpanOrigin.make(0 as diag.ModuleID, site: f.inlineSites))
+	return ir.spanAtOrigin(table.predecessor(f.origins.count()), offset: 0)
+end 'copiedIn'
+
+// runs gives span to the instruction of f at offset of block, whose code it is then.
+function runs(mutates f ir.IrFunction, span ir.Word, block Count, offset Count)
+	try f.spans.set(sum(f.blockAt(block).first, b: offset), value: span) otherwise panic("a span past the function's")
+end 'runs'
+
+// passedSlot adds to f a parameter by reference of the copy that span is code of, which was passed the address of slot, as
+// ir.bindPlaces leaves it: the copy starts before instruction offset of block.
+function passedSlot(mutates f ir.IrFunction, span ir.Word, slot Count, block Count, offset Count) returns Count
+	let binding = f.debug.count()
+	f.debug.push(ir.DebugEntry.local("passed", ty: ast.noType, param: ir.noBinding, slot: slot, byRef: false, body: ir.spanSite(f.origins, s: span)))
+	f.debug.push(ir.DebugEntry.value(binding, reg: ir.noReg, block: block, offset: offset))
+	return binding
+end 'passedSlot'
+
+function storeIn(mutates b ir.BpFn, blk ir.BlockID, slot Count, value ir.Word) returns ir.Reg
+	let stored = b.konst(blk, value: value)
+	b.b.emit(blk, i: ir.newStoreSlot(slot, src: stored, borrow: false))
+	return stored
+end 'storeIn'
+
+// SlotCase is a function being built that stores first in a new slot in its first block, entry.
+type SlotCase
+	export var p as ast.Project
+	export var b as ir.BpFn
+	export var entry as ir.BlockID
+	export var slot as Count
+	export var first as ir.Reg
+
+	static function new() returns SlotCase
+		var p = ir.irProject()
+		var b = keptBp(p)
+		let entry = b.block()
+		let slot = b.b.f.newSlot(ir.IrKind.kindScalar)
+		let first = storeIn(b, blk: entry, slot: slot, value: 1)
+		return SlotCase{p: p, b: b, entry: entry, slot: slot, first: first}
+	end 'new'
+
+	// split ends the entry in a branch to two new blocks.
+	function split(mutates self) returns (ir.BlockID, ir.BlockID)
+		let left = b.block()
+		let right = b.block()
+		b.b.terminate(entry, t: ir.newBranch(first, ifTrue: left, ifFalse: right))
+		return (left, right)
+	end 'split'
+
+	function store(mutates self, blk ir.BlockID, value ir.Word) returns ir.Reg
+		return storeIn(b, blk: blk, slot: slot, value: value)
+	end 'store'
+
+	function read(mutates self, blk ir.BlockID) returns ir.Reg
+		let loaded = b.b.f.newReg(ir.IrKind.kindScalar)
+		b.b.emit(blk, i: ir.newLoadSlot(loaded, slot: slot))
+		return loaded
+	end 'read'
+end 'SlotCase'
+
+typealias CodePlace = (Count, Count)
+
+typealias CodePlaces = Array with CodePlace
+
+// CopyNames are the names of a slot of f: the caller's variable, and the parameter of a copy whose code is what the function
+// runs at each block and offset of code, which starts before instruction offset of block.
+type CopyNames
+	export var variable as Count
+	export var passed as Count
+
+	static function make(mutates f ir.IrFunction, slot Count, code CodePlaces, block Count, offset Count) returns CopyNames
+		let variable = ir.declaredLocal(f, name: "variable", slot: slot)
+		let copied = copiedIn(f, around: ir.noSpan)
+		for (at, place) in code 'code'
+			runs(f, span: copied, block: at, offset: place)
+		end 'code'
+		return CopyNames{variable: variable, passed: passedSlot(f, span: copied, slot: slot, block: block, offset: offset)}
+	end 'make'
+end 'CopyNames'
+
+function inSsa(p ast.Project, mutates f ir.IrFunction, label String)
+	var ssa = Ssa.new()
+	ssa.construct(f)
+	splitVerify(p, f: f, label: label)
+end 'inSsa'
+
+// namedInSsa puts f, which made built, in SSA form with names of its slot whose copy starts before instruction offset of the
+// entry block.
+function namedInSsa(made SlotCase, mutates f ir.IrFunction, code CodePlaces, offset Count, label String) returns CopyNames
+	let names = CopyNames.make(f, slot: made.slot, code: code, block: 0, offset: offset)
+	inSsa(made.p, f: f, label: label)
+	return names
+end 'namedInSsa'
+
+// expectPassed requires what each of the blocks of f says of the copy's parameter to be want.
+function expectPassed(f ir.IrFunction, names CopyNames, blocks Array with Count, want String)
+	for block in blocks 'blocks'
+		expectEntries(f, binding: names.passed, block: block, want: want, label: "the parameter")
+	end 'blocks'
+end 'expectPassed'
+
+// The caller's variable is defined at each store, the copy's parameter only where the copy's code meets another value.
+test 'a parameter that names a slot of the caller has its values where code of its copy runs'
+	var made = SlotCase.new()
+	let second = made.store(made.entry, value: 2)
+	_ = made.b.konst(made.entry, value: 3)
+	let last = made.store(made.entry, value: 4)
+	var f = finishReturning(made.b, block: made.entry, value: last)
+	let names = namedInSsa(made, f: f, code: [(0, 2), (0, 3), (0, 4)], offset: 2, label: "one copy")
+	expectEntries(f, binding: names.variable, block: 0, want: "%{made.first}@1;%{second}@2;%{last}@4;", label: "the variable")
+	expectEntries(f, binding: names.passed, block: 0, want: "%{made.first}@1;%{second}@2;", label: "the parameter")
+end 'a parameter that names a slot of the caller has its values where code of its copy runs'
+
+// A copy and one within it, called from its code, run on both sides of a branch whose left side alone stores to the slot:
+// the parameter has the left side's value in the inner copy's code too, the right side's code meets the one it had, and
+// where the sides meet it has the parameter that the join takes for the slot, or none that is known where nothing reads the
+// slot from there. That holds as well for a parameter whose own definition a pass lost.
+function namedPastBranch(reads bool, lost bool)
+	let label = "a join that reads the slot: {reads}, a definition lost: {lost}"
+	var made = SlotCase.new()
+	let (left, right) = made.split()
+	let join = made.b.block()
+	let second = made.store(left, value: 2)
+	for side in [left, right] 'sides'
+		_ = made.b.konst(side, value: 3)
+		made.b.b.terminate(side, t: ir.newJump(join))
+	end 'sides'
+	var result = made.b.konst(join, value: 5)
+	if reads then result = made.read(join)
+	var f = finishReturning(made.b, block: join, value: result)
+	_ = ir.declaredLocal(f, name: "variable", slot: made.slot)
+	let outer = copiedIn(f, around: ir.noSpan)
+	let inner = copiedIn(f, around: outer)
+	runs(f, span: inner, block: 1, offset: 2)
+	runs(f, span: outer, block: 2, offset: 0)
+	runs(f, span: outer, block: 3, offset: 0)
+	let passed = passedSlot(f, span: outer, slot: made.slot, block: ir.noAnchor if lost else 0, offset: 2)
+	inSsa(made.p, f: f, label: label)
+	// The definition of a copy that starts at the end of the entry block names the value there.
+	expectEntries(f, binding: passed, block: 0, want: "" if lost else "%{made.first}@1;", label: label)
+	expectEntries(f, binding: passed, block: 1, want: "%{second}@1;", label: label)
+	expectEntries(f, binding: passed, block: 2, want: "%{made.first}@0;" if lost else "", label: label)
+	expectEntries(f, binding: passed, block: 3, want: "%{f.blockParam(3, i: 0)}@0;" if reads else "end@0;", label: label)
+end 'namedPastBranch'
+
+test 'a parameter that names a slot has the value of its own path past a branch, and none unknown where paths meet'
+	namedPastBranch(false, lost: false)
+	namedPastBranch(true, lost: false)
+	namedPastBranch(false, lost: true)
+end 'a parameter that names a slot has the value of its own path past a branch, and none unknown where paths meet'
+
+test 'a parameter that names a slot has the value that each side of a branch stores, one or not'
+	var made = SlotCase.new()
+	let same = made.b.konst(made.entry, value: 2)
+	let (left, right) = made.split()
+	for side in [left, right] 'stores'
+		made.b.b.emit(side, i: ir.newStoreSlot(made.slot, src: same, borrow: false))
+		let result = made.b.konst(side, value: 3)
+		made.b.b.terminate(side, t: ir.newRet(result))
+	end 'stores'
+	var f = finishKept(made.b)
+	let names = namedInSsa(made, f: f, code: [(1, 1), (2, 1)], offset: 3, label: "sides")
+	expectPassed(f, names: names, blocks: [1, 2], want: "%{same}@0;")
+end 'a parameter that names a slot has the value that each side of a branch stores, one or not'
+
+// One of two ways to a join stores to the slot, twice over: the way from the entry to the second join last says that the
+// first left no value known, where the way that stores says the one it stored since.
+test 'a parameter that names a slot ends at each join that values of the slot meet at'
+	var made = SlotCase.new()
+	var from = made.entry
+	var code = CodePlaces.create(0)
+	var joins = Array.create(0) as Array with Count
+	for _ in 0 upto 2 as Count 'meetings'
+		let stores = made.b.block()
+		let join = made.b.block()
+		made.b.b.terminate(from, t: ir.newBranch(made.first, ifTrue: stores, ifFalse: join))
+		_ = made.store(stores, value: 2)
+		_ = made.b.konst(stores, value: 3)
+		made.b.b.terminate(stores, t: ir.newJump(join))
+		_ = made.b.konst(join, value: 4)
+		code.push((ir.blockIndex(stores), 2))
+		code.push((ir.blockIndex(join), 0))
+		joins.push(ir.blockIndex(join))
+		from = join
+	end 'meetings'
+	var f = finishReturning(made.b, block: from, value: made.first)
+	let names = namedInSsa(made, f: f, code: code, offset: 2, label: "two joins")
+	expectPassed(f, names: names, blocks: joins, want: "end@0;")
+end 'a parameter that names a slot ends at each join that values of the slot meet at'
+
+// A slot whose address is made its loads and stores leaves a constant where the address was, which no definition may name:
+// a parameter that has the slot's address alone is a name of the slot, and one whose value a pass ended elsewhere, where
+// its place may have been another, has none.
+test 'a parameter by reference names the slot whose address goes, or ends where it may be elsewhere too'
+	var made = SlotCase.new()
+	let address = made.b.b.f.newReg(ir.IrKind.kindScalar)
+	made.b.b.emit(made.entry, i: ir.newSlotAddr(address, slot: made.slot))
+	let loaded = made.b.b.f.newReg(ir.IrKind.kindScalar)
+	made.b.b.emit(made.entry, i: ir.newLoadAt(loaded, addr: address, filled: false))
+	var f = finishReturning(made.b, block: made.entry, value: loaded)
+	_ = ir.declaredLocal(f, name: "variable", slot: made.slot)
+	let named = ir.passedAddress(f, name: "named", r: address, offset: 3)
+	let ended = ir.passedAddress(f, name: "ended", r: address, offset: 3)
+	f.debug.push(ir.DebugEntry.valueEnd(ended, block: 0, offset: 4))
+	var addrs = SlotAddrs.new()
+	if not addrs.promote(f) then panic("the slot's address stays")
+	inSsa(made.p, f: f, label: "slot")
+	expectEntries(f, binding: named, block: 0, want: "%{made.first}@2;", label: "one that has the address alone")
+	expectEntries(f, binding: ended, block: 0, want: "end@2;end@2;", label: "one that ends elsewhere")
+end 'a parameter by reference names the slot whose address goes, or ends where it may be elsewhere too'
+
+// A box is made slots though a move reads the address of one of its fields. The words of its String are one slot, so the
+// address of the second is no slot's.
+test 'a parameter by reference names the slot that a field of a box becomes, or ends where none does'
+	var p = ir.irProject()
+	var b = keptBp(p)
+	let made = NamedBox.filled(p, b: b, number: 7)
+	let text = emitFieldAddr(b, blk: ir.blockOf(0), obj: made.box, offset: 0)
+	let bits = emitFieldAddr(b, blk: ir.blockOf(0), obj: made.box, offset: 8)
+	let moved = b.b.f.newReg(ir.IrKind.kindString)
+	b.b.emit(ir.blockOf(0), i: ir.newMoveAt(moved, addr: text))
+	var f = finishReturning(b, block: ir.blockOf(0), value: made.count)
+	let before = f.instrs.count() - 1
+	let named = ir.passedAddress(f, name: "named", r: text, offset: before)
+	let unheld = ir.passedAddress(f, name: "unheld", r: bits, offset: before)
+	let count = ir.passedField(f, first: named, offset: 16, r: made.box, before: before)
+	let beside = ir.passedField(f, first: named, offset: 8, r: made.box, before: before)
+	runSplitAndVerify(f, p: p, isBox: true, label: "box")
+	expectSaid(f, binding: named, want: "%{made.text}", label: "the String's address")
+	expectSaid(f, binding: unheld, want: "end", label: "the address of its second word")
+	expectSaid(f, binding: count, want: "%{made.count}", label: "a place in the box")
+	expectSaid(f, binding: beside, want: "end", label: "a place in the box that is no field's start")
+end 'a parameter by reference names the slot that a field of a box becomes, or ends where none does'
+
+test 'a parameter by reference names the slot that a word of a frame area becomes, or ends where none does'
+	var p = ir.irProject()
+	var b = keptBp(p)
+	let entry = b.block()
+	let area = frameAreaIn(b, blk: entry, boxes: 1)
+	let stored = storeFieldWord(b, blk: entry, obj: area, offset: 0, value: 7)
+	var f = finishReturning(b, block: entry, value: stored)
+	let first = ir.passedAddress(f, name: "passed", r: area, offset: 3)
+	let second = ir.passedField(f, first: first, offset: 8, r: area, before: 3)
+	runSplitAndVerify(f, p: p, isBox: false, label: "area")
+	expectSaid(f, binding: first, want: "%{stored}", label: "the first word")
+	expectSaid(f, binding: second, want: "end", label: "a word that nothing reads or writes")
+end 'a parameter by reference names the slot that a word of a frame area becomes, or ends where none does'

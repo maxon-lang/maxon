@@ -3403,15 +3403,28 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   `debugValue` with `debugEnd` and piece `debugValue` entries carrying a transient `slot`, emits piece updates on field
   stores, moves and drops, and leaves SSA construction what holds each class where a block starts (`SplitJoins`). In the SSA
   construction that follows (`maxon-bin/opt/ssa.maxon`), `Ssa.slotValues` resolves each transient `slot`,
-  and each definition of a variable declared with no value, directly from `cur` without calling `valueOf` (so debug info mints
+  and each definition that names no register of its own (a call that takes the variable by `sets`), directly from `cur` without calling `valueOf` (so debug info mints
   no instructions or registers, turning empty slots into `debugEnd`), and `Ssa.nameValues` defines on each block
   parameter it places the pieces that hold its part there. `ir.carryLocals` copies
-  `DebugEntry.piece` into inlined copies, and `--verify-ir` checks piece alignment and that no `debugValue` leaves optimization
-  with a transient `slot`. A register of a value that a
+  `DebugEntry.piece` into inlined copies, and `--verify-ir` checks piece alignment, that no `debugValue` leaves optimization
+  with a transient `slot`, and that none gives a parameter by reference a constant for the address of its place. A register of a value that a
   pass removes names nothing, but for one made from constants alone: a pass that takes such an instruction out of the blocks
   keeps it where a definition names its register, or names a tagged word made of it (`ir.keepConstants`, in
   `IrFunction.removedConstants`, which inlining carries with the callee's locals). In an inlined copy each of the callee's parameters holds the argument the call passes
-  for it, whether the callee reads it or not. Selection makes the registers the virtual registers (a String's two, a parameter's the copy
+  for it, whether the callee reads it or not. A `mutates` or `sets` parameter of a copy is passed an address, and names what is
+  there before a pass takes the place out of memory and the address with it. Where the address is a slot's, the parameter becomes
+  another name of the slot (`ir.bindPlaces`, as the copy is spliced in; `ir.nameSlots`), by value, as the caller's variable
+  names it. SSA construction defines the variable at each store, and each other name of the slot (`Namesakes`,
+  `opt/namesakes.maxon`) only before code of the copy that declares it, where the slot holds another value than the name was
+  last given; past a join that different values of the slot meet at and nothing reads it from, where no block parameter is
+  placed, the slot's value is not known (`Ssa.staleJoins`). Where the address is a field's, the parameter gets a second name
+  that says how far past the address of the box the place is (`ir.nameHolders`), which holds on when the field's address is
+  gone, and `BoxSlots` and `FrameAreas` make it a name of the slot that the field becomes. A `sets` parameter at the entry of
+  its function, and a variable declared with no value, hold no value until something gives them one, whatever is in the place
+  (`DebugEntry.awaiting`): each store through the parameter, and each call that takes the parameter or the variable by `sets`,
+  defines it from there on, and a copy gives its `sets` parameters no value at its entry. Where paths meet, such a name has a
+  value only where every path gave it one, for a slot in registers too, whose block parameter then may stand for no value of
+  the source (`Unassigned`, `opt/unassigned.maxon`). Selection makes the registers the virtual registers (a String's two, a parameter's the copy
   its prologue takes or its place on the stack), and the dead code removal follows the copies it propagates.
 - **Locals** (`maxon-bin/backend/locals.maxon`) are read after allocation from what it decided, and change nothing of it.
   A local holds a value only where one of its definitions reaches: a definition (its declaration, an assignment, a
@@ -3520,7 +3533,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   its elements' stride in its buffer (`ir.holdingBytes` of how the buffer holds an element: a word, a String's two words, the
   words of a record held in place, one byte for a packed byte or small enum). A local is `indirect` when `ir.holding` says a
   variable of its type holds an address, and `byRef` (minimaxon's flag) when it is a parameter taken by `mutates` or `sets`,
-  whose location holds the address of the caller's place that holds the value.
+  whose location holds the address of the caller's place that holds the value, or of the box that the place is a piece offset past.
 - **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`), format version 16: a 160-byte header (the target, the
   build id, the root as an absolute path whatever its spelling on the command line, the image base, the compiler), the files (each named by `mxdbg.MxdbgSourcePlaces.recordedName` and read back by its
   `sourcePath`, one pair over `mxdbg.rootDirectory`: a file of a tier of the library by the tier's directory and its path below it,
@@ -3536,7 +3549,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   displacement from the frame pointer, `indirect` for the address of a box, a constant by its value or, with the flag
   `constantWords` (8, minimaxon's), by the offset of its two constant words, a constant address by its offset in the constant
   data, a tagged word's key added, and `MxdbgWholeLocal` for a whole local or the 8-byte-aligned byte offset of one 64-bit word of a split aggregate—including a
-  split String field's two words at `off` and `off + 8`, with none of `indirect`, `secondWord` or `byRef` set), the inline
+  split String field's two words at `off` and `off + 8`, with none of `indirect`, `secondWord` or `byRef` set; with `byRef`, how far the place is past the address in the register or the slot), the inline
   sites and the disjoint code ranges under each, the constant words (4 bytes each and little-endian: the constant data, which
   holds each word past its record's figure and what each constant address names, laid out as the executable's data would
   hold it, with each address in it a constant address), the coverage points of a `--coverage` build (one 36-byte record each, in the order
@@ -3773,7 +3786,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     bytes; a record's box, or its words held in place, with its fields as children, an enum's case, a union's case with its
     payload (the values of a case that holds several as the fields of one child, each under its name), an array's count
     with its first 32 elements each at the array's stride, a double from its bits; a `byRef` parameter from the address its
-    location holds. A program's bytes need not be UTF-8: in a String's text, a line of its output and a line of its debug
+    location holds, or as far past it as its record says. A program's bytes need not be UTF-8: in a String's text, a line of its output and a line of its debug
     stream, a byte that starts no well-formed sequence is U+FFFD. Values are opened 8
     deep (`mostDepth`, as Delve's `MaxVariableRecurse` bounds a load): a value 8 values below the one asked for that has
     parts (a record with fields, a union's case with a payload, an array with elements) is `unavailable` (`too-deep`) and
@@ -3790,8 +3803,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   Linux host run it. The gate's
   `debug info` step builds programs on the four native targets with and without the flag, compares the executables, verifies the
   spans of `maxon-bin` and those programs, walks the sidecar of `maxon-bin`, holds every parameter word of `maxon-bin`, and
-  on each target of the params program (`tests/check/debug-info-params.maxon`), to a record where a breakpoint on its
-  function stops, holds the dump of a program's locals to a register, a frame
+  on each target of the params program (`tests/check/debug-info-params.maxon`), to a register or a slot where a breakpoint on its
+  function stops, but for a `sets` parameter, which nothing holds there, holds the dump of a program's locals to a register, a frame
   slot, a String's second word and a record's fields on each target, holds the dump of that program on each target to where
   its sessions stop (a breakpoint on a function inside it on its first statement's line, and a local held where control
   enters the line its session breaks on and prints it; each line found in the program's source by its statement), on a host the
@@ -3802,7 +3815,11 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   has one value of each way `ir.holding` keeps a value in each holder: its dump on each target holds the in-place marks, the
   offsets and the strides the table gives, and on such a host the debugger reads back what a local, a field (two levels
   deep), an array's element (a record held in place, a word, a String, a box, a packed enum), a union's payload, and a
-  parameter taken by value, `mutates`, `sets` and `consumes` and a result hold. The values are asserted, so a change of how a
+  parameter taken by value, `mutates`, `sets` and `consumes` and a result hold. There a session of the params program also
+  reads the `mutates` and `sets` parameters of functions copied into their caller, before and after a store through each: a
+  number, an enum, a `bool`, a String, a record, one passed on to a copy in a copy, one that two values meet in, one that a loop
+  carries, on two passes, and a field of a box; it reads that the `sets` parameter of a function that is no copy, and the variable
+  passed for it, have no value before the store; and no parameter by reference of that program on any target, or of `maxon-bin`, is at a constant address. The values are asserted, so a change of how a
   holder keeps a value that the debug info does not follow fails the step. There it also reads back, in the constants program
   (`tests/check/debug-info-constants.maxon`), the constants that are known addresses and, on each pass of a loop, its own
   values. The sidecar of a target the host does not run is held by the dump alone. The
@@ -3810,8 +3827,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   caller are described at each copy, each naming the inline site whose body declares it (`ir.carryLocals`), so a stop
   in a copy reads the callee's and the frame of the function it was copied into reads that one's. A record whose box `BoxSlots`
   made a slot per field, or a frame area `FrameAreas` made a slot per word, is described by its per-word piece records
-  (`SplitDebug`) and reconstructed by the debugger as a `SplitBox`. A `byRef` parameter whose `addr` `SlotAddrs` folded away
-  after copying a `mutates` helper has no memory location once the caller's slot moves into registers.
+  (`SplitDebug`) and reconstructed by the debugger as a `SplitBox`. A `mutates` or `sets` parameter of a copy is described by value
+  where the caller's variable is in registers or a slot of the frame, and by reference where its place is in a box. Over code of the copy
+  where nothing holds the value it reads `not-live-here`, as any other local of a copy, and `optimized-out` where nothing holds it anywhere.
 
 ## Coverage
 

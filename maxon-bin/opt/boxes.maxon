@@ -66,6 +66,7 @@ type BoxSlots
 		for i in 0 upto partBox.count() 'slots'
 			if not (try kept.get(partBox.get(i)) otherwise panic("kept: index out of range")) then try partSlot.set(i, value: f.newSlot(try partKind.get(i) otherwise panic("partKind: index out of range"))) otherwise panic("partSlot: index out of range")
 		end 'slots'
+		if f.keepsSpans then ir.nameSlots(f, ends: true, slotOf: function(r ir.Reg, offset Count) gives self.debugSlot(r, offset: offset))
 		editor.begin(f)
 		for k in 0 upto f.instrs.count() 'rewrite'
 			let x = f.instrAt(k).clone()
@@ -89,10 +90,7 @@ type BoxSlots
 			end 'drop' else if x.op == ir.Opcode.opFieldAddr 'address'
 				if self.addressPromoted(x.dst) then _ = exchange(f.instrAt(k), value: ir.newConst(x.dst, value: 0))
 			end 'address' else if ir.movedOutOf(x) != ir.noReg 'moved'
-				let addr = ir.regIndex(ir.movedOutOf(x))
-				if self.addressPromoted(ir.movedOutOf(x)) 'promoted'
-					_ = exchange(f.instrAt(k), value: ir.newMoveSlot(x.dst, slot: try partSlot.get(self.partOf(table.predecessor(try addrBox.get(addr) otherwise panic("addrBox: index out of range")), offset: try addrOffset.get(addr) otherwise panic("addrOffset: index out of range"))) otherwise panic("partSlot: index out of range")))
-				end 'promoted'
+				if self.addressPromoted(ir.movedOutOf(x)) then _ = exchange(f.instrAt(k), value: ir.newMoveSlot(x.dst, slot: table.itemAt(partSlot, at: self.partMovedOutOf(ir.movedOutOf(x)).unwrap())))
 			end 'moved'
 		end 'rewrite'
 		editor.finish(f)
@@ -285,6 +283,25 @@ type BoxSlots
 		return box != noBox and not (try kept.get(box - 1) otherwise panic("kept: index out of range"))
 	end 'addressPromoted'
 
+	// debugSlot is the slot of the promoted field that is offset past r, the address of a field or of its box, as ir.nameSlots
+	// takes it: no slot is a field that nothing reads or writes.
+	function debugSlot(r ir.Reg, offset Count) returns Count
+		let field = self.addressPromoted(r)
+		if not field and not self.promoted(r) then return ir.notInSlot
+		let at = ir.regIndex(r)
+		let box = table.predecessor(table.itemAt(addrBox, at: at) if field else table.itemAt(boxOfReg, at: at))
+		return match self.recordedPart(box, offset: sum(offset, b: table.itemAt(addrOffset, at: at) if field else 0)) 'part'
+			some(i) gives table.itemAt(partSlot, at: i)
+			none gives ir.noBinding
+		end 'part'
+	end 'debugSlot'
+
+	// partMovedOutOf is the field, of those recorded, that addr is the address of.
+	function partMovedOutOf(addr ir.Reg) returns Option with Count
+		let r = ir.regIndex(addr)
+		return self.recordedPart(table.predecessor(table.itemAt(addrBox, at: r)), offset: table.itemAt(addrOffset, at: r))
+	end 'partMovedOutOf'
+
 	// partAt is the field of the box obj at offset bytes into it.
 	function partAt(obj ir.Reg, offset Count) returns Count
 		let x = try (try boxOfReg.get(ir.regIndex(obj)) otherwise panic("boxOfReg: index out of range")) - 1 otherwise panic("opt: a field of what is no box")
@@ -295,6 +312,10 @@ type BoxSlots
 	function partOf(x Count, offset Count) returns Count
 		return partByPlace.expect(table.pairKey(x, value: offset), what: "field of a box")
 	end 'partOf'
+
+	function recordedPart(x Count, offset Count) returns Option with Count
+		return partByPlace.copied(table.pairKey(x, value: offset))
+	end 'recordedPart'
 
 	// dropFields puts in place of the drop k of the box obj, of the type ty, the drop of each of its fields that holds
 	// something to drop.

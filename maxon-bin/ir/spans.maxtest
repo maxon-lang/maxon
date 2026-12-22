@@ -132,3 +132,40 @@ test 'carryLocals preserves piece and remaps body depth reg slot and block'
 	if not carriedEnd.endsScopeOf(carriedLocal) then panic("a carried end of scopes does not end the local of its body")
 	if carriedEnd.endsScopeOf(caller.debugAt(0)) then panic("a carried end of scopes ends a local of the caller")
 end 'carryLocals preserves piece and remaps body depth reg slot and block'
+
+test 'carryLocals gives the second name of a parameter by reference the copy s first one'
+	var caller = keptFunction(1)
+	_ = declaredLocal(caller, name: "own", slot: noBinding)
+	var callee = keptFunction(2)
+	let calleeFirst = passedAddress(callee, name: "passed", r: noReg, offset: 0)
+	_ = passedField(callee, first: calleeFirst, offset: wordBytes, r: noReg, before: 0)
+	let rel = Relocation.make(RegList.create(0), blocks: BlockIDList.create(0), args: 0, cases: 0, slots: 0, bodies: 0, frameBoxes: 0, strings: 0, types: 0, callees: 0, datums: Array.create(0), tables: Array.create(0))
+	let first = caller.debug.count()
+	var places = AnchorMoves.new()
+	carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: RegList.create(0), places: places)
+	let second = caller.debugAt(table.successor(first))
+	if second.binding != first or second.piece != wordBytes or not second.byRef then panic("the second name is of entry {second.binding}, {second.piece} bytes past, not of {first}")
+end 'carryLocals gives the second name of a parameter by reference the copy s first one'
+
+// A parameter that the callee takes by sets has no value at the copy's entry, where the caller's place holds what was there.
+test 'carryLocals gives a parameter the argument at the copy s entry, but for one that awaits its value'
+	var callee = keptFunction(2)
+	callee.blocks.push(Block.make(0, endAt: 0, params: 0, paramCount: 0, term: newRet(noReg)))
+	for name in ["changed", "given"] 'params'
+		var local = DebugEntry.local(name.clone(), ty: ast.noType, param: callee.debug.count(), slot: noBinding, byRef: true, body: ownBody)
+		callee.debug.push(local)
+	end 'params'
+	callee.debug.push(DebugEntry.awaited(1, block: 0, offset: 0))
+	var caller = keptFunction(1)
+	let rel = Relocation.make(RegList.create(0), blocks: BlockIDList from [blockOf(0)], args: 0, cases: 0, slots: 0, bodies: 0, frameBoxes: 0, strings: 0, types: 0, callees: 0, datums: Array.create(0), tables: Array.create(0))
+	var places = AnchorMoves.new()
+	places.begin(callee)
+	places.close(0, block: 0, to: 0)
+	carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: regs2(regOf(4), b: regOf(5)), places: places)
+	var text = ""
+	for i in 0 upto caller.debug.count() 'entries'
+		let e = caller.debugAt(i)
+		if e.anchored() then text = "{text}{caller.debugAt(e.binding).name} {"awaits" if e.awaiting else "%{e.reg}"};"
+	end 'entries'
+	if text != "given awaits;changed %4;" then panic("the copy's entry says '{text}'")
+end 'carryLocals gives a parameter the argument at the copy s entry, but for one that awaits its value'

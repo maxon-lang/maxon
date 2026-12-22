@@ -138,7 +138,9 @@ function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		if loc.name == "_" or loc.isLazy then continue 'each'
 		let ty = applyType(l, p: p, ms: ms, t: loc.ty)
 		if loc.isParam 'param'
+			let binding = l.b.f.debug.count()
 			l.b.f.debug.push(DebugEntry.local(loc.name.clone(), ty: ty, param: loc.paramIndex, slot: noBinding, byRef: isByRef(loc), body: ownBody))
+			if initialises(loc) then l.b.f.debug.push(DebugEntry.awaited(binding, block: 0, offset: 0))
 		end 'param' else if loc.slot != ast.noSlot 'slotted'
 			l.b.f.debug.push(DebugEntry.local(loc.name.clone(), ty: ty, param: noBinding, slot: slotOf(loc), byRef: false, body: ownBody))
 		end 'slotted'
@@ -536,7 +538,7 @@ function visitLetStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		let v = lowerExpr(l, p: p, ms: ms, e: init)
 		emit(l, i: newStoreSlot(slotOf(sym), src: v, borrow: false))
 	end 'init' else 'declared'
-		defineDeclared(l, slot: slotOf(sym))
+		awaitSlot(l, slot: slotOf(sym))
 	end 'declared'
 	ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
 end 'visitLetStmt'
@@ -756,6 +758,7 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 			if isByRef(loc) and isVectorKind(regKind(l, v: v)) 'vector'
 				let addr = refAddress(l, p: p, ms: ms, loc: loc)
 				emit(l, i: newVecStore(addr, src: v))
+				defineParam(l, loc: loc, addr: addr)
 			end 'vector' else if isByRef(loc) 'byRef'
 				let addr = refAddress(l, p: p, ms: ms, loc: loc)
 				match held(l, p: p, ms: ms, t: loc.ty) 'holding'
@@ -767,6 +770,7 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 					heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
 					heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
 				end 'holding'
+				defineParam(l, loc: loc, addr: addr)
 			end 'byRef' else 'slot'
 				if owning(kindOf(l, p: p, ms: ms, t: loc.ty)) 'managed'
 					let ty = dropType(l, p: p, ms: ms, t: loc.ty)

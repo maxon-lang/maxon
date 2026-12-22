@@ -339,13 +339,53 @@ function declareLocal(mutates l Lowerer, slot Count, in DeclaredIn)
 	l.scopeAt(scope).declared = table.successor(l.scopeAt(scope).declared)
 end 'declareLocal'
 
-// defineDeclared defines, for the debug info, the local that slot holds where it is declared with no value of its own: its
-// slot holds the declared initial value there, which a write through its address may change.
-function defineDeclared(mutates l Lowerer, slot Count)
+// awaitSlot says, for the debug info, that the local that slot holds has no value from here until something gives it one.
+function awaitSlot(mutates l Lowerer, slot Count)
 	let binding = slotBinding(l, slot: slot)
 	if binding == noBinding then return
-	l.b.f.debug.push(DebugEntry.value(binding, reg: noReg, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
-end 'defineDeclared'
+	l.b.f.debug.push(DebugEntry.awaited(binding, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
+end 'awaitSlot'
+
+// defineParam defines, for the debug info, the sets parameter loc, whose place is at addr, where a store or a call has just
+// given the place a value.
+function defineParam(mutates l Lowerer, loc ast.LocalEntry, addr Reg)
+	if not l.b.keepsSpans or not initialises(loc) then return
+	for i in 0 upto l.b.f.debug.count() 'params'
+		if l.b.f.debugAt(i).kind != DebugKind.debugLocal or l.b.f.debugAt(i).param != loc.paramIndex then continue 'params'
+		holdIn(l.b.f, binding: i, r: addr, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur))
+		return
+	end 'params'
+end 'defineParam'
+
+// setArgument is the local that the argument e of a sets parameter names, which is always one (E3904).
+function setArgument(p ast.Project, module diag.ModuleID, fnModule diag.ModuleID, e ast.NodeID) returns borrowed ast.LocalEntry
+	return localEntry(p, module: fnModule, id: nameInfoAt(p, module: module, node: e).local)
+end 'setArgument'
+
+// awaitArgument is awaitSlot for the argument e of a sets parameter where it is a local of the function's own.
+function awaitArgument(mutates l Lowerer, p ast.Project, e ast.NodeID)
+	let loc = setArgument(p, module: l.module, fnModule: l.fnModule, e: e)
+	if not isByRef(loc) then awaitSlot(l, slot: slotOf(loc))
+end 'awaitArgument'
+
+// defineSetArguments defines, for the debug info, each local that the call c, which has just been emitted, gave its value: its
+// arguments, already lowered, are the last of l.args.
+function defineSetArguments(mutates l Lowerer, p ast.Project, c CallSite)
+	if not l.b.keepsSpans then return
+	let count = c.ordered.count()
+	let first = try l.args.count() - count otherwise panic("ir: a call with fewer arguments lowered than it is given")
+	for i in 0 upto count 'arguments'
+		if c.info.paramSpecAt(i).conv != ast.Convention.convSets then continue 'arguments'
+		let loc = setArgument(p, module: l.module, fnModule: l.fnModule, e: c.orderedAt(i))
+		if isByRef(loc) 'parameter'
+			let addr = try l.args.get(first + i) otherwise panic("ir: an argument past those lowered")
+			defineParam(l, loc: loc, addr: addr)
+			continue 'arguments'
+		end 'parameter'
+		let binding = slotBinding(l, slot: slotOf(loc))
+		if binding != noBinding then l.b.f.debug.push(DebugEntry.value(binding, reg: noReg, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
+	end 'arguments'
+end 'defineSetArguments'
 
 // slotBinding is the binding of the debug info that slot holds, or noBinding where the function keeps no spans or the slot
 // holds none.
