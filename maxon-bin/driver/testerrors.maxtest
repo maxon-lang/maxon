@@ -1,0 +1,38 @@
+// Who owns the error that ends a test, which the test reports and nobody receives, in the IR of a test as lowered.
+
+// failingTestsSource holds a test for each form that an error is thrown in: a number, a box of its own, a tagged word, and the
+// box around a union held as its payload's word or String, whose case without a payload is a constant.
+let failingTestsSource = "typealias Names = Array with String\n\nenum Numbered implements Error\n\tfirst\n\tsecond\nend 'Numbered'\n\nunion Boxed implements Error\n\tplain\n\theld(text String, at Count)\nend 'Boxed'\n\nunion Tagged implements Error\n\tnames(held Names)\n\tothers(held Names)\n\tplain\nend 'Tagged'\n\nunion Wrapped implements Error\n\tplain\n\theld(names Names)\nend 'Wrapped'\n\nunion Worded implements Error\n\tplain\n\theld(text String)\nend 'Worded'\n\nfunction numbered(n Count) throws Numbered\n\tif n > 0 then throw Numbered.second\nend 'numbered'\n\nfunction boxed(n Count) throws Boxed\n\tif n > 0 then throw Boxed.held(\"\{n\}\", at: n)\nend 'boxed'\n\nfunction tagged(n Count) throws Tagged\n\tif n > 0 then throw Tagged.others([\"\{n\}\"])\nend 'tagged'\n\nfunction wrapped(n Count) throws Wrapped\n\tif n > 0 then throw Wrapped.held([\"\{n\}\"])\nend 'wrapped'\n\nfunction worded(n Count) throws Worded\n\tif n > 0 then throw Worded.held(\"\{n\}\")\nend 'worded'\n\ntest 'numbered'\n\tnumbered(1)\nend 'numbered'\n\ntest 'boxed'\n\tboxed(1)\nend 'boxed'\n\ntest 'tagged'\n\ttagged(1)\nend 'tagged'\n\ntest 'wrapped'\n\twrapped(1)\nend 'wrapped'\n\ntest 'worded'\n\tworded(1)\nend 'worded'\n\ntest 'an await'\n\tlet later = async worded(1)\n\tawait later\nend 'an await'\n\ntest 'a throw'\n\tthrow Boxed.held(\"a\", at: 1)\nend 'a throw'\n"
+
+let failingTestsCount = 7 as Count
+
+test 'a test owns the error that its body fails with, and drops it'
+	var made = TestDirectory.make("testerrors", of: "forms")
+	let main = FilePath.joinedSpelling(made.path, name: "main.maxon")
+	let tests = FilePath.joinedSpelling(made.path, name: "failing.maxtest")
+	try File.writeText(FilePath.init(main), content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n") otherwise panic("testerrors: {main} cannot be written")
+	try File.writeText(FilePath.init(tests), content: failingTestsSource) otherwise panic("testerrors: {tests} cannot be written")
+	var options = made.process.options(project.findHome())
+	options.runsTests = true
+	var errs = diag.ErrorList.create(0)
+	var p = projectFor(options)
+	var walk = project.Walk.new()
+	let memory = project.discoverProjectInto(p, rootPath: tests, testsRoot: Option.some(made.path.clone()), files: project.SourceFiles.disk(), walk: walk, errs: errs)
+	if not memory.isSome() then panic("testerrors: {tests} was not found")
+	var run = stagesOfEvery(p, from: Stage.parse, memory: memory.unwrap(), goal: Goal.lowered, makesProgram: true, own: options, errs: errs)
+	made.ended()
+	if errs.count() > 0 then panic("testerrors: the tests do not compile: {joinErrors(errs)}")
+	let generated = run.generated()
+	let ms = ast.ModuleState.ofProject()
+	var found = 0 as Count
+	for i in 0 upto generated.modules.count() 'modules'
+		for f in generated.modules.get(i) 'functions'
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).isTest and f.blocks.count() > 0 then found = table.successor(found)
+		end 'functions'
+		match consumes opt.loweredFault(generated.modules.get(i), tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs) 'fault'
+			some(text) then panic("testerrors: {text}")
+			none then break
+		end 'fault'
+	end 'modules'
+	if found != failingTestsCount then panic("testerrors: {found} tests were lowered, and the source has {failingTestsCount}")
+end 'a test owns the error that its body fails with, and drops it'

@@ -46,7 +46,7 @@ function failureBiased(mutates l Lowerer, p ast.Project, ms ast.ModuleState, err
 	let resume = l.cur
 	l.cur = stub
 	if l.handlerAt(top).ofTest and l.thrownTy != ast.noType 'test'
-		leaveTest(l, p: p, ms: ms, errorCase: errorCase, err: err, errDrop: errDrop, bias: bias)
+		leaveTest(l, p: p, ms: ms, err: err, errDrop: errDrop, bias: bias)
 		l.cur = resume
 		return stub
 	end 'test'
@@ -90,40 +90,46 @@ function failureBiased(mutates l Lowerer, p ast.Project, ms ast.ModuleState, err
 	return stub
 end 'failureBiased'
 
-// leaveTest ends a test whose body failed with an error of the type l.thrownTy, as maxon's test does, and reports on standard
-// error the file and the line of the body's operation that failed: TestFailure leaves the test after the record of the failure
-// (the wrapper, the tag testProtocolFailedAtTag, the file and the line, apart by the protocol's separator), and any other error
-// after the line maxon's __TestReport.threw writes (the wrapper, the error's type, its case, the file and the line, apart the
-// same way) as TestFailure.assertion, so that a test throws exactly TestFailure.
-function leaveTest(mutates l Lowerer, p ast.Project, ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, bias Word)
+// leaveTest ends a test whose body failed with the error err of the type l.thrownTy, which errDrop drops, as maxon's test
+// does: with the report of its case (testReports).
+function leaveTest(mutates l Lowerer, p ast.Project, ms ast.ModuleState, err Reg, errDrop ast.TypeID, bias Word)
 	dropPending(l, first: 0 as Count, past: l.pending.count())
-	let thrown = l.thrownTy
+	let reports = testReports(l, p: p, ms: ms)
+	let report = thrownCase(l, p: p, ms: ms, err: err, errDrop: errDrop, bias: bias)
+	failTest(l, p: p, ms: ms, reports: reports, report: report)
+end 'leaveTest'
+
+// failTest writes on standard error the one of reports that report is the index of, and leaves the test with
+// TestFailure.assertion, all that a test throws.
+function failTest(mutates l Lowerer, p ast.Project, ms ast.ModuleState, reports ast.StringList, report Reg)
+	let text = strReg(l, value: reports.get(0)) if reports.count() == 1 else names(l, index: report, names: reports)
+	emitWrite(l, stream: standardErrorStream, text: text)
 	let failureTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).errTy
+	let assertion = konst(l, value: errorBias(ms.types, reads: p.types, t: failureTy))
+	leaveThrow(l, p: p, ms: ms, error: assertion)
+end 'failTest'
+
+// testReports are, for each case of the error of the type l.thrownTy that the operation at l.thrownAt of a test's body can
+// fail with, the report of the failure, with the file and the line of the operation: of TestFailure, which Expect wrote the
+// record of, the wrapper, the tag testProtocolFailedAtTag, the file and the line, apart by the protocol's separator, and of
+// any other error the line maxon's __TestReport.threw writes (the wrapper, the error's type, its case, the file and the line,
+// apart the same way).
+function testReports(l Lowerer, p ast.Project, ms ast.ModuleState) returns ast.StringList
+	let thrown = l.thrownTy
 	let module = p.moduleAt(l.mi)
 	let offset = module.tree.reportStartOf(l.thrownAt)
 	let file = ast.callerFilePath(module, offset: offset)
 	let line = ast.locateModuleOffset(module, offset: offset).line
 	let site = "{testProtocolSeparator}{file}{testProtocolSeparator}{line}{testProtocolWrapper}\n"
-	if thrown == failureTy 'testFailure'
-		let record = strReg(l, value: "{testProtocolWrapper}{testProtocolFailedAtTag}{site}")
-		emitWrite(l, stream: standardErrorStream, text: record)
-		var error = err
-		if error == noReg then error = konst(l, value: try table.successor(errorCase) as Word otherwise panic("ir: an error case is out of range"))
-		leaveThrow(l, p: p, ms: ms, error: error)
-		return
-	end 'testFailure'
-	let caseText = thrownCaseText(l, p: p, ms: ms, errorCase: errorCase, err: err, errDrop: errDrop, bias: bias)
+	let ofTestFailure = thrown == ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).errTy
 	let typeName = ast.typeSpellingIn(p, ms: ms, modIdx: l.mi, t: thrown)
-	let head = strReg(l, value: "{testProtocolWrapper}{typeName}{testProtocolSeparator}")
-	let tail = strReg(l, value: site)
-	let opened = runtime(l, symbol: Rt.rtConcat, kind: IrKind.kindManaged, args: argsOf2(head, b: caseText))
-	let report = runtime(l, symbol: Rt.rtConcat, kind: IrKind.kindManaged, args: argsOf2(opened, b: tail))
-	emitWrite(l, stream: standardErrorStream, text: report)
-	emitDropReg(l, src: opened, ty: p.builtins.stringTy)
-	emitDropReg(l, src: report, ty: p.builtins.stringTy)
-	let assertion = konst(l, value: errorBias(ms.types, reads: p.types, t: failureTy))
-	leaveThrow(l, p: p, ms: ms, error: assertion)
-end 'leaveTest'
+	var reports = ast.StringList.create(0)
+	for name in caseNames(p, ms: ms, t: thrown) 'cases'
+		let failed = testProtocolFailedAtTag.clone() if ofTestFailure else "{typeName}{testProtocolSeparator}{name}"
+		reports.push("{testProtocolWrapper}{failed}{site}")
+	end 'cases'
+	return reports
+end 'testReports'
 
 // testProtocolWrapper and testProtocolSeparator are maxon's TestProtocolWrapper and TestProtocolSeparator, which bracket and
 // part a line of the protocol between an executable of tests and its runner (the driver's test runner reads them), and
@@ -134,24 +140,20 @@ let testProtocolSeparator = "\u001f"
 
 let testProtocolFailedAtTag = "!"
 
-// thrownCaseText is the name of the case of the error of the type l.thrownTy that an operation failed with, as an
-// interpolation of it writes it: errorCase where err is noReg, and otherwise the error in err, a word counted from bias or,
-// where errDrop is not noType, a box, whose error it unwraps.
-function thrownCaseText(mutates l Lowerer, p ast.Project, ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, bias Word) returns Reg
+// thrownCase is the index of the case of the error err of the type l.thrownTy, a word counted from bias or, where errDrop is
+// not noType, a value that errDrop drops, which is dropped.
+function thrownCase(mutates l Lowerer, p ast.Project, ms ast.ModuleState, err Reg, errDrop ast.TypeID, bias Word) returns Reg
 	let t = l.thrownTy
-	let cases = caseNames(p, ms: ms, t: t)
-	if err == noReg then return strReg(l, value: try cases.get(errorCase).clone() otherwise "")
-	var value = noReg
-	if errDrop != ast.noType 'boxed'
-		value = unwrappedError(l, p: p, ms: ms, err: err, errDrop: errDrop)
-	end 'boxed' else 'word'
-		value = binConst(l, op: BinOp.binSub, a: err, value: bias, unsigned: true)
-	end 'word'
-	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.unionTy then return names(l, index: value, names: cases)
-	let tag = unionTag(l, p: p, ms: ms, t: t, v: value)
-	let text = names(l, index: tag, names: cases)
-	return text
-end 'thrownCaseText'
+	if errDrop != ast.noType 'owned'
+		let value = unwrappedError(l, p: p, ms: ms, err: err, errDrop: errDrop)
+		let tag = unionTag(l, p: p, ms: ms, t: t, v: value)
+		emitDropReg(l, src: value, ty: t)
+		return tag
+	end 'owned'
+	let value = binConst(l, op: BinOp.binSub, a: err, value: bias, unsigned: true)
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.unionTy then return value
+	return unionTag(l, p: p, ms: ms, t: t, v: value)
+end 'thrownCase'
 
 // unionTag is tagReg of a union type t that is already applied.
 function unionTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.TypeID, v Reg) returns Reg
