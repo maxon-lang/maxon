@@ -294,6 +294,13 @@ type ModuleText
 		return Located.make(file, local: try offset - ((try spans.get(file) otherwise panic("spans: index out of range")).start as Count) otherwise panic("rename: an offset before its file"))
 	end 'at'
 
+	function namedAt(tree ast.Tree, id ast.NodeID) returns Located
+		return match consumes ast.useNameStart(tree, id: id) 'spelling'
+			some(offset) gives self.at(offset)
+			none gives self.at(tree.startOf(id) as Count)
+		end 'spelling'
+	end 'namedAt'
+
 	function spanAt(at Count) returns borrowed ast.FileSpan
 		return try spans.get(at) otherwise panic("ModuleText.spans: an index past the end")
 	end 'spanAt'
@@ -399,28 +406,20 @@ function skipPrimary(src String, at Count) returns Count
 	return skipName(src, at: at)
 end 'skipPrimary'
 
-// chainEnd is where the postfix chain that starts at start ends, a name with its steps, calls and literals, and names gets the
-// offsets of the names after each of its '.'.
-function chainEnd(src String, start Count, mutates names project.CountList) returns Count
-	var at = skipPrimary(src, at: start)
+// isPostfix is whether a template is one postfix chain, which stays one operand where it is written.
+function isPostfix(src String) returns bool
+	var at = skipPrimary(src, at: 0)
 	while at < src.byteLength() 'chain'
 		let c = src.byteAt(at)
 		if c == dotByte and table.successor(at) < src.byteLength() and isNameByte(src.byteAt(table.successor(at))) 'member'
-			names.push(table.successor(at))
 			at = skipName(src, at: table.successor(at))
 		end 'member' else if ast.isOpening(c) 'group'
 			at = skipGroup(src, at: at)
 		end 'group' else 'end'
-			return at
+			return false
 		end 'end'
 	end 'chain'
-	return at
-end 'chainEnd'
-
-// isPostfix is whether a template is one postfix chain, which stays one operand where it is written.
-function isPostfix(template String) returns bool
-	var names = project.CountList.create(0)
-	return chainEnd(template, start: 0, names: names) >= template.byteLength()
+	return true
 end 'isPostfix'
 
 function isBlankByte(c Byte) returns bool
@@ -541,33 +540,19 @@ function withParens(parts TemplateParts) returns TemplateParts
 	return wrapped
 end 'withParens'
 
-// ChainLeaf is the expression a chain of member steps and calls starts from, and how many member steps lie
-// between it and the chain's end.
-type ChainLeaf
-	var node as ast.NodeID
-	var steps as Count
-
-	static function make(node ast.NodeID, steps Count) returns ChainLeaf
-		return ChainLeaf{node: node, steps: steps}
-	end 'make'
-end 'ChainLeaf'
-
-function chainLeaf(t ast.Tree, start ast.NodeID) returns ChainLeaf
+function chainLeaf(t ast.Tree, start ast.NodeID) returns ast.NodeID
 	var node = start
-	var steps = 0 as Count
-	var leaf = false
-	while not leaf 'chain'
+	while true 'chain'
 		let kind = t.kindOf(node)
 		if kind == ast.NodeKind.memberExpr 'member'
-			steps = table.successor(steps)
 			node = ast.memberExprObj(t, id: node)
 		end 'member' else if kind == ast.NodeKind.callExpr 'call'
 			node = ast.callExprCallee(t, id: node)
 		end 'call' else 'found'
-			leaf = true
+			break 'chain'
 		end 'found'
 	end 'chain'
-	return ChainLeaf.make(node, steps: steps)
+	return node
 end 'chainLeaf'
 
 // Scan is what the rules rename in one module: the project that the compile checked as far as it went, the module, the text of
@@ -596,7 +581,7 @@ end 'missAt'
 // refusedSites is the place of the name written at id, a type's or the last step of a chain, which a rule names, where the resolve
 // refused it: what it names is not known.
 function refusedSites(p ast.Project, s Scan, id ast.NodeID, consumes name String) returns RenameSites
-	let head = chainLeaf(p.moduleAt(s.module).tree, start: id).node
+	let head = chainLeaf(p.moduleAt(s.module).tree, start: id)
 	if not p.resolutionAt(s.module).refusedNames.has(head as Count) then return RenameSites.create(0)
 	let isStep = p.moduleAt(s.module).tree.kindOf(id) == ast.NodeKind.memberExpr
 	let at = p.moduleAt(s.module).tree.memberNameStart(id) if isStep else p.moduleAt(s.module).tree.startOf(id)
@@ -614,19 +599,14 @@ function nodeName(t ast.Tree, id ast.NodeID) returns Option with String
 end 'nodeName'
 
 // typeName is the sites that rename the type that a type reference or a name writes, when it is a built-in one that a rule names.
-function typeName(p ast.Project, s Scan, id ast.NodeID, name String, qualifiers Count) returns RenameSites
+function typeName(p ast.Project, s Scan, id ast.NodeID, name String) returns RenameSites
 	for r in 0 upto s.rules.count() 'rules'
 		if not s.rules.get(r).isType or s.rules.get(r).old != name then continue 'rules'
 		let decl = p.resolutionAt(s.module).decls.copied(id as Count)
 		if not decl.isSome() then return refusedSites(p, s: s, id: id, name: name.clone())
 		if decl.unwrap().module != diag.stdlibID then return RenameSites.create(0)
-		let place = s.text.at(p.moduleAt(s.module).tree.startOf(id) as Count)
-		var at = place.local
-		for _ in 0 upto qualifiers 'qualifiers'
-			let dot = indexOfText(s.text.textAt(place.file), needle: memberSeparator, from: at)
-			if not dot.isSome() then return missAt(s, file: place.file, at: at, name: name.clone())
-			at = table.successor(dot.unwrap())
-		end 'qualifiers'
+		let place = s.text.namedAt(p.moduleAt(s.module).tree, id: id)
+		let at = place.local
 		if not hasName(s.text.textAt(place.file), at: at, name: name) 'moved'
 			return missAt(s, file: place.file, at: at, name: name.clone())
 		end 'moved'
@@ -730,8 +710,8 @@ function callSites(p ast.Project, s Scan, id ast.NodeID) returns RenameSites
 		end 'unresolved'
 		return RenameSites.create(0)
 	end 'unruled'
-	let leaf = chainLeaf(p.moduleAt(s.module).tree, start: ast.memberExprObj(p.moduleAt(s.module).tree, id: callee))
-	let place = s.text.at(p.moduleAt(s.module).tree.startOf(leaf.node) as Count)
+	let tree = share(p.moduleAt(s.module).tree)
+	let place = s.text.at(ast.exprStart(tree, e: ast.memberExprObj(tree, id: callee)))
 	let file = place.file
 	let start = place.local
 	if s.ruleAt(candidates.get(0)).newName == listRule 'list'
@@ -741,25 +721,13 @@ function callSites(p ast.Project, s Scan, id ast.NodeID) returns RenameSites
 		end 'line'
 		return missAt(s, file: file, at: start, name: "list {name}: {s.text.textAt(file).sliceBytes(start, endPos: lineEnd)}")
 	end 'list'
-	var names = project.CountList.create(0)
-	_ = chainEnd(s.text.textAt(file), start: start, names: names)
-	var steps = leaf.steps
-	if p.moduleAt(s.module).tree.kindOf(leaf.node) == ast.NodeKind.nameExpr 'qualified'
-		let leafName = ast.nameExprName(p.moduleAt(s.module).tree, id: leaf.node)
-		if not hasName(s.text.textAt(file), at: start, name: leafName) 'moduleLeaf'
-			// Resolution made the leaf of a qualified name, 'module.Name', which starts at the module.
-			for j in 0 upto names.count() 'names'
-				if hasName(s.text.textAt(file), at: names.get(j), name: leafName) 'found'
-					steps = try steps + j + 1 otherwise panic("rename: a chain past memory")
-					break 'names'
-				end 'found'
-			end 'names'
-		end 'moduleLeaf'
-	end 'qualified'
-	if steps >= names.count() or not hasName(s.text.textAt(file), at: names.get(steps), name: name) 'misplaced'
+	let spelled = ast.useNameStart(p.moduleAt(s.module).tree, id: callee)
+	if not spelled.isSome() then return missAt(s, file: file, at: start, name: "{memberSeparator}{name}")
+	let method = s.text.at(spelled.unwrap())
+	let at = method.local
+	if method.file != file or at <= start or not hasName(s.text.textAt(file), at: at, name: name) 'misplaced'
 		return missAt(s, file: file, at: start, name: "{memberSeparator}{name}")
 	end 'misplaced'
-	let at = names.get(steps)
 	let nameEnd = try at + name.byteLength() otherwise panic("rename: a name past memory")
 	if nameEnd >= s.text.textAt(file).byteLength() or s.text.textAt(file).byteAt(nameEnd) != openParenByte 'noCall'
 		return missAt(s, file: file, at: at, name: "{memberSeparator}{name}")
@@ -787,8 +755,13 @@ function callSites(p ast.Project, s Scan, id ast.NodeID) returns RenameSites
 			spanEnd = try close + suffixText(s.ruleAt(chosen)).byteLength() otherwise panic("rename: a call past memory")
 		end 'suffixed'
 		spans.insert(callPlaceholderName.clone(), value: ArgSpan.make(start, until: close))
-		// The receiver is what the chain writes before the '.' of the method.
-		spans.insert(selfPlaceholderName.clone(), value: ArgSpan.make(start, until: table.predecessor(at)))
+		if s.ruleAt(chosen).template.contains(selfPlaceholder) 'receiver'
+			let step = trimSpan(s.text.textAt(file), begin: start, until: at)
+			if step.until <= start or s.text.textAt(file).byteAt(table.predecessor(step.until)) != dotByte 'missingDot'
+				return missAt(s, file: file, at: at, name: "{memberSeparator}{name}")
+			end 'missingDot'
+			spans.insert(selfPlaceholderName.clone(), value: trimSpan(s.text.textAt(file), begin: start, until: table.predecessor(step.until)))
+		end 'receiver'
 		let whole = templateParts(s.ruleAt(chosen).template, args: spans)
 		if not whole.isSome() then return missAt(s, file: file, at: at, name: "{memberSeparator}{name}")
 		var parts = whole.unwrap()
@@ -816,7 +789,7 @@ function freeCallSites(p ast.Project, s Scan, id ast.NodeID, info ast.CallInfo, 
 		if s.rules.get(r).free and s.rules.get(r).old == name then candidates.push(r)
 	end 'rules'
 	if candidates.count() == 0 then return RenameSites.create(0)
-	let place = s.text.at(p.moduleAt(s.module).tree.startOf(callee) as Count)
+	let place = s.text.namedAt(p.moduleAt(s.module).tree, id: callee)
 	let file = place.file
 	let at = place.local
 	if info.fn == ast.noFunc or info.intrinsic == ast.Intrinsic.intrNone or ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: info.fn).module != diag.stdlibID 'notBuiltin'
@@ -880,22 +853,23 @@ function moduleSites(p ast.Project, s Scan) returns RenameSites
 		end 'names'
 		return sites
 	end 'unnumbered'
+	let tree = share(p.moduleAt(s.module).tree)
+	let callees = ast.calleesOf(tree)
 	for n in 1 upto nodes 'nodes'
 		let id = ast.nodeOf(n)
-		let kind = p.moduleAt(s.module).tree.kindOf(id)
+		let kind = tree.kindOf(id)
 		if kind == ast.NodeKind.typeRef 'typeRef'
-			let qualifiers = p.moduleAt(s.module).tree.listLen(ast.typeRefQualifierRef(p.moduleAt(s.module).tree, id: id))
-			sites.append(typeName(p, s: s, id: id, name: ast.typeRefName(p.moduleAt(s.module).tree, id: id), qualifiers: qualifiers))
+			sites.append(typeName(p, s: s, id: id, name: ast.typeRefName(tree, id: id)))
 		end 'typeRef' else if kind == ast.NodeKind.nameExpr 'nameExpr'
-			sites.append(typeName(p, s: s, id: id, name: ast.nameExprName(p.moduleAt(s.module).tree, id: id), qualifiers: 0))
+			sites.append(typeName(p, s: s, id: id, name: ast.nameExprName(tree, id: id)))
 		end 'nameExpr' else if kind == ast.NodeKind.memberExpr 'memberExpr'
-			let name = ast.memberExprName(p.moduleAt(s.module).tree, id: id)
+			let name = ast.memberExprName(tree, id: id)
 			for rule in s.rules 'types'
 				if rule.isType and rule.old == name then sites.append(refusedSites(p, s: s, id: id, name: name.clone()))
 			end 'types'
-		end 'memberExpr' else if kind == ast.NodeKind.callExpr 'callExpr'
-			sites.append(callSites(p, s: s, id: id))
-		end 'callExpr'
+		end 'memberExpr'
+		var slot as Count
+		if callees.find(n, slot: slot) then sites.append(callSites(p, s: s, id: callees.valueAt(slot)))
 	end 'nodes'
 	return sites
 end 'moduleSites'

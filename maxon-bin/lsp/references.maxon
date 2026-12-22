@@ -30,19 +30,25 @@ end 'referencesAnswerOf'
 function referenceNodes(mutates session Session, asked Asked, position TextPosition, includeDeclaration bool, mutates doc JsonDoc) returns (JsonNodeIdArray, StringArray)
 	let index = session.indexFor(asked)
 	var incomplete = index.incomplete.clone()
-	let locations = referenceLocations(asked, position: position, index: index, includeDeclaration: includeDeclaration, incomplete: incomplete, doc: doc)
+	let answer = usesAt(asked, position: position, index: index, includeDeclaration: includeDeclaration)
+	let files = placedUses(asked, answer: answer, renaming: false, incomplete: incomplete)
+	var locations = JsonNodeIdArray.create(0)
+	for file in files 'files'
+		for site in file.spans 'sites'
+			locations.push(locationNode(file.uri, span: site.span, doc: doc))
+		end 'sites'
+	end 'files'
 	return (locations, incomplete)
 end 'referenceNodes'
 
 // The sites are in module and byte order. Place a file's spans with one line index, even when a name occurs many times.
-function referenceLocations(asked Asked, position TextPosition, index UseIndex, includeDeclaration bool, mutates incomplete StringArray, mutates doc JsonDoc) returns JsonNodeIdArray
-	let answer = usesAt(asked, position: position, index: index, includeDeclaration: includeDeclaration)
-	var items = JsonNodeIdArray.create(0)
+function placedUses(asked Asked, answer UseAnswer, renaming bool, mutates incomplete StringArray) returns RenamedFiles
+	var files = RenamedFiles.create(0)
 	var next = 0 as Count
 	while next < answer.sites.count() 'files'
 		let first = answer.sites.get(next)
 		let module = asked.snapshot.project.moduleAt(first.module)
-		let at = 0 as Count if module.files.isEmpty() else ast.findFileIndex(module.files, offset: try first.at as diag.U32 otherwise panic("referenceLocations: a name past the module"))
+		let at = 0 as Count if module.files.isEmpty() else ast.findFileIndex(module.files, offset: try first.at as diag.U32 otherwise panic("placedUses: a name past the module"))
 		if at >= module.files.count() or first.at >= module.files.get(at).endOff as Count 'absent'
 			if not incomplete.contains(module.display()) then incomplete.push(module.display())
 			next = table.successor(next)
@@ -53,14 +59,23 @@ function referenceLocations(asked Asked, position TextPosition, index UseIndex, 
 		let lines = LineIndex.of(module.tree.text.sliceBytes(range.start, endPos: range.finish))
 		let uri = asked.uriOf(file.path)
 		if not uri.isSome() and not incomplete.contains(module.display()) then incomplete.push(module.display())
+		var written = SelectedUses.new()
+		var spans = Renamed.create(0)
 		while next < answer.sites.count() 'names'
 			let site = answer.sites.get(next)
 			if site.module != range.module or not range.holds(site.at) then break 'names'
 			next = table.successor(next)
 			if not uri.isSome() then continue 'names'
-			let span = lines.spanOf(range.byteOf(site.at), until: range.byteOf(site.until))
-			items.push(locationNode(uri.clone().unwrap(), span: span, doc: doc))
+			// Self and Message resolve to declarations whose names the program spells another way.
+			if renaming and nameSpelledAt(module.tree, start: site.at) != answer.name then continue 'names'
+			let start = range.byteOf(site.at)
+			if renaming then written.insert(start, value: true)
+			let span = lines.spanOf(start, until: range.byteOf(site.until))
+			spans.push(RenamedSpan.of(span, kept: keptAfterName(module.tree, site: site) if renaming else ""))
 		end 'names'
+		if spans.isEmpty() then continue 'files'
+		if renaming then addClosers(module, range: range, lines: lines, written: written, into: spans)
+		files.push(RenamedFile.of(uri.unwrap(), spans: spans))
 	end 'files'
-	return items
-end 'referenceLocations'
+	return files
+end 'placedUses'

@@ -43,3 +43,23 @@ test 'rename lists a name that the resolve refused as not checked'
 	let calls = renamedBeside(main, sub: "let bad =\n", rule: "gone()=kept(\{0\})")
 	if not calls.contains(":7:6: 'gone()'") or not calls.contains("; 1 place was not checked") then panic("expected the call of the refused function, got: {calls}")
 end 'rename lists a name that the resolve refused as not checked'
+
+test 'rename selects the array method in a chain and leaves a user method of the same name'
+	let source = String.from(b"typealias Numbers = Array with Count\n\ntype Box\n\tvar items as Numbers\n\n\tstatic function make() returns Self\n\t\treturn Self{items: Numbers.create(0)}\n\tend 'make'\n\n\tfunction push(mutates self, item Count)\n\t\tself.items.push(item)\n\tend 'push'\nend 'Box'\n\nfunction main() returns ExitCode\n\tvar box = Box.make()\n\tbox.push(1)\n\treturn 0\nend 'main'\n")
+	let staged = harness.CommandCase.stagedIn("cli-rename-chain", files: [harness.TreeFile.make("a.maxon", content: source.clone())])
+	let ran = staged.run(["rename", "Array.push=append", "a.maxon"])
+	let written = harness.fileText(staged.tree.join("a.maxon"))
+	staged.discard()
+	try Expect.equal(ran.exitCode(), expected: 0, message: "{ran.stdout}{ran.stderr}")
+	try Expect.equal(written, expected: source.replace("items.push", with: "items.append"), message: "only the array call should change")
+end 'rename selects the array method in a chain and leaves a user method of the same name'
+
+test 'rename keeps a grouped receiver together in a whole call template'
+	let source = "function main() returns ExitCode\n\tlet value = \"a\"\n\tif value.byteLength() > 0 then print(\"\{(value).byteAt(0)\}\")\n\treturn 0\nend 'main'\n"
+	let staged = harness.CommandCase.stagedIn("cli-rename-group", files: [harness.TreeFile.make("a.maxon", content: source.clone())])
+	let ran = staged.run(["rename", "String.byteAt=byteOf(\{self\}, at: \{index\})", "a.maxon"])
+	let written = harness.fileText(staged.tree.join("a.maxon"))
+	staged.discard()
+	try Expect.equal(ran.exitCode(), expected: 0, message: "{ran.stdout}{ran.stderr}")
+	try Expect.equal(written, expected: source.replace("(value).byteAt(0)", with: "byteOf((value), at: 0)"))
+end 'rename keeps a grouped receiver together in a whole call template'

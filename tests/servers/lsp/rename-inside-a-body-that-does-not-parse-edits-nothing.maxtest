@@ -8,7 +8,7 @@ let RefusedBodyUseCharacter = 8
 
 let RefusedBodyNameWidth = 5
 
-test 'rename inside a body that does not parse edits nothing and elsewhere in the buffer it edits'
+test 'rename edits nothing inside or outside a broken body until it parses'
 	var client = LspClient.start()
 	if let renames = try refusedBodyRenames(client) 'answered'
 		client.release()
@@ -16,17 +16,23 @@ test 'rename inside a body that does not parse edits nothing and elsewhere in th
 	end 'answered' else (e) 'failed'
 		abandonedSession(client, failure: e, doing: "the rename requests did not complete")
 	end 'failed'
-end 'rename inside a body that does not parse edits nothing and elsewhere in the buffer it edits'
+end 'rename edits nothing inside or outside a broken body until it parses'
 
-function refusedBodyRenames(mutates client LspClient) returns (RenameResult, RenameResult) throws LspClientError
+function refusedBodyRenames(mutates client LspClient) returns (RenameResult, RenameResult, RenameResult) throws LspClientError
 	try openedRefusedBodyDocument(client)
 	let inside = try client.rename(TestDocumentUri, line: RefusedBodyInsideLine, character: RefusedBodyInsideCharacter, newName: RefusedBodyRenamedName, edited: TestDocumentUri)
-	let answered = try client.rename(TestDocumentUri, line: RefusedBodyAnsweredLine, character: RefusedBodyAnsweredCharacter, newName: RefusedBodyRenamedName, edited: TestDocumentUri)
-	return (inside, answered)
+	let outside = try renameTwice(client)
+	try client.changeDocument(TestDocumentUri, content: refusedBodyFixture().replace("a +", with: "a.clone()"), version: FixedEditVersion)
+	return (inside, outside, try renameTwice(client))
 end 'refusedBodyRenames'
 
-function assertRefusedBodyRenames(renames (RenameResult, RenameResult)) throws TestFailure
-	let (inside, answered) = renames
+function renameTwice(mutates client LspClient) returns RenameResult throws LspClientError
+	return try client.rename(TestDocumentUri, line: RefusedBodyAnsweredLine, character: RefusedBodyAnsweredCharacter, newName: RefusedBodyRenamedName, edited: TestDocumentUri)
+end 'renameTwice'
+
+function assertRefusedBodyRenames(renames (RenameResult, RenameResult, RenameResult)) throws TestFailure
+	let (inside, outside, answered) = renames
+	try Expect.isTrue(outside.wasNull, message: "a syntax error in another body can hide a use")
 	try Expect.equal(inside.edits.count(), expected: 0, message: "the body of `broken` has a syntax error, so the check reads nothing of it and renaming `a` on line 1 edits nothing.")
 	try Expect.equal(answered.edits.count(), expected: RefusedBodyRenameEdits, message: "`twice` is declared on line 6 and read on line 7, in `fine`, whose body parses, so renaming it edits both places.")
 	try Expect.isTrue(renameEditsSpan(answered.edits, startLine: RefusedBodyAnsweredDeclarationLine, startCharacter: RefusedBodyDeclarationCharacter, endLine: RefusedBodyAnsweredDeclarationLine, endCharacter: RefusedBodyDeclarationCharacter + RefusedBodyNameWidth), message: "no edit covered the declaration of `twice` on line 6, characters 5-10.")

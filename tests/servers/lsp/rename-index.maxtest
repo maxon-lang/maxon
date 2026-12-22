@@ -1,0 +1,62 @@
+function expectRenameRefusal(source String, line LspCoordinate, character LspCoordinate, name String, warning String) throws TestFailure
+	var client = LspClient.start()
+	let (reply, warnings) = try refusedRename(client, source: source, line: line, character: character, name: name) otherwise (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "checking a refused rename")
+		return
+	end 'failed'
+	client.release()
+	try Expect.isTrue(reply.wasNull, message: "a refused rename must answer null")
+	try Expect.equal(try appliedEdits(source, edits: reply.edits) otherwise panic("the refused rename has invalid edits"), expected: source, message: "a refused rename leaves the source unchanged")
+	try Expect.contains(warnings, needle: warning, message: "the warning must explain the refusal")
+end 'expectRenameRefusal'
+
+function refusedRename(mutates client LspClient, source String, line LspCoordinate, character LspCoordinate, name String) returns (RenameResult, String) throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: source)
+	let reply = try client.rename(TestDocumentUri, line: line, character: character, newName: name, edited: TestDocumentUri)
+	return (reply, (try client.takeWarnings()).joined(separator: " "))
+end 'refusedRename'
+
+function expectIndexedRename(files harness.TreeFileArray, asked String, line LspCoordinate, character LspCoordinate, old String, replacement String) throws TestFailure
+	let texts = try renamedModules(files, asked: asked, line: line, character: character, newName: replacement)
+	for (i, file) in files.enumerated() 'files'
+		let written = try texts.get(i) otherwise panic("missing renamed file {file.path}")
+		try Expect.equal(written, expected: file.content.replace(old, with: replacement), message: "rename {old} from {asked} in {file.path}")
+	end 'files'
+end 'expectIndexedRename'
+
+test 'indexed rename follows uses across files and keeps a shadowed local separate'
+	var files = harness.TreeFileArray.create(0)
+	files.push(harness.TreeFile.make(harness.FirstSiblingFileName, content: ReferenceDeclarations))
+	files.push(harness.TreeFile.make(harness.SecondSiblingFileName, content: ReferenceUses))
+	let asked = harness.SecondSiblingFileName
+	try expectIndexedRename(files, asked: asked, line: 8, character: 13, old: "paint", replacement: "draw")
+	try expectIndexedRename(files, asked: asked, line: 1, character: 12, old: "size", replacement: "volume")
+	try expectIndexedRename(files, asked: asked, line: 3, character: 19, old: "Crate", replacement: "Carton")
+	try expectIndexedRename(files, asked: asked, line: 4, character: 17, old: "weight", replacement: "mass")
+	try expectIndexedRename(files, asked: asked, line: 9, character: 19, old: "dark", replacement: "deep")
+	try expectIndexedRename(files, asked: asked, line: 0, character: 36, old: "Mark", replacement: "Grade")
+	let local = try renamedModules(files, asked: asked, line: 4, character: 5, newName: "sum")
+	if local.count() != 2 then panic("expected two files after the local rename")
+	try Expect.equal(local.get(0), expected: ReferenceDeclarations)
+	try Expect.equal(local.get(1), expected: ReferenceUses.replace("total = box", with: "sum = box").replace("max(total,", with: "max(sum,"), message: "the other total in main is a different local")
+end 'indexed rename follows uses across files and keeps a shadowed local separate'
+
+test 'indexed rename from a closing label edits callers in another directory and both names of a qualified extension'
+	try expectIndexedRename(familyModuleFiles(), asked: FamilyRequirementFileName, line: 8, character: 6, old: "through", replacement: "across")
+	var files = harness.TreeFileArray.create(0)
+	files.push(harness.TreeFile.make(ExtendedSiblingRosterFileName, content: extendedSiblingRosterSource()))
+	files.push(harness.TreeFile.make(harness.StagedProgramFileName, content: extendedSiblingMainSource()))
+	try expectIndexedRename(files, asked: harness.StagedProgramFileName, line: 4, character: 6, old: "Roster", replacement: "Team")
+end 'indexed rename from a closing label edits callers in another directory and both names of a qualified extension'
+
+test 'indexed rename refuses an entire workspace edit when a sibling module has a missing type'
+	var files = familyModuleFiles()
+	files.push(harness.TreeFile.make("unread/broken.maxon", content: "function broken(item Missing)\nend 'broken'\n"))
+	let texts = try renamedModules(files, asked: FamilyRequirementFileName, line: 6, character: 17, newName: "across")
+	for (i, file) in files.enumerated() 'files'
+		let written = try texts.get(i) otherwise panic("missing file {file.path} after refusal")
+		try Expect.equal(written, expected: file.content, message: "missing type in unread should prevent edits in {file.path}")
+	end 'files'
+end 'indexed rename refuses an entire workspace edit when a sibling module has a missing type'

@@ -14,8 +14,6 @@ type Place
 	end 'sameAs'
 end 'Place'
 
-typealias Places = Array with Place
-
 // Referent is what a name of a document stands for, as the check resolved it: a declaration the tree holds by its node, a
 // local of a function, or a function, a type, a field or a case of a type that the tables hold, or a view of the built-in
 // table (index into ast.Builtins.views) read on a value of owner as a value of viewed.
@@ -224,7 +222,7 @@ function sitesOf(p ast.Project, module Count, file ModuleFile) returns NameSites
 	let tree = share(m.tree)
 	let typing = p.typingAt(module)
 	let resolution = p.resolutionAt(module)
-	let callees = calleesOf(tree)
+	let callees = ast.calleesOf(tree)
 	let locals = localBindings(typing)
 	let members = memberBindings(m)
 	var sites = NameSites.create(0)
@@ -265,16 +263,13 @@ typealias SiteIndexes = table.IntMap with Count
 // siteNameStart is where the name a node of the tree writes starts, none for a node that writes none a reader names.
 function siteNameStart(tree ast.Tree, id ast.NodeID) returns Option with Count
 	let kind = tree.kindOf(id)
-	if kind == ast.NodeKind.nameExpr then return ast.textStart(ast.nameExprNameRef(tree, id: id))
-	if kind == ast.NodeKind.memberExpr then return ast.textStart(ast.memberExprNameRef(tree, id: id))
-	if kind == ast.NodeKind.typeRef then return ast.textStart(ast.typeRefNameRef(tree, id: id))
-	if kind == ast.NodeKind.structLitExpr then return ast.textStart(ast.structLitExprTypeNameRef(tree, id: id))
 	if kind == ast.NodeKind.letStmt then return ast.textStart(ast.letStmtNameRef(tree, id: id))
 	if kind == ast.NodeKind.bindName then return ast.textStart(ast.bindNameNameRef(tree, id: id))
 	if kind == ast.NodeKind.forStmt then return ast.textStart(ast.forStmtVarRef(tree, id: id))
 	if kind == ast.NodeKind.closureParam then return ast.textStart(ast.closureParamNameRef(tree, id: id))
+	if kind == ast.NodeKind.structLitExpr then return ast.textStart(ast.structLitExprTypeNameRef(tree, id: id))
 	if isNamedDeclaration(kind) then return Option.some(declarationNameStart(tree, id: id))
-	return Option.none
+	return ast.useNameStart(tree, id: id)
 end 'siteNameStart'
 
 // isNamedDeclaration is whether a node of the kind declares the name that follows its modifiers and its keyword.
@@ -282,20 +277,8 @@ function isNamedDeclaration(kind ast.NodeKind) returns bool
 	return kind == ast.NodeKind.funcDecl or kind == ast.NodeKind.param or kind == ast.NodeKind.constDecl or kind == ast.NodeKind.typeDecl or kind == ast.NodeKind.fieldDecl or kind == ast.NodeKind.enumDecl or kind == ast.NodeKind.enumCaseDecl or kind == ast.NodeKind.unionDecl or kind == ast.NodeKind.unionCaseDecl or kind == ast.NodeKind.aliasDecl or kind == ast.NodeKind.interfaceDecl or kind == ast.NodeKind.funcSig
 end 'isNamedDeclaration'
 
-// Callees are, by the node of the callee of each call of a tree, the call.
-typealias Callees = table.IntMap with ast.NodeID
-
-function calleesOf(tree ast.Tree) returns Callees
-	var callees = Callees.new()
-	for at in 1 upto tree.records.count() 'records'
-		let id = ast.nodeOf(at)
-		if tree.kindOf(id) == ast.NodeKind.callExpr then callees.insert(ast.callExprCallee(tree, id: id) as Count, value: id)
-	end 'records'
-	return callees
-end 'calleesOf'
-
 // referentOf is what the name the node id writes stands for, as the module's resolve and check recorded it.
-function referentOf(p ast.Project, m ast.Module, typing ast.Typing, resolution ast.Resolution, callees Callees, locals LocalBindings, members MemberBindings, id ast.NodeID) returns Option with Referent
+function referentOf(p ast.Project, m ast.Module, typing ast.Typing, resolution ast.Resolution, callees ast.Callees, locals LocalBindings, members MemberBindings, id ast.NodeID) returns Option with Referent
 	let kind = m.tree.kindOf(id)
 	let key = id as Count
 	if kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.memberExpr 'used'
