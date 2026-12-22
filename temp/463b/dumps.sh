@@ -1,0 +1,1 @@
+cd /home/user/maxon-463-byref; temp/463b/same.sh maxon-bin;  for k in b n; do maxon-bin/.maxon/maxon debug --dump-info temp/463b/same/maxon-bin.$k functions > temp/463b/same/dump.$k; done; python3 temp/463b/diff.py
