@@ -4211,13 +4211,14 @@ only where the callee reads the parameter, so `log.debug("x = {expensive()}")` c
 level and a branch: nothing of the argument is evaluated, allocated or boxed. A default of a lazy parameter is lazy too.
 
 - **At the call** the argument may only read the caller's places, which it lends until the call ends. It moves none,
-  consumes none, passes none to a `mutates` or `sets` parameter, directly or through a place that a method lends, and no
-  other argument of the same call, nor its receiver, changes or takes a place it reads, a part of one or what holds one,
-  itself or anywhere nested in it: a call, a branch, a fallback, a closure it makes, or a change through a lend (`E3983`,
-  whose fix binds the value with `let` before the call). It is so whatever the callee does with the parameter and in
-  whichever order the arguments are written, but for a take written first, which leaves the lazy one a use of a moved value
-  (`E3102`), and a constant, which is copied where it is taken. A change on a path that leaves before the call is none. The
-  argument holds no `try`, `await` or closure (`E3984`). Its temporaries are its own.
+  consumes none, passes none to a `mutates` or `sets` parameter, directly or through a place that a method lends, calls no
+  function value of the caller's that `mutates captures`, and no other argument of the same call, nor its receiver,
+  changes or takes a place it reads, a part of one or what holds one, itself or anywhere nested in it: a call, a branch, a
+  fallback, a closure it makes, or a change through a lend (`E3983`, whose fix binds the value with `let` before the
+  call). It is so whatever the callee does with the parameter and in whichever order the arguments are written, but for a
+  take written first, which leaves the lazy one a use of a moved value (`E3102`), and a constant, which is copied where it
+  is taken. A change on a path that leaves before the call is none. The argument holds no `try`, `await` or closure
+  (`E3984`). Its temporaries are its own.
 - **In the callee** a read gives what the argument gives, lent as a `let` parameter's value is, so `log.info(message)` with a
   `String` local copies nothing: a place of the caller as it stands, or a value the argument made, which lives until the
   statement that reads it ends (a lent value is bound by no `let`, `E3900`, so it cannot outlive the statement). A read is a
