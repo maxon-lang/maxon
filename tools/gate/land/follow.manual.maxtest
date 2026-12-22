@@ -218,19 +218,37 @@ function pendingRow(r Repos)
 	commitRowIn(r.work, record: scriptedRecord("2026-11-04", commit: "cdcdcdcd", note: "pending", millis: quietMillis), subject: "the row pending")
 end 'pendingRow'
 
-test 'the follow times the tip where main has no row of the machine, then each new commit, the oldest first'
+test 'the follow times the tip where main has no row of the machine, then a new commit, but none that changes the table alone'
 	var b = Bench.start()
 	b.steps([Step.timed, Step.caughtUp])
 	if b.events() != "hold, measure the specs, release" then panic("the events are {b.events()}")
-	// A commit of documents is timed; one that changes the table alone is not.
-	b.r.pushOther("maxon-bin/a.maxon", text: "a\n")
 	otherAddsRow(b.r, note: "by hand")
+	b.steps([Step.caughtUp])
 	b.r.pushOther("docs/b.md", text: "b\n")
-	b.steps([Step.timed, Step.timed, Step.caughtUp])
-	b.expect("the specs, main moves in maxon-bin/a.maxon, main moves in docs/b.md", rowed: ["the specs", "main moves in maxon-bin/a.maxon", "main moves in docs/b.md", "by hand"])
+	b.steps([Step.timed, Step.caughtUp])
+	b.expect("the specs, main moves in docs/b.md", rowed: ["the specs", "main moves in docs/b.md", "by hand"])
 	if (try b.r.work.currentBranch() otherwise panic("no branch")) != "main" then panic("the checkout left its branch")
 	b.remove()
-end 'the follow times the tip where main has no row of the machine, then each new commit, the oldest first'
+end 'the follow times the tip where main has no row of the machine, then a new commit, but none that changes the table alone'
+
+test 'the newest of several waiting commits is timed, the number skipped is said, and a restart fills no gap'
+	var b = Bench.start()
+	b.steps([Step.timed])
+	b.timer.said = StringArray.create(0)
+	b.r.pushOther("maxon-bin/a.maxon", text: "a\n")
+	b.r.pushOther("maxon-bin/b.maxon", text: "b\n")
+	b.r.pushOther("docs/c.md", text: "c\n")
+	// A commit that changes the table alone is neither the newest to time nor one skipped.
+	otherAddsRow(b.r, note: "by hand")
+	b.steps([Step.timed, Step.caughtUp])
+	b.expect("the specs, main moves in docs/c.md", rowed: ["the specs", "main moves in docs/c.md"])
+	let said = b.timer.said.joined(separator: "; ")
+	if said != turnLine(b.r, subject: "main moves in docs/c.md", skipped: 2) then panic("the follow says \"{said}\"")
+	var restarted = Bench.on(b.r)
+	restarted.steps([Step.caughtUp])
+	restarted.expect("", rowed: ["main moves in docs/c.md"])
+	b.remove()
+end 'the newest of several waiting commits is timed, the number skipped is said, and a restart fills no gap'
 
 test 'the follow starts after the newest commit that has a row of the machine, and a pending row is pushed at its start'
 	let r = followed()
@@ -290,6 +308,11 @@ function abbreviatedOf(r Repos, subject String) returns String
 	return try Repo.at(r.origin).out(args(["log", "-1", "--abbrev=8", "--format=%h", "--fixed-strings", "--grep={subject}", "main"])) otherwise panic("no commit {subject}")
 end 'abbreviatedOf'
 
+// turnLine is what the follow says as it takes the commit of main with the subject.
+function turnLine(r Repos, subject String, skipped Count) returns String
+	return "timing {abbreviatedOf(r, subject: subject)}, the newest commit of {mainName}; commits skipped: {skipped}"
+end 'turnLine'
+
 // timesLater has main move once more past the commit that watched timed, and times it with nothing kept of the events before.
 function timesLater(consumes b Bench) returns Bench
 	var later = b
@@ -309,7 +332,7 @@ test 'a rise that stands is measured once, and the commit message and the output
 	let message = messageOfRow(b.r, subject: laterSubject)
 	if not message.contains("\nSTANDING: {rise}") or message.contains("\nWATCH:") then panic("the message is\n{message}")
 	let said = b.timer.said.joined(separator: "; ")
-	if said != "STANDING at {abbreviatedOf(b.r, subject: laterSubject)}: {rise}" then panic("the follow says \"{said}\"")
+	if said != "{turnLine(b.r, subject: laterSubject, skipped: 0)}; STANDING at {abbreviatedOf(b.r, subject: laterSubject)}: {rise}" then panic("the follow says \"{said}\"")
 	b.remove()
 end 'a rise that stands is measured once, and the commit message and the output say since which commit'
 
@@ -325,21 +348,23 @@ test 'a row with a new rise beside a standing one is measured twice'
 	b.remove()
 end 'a row with a new rise beside a standing one is measured twice'
 
-test 'a commit whose measurement fails has no row and is not measured again, and the next is timed'
+test 'a tip whose measurement fails has no row and is not measured again, and the follow waits for a newer commit'
 	var b = Bench.start()
 	b.timer.failing = ["the specs", "main moves in maxon-bin/bad.maxon"]
 	// The tip that the follow begins at fails: it is not tried again, although main has no row of the machine.
 	b.steps([Step.timed, Step.caughtUp])
+	b.r.pushOther("maxon-bin/skipped.maxon", text: "skipped\n")
 	b.r.pushOther("maxon-bin/bad.maxon", text: "bad\n")
-	b.r.pushOther("maxon-bin/good.maxon", text: "good\n")
-	b.steps([Step.timed, Step.timed, Step.caughtUp])
-	b.expect("the specs, main moves in maxon-bin/bad.maxon, main moves in maxon-bin/good.maxon", rowed: ["main moves in maxon-bin/good.maxon"])
+	b.steps([Step.timed, Step.caughtUp, Step.caughtUp])
 	let failed = "hold, measure the specs, release, hold, measure main moves in maxon-bin/bad.maxon, release"
-	if not b.events().startsWith("{failed}, ") then panic("a measurement that failed kept the lock: {b.events()}")
+	if b.events() != failed then panic("a measurement that failed kept the lock, or a skipped commit was taken: {b.events()}")
+	b.r.pushOther("maxon-bin/good.maxon", text: "good\n")
+	b.steps([Step.timed, Step.caughtUp])
+	b.expect("the specs, main moves in maxon-bin/bad.maxon, main moves in maxon-bin/good.maxon", rowed: ["main moves in maxon-bin/good.maxon"])
 	let table = tableOfMain(b.r)
-	if table.contains("bad.maxon") or table.contains("| the specs |") then panic("a failed measurement has a row:\n{table}")
+	if table.contains("bad.maxon") or table.contains("skipped.maxon") or table.contains("| the specs |") then panic("a commit that failed or was skipped has a row:\n{table}")
 	b.remove()
-end 'a commit whose measurement fails has no row and is not measured again, and the next is timed'
+end 'a tip whose measurement fails has no row and is not measured again, and the follow waits for a newer commit'
 
 test 'a row that main refuses is rebased over, the two sides of the table united, and pushed with no check'
 	var b = Bench.start()
@@ -455,7 +480,7 @@ end 'underWay'
 test 'a rebase of the rows left unfinished is aborted at the next step, and the rows go with the next push'
 	let r = leftRebasing()
 	var b = Bench.on(r)
-	b.steps([Step.caughtUp])
+	b.steps([Step.timed])
 	if underWay(r.work) or not r.subjectsOfMain().contains("the row pending") then panic("the rebase is left, or the pending row is not on main")
 	b.remove()
 end 'a rebase of the rows left unfinished is aborted at the next step, and the rows go with the next push'
@@ -492,7 +517,7 @@ end 'a rebase of the rows with a change that it did not make stops the follow, w
 
 	test 'an abort that a held file stops is tried again, and the follow goes on'
 		var b = heldAgainstAbort(1)
-		b.steps([Step.caughtUp])
+		b.steps([Step.timed])
 		if b.timer.pausing.pauses != 1 or underWay(b.r.work) or not b.r.subjectsOfMain().contains("the row pending") then panic("after {b.timer.pausing.pauses} pauses the rebase is left, or the pending row is not on main")
 		b.remove()
 	end 'an abort that a held file stops is tried again, and the follow goes on'
@@ -503,7 +528,7 @@ end 'a rebase of the rows with a change that it did not make stops the follow, w
 		b.steps([Step.gitFailed])
 		if not underWay(r.work) or r.subjectsOfMain().contains("the row pending") then panic("the rebase ended, or the pending row is on main")
 		b.timer.pausing.letGo()
-		b.steps([Step.caughtUp])
+		b.steps([Step.timed])
 		if underWay(r.work) or not r.subjectsOfMain().contains("the row pending") then panic("the rebase is left, or the pending row is still not on main")
 		b.remove()
 	end 'an abort that a file stays held against is tried again at the next step, the rows kept on the branch'

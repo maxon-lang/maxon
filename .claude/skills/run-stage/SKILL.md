@@ -116,9 +116,9 @@ every suite (docs/COMPILER.md "Tests"); it must end with `all checks passed`. AG
 
 ## Self compile time
 
-One dedicated machine records how long the seed, C1 and C2 take to build `maxon-bin/` for every commit on main
-(`gate selftime --follow`, docs/COMPILER.md "Tests"), one row of `docs/self-compile-times.md` each. A landing times nothing; do not run
-`selftime` after a task. A row commit whose message says `WATCH` or `STANDING` is looked into only for an algorithmic blow-up.
+One dedicated machine records how long the seed, C1 and C2 take to build `maxon-bin/` on main
+(`gate selftime --follow`, docs/COMPILER.md "Tests"): the newest commit each time it is free, one row of `docs/self-compile-times.md`
+each, standing also for the commits skipped since the row before. A landing times nothing; do not run `selftime` after a task. A row commit whose message says `WATCH` or `STANDING` is looked into only for an algorithmic blow-up.
 
 ## Brief template
 

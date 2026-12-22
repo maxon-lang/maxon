@@ -42,11 +42,12 @@ wall time of each building `maxon-bin/`. The Go compiler was removed on 2026-11-
 ## From 2026-11-21: built from the seed
 
 Seed is the wall time of the host's seed building `maxon-bin/` into C1, C1 that of C1 building it into C2, and C2 that of C2
-building it again, each without the build cache. Rows since 2026-11-29 are written by `gate selftime`, which
-`gate land` runs after each push that changes `maxon-bin/` or `runtime/` (not the skip table), so every such landing has a row;
+building it again, each without the build cache. Rows since 2026-11-29 are written by `gate selftime`. The
+standing job of one machine (`gate selftime --follow`, `docs/COMPILER.md`, "Tests") runs it on the newest commit of main each
+time it is free, so a row stands for its commit and for those since the row before that have none;
 a row is one build each for the seed and C1; C2's time and Peak MB are each the median of three builds (rows from 2026-12-13 through 2026-12-21, of five, and before them the fastest of two or three). Date is when the commit measured was made, in UTC
 (the committer's time of `git log`; rows of commits that this repository does not hold give a day alone), Commit its first eight digits, and Stage that commit's subject; the rows are in the order
-of those times, which is that of the commits, a commit measured again on a host replaces its row, and a conflict between two landings' rows is resolved by
+of those times, which is that of the commits, a commit measured again on a host replaces its row, and a conflict between the rows of two sides is resolved by
 tool to the union of the rows in that order, with one row for each commit and machine. `maxon-bin/` lines are the lines that are not
 blank, and Library lines the lines that the build compiled besides them: those of the runtime and of each library module that
 `maxon-bin/` reaches, all compiled whole (`lines compiled` of C1's build with `--timings`, less `maxon-bin/` lines); rows before
@@ -1322,8 +1323,8 @@ acceptance among those rows begins the base at its row. The Watch cells already 
 
 ## Growth with the size of a program
 
-One row per ladder of `gate scale` (`.\gate.ps1 scale`, `./gate.sh scale`; `docs/COMPILER.md`, "Tests") that a landing's
-self-compile timing records, in the same commit as its row of the table above: the ladder that the gate's step `compile grows linearly` measured of the compiler the landing built, or one that the timing measures when the step's is not of it. A ladder of generated programs
+One row per ladder of `gate scale` (`.\gate.ps1 scale`, `./gate.sh scale`; `docs/COMPILER.md`, "Tests") that a
+self-compile timing records, in the same commit as its row of the table above: the ladder that the gate's step `compile grows linearly` measured of the compiler it timed, or one that the timing measures when the step's is not of it. A ladder of generated programs
 doubles every growth shape at each rung, and each rung is built twice and linted twice with `--timings`, with the build cache off, one process and no preemption.
 Date and Commit are those of the commit measured, as in the table above, and Host is the machine's name and its target. Rungs is the length of
 the ladder. Allocations and MB allocated are the heap's allocations made and bytes allocated by the top rung's build, which both builds of a rung
@@ -1332,7 +1333,7 @@ difference ratios `(f(r) - f(r-1)) / (f(r-1) - f(r-2))` at the top pair of rungs
 are the allocations made by the top rung's lint, one figure for the whole lint, which both lints of a rung agree on exactly, and g lint is their
 difference ratio at the top pair; the rows from before the lint series have `—` in both. `gate scale` fails a run whose g of the allocations of the
 builds or of the lints exceeds 2.05, or whose top rung's lint of one target allocates more than the build of the same program (a lint makes no code, so the
-bound is a ratio of 1.00 of the lint's allocations, those of its first target's compile where it checked several, to the build's). A landing records its ladder whatever the verdict, so Watch says `BENT` for a g of the builds over 2.05 and
+bound is a ratio of 1.00 of the lint's allocations, those of its first target's compile where it checked several, to the build's). A timing records its ladder whatever the verdict, so Watch says `BENT` for a g of the builds over 2.05 and
 `NONDETERMINISTIC` for a rung whose two builds allocated differently, `lint BENT` and `lint NONDETERMINISTIC` for the same of the lints, and `lint HEAVY` for a lint over that ratio, and a
 ladder that could not be measured at all has no row. CPU ratio is the plain ratio of the top rung's processor time to the rung below; the ladder's compiles share the machine, so the processor time is a reading and never a verdict
 (rows through 2026-12-21 say `WATCH` in Watch for a ratio over 2.30). Watch is `—` for a linear ladder. Only allocations decide; bytes, processor time and memory are recorded for the reader.

@@ -48,7 +48,8 @@ root `AGENTS.md` says otherwise, this file wins for them.
   from the grammar). The generator is a module of the Maxon program `tools/gen/` (`tools/gen/README.md`), its output is checked in
   and deterministic, and the gate regenerates it and fails if the checked-in file differs.
 - **Speed is a requirement.** Both the compiler's own build and its compile speed must stay fast. One dedicated machine measures it:
-  `gate selftime --follow` times the build of `maxon-bin/` for every commit on main (one row of `docs/self-compile-times.md`), and marks
+  `gate selftime --follow` times the build of `maxon-bin/` at the newest commit of main each time it is free (a row of
+  `docs/self-compile-times.md` stands for its commit and those skipped since the row before), and marks
   `WATCH` when a figure per 1000 lines compiled (`maxon-bin/`'s and those of the runtime and library modules it builds) rose over this
   machine's base (a machine is its name and target) by more than the wider of the base rows' spread and the widest spread of
   the runs of those rows and the measurement's own three: C2's uncached build of `maxon-bin/`, C2's cached rebuild after a touch in one module (the Cached column),

@@ -128,8 +128,8 @@ Landed: <subject> at <sha> (gate <total>, slowest <two steps>; tier <x>)
 
 (`tier <x>` is `none` or `rebased`, the highest of any round.) The `Landed:` line follows `Landing time:` at once: a landing times nothing.
 
-**One dedicated machine times every commit on main** (`gate selftime --follow`, docs/COMPILER.md "Tests"), and it is the one writer of
-the rows of `docs/self-compile-times.md`. Workers do not run `selftime`, after a task or ever, and put no row in a commit of their own. A
+**One dedicated machine times main** (`gate selftime --follow`, docs/COMPILER.md "Tests"), the newest commit each time it is free, so
+a row stands for the commits skipped since the row before. It is the one writer of the rows of `docs/self-compile-times.md`. Workers do not run `selftime`, after a task or ever, and put no row in a commit of their own. A
 rebase over rows alone is tier `none`, and a conflict in the table is resolved by tool to the rows of both sides.
 
 `--squash --message-file=<path>` makes your commits since the merge base with `origin/main` one commit with that message and

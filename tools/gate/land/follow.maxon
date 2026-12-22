@@ -1,9 +1,9 @@
-// `gate selftime --follow` (docs/COMPILER.md "Tests") is the standing job of the one machine set aside to time every commit on main,
-// and the one writer of the rows of the self compile times. It takes the first-parent commits of origin/main after the newest that
-// this machine has a row of, the oldest first: each is checked out in a worktree of its own (bin/follow-tree/), measured under the
-// machine's lock, and its row committed on the checkout's branch and pushed. It waits for main to move once it has caught up, ends
-// with exit 0 when main's gate is not the one that runs, to be started again, and with exit 1 when it cannot go on. A rebase of
-// its own that was left unfinished it aborts before a step; any other rebase stops it.
+// `gate selftime --follow` (docs/COMPILER.md "Tests") is the standing job of the one machine set aside to time main, and the one
+// writer of the rows of the self compile times. It takes the newest first-parent commit of origin/main and skips those between it and
+// the last it took: the commit is checked out in a worktree of its own (bin/follow-tree/), measured under the machine's lock, and its
+// row committed on the checkout's branch and pushed. It waits for main to move once it has caught up, ends with exit 0 when main's
+// gate is not the one that runs, to be started again, and with exit 1 when it cannot go on. A rebase of its own that was left
+// unfinished it aborts before a step; any other rebase stops it.
 
 // followFlag is the argument of `gate selftime` that follows main.
 export let followFlag = "--follow"
@@ -11,7 +11,7 @@ export let followFlag = "--follow"
 // pollMs is how long the follow waits before it fetches main again, once caught up or after git failed it.
 let pollMs = 60000
 
-// CommitTimer is what the follow times a commit with and says what the watch says through, which its tests script.
+// CommitTimer is what the follow times a commit with and says its turn and its watch through, which its tests script.
 interface CommitTimer extends HeldFilePause
 	// host is the Host cell of the rows of the machine that times.
 	function host() returns String throws sys.Failure
@@ -22,7 +22,7 @@ interface CommitTimer extends HeldFilePause
 	// measure times the build of maxon-bin/ of the tree, a path from the repository's root, as it is checked out, under the hold, which
 	// it gives up and takes again between its runs.
 	function measure(mutates self, tree String, mutates held sys.MachineHold) returns selftime.Record throws sys.Failure
-	// say prints a line of what the watch says of a commit.
+	// say prints a line of a commit's turn or of what the watch says of it.
 	function say(mutates self, line String)
 end 'CommitTimer'
 
@@ -71,6 +71,16 @@ enum Step
 	gateMoved
 end 'Step'
 
+// Turn is the commit whose turn it is, with how many the follow skips for it.
+type Turn
+	var commit as String
+	var skipped as Count
+
+	static function make(commit String, skipped Count) returns Turn
+		return Turn{commit: commit.clone(), skipped: skipped}
+	end 'make'
+end 'Turn'
+
 // Judged is a measurement of a commit with what the watch says of it.
 type Judged
 	var record as selftime.Record
@@ -89,16 +99,14 @@ type Follower
 	var built as String
 	// untimed are the commits whose measurement failed in this run, which is not made again.
 	var untimed as StringArray
-	// start is the tip that the follow began at, where main has no row of this machine.
-	var start as Option with String
 
 	static function make(repo Repo) returns Follower throws sys.Failure
-		var f = Follower{repo: repo.clone(), push: MainPush.of(repo, what: "the rows"), built: try repo.gateSource(head), untimed: StringArray.create(0), start: Option.none}
+		var f = Follower{repo: repo.clone(), push: MainPush.of(repo, what: "the rows"), built: try repo.gateSource(head), untimed: StringArray.create(0)}
 		_ = try f.worktree()
 		return f
 	end 'make'
 
-	// step brings the checkout up to main, pushing the rows that are not yet there, and gives the oldest commit that wants a row its turn.
+	// step brings the checkout up to main, pushing the rows that are not yet there, and gives the newest commit that wants a row its turn.
 	function step(mutates self, mutates timer T) uses T returns Step throws sys.Failure where T implements CommitTimer
 		// The fetch comes first: a checkout has no main to read until it fetched, and judging a left rebase reads it.
 		try push.fetch() otherwise (error) 'unfetched'
@@ -128,22 +136,27 @@ type Follower
 			print("the gate's sources moved at {try repo.abbreviated(fetchedMain)}: start it again\n")
 			return Step.gateMoved
 		end 'gate'
-		let waiting = try self.waiting(try timer.host())
-		if waiting.count() == 0 then return Step.caughtUp
-		let commit = waiting.get(0)
-		let name = try repo.abbreviated(commit)
-		print("{waiting.count()} commits behind {mainName}: timing {name}\n")
-		try self.checkOut(commit) otherwise (error) 'unchecked'
+		match try self.nextTurn(try timer.host()) 'turn'
+			some(turn) then return try self.take(turn, timer: timer)
+			none then return Step.caughtUp
+		end 'turn'
+	end 'step'
+
+	// take times the commit whose turn it is, and keeps its row.
+	function take(mutates self, turn Turn, mutates timer T) uses T returns Step throws sys.Failure where T implements CommitTimer
+		let name = try repo.abbreviated(turn.commit)
+		timer.say("timing {name}, the newest commit of {mainName}; commits skipped: {turn.skipped}")
+		try self.checkOut(turn.commit) otherwise (error) 'unchecked'
 			print("{name} is not checked out: {error.text()}\n")
 			return Step.gitFailed
 		end 'unchecked'
 		let judged = try self.measuredTwiceOnWatch(timer, name: name)
 		match judged 'judged'
 			some(j) then try self.keep(j, pause: timer)
-			none then untimed.push(commit.clone())
+			none then untimed.push(turn.commit.clone())
 		end 'judged'
 		return Step.timed
-	end 'step'
+	end 'take'
 
 	// measuredTwiceOnWatch measures the commit that is checked out and judges it against the rows, and on a new rise does so once more,
 	// of which the second measurement alone is kept. A rise that already stands is not measured again. It is none for a commit whose
@@ -191,44 +204,25 @@ type Follower
 		self.pushPending(pause)
 	end 'keep'
 
-	// waiting are the commits of main that want a row of the host, the oldest first: those after the newest that has one, or, with no
-	// such row on main, from the tip that the follow began at. A commit that changes the table alone wants none.
-	function waiting(mutates self, host String) returns StringArray throws sys.Failure
+	// nextTurn is the newest commit of main after the last that the follow took, which is one with a row of the host or one whose
+	// measurement failed: a commit older than that is never taken. A commit that changes the table alone wants no row and is not
+	// counted as skipped, and none is where main has no commit that was taken.
+	function nextTurn(host String) returns Option with Turn throws sys.Failure
 		let rowed = try selftime.rowedCommits(try sys.readText(sys.inRoot(repo.dir, path: selftime.tablePath)), host: host)
-		let history = try repo.commits(fetchedMain)
-		var newer = StringArray.create(0)
-		var found = false
-		for commit in history 'history'
-			if isRowed(commit, rowed: rowed) 'rowed'
-				found = true
-				break 'history'
-			end 'rowed'
-			newer.push(commit.clone())
-		end 'history'
-		if not found then newer = self.sinceStart(newer)
 		let changing = try repo.commitsBeyond(fetchedMain, path: selftime.tablePath)
-		var waiting = StringArray.create(0)
-		for commit in newer 'newer'
-			if changing.contains(commit) and not untimed.contains(commit) then waiting.insert(0, value: commit.clone())
-		end 'newer'
-		return waiting
-	end 'waiting'
-
-	// sinceStart are the commits, the newest first, down to the tip that the follow began at.
-	function sinceStart(mutates self, history StringArray) returns StringArray
 		var newer = StringArray.create(0)
-		if history.count() == 0 then return newer
-		var began = history.first().clone()
-		match start 'start'
-			some(commit) then began = commit.clone()
-			none then start = Option.some(began.clone())
-		end 'start'
-		for commit in history 'history'
-			newer.push(commit.clone())
-			if commit == began then break 'history'
+		var tookBefore = false
+		for commit in try repo.commits(fetchedMain) 'history'
+			if isRowed(commit, rowed: rowed) or untimed.contains(commit) 'taken'
+				tookBefore = true
+				break 'history'
+			end 'taken'
+			if changing.contains(commit) then newer.push(commit.clone())
 		end 'history'
-		return newer
-	end 'sinceStart'
+		if newer.count() == 0 then return Option.none
+		let skipped = newer.count() - 1 if tookBefore else 0
+		return Option.some(Turn.make(newer.first(), skipped: skipped))
+	end 'nextTurn'
 
 	// pendingRows is how many commits of the checkout main lacks, all of which must be rows.
 	function pendingRows() returns Count throws sys.Failure

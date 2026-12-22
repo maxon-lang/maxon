@@ -106,7 +106,7 @@ to `maxon-bin/backend/` adds the debug-info step and the benchmarks' compile for
 library's compile for each target, a change to `tools/gen/` or to a generator's input adds the generators, and a change to a driver file the
 repository ships, the launchers, `tools/scripts/`, `tools/gate/` or `vscode-extension/` adds `driver tasks`, which runs every task of the
 repository's `.maxtasks` files and builds every target of its project files, each in a scratch copy of the repository. A landing times nothing: one machine set aside for it runs
-`gate selftime --follow`, which times every commit on `main`, adds a row to `docs/self-compile-times.md` and one to the same file's table of growth,
+`gate selftime --follow`, which times the newest commit on `main` each time it is free, adds a row to `docs/self-compile-times.md` and one to the same file's table of growth,
 and marks `WATCH` in the row when a figure rose past the noise of that machine's base, which moves only by an accepted rise or a control.
 
 ## Growth with the size of a program

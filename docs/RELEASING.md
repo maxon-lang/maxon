@@ -78,7 +78,8 @@ cannot build waits for a renewed seed, as above.
 
 CI (`ci.yml`, described in `docs/COMPILER.md`, "Continuous integration") runs on every push to `main`; the full gate
 (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is its job, and `gate land` runs the focused one. `gate selftime --follow`, on one
-machine set aside for it, adds a row of `docs/self-compile-times.md` for every commit on `main`.
+machine set aside for it, times the newest commit on `main` each time it is free and adds its row to
+`docs/self-compile-times.md`.
 
 ---
 
