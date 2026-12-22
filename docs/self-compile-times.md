@@ -1209,6 +1209,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 10:35:45 | 03a8bf02 | Arrays of bare numbers that join are built at the joined type, or the join is refused | 330265 | 5536 | 6747 | 6297 | 14548580 | 1327.5 | 1384.0 | eric-pc x64-windows | C2 +6.0% since 313895cd, Cached +15.7% since 42bc844c, Lint +4.8% | 3991 | 88968 | 1.4 | 2.2 | 1.2 | 15303 | — |
 | 2026-12-22 10:44:00 | b9fa9569 | The sampler lets a thread go on Linux by what the kernel holds, and kills no healthy process | 330255 | 5600 | 6191 | 6371 | 14548836 | 1329.3 | 1384.2 | eric-pc x64-windows | C2 +7.2% since 313895cd, Cached +17.8% since 42bc844c, Lint +3.6% since 03a8bf02 | 4064 | 89140 | 6.8 | 3.9 | 1.1 | 15132 | — |
 | 2026-12-22 10:44:00 | 7f72ce8c | The detach-while-starting-threads case holds at any load | 330255 | 5625 | 6795 | 6407 | 14548836 | 1333.6 | 1388.8 | eric-pc x64-windows | busy machine | 4061 | 89140 | 9.1 | 2.2 | 1.0 | 15314 | — |
+| 2026-12-22 10:46:39 | e4f068ed | --verify-ir holds a closure's spans to the closure's own text | 330196 | 5595 | 6287 | 6177 | 14544868 | 1340.3 | 1397.8 | eric-pc x64-windows | Cached +16.0% since 42bc844c | 3999 | 89140 | 1.0 | 1.5 | 0.9 | 14757 | — |
 
 ## Accepted rises
 
@@ -1590,6 +1591,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 10:35:45 | 03a8bf02 | eric-pc x64-windows | 6 | 78345417 | 10768.8 | 13171 | 1140.5 | 2.022 | 2.11 | 1.88 | — | 58926348 | 2.027 |
 | 2026-12-22 10:44:00 | b9fa9569 | eric-pc x64-windows | 6 | 78340413 | 10768.9 | 12421 | 1140.0 | 2.022 | 2.21 | 1.86 | — | 58926349 | 2.027 |
 | 2026-12-22 10:44:00 | 7f72ce8c | eric-pc x64-windows | 6 | 78340413 | 10768.9 | 13734 | 1139.3 | 2.022 | 1.77 | 1.80 | — | 58926349 | 2.027 |
+| 2026-12-22 10:46:39 | e4f068ed | eric-pc x64-windows | 6 | 78340413 | 10768.9 | 12453 | 1140.1 | 2.022 | 2.11 | 1.88 | — | 58926349 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
