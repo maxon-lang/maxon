@@ -1,0 +1,177 @@
+// An error that borrows a payload binding, the variable of a for or a let bound to a borrowed result borrows what that
+// stands for, which may outlive the handler or be lent by the caller. A capture is declared outside the closure.
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Rows = Array with Ints
+
+typealias Pair = (Ints, Int)
+
+typealias Pairs = Array with Pair
+
+typealias Walk = ArrayIterator with Int
+
+typealias Read = function() returns Int
+
+union Bad implements Error
+	plain
+	held(w Walk)
+end 'Bad'
+
+union Own
+	none
+	some_(items Ints)
+end 'Own'
+
+union Held
+	empty
+	full(w Walk)
+end 'Held'
+
+type Box
+	export var items as Ints
+
+	static function make() returns Self
+		return Self{items: numbers()}
+	end 'make'
+
+	function pair() returns borrowed (Ints, Int)
+		return (self.items, 1)
+	end 'pair'
+
+	function fail() returns Int throws Bad
+		if self.items.count() > 9 'over'
+			throw Bad.held(walk(self.items))
+		end 'over'
+		return self.items.count() as Int
+	end 'fail'
+
+	function reader() returns Int
+		return run(function() gives try self.fail() otherwise 5)
+	end 'reader'
+end 'Box'
+
+let table = [1 as Int]
+
+function numbers() returns Ints
+	return [7, 8]
+end 'numbers'
+
+function rowsOf() returns Rows
+	return [numbers(), numbers()]
+end 'rowsOf'
+
+function walk(items Ints) returns Walk
+	return try items.createIterator() otherwise panic("it")
+end 'walk'
+
+function fail(items Ints) returns Int throws Bad
+	if items.count() > 9 'over'
+		throw Bad.held(walk(items))
+	end 'over'
+	return items.count() as Int
+end 'fail'
+
+function failWalk(w Walk) returns Int throws Bad
+	if w.current() > 100 'over'
+		throw Bad.held(w.clone())
+	end 'over'
+	return w.current()
+end 'failWalk'
+
+function run(read Read) returns Int
+	return read()
+end 'run'
+
+function show(e Bad)
+	match e 'm'
+		plain then print("plain\n")
+		held(w) then print("{w.current()}\n")
+	end 'm'
+end 'show'
+
+function bindingsAndLoops(o Own, ps Pairs)
+	let box = Box.make()
+	let rows = rowsOf()
+	let base = numbers()
+	let h = Held.full(walk(base))
+	try 'b'
+		let n = match o 'x'
+			none gives 0 as Int
+			some_(items) gives try fail(items)
+		end 'x'
+		print("{n}\n")
+		match h 'y'
+			empty then print("empty\n")
+			full(w) then print("{try failWalk(w)}\n")
+		end 'y'
+		for r in rows 'l'
+			print("{try fail(r)}\n")
+		end 'l'
+		for (i, r) in rows.enumerated() 'e'
+			print("{i} {try fail(r)}\n")
+		end 'e'
+		for (a, m) in ps 't'
+			print("{try fail(a)} {m}\n")
+		end 't'
+		let (first, second) = box.pair()
+		print("{try fail(first)} {second}\n")
+		let aliased = try rows.get(0) otherwise panic("r")
+		print("{try fail(aliased)}\n")
+		let constant = table
+		print("{try fail(constant)}\n")
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'bindingsAndLoops'
+
+function inAnArmOverATemporary() returns Int
+	return match Own.some_(numbers()) 'x'
+		none gives 0 as Int
+		some_(items) gives try fail(items) otherwise (e) 'h'
+			show(e)
+			return items.count() as Int
+		end 'h'
+	end 'x'
+end 'inAnArmOverATemporary'
+
+function fallbacks(rows Rows)
+	print("{try fail(try rows.get(9) otherwise numbers()) otherwise 3}\n")
+	if let n = try fail(try rows.get(9) otherwise numbers()) 'ok'
+		print("{n}\n")
+	end 'ok' else (e) 'bad'
+		show(e)
+	end 'bad'
+end 'fallbacks'
+
+function passedOnFromABinding(o Own) returns Int throws Bad
+	return match o 'm'
+		none gives 0 as Int
+		some_(items) gives try fail(items)
+	end 'm'
+end 'passedOnFromABinding'
+
+function passedOnFromALoop(rows Rows) returns Int throws Bad
+	var sum = 0 as Int
+	for r in rows 'l'
+		let counted = try fail(r)
+		sum = try sum + counted otherwise 0
+	end 'l'
+	return sum
+end 'passedOnFromALoop'
+
+function main() returns ExitCode
+	bindingsAndLoops(Own.some_(numbers()), ps: [(numbers(), 3 as Int)])
+	fallbacks(rowsOf())
+	let items = numbers()
+	let closure = run(function() gives try fail(items) otherwise 3)
+	let box = Box.make()
+	let bound = try passedOnFromABinding(Own.some_(numbers())) otherwise 6
+	let looped = try passedOnFromALoop(rowsOf()) otherwise 7
+	print("{inAnArmOverATemporary()} {closure} {box.reader()} {bound} {looped}\n")
+	return 0
+end 'main'

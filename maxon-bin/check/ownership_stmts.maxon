@@ -423,9 +423,9 @@ function assignStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	let written = ast.assignStmtTarget(ms.tree(), id: st)
 	if ms.tree().kindOf(written) == ast.NodeKind.tryExpr 'try'
 		// `try p.get(k).n = v` passes the target's failure on (check.checkAssign), before anything is written.
-		let added = enterTry(o, handles: false)
+		let added = enterTry(o, handles: false, start: offsetOfOwn(o, p: p, ms: ms, node: written), block: false)
 		let out = assignToOwn(o, p: p, ms: ms, st: st, target: ast.tryExprE(ms.tree(), id: written), s: s)
-		_ = leaveTryEntry(o, added: added)
+		_ = leaveTryCaught(o, added: added)
 		return out
 	end 'try'
 	return assignToOwn(o, p: p, ms: ms, st: st, target: written, s: s)
@@ -546,21 +546,29 @@ function runNested(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	inner.closureTy = closureTy
 	inner.guarded = o.guarded
 	inner.borrowing = exchange(o.borrowing, value: BoolIntMap.new())
+	inner.lendable = exchange(o.lendable, value: BoolIntMap.new())
 	run(inner, p: p, ms: ms, fid: fid, body: body, paramSites: sites)
 	o.errs = exchange(inner.errs, value: diag.ErrorList.create(0))
 	o.borrowing = exchange(inner.borrowing, value: BoolIntMap.new())
+	o.lendable = exchange(inner.lendable, value: BoolIntMap.new())
 	o.c = exchange(inner.c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
 end 'runNested'
 
 // walkHandler walks the handler of a try, from the state its failures reach. A handler that names the error owns it, as a local
 // is owned, so an error that cannot be dropped, the error of a send that gives its arguments back among them, is ended there:
 // matched away, with each arm ending what it holds, or moved on.
-function walkHandler(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, body diag.U32, consumes entry OwnState) returns OwnState
-	if not o.c.typing.nodeLocals.has(node as Count) then return walk(o, p: p, ms: ms, body: body, s: entry)
+function walkHandler(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, body diag.U32, consumes caught OwnCatch) returns OwnState
+	if not o.c.typing.nodeLocals.has(node as Count) then return walk(o, p: p, ms: ms, body: body, s: caught.entry.clone())
 	let scope = o.obliged.count()
 	let error = ownLocalOf(o, node: node)
 	oblige(o, p: p, ms: ms, l: error, site: offsetOfOwn(o, p: p, ms: ms, node: node))
-	let walked = walk(o, p: p, ms: ms, body: body, s: without(entry, l: error))
+	let held = o.projections.count()
+	let holders = o.holders.count()
+	// The name holds what the errors borrow for as long as the handler runs.
+	if holdsBorrowOf(o, p: p, ms: ms, t: o.c.typing.localAt(error as Count).ty) then bindBorrowSet(o, p: p, ms: ms, local: error, b: caught.borrows.clone(), e: node)
+	let walked = walk(o, p: p, ms: ms, body: body, s: without(caught.entry.clone(), l: error))
+	release(o, mark: held)
+	releaseHolders(o, mark: holders)
 	return endScope(o, p: p, ms: ms, mark: scope, s: walked)
 end 'walkHandler'
 
@@ -569,11 +577,11 @@ end 'walkHandler'
 function tryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
 	let handles = ast.tryStmtHasOtherwise(ms.tree(), id: st)
 	let body = ast.tryStmtBodyRef(ms.tree(), id: st)
-	if not enterTry(o, handles: handles) then return walk(o, p: p, ms: ms, body: body, s: s)
+	if not enterTry(o, handles: handles, start: offsetOfOwn(o, p: p, ms: ms, node: st), block: true) then return walk(o, p: p, ms: ms, body: body, s: s)
 	let after = walk(o, p: p, ms: ms, body: body, s: s)
 	let c = leaveTry(o)
 	if not handles then return after
-	let handler = walkHandler(o, p: p, ms: ms, node: st, body: ast.tryStmtHandlerRef(ms.tree(), id: st), entry: c.entry)
+	let handler = walkHandler(o, p: p, ms: ms, node: st, body: ast.tryStmtHandlerRef(ms.tree(), id: st), caught: c)
 	return join(o, p: p, ms: ms, a: after, b: handler)
 end 'tryStmtOwn'
 
@@ -584,7 +592,7 @@ function ifTryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let name = ast.ifTryStmtName(ms.tree(), id: st).clone()
 	let binds = ast.ifTryStmtBinds(ms.tree(), id: st)
 	let mark = o.inFlight.count()
-	let added = enterTry(o, handles: true)
+	let added = enterTry(o, handles: true, start: offsetOfOwn(o, p: p, ms: ms, node: st), block: false)
 	var after = s
 	if binds 'binds'
 		if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: call)) 'borrows'
@@ -596,7 +604,7 @@ function ifTryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	end 'discards' else 'bare'
 		after = expr(o, p: p, ms: ms, e: call, s: after)
 	end 'bare'
-	let entry = leaveTryEntry(o, added: added)
+	let caught = leaveTryCaught(o, added: added)
 	land(o, mark: mark)
 	let scope = o.obliged.count()
 	if binds 'bound'
@@ -606,17 +614,17 @@ function ifTryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	end 'bound'
 	let walked = walk(o, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: st), s: after)
 	let succeeded = endBlockScope(o, p: p, ms: ms, mark: scope, s: walked, body: ast.ifTryStmtThenRef(ms.tree(), id: st))
-	if not ast.ifTryStmtHasElse(ms.tree(), id: st) then return join(o, p: p, ms: ms, a: succeeded, b: entry)
-	let failed = walkHandler(o, p: p, ms: ms, node: call, body: ast.ifTryStmtElseRef(ms.tree(), id: st), entry: entry)
+	if not ast.ifTryStmtHasElse(ms.tree(), id: st) then return join(o, p: p, ms: ms, a: succeeded, b: caught.entry.clone())
+	let failed = walkHandler(o, p: p, ms: ms, node: call, body: ast.ifTryStmtElseRef(ms.tree(), id: st), caught: caught)
 	return join(o, p: p, ms: ms, a: succeeded, b: failed)
 end 'ifTryStmtOwn'
 
-// enterTry starts a try: one with a handler catches what it covers, and one without passes it to the try around it, or
-// with none around it to the caller. It gives whether the try added a catch.
-function enterTry(mutates o Ownership, handles bool) returns bool
+// enterTry starts the try written at start: one with a handler catches what it covers, and one without passes it to the
+// try around it, or with none around it to the caller. It gives whether the try added a catch.
+function enterTry(mutates o Ownership, handles bool, start diag.U32, block bool) returns bool
 	if not handles and o.catches.count() > 0 then return false
 	let obliged = o.obliged.count()
-	o.catches.push(OwnCatch.make(not handles, obliged: obliged))
+	o.catches.push(OwnCatch.make(not handles, obliged: obliged, start: start, block: block))
 	return true
 end 'enterTry'
 
@@ -625,18 +633,18 @@ function leaveTry(mutates o Ownership) returns OwnCatch
 	return try o.catches.pop() otherwise panic("ownership: no try to leave")
 end 'leaveTry'
 
-// leaveTryEntry ends the try of a try expression: the state where its handler starts, which no path reaches when the
-// try added no catch.
-function leaveTryEntry(mutates o Ownership, added bool) returns OwnState
-	if not added then return OwnState.unreachable()
-	let c = leaveTry(o)
-	return c.entry
-end 'leaveTryEntry'
+// leaveTryCaught ends the try of a try expression and gives what its handler starts with: where the try added no catch, a
+// state that no path reaches.
+function leaveTryCaught(mutates o Ownership, added bool) returns OwnCatch
+	if not added then return OwnCatch.make(true, obliged: 0 as Count, start: 0 as diag.U32, block: false)
+	return leaveTry(o)
+end 'leaveTryCaught'
 
 // failure is a place where the operation just checked can fail: the state there goes to the innermost try's handler, or
 // out of the function. Either way the scopes the failure leaves are dropped, and so is what is in flight.
-function failure(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, s OwnState)
+function failure(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, s OwnState)
 	if s.dead or o.catches.count() == 0 then return
+	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	if o.inFlight.count() > 0 'inFlight'
 		let e = o.inFlight.get(o.inFlight.count() - 1)
 		if lacksOnlyByOwners(o.c, p: p, ms: ms, t: ownType(o, node: e)) 'owner'
@@ -646,6 +654,8 @@ function failure(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		end 'linear'
 	end 'inFlight'
 	let last = try o.catches.count() - 1 otherwise 0 as Count
+	let dest = OwnDestKind.destPassedOn if o.catchAt(last).propagates else OwnDestKind.destCaught
+	requireBorrowsStay(o, p: p, ms: ms, e: e, dest: OwnDest.of(dest), s: s)
 	if o.catchAt(last).propagates 'propagates'
 		leaveDrains(o, p: p, ms: ms, from: 0 as Count, s: s, site: site)
 		requireEnded(o, p: p, ms: ms, from: 0 as Count, drains: 0 as Count, s: s, site: site, kind: OwnDropKind.dropFailure)
@@ -685,11 +695,12 @@ end 'giveInFlight'
 // handled checks what the try e does on a failure, as failure says: return, break, continue, throw or panic, or a handler
 // block, or nothing for a try that passes it to the caller. It gives the state where the handler ends, which is the try's
 // value where the handler falls through; every other way leaves.
-function handled(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, failure ast.TryFailure, consumes entry OwnState) returns OwnState
+function handled(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, failure ast.TryFailure, consumes caught OwnCatch) returns OwnState
 	let mark = o.inFlight.count()
 	var out = OwnState.unreachable()
+	let entry = caught.entry.clone()
 	match failure 'failure'
-		handler(block) then out = walkHandler(o, p: p, ms: ms, node: e, body: ast.handlerBlockBodyRef(ms.tree(), id: block), entry: entry)
+		handler(block) then out = walkHandler(o, p: p, ms: ms, node: e, body: ast.handlerBlockBodyRef(ms.tree(), id: block), caught: caught)
 		returns(ret) then _ = returnStmtOwn(o, p: p, ms: ms, st: ret, s: entry)
 		breaks(brk) then _ = jumpOwn(o, p: p, ms: ms, st: brk, s: entry, isBreak: true)
 		continues(cont) then _ = jumpOwn(o, p: p, ms: ms, st: cont, s: entry, isBreak: false)
@@ -707,9 +718,9 @@ end 'handled'
 // flight, and checks what the try does on a failure (handled). That runs where the expression failed, without what the
 // expression would have given, which is in flight again after it.
 function failedTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, failure ast.TryFailure, mark Count, added bool) returns OwnState
-	let entry = leaveTryEntry(o, added: added)
+	let caught = leaveTryCaught(o, added: added)
 	let computed = takeInFlight(o, mark: mark)
-	let failed = handled(o, p: p, ms: ms, e: e, failure: failure, entry: entry)
+	let failed = handled(o, p: p, ms: ms, e: e, failure: failure, caught: caught)
 	giveInFlight(o, taken: computed)
 	return failed
 end 'failedTryOwn'
@@ -719,7 +730,7 @@ end 'failedTryOwn'
 function tryExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let failure = ast.tryFailure(ms.tree(), e: e)
 	let mark = o.inFlight.count()
-	let added = enterTry(o, handles: failure.handles())
+	let added = enterTry(o, handles: failure.handles(), start: offsetOfOwn(o, p: p, ms: ms, node: e), block: false)
 	return match failure 'failure'
 		ignores gives ignoredTryOwn(o, p: p, ms: ms, e: e, added: added, s: s)
 		value(fallback) gives fallbackTryOwn(o, p: p, ms: ms, e: e, fallback: fallback, mark: mark, added: added, s: s)
@@ -736,8 +747,8 @@ end 'tryExprOwn'
 // ignoredTryOwn is a try that ignores a failure, which goes on after it with the state where its expression failed.
 function ignoredTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, added bool, consumes s OwnState) returns OwnState
 	let after = eval(o, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e), s: s)
-	let entry = leaveTryEntry(o, added: added)
-	return join(o, p: p, ms: ms, a: after, b: entry)
+	let caught = leaveTryCaught(o, added: added)
+	return join(o, p: p, ms: ms, a: after, b: caught.entry.clone())
 end 'ignoredTryOwn'
 
 // coveredTryOwn is a try whose expression is only read and whose failure goes where failure says (handled): a transparent
@@ -755,7 +766,8 @@ let triedSide = "this side of the 'try'"
 function fallbackTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID, mark Count, added bool, consumes s OwnState) returns OwnState
 	let lent = isLentTryOwn(o, ms: ms, e: e)
 	let after = tryOperandOwn(o, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e), lent: lent, s: s)
-	let entry = leaveTryEntry(o, added: added)
+	let caught = leaveTryCaught(o, added: added)
+	let entry = caught.entry.clone()
 	land(o, mark: mark)
 	// Where the place is lent, so is the fallback, unless a local holds it where it is made here (check.holdFallback).
 	let made = tryOperandOwn(o, p: p, ms: ms, e: fallback, lent: lent and not ast.fallbackHold(o.c.typing, e: e).isSome(), s: entry)
@@ -850,14 +862,18 @@ function lentTupleOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let lit = try o.c.typing.structLits.get(e as Count) otherwise panic("ownership: the tuple at node {e} was not typed")
 	let elements = lit.ordered.clone()
 	var out = s
+	let held = o.projections.count()
 	for i in 0 upto elements.count() 'each'
 		out = expr(o, p: p, ms: ms, e: elements.get(i), s: out)
+		let next = i + 1
+		if next < elements.count() then holdPart(o, p: p, ms: ms, part: elements.get(i))
 		if ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: elements.get(i))) or ast.boxedTo(o.c.typing, node: elements.get(i)) != ast.noType 'place'
 			requireLentByParameters(o, p: p, ms: ms, e: elements.get(i))
 		end 'place' else if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: elements.get(i))) 'borrows'
 			requireReturnable(o, p: p, ms: ms, e: elements.get(i), site: offsetOfOwn(o, p: p, ms: ms, node: elements.get(i)))
 		end 'borrows'
 	end 'each'
+	release(o, mark: held)
 	return out
 end 'lentTupleOwn'
 
@@ -968,9 +984,9 @@ function throwStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let mark = o.inFlight.count()
 	let out = consume(o, p: p, ms: ms, e: ast.throwStmtValue(ms.tree(), id: st), dest: OwnDest.of(OwnDestKind.destThrow), s: s)
 	land(o, mark: mark)
-	let added = enterTry(o, handles: false)
-	failure(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: st), s: out)
-	if added then _ = leaveTry(o)
+	let added = enterTry(o, handles: false, start: offsetOfOwn(o, p: p, ms: ms, node: st), block: false)
+	failure(o, p: p, ms: ms, e: st, s: out)
+	_ = leaveTryCaught(o, added: added)
 	return OwnState.unreachable()
 end 'throwStmtOwn'
 
@@ -1041,6 +1057,7 @@ end 'loopHeadOwn'
 function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
 	let source = ast.forStmtFrom(ms.tree(), id: st)
 	let start = forSourceOwn(o, p: p, ms: ms, st: st, source: source, s: s)
+	if o.c.typing.nodeLocals.has(st as Count) then recordLoopStandIn(o, p: p, ms: ms, st: st, source: source)
 	let path = pathOf(o, p: p, ms: ms, e: source)
 	// A borrowed result is held where it lies, but lends no part of itself to be changed through the variable.
 	let projected = projectionOf(o, ms: ms, e: source) != 0
@@ -1100,6 +1117,20 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	end 'unlend'
 	return out
 end 'forEachOwn'
+
+// recordLoopStandIn records that the variable of the for st stands for a part of source, where what it holds or borrows
+// certainly lies there: the loop walks an array or a view, or source is its own cursor, or the cursor the loop makes owns
+// no storage (ownsLendableOf). A cursor that owns storage may lend or make its elements from it, and ends with the loop,
+// so its variable stands for nothing.
+function recordLoopStandIn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, source ast.NodeID)
+	let iterates = o.c.typing.iterations.has(st as Count) and not o.c.typing.drains.has(st as Count)
+	if iterates 'protocol'
+		let info = iterationOwn(o, node: st)
+		if info.hasFactory and ownsLendableOf(o, p: p, ms: ms, t: info.cursorTy) then return
+	end 'protocol'
+	let element = ownLocalOf(o, node: st)
+	o.standIns.insert(element as Count, value: OwnStandIn.make(source, at: offsetOfOwn(o, p: p, ms: ms, node: st), owns: not o.c.typing.localAt(element as Count).projected, reaches: iterates))
+end 'recordLoopStandIn'
 
 // holdWalked holds what source, the value a for walks that lies in no place, borrows, for the walk; holder names it.
 function holdWalked(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, source ast.NodeID, holder String)
@@ -1270,6 +1301,7 @@ function matchOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		while bindings.next(o, ms: ms) 'bindings'
 			a = without(a, l: bindings.local)
 			if o.c.typing.localAt(bindings.local as Count).projected then borrows = true
+			o.standIns.insert(bindings.local as Count, value: OwnStandIn.make(subject, at: offsetOfOwn(o, p: p, ms: ms, node: core), owns: consuming, reaches: false))
 		end 'bindings'
 		let mark = o.obliged.count()
 		if consuming then takeApart(o, p: p, ms: ms, core: core, arm: arm)

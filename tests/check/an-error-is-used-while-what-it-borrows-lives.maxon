@@ -1,0 +1,108 @@
+// An error may borrow what outlives its handler, or what the caller lent, and one that holds no borrow borrows nothing.
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Walk = ArrayIterator with Int
+
+union Bad implements Error
+	plain
+	held(w Walk)
+end 'Bad'
+
+enum Flat implements Error
+	gone
+end 'Flat'
+
+function numbers() returns Ints
+	return [7, 8]
+end 'numbers'
+
+function walk(items Ints) returns Walk
+	return try items.createIterator() otherwise panic("it")
+end 'walk'
+
+function check(items Ints) returns Int throws Bad
+	if items.count() > 1 'over'
+		throw Bad.held(walk(items))
+	end 'over'
+	return 1
+end 'check'
+
+function flat(items Ints) returns Int throws Flat
+	if items.count() > 1 'over'
+		throw Flat.gone
+	end 'over'
+	return 1
+end 'flat'
+
+function read(e Bad) returns Int
+	return match e 'm'
+		plain gives 1
+		held(w) gives w.current()
+	end 'm'
+end 'read'
+
+function passed(items Ints) returns Int throws Bad
+	return try check(items)
+end 'passed'
+
+function caughtHere(items Ints) returns Int
+	try 'b'
+		throw Bad.held(walk(items))
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then return 0
+			held(w) then return w.current()
+		end 'm'
+	end 'h'
+end 'caughtHere'
+
+function readWhileLent() returns Int
+	var items = numbers()
+	let n = try check(items) otherwise (e) 'h'
+		print("{read(e)} {items.count()}\n")
+		return items.count()
+	end 'h'
+	return n
+end 'readWhileLent'
+
+function inBlock()
+	let items = numbers()
+	try 'b'
+		print("{check(items)}\n")
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'inBlock'
+
+function withoutABorrow() returns Int
+	var items = numbers()
+	return try flat(items) otherwise (e) 'h'
+		items = numbers()
+		match e 'm'
+			gone then print("gone\n")
+		end 'm'
+		return items.count()
+	end 'h'
+end 'withoutABorrow'
+
+function unnamed() returns Int
+	var items = numbers()
+	return try check(items) otherwise 'h'
+		items = numbers()
+		print("{try passed(items) otherwise 4} {caughtHere(items)}\n")
+		return items.count()
+	end 'h'
+end 'unnamed'
+
+function main() returns ExitCode
+	inBlock()
+	print("{readWhileLent()}\n")
+	let dropped = try check(numbers()) otherwise 3
+	print("{withoutABorrow()} {dropped} {unnamed()}\n")
+	return 0
+end 'main'

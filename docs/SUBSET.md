@@ -920,6 +920,11 @@ and an index, and nothing counts references.
   borrows; a record literal carries what its fields borrow. `createIterator()` and `cursor()` return one as a function
   that `returns borrowed` returns a place, with no word for it in the signature. A union case with no payload borrows
   nothing, though another case of its union holds a borrow.
+- **A value that owns storage beside what it borrows lends its own place too** (`ast.ownsLendable`): a record, a tuple or
+  a union with a view or a cursor among its parts and an array, a String or a record among them as well, and a collection
+  of values that hold borrows. What is made from it may lie in either, so it does not outlive the value (`E3927`), which
+  is not changed while the result lives (`E3186`). A cursor, a view and a value made of them and of scalars own none, an
+  iterator of the library among them, so a cursor may be advanced while a view it gave is alive.
 - **A function value lends its call**, as a receiver does: what the call gives, or writes to a `mutates` argument, borrows
   the place of the function value, whose closure may hold what it gives, and carries what the closure itself borrows. So
   the result does not outlive the function value (`E3927`), which is not changed while the result lives (`E3186`), by an
@@ -943,7 +948,20 @@ and an index, and nothing counts references.
   borrows). It is assigned to a variable or a field, or passed to a call beside a `mutates` argument of a type that holds a
   borrow, only where that place borrows the same already, or is a parameter and it borrows only what the caller lends
   (`E3927`). A variable that a closure captured may outlive everything else the closure sees, its parameters and other
-  captures among it, so the closure gives it only what the variable carries already.
+  captures among it, so the closure gives it only what the variable carries already. No variable, parameter, `self` or
+  capture is given a value that borrows its own place, since a change of it would free what the value points into
+  (`E3927`); it may be given what it carries, as `p.rest = p.rest.slice(..)` does where `rest` is a view.
+- **An error borrows what a result of its call would** (`check.errorBorrows`): a call that fails gives its error in place
+  of its result, so where the error's type holds a borrow it borrows what the lenders of the call lend, and a `throw`
+  what the thrown value borrows. The name a handler binds it to holds those borrows while the handler runs (`E3186` for a
+  change of what it borrows there). The handler runs once what is declared inside the `try` has ended, so an error that
+  borrows one of those is `E3927`, and so is one passed on to the caller that borrows anything the caller did not lend. A
+  payload binding, the variable of a `for` and a `let` bound to a borrowed result borrow what they stand for, so an error
+  made from one over a value declared outside the `try` is sound; a capture of a closure is declared outside it. The
+  variable of a `for` is followed to what the loop walks only where its element certainly lies there: an array or a view,
+  a source that is its own cursor, or a collection whose cursor owns no storage (`ast.ownsLendable`). A cursor that owns
+  storage may lend or make its elements from it, and ends with the loop, and so does the variable. A promise takes no type
+  that holds a borrow as its error.
 - **A String literal is no temporary.** One with nothing interpolated, also in parentheses, is bytes of the executable's
   data, which last the whole run: a value or a view made of it, a cursor, an iterator or a slice, borrows nothing, so it
   may be bound, kept and returned as freely as an owned value. An interpolated String is made by its statement, and is one.
@@ -2210,9 +2228,10 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
 - **A borrow is held while the rest is evaluated.** Wherever lowering evaluates an operand to a borrow of a managed
   place, then evaluates the next, then uses the borrow, the place stays borrowed through the next. That is an argument
   while later arguments are evaluated, the target of `x.f = v` while the value is, the left operand of a
-  string comparison while the right is, and each part of an
+  string comparison while the right is, each part of an
   interpolated string that is joined from what it reads, until the last part is (the parts are measured and joined once
-  all are evaluated).
+  all are evaluated), and each part of a tuple, of a record literal or of a case's payload, what it borrows or the place
+  it names, until the last part is.
   A call in there that changes an overlapping place is refused (`E3186`): `look(a.get(0), n: drop(a))`, where `drop`
   takes `a` as `mutates`, `a.get(0) == wipe(a)` and `"{p.name}{take(p)}"`. A scalar that is only read is a value by then
   and holds nothing, so `a.get(0).n + shrink(a)` is fine; so is a copy on the left, `a.get(0).clone() == wipe(a)`, or the

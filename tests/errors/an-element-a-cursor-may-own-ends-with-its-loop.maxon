@@ -1,0 +1,149 @@
+// The cursor a for makes ends with the loop, so where it owns storage, what it lends or makes may lie in it: an error
+// that borrows the loop's variable borrows that, and not the collection. A cursor that is the source itself lends what
+// lies in the source.
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Walk = ArrayIterator with Int
+
+union Bad implements Error
+	plain
+	held(w Walk)
+end 'Bad'
+
+function numbers(n Int) returns Ints
+	return [n, 8]
+end 'numbers'
+
+function walk(items Ints) returns Walk
+	return try items.createIterator() otherwise panic("it")
+end 'walk'
+
+function fail(items Ints) throws Bad
+	throw Bad.held(walk(items))
+end 'fail'
+
+function failWalk(w Walk) throws Bad
+	throw Bad.held(w.clone())
+end 'failWalk'
+
+type Cur implements Iterator with Ints
+	export var row as Ints
+
+	static function make() returns Self
+		return Self{row: numbers(7)}
+	end 'make'
+
+	function current() returns borrowed Ints
+		return self.row
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		throw IterationError.exhausted
+	end 'advance'
+end 'Cur'
+
+type Bag implements Iterable with (Ints, Cur)
+	export let n as Int
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+
+	function createIterator() returns Cur throws IterationError
+		return Cur.make()
+	end 'createIterator'
+end 'Bag'
+
+type Maker
+	export var row as Ints
+
+	static function make() returns Self
+		return Self{row: numbers(7)}
+	end 'make'
+
+	function current() returns Walk
+		return walk(self.row)
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		throw IterationError.exhausted
+	end 'advance'
+end 'Maker'
+
+type Made
+	export let n as Int
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+
+	function createIterator() returns Maker throws IterationError
+		return Maker.make()
+	end 'createIterator'
+end 'Made'
+
+function lentInABlock(b Bag)
+	try 'b'
+		for r in b 'e'
+			try fail(r)
+		end 'e'
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'lentInABlock'
+
+function lentPassedOn(b Bag) throws Bad
+	for r in b 'e'
+		try fail(r)
+	end 'e'
+end 'lentPassedOn'
+
+function lentEnumerated(b Bag)
+	try 'b'
+		for (i, r) in b.enumerated() 'e'
+			print("{i}\n")
+			try fail(r)
+		end 'e'
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'lentEnumerated'
+
+function made(b Made) throws Bad
+	for w in b 'e'
+		try failWalk(w)
+	end 'e'
+end 'made'
+
+function madeByItself()
+	var c = Maker.make()
+	try 'b'
+		for w in c 'e'
+			try failWalk(w)
+		end 'e'
+	end 'b' otherwise (e) 'h'
+		c = Maker.make()
+		match e 'm'
+			plain then print("plain\n")
+			held(held) then print("{held.current()}\n")
+		end 'm'
+	end 'h'
+end 'madeByItself'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 90:8
+// expect-error: E3927 at 102:7
+// expect-error: E3927 at 110:8
+// expect-error: E3927 at 122:7
+// expect-error: E3186 at 133:3

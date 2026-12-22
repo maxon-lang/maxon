@@ -25,7 +25,9 @@ function usedAfterMove(name String, dest OwnDest) returns String
 		destCast or
 		destBranch or
 		destAwait or
-		destTry gives diag.useOfValueMovedInto(name, into: dest.text())
+		destTry or
+		destCaught or
+		destPassedOn gives diag.useOfValueMovedInto(name, into: dest.text())
 	end 'k'
 end 'usedAfterMove'
 
@@ -179,7 +181,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		if failure.transparent(ms.tree()) 'transparent'
 			refuseInLazyArgument(o, p: p, ms: ms, e: e, k: ast.NodeKind.tryExpr)
 			let mark = o.inFlight.count()
-			let added = enterTry(o, handles: failure.handles())
+			let added = enterTry(o, handles: failure.handles(), start: offsetOfOwn(o, p: p, ms: ms, node: e), block: false)
 			let after = consume(o, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e), dest: dest, s: s)
 			_ = failedTryOwn(o, p: p, ms: ms, e: e, failure: failure, mark: mark, added: added)
 			return after
@@ -201,7 +203,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.funcTy) and dest.kind != OwnDestKind.destClosure and dest.kind != OwnDestKind.destBinding and dest.kind != OwnDestKind.destCast and dest.kind != OwnDestKind.destBranch 'escapes'
 		requireNoBorrows(o, p: p, ms: ms, e: e, what: "moved into {dest.text()}")
 	end 'escapes'
-	if holdsBorrowOf(o, p: p, ms: ms, t: t) then requireBorrowsStay(o, p: p, ms: ms, e: e, dest: dest)
+	if holdsBorrowOf(o, p: p, ms: ms, t: t) then requireBorrowsStay(o, p: p, ms: ms, e: e, dest: dest, s: out)
 	if dest.kind == OwnDestKind.destField or dest.kind == OwnDestKind.destReturn or dest.kind == OwnDestKind.destThrow or dest.kind == OwnDestKind.destLiteral 'kept'
 		noteHandedOn(o, p: p, ms: ms, e: e)
 	end 'kept'
@@ -883,7 +885,7 @@ end 'requireNotProjectedBy'
 // A place lent from self, or from its field, is none of these: it lies in what the change replaces.
 function keepsItsPlace(o Ownership, pr OwnProjection) returns bool
 	if pr.lentFrom or not pr.subject.isPlace() or not o.c.typing.localAt(pr.subject.root as Count).isSelf then return false
-	if pr.kind == OwnProjectionKind.projectArgument then return pr.subject.steps.count() == 0
+	if pr.kind == OwnProjectionKind.projectArgument or pr.kind == OwnProjectionKind.projectLiteral then return pr.subject.steps.count() == 0
 	if pr.kind != OwnProjectionKind.projectTarget or pr.subject.steps.count() != 1 then return false
 	return pr.subject.steps.get(0).kind == StepKind.stepField
 end 'keepsItsPlace'
@@ -950,6 +952,7 @@ function heldText(kind OwnProjectionKind, name String, holder String) returns St
 		projectTarget gives "'{name}' is the target of an enclosing assignment"
 		projectOperand gives "'{name}' is an operand of an enclosing comparison"
 		projectPart gives "'{name}' is a part of an enclosing string"
+		projectLiteral gives "'{name}' is a part of an enclosing literal"
 		projectLoop gives "an enclosing loop walks '{name}'"
 		projectCapture gives "'{name}' is borrowed by {holder}, which lives until its scope ends"
 		projectMutableCapture gives "'{name}' is borrowed to be changed by {holder}, which lives until its scope ends"
@@ -1029,11 +1032,12 @@ function projectionOverlaps(mutates o Ownership, p ast.Project, mutates ms ast.M
 end 'projectionOverlaps'
 
 // refuseCaptureOfHeldArgument refuses, as maxon does, a closure that moves in a place an argument of the enclosing call
-// already holds, such as the receiver: the call uses the argument after the closure took it, so the use is of a moved
-// value. It is whether it refused.
+// already holds, such as the receiver, or a part of the enclosing literal: what holds it uses it after the closure took
+// it, so the use is of a moved value. It is whether it refused.
 function refuseCaptureOfHeldArgument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, text String, dest OwnDest) returns bool
 	for i in 0 upto o.projections.count() 'each'
-		if o.projectionAt(i).kind != OwnProjectionKind.projectArgument or o.projectionAt(i).at == 0 then continue 'each'
+		let kind = o.projectionAt(i).kind
+		if (kind != OwnProjectionKind.projectArgument and kind != OwnProjectionKind.projectLiteral) or o.projectionAt(i).at == 0 then continue 'each'
 		if projectionOverlaps(o, p: p, ms: ms, index: i, path: path) 'held'
 			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: o.projectionAt(i).at), code: diag.errUseAfterMove, msg: diag.useOfValueMovedInto(text.clone(), into: dest.text()))
 			return true
@@ -1062,6 +1066,7 @@ function projectionWords(k OwnProjectionKind, text String, held String) returns 
 		projectArgument gives Option.some(ProjectionWords.make("'{text}' is borrowed by the argument '{held}', which the enclosing call holds while this runs", ifCopyable: "pass a copy: '{held}.clone()'", fallback: "compute this first into a variable"))
 		projectOperand gives Option.some(ProjectionWords.make("'{text}' is borrowed by the operand '{held}', which the enclosing comparison holds while its other operand is evaluated", ifCopyable: "compare a copy: '{held}.clone()'", fallback: "compute this first into a variable"))
 		projectPart gives Option.some(ProjectionWords.make("'{text}' is borrowed by the part '{held}' of an enclosing string, which holds it until the string is joined after its last part", ifCopyable: "interpolate a copy: '{held}.clone()'", fallback: "compute this first into a variable"))
+		projectLiteral gives Option.some(ProjectionWords.make("'{text}' is borrowed by the part '{held}' of an enclosing literal, which holds it while its later parts are evaluated", ifCopyable: "use a copy: '{held}.clone()'", fallback: "compute this first into a variable"))
 		projectTarget or
 		projectLoop or
 		projectCapture or
@@ -1356,7 +1361,7 @@ function failed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, 
 	var fails = ast.failNone
 	var slot as Count
 	if o.c.typing.arith.find(e as Count, slot: slot) then fails = o.c.typing.arith.valueAt(slot).fails
-	if fails != ast.failNone or recovers(o, p: p, ms: ms, e: e) then failure(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), s: s)
+	if fails != ast.failNone or recovers(o, p: p, ms: ms, e: e) then failure(o, p: p, ms: ms, e: e, s: s)
 	return s
 end 'failed'
 
@@ -1397,10 +1402,12 @@ function callExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	if k == ast.CallKind.callUnionCtor 'unionCtor'
 		let orig = ast.originOf(ms.types, reads: p.types, t: call.unionTy)
 		var out = s
+		let held = o.projections.count()
 		for i in 0 upto call.ordered.count() 'args'
 			let name = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(call.unionCase).payloadAt(i).name.clone()
-			out = consume(o, p: p, ms: ms, e: call.ordered.get(i), dest: OwnDest.make(OwnDestKind.destField, name: name), s: out)
+			out = consumePart(o, p: p, ms: ms, parts: call.ordered, at: i, field: name, s: out)
 		end 'args'
+		release(o, mark: held)
 		return out
 	end 'unionCtor'
 	if k == ast.CallKind.callFunction or k == ast.CallKind.callStatic or k == ast.CallKind.callMethod or k == ast.CallKind.callBound 'user'
@@ -1498,7 +1505,7 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	if fails 'fails'
 		// The callee has its arguments by now, and ends them itself when it fails.
 		land(o, mark: arguments)
-		failure(o, p: p, ms: ms, site: site, s: out)
+		failure(o, p: p, ms: ms, e: e, s: out)
 	end 'fails'
 	for i in 0 upto o.initialising.count() 'initialised'
 		out = without(out, l: o.initialising.get(i))
@@ -1596,6 +1603,25 @@ function isCapturedReceiver(o Ownership, e ast.NodeID) returns bool
 	let name = ownName(o, node: e)
 	return name.kind == ast.NameKind.nameLocal and o.c.typing.localAt(name.local as Count).isSelf
 end 'isCapturedReceiver'
+
+// consumePart moves the part at of the parts of a literal, or of a case's payload, into its field, and where more parts
+// follow holds it while they are evaluated (holdPart). A part whose move was refused is not held, since what is wrong
+// with it is said.
+function consumePart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, parts ast.NodeIDList, at Count, consumes field String, consumes s OwnState) returns OwnState
+	let part = try parts.get(at) otherwise panic("ownership: a literal of {parts.count()} parts has no part {at}")
+	let said = o.errs.count()
+	let out = consume(o, p: p, ms: ms, e: part, dest: OwnDest.make(OwnDestKind.destField, name: field), s: s)
+	let last = try parts.count() - 1 otherwise 0 as Count
+	if at < last and o.errs.count() == said then holdPart(o, p: p, ms: ms, part: part)
+	return out
+end 'consumePart'
+
+// holdPart holds a part of a literal, or of a case's payload, while the parts after it are evaluated, as a call holds its
+// arguments: what it borrows, or the place it names.
+function holdPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, part ast.NodeID)
+	hold(o, p: p, ms: ms, place: part, kind: OwnProjectionKind.projectLiteral, byAddress: false)
+	holdArgument(o, p: p, ms: ms, e: part)
+end 'holdPart'
 
 // hold keeps the place that an expression has evaluated to a borrow borrowed until release, for an expression that uses
 // the borrow again after evaluating more: a call nested in the rest that changes an overlapping place would otherwise
@@ -1891,6 +1917,7 @@ function structLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let factory = o.fn != ast.noFunc and isDeferringFactory(p, ms: ms, fid: o.fn)
 	var out = s
 	var unassigned = Unassigned.none()
+	let held = o.projections.count()
 	for i in 0 upto lit.ordered.count() 'fields'
 		if lit.ordered.get(i) != 0 'given'
 			let name = ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(i).name.clone()
@@ -1901,9 +1928,10 @@ function structLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 					out = without(out, l: hidden)
 				end 'unassigned'
 			end 'deferrable'
-			out = consume(o, p: p, ms: ms, e: lit.ordered.get(i), dest: OwnDest.make(OwnDestKind.destField, name: name), s: out)
+			out = consumePart(o, p: p, ms: ms, parts: lit.ordered, at: i, field: name, s: out)
 		end 'given'
 	end 'fields'
+	release(o, mark: held)
 	if unassigned.count > 0 'refused'
 		fail(o, p: p, site: braceOffset(o.c, p: p, ms: ms, literal: e), code: diag.errFieldNotInitialized, msg: diag.fieldsNotDefinitelyAssigned("s" if unassigned.count > 1 else "", fields: unassigned.names, typeName: declaredNameOfType(p, ms: ms, t: lit.ty), verb: "are" if unassigned.count > 1 else "is", firstField: unassigned.first, literal: "Self\{...\}"))
 	end 'refused'

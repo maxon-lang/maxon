@@ -1,0 +1,146 @@
+// A record, a tuple or a union that holds a borrow and owns storage as well may give either, so what is made from it
+// borrows it too.
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Window = ArrayView with Int
+
+typealias Pair = (Window, Ints)
+
+type Keep
+	export var shown as Window
+	export var items as Ints
+
+	static function make(consumes shown Window, consumes items Ints) returns Self
+		return Self{shown: shown, items: items}
+	end 'make'
+
+	function own() returns Window
+		return first(self.items)
+	end 'own'
+
+	function kept() returns Window
+		return self.shown
+	end 'kept'
+end 'Keep'
+
+typealias Walk = ArrayIterator with Int
+
+typealias Look = function() returns Window
+
+type Cut
+	export var shown as Window
+	export var f as Look
+
+	static function make(consumes shown Window, consumes f Look) returns Self
+		return Self{shown: shown, f: f}
+	end 'make'
+
+	function cut() returns Window
+		return self.f()
+	end 'cut'
+end 'Cut'
+
+union Held
+	empty
+	both(w Walk, items Ints)
+end 'Held'
+
+function numbers() returns Ints
+	return [7, 8]
+end 'numbers'
+
+function first(from Ints) returns Window
+	return try from.slice(0, endIndex: 1) otherwise panic("sl")
+end 'first'
+
+function second(t Pair) returns Window
+	return first(t.1)
+end 'second'
+
+function inside(h Held) returns Window
+	return match h 'm'
+		empty gives panic("empty")
+		both(_, items) gives first(items)
+	end 'm'
+end 'inside'
+
+function fromRecord(base Ints) returns Window
+	let k = Keep.make(first(base), items: numbers())
+	return k.own()
+end 'fromRecord'
+
+function fromKeptPart(base Ints) returns Window
+	let k = Keep.make(first(base), items: numbers())
+	return k.kept()
+end 'fromKeptPart'
+
+function fromTuple(base Ints) returns Window
+	let t = (first(base), numbers())
+	return second(t)
+end 'fromTuple'
+
+function fromUnion(base Ints) returns Window
+	let h = Held.both(try base.createIterator() otherwise panic("it"), items: numbers())
+	return inside(h)
+end 'fromUnion'
+
+function fromTemporary(base Ints)
+	let w = second((first(base), numbers()))
+	print("{w.count()}\n")
+end 'fromTemporary'
+
+function walked()
+	let base = numbers()
+	var k = Keep.make(first(base), items: numbers())
+	for x in k.own() 'e'
+		k.items = numbers()
+		print("{x}\n")
+	end 'e'
+end 'walked'
+
+function changed()
+	let base = numbers()
+	var k = Keep.make(first(base), items: numbers())
+	let w = k.own()
+	k.items = numbers()
+	print("{w.count()}\n")
+end 'changed'
+
+function tie(mutates a Keep, b Keep)
+	a.shown = b.own()
+end 'tie'
+
+function tied()
+	let base = numbers()
+	var a = Keep.make(first(base), items: numbers())
+	var b = Keep.make(first(base), items: numbers())
+	tie(a, b: b)
+	b.items = numbers()
+	print("{a.shown.count()}\n")
+end 'tied'
+
+function mk() returns Look
+	let items = numbers()
+	return function() gives first(items)
+end 'mk'
+
+function fromClosure(base Ints) returns Window
+	let c = Cut.make(first(base), f: mk())
+	return c.cut()
+end 'fromClosure'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 71:11
+// expect-error: E3927 at 76:11
+// expect-error: E3927 at 81:9
+// expect-error: E3927 at 86:9
+// expect-error: E3927 at 90:10
+// expect-error: E3186 at 98:3
+// expect-error: E3186 at 107:2
+// expect-error: E3927 at 119:2
+// expect-error: E3927 at 131:11

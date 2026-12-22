@@ -6551,7 +6551,8 @@ A place is a local or parameter followed by fields and elements; two places over
 (`a` and `a.f` overlap, `a.f` and `a.g` do not, two elements of one collection always do). An argument passed
 `mutates`, `consumes` or `sets` must not overlap any other argument of the call, the receiver included (**E3186**).
 A place that an argument, an operand or the target of an assignment still borrows is not changed while the rest of the
-statement is evaluated (**E3186**).
+statement is evaluated (**E3186**), and the same holds for a part of a tuple, of a record literal or of a case's payload
+while the parts after it are evaluated: `(first(items), grow(items))` is refused.
 
 ```maxon error
 typealias Counts = Array with Count
@@ -6710,6 +6711,20 @@ one. Such a value is bound to a local, which holds what it borrows for its scope
 returned only where everything it borrows was lent by the caller. It does not borrow a temporary, is not captured by a
 closure that escapes, put in an interface value or used as a type argument (**E3927**). A cursor is the buffer and an
 index; nothing is counted. A union case with no payload holds no borrow, though another case of its union does.
+
+A record, a tuple or a union that holds a borrow and owns storage as well, such as a view beside an array of its own, lends
+itself too, since what is made from it may lie in either: the result does not outlive it (**E3927**), and it is not changed
+while the result lives (**E3186**).
+
+A variable, a field of it or `self` is not given a value that borrows that same variable, `self.shown = self.items.slice(..)`
+among them (**E3927**): a later change of `items` would free what `shown` points into. A view may be given a part of itself,
+`p.rest = p.rest.slice(..)`, which borrows what `rest` borrows and nothing of `p`.
+
+An error that holds a borrow borrows what a result of the failing call would have: the name a handler gives it holds those
+borrows while the handler runs (**E3186** for a change of them there), it does not borrow a value declared inside the `try`,
+which has ended by then, and it is passed on to the caller only where the caller lent everything it borrows (**E3927**).
+A binding of a match, the variable of a `for` and a `let` bound to a borrowed result borrow what they stand for. Where
+the loop makes a cursor that owns storage of its own, the element may lie in the cursor, so the variable ends with the loop.
 
 Calling a function value lends it, as calling a method lends the receiver: what the call gives, or writes into a
 `mutates` argument, borrows the function value, whose closure may hold what it gives. So the result does not outlive the

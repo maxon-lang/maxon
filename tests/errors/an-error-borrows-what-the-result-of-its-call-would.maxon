@@ -1,0 +1,114 @@
+// An error is what a call that fails gives instead of its result, so it borrows what the result would: the name a handler
+// binds it to holds those borrows, and it is passed on only where the caller lent them.
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Walk = ArrayIterator with Int
+
+typealias Look = function() returns Walk
+
+union Bad implements Error
+	plain
+	held(w Walk)
+end 'Bad'
+
+function numbers() returns Ints
+	return [7, 8]
+end 'numbers'
+
+function walk(items Ints) returns Walk
+	return try items.createIterator() otherwise panic("it")
+end 'walk'
+
+function mk() returns Look
+	let items = numbers()
+	return function() gives walk(items)
+end 'mk'
+
+function check(items Ints) returns Int throws Bad
+	if items.count() > 1 'over'
+		throw Bad.held(walk(items))
+	end 'over'
+	return 1
+end 'check'
+
+function call(f Look) returns Int throws Bad
+	if f().current() > 0 'held'
+		throw Bad.held(f())
+	end 'held'
+	return 1
+end 'call'
+
+function read(e Bad) returns Int
+	return match e 'm'
+		plain gives 1
+		held(w) gives w.current()
+	end 'm'
+end 'read'
+
+function temporary()
+	let n = try call(mk()) otherwise (e) 'h'
+		print("{read(e)}\n")
+		return
+	end 'h'
+	print("{n}\n")
+end 'temporary'
+
+function changed()
+	var items = numbers()
+	let n = try check(items) otherwise (e) 'h'
+		items = numbers()
+		print("{read(e)}\n")
+		return
+	end 'h'
+	print("{n}\n")
+end 'changed'
+
+function changedInElse()
+	var items = numbers()
+	if let n = try check(items) 'ok'
+		print("{n}\n")
+	end 'ok' else (e) 'bad'
+		items = numbers()
+		print("{read(e)}\n")
+	end 'bad'
+end 'changedInElse'
+
+function reassigned()
+	var f = mk()
+	let n = try call(f) otherwise (e) 'h'
+		f = mk()
+		print("{read(e)}\n")
+		return
+	end 'h'
+	print("{n}\n")
+end 'reassigned'
+
+function ended()
+	try 'b'
+		let items = numbers()
+		print("{check(items)}\n")
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'ended'
+
+function passedOn() returns Int throws Bad
+	let items = numbers()
+	return try check(items)
+end 'passedOn'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 51:10
+// expect-error: E3186 at 61:3
+// expect-error: E3186 at 73:3
+// expect-error: E3186 at 81:3
+// expect-error: E3927 at 91:11
+// expect-error: E3927 at 102:13

@@ -34,12 +34,40 @@ release's version as its heading when the release is cut.
   again, while the result lives is `E3186`, where 0.6.0 compiled these programs and read freed memory. A function value in
   a field, an element or a `var` lends its call whatever it holds, so `return ops.pick(items)` over a local `ops` is
   `E3927` though the field holds a named function; a named function, a closure that captured nothing but copies of
-  scalars and a `let` bound to one lend nothing. A closure that stores into a variable it captured a value borrowing its
-  parameters or its other captures is `E3927` too.
+  scalars and a `let` bound to one lend nothing. A function value made in the statement, as in `make()()` or
+  `f.clone()()`, ends with it, so keeping what its call gives is `E3927`. A closure that stores into a variable it
+  captured a value borrowing its parameters or its other captures is `E3927` too.
   Fix: keep the function value in a local that lives as long as what it gives, or take it as a `let` parameter so the
   caller keeps it, or take the record that holds it that way; call a named function by its name; bind the closure of
-  `make()()` to a local first; copy a view that must outlive it (`toArray()`); in place of a closure that stores into a
+  `make()()`, or the clone of `f.clone()()`, to a local first; copy a view that must outlive it (`toArray()`); in place of a closure that stores into a
   captured variable, have it return the value and store it where it is called.
+- A record, tuple or union that holds a borrow (a view, an iterator) and owns storage as well (an array, a String, a
+  record) lends itself to what is made from it, as well as what it borrows. Returning the result or storing it where it
+  may outlive that value is `E3927`, and changing the value while the result lives is `E3186`, where 0.6.0 compiled these
+  programs, which could read freed memory. So `return keep.shown()` over a local `keep` that owns an array beside its view
+  is `E3927`, though `shown()` gives the view.
+  Fix: keep the record in a local that lives as long as the result, or take it as a `let` parameter so the caller keeps
+  it; return a copy (`toArray()`); or hold the borrowed part and the owned part in two values.
+- A variable, a field of it or `self` cannot be given a value that borrows the same variable, as
+  `self.shown = self.items.slice(0, endIndex: 1)` or `self.shown = self.look()` over a `look` that reads a function value
+  held in `self` do; it is `E3927`, where 0.6.0 compiled these programs, which could read freed memory once the part
+  borrowed was changed. The signature does not say what a result lies in, so it is refused too where the call returns the
+  view the field already holds, or reads a closure that captured nothing.
+  Fix: keep the value in a local beside the variable, or store a copy (`toArray()`).
+- An error that holds a borrow (a union with an iterator as a payload) borrows what a result of the failing call would:
+  the arguments the call is lent, or what the thrown value borrows. Changing one of those in the handler that names the
+  error is `E3186`; an error that borrows a value declared inside the `try`, or one passed on to the caller that borrows a
+  local, is `E3927`. 0.6.0 compiled these programs, which could read freed memory. It is refused too where the case that is
+  thrown holds no borrow, where the handler does not name the error, and where the handler changes a value after its last
+  use of the error.
+  Fix: declare the value outside the `try`, or take it as a `let` parameter so the caller keeps it; change it after the
+  handler; throw an error that holds a copy of what it needs in place of the borrow.
+- A part of a tuple, of a record literal or of a case's payload holds what it borrows, or the place it names, while the
+  parts after it are evaluated, as an argument of a call does, so a later part that changes or moves it is `E3186`, as
+  `(first(items), grow(items))` and `(first(items), items)` are. 0.6.0 compiled these programs, which could read freed
+  memory. It is refused too where the later part keeps what it takes alive, as a call that hands the old value of a
+  variable back does.
+  Fix: compute the later part into a variable first, or use a copy of the earlier one (`.clone()`).
 - A `for` over a value that holds a borrow and lies in no variable (`for x in walkOf(items)`) holds what it borrows for
   the whole walk, so changing it in the body is `E3186`. A branch of a conditional, an arm of a `match`, either side of a
   `try` that gives a value and the argument of a lazy parameter give on no value that borrows what they make and drop

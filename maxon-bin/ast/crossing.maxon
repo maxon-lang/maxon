@@ -74,19 +74,50 @@ end 'argsHoldBorrow'
 function nominalHoldsBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked) returns bool
 	if visiting.has(t as Count) then return false
 	visiting.insert(t as Count, value: true)
+	for part in partTypes(tt, reads: reads, t: t) 'parts'
+		if holdsBorrowWithin(tt, reads: reads, t: part, borrowing: borrowing, visiting: visiting) then return true
+	end 'parts'
+	return false
+end 'nominalHoldsBorrow'
+
+// partTypes are the types of the fields of a record, a tuple's elements among them, and of the payloads of a union, at the
+// instance's type arguments.
+function partTypes(mutates tt TypeSlot, reads TypeTable, t TypeID) returns TypeIDList
+	var out = TypeIDList.create(0)
 	let orig = originOf(tt, reads: reads, t: t)
 	for fi in 0 upto typeEntry(tt, reads: reads, t: orig).fields.count() 'fields'
-		let field = fieldType(tt, reads: reads, owner: t, index: fi)
-		if holdsBorrowWithin(tt, reads: reads, t: field, borrowing: borrowing, visiting: visiting) then return true
+		out.push(fieldType(tt, reads: reads, owner: t, index: fi))
 	end 'fields'
 	for ci in 0 upto typeEntry(tt, reads: reads, t: orig).cases.count() 'cases'
 		for pi in 0 upto typeEntry(tt, reads: reads, t: orig).caseAt(ci).payload.count() 'payload'
-			let payload = payloadType(tt, reads: reads, owner: t, caseIndex: ci, index: pi)
-			if holdsBorrowWithin(tt, reads: reads, t: payload, borrowing: borrowing, visiting: visiting) then return true
+			out.push(payloadType(tt, reads: reads, owner: t, caseIndex: ci, index: pi))
 		end 'payload'
 	end 'cases'
+	return out
+end 'partTypes'
+
+// ownsLendable is whether a value of the type t owns storage that a borrow of it could point into, beside what it borrows.
+// A value that holds no borrow does where it is managed. Of those that hold one, a cursor and a view own none, a collection
+// and a frozen value own their elements, a type parameter may be anything, and a record, a tuple or a union does where a
+// part of it does.
+export function ownsLendable(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	var visiting = TypesWalked.new()
+	return ownsLendableWithin(tt, reads: reads, t: t, visiting: visiting)
+end 'ownsLendable'
+
+function ownsLendableWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns bool
+	if t == noType then return false
+	if not holdsBorrow(tt, reads: reads, t: t) then return isManagedType(tt, reads: reads, t: t)
+	let k = typeKind(tt, reads: reads, t: t)
+	if k == TypeKind.builtinCursor or k == TypeKind.builtinView then return false
+	if k != TypeKind.record and k != TypeKind.unionTy then return true
+	if visiting.has(t as Count) then return false
+	visiting.insert(t as Count, value: true)
+	for part in partTypes(tt, reads: reads, t: t) 'parts'
+		if ownsLendableWithin(tt, reads: reads, t: part, visiting: visiting) then return true
+	end 'parts'
 	return false
-end 'nominalHoldsBorrow'
+end 'ownsLendableWithin'
 
 // holdsReply is whether a value of the type t is or holds a Reply, the deferred reply of a message: a record with a field of
 // such a type, a union with such a payload, a tuple, a collection, a frozen value or a promise of such elements. A handle
@@ -194,17 +225,9 @@ function argsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held,
 end 'argsHoldKind'
 
 function partsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypesWalked) returns bool
-	let orig = originOf(tt, reads: reads, t: t)
-	for fi in 0 upto typeEntry(tt, reads: reads, t: orig).fields.count() 'fields'
-		let field = fieldType(tt, reads: reads, owner: t, index: fi)
-		if holdsKindWithin(tt, reads: reads, t: field, held: held, visiting: visiting) then return true
-	end 'fields'
-	for ci in 0 upto typeEntry(tt, reads: reads, t: orig).cases.count() 'cases'
-		for pi in 0 upto typeEntry(tt, reads: reads, t: orig).caseAt(ci).payload.count() 'payload'
-			let payload = payloadType(tt, reads: reads, owner: t, caseIndex: ci, index: pi)
-			if holdsKindWithin(tt, reads: reads, t: payload, held: held, visiting: visiting) then return true
-		end 'payload'
-	end 'cases'
+	for part in partTypes(tt, reads: reads, t: t) 'parts'
+		if holdsKindWithin(tt, reads: reads, t: part, held: held, visiting: visiting) then return true
+	end 'parts'
 	return false
 end 'partsHoldKind'
 

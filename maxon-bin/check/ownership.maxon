@@ -37,6 +37,10 @@ enum OwnDestKind
 	destAwait
 	// destTry is the result of a try, which its expression gives on a success and its fallback on a failure.
 	destTry
+	// destCaught and destPassedOn are the error of a failure, which goes to the handler of a try or out of the function.
+	// failure is what takes it.
+	destCaught
+	destPassedOn
 end 'OwnDestKind'
 
 // OwnDest is where a moved value went, for the message that names the move.
@@ -71,6 +75,8 @@ type OwnDest
 			destBranch gives "the result of a conditional or match"
 			destAwait gives "an 'await'"
 			destTry gives "the result of a 'try'"
+			destCaught gives "the handler of a 'try'"
+			destPassedOn gives "the error passed on to the caller"
 		end 'k'
 	end 'text'
 end 'OwnDest'
@@ -553,6 +559,9 @@ enum OwnProjectionKind
 	projectTarget
 	projectOperand
 	projectPart
+	// projectLiteral is a part of a tuple, of a record literal or of a case's payload, held while the parts after it are
+	// evaluated.
+	projectLiteral
 	projectLoop
 	// projectCapture is a variable that a function value bound to a local, or passed to a call, borrows: what it holds
 	// may not be replaced while the value lives, though its parts may change, since the value reads them when it is
@@ -751,13 +760,36 @@ type OwnCatch
 	var propagates as bool
 	var entry as OwnState
 	var obliged as Count
+	// start is where the try is written: what is declared past it ends when a failure reaches the handler.
+	var start as diag.U32
+	// block is whether the try is a block, whose body's own blocks, with the locals they keep for it, end before the handler.
+	var block as bool
+	// borrows is what the errors that reach the handler borrow, which the name it binds them to holds.
+	var borrows as OwnBorrows
 
-	static function make(propagates bool, obliged Count) returns OwnCatch
-		return OwnCatch{propagates: propagates, entry: OwnState.unreachable(), obliged: obliged}
+	static function make(propagates bool, obliged Count, start diag.U32, block bool) returns OwnCatch
+		return OwnCatch{propagates: propagates, entry: OwnState.unreachable(), obliged: obliged, start: start, block: block, borrows: OwnBorrows.new()}
 	end 'make'
 end 'OwnCatch'
 
 typealias OwnCatches = Array with OwnCatch
+
+// OwnStandIn is a payload binding of a match or the variable of a for, which stands for a part of source for as long as
+// the match or the loop written at at runs. owns is whether it holds a value of its own instead, moved into it by a
+// consuming match or given to it by a drain or an iterator. reaches is whether what it carries may point into source
+// itself, as what an iterator makes of its source does, and not only where what source carries does.
+type OwnStandIn
+	var source as ast.NodeID
+	var at as diag.U32
+	var owns as bool
+	var reaches as bool
+
+	static function make(source ast.NodeID, at diag.U32, owns bool, reaches bool) returns OwnStandIn
+		return OwnStandIn{source: source, at: at, owns: owns, reaches: reaches}
+	end 'make'
+end 'OwnStandIn'
+
+typealias OwnStandIns = table.IntMap with OwnStandIn
 
 // Ownership is the pass over one module. It holds the module's checker, which answers which types can be copied and
 // dropped and where the pass marks what it finds consumed, and the errors, for the time it runs.
@@ -805,6 +837,10 @@ type Ownership
 	var closureTy as ast.TypeID
 	// borrowing holds by type whether a value of it holds a borrow, as far as the pass has asked (holdsBorrowOf).
 	var borrowing as BoolIntMap
+	// lendable holds by type whether a value of it owns storage a borrow could point into (ownsLendableOf).
+	var lendable as BoolIntMap
+	// standIns holds by local the payload bindings and loop variables met so far (standsFor).
+	var standIns as OwnStandIns
 	// guarded is the method whose body, or a closure in it, is being checked when the method may not change its read-only
 	// receiver or parameters even where a write would otherwise be refused at the place it is made: an equals or compare
 	// method, or a method that a conformance requires (refusesGuardedWrite). None in any other function.
@@ -866,7 +902,7 @@ type Ownership
 	var mergeSteps as Count
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), guarded: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, walking: ast.U32List.create(0), keeping: Option.none, keeps: OwnKeeps.create(0), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: ast.LocalIDList.create(0), movesSaid: BoolIntMap.new(), mergeSteps: 0 as Count}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), guarded: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, walking: ast.U32List.create(0), keeping: Option.none, keeps: OwnKeeps.create(0), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: ast.LocalIDList.create(0), movesSaid: BoolIntMap.new(), mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess

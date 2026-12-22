@@ -1,0 +1,133 @@
+// A cursor that owns no storage lends what lies in the collection it walks, and a source that is its own cursor lends
+// what lies in itself, so an error may borrow the loop's variable for as long as either lasts.
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Rows = Array with Ints
+
+typealias RowCursor = ArrayIterator with Ints
+
+typealias Walk = ArrayIterator with Int
+
+union Bad implements Error
+	plain
+	held(w Walk)
+end 'Bad'
+
+function numbers(n Int) returns Ints
+	return [n, 8]
+end 'numbers'
+
+function walk(items Ints) returns Walk
+	return try items.createIterator() otherwise panic("it")
+end 'walk'
+
+function fail(items Ints) throws Bad
+	if items.count() > 1 'over'
+		throw Bad.held(walk(items))
+	end 'over'
+end 'fail'
+
+type View implements Iterator with Ints
+	export var at as RowCursor
+
+	static function make(consumes at RowCursor) returns Self
+		return Self{at: at}
+	end 'make'
+
+	function current() returns borrowed Ints
+		return self.at.current()
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		try self.at.advance()
+	end 'advance'
+end 'View'
+
+type Bag implements Iterable with (Ints, View)
+	export var rows as Rows
+
+	static function make() returns Self
+		return Self{rows: [numbers(7), numbers(9)]}
+	end 'make'
+
+	function createIterator() returns View throws IterationError
+		return View.make(try self.rows.createIterator())
+	end 'createIterator'
+end 'Bag'
+
+type Own implements Iterator with Ints
+	export var row as Ints
+
+	static function make() returns Self
+		return Self{row: numbers(5)}
+	end 'make'
+
+	function current() returns borrowed Ints
+		return self.row
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		throw IterationError.exhausted
+	end 'advance'
+end 'Own'
+
+function show(e Bad)
+	match e 'm'
+		plain then print("plain\n")
+		held(w) then print("{w.current()}\n")
+	end 'm'
+end 'show'
+
+function inABlock(b Bag)
+	try 'b'
+		for r in b 'e'
+			try fail(r)
+		end 'e'
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'inABlock'
+
+function passedOn(b Bag) throws Bad
+	for r in b 'e'
+		try fail(r)
+	end 'e'
+end 'passedOn'
+
+function ofItsOwnCursor()
+	var own = Own.make()
+	try 'b'
+		for r in own 'e'
+			try fail(r)
+		end 'e'
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'ofItsOwnCursor'
+
+function insideTheLoop()
+	for r in Own.make() 'e'
+		try fail(r) otherwise (e) 'h'
+			show(e)
+		end 'h'
+	end 'e'
+end 'insideTheLoop'
+
+function main() returns ExitCode
+	let b = Bag.make()
+	inABlock(b)
+	try passedOn(b) otherwise (e) 'h'
+		show(e)
+	end 'h'
+	ofItsOwnCursor()
+	insideTheLoop()
+	return 0
+end 'main'

@@ -15,6 +15,15 @@ function holdsBorrowOf(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	return holds
 end 'holdsBorrowOf'
 
+// ownsLendableOf is ast.ownsLendable with the answers kept, as holdsBorrowOf keeps its own.
+function ownsLendableOf(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	var slot as Count
+	if o.lendable.find(t as Count, slot: slot) then return o.lendable.valueAt(slot)
+	let owns = ast.ownsLendable(ms.types, reads: p.types, t: t)
+	o.lendable.insert(t as Count, value: owns)
+	return owns
+end 'ownsLendableOf'
+
 // valueBorrows is what the value of e borrows, which must be a value whose type holds a borrow. A managed argument that lies
 // in a value the statement makes and drops borrows what the compiler cannot follow (untracked), as temporaryIn finds it;
 // fallback says whether e is reached through the fallback of a lent try, whose values a binding keeps.
@@ -243,15 +252,12 @@ end 'copiesScalarsOnly'
 // borrow or is a function value whose closure does, and each place it is or is lent from (lentPaths), if it is a managed
 // value the call is lent that a cursor could point into, as a function value's closure is. A scalar, a value the call owns,
 // a function value that captured nothing and a String literal or a constant of the data, which last the whole run, lend
-// nothing, and a value of a type that holds a borrow is no buffer; a value of a type parameter may be either, so it lends
-// both.
+// nothing. A value of a type that holds a borrow lends its own place as well only where it owns storage (ownsLendableOf).
 function addArgumentBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, conv ast.Convention, fallback bool, mutates out OwnBorrows)
 	let t = ownType(o, node: arg)
 	if holdsBorrow(p, ms: ms, t: t) 'holds'
 		addValueBorrows(o, p: p, ms: ms, e: arg, fallback: fallback, out: out)
-		if ast.typeKind(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t)) != ast.TypeKind.typeParam 'concrete'
-			return
-		end 'concrete'
+		if not ownsLendableOf(o, p: p, ms: ms, t: t) then return
 	end 'holds'
 	if ast.ownsValue(conv) or not ast.lendsPlace(ms.types, reads: p.types, t: t) or isStaticString(ms, e: arg) then return
 	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.funcTy) 'function'
@@ -365,6 +371,12 @@ function bindBorrowHolder(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	let ty = o.c.typing.localAt(local as Count).ty
 	if not holdsBorrowOf(o, p: p, ms: ms, t: ty) then return
 	let b = valueBorrows(o, p: p, ms: ms, e: e, fallback: false)
+	bindBorrowSet(o, p: p, ms: ms, local: local, b: b, e: e)
+end 'bindBorrowHolder'
+
+// bindBorrowSet is bindBorrowHolder of the borrows b, which the local takes from the node e.
+function bindBorrowSet(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, consumes b OwnBorrows, e ast.NodeID)
+	let ty = o.c.typing.localAt(local as Count).ty
 	let name = o.c.typing.localAt(local as Count).name.clone()
 	if b.untracked 'untracked'
 		// A slice of a temporary array, which maxon's copy outlived: a fix keeps a copy of the view instead.
@@ -381,7 +393,7 @@ function bindBorrowHolder(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		o.projections.push(held)
 	end 'roots'
 	o.holders.push(OwnHolder.make(local, borrows: b))
-end 'bindBorrowHolder'
+end 'bindBorrowSet'
 
 // lentByCaller is whether a local outlives the call: a parameter, or 'self', that the caller lends rather than gives, whose
 // place a value may borrow, or, where only what it borrows is carried, any parameter.
@@ -425,6 +437,11 @@ function requireHeldBy(mutates o Ownership, p ast.Project, ms ast.ModuleState, b
 	// A value that borrows nothing, as an empty case of a union that could hold a borrow, goes anywhere.
 	if b.roots.count() == 0 and b.inherits.count() == 0 and not b.untracked then return
 	let entry = o.c.typing.localAt(holder as Count).clone()
+	// What borrows the holder's own place would outlive a change of the holder, whoever keeps the holder.
+	if b.roots.contains(holder) 'itself'
+		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this stores in '{entry.name}' a value that borrows '{entry.name}' itself, so a change of '{entry.name}' could free what it points into; keep the value in a local beside '{entry.name}', or store a copy, '.clone()'")
+		return
+	end 'itself'
 	if (entry.isParam or entry.isSelf) and not entry.isCapture 'parameter'
 		requireOutlivesCall(o, p: p, ms: ms, b: b, site: site, what: "stored in '{entry.name}', which the caller keeps")
 		return
@@ -436,7 +453,6 @@ function requireHeldBy(mutates o Ownership, p ast.Project, ms ast.ModuleState, b
 	var held = heldBy(o, local: holder)
 	if entry.isCapture 'captured'
 		var own = OwnBorrows.new()
-		own.add(entry.name, root: holder, changes: false)
 		own.inherits.push(holder)
 		held = Option.some(own)
 	end 'captured'
@@ -532,26 +548,173 @@ end 'requireAbsorbedBy'
 // borrows. A binding, a cast, a branch, a part of a literal, an argument and a result give it on to what takes them, which
 // the binding, the call or the assignment follows (bindBorrowHolder, addCallBorrows, requireAbsorbedBorrows,
 // requireStoredBorrows); a return gives it to the caller, which may keep only what it lent.
-function requireBorrowsStay(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, dest OwnDest)
+function requireBorrowsStay(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, dest OwnDest, s OwnState)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	match dest.kind 'kind'
 		destReturn or
 		destThrow then requireReturnable(o, p: p, ms: ms, e: e, site: site)
 		destClosure then failTakenOver(o, p: p, site: site, dest: dest)
 		destMatch then fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this value holds a borrow, which 'match consumes' would give to the bindings of its arms; match on it without 'consumes'")
+		destPassedOn then requireErrorOutlivesCall(o, p: p, ms: ms, e: e, site: site, s: s)
+		destCaught then catchError(o, p: p, ms: ms, e: e, site: site, s: s)
+		// An assignment: requireStoredBorrows. The binding of an 'if try': ifTryStmtOwn.
 		destVariable then break
+		// An assignment: requireStoredBorrows. A part of a literal or a payload: whatever takes the literal (addPartBorrows).
 		destField then break
+		// What the call gives or writes: addCallBorrows and requireAbsorbedBorrows.
 		destParameter then break
+		// An arm of a match: requireOutlivesScope in matchOwn.
 		destResult then break
+		// A part of a collection literal, which holds no borrow: the checker refuses a collection of values that do.
 		destLiteral then break
+		// The destructor ends what it takes, so nothing keeps the borrow.
 		destDestructor then break
+		// bindBorrowHolder.
 		destBinding then break
+		// Whatever takes the cast: addValueBorrows follows it to its operand.
 		destCast then break
+		// A branch of a conditional: requireOutlivesScope in condExprOwn.
 		destBranch then break
+		// A promise holds no borrow: requireStartable refuses a result that holds one.
 		destAwait then break
+		// Either side of a try: requireOutlivesScope in fallbackTryOwn, and addValueBorrows through triedValues.
 		destTry then break
 	end 'kind'
 end 'requireBorrowsStay'
+
+// errorBorrows is what the error that the node e fails with borrows: what a result of its call would, or what a throw
+// throws. Nothing records what an async call lent for its error, so an await's borrows what cannot be followed: a
+// backstop, since a promise takes no type that holds a borrow as its error. An operator and a cast fail with an error that
+// holds no borrow.
+function errorBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns OwnBorrows
+	var out = OwnBorrows.new()
+	let k = ms.tree().kindOf(e)
+	if k == ast.NodeKind.throwStmt 'throws'
+		let thrown = ast.throwStmtValue(ms.tree(), id: e)
+		if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: thrown)) then addValueBorrows(o, p: p, ms: ms, e: thrown, fallback: false, out: out)
+	end 'throws' else if k == ast.NodeKind.awaitExpr 'awaits'
+		let error = ast.promiseError(ms.types, reads: p.types, t: ownType(o, node: ast.awaitExprE(ms.tree(), id: e)))
+		out.untracked = holdsBorrowOf(o, p: p, ms: ms, t: error)
+	end 'awaits' else if k == ast.NodeKind.callExpr or k == ast.NodeKind.fromExpr 'calls'
+		let error = callErrorType(p, ms: ms, info: ownCall(o, node: e))
+		if holdsBorrowOf(o, p: p, ms: ms, t: error) then addCallBorrows(o, p: p, ms: ms, e: e, fallback: false, out: out)
+	end 'calls'
+	return out
+end 'errorBorrows'
+
+function requireErrorOutlivesCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, s OwnState)
+	// Everything the function declares ends before its caller has the error.
+	let thrown = errorBorrows(o, p: p, ms: ms, e: e)
+	let b = standingBorrows(o, p: p, ms: ms, b: thrown, from: 0 as diag.U32, s: s)
+	requireOutlivesCall(o, p: p, ms: ms, b: b, site: site, what: "passed on to the caller as an error")
+end 'requireErrorOutlivesCall'
+
+// catchError joins what the error of the node e borrows into the catch it goes to, whose handler runs once what is
+// declared inside the try has ended.
+function catchError(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, s OwnState)
+	let last = try o.catches.count() - 1 otherwise panic("ownership: an error caught by no try")
+	let from = o.catchAt(last).start
+	let block = o.catchAt(last).block
+	let thrown = errorBorrows(o, p: p, ms: ms, e: e)
+	let b = standingBorrows(o, p: p, ms: ms, b: thrown, from: from, s: s)
+	if b.untracked and not thrown.untracked 'held'
+		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "the error of this call borrows a temporary that a 'match' or a 'for' inside the 'try' holds, which ends before the handler runs; bind it to a variable before the 'try'")
+		return
+	end 'held'
+	var judged = b.roots.clone()
+	judged.append(b.inherits.clone())
+	for local in judged 'locals'
+		if endsBeforeHandler(o, p: p, ms: ms, local: local, from: from, block: block) 'inside'
+			let name = o.c.typing.localAt(local as Count).name.clone()
+			fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "the error of this call borrows '{name}', which ends before the handler runs; handle the failure inside the scope of '{name}', or make the error from a value that outlives the try")
+			return
+		end 'inside'
+	end 'locals'
+	o.catchAt(last).borrows.addAll(b)
+end 'catchError'
+
+// endsBeforeHandler is whether a local that owns its value has ended when the handler of the try written at from runs: one
+// declared inside the try, where a parameter and a capture are declared outside it. A local that keeps a fallback or a
+// value a binding holds (check.holdFallback, keepValue) lives as long as the block around it, which is inside the try
+// only where the try is a block.
+function endsBeforeHandler(o Ownership, p ast.Project, ms ast.ModuleState, local ast.LocalID, from diag.U32, block bool) returns bool
+	let entry = o.c.typing.localAt(local as Count).clone()
+	if entry.isParam or entry.isSelf or entry.isCapture or entry.deferredField then return false
+	var slot as Count
+	if o.standIns.find(local as Count, slot: slot) then return o.standIns.valueAt(slot).at >= from
+	if offsetOfOwn(o, p: p, ms: ms, node: entry.definedAt) < from then return false
+	return block or not (isHeldBy(ast.fallbackHold(o.c.typing, e: entry.definedAt), local: local) or isHeldBy(ast.keptValue(o.c.typing, e: entry.definedAt), local: local))
+end 'endsBeforeHandler'
+
+function isHeldBy(holding Option with ast.LocalID, local ast.LocalID) returns bool
+	return match holding 'h'
+		some(held) gives held == local
+		none gives false
+	end 'h'
+end 'isHeldBy'
+
+// standingBorrows is b with each local that stands for something else, and stops standing for it from from on, replaced by
+// what it stands for (standsFor), a place it borrows and what it carries alike.
+function standingBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, b OwnBorrows, from diag.U32, s OwnState) returns OwnBorrows
+	var out = OwnBorrows.new()
+	out.untracked = b.untracked
+	var places = b.roots.clone()
+	var carried = b.inherits.clone()
+	var placesMet = ast.LocalIDList.create(0)
+	var carriedMet = ast.LocalIDList.create(0)
+	while not places.isEmpty() or not carried.isEmpty() 'locals'
+		let place = not places.isEmpty()
+		let local = try (places.pop() if place else carried.pop()) otherwise panic("ownership: no borrowed local left to resolve")
+		if place 'once'
+			if placesMet.contains(local) then continue 'locals'
+			placesMet.push(local)
+		end 'once' else 'carriedOnce'
+			if carriedMet.contains(local) then continue 'locals'
+			carriedMet.push(local)
+		end 'carriedOnce'
+		let stands = standsFor(o, p: p, ms: ms, local: local, place: place, from: from, s: s)
+		if stands.isSome() 'other'
+			let source = stands.unwrap()
+			places.append(source.roots.clone())
+			carried.append(source.inherits.clone())
+			out.untracked = out.untracked or source.untracked
+		end 'other' else if place 'borrowed'
+			out.add(o.c.typing.localAt(local as Count).name, root: local, changes: false)
+		end 'borrowed' else 'carries'
+			out.inherits.push(local)
+		end 'carries'
+	end 'locals'
+	return out
+end 'standingBorrows'
+
+// standsFor is what a local stands for where it is borrowed as a place, or where what it carries is (place false): a
+// payload binding or a loop variable (OwnStandIn) for its subject or its collection, and a let bound to a borrowed result
+// for what that lends it. None for a local that is its own value, or that stands for another still at from, declared
+// before the try written there.
+function standsFor(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, place bool, from diag.U32, s OwnState) returns Option with OwnBorrows
+	var out = OwnBorrows.new()
+	var slot as Count
+	if o.standIns.find(local as Count, slot: slot) 'bound'
+		let standIn = o.standIns.valueAt(slot)
+		let source = standIn.source
+		let owns = standIn.owns
+		let reaches = standIn.reaches
+		if standIn.at < from or (owns and place) then return Option.none
+		addSubjectBorrows(o, p: p, ms: ms, subject: source, place: place or reaches, out: out)
+		return Option.some(out)
+	end 'bound'
+	let entry = o.c.typing.localAt(local as Count).clone()
+	if not isLentLet(ms.tree(), l: entry) or offsetOfOwn(o, p: p, ms: ms, node: entry.definedAt) < from then return Option.none
+	for i in 0 upto o.projections.count() 'lends'
+		if o.projectionAt(i).lender == local then out.add(entry.name, root: o.projectionAt(i).subject.root, changes: false)
+	end 'lends'
+	for hold in s.holds 'keeps'
+		if hold.holder == local then out.add(entry.name, root: hold.held, changes: false)
+	end 'keeps'
+	let init = ast.letStmtInit(ms.tree(), id: entry.definedAt)
+	if holdsBorrowOf(o, p: p, ms: ms, t: entry.ty) then addValueBorrows(o, p: p, ms: ms, e: init, fallback: false, out: out)
+	return Option.some(out)
+end 'standsFor'
 
 function failTakenOver(mutates o Ownership, p ast.Project, site diag.U32, dest OwnDest)
 	fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this value holds a borrow, so {dest.text()} cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead")

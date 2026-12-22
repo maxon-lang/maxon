@@ -1,0 +1,118 @@
+// A part of a tuple, of a record literal or of a case's payload holds what it borrows, or the place it names, while the
+// parts after it are evaluated, as an argument of a call does.
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Window = ArrayView with Int
+
+typealias Walk = ArrayIterator with Int
+
+typealias Look = function() returns Window
+
+type Two
+	export var a as Window
+	export var b as bool
+
+	static function make(mutates f Look) returns Self
+		return Self{a: f(), b: flip(f)}
+	end 'make'
+end 'Two'
+
+type Both
+	export var shown as Window
+	export var own as Ints
+
+	static function make(base Ints) returns Count
+		let items = numbers()
+		let s = Self{shown: first(items), own: items}
+		return s.shown.count()
+	end 'make'
+end 'Both'
+
+union Held
+	none
+	two(a Walk, b Count)
+end 'Held'
+
+type Box
+	export var name as String
+
+	static function make(n Int) returns Self
+		return Self{name: "the first long string, which is on the heap {n}"}
+	end 'make'
+end 'Box'
+
+function numbers() returns Ints
+	return [7, 8]
+end 'numbers'
+
+function first(from Ints) returns Window
+	return try from.slice(0, endIndex: 1) otherwise panic("sl")
+end 'first'
+
+function mk() returns Look
+	let items = numbers()
+	return function() gives first(items)
+end 'mk'
+
+function flip(mutates f Look) returns bool
+	f = mk()
+	return true
+end 'flip'
+
+function grow(mutates items Ints) returns Count
+	items.push(1)
+	return items.count()
+end 'grow'
+
+function rename(mutates box Box) returns Int
+	box.name = "changed to a much longer string than the one before it, past any inline storage"
+	return 2
+end 'rename'
+
+function width(t (Window, bool)) returns Count
+	return t.0.count()
+end 'width'
+
+function tuple()
+	var f = mk()
+	let t = (f(), flip(f))
+	print("{t.0.count()}\n")
+end 'tuple'
+
+function argumentOfACall()
+	var f = mk()
+	print("{width((f(), flip(f)))}\n")
+end 'argumentOfACall'
+
+function payload()
+	var items = numbers()
+	let h = Held.two(try items.createIterator() otherwise panic("it"), b: grow(items))
+	match h 'm'
+		none then print("none\n")
+		two(a, b) then print("{a.current()} {b}\n")
+	end 'm'
+end 'payload'
+
+function destructured()
+	let items = numbers()
+	let (w, own) = (first(items), items)
+	print("{own.count()} {w.count()}\n")
+end 'destructured'
+
+function lent(mutates box Box) returns borrowed (String, Int)
+	return (box.name, rename(box))
+end 'lent'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 18:31
+// expect-error: E3186 at 28:42
+// expect-error: E3186 at 80:21
+// expect-error: E3186 at 86:27
+// expect-error: E3186 at 91:77
+// expect-error: E3186 at 100:32
+// expect-error: E3186 at 105:27

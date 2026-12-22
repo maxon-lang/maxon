@@ -1,0 +1,268 @@
+// A payload binding, the variable of a for and a let bound to a borrowed result stand for a part of something else, and
+// an error that borrows one borrows that: it is held where the handler names the error, and it is refused where it ends
+// before the handler runs.
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Rows = Array with Ints
+
+typealias Pair = (Ints, Int)
+
+typealias Pairs = Array with Pair
+
+typealias Walk = ArrayIterator with Int
+
+union Bad implements Error
+	plain
+	held(w Walk)
+end 'Bad'
+
+union Own
+	none
+	some_(items Ints)
+end 'Own'
+
+union Held
+	empty
+	full(w Walk)
+end 'Held'
+
+function numbers() returns Ints
+	return [7, 8]
+end 'numbers'
+
+function rowsOf() returns Rows
+	return [numbers(), numbers()]
+end 'rowsOf'
+
+function pairs() returns Pairs
+	return [(numbers(), 1 as Int)]
+end 'pairs'
+
+function owned() returns Own
+	return Own.some_(numbers())
+end 'owned'
+
+function walk(items Ints) returns Walk
+	return try items.createIterator() otherwise panic("it")
+end 'walk'
+
+function fail(items Ints) returns Int throws Bad
+	if items.count() > 1 'over'
+		throw Bad.held(walk(items))
+	end 'over'
+	return 1
+end 'fail'
+
+function failWalk(w Walk) returns Int throws Bad
+	if w.current() > 0 'over'
+		throw Bad.held(w.clone())
+	end 'over'
+	return 1
+end 'failWalk'
+
+function read(e Bad) returns Int
+	return match e 'm'
+		plain gives 0
+		held(w) gives w.current()
+	end 'm'
+end 'read'
+
+function bindingOfAChangedSubject()
+	var o = owned()
+	try 'b'
+		let n = match o 'x'
+			none gives 0 as Int
+			some_(items) gives try fail(items)
+		end 'x'
+		print("{n}\n")
+	end 'b' otherwise (e) 'h'
+		o = Own.none
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'bindingOfAChangedSubject'
+
+function bindingOfASubjectInside()
+	try 'b'
+		let o = owned()
+		let n = match o 'x'
+			none gives 0 as Int
+			some_(items) gives try fail(items)
+		end 'x'
+		print("{n}\n")
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'bindingOfASubjectInside'
+
+function bindingOfATemporary()
+	try 'b'
+		let n = match owned() 'x'
+			none gives 0 as Int
+			some_(items) gives try fail(items)
+		end 'x'
+		print("{n}\n")
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'bindingOfATemporary'
+
+function takenBinding()
+	let o = owned()
+	try 'b'
+		match consumes o 'x'
+			none then print("none\n")
+			some_(items) then print("{try fail(items)}\n")
+		end 'x'
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'takenBinding'
+
+function carriedByABinding()
+	try 'b'
+		let items = numbers()
+		let h = Held.full(walk(items))
+		match h 'x'
+			empty then print("empty\n")
+			full(w) then print("{try failWalk(w)}\n")
+		end 'x'
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'carriedByABinding'
+
+function loopOverAChangedArray()
+	var rows = rowsOf()
+	try 'b'
+		for r in rows 'l'
+			print("{try fail(r)}\n")
+		end 'l'
+	end 'b' otherwise (e) 'h'
+		rows = rowsOf()
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'loopOverAChangedArray'
+
+function loopOverAnArrayInside()
+	try 'b'
+		let rows = rowsOf()
+		for r in rows 'l'
+			print("{try fail(r)}\n")
+		end 'l'
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'loopOverAnArrayInside'
+
+function tupleLoopInside()
+	try 'b'
+		let ps = pairs()
+		for (a, n) in ps 'l'
+			print("{try fail(a)} {n}\n")
+		end 'l'
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'tupleLoopInside'
+
+function aliasOfAChangedArray()
+	var rows = rowsOf()
+	let r = try rows.get(0) otherwise panic("r")
+	let n = try fail(r) otherwise (e) 'h'
+		rows = rowsOf()
+		print("{read(e)}\n")
+		return
+	end 'h'
+	print("{n}\n")
+end 'aliasOfAChangedArray'
+
+function fallbackKeptInTheBlock()
+	let rows = rowsOf()
+	try 'b'
+		print("{try fail(try rows.get(9) otherwise numbers())}\n")
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'fallbackKeptInTheBlock'
+
+function carriedByAHandlersName()
+	try 'b'
+		let items = numbers()
+		let n = try fail(items) otherwise (first) 'f'
+			match first 'y'
+				plain then print("p\n")
+				held(w) then print("{try failWalk(w)}\n")
+			end 'y'
+			return
+		end 'f'
+		print("{n}\n")
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'carriedByAHandlersName'
+
+function passedOnFromABindingOfALocal() returns Int throws Bad
+	let o = owned()
+	return match o 'm'
+		none gives 0 as Int
+		some_(items) gives try fail(items)
+	end 'm'
+end 'passedOnFromABindingOfALocal'
+
+function passedOnFromALoopOverALocal() returns Int throws Bad
+	let rows = rowsOf()
+	for r in rows 'l'
+		print("{try fail(r)}\n")
+	end 'l'
+	return 0
+end 'passedOnFromALoopOverALocal'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 81:3
+// expect-error: E3927 at 94:27
+// expect-error: E3927 at 109:27
+// expect-error: E3927 at 125:34
+// expect-error: E3927 at 141:29
+// expect-error: E3186 at 158:3
+// expect-error: E3927 at 170:16
+// expect-error: E3927 at 184:16
+// expect-error: E3186 at 198:3
+// expect-error: E3927 at 208:15
+// expect-error: E3927 at 223:30
+// expect-error: E3927 at 240:26
+// expect-error: E3927 at 247:15
