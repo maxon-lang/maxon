@@ -1,0 +1,110 @@
+// The other names a slot has in the debug info: a parameter by reference of a copy that was passed the slot's address
+// (ir.bindPlaces) names what the slot holds, as the caller's variable does. SSA construction defines the first name at every
+// store of the slot and at every join. A namesake it defines only before code of the copy that declares the namesake, where
+// the value is another than the last one shown on the way there: a slot passed to many copies has as many namesakes, and
+// defining each at every store of the caller's would grow with their product.
+
+// noBody is what Namesakes.settled holds where a body's namesakes may be out of date.
+let noBody = 4294967295 as Count
+
+type Namesakes
+	// Whether the function has any on a promoted slot; the rest is unset where it has none.
+	var any as bool
+	// By body, the one the call it is a copy for is in (ir.bodiesAround).
+	var around as Array with Count
+	// By body, its first namesake, and by namesake the next one of its body, or ir.noDefinition.
+	var firstOf as Array with Count
+	var nextOf as Array with Count
+	// By binding, the register it was last given on the way from the entry, or knownEmpty; the changes to undo where the walk
+	// leaves a segment.
+	var shown as ir.RegList
+	var undoBinding as Array with Count
+	var undoShown as ir.RegList
+	var heights as Array with Count
+	// The body whose namesakes, and those of the bodies around it, have the values their slots have here, or noBody.
+	var settled as Count
+
+	static function new() returns Namesakes
+		return Namesakes{any: false, around: Array.create(0), firstOf: Array.create(0), nextOf: Array.create(0), shown: ir.RegList.create(0), undoBinding: Array.create(0), undoShown: ir.RegList.create(0), heights: Array.create(0), settled: noBody}
+	end 'new'
+
+	// begin finds the namesakes f has on the slots flagged in promotable, whose first names names holds.
+	function begin(mutates self, f ir.IrFunction, names ir.SlotNames, promotable Array with bool)
+		any = false
+		if not f.keepsSpans then return
+		for i in 0 upto f.debug.count() 'locals'
+			if not isNamesake(f, i: i, names: names, promotable: promotable) then continue 'locals'
+			if not any 'first'
+				any = true
+				self.ready(f)
+			end 'first'
+			let body = f.debugAt(i).body
+			table.setItemAt(nextOf, at: i, value: table.itemAt(firstOf, at: body))
+			table.setItemAt(firstOf, at: body, value: i)
+		end 'locals'
+	end 'begin'
+
+	function ready(mutates self, f ir.IrFunction)
+		around = ir.bodiesAround(f)
+		fillCounts(firstOf, n: around.count(), value: ir.noDefinition)
+		fillCounts(nextOf, n: f.debug.count(), value: ir.noDefinition)
+		shown.clear()
+		for _ in 0 upto f.debug.count() 'unshown'
+			shown.push(knownEmpty)
+		end 'unshown'
+		undoBinding.clear()
+		undoShown.clear()
+		heights.clear()
+		settled = noBody
+	end 'ready'
+
+	// enter starts a segment of the walk of the dominator tree, which leave ends.
+	function enter(mutates self)
+		heights.push(undoBinding.count())
+		settled = noBody
+	end 'enter'
+
+	function leave(mutates self)
+		let height = try heights.pop() otherwise panic("opt: an empty walk")
+		while undoBinding.count() > height 'undo'
+			table.setItemAt(shown, at: undoBinding.pop(), value: try undoShown.pop() otherwise panic("opt: an empty undo"))
+		end 'undo'
+	end 'leave'
+
+	// note says that binding, a namesake or not, has the value r from here on.
+	function note(mutates self, binding Count, r ir.Reg)
+		undoBinding.push(binding)
+		undoShown.push(table.itemAt(shown, at: binding))
+		table.setItemAt(shown, at: binding, value: r)
+	end 'note'
+
+	// show gives each namesake of the body of span, whose code is next at offset of block b, and of the bodies around it the
+	// value its slot has here, which held is by slot, where that is another than the one it was last given.
+	function show(mutates self, mutates f ir.IrFunction, held ir.RegList, span ir.Word, b Count, offset Count)
+		if span == ir.noSpan then return
+		var body = ir.spanSite(f.origins, s: span)
+		if body == settled then return
+		settled = body
+		var inside = true
+		while inside 'bodies'
+			var i = table.itemAt(firstOf, at: body)
+			while i != ir.noDefinition 'namesakes'
+				let value = table.itemAt(held, at: f.debugAt(i).slot)
+				if value != table.itemAt(shown, at: i) 'changed'
+					self.note(i, r: value)
+					ir.pushDebug(f, entry: ir.DebugEntry.scopeEnd(i, block: b, offset: offset) if value == knownEmpty else ir.DebugEntry.value(i, reg: value, block: b, offset: offset))
+				end 'changed'
+				i = table.itemAt(nextOf, at: i)
+			end 'namesakes'
+			inside = body != ir.ownBody
+			body = table.itemAt(around, at: body)
+		end 'bodies'
+	end 'show'
+end 'Namesakes'
+
+// isNamesake is whether entry i of f's debug list names a promoted slot that another names before it.
+function isNamesake(f ir.IrFunction, i Count, names ir.SlotNames, promotable Array with bool) returns bool
+	if f.debugAt(i).kind != ir.DebugKind.debugLocal or f.debugAt(i).slot == ir.noBinding then return false
+	let slot = f.debugAt(i).slot
+	return table.itemAt(names, at: slot) != i and table.itemAt(promotable, at: slot)
+end 'isNamesake'

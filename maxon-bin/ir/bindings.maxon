@@ -34,7 +34,8 @@ end 'DebugKind'
 // DebugEntry is an entry of the list: for debugSite, the callee and the span of the call, whose origin's site is the site the
 // call itself is in; for debugLocal, the name, the type, the place of the parameter it is (or noBinding) and the slot
 // that holds it (or noBinding once its values are registers), whether the caller's place holds it (a parameter taken by
-// mutates or sets, byRef) and the body that declares it (ownBody, or s + 1 for the inline site s); for debugValue, the
+// mutates or sets, byRef) and the body that declares it (ownBody, or s + 1 for the inline site s), and, for a byRef one whose
+// place is a field, the register that holds the box or the frame area and the offset of the field in it (bindPlaces); for debugValue, the
 // binding, the register and the anchor (block, and offset: how many of the block's instructions come before it, and edge: the
 // slot among the edges of block's terminator, in the order visitTerm gives them, of the one edge it happens on alone, or
 // noAnchor where it happens on every path; replaceTerm renumbers it); for
@@ -76,6 +77,35 @@ export type DebugEntry
 	export function holdsRegister() returns bool
 		return kind == DebugKind.debugValue and reg != noReg
 	end 'holdsRegister'
+
+	// namesRegister is whether the entry names a register, one that holds its binding's value or one its place is in.
+	export function namesRegister() returns bool
+		return self.holdsRegister() or (kind == DebugKind.debugLocal and reg != noReg)
+	end 'namesRegister'
+
+	// nameSlot makes the parameter by reference a name of what the slot home holds, or, for noBinding, of nothing.
+	export function nameSlot(mutates self, home Count)
+		slot = home
+		byRef = false
+		reg = noReg
+		offset = 0
+	end 'nameSlot'
+
+	// placeIn says that the place of the parameter by reference is at bytes into the box or frame area holder holds.
+	function placeIn(mutates self, holder Reg, at Count)
+		reg = holder
+		offset = at
+	end 'placeIn'
+
+	// isCopiedParam is whether the entry is a parameter of a callee that a copy of the callee brought (carryLocals).
+	export function isCopiedParam() returns bool
+		return kind == DebugKind.debugLocal and body != ownBody and depth == noBinding and piece == noPiece
+	end 'isCopiedParam'
+
+	// awaitsPlace is whether the entry is a parameter by reference of a copy whose place bindPlaces has not found.
+	function awaitsPlace() returns bool
+		return byRef and self.isCopiedParam() and slot == noBinding and reg == noReg
+	end 'awaitsPlace'
 
 	export static function site(callee ast.FuncID, call Word) returns DebugEntry
 		var entry = DebugEntry.unset(DebugKind.debugSite)
@@ -147,7 +177,8 @@ end 'sitesOf'
 // SlotNames are, by each slot lowering numbered, the binding it holds or noBinding, which SSA construction reads.
 export typealias SlotNames = Array with Count
 
-// slotNames fills names with the binding of each of f's slots.
+// slotNames fills names with the binding of each of f's slots: the first that names it, whose every store defines it. The
+// others are parameters by reference of the copies that were passed its address (bindPlaces).
 export function slotNames(f IrFunction, mutates names SlotNames)
 	names.clear()
 	for _ in 0 upto f.slots.count() 'slots'
@@ -155,7 +186,7 @@ export function slotNames(f IrFunction, mutates names SlotNames)
 	end 'slots'
 	for i in 0 upto f.debug.count() 'entries'
 		let slot = f.debug.get(i).slot
-		if f.debug.get(i).kind == DebugKind.debugLocal and slot != noBinding and slot < names.count() then names.set(slot, value: i)
+		if f.debug.get(i).kind == DebugKind.debugLocal and slot != noBinding and slot < names.count() and table.itemAt(names, at: slot) == noBinding then names.set(slot, value: i)
 	end 'entries'
 end 'slotNames'
 
@@ -620,12 +651,111 @@ export function reslot(mutates f IrFunction, promoted Array with bool, kept Arra
 	end 'entries'
 end 'reslot'
 
-// renameBound makes each register that holds a binding's value the register that repl says it is read as.
+// renameBound makes each register that holds a binding's value or place the register that repl says it is read as.
 export function renameBound(mutates f IrFunction, repl RegList)
 	for i in 0 upto f.debug.count() 'entries'
-		if f.debug.get(i).holdsRegister() then f.debug.get(i).reg = renamedReg(repl, r: f.debug.get(i).reg)
+		if f.debug.get(i).namesRegister() then f.debug.get(i).reg = renamedReg(repl, r: f.debug.get(i).reg)
 	end 'entries'
 end 'renameBound'
+
+// bindPlaces finds the place of each parameter by reference of a copy in f, by the address the call passed for it. One whose
+// place is a slot becomes another name of what the slot holds, so that it has the value wherever the slot goes, into registers too, when nothing reads the
+// address any more. One whose place is a field of a box or a frame area takes the register of that and the offset, which outlive the
+// address once the fold reads the field without it.
+export function bindPlaces(mutates f IrFunction)
+	var awaited = false
+	for i in 0 upto f.debug.count() 'entries'
+		awaited = awaited or f.debugAt(i).awaitsPlace()
+	end 'entries'
+	if not awaited then return
+	let addresses = placeAddresses(f)
+	let passed = passedPlaces(f)
+	for i in 0 upto passed.count() 'places'
+		if table.itemAt(passed, at: i) == noReg then continue 'places'
+		var k = table.itemAt(addresses, at: regIndex(table.itemAt(passed, at: i)))
+		if k == noDefinition then continue 'places'
+		if f.instrAt(k).op == Opcode.opSlotAddr 'slot'
+			(try f.debug.get(i) otherwise panic("ir: a parameter past the debug list")).nameSlot(slotAddrSlot(f.instrAt(k)))
+			continue 'places'
+		end 'slot'
+		var offset = 0 as Count
+		var holder = noReg
+		while k != noDefinition and f.instrAt(k).op == Opcode.opFieldAddr 'fields'
+			offset = try offset + fieldAddrOffset(f.instrAt(k)) otherwise panic("ir: a field past memory")
+			holder = fieldAddrObj(f.instrAt(k))
+			k = table.itemAt(addresses, at: regIndex(holder))
+		end 'fields'
+		(try f.debug.get(i) otherwise panic("ir: a parameter past the debug list")).placeIn(holder, at: offset)
+	end 'places'
+	for i in 0 upto f.debug.count() 'definitions'
+		if not f.debugAt(i).holdsRegister() then continue 'definitions'
+		let binding = f.debugAt(i).binding
+		if table.itemAt(passed, at: binding) != noReg and f.debugAt(binding).slot != noBinding then f.debug.get(i).reg = noReg
+	end 'definitions'
+end 'bindPlaces'
+
+// placeAddresses is, by register of f, the instruction that makes it the address of a slot or a field, or noDefinition.
+function placeAddresses(f IrFunction) returns Array with Count
+	var addresses = Array.filled(f.regs.count(), value: noDefinition)
+	for k in 0 upto f.instrs.count() 'instrs'
+		let op = f.instrAt(k).op
+		if op == Opcode.opSlotAddr or op == Opcode.opFieldAddr then table.setItemAt(addresses, at: regIndex(f.instrAt(k).dst), value: k)
+	end 'instrs'
+	return addresses
+end 'placeAddresses'
+
+// passedPlaces is, by each entry of f's debug list, the register every definition of the parameter by reference it is gives it,
+// the address the call passed, or noReg for any other entry and for one whose definitions differ.
+function passedPlaces(f IrFunction) returns RegList
+	var passed = RegList.filled(f.debug.count(), value: noReg)
+	var differs = Array.create(f.debug.count()) as Array with bool
+	for i in 0 upto f.debug.count() 'definitions'
+		if not f.debugAt(i).holdsRegister() or not f.debugAt(f.debugAt(i).binding).awaitsPlace() then continue 'definitions'
+		let binding = f.debugAt(i).binding
+		let before = table.itemAt(passed, at: binding)
+		if before != noReg and before != f.debugAt(i).reg then table.setItemAt(differs, at: binding, value: true)
+		table.setItemAt(passed, at: binding, value: f.debugAt(i).reg)
+	end 'definitions'
+	for i in 0 upto differs.count() 'bindings'
+		if table.itemAt(differs, at: i) then table.setItemAt(passed, at: i, value: noReg)
+	end 'bindings'
+	return passed
+end 'passedPlaces'
+
+// endConstantPlaces ends the value of each parameter by reference where its address is a constant, which a pass that made
+// registers of the place put there in the address's stead.
+export function endConstantPlaces(mutates f IrFunction)
+	var constant = Array.create(0) as Array with bool
+	for i in 0 upto f.debug.count() 'entries'
+		if not f.debugAt(i).holdsRegister() or not f.debugAt(f.debugAt(i).binding).byRef then continue 'entries'
+		if constant.count() == 0 then flagConstants(f, constant: constant)
+		if table.itemAt(constant, at: regIndex(f.debugAt(i).reg)) then endDebugValue(f, i: i)
+	end 'entries'
+end 'endConstantPlaces'
+
+function flagConstants(f IrFunction, mutates constant Array with bool)
+	resetFlags(constant, n: f.regs.count())
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrAt(k).op == Opcode.opConst then table.setItemAt(constant, at: regIndex(f.instrAt(k).dst), value: true)
+	end 'instrs'
+end 'flagConstants'
+
+// endDebugValue makes the definition i of f's debug list the end of its binding's value.
+export function endDebugValue(mutates f IrFunction, i Count)
+	var ended = DebugEntry.scopeEnd(f.debugAt(i).binding, block: f.debugAt(i).block, offset: f.debugAt(i).offset)
+	ended.edge = f.debugAt(i).edge
+	try f.debug.set(i, value: ended) otherwise panic("ir: a debug entry past the list")
+end 'endDebugValue'
+
+// bodiesAround is, by body of f (ownBody, or s + 1 for its inline site s), the body the call it is a copy for is in.
+export function bodiesAround(f IrFunction) returns Array with Count
+	var around = Array.create(1) as Array with Count
+	for i in 0 upto f.debug.count() 'sites'
+		if f.debugAt(i).kind != DebugKind.debugSite then continue 'sites'
+		around.push(ownBody if f.debugAt(i).call == noSpan else spanSite(f.origins, s: f.debugAt(i).call))
+	end 'sites'
+	return around
+end 'bodiesAround'
 
 // CarriedBindings are, by each entry of a callee's debug list, the binding of f its local became when a copy of the callee
 // carried it into f, or noBinding for an entry that is no local.
@@ -650,6 +780,8 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		var local = DebugEntry.local(callee.debugAt(i).name.clone(), ty: callee.debugAt(i).ty, param: noBinding, slot: slot, byRef: callee.debugAt(i).byRef, body: body)
 		local.depth = callee.debugAt(i).depth
 		local.piece = callee.debugAt(i).piece
+		if callee.debugAt(i).reg != noReg then local.reg = renamedReg(at.names, r: callee.debugAt(i).reg)
+		local.offset = callee.debugAt(i).offset
 		f.debug.push(local)
 	end 'locals'
 	for i in 0 upto callee.debug.count() 'anchored'

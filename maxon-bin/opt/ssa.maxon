@@ -13,7 +13,8 @@
 // analysis, a sweep that finds where each slot is read and written, the placement, one walk of the dominator tree and one
 // copy of the instructions. Every array is kept from one function to the next.
 
-// knownEmpty is what renaming holds for a slot that holds nothing on every path to the point it is at.
+// knownEmpty is what renaming holds for a slot that holds nothing on every path to the point it is at, and for one that
+// different values meet in and nothing reads (staleJoins), whose value there no register is.
 let knownEmpty = ir.noReg
 
 // maxBlockPhiArgs caps total non-pinned edge arguments at a multi-phi join so high-fan-in ladders stay linear.
@@ -101,12 +102,21 @@ export type Ssa
 	// SplitDebug watches: (block, slot) -> piece debugLocal binding to define on placed block params.
 	var splitWatches as Array with SplitWatch
 	var watchByBlock as table.Csr
+	// By slot, whether a definition of the debug info reads what the slot holds (findAsked), and for those the joins that
+	// different values of the slot meet at and that take no parameter for it, since nothing reads it from there (staleJoins):
+	// staleBlock[k] and staleSlot[k] for each, and their indexes grouped by block. joined stamps the joins of a slot.
+	var asked as Array with bool
+	var joined as Array with Count
+	var staleBlock as Array with Count
+	var staleSlot as Array with Count
+	var staleByBlock as table.Csr
+	var namesakes as Namesakes
 	// Never prepared: no instruction that names a slot calls anything.
 	var calls as ir.CallUses
 	var reads as ir.RegList
 
 	export static function new() returns Ssa
-		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), pinned: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeros: ir.RegList.create(0), retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), splitWatches: Array.create(0), watchByBlock: table.Csr.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0)}
+		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), pinned: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeros: ir.RegList.create(0), retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), splitWatches: Array.create(0), watchByBlock: table.Csr.new(), asked: Array.create(0), joined: Array.create(0), staleBlock: Array.create(0), staleSlot: Array.create(0), staleByBlock: table.Csr.new(), namesakes: Namesakes.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0)}
 	end 'new'
 
 	function watchSplit(mutates self, block Count, slot Count, binding Count)
@@ -154,12 +164,14 @@ export type Ssa
 			end 'unreached'
 		end 'reached'
 		self.collect(f)
+		self.findAsked(f)
 		if not self.place(f, watched: watched) 'demotedAll'
 			if f.keepsSpans then self.nameValues(f, promotes: false, watched: watched)
 			return
 		end 'demotedAll'
 		// Renaming gives the definitions it finds here their values, so they are indexed before it.
 		if f.keepsSpans then definitions.begin(f)
+		namesakes.begin(f, names: names, promotable: promotable)
 		self.rename(f)
 		if f.keepsSpans then self.nameValues(f, promotes: true, watched: watched)
 		self.compact(f)
@@ -224,6 +236,16 @@ export type Ssa
 		ir.renameBound(f, repl: repl)
 		ir.reslot(f, promoted: promotable, kept: newSlot)
 	end 'nameValues'
+
+	// findAsked flags the slots whose value a definition of the debug info takes where it is, not from a store (slotValues).
+	function findAsked(mutates self, f ir.IrFunction)
+		ir.resetFlags(asked, n: f.slots.count())
+		if not f.keepsSpans then return
+		for i in 0 upto f.debug.count() 'definitions'
+			let slot = askedSlot(f, i: i)
+			if slot != ir.noBinding then table.setItemAt(asked, at: slot, value: true)
+		end 'definitions'
+	end 'findAsked'
 
 	// classify finds the slots that are promoted, numbers the others from 0, and says whether any is promoted.
 	function classify(mutates self, f ir.IrFunction) returns bool
@@ -362,6 +384,9 @@ export type Ssa
 		table.resetCounts(defHere, n: segs)
 		table.resetCounts(placed, n: segs)
 		table.resetCounts(queued, n: segs)
+		table.resetCounts(joined, n: segs)
+		staleBlock.clear()
+		staleSlot.clear()
 		paramBlock.clear()
 		paramSlot.clear()
 		paramReg.clear()
@@ -373,8 +398,10 @@ export type Ssa
 			if (try promotable.get(v) otherwise panic("promotable: index out of range")) 'promoted'
 				self.liveness(v)
 				self.frontiers(v)
+				if table.itemAt(asked, at: v) then self.staleJoins(v)
 			end 'promoted'
 		end 'slots'
+		staleByBlock.buildIndexes(staleBlock, nodes: f.blocks.count())
 		paramsByBlock.buildIndexes(paramBlock, nodes: f.blocks.count())
 		if self.capMultiPhiJoins(f, watched: watched) then self.compactPlaced(f)
 		let moved = self.numberSlots(f)
@@ -507,6 +534,26 @@ export type Ssa
 		end 'walk'
 	end 'frontiers'
 
+	// staleJoins lists each join that different values of the slot v meet at and nothing reads v from, which the pruned
+	// placement passes over: the value renaming carries there is the one before the paths parted, which v no longer holds.
+	function staleJoins(mutates self, v Count)
+		let stamp = table.successor(v)
+		work.clear()
+		defSegs.pushRow(v, out: work)
+		while work.count() > 0 'walk'
+			let d = work.pop()
+			for e in analysis.front.rowStart(d) upto analysis.front.rowEnd(d) 'front'
+				let join = analysis.front.entryAt(e)
+				if table.itemAt(joined, at: join) == stamp then continue 'front'
+				table.setItemAt(joined, at: join, value: stamp)
+				work.push(join)
+				if table.itemAt(liveMark, at: join) == stamp then continue 'front'
+				staleBlock.push(analysis.flow.segBlockAt(join))
+				staleSlot.push(v)
+			end 'front'
+		end 'walk'
+	end 'staleJoins'
+
 	function newReg(mutates self, mutates f ir.IrFunction, kind ir.IrKind) returns ir.Reg
 		let r = f.newReg(kind)
 		repl.push(r)
@@ -555,6 +602,7 @@ export type Ssa
 				_ = stack.pop()
 				_ = try cursor.pop() otherwise panic("opt: an empty walk")
 				_ = try heights.pop() otherwise panic("opt: an empty walk")
+				if namesakes.any then namesakes.leave()
 			end 'done'
 		end 'walk'
 	end 'rename'
@@ -565,6 +613,7 @@ export type Ssa
 		stack.push(s)
 		cursor.push(analysis.domChildren.rowStart(s))
 		heights.push(undoSlot.count())
+		if namesakes.any then namesakes.enter()
 		let b = analysis.flow.segBlockAt(s)
 		if analysis.blockSeg(b) == s 'first'
 			for e in paramsByBlock.rowStart(b) upto paramsByBlock.rowEnd(b) 'params'
@@ -573,19 +622,30 @@ export type Ssa
 				let r = try paramReg.get(k) otherwise panic("paramReg: index out of range")
 				self.set(v, r: r)
 			end 'params'
+			for e in staleByBlock.rowStart(b) upto staleByBlock.rowEnd(b) 'stale'
+				let v = table.itemAt(staleSlot, at: staleByBlock.entryAt(e))
+				if table.itemAt(promotable, at: v) then self.set(v, r: knownEmpty)
+			end 'stale'
 		end 'first'
 		let first = f.blockAt(b).first
 		let anchored = f.keepsSpans
 		for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
-			if anchored then self.slotValues(f, b: b, offset: try k - first otherwise panic("opt: an instruction before its block"))
+			if anchored then self.showValues(f, span: f.spanAt(k), b: b, offset: try k - first otherwise panic("opt: an instruction before its block"))
 			self.instr(f, k: k)
 		end 'instrs'
-		if anchored and analysis.flow.segEndAt(s) == f.blockAt(b).endAt then self.slotValues(f, b: b, offset: try f.blockAt(b).endAt - first otherwise panic("opt: a block that ends before it starts"))
+		if anchored and analysis.flow.segEndAt(s) == f.blockAt(b).endAt then self.showValues(f, span: f.blockAt(b).term.span, b: b, offset: try f.blockAt(b).endAt - first otherwise panic("opt: a block that ends before it starts"))
 		if not analysis.flow.endsInFailure(s) 'term'
 			ir.renameTermReads((try f.blocks.get(b) otherwise panic("IrFunction.blocks: an index past the end")).term, args: f.args, cases: f.cases, names: repl)
 			if self.passesToParams(f, b: b) then self.rebuildTerm(f, b: b)
 		end 'term'
 	end 'enter'
+
+	// showValues gives the definitions before instruction offset of block b, whose span is span, that take a promoted slot's
+	// value the one it holds there (slotValues), and the namesakes of its body theirs.
+	function showValues(mutates self, mutates f ir.IrFunction, span ir.Word, b Count, offset Count)
+		self.slotValues(f, b: b, offset: offset)
+		if namesakes.any then namesakes.show(f, held: cur, span: span, b: b, offset: offset)
+	end 'showValues'
 
 	// slotValues gives each definition before instruction offset of block b whose value is a promoted slot, a split piece's
 	// or a declaration's with no value of its own, the register that holds the slot's value there, and ends the local's value
@@ -594,20 +654,16 @@ export type Ssa
 	function slotValues(mutates self, mutates f ir.IrFunction, b Count, offset Count)
 		var i = definitions.firstAt(b, offset: offset)
 		while i != ir.noDefinition 'chain'
-			var slot = f.debugAt(i).slot
-			if slot != ir.noBinding 'split'
-				if not table.itemAt(promotable, at: slot) then panic("opt: split piece slot {slot} was not promoted in {f.name}")
-			end 'split' else if f.debugAt(i).reg == ir.noReg 'declared'
-				let home = f.debugAt(f.debugAt(i).binding).slot
-				if home != ir.noBinding and table.itemAt(promotable, at: home) then slot = home
-			end 'declared'
-			if slot != ir.noBinding 'promoted'
+			let slot = askedSlot(f, i: i)
+			if slot != ir.noBinding and not table.itemAt(promotable, at: slot) and f.debugAt(i).slot == slot then panic("opt: split piece slot {slot} was not promoted in {f.name}")
+			if slot != ir.noBinding and table.itemAt(promotable, at: slot) 'promoted'
 				let value = try cur.get(slot) otherwise panic("cur: index out of range")
+				if namesakes.any then namesakes.note(f.debugAt(i).binding, r: value)
 				if value != knownEmpty 'held'
 					(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).reg = value
 					(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).slot = ir.noBinding
 				end 'held' else 'empty'
-					endDebugValue(f, i: i)
+					ir.endDebugValue(f, i: i)
 				end 'empty'
 			end 'promoted'
 			i = definitions.nextAt(i)
@@ -618,6 +674,7 @@ export type Ssa
 		undoSlot.push(v)
 		undoValue.push(try cur.get(v) otherwise panic("cur: index out of range"))
 		try cur.set(v, value: r) otherwise panic("cur: index out of range")
+		namesakes.settled = noBody
 	end 'set'
 
 	// instr renames the instruction instrs[k]: what it reads, and, for a promoted slot, the slot.
@@ -942,6 +999,14 @@ export type Ssa
 		end 'trim'
 	end 'compact'
 end 'Ssa'
+
+// askedSlot is the slot whose value where it stands the entry i of f's debug list is to take, a split piece's or a
+// declaration's with no value of its own, or ir.noBinding for every other entry.
+function askedSlot(f ir.IrFunction, i Count) returns Count
+	if f.debugAt(i).kind != ir.DebugKind.debugValue then return ir.noBinding
+	if f.debugAt(i).slot != ir.noBinding then return f.debugAt(i).slot
+	return f.debugAt(f.debugAt(i).binding).slot if f.debugAt(i).reg == ir.noReg else ir.noBinding
+end 'askedSlot'
 
 // placeZero adds the instruction that puts 0 in r after f's instructions, and lists it next in order among those that stay.
 function placeZero(mutates order Array with Count, mutates spans ir.SpanList, mutates f ir.IrFunction, r ir.Reg)

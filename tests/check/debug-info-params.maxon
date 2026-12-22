@@ -2,7 +2,9 @@
 // target: runEnd's jump out of its prologue passes from to the head of its loop, which the loop's own edges enter too, and
 // arm64 gives the loop's parameter from's argument register, so that no copy is left between the prologue and the loop.
 // spanOf takes more words than the convention passes in registers, so that its last parameters, a String's two words among
-// them, are passed on the stack on every target, which arm64's prologue loads; it never reads spare.
+// them, are passed on the stack on every target, which arm64's prologue loads; it never reads spare. The functions of
+// changedInPlace take parameters by reference and are copied into it, where what they are passed is in registers: a session
+// reads each before and after a store through it.
 union Refusal
 	refused
 end 'Refusal'
@@ -46,11 +48,107 @@ function spanOf(src Source, file Count, line Count, column Count, from Count, to
 	return spanOf(src, file: file, line: line, column: column, from: from, to: to, width: width, depth: depth - 1, label: label, spare: 0)
 end 'spanOf'
 
+enum Mood
+	calm
+	busy
+end 'Mood'
+
+type Pair
+	export var first as Count
+	export var second as Count
+
+	static function make(first Count, second Count) returns Pair
+		return Pair{first: first, second: second}
+	end 'make'
+end 'Pair'
+
+function raised(mutates level Count)
+	level = level mod 64 + 5
+	print("raised\n")
+end 'raised'
+
+// stepped passes on the parameter it is passed.
+function stepped(mutates total Count)
+	raised(total)
+	print("stepped\n")
+end 'stepped'
+
+// chosen gives its parameter one of two values, which meet past its branch.
+function chosen(mutates pick Count, high bool)
+	if high 'high'
+		pick = pick mod 10 + 90
+	end 'high'
+	print("chosen\n")
+end 'chosen'
+
+function parted(whole Count, sets tens Count, sets units Count)
+	print("parting\n")
+	tens = whole / 10
+	units = whole mod 10
+	print("parted\n")
+end 'parted'
+
+function turned(mutates pair Pair)
+	print("turning\n")
+	pair.first = pair.first mod 50 + 1
+	print("turned\n")
+end 'turned'
+
+function calmed(mutates mood Mood, mutates loud bool)
+	mood = Mood.calm if loud else Mood.busy
+	loud = not loud
+	print("calmed\n")
+end 'calmed'
+
+function wrapped(mutates label String)
+	print("wrapping\n")
+	label = "<{label}>"
+	print("wrapped\n")
+end 'wrapped'
+
+// rewritten never reads what late holds before its store, and its caller gives late one of two values on two paths.
+function rewritten(mutates late Count, fresh Count)
+	print("rewriting\n")
+	late = fresh
+	print("rewritten\n")
+end 'rewritten'
+
+function changedInPlace(seed Count)
+	print("changing {seed}\n")
+	var total = seed
+	stepped(total)
+	print("{total}\n")
+	chosen(total, high: seed > 40)
+	print("{total}\n")
+	var tens as Count
+	var units as Count
+	parted(seed, tens: tens, units: units)
+	print("{tens} {units}\n")
+	var pair = Pair.make(seed, second: units)
+	turned(pair)
+	print("{pair.first} {pair.second}\n")
+	var mood = Mood.busy
+	var loud = seed > 40
+	calmed(mood, loud: loud)
+	print("{mood} {loud}\n")
+	var label = "n{seed}"
+	wrapped(label)
+	print("{label}\n")
+	var late = seed
+	if loud 'other'
+		late = 77
+		print("other\n")
+	end 'other'
+	rewritten(late, fresh: units)
+	print("{late}\n")
+end 'changedInPlace'
+
 function main() returns ExitCode
 	let src = Source.make("hello, world\n")
 	var complaints = Complaints.create(0)
 	let stop = try runEnd(src, complaints: complaints, file: 3, from: 0, limit: src.text.byteLength(), close: 44 as Byte) otherwise return 1
 	print("{stop}\n")
 	print("{spanOf(src, file: 3, line: 1, column: 2, from: stop, to: 9, width: 4, depth: 2, label: "params", spare: 5)}\n")
+	changedInPlace(try 40 + stop otherwise 0)
 	return 0
 end 'main'

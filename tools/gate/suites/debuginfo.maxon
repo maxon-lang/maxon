@@ -982,6 +982,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 		let functions = try sys.ranInto(suite.root, env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe.clone(), "functions"]), path: functionsDump)
 		if not functions.succeeded then throw sys.fail("debug info: the functions of the sidecar of self cannot be walked: {functions.ending}\n{firstBytes(functions.output, count: 400)}")
 		try describedParameters(try sys.readText(functionsDump), what: "self", held: false)
+		try noConstantPlaces(try sys.readText(functionsDump), what: "self")
 		let walked = try dumpedPart(suite, exe: selfExe, parts: ["types"])
 		if not walkedTypes(walked) then throw sys.fail("debug info: the types of the sidecar of self cannot be walked: {firstBytes(walked, count: 400)}")
 		for t in suite.host.table.all 'targets'
@@ -1006,7 +1007,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try debuggerSession(suite, session: hostBuilt(suite, root: root, stem: "locals"), lines: localsLines)
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "holdings"), steps: holdingsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "holdings.maxon"))))
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "split"), steps: splitSteps(try sys.readText(FilePath.joinedSpelling(root, name: "split.maxon"))))
-			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "params"), steps: paramsSteps())
+			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "params"), steps: paramsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "params.maxon"))))
 			try outputSessions(suite, root: root)
 			try launchSessions(suite, root: root)
 			try steppedSession(suite, root: root)
@@ -1259,10 +1260,12 @@ let paramsLoop = "runEnd"
 
 // paramsHeld holds the params program built for t to its parameters: every word of each is in a register or a slot where a
 // breakpoint on its function stops, and on arm64, whose branches the step decodes, no branch of paramsLoop goes there, so
-// that its breakpoint stops once per call; on x64 Windows a session holds it to that (paramsSteps).
+// that its breakpoint stops once per call; on a host the debugger serves a session holds it to that (paramsSteps). No parameter
+// by reference is at a constant.
 function paramsHeld(suite Suite, exe String, t String) throws sys.Failure
 	let dump = try dumpedPart(suite, exe: exe, parts: ["functions"])
 	try describedParameters(dump, what: "the params program built for {t}", held: true)
+	try noConstantPlaces(dump, what: "the params program built for {t}")
 	if not t.startsWith("arm64-") then return
 	let layout = try dumpedPart(suite, exe: exe, parts: ["layout"])
 	let rva = textRva(layout)
@@ -1273,11 +1276,81 @@ function paramsHeld(suite Suite, exe String, t String) throws sys.Failure
 	try arm64EntryOnly(try sys.readBytes(exe), rva: rva.unwrap(), range: range, breakpoint: functionBreakpoint(line, range: range), what: "{name} of {exe}")
 end 'paramsHeld'
 
-// paramsSteps break on paramsLoop, run and go on: the session stops there once, and the program then exits.
-function paramsSteps() returns SessionSteps
+// noConstantPlaces fails where the dump of the functions of what has a parameter by reference at a constant, whose place the
+// debugger would read at that address: one passed the address of a value that is in registers names the value.
+function noConstantPlaces(dump String, what String) throws sys.Failure
+	for line in dump.lines() 'lines'
+		if line.contains(constantMark) and line.contains(byReferenceMark) then throw sys.fail("debug info: a parameter by reference of {what} is at a constant address, where the debugger reads no value of it: {line.trim()}")
+	end 'lines'
+end 'noConstantPlaces'
+
+let constantMark = ")  constant "
+
+let byReferenceMark = "(by reference)"
+
+let paramsFile = "params.maxon"
+
+// PlaceStop is a stop in a function of the params program that takes a parameter by reference: at the line that starts with
+// marker, where the steps read.
+type PlaceStop
+	var marker as String
+	var owner as String
+	var reads as SessionSteps
+
+	static function make(marker String, owner String, consumes reads SessionSteps) returns PlaceStop
+		return PlaceStop{marker: marker.clone(), owner: owner.clone(), reads: reads}
+	end 'make'
+end 'PlaceStop'
+
+typealias PlaceStops = Array with PlaceStop
+
+// placeStops are the stops, in the order the program reaches them, that read each parameter by reference of the functions
+// copied into changedInPlace before and after the stores through it: a scalar, one passed on to a copy in a copy, one that
+// two values meet in past a branch, two taken by sets, a box, an enum and a bool, a String, and one whose value nothing
+// reads before its store.
+function placeStops() returns PlaceStops
+	var stops = PlaceStops.create(0)
+	stops.push(PlaceStop.make("level = level", owner: "raised", reads: [countOf("level", display: "45")]))
+	stops.push(PlaceStop.make("print(\"raised", owner: "raised", reads: [countOf("level", display: "50")]))
+	stops.push(PlaceStop.make("print(\"stepped", owner: "stepped", reads: [countOf("total", display: "50")]))
+	stops.push(PlaceStop.make("pick = pick", owner: "chosen", reads: [countOf("pick", display: "50")]))
+	stops.push(PlaceStop.make("print(\"chosen", owner: "chosen", reads: [countOf("pick", display: "90")]))
+	stops.push(PlaceStop.make("print(\"parting", owner: "parted", reads: [optimizedOutCount("tens"), optimizedOutCount("units")]))
+	stops.push(PlaceStop.make("units = whole", owner: "parted", reads: [countOf("tens", display: "4")]))
+	stops.push(PlaceStop.make("print(\"parted", owner: "parted", reads: [countOf("tens", display: "4"), countOf("units", display: "5")]))
+	stops.push(PlaceStop.make("print(\"turning", owner: "turned", reads: [countOf("pair.first", display: "45"), countOf("pair.second", display: "5")]))
+	stops.push(PlaceStop.make("print(\"turned", owner: "turned", reads: [countOf("pair.first", display: "46"), countOf("pair.second", display: "5")]))
+	stops.push(PlaceStop.make("mood = Mood", owner: "calmed", reads: [moodOf("busy"), valueOf("loud", typeName: "bool", kind: "Primitive", display: "true")]))
+	stops.push(PlaceStop.make("print(\"calmed", owner: "calmed", reads: [moodOf("calm"), valueOf("loud", typeName: "bool", kind: "Primitive", display: "false")]))
+	stops.push(PlaceStop.make("print(\"wrapping", owner: "wrapped", reads: [textOf("label", display: quoted("n45", length: 3))]))
+	stops.push(PlaceStop.make("print(\"wrapped", owner: "wrapped", reads: [textOf("label", display: quoted("<n45>", length: 5))]))
+	stops.push(PlaceStop.make("print(\"rewriting", owner: "rewritten", reads: [optimizedOutCount("late")]))
+	stops.push(PlaceStop.make("print(\"rewritten", owner: "rewritten", reads: [countOf("late", display: "5")]))
+	return stops
+end 'placeStops'
+
+function moodOf(display String) returns SessionStep
+	return valueOf("mood", typeName: "Mood", kind: "Enum", display: display)
+end 'moodOf'
+
+function optimizedOutCount(name String) returns SessionStep
+	return SessionStep.make("print {name}", event: wholeLine(["\{\"event\":\"value\",\"value\":\{\"name\":\"{name}\",\"type\":\"Count\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"optimized-out\"\}\}"]))
+end 'optimizedOutCount'
+
+// paramsSteps break on paramsLoop, where the session of the params program source stops once, and at each of placeStops, and
+// run to the exit.
+function paramsSteps(source String) returns SessionSteps
+	let stops = placeStops()
 	var all = SessionSteps.create(0)
-	all.push(breakIn(paramsLoop, file: "params.maxon"))
+	all.push(breakIn(paramsLoop, file: paramsFile))
+	for stop in stops 'breaks'
+		all.push(breakAt(lineOf(source, marker: stop.marker), owner: stop.owner, file: paramsFile))
+	end 'breaks'
 	all.push(stopIn("run", owner: paramsLoop))
+	for stop in stops 'stops'
+		all.push(stopAt("continue", reason: "breakpoint", owner: stop.owner, line: lineOf(source, marker: stop.marker), file: paramsFile))
+		all.append(stop.reads.clone())
+	end 'stops'
 	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	return all
 end 'paramsSteps'
