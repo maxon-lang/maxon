@@ -1512,6 +1512,168 @@ end 'main'
 error E3210: specs/waits-past-nested-calls/a-requirements-method-waits-past-a-call-nested-too-deep-split.maxon:38:2: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it calls 'entry', which may wait on another party or call what the check cannot see); take the reply in another message, or leave the wait out of the method
 ```
 
+<!-- test: a-requirements-method-sends-past-a-call-nested-too-deep -->
+<!-- unsupported-targets: wasm32-wasi -->
+A method that meets a requirement of an interface that requires service sends, past a call nested too deep, a kind that names no policy.
+
+```maxon
+export typealias Tag = int(0 to 1000000)
+
+export service Log
+	var last as Tag
+
+	export static function create() returns Self
+		return Self{last: 0}
+	end 'create'
+
+	export function record(mutates self, id Tag)
+		self.last = id
+	end 'record'
+end 'Log'
+
+export function sends() returns Tag
+	let log = spawn Log.create()
+	try log.record(1) otherwise ignore
+	log.shutdown()
+	return 1
+end 'sends'
+
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+export function entry(consumes x T) uses T returns Tag where T implements Droppable
+	return relay(Wrap.make(Wrap.make(x)))
+end 'entry'
+
+export function relay(consumes x T) uses T returns Tag where T implements Droppable
+	return sends()
+end 'relay'
+
+export interface Route requires service
+	function handle(request Tag) returns Tag
+end 'Route'
+
+export type Keeper
+	var k as Tag
+
+	export static function make() returns Self
+		return Self{k: 1}
+	end 'make'
+
+	export function handle(request Tag) returns Tag
+		return entry(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(request)))))))))))))))) if request > self.k else 0
+	end 'handle'
+end 'Keeper'
+
+extension Keeper implements Route
+end 'Keeper'
+
+function main() returns ExitCode
+	print("{Keeper.make().handle(1)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3906: to be minted
+error E3957: to be minted
+```
+```Maxoncstderr:x64-linux
+error E3957: specs/waits-past-nested-calls/a-requirements-method-sends-past-a-call-nested-too-deep.maxon:18:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  @policy DropNewest   a new message is thrown away and counted; for telemetry
+  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+```
+
+<!-- test: a-requirements-method-sends-past-a-call-nested-too-deep-split -->
+<!-- unsupported-targets: wasm32-wasi -->
+The program above in two modules: the conformance is refused where it is declared, and the call for its depth in the module of the
+method, which is built apart.
+
+```maxon
+// --- file: lib/lib.maxon
+export typealias Tag = int(0 to 1000000)
+
+export service Log
+	var last as Tag
+
+	export static function create() returns Self
+		return Self{last: 0}
+	end 'create'
+
+	export function record(mutates self, id Tag)
+		self.last = id
+	end 'record'
+end 'Log'
+
+export function sends() returns Tag
+	let log = spawn Log.create()
+	try log.record(1) otherwise ignore
+	log.shutdown()
+	return 1
+end 'sends'
+
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+export function entry(consumes x T) uses T returns Tag where T implements Droppable
+	return relay(Wrap.make(Wrap.make(x)))
+end 'entry'
+
+export function relay(consumes x T) uses T returns Tag where T implements Droppable
+	return sends()
+end 'relay'
+
+export interface Route requires service
+	function handle(request Tag) returns Tag
+end 'Route'
+
+export type Keeper
+	var k as Tag
+
+	export static function make() returns Self
+		return Self{k: 1}
+	end 'make'
+
+	export function handle(request Tag) returns Tag
+		return entry(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(request)))))))))))))))) if request > self.k else 0
+	end 'handle'
+end 'Keeper'
+
+// --- file: main.maxon
+extension lib.Keeper implements lib.Route
+end 'Keeper'
+
+function main() returns ExitCode
+	print("{lib.Keeper.make().handle(1)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3906: to be minted
+error E3957: to be minted
+```
+```Maxoncstderr:x64-linux
+error E3906: lib/specs/waits-past-nested-calls/a-requirements-method-sends-past-a-call-nested-too-deep-split.maxon:33:14: 'relay' needs a type that nests more than 16 levels deep, so the generic grows its own type argument without end; pass the same type argument on, or end the recursion
+error E3957: specs/waits-past-nested-calls/a-requirements-method-sends-past-a-call-nested-too-deep-split.maxon:57:11: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  @policy DropNewest   a new message is thrown away and counted; for telemetry
+  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+```
+
 <!-- test: a-program-refused-for-its-depth-alone-is-refused-at-one-call -->
 <!-- unsupported-targets: wasm32-wasi -->
 Two calls nest too deep, one in `near`, which `entry` calls first, and one in `entry`, which is found first since each instance's calls are followed after those of the instance that needs it. Nothing waits past either.

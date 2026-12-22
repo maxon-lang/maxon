@@ -124,6 +124,17 @@ function publishedKind(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns 
 	return ast.unpolicedKindOf(typingOf(p, module: module), f: f)
 end 'publishedKind'
 
+// builtKind is publishedKind for a posted kind or a requirement's method f of another module, with what f sends only past a call
+// nested too deep where the program builds f, as walkSends has it for one of the module.
+function builtKind(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast.FuncID
+	let kind = publishedKind(p, ms: ms, f: f)
+	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
+	if kind != ast.noFunc or module == diag.stdlibID or not isBuilt(p, ms: ms, f: f) then return kind
+	var slot as Count
+	if not typingOf(p, module: module).facts.past.find(f as Count, slot: slot) then return ast.noFunc
+	return typingOf(p, module: module).facts.past.valueAt(slot).unpoliced
+end 'builtKind'
+
 // verifyFirstHops is E3957 for each first hop of a kind the module posts whose kind names no policy: at the send, or at the
 // call of another module's function that makes it; and, for a posted kind of another module, whose sends that module
 // checked, at the post.
@@ -138,7 +149,7 @@ function verifyFirstHops(mutates c Checker, p ast.Project, mutates ms ast.Module
 			end 'hops'
 			continue 'posted'
 		end 'own'
-		let kind = publishedKind(p, ms: ms, f: posted.kind)
+		let kind = builtKind(p, ms: ms, f: posted.kind)
 		if kind != ast.noFunc then reportFirstHop(c, p: p, ms: ms, node: posted.node, kind: kind, posted: posted.kind, via: posted.kind, reported: reported, errs: errs)
 	end 'posted'
 end 'verifyFirstHops'

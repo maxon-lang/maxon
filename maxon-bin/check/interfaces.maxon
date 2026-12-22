@@ -129,11 +129,8 @@ end 'boxable'
 // the interface value owns is held whole, an owner of it, where every requirement reads its receiver (frozenHoldable).
 function boxInto(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, iface ast.TypeID, wrong Mismatch, lent bool, mutates errs diag.ErrorList) returns bool
 	let first = not c.typing.boxes.has(node as Count)
-	if not boxValue(c, p: p, ms: ms, at: at, src: src, iface: iface, wrong: wrong, lent: lent, queue: first, errs: errs) then return false
-	if first 'recorded'
-		recordBox(c, ms: ms, node: node, iface: iface)
-		noteBox(c, p: p, ms: ms, at: ast.through(ms.tree(), e: node), src: src, iface: iface)
-	end 'recorded'
+	if not boxValue(c, p: p, ms: ms, node: node, at: at, src: src, iface: iface, wrong: wrong, lent: lent, queue: first, errs: errs) then return false
+	if first then recordBox(c, ms: ms, node: node, iface: iface)
 	return true
 end 'boxInto'
 
@@ -145,9 +142,9 @@ function recordBox(mutates c Checker, ms ast.ModuleState, node ast.NodeID, iface
 	recordUse(c, call: ast.through(ms.tree(), e: node))
 end 'recordBox'
 
-// boxValue is whether a value of src may be put in a value of iface, the box's half that needs no node: its conformance is
-// queued, at at, where queue says the box is a new one.
-function boxValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at diag.U32, src ast.TypeID, iface ast.TypeID, wrong Mismatch, lent bool, queue bool, mutates errs diag.ErrorList) returns bool
+// boxValue is whether a value of src may be put in a value of iface: its conformance is queued, at at, where queue says the box is a
+// new one, and the box is noted at node, whose value it holds or, for an element that a tuple's cast converts, whose value holds that.
+function boxValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, iface ast.TypeID, wrong Mismatch, lent bool, queue bool, mutates errs diag.ErrorList) returns bool
 	let ifaceName = nameOfType(p, ms: ms, t: iface)
 	let srcName = nameOfType(p, ms: ms, t: src)
 	if isFrozenType(p, ms: ms, t: src) and typeHasKind(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: src), kind: ast.TypeKind.interfaceTy) 'frozenInterface'
@@ -169,7 +166,9 @@ function boxValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'outside'
 	let root = c.rootFn
 	if not holdable(c, p: p, ms: ms, at: at, src: src, iface: iface, fn: root, errs: errs) then return false
-	if queue then pushPendingBox(c, box: PendingBox.make(at, src: src, iface: iface, withinFn: c.boundedFn, rootFn: c.rootFn, code: diag.errTypeMismatch, refusal: wrong.conformWords(srcName, iface: ifaceName)))
+	if not queue then return true
+	pushPendingBox(c, box: PendingBox.make(at, src: src, iface: iface, withinFn: c.boundedFn, rootFn: c.rootFn, code: diag.errTypeMismatch, refusal: wrong.conformWords(srcName, iface: ifaceName)))
+	noteBox(c, p: p, ms: ms, at: ast.through(ms.tree(), e: node), src: src, iface: iface)
 	return true
 end 'boxValue'
 

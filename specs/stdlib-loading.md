@@ -739,6 +739,689 @@ end 'main'
 error E3104: specs/stdlib-loading/stdlib-loading.a-value-widened-past-a-call-nested-too-deep-reaches-an-entry-from-another-module.maxon:48:9: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
 ```
 
+<!-- test: stdlib-loading.what-a-type-argument-brings-past-a-wait-reaches-an-entry -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+Each of `entry`, `widens` and `deep` calls a function value, which the check takes to wait on another party, and then the method of
+its type parameter: through its bound, by the table of the interface that the value is widened to, and past a call nested too deep
+for an instance of it to be made. The three calls that give them `Kind` are refused.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public enum Calm implements Probed
+	only
+
+	public function probe() returns bool
+		return true
+	end 'probe'
+end 'Calm'
+
+// --- file: main.maxon
+export typealias Test = function(bool) returns bool
+
+export function same(b bool) returns bool
+	return b
+end 'same'
+
+export function pick() returns Test
+	return same
+end 'pick'
+
+export function drive(item Probed) returns bool
+	return item.probe()
+end 'drive'
+
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+extension Wrap implements Probed where T implements Probed
+	export function probe() returns bool
+		return self.inner.probe()
+	end 'probe'
+end 'Wrap'
+
+export function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	let test = pick()
+	if not test(true) then return false
+	return x.probe()
+end 'entry'
+
+export function widens(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	let test = pick()
+	if not test(true) then return false
+	return drive(x)
+end 'widens'
+
+export function deep(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	let test = pick()
+	if not test(true) then return false
+	return inner(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))
+end 'deep'
+
+export function inner(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return innermost(Wrap.make(Wrap.make(x)))
+end 'inner'
+
+export function innermost(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	let test = pick()
+	if not test(true) then return false
+	return x.probe()
+end 'innermost'
+
+function main() returns ExitCode
+	if entry(Kind.only) or widens(Kind.only) or deep(Kind.only) then return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.what-a-type-argument-brings-past-a-wait-reaches-an-entry.maxon:81:5: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.what-a-type-argument-brings-past-a-wait-reaches-an-entry.maxon:81:25: 'widens' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.what-a-type-argument-brings-past-a-wait-reaches-an-entry.maxon:81:46: 'deep' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.what-a-type-argument-brings-past-a-wait-reaches-an-entry-from-another-module -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The program above in two modules.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public enum Calm implements Probed
+	only
+
+	public function probe() returns bool
+		return true
+	end 'probe'
+end 'Calm'
+
+// --- file: lib/lib.maxon
+export typealias Test = function(bool) returns bool
+
+export function same(b bool) returns bool
+	return b
+end 'same'
+
+export function pick() returns Test
+	return same
+end 'pick'
+
+export function drive(item Probed) returns bool
+	return item.probe()
+end 'drive'
+
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+extension Wrap implements Probed where T implements Probed
+	export function probe() returns bool
+		return self.inner.probe()
+	end 'probe'
+end 'Wrap'
+
+export function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	let test = pick()
+	if not test(true) then return false
+	return x.probe()
+end 'entry'
+
+export function widens(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	let test = pick()
+	if not test(true) then return false
+	return drive(x)
+end 'widens'
+
+export function deep(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	let test = pick()
+	if not test(true) then return false
+	return inner(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))
+end 'deep'
+
+export function inner(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return innermost(Wrap.make(Wrap.make(x)))
+end 'inner'
+
+export function innermost(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	let test = pick()
+	if not test(true) then return false
+	return x.probe()
+end 'innermost'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	if lib.entry(Kind.only) or lib.widens(Kind.only) or lib.deep(Kind.only) then return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.what-a-type-argument-brings-past-a-wait-reaches-an-entry-from-another-module.maxon:82:9: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.what-a-type-argument-brings-past-a-wait-reaches-an-entry-from-another-module.maxon:82:33: 'widens' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.what-a-type-argument-brings-past-a-wait-reaches-an-entry-from-another-module.maxon:82:58: 'deep' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-value-widened-two-calls-down-reaches-an-entry -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+`inner` widens the value of its type parameter to the interface, and `wraps` a value built of it, whose method an extension adds.
+The calls of `entry` and `built`, which give them their own, are refused at `Kind`.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public enum Calm implements Probed
+	only
+
+	public function probe() returns bool
+		return true
+	end 'probe'
+end 'Calm'
+
+// --- file: main.maxon
+export function drive(item Probed) returns bool
+	return item.probe()
+end 'drive'
+
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+extension Wrap implements Probed where T implements Probed
+	export function probe() returns bool
+		return self.inner.probe()
+	end 'probe'
+end 'Wrap'
+
+export function inner(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return drive(x)
+end 'inner'
+
+export function wraps(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return drive(Wrap.make(x))
+end 'wraps'
+
+export function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return inner(x)
+end 'entry'
+
+export function built(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return wraps(x)
+end 'built'
+
+function main() returns ExitCode
+	if entry(Kind.only) or built(Kind.only) then return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-value-widened-two-calls-down-reaches-an-entry.maxon:59:5: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-value-widened-two-calls-down-reaches-an-entry.maxon:59:25: 'built' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-value-widened-two-modules-down-reaches-an-entry -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The program above in three modules, of which `main` names `lib` alone.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public enum Calm implements Probed
+	only
+
+	public function probe() returns bool
+		return true
+	end 'probe'
+end 'Calm'
+
+// --- file: mid/mid.maxon
+export function drive(item Probed) returns bool
+	return item.probe()
+end 'drive'
+
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+extension Wrap implements Probed where T implements Probed
+	export function probe() returns bool
+		return self.inner.probe()
+	end 'probe'
+end 'Wrap'
+
+export function inner(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return drive(x)
+end 'inner'
+
+export function wraps(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return drive(Wrap.make(x))
+end 'wraps'
+
+// --- file: lib/lib.maxon
+export function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return mid.inner(x)
+end 'entry'
+
+export function built(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return mid.wraps(x)
+end 'built'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	if lib.entry(Kind.only) or lib.built(Kind.only) then return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-value-widened-two-modules-down-reaches-an-entry.maxon:61:9: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-value-widened-two-modules-down-reaches-an-entry.maxon:61:33: 'built' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.each-place-that-widens-a-value-reaches-an-entry -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+`entry` widens the value of its type parameter where it gives it to a function, `casts` by a cast, and `paired` by a cast of the tuple
+that holds it. Their calls at `Kind` are refused, and so are the call and the cast that widen a `Kind` itself.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public enum Calm implements Probed
+	only
+
+	public function probe() returns bool
+		return true
+	end 'probe'
+end 'Calm'
+
+// --- file: main.maxon
+export function drive(item Probed) returns bool
+	return item.probe()
+end 'drive'
+
+function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return drive(x)
+end 'entry'
+
+function casts(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	let item = x as Probed
+	return item.probe()
+end 'casts'
+
+function paired(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	let pair = (true, x)
+	let wide = pair as (bool, Probed)
+	return wide.1.probe()
+end 'paired'
+
+function main() returns ExitCode
+	if entry(Kind.only) or drive(Kind.only) then return 1
+	if casts(Kind.only) or paired(Kind.only) then return 2
+	let item = Kind.only as Probed
+	if item.probe() then return 3
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.each-place-that-widens-a-value-reaches-an-entry.maxon:44:5: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.each-place-that-widens-a-value-reaches-an-entry.maxon:44:36: a value widened to an interface lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.each-place-that-widens-a-value-reaches-an-entry.maxon:45:5: 'casts' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.each-place-that-widens-a-value-reaches-an-entry.maxon:45:25: 'paired' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.each-place-that-widens-a-value-reaches-an-entry.maxon:46:18: a value widened to an interface lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.each-place-that-widens-a-value-reaches-an-entry-for-another-module -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The program above, where the function is of another module, whose signature is known only once that module is declared.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public enum Calm implements Probed
+	only
+
+	public function probe() returns bool
+		return true
+	end 'probe'
+end 'Calm'
+
+// --- file: lib/lib.maxon
+export function drive(item Probed) returns bool
+	return item.probe()
+end 'drive'
+
+// --- file: main.maxon
+function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return lib.drive(x)
+end 'entry'
+
+function casts(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	let item = x as Probed
+	return item.probe()
+end 'casts'
+
+function paired(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	let pair = (true, x)
+	let wide = pair as (bool, Probed)
+	return wide.1.probe()
+end 'paired'
+
+function main() returns ExitCode
+	if entry(Kind.only) or lib.drive(Kind.only) then return 1
+	if casts(Kind.only) or paired(Kind.only) then return 2
+	let item = Kind.only as Probed
+	if item.probe() then return 3
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.each-place-that-widens-a-value-reaches-an-entry-for-another-module.maxon:45:5: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.each-place-that-widens-a-value-reaches-an-entry-for-another-module.maxon:45:40: a value widened to an interface lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.each-place-that-widens-a-value-reaches-an-entry-for-another-module.maxon:46:5: 'casts' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.each-place-that-widens-a-value-reaches-an-entry-for-another-module.maxon:46:25: 'paired' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.each-place-that-widens-a-value-reaches-an-entry-for-another-module.maxon:47:18: a value widened to an interface lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-call-is-refused-for-what-its-type-argument-brings-alone -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+`entry` gives `Kind` to `taps` itself, and that call is refused. The call of `entry` in `main` gives it `Calm`, which reaches no
+refused entry, and is not.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public enum Calm implements Probed
+	only
+
+	public function probe() returns bool
+		return true
+	end 'probe'
+end 'Calm'
+
+// --- file: main.maxon
+export function taps(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return x.probe()
+end 'taps'
+
+export function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	if not x.probe() then return false
+	return taps(Kind.only)
+end 'entry'
+
+function main() returns ExitCode
+	if entry(Calm.only) then return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-call-is-refused-for-what-its-type-argument-brings-alone.maxon:30:9: 'taps' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-call-is-refused-for-what-its-type-argument-brings-alone-from-another-module -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The program above in two modules.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public enum Calm implements Probed
+	only
+
+	public function probe() returns bool
+		return true
+	end 'probe'
+end 'Calm'
+
+// --- file: lib/lib.maxon
+export function taps(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return x.probe()
+end 'taps'
+
+export function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	if not x.probe() then return false
+	return taps(Kind.only)
+end 'entry'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	if lib.entry(Calm.only) then return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: lib/specs/stdlib-loading/stdlib-loading.a-call-is-refused-for-what-its-type-argument-brings-alone-from-another-module.maxon:30:9: 'taps' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-default-is-refused-for-what-a-type-argument-brings -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The default of `any` calls a method through the bound of the type parameter of `Asks`. The call that leaves it out at `Kind` is
+refused, and the one at `Calm` is not.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public enum Calm implements Probed
+	only
+
+	public function probe() returns bool
+		return true
+	end 'probe'
+end 'Calm'
+
+// --- file: main.maxon
+export type Each uses U where U implements Probed, U implements Droppable
+	typealias Us = Array with U
+	export var k as bool
+
+	export static function run() returns bool
+		let items = Us.create(0)
+		for x in items 'each'
+			return x.probe()
+		end 'each'
+		return false
+	end 'run'
+end 'Each'
+
+export type Asks uses B where B implements Probed, B implements Droppable
+	typealias E = Each with B
+	export var k as bool
+
+	export static function ask(all bool, any bool = E.run()) returns bool
+		return any and all
+	end 'ask'
+end 'Asks'
+
+typealias OfKind = Asks with Kind
+
+typealias OfCalm = Asks with Calm
+
+function main() returns ExitCode
+	if OfCalm.ask(true) then return 2
+	if OfKind.ask(true) then return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-default-is-refused-for-what-a-type-argument-brings.maxon:52:12: 'OfKind.ask' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-default-is-refused-for-what-a-type-argument-brings-from-another-module -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The program above in three modules.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public enum Calm implements Probed
+	only
+
+	public function probe() returns bool
+		return true
+	end 'probe'
+end 'Calm'
+
+// --- file: mid/mid.maxon
+export type Each uses U where U implements Probed, U implements Droppable
+	typealias Us = Array with U
+	export var k as bool
+
+	export static function run() returns bool
+		let items = Us.create(0)
+		for x in items 'each'
+			return x.probe()
+		end 'each'
+		return false
+	end 'run'
+end 'Each'
+
+// --- file: lib/lib.maxon
+export type Asks uses B where B implements Probed, B implements Droppable
+	typealias E = mid.Each with B
+	export var k as bool
+
+	export static function ask(all bool, any bool = E.run()) returns bool
+		return any and all
+	end 'ask'
+end 'Asks'
+
+// --- file: main.maxon
+typealias OfKind = lib.Asks with Kind
+
+typealias OfCalm = lib.Asks with Calm
+
+function main() returns ExitCode
+	if OfCalm.ask(true) then return 2
+	if OfKind.ask(true) then return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-default-is-refused-for-what-a-type-argument-brings-from-another-module.maxon:54:12: 'OfKind.ask' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
 <!-- test: stdlib-loading.a-call-that-is-also-blamed-for-a-witness-credit-names-the-nearer-claim -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->

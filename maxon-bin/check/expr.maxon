@@ -1300,7 +1300,7 @@ function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if not ofFamily and (toInt or toFloat) and (isConstInt(p, ms: ms, t: src) or (toFloat and isConstFloat(p, ms: ms, t: src))) 'constant'
 		return castConstant(c, p: p, ms: ms, cast: cast, operand: operand, at: at, src: src, target: target, errs: errs)
 	end 'constant'
-	if not castBetween(c, p: p, ms: ms, at: at, src: src, target: target, queue: queue, errs: errs) 'refused'
+	if not castBetween(c, p: p, ms: ms, node: operand, at: at, src: src, target: target, queue: queue, errs: errs) 'refused'
 		// A function cast is a function still, of the type the cast names, which the code after it is checked against, as
 		// maxon checks it.
 		if toFunction then return target
@@ -1386,9 +1386,10 @@ function castTupleLiteral(mutates c Checker, p ast.Project, mutates ms ast.Modul
 end 'castTupleLiteral'
 
 // castBetween is whether a value of src casts to target, refused at at with the scalar cast's words: the type-level half of
-// every cast, which a tuple cast applies to each pair of its elements. A value put in an interface value or an interface
-// handle, or taken out of an interface value, has its conformance checked at at, queued where queue says so.
-function castBetween(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at diag.U32, src ast.TypeID, target ast.TypeID, queue bool, mutates errs diag.ErrorList) returns bool
+// every cast, which a tuple cast applies to each pair of its elements, node being the value the cast is written for. A value put
+// in an interface value or an interface handle, or taken out of an interface value, has its conformance checked at at, queued
+// where queue says so.
+function castBetween(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, queue bool, mutates errs diag.ErrorList) returns bool
 	if ast.retags(ms.types, reads: p.types, a: src, b: target) then return true
 	if refusesFreezing(c, p: p, ms: ms, at: at, src: src, target: target, errs: errs) then return false
 	let family = ast.familyOfSelf(ms.types, reads: p.types, t: target)
@@ -1412,11 +1413,11 @@ function castBetween(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			checkFail(c.modID, off: at, code: diag.errUnsafeCast, msg: diag.castFormsAValue("interface '{names.first}'", target: "interface '{names.second}'", remedy: "an interface value converts to no other interface"), errs: errs)
 			return false
 		end 'otherInterface'
-		return boxValue(c, p: p, ms: ms, at: at, src: src, iface: target, wrong: Mismatch.expectedGot, lent: false, queue: queue, errs: errs)
+		return boxValue(c, p: p, ms: ms, node: node, at: at, src: src, iface: target, wrong: Mismatch.expectedGot, lent: false, queue: queue, errs: errs)
 	end 'interface'
 	if ast.isInterfaceHandle(ms.types, reads: p.types, t: target) then return castToInterfaceHandle(c, p: p, ms: ms, at: at, src: src, target: target, queue: queue, errs: errs)
 	if fromInterface then return castRecovers(c, p: p, ms: ms, at: at, src: src, target: target, queue: queue, errs: errs)
-	if ast.isTupleType(ms.types, reads: p.types, t: src) and ast.isTupleType(ms.types, reads: p.types, t: target) then return checkTupleCast(c, p: p, ms: ms, at: at, src: src, target: target, queue: queue, errs: errs)
+	if ast.isTupleType(ms.types, reads: p.types, t: src) and ast.isTupleType(ms.types, reads: p.types, t: target) then return checkTupleCast(c, p: p, ms: ms, node: node, at: at, src: src, target: target, queue: queue, errs: errs)
 	if ast.typeEntry(ms.types, reads: p.types, t: target).typeArgs.count() > 0 and not ast.isTupleType(ms.types, reads: p.types, t: target) 'container'
 		let names = clashTypes(p, ms: ms, a: target, b: src)
 		checkFail(c.modID, off: at, code: diag.errCastTargetIsAContainer, msg: diag.castTargetIsAContainer(names.first, source: names.second), errs: errs)
@@ -1474,7 +1475,7 @@ end 'refuseCastRange'
 
 // checkTupleCast is whether a tuple of the type src converts to the tuple type target, as maxon's tuple casts do: element
 // by element, each the cast of its own value.
-function checkTupleCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, at diag.U32, src ast.TypeID, target ast.TypeID, queue bool, mutates errs diag.ErrorList) returns bool
+function checkTupleCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, queue bool, mutates errs diag.ErrorList) returns bool
 	let n = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgs.count()
 	let m = ast.typeEntry(ms.types, reads: p.types, t: src).typeArgs.count()
 	if m != n 'arity'
@@ -1484,7 +1485,7 @@ function checkTupleCast(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	for i in 0 upto n 'each'
 		let a = ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i)
 		let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
-		if not castBetween(c, p: p, ms: ms, at: at, src: a, target: b, queue: queue, errs: errs) then return false
+		if not castBetween(c, p: p, ms: ms, node: node, at: at, src: a, target: b, queue: queue, errs: errs) then return false
 	end 'each'
 	return true
 end 'checkTupleCast'
