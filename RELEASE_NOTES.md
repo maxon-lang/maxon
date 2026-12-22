@@ -32,6 +32,11 @@ release's version as its heading when the release is cut.
   at an interface (`Bag with (Integer, Cursor with Integer)`), where each declares the result's conformance to it. In 0.6.0 the
   second of the two ran the first's, or crashed.
   Fix: where a program counted on the first one's method, call that one.
+- A static `let` of a generic type whose value reads, through `Self.` or through a typealias over the type's
+  parameters, a static that each instance has, is itself one per instance, as one that reads it by its bare name is.
+  Reading it through the type itself, as `Box.held`, is `E2056`. 0.6.0 compiled these programs where the value needed no
+  type argument.
+  Fix: read it through an instance, as `Items.held` after `typealias Items = Box with ...`.
 - On Windows, `Directory.list` returns an empty array for an empty drive root even when Windows supplies no dot
   entries. In 0.6.0 it threw `DirectoryListError.notFound` in that case.
   Fix: check `isEmpty()` on the returned array to detect an empty root.

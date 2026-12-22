@@ -182,7 +182,7 @@ function rangeConstantOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.Node
 		v = heldSpan(ms.types, reads: p.types, t: t)
 	end 'literalType' else if ms.tree().kindOf(bare) == ast.NodeKind.intLit 'literal'
 		v = Span.exactly(ast.intLitValue(ms.tree(), id: bare))
-	end 'literal' else if ms.tree().kindOf(bare) == ast.NodeKind.nameExpr and nameInfoOf(r.typing, node: bare).kind == ast.NameKind.nameConst 'constant'
+	end 'literal' else if ast.isNameRead(ms.tree(), typing: r.typing, e: bare) and nameInfoOf(r.typing, node: bare).kind == ast.NameKind.nameConst 'constant'
 		v = constSpan(p, ms: ms, ref: nameInfoOf(r.typing, node: bare).decl, t: t)
 	end 'constant' else if ms.tree().kindOf(bare) == ast.NodeKind.castExpr 'cast'
 		// A cast keeps the number of a constant that its type holds on every target.
@@ -394,7 +394,7 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	if k == ast.NodeKind.strLit then return rangeStrLit(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr then return rangeStructLit(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.collectionLitExpr then return rangeCollectionLit(r, p: p, ms: ms, e: e)
-	if k == ast.NodeKind.nameExpr or k == ast.NodeKind.selfExpr then return rangeReadSpan(r, p: p, ms: ms, e: e)
+	if k == ast.NodeKind.selfExpr or ast.isNameRead(ms.tree(), typing: r.typing, e: e) then return rangeReadSpan(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.panicExpr 'panic'
 		_ = rangeEval(r, p: p, ms: ms, e: ast.panicExprMessage(ms.tree(), id: e))
 		r.st = deadState
@@ -404,10 +404,6 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 		var unfit = ast.U32List.create(0)
 		return rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), converts: ast.noType, unfit: unfit)
 	end 'match'
-	if k == ast.NodeKind.memberExpr and r.typing.names.has(e as Count) 'deferredName'
-		// A read Type.member of a static let in a constant's initializer, which the bodies stage makes a name.
-		return rangeReadSpan(r, p: p, ms: ms, e: e)
-	end 'deferredName'
 	if k == ast.NodeKind.memberExpr then return rangeMemberExpr(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.callExpr then return rangeCallExpr(r, p: p, ms: ms, e: e)
 	if k == ast.NodeKind.fromExpr 'from'
@@ -1929,7 +1925,7 @@ function foldsFromConstants(r Ranges, p ast.Project, ms ast.ModuleState, e ast.N
 	let tree = ms.tree()
 	let k = tree.kindOf(e)
 	if k == ast.NodeKind.intLit or isConstInt(p, ms: ms, t: typeOf(r, e: e)) then return true
-	if k == ast.NodeKind.nameExpr then return nameInfoOf(r.typing, node: e).kind == ast.NameKind.nameConst
+	if ast.isNameRead(tree, typing: r.typing, e: e) then return nameInfoOf(r.typing, node: e).kind == ast.NameKind.nameConst
 	if k == ast.NodeKind.unaryExpr then return foldsFromConstants(r, p: p, ms: ms, e: ast.unaryExprE(tree, id: e))
 	if k == ast.NodeKind.binaryExpr 'binary'
 		return foldsFromConstants(r, p: p, ms: ms, e: ast.binaryExprL(tree, id: e)) and foldsFromConstants(r, p: p, ms: ms, e: ast.binaryExprR(tree, id: e))

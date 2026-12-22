@@ -49,9 +49,11 @@ type ConstReads
 	export var runs as bool
 	export var locals as bool
 	export var closures as ast.NodeIDList
+	// selfTy is the type that 'Self' names in what is read, noType outside a static let.
+	export var selfTy as ast.TypeID
 
 	static function create() returns ConstReads
-		return ConstReads{refs: DeclRefList.create(0), runs: false, locals: false, closures: ast.NodeIDList.create(0)}
+		return ConstReads{refs: DeclRefList.create(0), runs: false, locals: false, closures: ast.NodeIDList.create(0), selfTy: ast.noType}
 	end 'create'
 end 'ConstReads'
 
@@ -80,7 +82,10 @@ function constRefs(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Res
 		if res.decls.find(e as Count, slot: boundSlot) 'foundBound'
 			let ref = res.decls.valueAt(boundSlot)
 			pushIfConstant(p, ms: ms, ref: ref.clone(), out: out)
-		end 'foundBound' else 'unbound'
+		end 'foundBound' else if ast.nameExprName(tree, id: e) == selfWord and out.selfTy != ast.noType 'self'
+			let nominal = nominalOrigin(p, ms: ms, t: out.selfTy)
+			if nominal.isSome() then pushIfConstant(p, ms: ms, ref: ast.typeEntry(ms.types, reads: p.types, t: nominal.unwrap()).decl.clone(), out: out)
+		end 'self' else 'unbound'
 			out.locals = true
 		end 'unbound'
 		return
@@ -103,8 +108,8 @@ end 'constRefs'
 // staticReadBy is the static let that the member read e names, Type.member, where the resolve has not made it a name: one
 // that a typealias of the type, an instance of it or a primitive family's name is written before, or that an extension
 // adds, or none.
-function staticReadBy(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates members ast.DeclMembersByDecl) returns Option with ast.DeclRef
-	let nt = namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: e))
+function staticReadBy(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, selfTy ast.TypeID, mutates members ast.DeclMembersByDecl) returns Option with ast.DeclRef
+	let nt = namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: e), selfTy: selfTy)
 	if nt == ast.noType then return Option.none
 	let member = ast.memberExprName(tree, id: e)
 	match consumes bodyStaticOf(members, p: p, ms: ms, nt: nt, member: member) 'body'
@@ -120,23 +125,27 @@ function staticReadBy(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.
 	end 'lookup'
 end 'staticReadBy'
 
-// namedHeadType is the type that the name at head stands for before a member read, a primitive family's or the one the
-// declaration it names declares, or noType where head is no name of a type.
-function namedHeadType(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, head ast.NodeID) returns ast.TypeID
+// callsTypeFunction is whether a call of the member callee, `Type.name(...)`, is of a method or a function of the type, which
+// outranks a static let of that name, so the call reads no static. One that the module may not name outranks nothing.
+function callsTypeFunction(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, callee ast.NodeID, selfTy ast.TypeID) returns bool
+	if tree.kindOf(callee) != ast.NodeKind.memberExpr then return false
+	let nt = namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: callee), selfTy: selfTy)
+	if nt == ast.noType then return false
+	let found = onlyFound(ast.methodLookup(p, ms: ms, from: ms.module, t: memberHolder(p, ms: ms, t: nt), name: ast.memberExprName(tree, id: callee)))
+	return found != ast.noFunc and ast.funcVisibleFrom(p, ms: ms, f: found, from: ms.module)
+end 'callsTypeFunction'
+
+// namedHeadType is the type that the name at head stands for before a member read: selfTy for 'Self', a primitive family's, or
+// the one the declaration it names declares, or noType where head is no name of a type.
+function namedHeadType(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, head ast.NodeID, selfTy ast.TypeID) returns ast.TypeID
 	if tree.kindOf(head) != ast.NodeKind.nameExpr then return ast.noType
-	let family = familyNamed(p, name: ast.nameExprName(tree, id: head))
+	let name = ast.nameExprName(tree, id: head)
+	if name == selfWord then return selfTy
+	let family = familyNamed(p, name: name)
 	if family != ast.noType then return family
 	let ref = try res.decls.get(head as Count) otherwise return ast.noType
-	return declaredOrNone(p, ms: ms, ref: ref)
+	return declTypeOrNone(p, ms: ms, ref: ref)
 end 'namedHeadType'
-
-// declaredOrNone is the type a declaration declares, or noType for one that declares none.
-function declaredOrNone(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
-	match consumes ast.declType(p, ms: ms, ref: ref) 'typed'
-		some(t) then return t
-		none then return ast.noType
-	end 'typed'
-end 'declaredOrNone'
 
 function constRefsOfString(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
 	let partsRef = ast.strLitPartsRef(tree, id: e)
@@ -176,7 +185,7 @@ function constRefsOfOperands(p ast.Project, ms ast.ModuleState, tree ast.Tree, r
 		constRefs(p, ms: ms, tree: tree, res: res, e: ast.rangeExprLow(tree, id: e), members: members, out: out)
 		constRefs(p, ms: ms, tree: tree, res: res, e: ast.rangeExprHigh(tree, id: e), members: members, out: out)
 	end 'range' else if k == ast.NodeKind.memberExpr 'member'
-		match consumes staticReadBy(p, ms: ms, tree: tree, res: res, e: e, members: members) 'static'
+		match consumes staticReadBy(p, ms: ms, tree: tree, res: res, e: e, selfTy: out.selfTy, members: members) 'static'
 			some(ref) then pushIfConstant(p, ms: ms, ref: ref, out: out)
 			none then constRefs(p, ms: ms, tree: tree, res: res, e: ast.memberExprObj(tree, id: e), members: members, out: out)
 		end 'static'
@@ -207,7 +216,9 @@ end 'constRefsOfChain'
 function constRefsOfLists(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, e ast.NodeID, k ast.NodeKind, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
 	if k == ast.NodeKind.callExpr 'call'
 		out.runs = out.runs or not isCopyCall(p, tree: tree, call: e)
-		constRefs(p, ms: ms, tree: tree, res: res, e: ast.callExprCallee(tree, id: e), members: members, out: out)
+		let callee = ast.callExprCallee(tree, id: e)
+		let read = ast.memberExprObj(tree, id: callee) if callsTypeFunction(p, ms: ms, tree: tree, res: res, callee: callee, selfTy: out.selfTy) else callee
+		constRefs(p, ms: ms, tree: tree, res: res, e: read, members: members, out: out)
 		let argsRef = ast.callExprArgsRef(tree, id: e)
 		for i in 0 upto tree.listLen(argsRef) 'args'
 			let arg = tree.listAt(argsRef, index: i) as ast.NodeID
@@ -259,6 +270,31 @@ function constRefsOfMatch(p ast.Project, ms ast.ModuleState, tree ast.Tree, res 
 	end 'arms'
 end 'constRefsOfMatch'
 
+// constDeclAt is the constant declared at ord of the module at modIdx.
+function constDeclAt(p ast.Project, modIdx Count, ord ast.DeclOrdinal) returns ast.ConstDecl
+	match p.moduleAt(modIdx).declAt(ord as Count).clone() 'k'
+		constDecl(cd) then return cd.clone()
+		funcDecl(_) then panic("the declaration at ordinal {ord} is no constant")
+		typeDecl(_) then panic("the declaration at ordinal {ord} is no constant")
+		enumDecl(_) then panic("the declaration at ordinal {ord} is no constant")
+		unionDecl(_) then panic("the declaration at ordinal {ord} is no constant")
+		aliasDecl(_) then panic("the declaration at ordinal {ord} is no constant")
+		interfaceDecl(_) then panic("the declaration at ordinal {ord} is no constant")
+		extensionDecl(_) then panic("the declaration at ordinal {ord} is no constant")
+	end 'k'
+end 'constDeclAt'
+
+// readConst sets cd to the constant declared at ord of the module checked and owner to the type it is a static of (constOwner),
+// and is false where it has no value to read, which neither one that a syntax error left by its name alone nor a refused
+// static of an extension has.
+function readConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, sets cd ast.ConstDecl, sets owner ast.TypeID) returns bool
+	cd = constDeclAt(p, modIdx: c.modIdx, ord: ord)
+	owner = ast.noType
+	if ms.tree().isAbandoned(cd.id) or ast.isRefusedExtensionAlias(ms.tables, ordinal: ord) then return false
+	owner = constOwner(c, p: p, ms: ms, ord: ord, name: cd.name)
+	return true
+end 'readConst'
+
 // constReadsOf is what the value of a declaration of its module that the constants stage types reads: a constant's value,
 // or every raw value that the cases of an enum or a union write.
 function constReadsOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, mutates members ast.DeclMembersByDecl) returns ConstReads
@@ -268,16 +304,7 @@ function constReadsOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, mutate
 		panic("the constants stage of module {ms.module} orders a constant of module {ref.module}")
 	end 'other'
 	if ast.declIsConst(p, ref: ref) 'constant'
-		match p.moduleAt(modIdx).declAt(ref.ordinal as Count) 'k'
-			constDecl(cd) then constRefsUnlessAbandoned(p, ms: ms, cd: cd, members: members, out: out)
-			funcDecl(_) then panic("the constant at ordinal {ref.ordinal} is a function")
-			typeDecl(_) then panic("the constant at ordinal {ref.ordinal} is a type")
-			enumDecl(_) then panic("the constant at ordinal {ref.ordinal} is an enum")
-			unionDecl(_) then panic("the constant at ordinal {ref.ordinal} is a union")
-			aliasDecl(_) then panic("the constant at ordinal {ref.ordinal} is a typealias")
-			interfaceDecl(_) then panic("the constant at ordinal {ref.ordinal} is an interface")
-			extensionDecl(_) then panic("the constant at ordinal {ref.ordinal} is an extension")
-		end 'k'
+		constRefsUnlessAbandoned(p, ms: ms, ref: ref, cd: constDeclAt(p, modIdx: modIdx, ord: ref.ordinal), members: members, out: out)
 	end 'constant' else 'raw'
 		let tid = declTypeOf(p, ms: ms, ref: ref)
 		for case in ast.typeEntry(ms.types, reads: p.types, t: tid).cases 'cases'
@@ -305,13 +332,14 @@ function closureReads(p ast.Project, ms ast.ModuleState, mutates members ast.Dec
 			let ref = try ast.resolutionOf(p, ms: ms).decls.get(node as Count) otherwise continue 'nodes'
 			if ast.declIsConst(p, ref: ref) then out.refs.push(ref.clone())
 		end 'name' else if k == ast.NodeKind.memberExpr 'member'
-			match consumes staticReadBy(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: node, members: members) 'static'
+			if called.has(node as Count) and callsTypeFunction(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), callee: node, selfTy: out.selfTy) then continue 'nodes'
+			match consumes staticReadBy(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: node, selfTy: out.selfTy, members: members) 'static'
 				some(ref) then pushIfConstant(p, ms: ms, ref: ref, out: out)
 				none then break
 			end 'static'
 			// A call of a member is a method's, which reads no raw value.
 			if called.has(node as Count) then continue 'nodes'
-			match consumes rawCaseRead(p, ms: ms, member: node) 'raw'
+			match consumes rawCaseRead(p, ms: ms, member: node, selfTy: out.selfTy) 'raw'
 				some(ref) then pushIfConstant(p, ms: ms, ref: ref, out: out)
 				none then break
 			end 'raw'
@@ -321,18 +349,27 @@ end 'closureReads'
 
 // rawCaseRead is the enum or union whose raw value the member read takes off a case it names, `Type.case.rawValue` or a
 // field of the raw value, or none for any other read.
-function rawCaseRead(p ast.Project, ms ast.ModuleState, member ast.NodeID) returns Option with ast.DeclRef
+function rawCaseRead(p ast.Project, ms ast.ModuleState, member ast.NodeID, selfTy ast.TypeID) returns Option with ast.DeclRef
 	let field = ast.memberExprName(ms.tree(), id: member)
 	if field == "name" or field == "ordinal" then return Option.none
 	let named = ast.memberExprObj(ms.tree(), id: member)
 	if ms.tree().kindOf(named) != ast.NodeKind.memberExpr then return Option.none
-	let t = namedHeadType(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), head: ast.memberExprObj(ms.tree(), id: named))
+	let t = namedHeadType(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), head: ast.memberExprObj(ms.tree(), id: named), selfTy: selfTy)
 	let nominal = nominalOrigin(p, ms: ms, t: t)
 	if not nominal.isSome() then return Option.none
 	let entry = ast.typeEntry(ms.types, reads: p.types, t: nominal.unwrap())
 	if not entry.findCase(ast.memberExprName(ms.tree(), id: named)).isSome() then return Option.none
 	return Option.some(entry.decl.clone())
 end 'rawCaseRead'
+
+// staticSelf is the type whose statics 'Self' names in the value of the static let ref, or noType for a constant of the module.
+function staticSelf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, name String) returns ast.TypeID
+	if ast.isExtensionAlias(ms.tables, ordinal: ref.ordinal) then return ast.extendedBy(p, ms: ms, ref: ref)
+	return match consumes ast.nestedAliasOwner(name) 'owner'
+		some(typeName) gives declaredOwnerType(p, ms: ms, ownerName: typeName)
+		none gives ast.noType
+	end 'owner'
+end 'staticSelf'
 
 // constCycle spells the loop that visiting the constant at ord closes, from the first constant of path that is it.
 function constCycle(m ast.Module, path ast.OrdinalList, ord ast.DeclOrdinal) returns String
@@ -492,8 +529,9 @@ end 'constOwner'
 
 // constRefsUnlessAbandoned adds to out the constants that the value of cd reads, which has none where a syntax error abandoned
 // the declaration.
-function constRefsUnlessAbandoned(p ast.Project, ms ast.ModuleState, cd ast.ConstDecl, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
+function constRefsUnlessAbandoned(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, cd ast.ConstDecl, mutates members ast.DeclMembersByDecl, mutates out ConstReads)
 	if not ms.tree().isAbandoned(cd.id) 'read'
+		out.selfTy = staticSelf(p, ms: ms, ref: ref, name: cd.name)
 		constRefs(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: cd.value, members: members, out: out)
 	end 'read'
 end 'constRefsUnlessAbandoned'
@@ -510,22 +548,8 @@ end 'startStoredValue'
 // integer aliases that agree, whose value their alias holds, is of that alias, as maxon folds it.
 function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList)
 	var cd as ast.ConstDecl
-	match p.moduleAt(c.modIdx).declAt(ord as Count).clone() 'k'
-		constDecl(v) then cd = v.clone()
-		funcDecl(_) then panic("the declaration at ordinal {ord} is no constant")
-		typeDecl(_) then panic("the declaration at ordinal {ord} is no constant")
-		enumDecl(_) then panic("the declaration at ordinal {ord} is no constant")
-		unionDecl(_) then panic("the declaration at ordinal {ord} is no constant")
-		aliasDecl(_) then panic("the declaration at ordinal {ord} is no constant")
-		interfaceDecl(_) then panic("the declaration at ordinal {ord} is no constant")
-		extensionDecl(_) then panic("the declaration at ordinal {ord} is no constant")
-	end 'k'
-	if ms.tree().isAbandoned(cd.id) 'abandoned'
-		// A syntax error refused the declaration, which stands by its name alone: it has no value.
-		return
-	end 'abandoned'
-	if ast.isRefusedExtensionAlias(ms.tables, ordinal: ord) then return
-	let owner = constOwner(c, p: p, ms: ms, ord: ord, name: cd.name)
+	var owner as ast.TypeID
+	if not readConst(c, p: p, ms: ms, ord: ord, cd: cd, owner: owner) then return
 	if refusesStaticLet(c, p: p, ms: ms, ord: ord, cd: cd, owner: owner, errs: errs) then return
 	c.constNamesParams = false
 	startStoredValue(c, p: p, ms: ms, name: cd.name, owner: owner, node: cd.value)

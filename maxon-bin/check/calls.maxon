@@ -864,6 +864,10 @@ function callPrimitiveStatic(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		return callStaticSpelling(c, p: p, ms: ms, call: call, nt: t, method: sf, errs: errs)
 	end 'receiverFirst'
 	if sf != ast.noFunc and refusesStaticReceiver(c, p: p, ms: ms, call: call, nt: t, errs: errs) then return ast.noType
+	if sf == ast.noFunc 'noFunction'
+		var held as ast.TypeID
+		if callsStaticLet(c, p: p, ms: ms, call: call, nt: memberHolder(p, ms: ms, t: t), name: name, result: held, errs: errs) then return held
+	end 'noFunction'
 	if refuseStaticOfNamedType(c, p: p, ms: ms, call: call, t: t, name: name, errs: errs) then return ast.noType
 	return refuseAbsentFunction(c, p: p, ms: ms, call: call, t: t, name: name, written: "{nameOfType(p, ms: ms, t: t)}.{name}", errs: errs)
 end 'callPrimitiveStatic'
@@ -986,7 +990,19 @@ function overloadByArgumentCount(p ast.Project, ms ast.ModuleState, call ast.Nod
 	return declared
 end 'overloadByArgumentCount'
 
-// callOnType types a call written on a type's name: a case of a union that carries a payload, or a static function.
+// callsStaticLet types a call `Type.name(...)` of the value that a static let of the type nt holds and sets result to what it
+// gives, and is false where nt has no such static. A function of the type outranks it, so the caller has looked for one.
+function callsStaticLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, name String, sets result ast.TypeID, mutates errs diag.ErrorList) returns bool
+	result = ast.noType
+	let mark = errs.count()
+	let callee = ast.callExprCallee(ms.tree(), id: call)
+	if not typeStaticOf(c, p: p, ms: ms, nt: nt, member: name, e: callee, errs: errs).isSome() then return failedSince(errs, mark: mark)
+	result = callValue(c, p: p, ms: ms, call: call, callee: callee, errs: errs)
+	return true
+end 'callsStaticLet'
+
+// callOnType types a call written on a type's name: a case of a union that carries a payload, a static function, or the
+// function that a static let holds.
 function callOnType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	if isFamilyType(p, t: nt) or ast.familyOfSelf(ms.types, reads: p.types, t: nt) != ast.noType 'family'
 		return callPrimitiveStatic(c, p: p, ms: ms, call: call, t: nt, name: name, errs: errs)
@@ -1029,6 +1045,8 @@ function callOnType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		end 'receiverFirst'
 		return refuseInstanceMethodWithoutReceiver(c, p: p, ms: ms, node: ast.callExprCallee(ms.tree(), id: call), owner: nt, name: name, errs: errs)
 	end 'instance'
+	var held as ast.TypeID
+	if callsStaticLet(c, p: p, ms: ms, call: call, nt: nt, name: name, result: held, errs: errs) then return held
 	if name == fromRawValueMethod and ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.unionTy 'unionLookup'
 		return refuseFromRawValue(c, p: p, ms: ms, call: call, nt: nt, errs: errs)
 	end 'unionLookup'

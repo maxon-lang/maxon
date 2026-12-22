@@ -18,7 +18,9 @@ default, which takes one of these shapes:
 
 - a `true` or `false` literal (`bool`), or a string literal (`String`);
 - `Type.member` or `Type.member(...)` — an enum case or a static factory — typed
-  `Type`, and the default is checked against `Type`;
+  `Type`, and the default is checked against `Type`. Where the member is a `static let`,
+  the field's type is the one the static's value is written with: these shapes, or a
+  record literal;
 - an expression whose outermost node is a cast, `expr as Type`, typed `Type`.
 
 A bare number has no type of its own, so a numeric default is cast: `0 as Tally`.

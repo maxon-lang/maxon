@@ -59,7 +59,10 @@ Every field must have a value when a record is constructed. A field is initializ
    comes from the default, which takes one of three shapes:
    - a `true`/`false` literal (`bool`) or a string literal (`String`): `var enabled = true`;
    - `Type.member` or `Type.member(...)` — an enum case or a static factory — typed `Type` and checked
-     against it: `var level = Priority.low`, `var items = IntArray.create(0)`;
+     against it: `var level = Priority.low`, `var items = IntArray.create(0)`. Where the member is a `static let`
+     (`var width = Self.width`), the field's type is the one the static's value is written with: these shapes, or a
+     record literal. A static of another module, or one whose value has none of them (`Self.width + 1`), takes a
+     cast, `Self.wider as Tally`;
    - an expression whose outermost node is a cast, typed by the cast: `var count = 0 as Tally`,
      `var span = NoSpan as SpanId`, `var total = (1 + 2) as Tally`.
 

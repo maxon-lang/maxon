@@ -1599,24 +1599,15 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		wrong = storedMember(p, ms: ms, holder: c.owner, name: fieldName)
 	end 'deferredField' else if k == ast.NodeKind.nameExpr 'name'
 		target = checkNameExpr(c, p: p, ms: ms, e: targetNode, errs: errs)
-		if target != ast.noType and nameInfoOf(c.typing, node: targetNode).kind == ast.NameKind.nameConst 'constant'
-			let ref = nameInfoOf(c.typing, node: targetNode).decl.clone()
-			let constant = ast.declName(p, ref: ref)
-			if ast.resolutionOf(p, ms: ms).becomeNames.has(targetNode as Count) and not ast.isNestedAlias(constant) 'qualified'
-				failAt(c, p: p, ms: ms, node: s, code: diag.errExpressionError, msg: diag.undefinedVariable(qualifierHead(p, ref: ref)), errs: errs)
-				return
-			end 'qualified'
-			failAt(c, p: p, ms: ms, node: s, code: diag.errAssignToImmutable, msg: diag.letReassigned(constant), errs: errs)
-			return
-		end 'constant'
+		if refusesConstantTarget(c, p: p, ms: ms, s: s, targetNode: targetNode, errs: errs) then return
 		let varPlace = "variable '{ast.nameExprName(ms.tree(), id: targetNode)}'"
 		wrong = Mismatch.assignment(varPlace.clone(), bare: varPlace)
 	end 'name' else if k == ast.NodeKind.memberExpr 'member'
 		c.assigned = targetNode
 		let mark = errs.count()
+		let head = ast.memberExprObj(ms.tree(), id: targetNode)
 		target = checkMember(c, p: p, ms: ms, e: targetNode, errs: errs)
 		c.assigned = 0 as ast.NodeID
-		let head = ast.memberExprObj(ms.tree(), id: targetNode)
 		if failedSince(errs, mark: mark) and (try errs.get(mark) otherwise panic("errs: index out of range")).code == diag.errUnknownStaticMember and storesThroughDeclaredType(c, p: p, ms: ms, head: head) 'typeBase'
 			// A store through a declared type's name to a member it has no static of is a store through a base that binds no
 			// value, which maxon refuses as that name's undefined variable, at the statement, `Self` too where a parameter takes
@@ -1625,7 +1616,7 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			failAt(c, p: p, ms: ms, node: s, code: diag.errExpressionError, msg: diag.undefinedVariable(ast.nameExprName(ms.tree(), id: head)), errs: errs)
 			return
 		end 'typeBase'
-		if target == ast.noType then return
+		if target == ast.noType or refusesConstantTarget(c, p: p, ms: ms, s: s, targetNode: targetNode, errs: errs) then return
 		let memberName = ast.memberExprName(ms.tree(), id: targetNode)
 		if memberKindOf(c, node: targetNode) != ast.MemberKind.memberField 'notField'
 			failAt(c, p: p, ms: ms, node: s, code: diag.errAssignToImmutable, msg: "'{memberName}' cannot be assigned", errs: errs)
@@ -1658,6 +1649,20 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		errs.append(misfits)
 	end 'reported'
 end 'checkAssign'
+
+// refusesConstantTarget refuses the assignment s to targetNode, typed already, where that is a name of a constant or a static
+// let, however the static's type is written before it, and is whether it did.
+function refusesConstantTarget(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, targetNode ast.NodeID, mutates errs diag.ErrorList) returns bool
+	if not isTypedName(c, ms: ms, e: targetNode) or nameInfoOf(c.typing, node: targetNode).kind != ast.NameKind.nameConst then return false
+	let ref = nameInfoOf(c.typing, node: targetNode).decl.clone()
+	let constant = ast.declName(p, ref: ref)
+	if ast.resolutionOf(p, ms: ms).becomeNames.has(targetNode as Count) and not ast.isNestedAlias(constant) 'qualified'
+		failAt(c, p: p, ms: ms, node: s, code: diag.errExpressionError, msg: diag.undefinedVariable(qualifierHead(p, ref: ref)), errs: errs)
+		return true
+	end 'qualified'
+	failAt(c, p: p, ms: ms, node: s, code: diag.errAssignToImmutable, msg: diag.letReassigned(constant), errs: errs)
+	return true
+end 'refusesConstantTarget'
 
 // HeldMisfits are the errors of the value that fn assigns, at the offset at, to a name that is no variable of its own. The
 // ownership pass refuses such an assignment, and that refusal is the one reported, unless the name is the element that a
@@ -1711,19 +1716,25 @@ function checkTryTarget(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		return ast.noType
 	end 'handles'
 	let inner = ast.tryExprE(ms.tree(), id: targetNode)
-	let k = ms.tree().kindOf(inner)
-	if k != ast.NodeKind.memberExpr 'notPart'
-		failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "a try before an assignment's target covers a field of what a call lends, as in 'try p.get(k).n = v'; assign a variable without it", errs: errs)
-		return ast.noType
-	end 'notPart'
+	if ms.tree().kindOf(inner) != ast.NodeKind.memberExpr then return failTryTarget(c, p: p, ms: ms, s: s, errs: errs)
+	c.assigned = inner
 	let target = checkTry(c, p: p, ms: ms, e: targetNode, errs: errs)
+	c.assigned = 0 as ast.NodeID
 	if target == ast.noType then return ast.noType
-	if k == ast.NodeKind.memberExpr and memberKindOf(c, node: inner) != ast.MemberKind.memberField 'notField'
+	// A static let read through its type is a name, which the check finds only once it types the member.
+	if isTypedName(c, ms: ms, e: inner) then return failTryTarget(c, p: p, ms: ms, s: s, errs: errs)
+	if memberKindOf(c, node: inner) != ast.MemberKind.memberField 'notField'
 		failAt(c, p: p, ms: ms, node: s, code: diag.errAssignToImmutable, msg: "'{ast.memberExprName(ms.tree(), id: inner)}' cannot be assigned", errs: errs)
 		return ast.noType
 	end 'notField'
 	return target
 end 'checkTryTarget'
+
+// failTryTarget refuses a try before the target of the assignment s that is no field of what a call lends.
+function failTryTarget(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
+	failAt(c, p: p, ms: ms, node: s, code: diag.errUnexpectedToken, msg: "a try before an assignment's target covers a field of what a call lends, as in 'try p.get(k).n = v'; assign a variable without it", errs: errs)
+	return ast.noType
+end 'failTryTarget'
 
 // namesAssignable is whether the name that an assignment targets is a variable of its own. The element that a loop lends is
 // none, although it may be assigned: the ownership pass says where (HeldMisfits).

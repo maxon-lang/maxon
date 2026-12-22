@@ -3,7 +3,9 @@
 // is one instance. Position k of a function is read when
 //   (a) its parameters, result, error or, for a method, receiver mention it;
 //   (b) a value of its body, the bodies of its closures included, has a type that mentions it (a node that only names a type,
-//       the head of a static call or a cast's target, is no value, but the type a `sizeof` or `countof` asks for is read);
+//       the head of a static call or a cast's target, is no value, but the type a `sizeof` or `countof` asks for is read),
+//       and a body that reads by its bare name a static let that each instance of the type has reads the type's parameters:
+//       the value is built at the read, with them bound;
 //   (c) it calls through a bound on a type that mentions it;
 //   (d) it calls a built-in, or a function with no body, at type arguments that mention it;
 //   (e) it calls a generic function g at type arguments whose position j mentions it, where g reads position j.
@@ -89,7 +91,14 @@ function collectReads(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID
 		if ms.tree().kindOf(node) == ast.NodeKind.typeQueryExpr then markMentioned(p, ms: ms, t: ast.nodeType(c.typing, node: ast.typeQueryExprType(ms.tree(), id: node)), generics: generics, start: start, marks: facts.marks)
 		markMentioned(p, ms: ms, t: ast.nodeType(c.typing, node: node), generics: generics, start: start, marks: facts.marks)
 		var instanceSlot as Count
-		if c.typing.staticInstances.find(n, slot: instanceSlot) then markMentioned(p, ms: ms, t: c.typing.staticInstances.valueAt(instanceSlot), generics: generics, start: start, marks: facts.marks)
+		var nameSlot as Count
+		if c.typing.staticInstances.find(n, slot: instanceSlot) 'instance'
+			markMentioned(p, ms: ms, t: c.typing.staticInstances.valueAt(instanceSlot), generics: generics, start: start, marks: facts.marks)
+		end 'instance' else if c.typing.names.find(n, slot: nameSlot) and c.typing.names.valueAt(nameSlot).kind == ast.NameKind.nameConst 'bareConstant'
+			for t in ast.storedConstantParams(p, ms: ms, ref: c.typing.names.valueAt(nameSlot).decl) 'params'
+				markMentioned(p, ms: ms, t: t, generics: generics, start: start, marks: facts.marks)
+			end 'params'
+		end 'bareConstant'
 	end 'nodes'
 	var usesSlot as Count
 	if not c.typing.funcUses.find(entry.nodeID as Count, slot: usesSlot) then return

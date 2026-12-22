@@ -8,7 +8,7 @@ function checkStructLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		noteConstantType(c, p: p, ms: ms, t: target)
 	end 'selfType' else 'named'
 		match consumes ast.nodeDecl(p, ms: ms, node: e as Count) 'bound'
-			some(ref) then target = declaredTypeOrNone(p, ms: ms, ref: ref)
+			some(ref) then target = declTypeOrNone(p, ms: ms, ref: ref)
 			none then break
 		end 'bound'
 		if namesEnclosingGeneric(c, p: p, ms: ms, t: target) then target = c.owner
@@ -250,16 +250,9 @@ function tupleElementType(p ast.Project, mutates ms ast.ModuleState, t ast.TypeI
 	return held
 end 'tupleElementType'
 
-function declaredTypeOrNone(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ast.TypeID
-	match ast.declType(p, ms: ms, ref: ref) 'dt'
-		some(tid) then return tid
-		none then return ast.noType
-	end 'dt'
-end 'declaredTypeOrNone'
-
 // checkMember types 'Type.case' and the members that an enum or a union value has.
 function checkMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if c.typing.members.has(e as Count) then return ast.nodeType(c.typing, node: e)
+	if c.typing.members.has(e as Count) or isTypedName(c, ms: ms, e: e) then return ast.nodeType(c.typing, node: e)
 	let obj = ast.memberExprObj(ms.tree(), id: e)
 	let param = typeParamNamed(c, p: p, ms: ms, e: obj)
 	if param != ast.noType then return memberOfTypeParam(c, p: p, ms: ms, e: e, param: param, errs: errs)
@@ -445,11 +438,7 @@ function checkTypeMember(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let mark = errs.count()
 	let isCase = (k == ast.TypeKind.enumTy or k == ast.TypeKind.unionTy) and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: named)).findCase(member).isSome()
 	if not isCase 'notCase'
-		match consumes bodyStaticOf(c.declMembers, p: p, ms: ms, nt: named, member: member) 'body'
-			some(ref) then return readTypeStatic(c, p: p, ms: ms, e: e, obj: obj, nt: named, ref: ref, errs: errs)
-			none then break
-		end 'body'
-		match consumes extensionStaticOf(c, p: p, ms: ms, nt: named, member: member, e: e, errs: errs) 'static'
+		match consumes typeStaticOf(c, p: p, ms: ms, nt: named, member: member, e: e, errs: errs) 'static'
 			some(ref) then return readTypeStatic(c, p: p, ms: ms, e: e, obj: obj, nt: named, ref: ref, errs: errs)
 			none then break
 		end 'static'
@@ -493,6 +482,15 @@ function refuseAbsentStatic(c Checker, p ast.Project, ms ast.ModuleState, off di
 	return ast.noType
 end 'refuseAbsentStatic'
 
+// typeStaticOf is the static let that the type nt has under the name member, in its body or in an extension seen from the
+// module, or none. Two such extensions are ambiguous, which it refuses at e.
+function typeStaticOf(mutates c Checker, p ast.Project, ms ast.ModuleState, nt ast.TypeID, member String, e ast.NodeID, mutates errs diag.ErrorList) returns Option with ast.DeclRef
+	match consumes bodyStaticOf(c.declMembers, p: p, ms: ms, nt: nt, member: member) 'body'
+		some(ref) then return Option.some(ref)
+		none then return extensionStaticOf(c, p: p, ms: ms, nt: nt, member: member, e: e, errs: errs)
+	end 'body'
+end 'typeStaticOf'
+
 // extensionStaticOf is the static let that an extension seen from the module adds to the type nt under the name member, or none.
 // Two that the module sees are ambiguous, which it refuses at e.
 function extensionStaticOf(mutates c Checker, p ast.Project, ms ast.ModuleState, nt ast.TypeID, member String, e ast.NodeID, mutates errs diag.ErrorList) returns Option with ast.DeclRef
@@ -526,8 +524,8 @@ end 'bodyStaticOf'
 // typealias, as an instance, or by an extension's: the bodies make the member a name of the constant, as the resolve
 // makes one of a static let written after its type's own name. A static let whose value names the type's parameters is
 // one for each instance (ConstValue.instanceOf), read through an instance, which binds them; any other is read through the
-// type itself, as maxon has it. The constants stage shares its tree, so a read in a constant's initializer is rewritten by
-// the bodies stage (Checker.deferredNames).
+// type itself, as maxon has it, but an assignment to one is refused as an assignment. The constants stage shares its tree,
+// so a read in a constant's initializer is rewritten by the bodies stage (Checker.deferredNames).
 function readTypeStatic(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, obj ast.NodeID, nt ast.TypeID, consumes ref ast.DeclRef, mutates errs diag.ErrorList) returns ast.TypeID
 	let member = ast.memberExprName(ms.tree(), id: e).clone()
 	let off = offsetOf(c, p: p, ms: ms, node: e)
@@ -535,7 +533,7 @@ function readTypeStatic(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let origin = ast.originOf(ms.types, reads: p.types, t: nt)
 	let throughInstance = ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.count() > 0 and ast.typeEntry(ms.types, reads: p.types, t: nt).typeArgs.count() > 0
 	let instanceOf = instanceOfConstant(p, ms: ms, ref: ref)
-	if instanceOf == ast.noType and throughInstance 'shared'
+	if instanceOf == ast.noType and throughInstance and c.assigned != e 'shared'
 		let typeName = nameOfType(p, ms: ms, t: origin)
 		checkFail(c.modID, off: off, code: diag.errUnknownStaticMember, msg: "'{writtenType(c, p: p, ms: ms, obj: obj)}.{member}' is a static of '{typeName}', which is read through the type itself: write '{typeName}.{member}'", errs: errs)
 		return ast.noType
@@ -544,11 +542,7 @@ function readTypeStatic(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: implicitSelfRefusal(p, ms: ms, qualifier: nt, name: member), errs: errs)
 		return ast.noType
 	end 'implicitSelf'
-	if instanceOf != ast.noType and not throughInstance 'bare'
-		failBareInstanceStatic(c, p: p, ms: ms, off: off, qualified: "{nameOfType(p, ms: ms, t: instanceOf)}.{member}", origin: instanceOf, errs: errs)
-		return ast.noType
-	end 'bare'
-	if instanceOf != ast.noType then c.typing.staticInstances.insert(e as Count, value: nt)
+	if instanceOf != ast.noType and throughInstance then c.typing.staticInstances.insert(e as Count, value: nt)
 	if ms.readsSharedTree() 'constant'
 		c.deferredNames.push(e)
 		c.deferredHeads.push(obj)
