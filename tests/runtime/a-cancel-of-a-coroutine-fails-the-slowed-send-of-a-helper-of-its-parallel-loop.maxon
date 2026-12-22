@@ -49,7 +49,7 @@ function main() returns ExitCode
 		_ = greenAwait(canceller)
 		if places(__Raw.loadWord(record, offset: 0)) != turnBehaviours then panic("the cancel of the coroutine left the helper's slowed send parked, or kept its place")
 		await looping
-		checkLoop(env, word: noError)
+		checkLoop(env, word: noError, name: "the loop")
 		if __Raw.loadWord(sent, offset: 0) != turnBehaviours then panic("the helper's sends were not refused at the first that was slowed")
 		let releaser = startReleaser(greenCurrent(), goes: goes)
 		try receiver.handle.step(ran) otherwise panic("a send that nothing cancelled was refused")
@@ -70,19 +70,13 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-// sendInLoop is the coroutine's run of the loop: the chunk on the coroutine waits until a helper has named itself, and the chunk
-// on a helper names it and sends until a send fails.
+// sendInLoop is the coroutine's run of the loop, whose index on a helper sends until a send fails.
 function sendInLoop(r HeldReceiver.handle, env Count, ran Count, sent Count)
 	__Raw.storeRelease(env, offset: loopCallerOffset, value: greenCurrent())
 	parallel _ in 0 upto loopIndices 'indices'
-		let g = greenCurrent()
-		if g == __Raw.loadAcquire(env, offset: loopCallerOffset) 'caller'
-			watchUntil(__Raw.codeAddress("helperNamed"), argument: env)
-		end 'caller' else 'helper'
-			__Raw.storeRelease(env, offset: loopHelperOffset, value: g)
-			testStateChanged(schedulerOf(__Raw.threadContext()))
+		if helperTakesIndex(env) 'helper'
 			__Raw.storeWord(sent, offset: 0, value: sendUntilRefused(r, ran: ran))
-			if isCancelled(g) then _ = __Raw.atomicAdd(env, offset: loopWokeOffset, value: 1)
+			if isCancelled(greenCurrent()) then _ = __Raw.atomicAdd(env, offset: loopWokeOffset, value: 1)
 		end 'helper'
 		_ = __Raw.atomicAdd(env, offset: loopRanOffset, value: 1)
 	end 'indices'

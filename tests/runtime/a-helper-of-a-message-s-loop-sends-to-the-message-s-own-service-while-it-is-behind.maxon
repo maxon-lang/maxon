@@ -1,7 +1,6 @@
 // A helper of a message's parallel loop that sends to the message's own service while it is behind does not wait: the service could start
 // nothing that lets it go until the message, which waits for the loop, has ended. The service's load there is the message's. The message
-// queues a turn's worth on its service first, and the chunk on its own green thread waits until a helper has named itself, so the other
-// chunk, which sends, runs on a helper.
+// queues a turn's worth on its service first, and one index of the loop runs on a helper, which sends.
 // One processor makes no helper, so it cannot hold the case.
 // with: runtime/calls
 // with: runtime/cancelledloops
@@ -24,12 +23,7 @@ service Ticker
 		let env = newLoop(0, argument: 0, reason: 0)
 		__Raw.storeRelease(env, offset: loopCallerOffset, value: greenCurrent())
 		parallel _ in 0 upto loopIndices 'indices'
-			let g = greenCurrent()
-			if g == __Raw.loadAcquire(env, offset: loopCallerOffset) 'caller'
-				watchUntil(__Raw.codeAddress("helperNamed"), argument: env)
-			end 'caller' else 'helper'
-				__Raw.storeRelease(env, offset: loopHelperOffset, value: g)
-				testStateChanged(schedulerOfThread())
+			if helperTakesIndex(env) 'helper'
 				if not serviceUnderLoad() then panic("the load on a helper is not its message's service's")
 				try own.tick(ran) otherwise panic("a live service takes the send")
 			end 'helper'

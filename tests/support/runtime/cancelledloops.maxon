@@ -1,8 +1,7 @@
-// The parallel loop of a test of the cancel tree: a loop of two indices, run by a coroutine, whose chunk run on the coroutine waits
-// until a helper has named itself, and whose chunk run on a helper names it and waits, by the code the loop is made with, for what
-// only a cancel ends. A canceller green thread waits until the helper is parked in that wait and cancels the coroutine. A chunk is
-// told apart by the green thread that runs it, so the loop holds however its chunks fall to its parts. A test whose helper's wait
-// takes what no word holds writes the same loop itself, on the same record, with no code to wait by.
+// The parallel loop of a test of the cancel tree: a loop of two indices, run by a coroutine, one of which runs on the coroutine and
+// one on a helper (helperTakesIndex), which waits, by the code the loop is made with, for what only a cancel ends. A canceller green
+// thread waits until the helper is parked in that wait and cancels the coroutine. A test whose helper's wait takes what no word holds
+// writes the same loop itself, on the same record, with no code to wait by.
 
 export let loopCallerOffset = 0 as Count
 
@@ -18,7 +17,9 @@ export let loopWokeOffset = 40 as Count
 
 export let loopRanOffset = 48 as Count
 
-export let loopBytes = 56 as Count
+let loopJoinedOffset = 56 as Count
+
+export let loopBytes = 64 as Count
 
 export let loopIndices = 2 as Count
 
@@ -33,6 +34,7 @@ export function newLoop(wait Count, argument Count, reason Count) returns Count
 	__Raw.storeWord(env, offset: loopReasonOffset, value: reason)
 	__Raw.storeWord(env, offset: loopWokeOffset, value: 0)
 	__Raw.storeWord(env, offset: loopRanOffset, value: 0)
+	__Raw.storeWord(env, offset: loopJoinedOffset, value: unset)
 	return env
 end 'newLoop'
 
@@ -48,23 +50,35 @@ end 'runLoop'
 function loopChunk(part Count) returns Count
 	let env = __Raw.loadWord(part, offset: partEnvOffset)
 	for _ in __Raw.loadWord(part, offset: partLowOffset) upto __Raw.loadWord(part, offset: partHighOffset) 'indices'
-		let g = greenCurrent()
-		if g == __Raw.loadAcquire(env, offset: loopCallerOffset) 'caller'
-			watchUntil(__Raw.codeAddress("helperNamed"), argument: env)
-		end 'caller' else 'helper'
-			__Raw.storeRelease(env, offset: loopHelperOffset, value: g)
-			testStateChanged(schedulerOf(__Raw.threadContext()))
+		if helperTakesIndex(env) 'helper'
 			let ended = __Raw.callCode1(__Raw.loadWord(env, offset: loopWaitOffset), arg1: __Raw.loadWord(env, offset: loopArgumentOffset))
-			if ended == set and isCancelled(g) then _ = __Raw.atomicAdd(env, offset: loopWokeOffset, value: 1)
+			if ended == set and isCancelled(greenCurrent()) then _ = __Raw.atomicAdd(env, offset: loopWokeOffset, value: 1)
 		end 'helper'
 		_ = __Raw.atomicAdd(env, offset: loopRanOffset, value: 1)
 	end 'indices'
 	return noError
 end 'loopChunk'
 
-export function helperNamed(env Count) returns Count
-	return set if __Raw.loadAcquire(env, offset: loopHelperOffset) != noGreen else unset
-end 'helperNamed'
+// helperTakesIndex is whether an index of a loop of loopIndices runs on a helper, which it names, and not on the loop's caller, which
+// has named itself in the record before the loop. It returns to neither until each is in an index of its own: a caller that comes late
+// to its first chunk would leave both indices to the helper, which would do its part of the test twice.
+export function helperTakesIndex(env Count) returns bool
+	let g = greenCurrent()
+	let helper = g != __Raw.loadAcquire(env, offset: loopCallerOffset)
+	if helper 'named'
+		__Raw.storeRelease(env, offset: loopHelperOffset, value: g)
+	end 'named' else 'joined'
+		__Raw.storeRelease(env, offset: loopJoinedOffset, value: set)
+	end 'joined'
+	testStateChanged(schedulerOfThread())
+	watchUntil(__Raw.codeAddress("bothInLoop"), argument: env)
+	return helper
+end 'helperTakesIndex'
+
+function bothInLoop(env Count) returns Count
+	if __Raw.loadAcquire(env, offset: loopHelperOffset) == noGreen then return unset
+	return __Raw.loadAcquire(env, offset: loopJoinedOffset)
+end 'bothInLoop'
 
 // parkedFor is whether a green thread waits with a park's reason, which is stored before its status turns to waiting.
 export function parkedFor(g Count, reason Count) returns bool
@@ -95,12 +109,14 @@ function cancelAtHelperPark(g Count) returns Count
 	return 0
 end 'cancelAtHelperPark'
 
-// checkLoop holds a loop whose coroutine was cancelled to what a cancel does to a parallel loop: every index ran and none failed,
-// and the helper's wait ended as a cancel ends it. The loop has returned.
-export function checkLoop(env Count, word Count)
-	if word != noError then panic("the loop of a cancelled coroutine failed")
-	if __Raw.loadWord(env, offset: loopRanOffset) != loopIndices then panic("the loop of a cancelled coroutine left an index unrun")
-	if __Raw.loadWord(env, offset: loopWokeOffset) == 0 then panic("the helper's wait did not end as a cancel ends it")
+// checkLoop holds a loop whose coroutine was cancelled, which name tells from the test's others, to what a cancel does to a parallel
+// loop: every index ran once and none failed, and the helper's one wait ended as a cancel ends it. The loop has returned.
+export function checkLoop(env Count, word Count, name String)
+	if word != noError then panic("{name} of a cancelled coroutine failed")
+	let ran = __Raw.loadWord(env, offset: loopRanOffset)
+	if ran != loopIndices then panic("{name} of a cancelled coroutine ran {ran} indices, not {loopIndices}")
+	let woke = __Raw.loadWord(env, offset: loopWokeOffset)
+	if woke != 1 then panic("{woke} waits of the helper of {name} ended as a cancel ends them, not 1")
 end 'checkLoop'
 
 // foreverMs is a sleep that only a cancel ends (sleepNanos makes it the longest sleep).
