@@ -127,6 +127,8 @@ export type Selector
 	// irBlock is the IR block being selected, and irAt the instruction being selected.
 	var irBlock as Count
 	var irAt as Count
+	// pairs are the pairs of the block being selected (pairs.maxon).
+	var pairs as BlockPairs
 	// dead removes the code that fusing left without a reader, and layout lays out the blocks for the encoder.
 	var dead as DeadCode
 	var layout as BlockLayout
@@ -146,6 +148,8 @@ export type Selector
 	var harvestInstrs as Count
 	// sharedWords are the words that no one move sets which the function being selected makes once, on arm64.
 	var sharedWords as WordSharing
+	// dueHere is a list that makeDueWords reuses.
+	var dueHere as project.CountList
 	// spareInstrs is the buffer of the machine instructions of the function selected last, which the next one writes into
 	// rather than growing a new one.
 	var spareInstrs as MInstrList
@@ -160,7 +164,7 @@ export type Selector
 	var sanitized as bool
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), harvestInstrs: 0, sharedWords: WordSharing.new(), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new(), sanitized: false}
+		return Selector{u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new(), sanitized: false}
 	end 'new'
 
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
@@ -180,6 +184,7 @@ export type Selector
 		end 'callees'
 		nameTablesAndDatums(u, p: p, ms: ms, f: f, tables: tables, datums: datums, due: due)
 		defs = definitionsOf(f)
+		pairs.forget()
 		for k in 0 upto f.instrs.count() 'instrs'
 			nameRoutinesOf(u, p: p, ms: ms, f: f, x: f.instrs.get(k))
 			let op = f.instrs.get(k).op
@@ -244,53 +249,47 @@ export type Selector
 	end 'knownLength'
 
 	// pairsHigh is whether the instruction being selected, a product of two words of no sign, is the low half of a pair: a
-	// mulhi.u of the same operands follows it in its block (highPartner), so that one multiply that gives both words selects
+	// mulhi.u of the same operands follows it in its block (BlockPairs), so that one multiply that gives both words selects
 	// both (x64's mul).
-	function pairsHigh(f ir.IrFunction) returns bool
-		return highPartner(f, block: irBlock, low: irAt).isSome()
+	function pairsHigh(mutates self, f ir.IrFunction) returns bool
+		return pairs.partnerOf(f, defs: defs, b: irBlock, at: irAt).isSome()
 	end 'pairsHigh'
 
 	// pairedLow is whether the instruction being selected, a mulhi.u, is the high half of a pair whose low half was selected
 	// before it and gave its word.
-	function pairedLow(f ir.IrFunction) returns bool
-		for k in f.blockAt(irBlock).first upto irAt 'before'
-			if highPartner(f, block: irBlock, low: k).holds(irAt) then return true
-		end 'before'
-		return false
+	function pairedLow(mutates self, f ir.IrFunction) returns bool
+		return pairs.isPartner(f, defs: defs, b: irBlock, at: irAt)
 	end 'pairedLow'
 
 	// carryPairs is whether the instruction being selected, a sum or a difference of words, is the first half of a pair:
-	// the carry or the borrow out of the same three words follows it in its block (carryPartner), which the one add or
+	// the carry or the borrow out of the same three words follows it in its block (BlockPairs), which the one add or
 	// subtract gives as well.
-	function carryPairs(f ir.IrFunction) returns bool
-		return carryPartner(f, defs: defs, block: irBlock, at: irAt).isSome()
+	function carryPairs(mutates self, f ir.IrFunction) returns bool
+		return pairs.partnerOf(f, defs: defs, b: irBlock, at: irAt).isSome()
 	end 'carryPairs'
 
 	// carryPartnerReg is the register of the carry or the borrow of the pair whose sum or difference is being selected.
-	function carryPartnerReg(f ir.IrFunction) returns ir.Reg
-		return f.instrAt(carryPartner(f, defs: defs, block: irBlock, at: irAt).unwrap()).dst
+	function carryPartnerReg(mutates self, f ir.IrFunction) returns ir.Reg
+		return f.instrAt(pairs.partnerOf(f, defs: defs, b: irBlock, at: irAt).unwrap()).dst
 	end 'carryPartnerReg'
 
 	// carryPaired is whether the instruction being selected, a carry or a borrow out, is the second half of a pair whose
 	// first half was selected before it and gave its word.
-	function carryPaired(f ir.IrFunction) returns bool
-		for k in f.blockAt(irBlock).first upto irAt 'before'
-			if carryPartner(f, defs: defs, block: irBlock, at: k).holds(irAt) then return true
-		end 'before'
-		return false
+	function carryPaired(mutates self, f ir.IrFunction) returns bool
+		return pairs.isPartner(f, defs: defs, b: irBlock, at: irAt)
 	end 'carryPaired'
 
 	// carryChained is whether the instruction being selected, a sum or a difference, takes for its carry or borrow in the
 	// one out of the pair right before it: with only what a pairing passes over between (passedOver), which leaves the
 	// carry alone, the instruction before it defines that word and pairs with the one before that, so the flags still hold it.
-	function carryChained(f ir.IrFunction) returns bool
+	function carryChained(mutates self, f ir.IrFunction) returns bool
 		let out = self.beforePassed(f, at: irAt)
 		if out == noInstrBefore then return false
 		let carryIn = f.argAt(carryArgAt(f.instrAt(irAt), index: carryInArg))
 		let d = try defs.get(ir.regIndex(carryIn)) otherwise panic("defs: index out of range")
 		if d == noDefAt or (d as Count) != out then return false
 		let word = self.beforePassed(f, at: out)
-		return word != noInstrBefore and carryPartner(f, defs: defs, block: irBlock, at: word).holds(out)
+		return word != noInstrBefore and f.instrAt(word).op == ir.Opcode.opCarry and pairs.partnerOf(f, defs: defs, b: irBlock, at: word).holds(out)
 	end 'carryChained'
 
 	// beforePassed is the instruction of the block being selected before at with only what a pairing passes over between
@@ -311,8 +310,8 @@ export type Selector
 	end 'carryInZero'
 
 	// pairedHigh is the register of the high half of the pair whose low half is being selected.
-	function pairedHigh(f ir.IrFunction) returns ir.Reg
-		let high = highPartner(f, block: irBlock, low: irAt).unwrap()
+	function pairedHigh(mutates self, f ir.IrFunction) returns ir.Reg
+		let high = pairs.partnerOf(f, defs: defs, b: irBlock, at: irAt).unwrap()
 		return f.instrAt(high).dst
 	end 'pairedHigh'
 
@@ -1212,7 +1211,7 @@ end 'carryAdds'
 
 // emitCarry is a sum or a difference of words with a carry or a borrow in, or the carry or the borrow out of one. The
 // word's add or subtract leaves the carry or the borrow out in the carry flag, which gives the word of the out of the
-// same words after it in the block as well (carryPartner), which then selects nothing; one alone runs the add or the
+// same words after it in the block as well (BlockPairs), which then selects nothing; one alone runs the add or the
 // subtract for its flag.
 function emitCarry(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let outCond = carryOutCond(sel.arch, adds: carryAdds(ir.carryOp(ins)))
@@ -1492,80 +1491,18 @@ function carryGivesWord(op ir.CarryOp) returns bool
 	end 'op'
 end 'carryGivesWord'
 
-// carryPartner is, where instruction at of block b is a sum or a difference of words, the first carry or borrow out of
-// the same three words after it in the block: the two results of one add or subtract.
-function carryPartner(f ir.IrFunction, defs DefAtList, block Count, at Count) returns PartnerAt
-	if f.instrAt(at).op != ir.Opcode.opCarry then return PartnerAt.none
-	let op = ir.carryOp(f.instrAt(at))
-	if not carryGivesWord(op) then return PartnerAt.none
-	for k in table.successor(at) upto f.blockAt(block).endAt 'after'
-		if f.instrAt(k).op == ir.Opcode.opCarry and not carryGivesWord(ir.carryOp(f.instrAt(k))) and carryAdds(ir.carryOp(f.instrAt(k))) == carryAdds(op) and sameCarryWords(f, defs: defs, x: f.instrAt(at), y: f.instrAt(k)) 'same'
-			return PartnerAt.some(k)
-		end 'same'
-	end 'after'
-	return PartnerAt.none
-end 'carryPartner'
-
-// sameCarryWords is whether the carry instructions x and y read the same three words in the same places: the same
-// registers, or constants of one value, which lowering makes one of at each use.
-function sameCarryWords(f ir.IrFunction, defs DefAtList, x ir.Instr, y ir.Instr) returns bool
-	for i in 0 upto carryInArg + 1 'words'
-		if not sameWord(f, defs: defs, a: f.argAt(carryArgAt(x, index: i)), b: f.argAt(carryArgAt(y, index: i))) 'differ'
-			return false
-		end 'differ'
-	end 'words'
-	return true
-end 'sameCarryWords'
-
-// sameWord is whether the registers a and b hold one word: they are one register, or two constants of one value.
-function sameWord(f ir.IrFunction, defs DefAtList, a ir.Reg, b ir.Reg) returns bool
-	if a == b then return true
-	let da = try defs.get(ir.regIndex(a)) otherwise panic("defs: index out of range")
-	let db = try defs.get(ir.regIndex(b)) otherwise panic("defs: index out of range")
-	if da == noDefAt or db == noDefAt then return false
-	let x = da as Count
-	let y = db as Count
-	return f.instrAt(x).op == ir.Opcode.opConst and f.instrAt(y).op == ir.Opcode.opConst and ir.constValue(f.instrAt(x)) == ir.constValue(f.instrAt(y))
-end 'sameWord'
-
 // harvestKeptInstrs is about the most instructions of a function whose harvest's room is kept for any function after it.
 let harvestKeptInstrs = 4096 as Count
 
 // noInstrBefore is an instruction that no instruction of the block comes before with only constants between.
 let noInstrBefore = 4294967295 as Count
 
-// isUnsignedProduct is whether x is the operation op, a product's, of two words of no sign.
-function isUnsignedProduct(x ir.Instr, op ir.BinOp) returns bool
-	return x.op == ir.Opcode.opBin and ir.binOp(x) == op and ir.binUnsigned(x)
-end 'isUnsignedProduct'
-
-// PartnerAt is the instruction of the high half of a product's pair, if it has one.
-typealias PartnerAt = Option with Count
-
-// highPartner is, where instruction low of block b is a product of two words of no sign that fails on nothing, the first mulhi.u
-// after it in the block of the same two operands, in either order: the two halves of one product.
 // passedOver is whether a pairing of the instructions on either side of x passes over it: a constant, which reads nothing
 // and whose flags are dead, or a counter, which writes only its own word and keeps the carry flag (x64's inc leaves CF as it
 // is, and arm64's counter writes no flag), so that a build that counts pairs what one that does not pairs.
 function passedOver(x ir.Instr) returns bool
 	return x.op == ir.Opcode.opConst or ir.isCounter(x)
 end 'passedOver'
-
-function highPartner(f ir.IrFunction, block Count, low Count) returns PartnerAt
-	if not isUnsignedProduct(f.instrAt(low), op: ir.BinOp.binMul) or ir.binHasFail(f.instrAt(low)) 'notProduct'
-		return PartnerAt.none
-	end 'notProduct'
-	let a = ir.binLeft(f.instrAt(low))
-	let c = ir.binRight(f.instrAt(low))
-	for k in table.successor(low) upto f.blockAt(block).endAt 'after'
-		if isUnsignedProduct(f.instrAt(k), op: ir.BinOp.binMulHi) 'high'
-			let l = ir.binLeft(f.instrAt(k))
-			let r = ir.binRight(f.instrAt(k))
-			if (l == a and r == c) or (l == c and r == a) then return PartnerAt.some(k)
-		end 'high'
-	end 'after'
-	return PartnerAt.none
-end 'highPartner'
 
 function argAt(f ir.IrFunction, start Count, index Count) returns MReg
 	return vregOf(f.argAt(try start + index otherwise panic("backend: an argument past the pool")))
@@ -2616,14 +2553,17 @@ function behaviourWordsOffset() returns Count
 	return try behaviourSlotsOffset + requestSlotBytes otherwise panic("backend: a behaviour past memory")
 end 'behaviourWordsOffset'
 
-// isPostedBody is whether the body of f of an index is the behaviour of a posted message: a `when` that makes a record for
+// postedBodies says, by body of f, whether it is the behaviour of a posted message: a `when` that makes a record for
 // the runtime to queue later names it, and its record is the runtime's to keep for its service's next post.
-function isPostedBody(f ir.IrFunction, index Count) returns bool
+function postedBodies(f ir.IrFunction) returns Array with bool
+	var posted = Array.create(0) as Array with bool
+	ir.resetFlags(posted, n: f.bodies.count())
 	for x in f.instrs 'instrs'
-		if x.op == ir.Opcode.opWhen and x.dst != ir.noReg and ir.whenBody(f, x: x) == index then return true
+		if x.op != ir.Opcode.opWhen or x.dst == ir.noReg then continue 'instrs'
+		try posted.set(ir.whenBody(f, x: x), value: true) otherwise panic("backend: a when of a body past the function's")
 	end 'instrs'
-	return false
-end 'isPostedBody'
+	return posted
+end 'postedBodies'
 
 // isBehaviourBody is whether a body is a message's behaviour, which names its service, rather than a closure's.
 export function isBehaviourBody(body ir.IrFunction) returns bool
@@ -2651,13 +2591,14 @@ function selectFunctionTree(mutates sel Selector, p ast.Project, mutates ms ast.
 		let thunkName = asyncThunkSymbol(started, owns: thunk.owns, wide: thunk.wide)
 		emitAsyncThunk(sel.u, p: p, ms: ms, symbol: thunkName, callee: thunk.callee, calleeSymbol: started, owns: thunk.owns, wide: thunk.wide)
 	end 'thunks'
+	let posted = postedBodies(f)
 	for i in 0 upto f.bodies.count() 'bodies'
 		let body = bodySymbol(symbol, index: i)
 		path.push(i)
 		selectFunctionTree(sel, p: p, ms: ms, fns: fns, at: at, f: f.bodies.get(i), path: path, source: source, forms: forms, symbol: body, instance: instance, closure: not isBehaviourBody(f.bodies.get(i)), errs: errs)
 		try path.pop() otherwise panic("backend: the path of a body ran out")
 		if isBehaviourBody(f.bodies.get(i)) 'behaviour'
-			emitBehaviourThunk(sel.u, p: p, ms: ms, symbol: thunkSymbol(body), body: f.bodies.get(i), bodySymbol: body, instance: instance, posted: isPostedBody(f, index: i))
+			emitBehaviourThunk(sel.u, p: p, ms: ms, symbol: thunkSymbol(body), body: f.bodies.get(i), bodySymbol: body, instance: instance, posted: table.itemAt(posted, at: i))
 		end 'behaviour' else if ownsCaptures(f.bodies.get(i)) 'owns'
 			emitCaptureDrop(sel.u, p: p, ms: ms, symbol: captureDropSymbol(body), body: f.bodies.get(i), instance: instance)
 		end 'owns'

@@ -1,0 +1,218 @@
+// The pairs of a block that one machine instruction gives both halves of: the low and the high word of a product of two
+// words of no sign, and the word of a sum or a difference with the carry or the borrow out of it. The index of a block is
+// made at the first question about it, in one pass over the block and a sort of its halves, so that a block without such
+// instructions pays nothing and one of many pairs is not scanned once for each.
+
+// PartnerAt is the second half of the pair of a first half, if it has one.
+typealias PartnerAt = Option with Count
+
+typealias HalfWords = Array with ir.Word
+
+// PairFamily is which pairs a half can be part of: two halves pair only within one family.
+enum PairFamily
+	product = 0
+	sum = 1
+	difference = 2
+end 'PairFamily'
+
+// A half's key is its family and then its three words, each as whether it is a constant and the constant's value or the
+// register: a product has two words, and zeros for the third.
+let pairKeyStride = 7 as Count
+
+let noBlockIndexed = 4294967295 as Count
+
+// noPartner is the partner of an instruction with none: a partner comes after its first half, so it is never instruction 0.
+let noPartner = 0 as Count
+
+type BlockPairs
+	// block is the block indexed, whose instructions start at first; by place in it, partner is the second half of each
+	// first half, and paired whether a second half is the partner of an earlier first half.
+	var block as Count
+	var first as Count
+	var partner as Array with Count
+	var paired as Array with bool
+	// The halves of the block, in the order of its instructions: halfAt the instruction of each, halfSecond whether it is a
+	// second half, and keys its key, pairKeyStride entries.
+	var halfAt as Array with Count
+	var halfSecond as Array with bool
+	var keys as HalfWords
+	// steps counts the instructions and halves the index has read, so that a test can hold it to linear.
+	var steps as Count
+
+	static function new() returns BlockPairs
+		return BlockPairs{block: noBlockIndexed, first: 0, partner: Array.create(0), paired: Array.create(0), halfAt: Array.create(0), halfSecond: Array.create(0), keys: HalfWords.create(0), steps: 0}
+	end 'new'
+
+	// forget makes the next question index its block anew, as for the next function.
+	function forget(mutates self)
+		block = noBlockIndexed
+	end 'forget'
+
+	// partnerOf is, for the first half at instruction at of block b, the first second half of the same pair after it in the
+	// block: the mulhi.u of the two operands of a product that fails on nothing, in either order, or the carry or the borrow
+	// out of the three words of a sum or a difference. Several first halves may share one. Any other instruction has none.
+	function partnerOf(mutates self, f ir.IrFunction, defs DefAtList, b Count, at Count) returns PartnerAt
+		self.index(f, defs: defs, b: b)
+		let found = try partner.get(self.placeOf(at)) otherwise panic("BlockPairs: an instruction outside its block")
+		if found == noPartner then return PartnerAt.none
+		return PartnerAt.some(found)
+	end 'partnerOf'
+
+	// isPartner is whether instruction at of block b is the partner of a first half before it.
+	function isPartner(mutates self, f ir.IrFunction, defs DefAtList, b Count, at Count) returns bool
+		self.index(f, defs: defs, b: b)
+		return try paired.get(self.placeOf(at)) otherwise panic("BlockPairs: an instruction outside its block")
+	end 'isPartner'
+
+	// placeOf is the place in the block indexed of its instruction at.
+	function placeOf(at Count) returns Count
+		return try at - first otherwise panic("BlockPairs: an instruction before its block")
+	end 'placeOf'
+
+	function index(mutates self, f ir.IrFunction, defs DefAtList, b Count)
+		if block == b then return
+		block = b
+		first = f.blockAt(b).first
+		let endAt = f.blockAt(b).endAt
+		table.resetCounts(partner, n: self.placeOf(endAt))
+		ir.resetFlags(paired, n: self.placeOf(endAt))
+		halfAt.clear()
+		halfSecond.clear()
+		keys.clear()
+		for k in first upto endAt 'instrs'
+			steps = table.successor(steps)
+			self.addHalf(f, defs: defs, k: k)
+		end 'instrs'
+		self.pairHalves()
+	end 'index'
+
+	// addHalf records instruction k where it is half of a pair.
+	function addHalf(mutates self, f ir.IrFunction, defs DefAtList, k Count)
+		let x = f.instrAt(k)
+		if x.op == ir.Opcode.opCarry 'carry'
+			let op = ir.carryOp(x)
+			self.startHalf(k, second: not carryGivesWord(op), family: PairFamily.sum if carryAdds(op) else PairFamily.difference)
+			for i in 0 upto carryInArg + 1 'words'
+				self.addWord(f, defs: defs, r: f.argAt(carryArgAt(x, index: i)))
+			end 'words'
+			return
+		end 'carry'
+		if x.op != ir.Opcode.opBin or not ir.binUnsigned(x) then return
+		let low = ir.binOp(x) == ir.BinOp.binMul and not ir.binHasFail(x)
+		if not low and ir.binOp(x) != ir.BinOp.binMulHi then return
+		self.startHalf(k, second: not low, family: PairFamily.product)
+		let a = regWord(ir.binLeft(x))
+		let c = regWord(ir.binRight(x))
+		self.addKey(false, number: min(a, c))
+		self.addKey(false, number: max(a, c))
+		self.addKey(false, number: 0)
+	end 'addHalf'
+
+	function startHalf(mutates self, k Count, second bool, family PairFamily)
+		halfAt.push(k)
+		halfSecond.push(second)
+		keys.push(try family.ordinal as ir.Word otherwise panic("BlockPairs: a family past a word"))
+	end 'startHalf'
+
+	// addWord adds the word the register r holds to the key being written: its value where it is a constant, which lowering
+	// makes one of at each use, so that two constants of one value are one word, and else the register.
+	function addWord(mutates self, f ir.IrFunction, defs DefAtList, r ir.Reg)
+		let d = try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")
+		if d != noDefAt and f.instrAt(d as Count).op == ir.Opcode.opConst 'constant'
+			self.addKey(true, number: ir.constValue(f.instrAt(d as Count)))
+			return
+		end 'constant'
+		self.addKey(false, number: regWord(r))
+	end 'addWord'
+
+	function addKey(mutates self, constant bool, number ir.Word)
+		keys.push(1 if constant else 0)
+		keys.push(number)
+	end 'addKey'
+
+	// pairHalves finds the partners: the halves ordered by their keys, those of one key in the order of the block, give each
+	// first half the next second half of its run, and each second half whether a first half waits for it.
+	function pairHalves(mutates self)
+		let count = halfAt.count()
+		if count < 2 then return
+		var order = table.Places.create(count, zeroed: false)
+		for h in 0 upto count 'halves'
+			order.push(h)
+		end 'halves'
+		order.sortBy(function(a Count, b Count) gives table.countOrderAfter(keyOrder(keys, a: a, b: b), a: a, b: b))
+		var from = 0 as Count
+		while from < count 'runs'
+			var to = table.successor(from)
+			while to < count and keyOrder(keys, a: self.ordered(order, at: from), b: self.ordered(order, at: to)) == Ordering.equalTo 'run'
+				to = table.successor(to)
+			end 'run'
+			self.pairRun(order, from: from, to: to)
+			from = to
+		end 'runs'
+	end 'pairHalves'
+
+	function ordered(order table.Places, at Count) returns Count
+		return try order.get(at) otherwise panic("BlockPairs: a half past the order")
+	end 'ordered'
+
+	function instrOf(h Count) returns Count
+		return try halfAt.get(h) otherwise panic("BlockPairs: a half past the block's")
+	end 'instrOf'
+
+	function isSecondHalf(h Count) returns bool
+		return try halfSecond.get(h) otherwise panic("BlockPairs: a half past the block's")
+	end 'isSecondHalf'
+
+	// pairRun pairs the halves of one key, those from place from to place to of order.
+	function pairRun(mutates self, order table.Places, from Count, to Count)
+		var next = noPartner
+		var left = to
+		while left > from 'backwards'
+			left = table.predecessor(left)
+			let h = self.ordered(order, at: left)
+			steps = table.successor(steps)
+			let at = self.instrOf(h)
+			if self.isSecondHalf(h) 'second'
+				next = at
+			end 'second' else 'firstHalf'
+				try partner.set(self.placeOf(at), value: next) otherwise panic("BlockPairs: an instruction outside its block")
+			end 'firstHalf'
+		end 'backwards'
+		var waiting = false
+		for i in from upto to 'forwards'
+			let h = self.ordered(order, at: i)
+			steps = table.successor(steps)
+			let second = self.isSecondHalf(h)
+			if second 'second'
+				try paired.set(self.placeOf(self.instrOf(h)), value: waiting) otherwise panic("BlockPairs: an instruction outside its block")
+			end 'second'
+			waiting = not second
+		end 'forwards'
+	end 'pairRun'
+end 'BlockPairs'
+
+// regWord is the number of the register r as a word of a key.
+function regWord(r ir.Reg) returns ir.Word
+	return try ir.regIndex(r) as ir.Word otherwise panic("BlockPairs: a register past a word")
+end 'regWord'
+
+// keyOrder orders the keys of the halves a and b.
+function keyOrder(keys HalfWords, a Count, b Count) returns Ordering
+	for i in 0 upto pairKeyStride 'entries'
+		let order = wordOrder(keyEntry(keys, half: a, entry: i), b: keyEntry(keys, half: b, entry: i))
+		if order != Ordering.equalTo then return order
+	end 'entries'
+	return Ordering.equalTo
+end 'keyOrder'
+
+function keyEntry(keys HalfWords, half Count, entry Count) returns ir.Word
+	let at = try half * pairKeyStride + entry otherwise panic("BlockPairs: a key past memory")
+	return try keys.get(at) otherwise panic("BlockPairs: a half past the block's")
+end 'keyEntry'
+
+// wordOrder is table.countOrder of two words, which have a sign.
+function wordOrder(a ir.Word, b ir.Word) returns Ordering
+	if a < b then return Ordering.lessThan
+	if a > b then return Ordering.greaterThan
+	return Ordering.equalTo
+end 'wordOrder'

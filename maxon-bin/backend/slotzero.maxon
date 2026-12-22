@@ -7,6 +7,9 @@
 // block, or one whose dominating blocks below the entry are all in loops, is the prologue's, as is one named only where the
 // entry never reaches.
 
+// unfound is no block, the nearest block out of loops of one not asked about yet: no function has so many blocks.
+let unfound = 4294967295 as Count
+
 // SlotZeroing is where each slot of the function being selected is emptied: inPrologue says the prologue does it, and row b
 // of zero holds the slots that block b empties on entry. The graph and loops are of the blocks, reused from one function to
 // the next.
@@ -18,12 +21,18 @@ type SlotZeroing
 	var reachedUse as Array with bool
 	var placedFrom as Array with Count
 	var placedSlot as Array with Count
+	// outsideLoops is, by block, the nearest block at or above it in the dominator tree that no loop holds, or the entry,
+	// and unfound for a block not asked about yet; climb is the blocks of the walk that finds it.
+	var outsideLoops as Array with Count
+	var climb as Array with Count
+	// steps counts the blocks the placing has walked up through, so that a test can hold it to linear.
+	var steps as Count
 	var graph as ir.Graph
 	var loops as ir.GraphLoops
 	var successors as ir.SuccessorVisitor
 
 	static function new() returns SlotZeroing
-		return SlotZeroing{inPrologue: Array.create(0), zero: table.Csr.new(), named: Array.create(0), useBlock: Array.create(0), reachedUse: Array.create(0), placedFrom: Array.create(0), placedSlot: Array.create(0), graph: ir.Graph.new(), loops: ir.GraphLoops.new(), successors: ir.SuccessorVisitor.new()}
+		return SlotZeroing{inPrologue: Array.create(0), zero: table.Csr.new(), named: Array.create(0), useBlock: Array.create(0), reachedUse: Array.create(0), placedFrom: Array.create(0), placedSlot: Array.create(0), outsideLoops: Array.create(0), climb: Array.create(0), steps: 0, graph: ir.Graph.new(), loops: ir.GraphLoops.new(), successors: ir.SuccessorVisitor.new()}
 	end 'new'
 
 	// place decides where each owning slot of f is emptied.
@@ -37,6 +46,10 @@ type SlotZeroing
 		if self.markNamed(f) 'later'
 			self.buildGraph(f)
 			self.dominateUses(f)
+			table.resetCounts(outsideLoops, n: blocks)
+			for b in 0 upto blocks 'blocks'
+				try outsideLoops.set(b, value: unfound) otherwise panic("backend: a block past the function's")
+			end 'blocks'
 			for s in 0 upto slots 'slots'
 				if table.itemAt(named, at: s) and not table.itemAt(inPrologue, at: s) then self.placeSlot(s)
 			end 'slots'
@@ -101,10 +114,7 @@ type SlotZeroing
 			try inPrologue.set(s, value: true) otherwise panic("backend: a slot past the function's")
 			return
 		end 'unreached'
-		var at = table.itemAt(useBlock, at: s)
-		while at != 0 and loops.loopOfAt(at) != ir.noLoop 'outOfLoops'
-			at = graph.idomAt(at)
-		end 'outOfLoops'
+		let at = self.outOfLoops(table.itemAt(useBlock, at: s))
 		if at == 0 'entry'
 			try inPrologue.set(s, value: true) otherwise panic("backend: a slot past the function's")
 			return
@@ -112,6 +122,24 @@ type SlotZeroing
 		placedFrom.push(at)
 		placedSlot.push(s)
 	end 'placeSlot'
+
+	// outOfLoops is the nearest block at or above b that no loop holds, or the entry. Every block the walk passes keeps the
+	// answer, so that the slots of a long chain of dominators walk it once between them.
+	function outOfLoops(mutates self, b Count) returns Count
+		climb.clear()
+		var at = b
+		while table.itemAt(outsideLoops, at: at) == unfound and at != 0 and loops.loopOfAt(at) != ir.noLoop 'up'
+			steps = table.successor(steps)
+			climb.push(at)
+			at = graph.idomAt(at)
+		end 'up'
+		let found = at if table.itemAt(outsideLoops, at: at) == unfound else table.itemAt(outsideLoops, at: at)
+		climb.push(at)
+		for passed in climb 'passed'
+			try outsideLoops.set(passed, value: found) otherwise panic("backend: a block past the function's")
+		end 'passed'
+		return found
+	end 'outOfLoops'
 
 	// placeAllInPrologue leaves every slot to the prologue, which empties them all at once.
 	function placeAllInPrologue(mutates self)

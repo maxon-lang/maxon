@@ -1,0 +1,203 @@
+// What the selection looks up where it could scan: the pairs of a block (pairs.maxon), the words arm64 makes once and the
+// blocks that slots are emptied in. Each counts what it reads, which grows with the function and not with its square.
+
+// SizeCount is a size of a tested function, small enough that the sums and products of the tests fit.
+typealias SizeCount = int(0 to 100000)
+
+typealias SizeList = Array with SizeCount
+
+// pairCount is how many products and how many sums with carry the functions of the tests of the steps have, and pairSteps
+// bounds the steps the index takes for each instruction of their block.
+let pairCount = 200 as SizeCount
+
+let pairSteps = 3 as SizeCount
+
+function wordAt(words ir.RegList, i ElementIndex) returns ir.Reg
+	return try words.get(i) otherwise panic("a word past the list")
+end 'wordAt'
+
+// productOf is a product of two words of no sign that fails on nothing.
+function productOf(mutates b ir.FnBuilder, op ir.BinOp, left ir.Reg, right ir.Reg) returns ir.Reg
+	return b.bin(op, left: left, right: right, unsigned: true, fail: ir.noBlock)
+end 'productOf'
+
+// lowsOf is the first halves of a pair of products and one of sums, and a product with no high half.
+function lowsOf(mutates b ir.FnBuilder, x ir.Reg, y ir.Reg)
+	_ = productOf(b, op: ir.BinOp.binMul, left: x, right: y)
+	_ = productOf(b, op: ir.BinOp.binMul, left: x, right: x)
+	_ = carryOf(b, op: ir.CarryOp.carrySum, left: x, right: y, carry: x)
+end 'lowsOf'
+
+// farPairs is one block of n products and n sums whose second halves all follow every first half, and a lone product for
+// each pair, whose partner a scan looks for to the block's end.
+function farPairs(n SizeCount) returns ir.IrFunction
+	var b = ir.FnBuilder.new(0 as ast.FuncID, name: "farPairs", paramCount: 0)
+	var words = ir.RegList.create(0)
+	for i in 0 upto n * 2 'words'
+		words.push(b.constant(i as ir.Word))
+	end 'words'
+	for i in 0 upto n 'lows'
+		let x = wordAt(words, i: i as ElementIndex)
+		let y = wordAt(words, i: (i + n) as ElementIndex)
+		lowsOf(b, x: x, y: y)
+	end 'lows'
+	for i in 0 upto n 'highs'
+		let x = wordAt(words, i: i as ElementIndex)
+		let y = wordAt(words, i: (i + n) as ElementIndex)
+		_ = productOf(b, op: ir.BinOp.binMulHi, left: y, right: x)
+		_ = carryOf(b, op: ir.CarryOp.carryCarryOut, left: x, right: y, carry: x)
+	end 'highs'
+	b.finish(ir.newRet(wordAt(words, i: 0)))
+	return b.f
+end 'farPairs'
+
+function carryOf(mutates b ir.FnBuilder, op ir.CarryOp, left ir.Reg, right ir.Reg, carry ir.Reg) returns ir.Reg
+	let start = b.pushArgs([left, right, carry] as ir.RegList)
+	let dst = b.reg()
+	b.emit(ir.newCarry(dst, op: op, argsStart: start, argsCount: 3 as ir.Reg))
+	return dst
+end 'carryOf'
+
+// pairSteps asks every question the selection asks of each instruction of farPairs(n) and gives the steps the index took.
+function stepsOfPairs(n SizeCount) returns Count
+	let f = farPairs(n)
+	let defs = definitionsOf(f)
+	var pairs = BlockPairs.new()
+	var partners = 0 as Count
+	var seconds = 0 as Count
+	for k in 0 upto f.blockAt(0).endAt 'instrs'
+		if pairs.partnerOf(f, defs: defs, b: 0, at: k).isSome() then partners = table.successor(partners)
+		if pairs.isPartner(f, defs: defs, b: 0, at: k) then seconds = table.successor(seconds)
+	end 'instrs'
+	if partners != n + n or seconds != n + n then panic("{n} products and {n} sums gave {partners} first halves with a partner and {seconds} partners, not {n + n} of each")
+	return pairs.steps
+end 'stepsOfPairs'
+
+test 'the pairs of a block are found in one pass over it'
+	for n in [pairCount, pairCount + pairCount] as SizeList 'sizes'
+		let steps = stepsOfPairs(n)
+		// Seven instructions come with each of the n.
+		if steps > n * 7 * pairSteps then panic("the pairs of {n} products and sums took {steps} steps: more than {pairSteps} an instruction")
+	end 'sizes'
+end 'the pairs of a block are found in one pass over it'
+
+function requirePartner(holds bool, at Count, found String)
+	if not holds then panic("instruction {at} pairs with {found}")
+end 'requirePartner'
+
+// expectPartner holds instruction at of block 0 of f to the partner expected.
+function expectPartner(mutates pairs BlockPairs, f ir.IrFunction, at Count, expected PartnerAt)
+	let found = pairs.partnerOf(f, defs: definitionsOf(f), b: 0, at: at)
+	match found 'found'
+		some(k) then requirePartner(expected.holds(k), at: at, found: "instruction {k}")
+		none then requirePartner(not expected.isSome(), at: at, found: "nothing")
+	end 'found'
+end 'expectPartner'
+
+test 'a half pairs with the first other half of its words after it, which first halves may share'
+	var b = ir.FnBuilder.new(0 as ast.FuncID, name: "mixed", paramCount: 0)
+	let x = b.constant(3)
+	let y = b.constant(5)
+	let z = b.constant(5)
+	_ = productOf(b, op: ir.BinOp.binMul, left: x, right: y)
+	_ = productOf(b, op: ir.BinOp.binMul, left: y, right: x)
+	_ = productOf(b, op: ir.BinOp.binMul, left: x, right: z)
+	_ = b.bin(ir.BinOp.binMul, left: x, right: y, unsigned: true, fail: ir.block(1))
+	_ = productOf(b, op: ir.BinOp.binMulHi, left: x, right: y)
+	_ = productOf(b, op: ir.BinOp.binMulHi, left: x, right: y)
+	_ = carryOf(b, op: ir.CarryOp.carrySum, left: x, right: y, carry: x)
+	_ = carryOf(b, op: ir.CarryOp.carryBorrowOut, left: x, right: y, carry: x)
+	_ = carryOf(b, op: ir.CarryOp.carryCarryOut, left: y, right: x, carry: x)
+	_ = carryOf(b, op: ir.CarryOp.carryCarryOut, left: x, right: z, carry: x)
+	b.finish(ir.newRet(x))
+	b.finish(ir.newRet(y))
+	let f = b.f
+	var pairs = BlockPairs.new()
+	// The three constants come first. A product of the same registers in either order shares the high half; one of another
+	// register of the same value and a checked one have none.
+	expectPartner(pairs, f: f, at: 3, expected: PartnerAt.some(7))
+	expectPartner(pairs, f: f, at: 4, expected: PartnerAt.some(7))
+	expectPartner(pairs, f: f, at: 5, expected: PartnerAt.none)
+	expectPartner(pairs, f: f, at: 6, expected: PartnerAt.none)
+	// A sum takes the carry out of its words in their places, a constant of the same value among them, and no borrow out.
+	expectPartner(pairs, f: f, at: 9, expected: PartnerAt.some(12))
+	for k in 0 upto f.blockAt(0).endAt 'seconds'
+		let partner = pairs.isPartner(f, defs: definitionsOf(f), b: 0, at: k)
+		if partner != (k == 7 or k == 12) then panic("instruction {k} is a partner: {partner}")
+	end 'seconds'
+end 'a half pairs with the first other half of its words after it, which first halves may share'
+
+// wordSteps bounds the steps WordSharing takes for each of the constants that write its words.
+let wordCount = 200 as SizeCount
+
+let wordSteps = 4 as SizeCount
+
+// stepsOfWords makes once each of n words written twice, asks before every instruction for the words due, and gives the
+// steps taken.
+function stepsOfWords(n SizeCount) returns Count
+	var b = ir.FnBuilder.new(0 as ast.FuncID, name: "words", paramCount: 0)
+	var last = ir.noReg
+	for _ in 0 upto 2 'twice'
+		for i in 0 upto n 'words'
+			last = b.constant((i as ir.Word) + 0x123457)
+		end 'words'
+	end 'twice'
+	b.finish(ir.newRet(last))
+	let f = b.f
+	var words = WordSharing.new()
+	for k in 0 upto f.instrs.count() 'sites'
+		words.addSite(k, value: ir.constValue(f.instrAt(k)) as FullRangeInt)
+	end 'sites'
+	words.place(f)
+	if words.dueAt.count() != n as Count then panic("{n} words written twice made {words.dueAt.count()} words due")
+	for g in 0 upto n 'due'
+		words.give(f, g: g as Count, held: vregAt(g as Count))
+	end 'due'
+	var here = project.CountList.create(0)
+	var made = 0 as Count
+	for at in 0 upto f.instrs.count() + 1 'instrs'
+		words.duesBefore(0, at: at, out: here)
+		made = try made + here.count() otherwise panic("more words due than memory")
+	end 'instrs'
+	if made != n as Count then panic("{made} of {n} words were due before an instruction")
+	return words.steps
+end 'stepsOfWords'
+
+test 'each word made once reads the constants that write it, and no other word'
+	for n in [wordCount, wordCount + wordCount] as SizeList 'sizes'
+		let steps = stepsOfWords(n)
+		if steps > n * 2 * wordSteps then panic("{n} words written twice took {steps} steps: more than {wordSteps} a constant")
+	end 'sizes'
+end 'each word made once reads the constants that write it, and no other word'
+
+// chainCount is how many blocks in a row in a loop the test of the slots has, each with a slot of its own.
+let chainCount = 200 as SizeCount
+
+// stepsOfChain places the slots of a loop whose body is n blocks in a row, each the only one to name its slot, and gives
+// the blocks walked up through.
+function stepsOfChain(n SizeCount) returns Count
+	var b = ir.FnBuilder.new(0 as ast.FuncID, name: "chain", paramCount: 0)
+	let which = b.constant(1)
+	let value = b.regOf(ir.IrKind.kindManaged)
+	b.finish(ir.newJump(ir.block(1)))
+	b.finish(ir.newBranch(which, ifTrue: ir.block(2), ifFalse: ir.block(n + 2)))
+	for i in 0 upto n 'chain'
+		let slot = b.slot(ir.IrKind.kindManaged)
+		useSlot(b, slot: slot, value: value)
+		b.finish(ir.newJump(ir.block(1 if i + 1 == n else i + 3)))
+	end 'chain'
+	b.finish(ir.newRet(which))
+	var z = SlotZeroing.new()
+	z.place(b.f)
+	for s in 0 upto n 'slots'
+		if not z.zeroesInPrologue(s as Count) then panic("slot {s} of a loop that the entry enters is not the prologue's")
+	end 'slots'
+	return z.steps
+end 'stepsOfChain'
+
+test 'the slots of one chain of dominators walk it once between them'
+	for n in [chainCount, chainCount + chainCount] as SizeList 'sizes'
+		let steps = stepsOfChain(n)
+		if steps > n * 2 then panic("the slots of a chain of {n} blocks walked {steps} blocks")
+	end 'sizes'
+end 'the slots of one chain of dominators walk it once between them'
