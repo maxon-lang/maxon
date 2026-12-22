@@ -20,6 +20,13 @@ tag="$(cat "$tag_file")"
 seed_release_require_assets "$tag"
 seed_release_published "$tag" && { echo "publish-seed.sh: $tag is already published" >&2; exit 1; }
 
+# HEAD is what is tagged, and in the middle of a rebase or the like it may hold a part of the branch.
+sh ./tools/gate.sh settled
+case "$(git rev-parse HEAD)" in
+	"${tag##*-}"*) ;;
+	*) echo "publish-seed.sh: HEAD is not the commit that $tag was frozen from — run tools/scripts/freeze-seed.sh again" >&2; exit 1 ;;
+esac
+
 git tag "$tag" HEAD
 git push origin "refs/tags/$tag"
 seed_release_create "$tag" || { echo "publish-seed.sh: creating the release $tag failed" >&2; exit 1; }

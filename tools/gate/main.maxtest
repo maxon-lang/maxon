@@ -252,6 +252,31 @@ test 'gate locked without a separator or without a program is a usage error'
 	end 'commands'
 end 'gate locked without a separator or without a program is a usage error'
 
+// expectSettled fails unless gate settled, run in the checkout at root, ends with the code and says the text.
+function expectSettled(root String, code ExitInt, saying String)
+	let out = launched(root, command: [builtGate()], args: ["settled"])
+	if not out.exitedWith(code) or not out.output.contains(saying) then panic("gate settled: {out.ending}\n{out.output}")
+end 'expectSettled'
+
+// gitIn runs git in the directory, as a committer of the test's own.
+function gitIn(dir String, args StringArray)
+	let out = launched(dir, command: ["git", "-c", "user.email=gate@test.invalid", "-c", "user.name=gate test"], args: args)
+	if not out.succeeded then panic("git {args.joined(separator: " ")}: {out.ending}\n{out.output}")
+end 'gitIn'
+
+test 'gate settled passes a checkout at rest and refuses one whose git is in the middle of something'
+	let root = try sys.temporaryDirectory("maxon-settled-") otherwise panic("no directory for the checkout")
+	for mark in rootMarks() 'marks'
+		try sys.makeDirectories(FilePath.joinedSpelling(root, name: mark)) otherwise panic("no directory {mark}")
+	end 'marks'
+	gitIn(root, args: ["init", "--quiet"])
+	gitIn(root, args: ["commit", "--quiet", "--allow-empty", "-m", "a commit"])
+	expectSettled(root, code: 0, saying: "")
+	gitIn(root, args: ["bisect", "start"])
+	expectSettled(root, code: 1, saying: "the checkout is in the middle of a bisect")
+	sys.removeTree(root)
+end 'gate settled passes a checkout at rest and refuses one whose git is in the middle of something'
+
 // junkSource is what every source of the runtime/ and stdlib/ of a tree that a launcher builds a gate in holds: no Maxon, so a gate
 // built against that tree's library, rather than the one of the seed's release, fails to compile.
 let junkSource = "this is not Maxon\n"
