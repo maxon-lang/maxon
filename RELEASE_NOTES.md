@@ -18,7 +18,13 @@ release's version as its heading when the release is cut.
 - On Windows, `Directory.list` returns an empty array for an empty drive root even when Windows supplies no dot
   entries. In 0.6.0 it threw `DirectoryListError.notFound` in that case.
   Fix: check `isEmpty()` on the returned array to detect an empty root.
-
+- Where the branches of a conditional, the arms of a `match`, or a call and the `otherwise` value of its `try` are arrays
+  of bare numbers of different ranges, only a literal, or a `let` bound to one, is built as the joined array. A variable,
+  an element of a tuple or a call's result of another range there is `E2028`, `E3005` or `E3059`. 0.6.0 compiled these
+  programs, and gave wrong elements where one array held its elements in a byte and the other in a word, as it did for two
+  literals (`[1, 2] if c else [300]` read `513`).
+  Fix: give every value one written element type, as `Nums from [300]` does beside a variable made as
+  `Nums from [1, 2]`.
 - A service declares no message (an `export` or `public` instance method) named `stopped`, `notifyStopped`, `post`,
   `mostQueued` or `isStopRequested` (`E3973`). Each names a built-in method of every handle, which a call through a handle
   finds in place of the message; `isStopRequested()` is new, and says whether a service was asked to stop. 0.6.0 compiled

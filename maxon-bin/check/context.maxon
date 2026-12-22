@@ -1283,8 +1283,8 @@ union Clash
 end 'Clash'
 
 // failArms reports match arms that give types no one type holds, which maxon's parser throws at, so the body halts there.
-function failArms(c Checker, off diag.U32, got String, expected String, mutates errs diag.ErrorList)
-	checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: diag.giveTypeMismatch(got, expected: expected), errs: errs)
+function failArms(c Checker, off diag.U32, got String, expected String, mutates errs diag.ErrorList, advice String = "")
+	checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "{diag.giveTypeMismatch(got, expected: expected)}{advice}", errs: errs)
 	let reported = table.predecessor(errs.count())
 	(try errs.get(reported) otherwise panic("check: no element {reported} in errs")).halts = true
 end 'failArms'
@@ -1302,19 +1302,19 @@ function failAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, off dia
 end 'failAlias'
 
 // failJoin reports two types that no one type holds, of which the first came before the second.
-function failJoin(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, clash Clash, a ast.TypeID, b ast.TypeID, mutates errs diag.ErrorList)
+function failJoin(mutates c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, clash Clash, a ast.TypeID, b ast.TypeID, mutates errs diag.ErrorList, advice String = "")
 	let names = clashNames(c, p: p, ms: ms, a: a, b: b)
-	failJoined(c, off: off, clash: clash, first: names.first, second: names.second, errs: errs)
+	failJoined(c, off: off, clash: clash, first: names.first, second: names.second, errs: errs, advice: advice)
 end 'failJoin'
 
 // failJoined reports the values named first and second, of which the first came before the second, that the place clash joins
 // and no one type or brand holds. An operator joins no values.
-function failJoined(c Checker, off diag.U32, clash Clash, first String, second String, mutates errs diag.ErrorList)
+function failJoined(c Checker, off diag.U32, clash Clash, first String, second String, mutates errs diag.ErrorList, advice String = "")
 	match clash 'k'
-		arms then failArms(c, off: off, got: second, expected: first, errs: errs)
-		branches then checkFail(c.modID, off: off, code: diag.errMatchTypeMismatch, msg: diag.ternaryValueTypeMismatch(first, falseType: second), errs: errs)
-		fallback then checkFail(c.modID, off: off, code: diag.errErrorTypeMismatch, msg: diag.otherwiseTypeMismatch(second, expected: first), errs: errs)
-		other then checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "the branches produce {first} and {second}", errs: errs)
+		arms then failArms(c, off: off, got: second, expected: first, errs: errs, advice: advice)
+		branches then checkFail(c.modID, off: off, code: diag.errMatchTypeMismatch, msg: "{diag.ternaryValueTypeMismatch(first, falseType: second)}{advice}", errs: errs)
+		fallback then checkFail(c.modID, off: off, code: diag.errErrorTypeMismatch, msg: "{diag.otherwiseTypeMismatch(second, expected: first)}{advice}", errs: errs)
+		other then checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "the branches produce {first} and {second}{advice}", errs: errs)
 		operator(op) then panic("the operator '{op}' joins no values")
 	end 'k'
 end 'failJoined'
@@ -1454,7 +1454,8 @@ function joinsBareColumns(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast
 end 'joinsBareColumns'
 
 // joinBareColumns is the join of two arrays that joinsBareColumns holds of: an array of the range both span, as maxon merges
-// them, or noType after it refused two ranges that no word holds together.
+// them, or noType after it refused two ranges that no word holds together. Its elements may be wider than those of a or of b,
+// so whoever joins two values here makes each of them at the join (builtJoined).
 function joinBareColumns(c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, a ast.TypeID, b ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let ea = ast.typeArgAt(ms.types, reads: p.types, t: a, index: 0)
 	let eb = ast.typeArgAt(ms.types, reads: p.types, t: b, index: 0)

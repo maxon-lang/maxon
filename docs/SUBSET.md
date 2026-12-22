@@ -2200,6 +2200,14 @@ written in the body of the type that declares the alias or of an extension that 
 declared in no body, it is `E3076` (a field it names is `E3011`), and over a fixed array that states no count `E3194`, since it has no
 length to build at.
 
+**Joined arrays of bare numbers.** The branches of a conditional, the arms of a `match`, or a call and the `otherwise`
+value of its `try`, that are arrays of bare numbers of different ranges join to an array of the range that all of them span,
+and every literal there and every `let` constant there is built as that array: `[1, 2] if c else [300]` is an
+`Array with int(1 to 300)`, whichever branch is taken. Any other value there, a variable, an element of a tuple or a call's
+result, keeps the element type it has (so the call of a `try` is never built again, and its fallback's range lies inside the
+call's); where that is not the joined range, the join is refused (`E2028` at a conditional, `E3005` at a `match`, `E3059` at
+a `try`), and each value is given one written type instead (`Nums from [300]`).
+
 **`Type from value`.** `Alias from [a, b]` is the array literal written as the alias's array: its element type is the alias's
 (`Ages from [1, 2]` over `typealias Ages = Array with Age`), so each element must fit it, a `var` may hold it, and the
 elements are checked as an argument is. Over a `List` alias (or the bare `List`) it is the list that the literal builds, with
