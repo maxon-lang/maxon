@@ -81,6 +81,111 @@ test 'a program run with the gate streams is named this process as the holder of
 	if ended != "exit status 7" then panic("{heavyOwnerVariable} did not name this process, {pid}: {ended}")
 end 'a program run with the gate streams is named this process as the holder of the machine lock'
 
+// lockNow takes the lock of the file, which no other may hold.
+function lockNow(path FilePath) returns FileLock
+	let attempt = try FileLock.tryAcquire(path, kind: FileLockKind.exclusive) otherwise panic("cannot try the lock {path.path}")
+	return match consumes attempt 'attempt'
+		acquired(lock) gives lock
+		heldByAnother gives panic("the lock {path.path} is held")
+	end 'attempt'
+end 'lockNow'
+
+// pauseBound ends a caller that gives way and never takes the lock.
+let pauseBound = 100 as Count
+
+// OtherHold is the hold that the script's other has on the lock.
+typealias OtherHold = Option with FileLock
+
+// ScriptedPoll pauses in no time: another takes the lock of the file in the pause numbered takeAt and gives it up in the one
+// numbered giveUpAt, and every pause outside those fails unless the lock is free, so that a look that kept it is caught.
+type ScriptedPoll implements LockPoll
+	var path as FilePath
+	var takeAt as Count
+	var giveUpAt as Count
+	var other as OtherHold
+	export var pauses as Count
+	export var said as StringArray
+
+	static function make(path FilePath, takeAt Count, giveUpAt Count) returns ScriptedPoll
+		return ScriptedPoll{path: path.clone(), takeAt: takeAt, giveUpAt: giveUpAt, other: OtherHold.none, pauses: 0, said: StringArray.create(0)}
+	end 'make'
+
+	function say(mutates self, line String)
+		said.push(line.clone())
+	end 'say'
+
+	function pause(mutates self)
+		pauses = try pauses + 1 otherwise panic("the pauses are past Count")
+		if pauses > pauseBound then panic("the lock is not taken after {pauseBound} pauses")
+		if pauses == giveUpAt then releaseMachineLock(exchange(other, value: OtherHold.none))
+		if pauses < takeAt or pauses >= giveUpAt then releaseLock(lockNow(path))
+		if pauses == takeAt then releaseMachineLock(exchange(other, value: OtherHold.some(lockNow(path))))
+	end 'pause'
+
+	function finish(destructs self)
+		releaseMachineLock(other)
+	end 'finish'
+end 'ScriptedPoll'
+
+// lockDirectory is a new directory for the lock of a test, which is never the machine's.
+function lockDirectory() returns String
+	return try temporaryDirectory("maxon-machinelock-") otherwise panic("no directory for the lock")
+end 'lockDirectory'
+
+function lockIn(dir String) returns FilePath
+	return try pathOf(FilePath.joinedSpelling(dir, name: "lock")) otherwise panic("no path of a lock in {dir}")
+end 'lockIn'
+
+// expectKept fails unless the caller that gives way ended with the lock of the file held.
+function expectKept(consumes held Option with FileLock, path FilePath)
+	let attempt = try FileLock.tryAcquire(path, kind: FileLockKind.exclusive) otherwise panic("cannot try the lock {path.path}")
+	match consumes attempt 'attempt'
+		acquired(lock) then panic("the lock is not held")
+		heldByAnother then releaseMachineLock(held)
+	end 'attempt'
+end 'expectKept'
+
+// expectTakenAfter runs a caller that gives way against the script, and fails unless it keeps the lock after the pauses wanted,
+// having said once that it waits.
+function expectTakenAfter(takeAt Count, giveUpAt Count, pauses Count)
+	let dir = lockDirectory()
+	let path = lockIn(dir)
+	var poll = ScriptedPoll.make(path, takeAt: takeAt, giveUpAt: giveUpAt)
+	let held = try holdOnceQuiet(path, above: false, poll: poll) otherwise (error) 'untaken'
+		panic("{error.text()}")
+	end 'untaken'
+	expectKept(held, path: path)
+	if poll.pauses != pauses then panic("the lock was taken after {poll.pauses} pauses, not {pauses}")
+	if poll.said.joined(separator: "|") != givingWayLine then panic("the caller said \"{poll.said.joined(separator: "|")}\"")
+	poll.finish()
+	removeTree(dir)
+end 'expectTakenAfter'
+
+test 'a caller that gives way takes a lock that stays free for the whole quiet period, and not before'
+	expectTakenAfter(0, giveUpAt: 0, pauses: quietPolls)
+end 'a caller that gives way takes a lock that stays free for the whole quiet period, and not before'
+
+test 'a lock that another takes inside the quiet period starts the period again'
+	expectTakenAfter(5, giveUpAt: 8, pauses: 8 + quietPolls)
+end 'a lock that another takes inside the quiet period starts the period again'
+
+test 'a caller that gives way under a holder of the lock takes none and does not wait'
+	let dir = lockDirectory()
+	let path = lockIn(dir)
+	let holder = lockNow(path)
+	var poll = ScriptedPoll.make(path, takeAt: 0, giveUpAt: 0)
+	let held = try holdOnceQuiet(path, above: true, poll: poll) otherwise (error) 'untaken'
+		panic("{error.text()}")
+	end 'untaken'
+	match consumes held 'held'
+		some(lock) then panic("a lock was taken under a holder")
+		none then releaseLock(holder)
+	end 'held'
+	if poll.pauses != 0 or poll.said.count() != 0 then panic("the caller waited under a holder")
+	poll.finish()
+	removeTree(dir)
+end 'a caller that gives way under a holder of the lock takes none and does not wait'
+
 test 'a program that cannot start is a failure that names it'
 	let missing = "no-such-program-for-the-gate"
 	let status = try ranInheriting(repositoryRoot, env: noEnvironment(), name: missing, args: StringArray.create(0)) otherwise (error) 'unstarted'

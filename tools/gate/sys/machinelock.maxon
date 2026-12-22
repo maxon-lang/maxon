@@ -1,7 +1,8 @@
 // The machine's lock of the heavy commands: one gate or build runs on a machine at a time, in whatever checkout, because each
 // takes every core and a second one makes the timeouts of the tests fail and the machine unusable. It is the lock of a file in
 // the system's directory of temporary files, which every checkout on the machine shares; the system gives it up when its holder ends however it ends. A process started under the holder, which
-// names itself in heavyOwnerVariable, does not take it.
+// names itself in heavyOwnerVariable, does not take it. A command waits for it in the system's queue (holdMachineLock), but a
+// timing, which holds it for minutes, gives way to every other (holdMachineLockGivingWay).
 
 // heavyOwnerVariable names the process that holds the lock, or one that runs under its holder, which the processes it starts
 // inherit.
@@ -12,6 +13,16 @@ let machineLockName = "minimaxon-heavy.lock"
 
 // waitingLine is what a command that has to wait for the lock says.
 export let waitingLine = "waiting for another gate/build on this machine"
+
+// givingWayLine is what a command that gives way says as it begins to wait.
+let givingWayLine = "giving way to other work on this machine: waiting for its lock to stay free"
+
+// yieldPollMs is how long a caller that gives way waits between two looks at the lock.
+let yieldPollMs = 1000
+
+// quietPolls is how many of those waits in a row the lock must stay free over before a caller that gives way keeps it. A landing
+// lets go of the lock between its steps, for a rebase or a fetch, and must not lose it there to a timing.
+let quietPolls = 15 as Count
 
 // heldAbove is whether a process that started this one holds the lock, or runs under its holder.
 function heldAbove() returns bool
@@ -38,12 +49,92 @@ export function holdMachineLock() returns Option with FileLock throws Failure
 	if heldAbove() then return Option.none
 	let path = try machineLockPath()
 	let lock = try FileLock.acquireAnnouncing(path, kind: FileLockKind.exclusive, line: waitingLine, stream: LogStream.standardOutput) otherwise (e) 'unlocked'
-		throw fail("gate: cannot take the machine's lock {path.path}: {e.name}")
+		throw untaken(path, why: e)
 	end 'unlocked'
 	return Option.some(lock)
 end 'holdMachineLock'
 
-// releaseMachineLock gives up the lock that holdMachineLock took, if it took one.
+// untaken is the failure to take the lock of the file.
+function untaken(path FilePath, why FileWriteError) returns Failure
+	return fail("gate: cannot take the machine's lock {path.path}: {why.name}")
+end 'untaken'
+
+// LockPoll is how a caller that gives way says that it waits and lets the time between its looks at the lock pass, which the
+// tests script.
+interface LockPoll
+	function say(mutates self, line String)
+	function pause(mutates self)
+end 'LockPoll'
+
+// SystemPoll says on standard output and pauses by sleeping.
+type SystemPoll implements LockPoll
+	static function make() returns SystemPoll
+		return SystemPoll{}
+	end 'make'
+
+	function say(mutates self, line String)
+		print("{line}\n")
+	end 'say'
+
+	function pause(mutates self)
+		sleep(yieldPollMs)
+	end 'pause'
+end 'SystemPoll'
+
+// QuietLooks counts the looks in a row that found the lock free.
+type QuietLooks
+	var free as Count
+
+	static function start() returns QuietLooks
+		return QuietLooks{free: 0}
+	end 'start'
+
+	// foundFree is a look that took the lock: it is kept when the looks before it found the lock free over the whole quiet period,
+	// and else given up at once, so that a command that meets the look waits no longer than it lasts.
+	function foundFree(mutates self, consumes lock FileLock) returns Option with FileLock
+		if free == quietPolls then return Option.some(lock)
+		releaseLock(lock)
+		free = try free + 1 otherwise panic("gate: the quiet looks are past Count")
+		return Option.none
+	end 'foundFree'
+
+	// foundHeld is a look that found another holding the lock, which begins the quiet period again.
+	function foundHeld(mutates self) returns Option with FileLock
+		free = 0
+		return Option.none
+	end 'foundHeld'
+end 'QuietLooks'
+
+// holdMachineLockGivingWay is holdMachineLock for a timing, which lets all other work go first. It never waits in the system's
+// queue for the lock, where the commands wait: the lock goes to one of those the moment it is given up, and a caller that only
+// tries takes it from none of them.
+export function holdMachineLockGivingWay() returns Option with FileLock throws Failure
+	var poll = SystemPoll.make()
+	return try holdOnceQuiet(try machineLockPath(), above: heldAbove(), poll: poll)
+end 'holdMachineLockGivingWay'
+
+// holdOnceQuiet takes the lock of the file once it has stayed free for the quiet period, with a pause between one look and the
+// next. Under a holder of it (above) there is nothing to hold and no wait.
+function holdOnceQuiet(path FilePath, above bool, mutates poll P) uses P returns Option with FileLock throws Failure where P implements LockPoll
+	if above then return Option.none
+	poll.say(givingWayLine)
+	var looks = QuietLooks.start()
+	while true 'looking'
+		let attempt = try FileLock.tryAcquire(path, kind: FileLockKind.exclusive) otherwise (e) 'untried'
+			throw untaken(path, why: e)
+		end 'untried'
+		let kept = match consumes attempt 'attempt'
+			acquired(lock) gives looks.foundFree(lock)
+			heldByAnother gives looks.foundHeld()
+		end 'attempt'
+		match consumes kept 'kept'
+			some(lock) then return Option.some(lock)
+			none then poll.pause()
+		end 'kept'
+	end 'looking'
+end 'holdOnceQuiet'
+
+// releaseMachineLock gives up the lock that holdMachineLock or holdMachineLockGivingWay took, if it took one.
 export function releaseMachineLock(consumes held Option with FileLock)
 	match consumes held 'held'
 		some(lock) then releaseLock(lock)

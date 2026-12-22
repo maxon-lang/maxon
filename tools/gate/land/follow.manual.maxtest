@@ -235,21 +235,22 @@ function watched(rises StringArray) returns Bench
 	return b
 end 'watched'
 
-// expectWatched fails unless the commit was measured twice under one hold, only the second measurement has a row, and the message of
-// its commit says C2's time and a WATCH or none.
+// expectWatched fails unless the commit was measured twice, each time under a hold of its own, only the second measurement has a row,
+// and the message of its commit says C2's time and a WATCH or none.
 function expectWatched(b Bench, c2 String, confirmed bool)
-	if b.events() != "hold, measure {movedSubject}, measure {movedSubject}, release" then panic("the events are {b.events()}")
+	let once = "hold, measure {movedSubject}, release"
+	if b.events() != "{once}, {once}" then panic("the events are {b.events()}")
 	let message = messageOfRow(b.r, subject: movedSubject)
 	if not message.contains("C2 {c2} ms") or message.contains("\nWATCH: C2's build took") != confirmed then panic("the message is\n{message}")
 	b.expect("{movedSubject}, {movedSubject}", rowed: [movedSubject])
 	if tableOfMain(b.r).contains("| {risenMillis} |") then panic("the first measurement has a row")
 end 'expectWatched'
 
-test 'a WATCH that a second measurement confirms under the same hold is in the commit message, and the second alone is the row'
+test 'a WATCH that a second measurement confirms is in the commit message, and the second alone is the row'
 	let b = watched(["{movedSubject}={risenMillis}", "{movedSubject}=3100"])
 	expectWatched(b, c2: "3100", confirmed: true)
 	b.remove()
-end 'a WATCH that a second measurement confirms under the same hold is in the commit message, and the second alone is the row'
+end 'a WATCH that a second measurement confirms is in the commit message, and the second alone is the row'
 
 test 'a WATCH that a second measurement does not confirm leaves the quiet row alone'
 	let b = watched(["{movedSubject}={risenMillis}"])
@@ -266,6 +267,8 @@ test 'a commit whose measurement fails has no row and is not measured again, and
 	b.r.pushOther("maxon-bin/good.maxon", text: "good\n")
 	b.steps([Step.timed, Step.timed, Step.caughtUp])
 	b.expect("the specs, main moves in maxon-bin/bad.maxon, main moves in maxon-bin/good.maxon", rowed: ["main moves in maxon-bin/good.maxon"])
+	let failed = "hold, measure the specs, release, hold, measure main moves in maxon-bin/bad.maxon, release"
+	if not b.events().startsWith("{failed}, ") then panic("a measurement that failed kept the lock: {b.events()}")
 	let table = tableOfMain(b.r)
 	if table.contains("bad.maxon") or table.contains("| the specs |") then panic("a failed measurement has a row:\n{table}")
 	b.remove()

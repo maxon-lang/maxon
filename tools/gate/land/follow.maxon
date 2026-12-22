@@ -14,7 +14,8 @@ let pollMs = 60000
 interface CommitTimer
 	// host is the Host cell of the rows of the machine that times.
 	function host() returns String throws sys.Failure
-	// hold takes the machine's lock of the heavy commands for the measurements of one commit, and release gives it up.
+	// hold takes the machine's lock of the heavy commands for one measurement, giving way to every other user of it, and release
+	// gives it up.
 	function hold(mutates self) returns Option with FileLock throws sys.Failure
 	function release(mutates self, consumes held Option with FileLock)
 	// measure times the build of maxon-bin/ of the tree, a path from the repository's root, as it is checked out.
@@ -35,7 +36,7 @@ type MachineTimer implements CommitTimer
 	end 'host'
 
 	function hold(mutates self) returns Option with FileLock throws sys.Failure
-		return try sys.holdMachineLock()
+		return try sys.holdMachineLockGivingWay()
 	end 'hold'
 
 	function release(mutates self, consumes held Option with FileLock)
@@ -118,12 +119,7 @@ type Follower
 			print("{name} is not checked out: {error.text()}\n")
 			return Step.gitFailed
 		end 'unchecked'
-		let held = try timer.hold()
-		let judged = try self.measuredTwiceOnWatch(timer, name: name) otherwise (error) 'unjudged'
-			timer.release(held)
-			throw error
-		end 'unjudged'
-		timer.release(held)
+		let judged = try self.measuredTwiceOnWatch(timer, name: name)
 		match judged 'judged'
 			some(j) then try self.keep(j)
 			none then untimed.push(commit.clone())
@@ -148,12 +144,16 @@ type Follower
 		end 'second'
 	end 'measuredTwiceOnWatch'
 
-	// attempt is one measurement judged: a measurement that fails is the commit's, and a table that cannot be read ends the follow.
+	// attempt is one measurement, under a hold of the lock of its own, judged: a measurement that fails is the commit's, and a table
+	// that cannot be read ends the follow.
 	function attempt(mutates self, mutates timer T, name String) uses T returns Option with Judged throws sys.Failure where T implements CommitTimer
+		let held = try timer.hold()
 		var record = try timer.measure(treePath()) otherwise (error) 'unmeasured'
+			timer.release(held)
 			print("NOT TIMED {name}: {sys.firstLine(error.text())}\n")
 			return Option.none
 		end 'unmeasured'
+		timer.release(held)
 		let watch = try selftime.judgeRecord(repo.dir, table: selftime.tablePath, record: record)
 		return Option.some(Judged.make(record, watch: watch))
 	end 'attempt'
