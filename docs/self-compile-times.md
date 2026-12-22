@@ -1121,6 +1121,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | 93855aef | gate selftime lints maxon-bin once, not three times | 317966 | 4768 | 5337 | 5295 | 14066724 | 1281.8 | 1336.5 | desky x64-windows |  | 2834 | 88417 | 1.3 | 1.1 | 0.5 | 12027 | — |
 | 2026-12-21 | 89d9e73d | An end of a process tree spends at most a fifth of its bound confirming stops, and kills within its deadline | 317966 | 3311 | 3527 | 3474 | 13685420 | 1299.2 | — | joyces-macbook-pro.local arm64-macos |  | 1763 | 88505 | 2.2 | 1.8 | 1.3 | 6829 | — |
 | 2026-12-21 | 2c03d079 | Isolate the standard library test entry from the modules it calls | 317979 | 6506 | 7279 | 6410 | 14067556 | 1276.0 | 1330.3 | eric-pc x64-windows | Cached +17.9%, Lint +19.7% | 3933 | 88562 | 3.9 | 3.4 | 0.4 | 14535 | — |
+| 2026-12-21 | c46b83b7 | A send that a cancelled coroutine makes fails with SendError.cancelled where backpressure would slow it | 318064 | 5430 | 5910 | 3558 | 13688748 | 1304.6 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1804 | 88542 | 0.9 | 0.8 | 0.1 | 6957 | — |
 
 ## Growth with the size of a program
 
@@ -1399,6 +1400,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-21 | 93855aef | desky x64-windows | 6 | 71198785 | 10401.0 | 11500 | 1128.6 | 2.025 | 2.22 | 1.88 | — | 52431949 | 2.031 |
 | 2026-12-21 | 89d9e73d | joyces-macbook-pro.local arm64-macos | 6 | 70838815 | 10431.1 | 7131 | 1136.5 | 2.025 | 2.40 | 1.98 | — | 52429906 | 2.031 |
 | 2026-12-21 | 2c03d079 | eric-pc x64-windows | 6 | 71210539 | 10404.6 | 13687 | 1131.1 | 2.025 | 2.15 | 1.88 | — | 52431981 | 2.031 |
+| 2026-12-21 | c46b83b7 | joyces-macbook-pro.local arm64-macos | 6 | 70844106 | 10433.2 | 8502 | 1130.7 | 2.025 | 2.71 | 2.01 | — | 52429884 | 2.031 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
