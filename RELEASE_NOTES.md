@@ -584,6 +584,10 @@ release's version as its heading when the release is cut.
   documents.
   Fix: match `busy` where a program matched `accessDenied` for an executable it ran, or delete it with
   `Directory.removeTree(path, waitForBusy: WaitDeadline.within(ms))`.
+- On Windows `Directory.list` of a directory that the system stops reading part of the way (a network share that drops, a device
+  that fails) throws a `DirectoryListError`, `listFailed` for most causes, as on Linux and macOS, where it gave the entries read
+  by then as the whole listing.
+  Fix: handle the error of `Directory.list` as a directory whose entries are not known: list it again, or report it.
 - A directory given to `maxon test`, and a `.maxtest` file given to `test`, `check`, `fix`, `qualify` or `rename`, is compiled
   from the first source root that a target of the outermost `.maxproj` file above it describes and that holds it (a project
   file below another is no project's), so its tests name the project's modules as its build does. `test src/lib`, in a

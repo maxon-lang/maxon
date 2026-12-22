@@ -81,6 +81,9 @@ let osArrayLimit = 0x100000000
 
 	let win32AccessDenied = 5
 
+	// win32NoMoreFiles is ERROR_NO_MORE_FILES, which FindNextFileW fails with at the end of a directory.
+	let win32NoMoreFiles = 18
+
 	let win32SharingViolation = 32
 
 	let win32FileExists = 80
@@ -694,6 +697,20 @@ function pushEntryPath(entries Count, path String, name Count, nameLength Count)
 	storeJoined(bytes, directory: pathBytes, directoryLength: pathLength, name: name, nameLength: nameLength, separate: separate)
 	stringArrayPush(entries, room: bytes, textLength: length)
 end 'pushEntryPath'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// dropListing drops what a listing that fails had read. Go's os.File.readdir returns it with the error and leaves it to
+	// the collector; an entry here that fails gives its caller nothing to drop. freeScratch frees the buffer and box of an
+	// array whatever its elements are.
+	function dropListing(entries Count)
+		for i in 0 upto collectionLength(entries) 'each'
+			let entry = stringsElem(entries, index: i)
+			let owns = (__Raw.loadWord(entry, offset: wordBytes) and stringOwnedBit) != 0
+			if owns then __Raw.freeStringRoom(__Raw.loadWord(entry, offset: 0))
+		end 'each'
+		freeScratch(entries)
+	end 'dropListing'
+#endif
 
 // storeJoined writes at a target the bytes of a directory, a separator where separate is set and the bytes of a name.
 function storeJoined(target Count, directory Count, directoryLength Count, name Count, nameLength Count, separate bool)
@@ -2084,20 +2101,24 @@ end 'osPathFrom'
 		let entries = arrayNew()
 		let name = __Raw.wrappingAdd(findData, right: findDataNameOffset)
 		let utf8Name = allocUncounted(findDataNameUnits * maxUtf8BytesPerUnit)
-		var more = true
-		while more 'entries'
+		while win32 == 0 'entries'
 			let units = wideLength(name)
 			if not isDotEntry(name, units: units) 'named'
 				let nameLength = utf8FromUtf16(name, units: units, dst: utf8Name)
 				if listsEntry(utf8Name, nameLength: nameLength, suffix: suffix) then pushEntryPath(entries, path: path, name: utf8Name, nameLength: nameLength)
 			end 'named'
 			enterBlocking()
-			more = dword(__Raw.callImport2("FindNextFileW", arg1: search, arg2: findData)) != 0
+			win32 = win32ErrorUnless(__Raw.callImport2("FindNextFileW", arg1: search, arg2: findData))
 			exitBlocking()
 		end 'entries'
 		_ = __Raw.callImport1("FindClose", arg1: search)
 		freeUncounted(utf8Name)
 		freeUncounted(findData)
+		if win32 != win32NoMoreFiles 'failedList'
+			dropListing(entries)
+			endWithError(errorAddress, osError: win32, table: listFailures())
+			return noBox
+		end 'failedList'
 		succeed(errorAddress)
 		return entries
 	end 'osList'

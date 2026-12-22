@@ -1,0 +1,41 @@
+// A listing that fails after its directory opened leaves nothing allocated: the program runs itself in a directory of its own,
+// which the child removes before it lists ".". The open succeeds and the first read of the directory fails (getdents64 answers
+// ENOENT). A child that ends with a box live exits 99.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> child: listing=notFound
+//> child exit=0
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+// listRemoved removes the working directory the child runs in, lists it, and says how the listing ended.
+function listRemoved(own FilePath) returns ExitCode
+	try Directory.delete(own) otherwise return 2
+	let here = try FilePath.from(".") otherwise return 3
+	try 'listing'
+		_ = Directory.list(here)
+		print("listing=succeeded\n")
+	end 'listing' otherwise (e) 'failed'
+		match e 'kind'
+			notFound then print("listing=notFound\n")
+			accessDenied or
+			listFailed then print("listing=another failure\n")
+		end 'kind'
+	end 'failed'
+	return 0
+end 'listRemoved'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'child'
+		let own = try FilePath.from(args.get(1)) otherwise return 1
+		return listRemoved(own)
+	end 'child'
+	let own = try Directory.createTemporary("listing-removed-*") otherwise return 4
+	let me = try Process.executablePath() otherwise return 5
+	var argv = StringArray.create(0)
+	argv.push(own.path.clone())
+	let out = try Subprocess.runInDirectory(Executable.path(me.clone()), arguments: argv, directory: own, deadline: childRunDeadlineMs) otherwise return 6
+	print("child: {out.stdout}")
+	print("child exit={out.exitCode()}\n")
+	return 0
+end 'main'
