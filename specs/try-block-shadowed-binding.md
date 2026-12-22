@@ -246,7 +246,7 @@ function main() returns ExitCode
 	try 'work'
 		sum = callA(true)
 	end 'work' otherwise (e) 'h'
-		let pick = function(e Inner) gives match e 'inner'
+		let pick = function(e Inner) returns Score gives match e 'inner'
 			bad gives 3
 			splat gives 8
 		end 'inner'
@@ -289,7 +289,7 @@ function main() returns ExitCode
 	try 'work'
 		sum = callA(true)
 	end 'work' otherwise (e) 'h'
-		let pick = function(e Inner) gives match e 'inner'
+		let pick = function(e Inner) returns Score gives match e 'inner'
 			bad gives 3
 			splat gives 8
 		end 'inner'

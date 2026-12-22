@@ -231,7 +231,8 @@ function checkTupleLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if ast.isTupleType(ms.types, reads: p.types, t: want) and ast.typeEntry(ms.types, reads: p.types, t: want).typeArgs.count() == count 'stated'
 		given = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: want).typeArgs)
 	end 'stated'
-	let wide = c.literalWide
+	let outer = c.literalWide
+	let wide = outer or c.resultLiterals.has(e as Count)
 	c.literalWide = true
 	var elems = ast.TypeIDList.create(0)
 	var ordered = ast.NodeIDList.create(0)
@@ -241,13 +242,13 @@ function checkTupleLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		if given.count() == count then wanted = given.get(i)
 		let t = checkTupleElement(c, p: p, ms: ms, node: node, wanted: wanted, want: want, index: i, wide: wide, errs: errs)
 		if t == ast.noType 'failed'
-			c.literalWide = wide
+			c.literalWide = outer
 			return ast.noType
 		end 'failed'
 		elems.push(t)
 		ordered.push(node)
 	end 'each'
-	c.literalWide = wide
+	c.literalWide = outer
 	let ty = ast.tupleType(ms.types, reads: p.types, elems: elems)
 	c.typing.structLits.insert(e as Count, value: ast.StructLitInfo.make(ty, ordered: ordered))
 	return ty
@@ -269,9 +270,8 @@ end 'checkTupleElement'
 // tupleElementType is the type that an element written with the type t has in a tuple that states none: bare numbers keep
 // the range they span, as those of an array literal do, and take the whole word inside another literal.
 function tupleElementType(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, wide bool) returns ast.TypeID
-	let held = bareRange(p, ms: ms, t: t)
-	if wide and typeIsAnonInt(ms.types, reads: p.types, t: held) then return wordSpanning(p, ms: ms, l: held, r: held)
-	return held
+	if wide then return storedType(p, ms: ms, t: t)
+	return bareRange(p, ms: ms, t: t)
 end 'tupleElementType'
 
 // checkMember types 'Type.case' and the members that an enum or a union value has.

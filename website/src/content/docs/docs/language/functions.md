@@ -300,6 +300,12 @@ function main() returns ExitCode
 end 'main'
 ```
 
+**The result of a closure.** An expected function type supplies the result when the closure omits `returns`.
+Otherwise the body determines it. An integer constant or unnamed integer range widens to a signed 64-bit word
+(unsigned past `i64.max`), and a float constant widens to the unnamed float. The rule applies inside tuples,
+arrays and maps. A named result keeps its type. After `var f = function() gives 0.5`, you may assign
+`f = function() gives 2.0`. To return a particular alias, write `function() returns Ratio gives 0.5`.
+
 **A closure owns what it captures.** What a capture does depends on what is captured:
 
 | Captured | Effect |

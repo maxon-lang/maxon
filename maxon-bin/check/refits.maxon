@@ -278,9 +278,14 @@ function joinedConstants(mutates c Checker, p ast.Project, mutates ms ast.Module
 		if not requireCommonWord(c, p: p, ms: ms, off: off, a: x, b: y, errs: errs) then return ast.noType
 		args.push(spanningRange(p, ms: ms, a: x, b: y))
 	end 'columns'
-	if ast.isTupleType(ms.types, reads: p.types, t: ta) then return ast.tupleType(ms.types, reads: p.types, elems: args)
-	return instantiateGeneric(c, p: p, ms: ms, off: off, orig: ast.originOf(ms.types, reads: p.types, t: ta), args: args, errs: errs)
+	return withColumns(c, p: p, ms: ms, off: off, t: ta, args: args, errs: errs)
 end 'joinedConstants'
+
+// withColumns gives a tuple, array or map the columns that a join or an inferred result needs.
+function withColumns(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, t ast.TypeID, args ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
+	if ast.isTupleType(ms.types, reads: p.types, t: t) then return ast.tupleType(ms.types, reads: p.types, elems: args)
+	return instantiateGeneric(c, p: p, ms: ms, off: off, orig: ast.originOf(ms.types, reads: p.types, t: t), args: args, errs: errs)
+end 'withColumns'
 
 // fitJoined fits both constants a, of type ta, and b, of type tb, to joined, the type joinedConstants gave them, and gives
 // whether both fit.
@@ -321,8 +326,9 @@ end 'builtJoined'
 
 // builtAs makes the value at node, one of a join, at joined, and gives whether it could: a literal is typed as joined, which
 // it is built as, so is each value of a conditional or a match, and a constant is built again (refitConstant). A value of
-// any other kind was made as its own type and can be no other.
-function builtAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, joined ast.TypeID, off diag.U32, mutates errs diag.ErrorList) returns bool
+// any other kind was made as its own type and can be no other. A probe checks the shape of every arm without changing
+// any of them, so an inferred result can keep its original type where one arm is already built.
+function builtAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, joined ast.TypeID, off diag.U32, mutates errs diag.ErrorList, probe bool = false) returns bool
 	let t = ast.nodeType(c.typing, node: node)
 	if not widensColumn(p, ms: ms, t: t, joined: joined) then return true
 	let e = ast.through(ms.tree(), e: node)
@@ -331,7 +337,9 @@ function builtAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, n
 	if k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr 'branching'
 		inner = branchValues(ms, e: e)
 	end 'branching' else if k != ast.NodeKind.collectionLitExpr 'other'
-		if constantLiteral(c, p: p, ms: ms, node: node) == 0 then return false
+		let literal = constantLiteral(c, p: p, ms: ms, node: node)
+		if literal == 0 then return false
+		if probe then return not resultReadsMutableCapture(c, node: e) and fitsShape(c, p: p, ms: ms, node: literal, want: joined, nested: false)
 		noteMet(c, ms: ms, node: node)
 		return match consumes refitConstant(c, p: p, ms: ms, node: node, at: off, src: t, target: joined, errs: errs) 'constant'
 			some(fits) gives fits
@@ -339,8 +347,9 @@ function builtAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, n
 		end 'constant'
 	end 'other'
 	for value in inner 'inner'
-		if not builtAs(c, p: p, ms: ms, node: value, joined: joined, off: off, errs: errs) then return false
+		if not builtAs(c, p: p, ms: ms, node: value, joined: joined, off: off, errs: errs, probe: probe) then return false
 	end 'inner'
+	if probe then return true
 	recordType(c, e: node, t: joined)
 	recordType(c, e: e, t: joined)
 	return true

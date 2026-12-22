@@ -291,13 +291,135 @@ function leaveClosure(mutates c Checker, p ast.Project, e ast.NodeID) returns as
 	return frame.fn
 end 'leaveClosure'
 
-// inferResult gives a closure that names no result the type its body gives. A bare number gives a word.
-function inferResult(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
-	var result = t
-	if isConstInt(p, ms: ms, t: t) then result = p.builtins.anon64Ty
+// markResultLiterals gives the wide columns of a nested literal to the literals that make a closure's inferred
+// result. A condition, subject or argument keeps its own context. Arrays that meet first join their ranges, since
+// a number in another arm may give both the unsigned word.
+function markResultLiterals(mutates c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID)
+	var pending = ast.NodeIDList.create(0)
+	pending.push(value)
+	var literals = ast.NodeIDList.create(0)
+	while pending.count() > 0 'values'
+		let node = pending.pop()
+		let e = ast.through(ms.tree(), e: node)
+		let k = ms.tree().kindOf(e)
+		if k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr 'branches'
+			pending.append(branchValues(ms, e: e))
+		end 'branches' else if k == ast.NodeKind.tupleExpr or k == ast.NodeKind.collectionLitExpr 'literal'
+			if node != value and k == ast.NodeKind.collectionLitExpr and ms.tree().listLen(ast.collectionLitExprValuesRef(ms.tree(), id: e)) == 0 then return
+			literals.push(e)
+		end 'literal' else if k == ast.NodeKind.nameExpr and node != value 'constant'
+			if not resultConstant(c, p: p, ms: ms, e: e) then return
+			literals.push(e)
+		end 'constant' else if k != ast.NodeKind.panicExpr 'other'
+			return
+		end 'other'
+	end 'values'
+	for literal in literals 'mark'
+		c.resultLiterals.insert(literal as Count, value: true)
+	end 'mark'
+end 'markResultLiterals'
+
+// resultConstant asks before a join whether the arm e names a tuple or map that the closure can build again.
+// A captured conditional leaves its choice behind, so its value has to keep the original columns.
+function resultConstant(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	let name = ast.nameExprName(ms.tree(), id: e)
+	let local = lookupLocal(c, name: name)
+	var literal = 0 as ast.NodeID
+	var t = ast.noType
+	if local != ast.noLocal 'local'
+		if mutableCapture(c, local: local) then return false
+		literal = letLiteral(c, p: p, ms: ms, local: local)
+		if literal == 0 then return false
+		if ms.tree().kindOf(literal) == ast.NodeKind.condExpr and lookupScopes(c.scopes, name: name) == ast.noLocal then return false
+		t = c.typing.localAt(local as Count).ty
+	end 'local' else 'module'
+		let bound = ast.nodeDecl(p, ms: ms, node: e as Count)
+		if not bound.isSome() then return false
+		let ref = bound.unwrap()
+		if ref.module != c.modID or not ast.declIsConst(p, ref: ref) then return false
+		let value = constantOf(p, ms: ms, ref: ref)
+		if not value.isSome() then return false
+		t = value.unwrap().ty
+		literal = bareLiteral(p, ms: ms, value: ast.constValueNode(p, ref: ref), t: t)
+		if literal == 0 then return false
+	end 'module'
+	if kindOfType(p, ms: ms, t: t) == ast.TypeKind.builtinArray then return false
+	return fitsShape(c, p: p, ms: ms, node: literal, want: t, nested: false)
+end 'resultConstant'
+
+// A capture of a mutating closure may hold a different value each time it runs. An inner closure that infers its
+// result must read that value even when the outer closure started with a constant.
+function mutableCapture(c Checker, local ast.LocalID) returns bool
+	var held = local
+	while held != ast.noLocal and c.typing.localAt(held as Count).isCapture 'captures'
+		if c.typing.localAt(held as Count).conv == ast.Convention.convMutates then return true
+		held = capturedFrom(c, inner: held)
+	end 'captures'
+	return false
+end 'mutableCapture'
+
+function resultReadsMutableCapture(c Checker, node ast.NodeID) returns bool
+	let name = nameInfoOf(c.typing, node: node)
+	return name.kind == ast.NameKind.nameLocal and mutableCapture(c, local: name.local)
+end 'resultReadsMutableCapture'
+
+// inferResult gives a closure that names no result the type its body gives, with bare numbers held as their family.
+function inferResult(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList)
+	var result = storedType(p, ms: ms, t: t)
+	if isNumberCollection(p, ms: ms, t: t) then result = collectionResult(c, p: p, ms: ms, value: value, t: t, errs: errs)
+	if c.wideLets.count() > 0 or c.awaitedWideLets.count() > 0 then admitResult(c, p: p, ms: ms, value: value)
 	ms.funcs.openEntry(c.fn).retTy = result
-	return result
 end 'inferResult'
+
+// admitResult admits a let above i64.max where it supplies an inferred result or a column of it. Only the values
+// that make the result reach its word, so a subject, condition or argument has to admit its own uses.
+function admitResult(mutates c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID)
+	let e = ast.through(ms.tree(), e: value)
+	let k = ms.tree().kindOf(e)
+	if k == ast.NodeKind.nameExpr 'name'
+		admitWide(c, p: p, ms: ms, e: e, t: ast.nodeType(c.typing, node: e))
+	end 'name' else if k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr 'branches'
+		for arm in branchValues(ms, e: e) 'arms'
+			admitResult(c, p: p, ms: ms, value: arm)
+		end 'arms'
+	end 'branches' else if k == ast.NodeKind.tupleExpr or k == ast.NodeKind.collectionLitExpr 'literal'
+		let tuple = k == ast.NodeKind.tupleExpr
+		let elems = ast.tupleExprElemsRef(ms.tree(), id: e) if tuple else ast.collectionLitExprElemsRef(ms.tree(), id: e)
+		admitElements(c, p: p, ms: ms, elems: elems)
+		if not tuple then admitElements(c, p: p, ms: ms, elems: ast.collectionLitExprValuesRef(ms.tree(), id: e))
+	end 'literal'
+end 'admitResult'
+
+function admitElements(mutates c Checker, p ast.Project, ms ast.ModuleState, elems diag.U32)
+	for i in 0 upto ms.tree().listLen(elems) 'elements'
+		admitResult(c, p: p, ms: ms, value: ms.tree().listAt(elems, index: i) as ast.NodeID)
+	end 'elements'
+end 'admitElements'
+
+// collectionResult widens the columns of a constant let or a joined array at the use that builds it. An already
+// built collection keeps its representation, as does a join with an arm that cannot be built at the wider type.
+function collectionResult(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let e = ast.through(ms.tree(), e: value)
+	let k = ms.tree().kindOf(e)
+	let branches = k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr
+	if branches and kindOfType(p, ms: ms, t: t) != ast.TypeKind.builtinArray then return t
+	if not branches and constantLiteral(c, p: p, ms: ms, node: value) == 0 then return t
+	if not branches and resultReadsMutableCapture(c, node: e) then return t
+	var args = ast.TypeIDList.create(0)
+	var changed = false
+	for column in ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs 'columns'
+		let held = storedType(p, ms: ms, t: column)
+		if held != column then changed = true
+		args.push(held)
+	end 'columns'
+	if not changed then return t
+	let off = offsetOf(c, p: p, ms: ms, node: value)
+	let wide = withColumns(c, p: p, ms: ms, off: off, t: t, args: args, errs: errs)
+	if wide == ast.noType then return t
+	if not branches then return constantGiven(c, p: p, ms: ms, node: value, t: t, expect: wide, errs: errs)
+	if not builtAs(c, p: p, ms: ms, node: value, joined: wide, off: off, errs: errs, probe: true) then return t
+	return wide if builtAs(c, p: p, ms: ms, node: value, joined: wide, off: off, errs: errs) else t
+end 'collectionResult'
 
 // callValue types a call of a value of a function type: its arguments are given in the order of the type's parameters.
 function callValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID

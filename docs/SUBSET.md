@@ -1066,8 +1066,18 @@ function type is expected (an argument, a `return`, the value of a typed place, 
 types and its result, which it takes from that type. A parameter written without a type takes the type's parameter whole,
 its convention with its type (`function(s, n) gives s.record(n)` where `function(mutates Session, Count)` is expected),
 and a convention it writes must be that one (`E3005`); a parameter written with a type keeps the convention it writes.
-Anywhere else a parameter without a type is `E2015`, and a closure
-with no result takes the type its body gives, where arithmetic keeps the alias of its operands, as maxon's does:
+Anywhere else a parameter without a type is `E2015`. A closure with no `returns` takes the type its body gives,
+widening bare numbers to the unnamed type of their family. An integer constant or an unnamed integer range
+takes the signed 64-bit word, or the unsigned word past `i64.max`. A float constant takes the unnamed float.
+The same rule applies to each part of a tuple, the elements of an `Array` and the keys and values of a library
+`Map`. Named types, including aliases the expression keeps, stay as they are.
+
+So `var f = function() gives 0.5` accepts `f = function() gives 2.0`. Given `typealias Ratio = float(0.0 to 1.0)`,
+if `takeR` takes a `Ratio` and `runR` takes a `function() returns Ratio`, both `takeR(f())` and `runR(f)` are
+`E3005`. Write `function() returns Ratio gives 0.5`
+or pass the closure directly as `runR(function() gives 0.5)`.
+
+Arithmetic keeps the alias of its operands, as maxon's does.
 `function(n Tally) gives n + 7` returns a `Tally` and fits `function(Tally) returns Tally`, its arithmetic held to the
 alias as any value given where one is declared (`E3057` where it may leave it, without a `try`). The alias reaches through
 a conditional whose two branches keep one alias and through each element of a tuple literal (`check.keptAlias`), so

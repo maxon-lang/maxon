@@ -15,6 +15,12 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- A closure with neither `returns` nor an expected function type widens a bare number to the unnamed type of its family,
+  including inside tuples, arrays and maps. After `let f = function() gives 0.5`, passing `f()` to a parameter of
+  type `Ratio` or `f` to one of type `function() returns Ratio` is `E3005`. A result such as `1 if c else 2` also
+  loses its narrow integer range.
+  Fix: write `function() returns Ratio gives 0.5` or pass the closure directly where its function type is expected,
+  as in `runR(function() gives 0.5)`.
 - A static function and a `static let` of one name in one type are refused: the second is `E3006` at its name, whether
   both are in the type's body or an `extension` adds the static function. Where extensions of two modules add the two, a
   module that uses the name and sees both gets `E3942`. 0.6.0 compiled these programs. Where the type's body declared the

@@ -52,7 +52,8 @@ function checkCollectionLit(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		return ast.noType
 	end 'empty'
 	let isMap = ms.tree().listLen(valuesRef) > 0
-	let wide = c.literalWide
+	let outer = c.literalWide
+	let wide = outer or c.resultLiterals.has(e as Count)
 	let want = c.expect
 	c.literalWide = true
 	var result = ast.noType
@@ -61,7 +62,7 @@ function checkCollectionLit(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	end 'map' else 'array'
 		result = checkArrayLit(c, p: p, ms: ms, e: e, want: want, wide: wide, errs: errs)
 	end 'array'
-	c.literalWide = wide
+	c.literalWide = outer
 	return result
 end 'checkCollectionLit'
 
@@ -315,17 +316,25 @@ function columnType(p ast.Project, mutates ms ast.ModuleState, col Column, wide 
 	if col.fixed or not ast.isIntType(ms.types, reads: p.types, t: col.ty) or typeIsNamedInt(ms.types, reads: p.types, t: col.ty) 'named'
 		return col.ty
 	end 'named'
-	if wide then return wordSpanning(p, ms: ms, l: col.ty, r: col.ty)
+	if wide then return storedType(p, ms: ms, t: col.ty)
 	return spanningRange(p, ms: ms, a: col.ty, b: col.ty)
 end 'columnType'
 
 // bareRange is the range that a bare number spans, which a column of elements holds in place of the number; any other type
 // is its own.
 function bareRange(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
-	if isConstFloat(p, ms: ms, t: t) then return p.builtins.anonFloatTy
+	if isConstFloat(p, ms: ms, t: t) then return storedType(p, ms: ms, t: t)
 	if not isConstInt(p, ms: ms, t: t) then return t
 	return spanningRange(p, ms: ms, a: t, b: t)
 end 'bareRange'
+
+// storedType gives a bare number the type of its family where its value or range cannot be part of the inferred type.
+// A range that an alias names keeps the alias.
+function storedType(p ast.Project, ms ast.ModuleState, t ast.TypeID, signedPattern bool = false) returns ast.TypeID
+	if signedPattern and isConstInt(p, ms: ms, t: t) then return p.builtins.anon64Ty
+	if typeIsAnonInt(ms.types, reads: p.types, t: t) then return wordSpanning(p, ms: ms, l: t, r: t)
+	return ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: t)
+end 'storedType'
 
 // holdsBareNumbers is whether a collection stores numbers that no alias names, which a variable cannot hold: it could not
 // take a number outside their range later.
