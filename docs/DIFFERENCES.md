@@ -198,12 +198,13 @@
   and every parameter as one the call must give. Here a receiver is no argument, a callee with defaulted parameters expects a
   range (`'Integer.fromString' expects 1 to 2 argument(s) but 0 were provided`), and a static of a primitive family is named as
   the call writes it, not as `Self.fromString`.
-- **A type may hold itself through a container or an interface value.** `var children as Array with Folder` in
-  `Folder`, or an interface value whose conformer holds the type, is accepted, where maxon refuses each as a reference
-  cycle (`E4014`) for the order in which it destroys a value's parts: here a value has one owner and its drop routine calls
-  itself down the tree (see "Ownership" in SUBSET.md). Only a type that contains itself directly is `E4014`,
+- **A type may contain itself wherever a value of it can exist.** `var next as Option with Node` in `Node`, a union
+  with a case that holds none of itself, `var children as Array with Folder` in `Folder`, or an interface value whose
+  conformer holds the type, is accepted, where maxon refuses each as a reference cycle (`E4014`) for the order in which
+  it destroys a value's parts: here a value has one owner and its drop routine frees the whole of it (see "Ownership" in
+  SUBSET.md). Only a type no value of which can exist, since making one needs another first, is `E4014`,
   and a generic one that holds itself over a larger type argument each time is `E3184`.
-  A generic type that holds an instance of itself directly (`next as Node with T` in `type Node uses T`) contains itself,
+  A generic type that holds an instance of itself directly (`next as Node with T` in `type Node uses T`) has no value,
   `E4014`, where maxon's cycle check does not walk the fields of a generic instance and accepts it.
 - **A service has one owner, which its scope ends, and its handles own nothing.** maxon counts a service's handles, ends it
   when the last is dropped, lets `main` return while services run on, and refuses a state that could reach its own handle (`E4014`, by a search of the whole program
@@ -217,8 +218,8 @@
   `E3919`. `o.handle` gives handles, a word each, that keep nothing alive: a send through one to an ended service fails
   `serviceStopped`, and `shutdown()` and `stopNow()` stay on every handle. As in Go, the process exits as soon as `main`
   returns, so `main` ends its services and waits for them (`x.handle.shutdown()` and `x.wait()`) before it returns; maxon
-  drains its services' queues after `main` (its `__gt_drain_at_exit`). A state may hold its own handle anywhere, so
-  `E4014` is only a type that contains itself, and a cycle through a handle is no error, since a service's handle does not own
+  drains its services' queues after `main` (its `__gt_drain_at_exit`). A state may hold its own handle anywhere: a handle
+  has a value whatever it names, so a cycle through a handle is no `E4014`, and a service's handle does not own
   it. Services that send to one another until
   nothing is left have no order in which they can be ended. The converter declares
   a `T.handle` that a spawn of `T` is bound to `T.owner` and stops an owner it uses again through `x.handle`, and `fix`

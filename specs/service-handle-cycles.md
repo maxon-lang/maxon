@@ -13,8 +13,8 @@ A service has one owner, and its handles own nothing: the scope that holds the o
 `wait()`), and a handle sent to an ended service fails with `serviceStopped`. A service whose state holds a handle to itself,
 directly, in a union payload or a container element, through the handles of other services, or through an interface handle
 whose conformers include it, therefore keeps nothing alive that its owner has not ended: it runs, sends through the held
-handle, and is ended like any other. `E4014` is only a type that contains itself through its fields, which a handle does not
-do.
+handle, and is ended like any other. `E4014` is only a type no value of which can exist, since making one needs another
+first, which a handle never does.
 
 A function value holds what its closure captured, so a service state that holds one may hold a handle to a service that
 reaches the state's own service, and a generic instance built at a type parameter of another generic (a `Wrap with T` that

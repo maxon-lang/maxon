@@ -2249,21 +2249,28 @@ end 'main'
 error E3086: <fragment>:10:17: field 'column' of 'LexErr' is not initialized by this literal, and it has no default value
 ```
 
-<!-- test: error.recursive-union-payload-is-still-a-cycle -->
-A union payload may be another payload-bearing union, to any depth. What a payload may NOT be is a reference back to the type being declared: the type graph must be acyclic. `union Tree { node(left Tree) }` names itself, so it is refused (E4014). The body CONSTRUCTS the recursive case, so a legal nested union cannot make a recursive one legal.
+<!-- test: a-recursive-union-payload-with-a-case-that-ends-it-is-built -->
+A union payload may be another payload-bearing union, to any depth, and the union being declared, where a case holds none of
+it: `leaf` ends every `Tree`.
 ```maxon
 union Tree
 	node(left Tree)
 	leaf
 end 'Tree'
 
+function depth(t Tree) returns ExitCode
+	return match t 't'
+		leaf gives 0 as ExitCode
+		node(left) gives try depth(left) + 1 otherwise panic("too deep")
+	end 't'
+end 'depth'
+
 function main() returns ExitCode
-	let t = Tree.node(Tree.leaf)
-	return 0
+	return depth(Tree.node(Tree.node(Tree.leaf)))
 end 'main'
 ```
-```maxoncstderr
-error E4014: <fragment>:2:7: type 'Tree' contains a reference cycle (via Tree → node.left: Tree); hold it through a container, as in 'Array with Tree', or an interface value
+```exitcode
+2
 ```
 
 <!-- test: error.wrong-union-in-a-nested-union-payload -->

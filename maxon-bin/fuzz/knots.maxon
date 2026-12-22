@@ -1,0 +1,745 @@
+// The types that hold themselves which every program of the generator declares beside the rest: records through an Option, a
+// tuple, an array or a generic type, unions with and without a case that holds nothing, types through each other, and the
+// values of them, which `knots` builds a few levels deep, matches, changes, takes apart, clones, freezes and drops. What it
+// writes obeys every rule, so that it runs in every program the checker accepts. It draws from a stream of its own, so that
+// the rest of a program is what its seed makes without it.
+//
+// The types are K0, K1 and on, K0 a union. A type's ending value holds no other of a type that could need it again: a union's
+// ending case holds nothing or a number, and a record holds a type directly, or in a cell, only where that type is a union.
+
+enum KnotKind
+	knotRecord
+	knotBareUnion
+	knotScalarUnion
+end 'KnotKind'
+
+enum PartKind
+	partCount
+	partText
+	partDirect
+	partOption
+	partTuple
+	partArray
+	partList
+	partCell
+end 'PartKind'
+
+type KnotPart
+	var kind as PartKind
+	var target as Count
+
+	static function make(kind PartKind, target Count) returns KnotPart
+		return KnotPart{kind: kind, target: target}
+	end 'make'
+end 'KnotPart'
+
+typealias KnotParts = Array with KnotPart
+
+typealias KnotCases = Array with KnotParts
+
+// KnotType is one of the program's types that hold themselves. cases are a union's cases beside its ending one, or the one
+// list of a record's fields.
+type KnotType
+	var kind as KnotKind
+	var cases as KnotCases
+
+	static function make(kind KnotKind, consumes cases KnotCases) returns KnotType
+		return KnotType{kind: kind, cases: cases}
+	end 'make'
+
+	function isUnion() returns bool
+		return kind != KnotKind.knotRecord
+	end 'isUnion'
+end 'KnotType'
+
+typealias KnotTypes = Array with KnotType
+
+// selfTypeName is the name a type's body writes its own type by.
+let selfTypeName = "Self"
+
+// knotSeedOffset keeps the stream of the knots apart from the program's own.
+let knotSeedOffset = 7919 as Count
+
+// knotMainSteps is how many things `knots` does to its values, and more.
+let knotMainSteps = 8 as Count
+
+let knotExtraSteps = 8 as Count
+
+// KnotPlace is one place of a part of a type: the type, the case and the place in it.
+type KnotPlace
+	var part as KnotPart
+	// inUnion is whether the part is a payload, whose tuple holds a value where a record's holds an Option of one.
+	var inUnion as bool
+
+	static function make(consumes part KnotPart, inUnion bool) returns KnotPlace
+		return KnotPlace{part: part, inUnion: inUnion}
+	end 'make'
+end 'KnotPlace'
+
+typealias KnotPlaces = Array with KnotPlace
+
+typealias KnotKeys = table.StringMap with bool
+
+// Knots writes the types that hold themselves of one program.
+type Knots
+	var rng as Rand
+	var types as KnotTypes
+	var out as StringList
+	var indent as Count
+	var labels as Count
+
+	static function new(seed Count) returns Knots
+		let offset = (seed mod maxWord) + knotSeedOffset
+		return Knots{rng: Rand.new(offset), types: KnotTypes.create(0), out: StringList.create(0), indent: 0, labels: 0}
+	end 'new'
+
+	// lines are the declarations of the types, their functions and `knots`.
+	function lines(mutates self) returns StringList
+		self.drawTypes()
+		self.writeDeclarations()
+		for i in 0 upto types.count() 'types'
+			self.writeMake(i)
+			self.writeDigest(i)
+			self.writeChurn(i)
+		end 'types'
+		let held = self.heldPlaces()
+		for i in 0 upto held.count() 'helpers'
+			self.writeHelpers(held.get(i).part.kind, t: held.get(i).part.target, inUnion: held.get(i).inUnion)
+		end 'helpers'
+		self.writeMain()
+		return out.clone()
+	end 'lines'
+
+	function typeAt(at Count) returns borrowed KnotType
+		return try types.get(at) otherwise panic("Knots.types: an index past the end")
+	end 'typeAt'
+
+	// partsOf are the parts of the case c of type i, or a record's fields.
+	function partsOf(i Count, c Count) returns KnotParts
+		let parts = try self.typeAt(i).cases.get(c) otherwise panic("Knots: a case past a type's cases")
+		return parts.clone()
+	end 'partsOf'
+
+	function drawTypes(mutates self)
+		let count = self.rng.atLeast(1, extra: 3)
+		var kinds = Array from [KnotKind.knotBareUnion]
+		if self.rng.chance(40) then kinds = Array from [KnotKind.knotScalarUnion]
+		for _ in 1 upto count 'kinds'
+			let drawn = self.rng.pick(3)
+			var kind = KnotKind.knotBareUnion
+			if drawn == 1 then kind = KnotKind.knotRecord
+			if drawn == 2 then kind = KnotKind.knotScalarUnion
+			kinds.push(kind)
+		end 'kinds'
+		for i in 0 upto count 'types'
+			var cases = KnotCases.create(0)
+			let kind = try kinds.get(i) otherwise panic("Knots: a type past the kinds drawn")
+			let inUnion = kind != KnotKind.knotRecord
+			let caseCount = self.rng.atLeast(1, extra: 2) if inUnion else 1
+			for _ in 0 upto caseCount 'cases'
+				var parts = KnotParts.create(0)
+				let partCount = self.rng.atLeast(1, extra: 3)
+				for _ in 0 upto partCount 'parts'
+					parts.push(self.drawPart(kinds, inUnion: inUnion))
+				end 'parts'
+				cases.push(parts)
+			end 'cases'
+			types.push(KnotType.make(kind, cases: cases))
+		end 'types'
+	end 'drawTypes'
+
+	function drawPart(mutates self, kinds Array with KnotKind, inUnion bool) returns KnotPart
+		let target = self.rng.pick(kinds.count())
+		let ofUnion = (try kinds.get(target) otherwise panic("Knots: a target past the kinds drawn")) != KnotKind.knotRecord
+		let drawn = self.rng.pick(10)
+		let kind = match drawn 'drawn'
+			0 gives PartKind.partCount
+			1 gives PartKind.partText
+			2 to 3 gives PartKind.partDirect
+			4 gives PartKind.partOption
+			5 gives PartKind.partTuple
+			6 gives PartKind.partArray
+			7 to 8 gives PartKind.partList
+			default gives PartKind.partCell
+		end 'drawn'
+		// A record holds a type directly, and a cell holds one, only where its ending value is no other value of the type.
+		if kind == PartKind.partCell and not ofUnion or kind == PartKind.partDirect and not ofUnion and not inUnion then return KnotPart.make(PartKind.partOption, target: target)
+		return KnotPart.make(kind, target: target)
+	end 'drawPart'
+
+	// heldPlaces is each kind of part of each target that a type holds, once, a tuple's for a payload and for a field apart.
+	function heldPlaces(mutates self) returns KnotPlaces
+		var found = KnotPlaces.create(0)
+		var seen = KnotKeys.new()
+		for t in types 'types'
+			for parts in t.cases 'cases'
+				for part in parts 'parts'
+					if part.kind == PartKind.partCount or part.kind == PartKind.partText or part.kind == PartKind.partDirect then continue 'parts'
+					let inUnion = part.kind == PartKind.partTuple and t.isUnion()
+					let key = "{part.kind.ordinal} {part.target} {inUnion}"
+					if seen.has(key) then continue 'parts'
+					seen.insert(key.clone(), value: true)
+					found.push(KnotPlace.make(part.clone(), inUnion: inUnion))
+				end 'parts'
+			end 'cases'
+		end 'types'
+		// A field's tuple and an Option of a cell are made with the helpers of an Option.
+		let count = found.count()
+		for i in 0 upto count 'implied'
+			let part = found.get(i).part.clone()
+			if part.kind != PartKind.partTuple or found.get(i).inUnion then continue 'implied'
+			let key = "{PartKind.partOption.ordinal} {part.target} false"
+			if seen.has(key) then continue 'implied'
+			seen.insert(key.clone(), value: true)
+			found.push(KnotPlace.make(KnotPart.make(PartKind.partOption, target: part.target), inUnion: false))
+		end 'implied'
+		return found
+	end 'heldPlaces'
+
+	function line(mutates self, text String)
+		out.push("{tabs(indent)}{text}")
+	end 'line'
+
+	// open writes the line that begins a block and indents what follows.
+	function open(mutates self, text String)
+		self.line(text)
+		indent = table.successor(indent)
+	end 'open'
+
+	function shut(mutates self, name String)
+		indent = table.predecessor(indent)
+		self.line("{kwEnd} '{name}'")
+	end 'shut'
+
+	function label(mutates self) returns String
+		labels = table.successor(labels)
+		return "k{labels}"
+	end 'label'
+
+	function beginFunction(mutates self, name String, params String, result String)
+		out.push("")
+		let returned = "" if result == "" else " {kwReturns} {result}"
+		self.open("{kwFunction} {name}({params}){returned}")
+	end 'beginFunction'
+
+	// typeText is the type of a part as a declaration writes it.
+	function typeText(part KnotPart, inUnion bool) returns String
+		let t = "K{part.target}"
+		return match part.kind 'kind'
+			partCount gives "KHash"
+			partText gives "String"
+			partDirect gives t
+			partOption gives "KOpt{part.target}"
+			partTuple gives "KPair{part.target}" if inUnion else "KMaybe{part.target}"
+			partArray gives "KArr{part.target}"
+			partList gives "KList{part.target}"
+			partCell gives "KCell{part.target}"
+		end 'kind'
+	end 'typeText'
+
+	// owned is a parameter of the type of a part that takes its value over.
+	function ownedParam(name String, part KnotPart, inUnion bool) returns String
+		let convention = "" if part.kind == PartKind.partCount else "{kwConsumes} "
+		return "{convention}{name} {self.typeText(part, inUnion: inUnion)}"
+	end 'ownedParam'
+
+	function writeDeclarations(mutates self)
+		out.push("")
+		self.line("{kwTypealias} KHash = int(0 {kwTo} 1000002)")
+		self.line("{kwTypealias} KDepth = int(0 {kwTo} 8)")
+		for i in 0 upto types.count() 'aliases'
+			self.line("{kwTypealias} KOpt{i} = Option {kwWith} K{i}")
+			self.line("{kwTypealias} KArr{i} = Array {kwWith} K{i}")
+			self.line("{kwTypealias} KPair{i} = (KHash, K{i})")
+			self.line("{kwTypealias} KMaybe{i} = (KHash, Option {kwWith} K{i})")
+			self.line("{kwTypealias} KList{i} = KList {kwWith} K{i}")
+			self.line("{kwTypealias} KCell{i} = KCell {kwWith} K{i}")
+			self.line("{kwTypealias} KNext{i} = Option {kwWith} KCell{i}")
+		end 'aliases'
+		out.push("")
+		self.open("{kwUnion} KList {kwUses} T")
+		self.line("done")
+		self.line("more(head T, tail KList {kwWith} T)")
+		self.shut("KList")
+		out.push("")
+		self.open("{kwType} KCell {kwUses} T")
+		self.line("{kwExport} {kwVar} item {kwAs} T")
+		self.line("{kwExport} {kwVar} next {kwAs} Option {kwWith} (KCell {kwWith} T)")
+		self.open("{kwStatic} {kwFunction} of({kwConsumes} item T, {kwConsumes} next Option {kwWith} (KCell {kwWith} T)) {kwReturns} {selfTypeName}")
+		self.line("{kwReturn} {selfTypeName}{braced("item: item, next: next")}")
+		self.shut("of")
+		self.shut("KCell")
+		for i in 0 upto types.count() 'types'
+			out.push("")
+			self.writeType(i)
+		end 'types'
+		out.push("")
+		self.beginFunction("kmix", params: "a KHash, b KHash", result: "KHash")
+		self.line("{kwReturn} ((a * 31 + b) mod 1000003) {kwAs} KHash")
+		self.shut("kmix")
+	end 'writeDeclarations'
+
+	function writeType(mutates self, i Count)
+		if self.typeAt(i).isUnion() 'union'
+			self.writeUnion(i)
+			return
+		end 'union'
+		self.writeRecord(i)
+	end 'writeType'
+
+	function writeUnion(mutates self, i Count)
+		self.open("{kwUnion} K{i}")
+		self.line("stop" if self.typeAt(i).kind == KnotKind.knotBareUnion else "tip(v KHash)")
+		for c in 0 upto self.typeAt(i).cases.count() 'cases'
+			var payloads = StringList.create(0)
+			let parts = self.partsOf(i, c: c)
+			for p in 0 upto parts.count() 'parts'
+				payloads.push("p{p} {self.typeText(parts.get(p), inUnion: true)}")
+			end 'parts'
+			self.line("c{c}({payloads.joined(separator: ", ")})")
+		end 'cases'
+		self.shut("K{i}")
+	end 'writeUnion'
+
+	function writeRecord(mutates self, i Count)
+		self.open("{kwType} K{i}")
+		let fields = self.partsOf(i, c: 0)
+		var params = StringList.create(0)
+		var inits = StringList.create(0)
+		for f in 0 upto fields.count() 'fields'
+			self.line("{kwExport} {kwVar} f{f} {kwAs} {self.typeText(fields.get(f), inUnion: false)}")
+			params.push(self.ownedParam("f{f}", part: fields.get(f), inUnion: false))
+			inits.push("f{f}: f{f}")
+		end 'fields'
+		self.open("{kwStatic} {kwFunction} of({params.joined(separator: ", ")}) {kwReturns} {selfTypeName}")
+		self.line("{kwReturn} {selfTypeName}{braced(inits.joined(separator: ", "))}")
+		self.shut("of")
+		self.shut("K{i}")
+	end 'writeRecord'
+
+	// made is a new value of the part, at the depth and from the number that the program writes.
+	function made(part KnotPart, inUnion bool, depth String, seed String) returns String
+		let j = part.target
+		return match part.kind 'kind'
+			partCount gives seed.clone()
+			partText gives "\"t{braced(seed)}-held-past-its-two-words\""
+			partDirect gives "kmake{j}({depth}, s: {seed})"
+			partOption gives "kmakeOpt{j}({depth}, s: {seed})"
+			partTuple gives "({seed}, kmake{j}({depth}, s: {seed}))" if inUnion else "({seed}, kmakeOpt{j}({depth}, s: {seed}))"
+			partArray gives "kmakeArr{j}({depth}, s: {seed})"
+			partList gives "kmakeList{j}({depth}, s: {seed})"
+			partCell gives "kmakeCell{j}({depth}, s: {seed})"
+		end 'kind'
+	end 'made'
+
+	// ending is the value of a field of a record that ends it.
+	function ending(part KnotPart) returns String
+		let j = part.target
+		return match part.kind 'kind'
+			partCount gives "s"
+			partText gives "\"t{braced("s")}\""
+			partDirect gives "kmake{j}(0, s: s)"
+			partOption gives "Option.none"
+			partTuple gives "(s, Option.none {kwAs} KOpt{j})"
+			partArray gives "KArr{j}.create(0)"
+			partList gives "KList{j}.done"
+			partCell gives "kmakeCell{j}(0, s: s)"
+		end 'kind'
+	end 'ending'
+
+	// construction is a value of the case of type i, its parts each as values gives them, or of the record.
+	function construction(i Count, c Count, values StringList) returns String
+		var args = StringList.create(0)
+		let inUnion = self.typeAt(i).isUnion()
+		for (at, value) in values.enumerated() 'values'
+			var name = "f{at}"
+			if inUnion then name = "p{at}"
+			args.push(value.clone() if at == 0 else "{name}: {value}")
+		end 'values'
+		if inUnion then return "K{i}.c{c}({args.joined(separator: ", ")})"
+		return "K{i}.of({args.joined(separator: ", ")})"
+	end 'construction'
+
+	function freshValues(i Count, c Count, depth String) returns StringList
+		var values = StringList.create(0)
+		let parts = self.partsOf(i, c: c)
+		for p in 0 upto parts.count() 'parts'
+			values.push(self.made(parts.get(p), inUnion: self.typeAt(i).isUnion(), depth: depth, seed: "kmix(s, b: {p + 1})"))
+		end 'parts'
+		return values
+	end 'freshValues'
+
+	function writeMake(mutates self, i Count)
+		self.beginFunction("kmake{i}", params: "d KDepth, s KHash", result: "K{i}")
+		if self.typeAt(i).isUnion() 'union'
+			var ended = "K{i}.stop"
+			if self.typeAt(i).kind == KnotKind.knotScalarUnion then ended = "K{i}.tip(s)"
+			self.line("{kwIf} d == 0 {kwOr} s mod 5 == 0 {kwThen} {kwReturn} {ended}")
+			let cases = self.typeAt(i).cases.count()
+			for c in 0 upto table.predecessor(cases) 'cases'
+				self.line("{kwIf} s mod {cases} == {c} {kwThen} {kwReturn} {self.construction(i, c: c, values: self.freshValues(i, c: c, depth: "d - 1"))}")
+			end 'cases'
+			let last = table.predecessor(cases)
+			self.line("{kwReturn} {self.construction(i, c: last, values: self.freshValues(i, c: last, depth: "d - 1"))}")
+		end 'union' else 'record'
+			var ends = StringList.create(0)
+			for part in self.partsOf(i, c: 0) 'fields'
+				ends.push(self.ending(part))
+			end 'fields'
+			self.line("{kwIf} d == 0 {kwThen} {kwReturn} {self.construction(i, c: 0, values: ends)}")
+			self.line("{kwReturn} {self.construction(i, c: 0, values: self.freshValues(i, c: 0, depth: "d - 1"))}")
+		end 'record'
+		self.shut("kmake{i}")
+	end 'writeMake'
+
+	// digested is the number that the value of the part, which the program reads as e, gives.
+	function digested(part KnotPart, inUnion bool, e String) returns String
+		let j = part.target
+		return match part.kind 'kind'
+			partCount gives e.clone()
+			partText gives "({e}.count() mod 1000003) {kwAs} KHash"
+			partDirect gives "kdig{j}({e})"
+			partOption gives "kdigOpt{j}({e})"
+			partTuple gives "kmix({e}.0, b: kdig{j}({e}.1))" if inUnion else "kmix({e}.0, b: kdigOpt{j}({e}.1))"
+			partArray gives "kdigArr{j}({e})"
+			partList gives "kdigList{j}({e})"
+			partCell gives "kdigCell{j}({e})"
+		end 'kind'
+	end 'digested'
+
+	// payloadNames are the names a match of the case c of type i binds its payloads to.
+	function payloadNames(i Count, c Count) returns StringList
+		var names = StringList.create(0)
+		for p in 0 upto self.partsOf(i, c: c).count() 'parts'
+			names.push("p{p}")
+		end 'parts'
+		return names
+	end 'payloadNames'
+
+	function writeDigest(mutates self, i Count)
+		if not self.typeAt(i).isUnion() 'record'
+			self.beginFunction("kdig{i}", params: "x K{i}", result: "KHash")
+			self.line("{kwVar} n = 7 {kwAs} KHash")
+			let fields = self.partsOf(i, c: 0)
+			for f in 0 upto fields.count() 'fields'
+				self.line("n = kmix(n, b: {self.digested(fields.get(f), inUnion: false, e: "x.f{f}")})")
+			end 'fields'
+			self.line("{kwReturn} n")
+			self.shut("kdig{i}")
+			return
+		end 'record'
+		var arms = StringList.create(0)
+		arms.push("stop {kwGives} 1 {kwAs} KHash" if self.typeAt(i).kind == KnotKind.knotBareUnion else "tip(v) {kwGives} v")
+		for c in 0 upto self.typeAt(i).cases.count() 'cases'
+			var sum = "{c + 2} {kwAs} KHash"
+			let parts = self.partsOf(i, c: c)
+			for p in 0 upto parts.count() 'parts'
+				sum = "kmix({sum}, b: {self.digested(parts.get(p), inUnion: true, e: "p{p}")})"
+			end 'parts'
+			arms.push("c{c}({self.payloadNames(i, c: c).joined(separator: ", ")}) {kwGives} {sum}")
+		end 'cases'
+		self.writeReader("kdig{i}", read: "K{i}", arms: arms)
+	end 'writeDigest'
+
+	// churned is what takes the part's value, which the program reads as e, over and gives one in its place.
+	function churned(part KnotPart, inUnion bool, e String) returns String
+		let j = part.target
+		return match part.kind 'kind'
+			partCount gives "kmix({e}, b: s)"
+			partText gives "\"{braced(e)}!\""
+			partDirect gives "kchurn{j}({e}, s: s)"
+			partOption gives "kchurnOpt{j}({e}, s: s)"
+			partTuple gives "kchurnPair{j}({e}, s: s)" if inUnion else "kchurnMaybe{j}({e}, s: s)"
+			partArray gives "kchurnArr{j}({e}, s: s)"
+			partList gives "kchurnList{j}({e}, s: s)"
+			partCell gives "kchurnCell{j}({e}, s: s)"
+		end 'kind'
+	end 'churned'
+
+	// writeChurn writes `kchurn{i}`, which takes a value over and gives another made of its parts: a union's by a function of
+	// each case's parts, a record's by changing the parts where they lie (`kpoke{i}`).
+	function writeChurn(mutates self, i Count)
+		if not self.typeAt(i).isUnion() 'record'
+			self.writePoke(i)
+			self.beginFunction("kchurn{i}", params: "{kwConsumes} x K{i}, s KHash", result: "K{i}")
+			self.line("{kwVar} r = x")
+			self.line("kpoke{i}(r, s: s)")
+			self.line("{kwIf} s mod 7 == 3 {kwThen} {kwReturn} kmake{i}(1, s: s)")
+			self.line("{kwReturn} r")
+			self.shut("kchurn{i}")
+			return
+		end 'record'
+		var arms = StringList.create(0)
+		arms.push("stop {kwThen} {kwReturn} kmake{i}(2, s: s)" if self.typeAt(i).kind == KnotKind.knotBareUnion else "tip(v) {kwThen} {kwReturn} kmake{i}(2, s: v)")
+		for c in 0 upto self.typeAt(i).cases.count() 'cases'
+			let names = self.payloadNames(i, c: c)
+			var args = StringList.create(0)
+			for (p, name) in names.enumerated() 'parts'
+				args.push(name.clone() if p == 0 else "{name}: {name}")
+			end 'parts'
+			arms.push("c{c}({names.joined(separator: ", ")}) {kwThen} {kwReturn} karm{i}x{c}({args.joined(separator: ", ")}, s: s)")
+		end 'cases'
+		self.writeTaker("kchurn{i}", taken: "K{i}", arms: arms)
+		for c in 0 upto self.typeAt(i).cases.count() 'arms'
+			self.writeArm(i, c: c)
+		end 'arms'
+	end 'writeChurn'
+
+	// writeArm writes what a case's parts become: one of them of the union's own type, the rest dropped; a new value; or the
+	// case again, of parts taken over, two of one type swapped.
+	function writeArm(mutates self, i Count, c Count)
+		let parts = self.partsOf(i, c: c)
+		var params = StringList.create(0)
+		for p in 0 upto parts.count() 'parts'
+			params.push(self.ownedParam("p{p}", part: parts.get(p), inUnion: true))
+		end 'parts'
+		params.push("s KHash")
+		self.beginFunction("karm{i}x{c}", params: params.joined(separator: ", "), result: "K{i}")
+		var order = table.placesUpTo(parts.count())
+		var hoisted = parts.count()
+		for p in 0 upto parts.count() 'alike'
+			if parts.get(p).kind == PartKind.partDirect and parts.get(p).target == i then hoisted = p
+			for q in 0 upto p 'earlier'
+				if parts.get(p).kind == parts.get(q).kind and parts.get(p).target == parts.get(q).target and self.rng.chance(60) then order.swap(p, j: q)
+			end 'earlier'
+		end 'alike'
+		if hoisted < parts.count() and self.rng.chance(70) then self.line("{kwIf} s mod 3 == 1 {kwThen} {kwReturn} p{hoisted}")
+		if self.rng.chance(40) then self.line("{kwIf} s mod 5 == 2 {kwThen} {kwReturn} kmake{i}(1, s: s)")
+		var values = StringList.create(0)
+		for p in 0 upto parts.count() 'values'
+			let from = try order.get(p) otherwise panic("fuzz: an order shorter than its parts")
+			var value = "p{from}"
+			if self.rng.chance(65) then value = self.churned(parts.get(p), inUnion: true, e: value)
+			values.push(value.clone())
+		end 'values'
+		self.line("{kwReturn} {self.construction(i, c: c, values: values)}")
+		self.shut("karm{i}x{c}")
+	end 'writeArm'
+
+	// writePoke writes `kpoke{i}`, which changes each field of a record where it lies: drops it for a new value, takes it out
+	// and puts back what it becomes, or changes a copy.
+	function writePoke(mutates self, i Count)
+		self.beginFunction("kpoke{i}", params: "{kwMutates} x K{i}, s KHash", result: "")
+		let fields = self.partsOf(i, c: 0)
+		for f in 0 upto fields.count() 'fields'
+			let part = fields.get(f).clone()
+			let place = "x.f{f}"
+			let j = part.target
+			let takes = self.rng.chance(60)
+			match part.kind 'kind'
+				partCount then self.line("{place} = kmix({place}, b: s)")
+				partText then self.line("{place} = \"{braced(place)}.\"")
+				partDirect then self.writeRefill(place, f: f, takes: takes, placeholder: "kmake{j}(1, s: s)", churned: "kchurn{j}", copied: "{place}.clone()")
+				partOption then self.writeRefill(place, f: f, takes: takes, placeholder: "Option.none {kwAs} KOpt{j}", churned: "kchurnOpt{j}", copied: "{place}.clone()")
+				partTuple then self.writeRefill(place, f: f, takes: takes, placeholder: "(s, Option.none {kwAs} KOpt{j})", churned: "kchurnMaybe{j}", copied: "{place}.clone()")
+				partArray then self.writeRefill(place, f: f, takes: takes, placeholder: "KArr{j}.create(0)", churned: "kchurnArr{j}", copied: "{place}.clone()")
+				partList then self.writeRefill(place, f: f, takes: takes, placeholder: "KList{j}.done", churned: "kchurnList{j}", copied: "{place}.clone()")
+				partCell then self.writeRefill(place, f: f, takes: takes, placeholder: "kmakeCell{j}(1, s: s)", churned: "kchurnCell{j}", copied: "{place}.clone()")
+			end 'kind'
+		end 'fields'
+		self.shut("kpoke{i}")
+	end 'writePoke'
+
+	// writeRefill writes what replaces the value of place with what churned makes of it: of the value taken out, placeholder
+	// standing in its place meanwhile, or of a copy, so that the old value is dropped by the assignment.
+	function writeRefill(mutates self, place String, f Count, takes bool, placeholder String, churned String, copied String)
+		if not takes 'copy'
+			self.line("{place} = {churned}({copied}, s: s)")
+			return
+		end 'copy'
+		self.line("{kwLet} was{f} = exchange({place}, value: {placeholder})")
+		self.line("{place} = {churned}(was{f}, s: s)")
+	end 'writeRefill'
+
+	// writeHelpers writes the functions that make, read and take over the parts of the kind of the type t.
+	function writeHelpers(mutates self, kind PartKind, t Count, inUnion bool)
+		match kind 'kind'
+			partOption then self.writeOptionHelpers(t)
+			partTuple then self.writePairHelpers(t, inUnion: inUnion)
+			partArray then self.writeArrayHelpers(t)
+			partList then self.writeListHelpers(t)
+			partCell then self.writeCellHelpers(t)
+			partCount or
+			partText or
+			partDirect then panic("fuzz: a part of kind {kind.ordinal} has no helper")
+		end 'kind'
+	end 'writeHelpers'
+
+	// writeReader writes a function that gives the number of a value of the type read by the arms of a match of it.
+	function writeReader(mutates self, name String, read String, arms StringList)
+		self.beginFunction(name, params: "x {read}", result: "KHash")
+		self.writeMatch("{kwReturn} {kwMatch} x", arms: arms)
+		self.shut(name)
+	end 'writeReader'
+
+	// writeTaker writes a function that takes a value of the type taken over by the arms of a match of it.
+	function writeTaker(mutates self, name String, taken String, arms StringList)
+		self.beginFunction(name, params: "{kwConsumes} x {taken}, s KHash", result: taken)
+		self.writeMatch("{kwMatch} {kwConsumes} x", arms: arms)
+		self.shut(name)
+	end 'writeTaker'
+
+	function writeMatch(mutates self, head String, arms StringList)
+		let matched = self.label()
+		self.open("{head} '{matched}'")
+		for arm in arms 'arms'
+			self.line(arm.clone())
+		end 'arms'
+		self.shut(matched)
+	end 'writeMatch'
+
+	function writeOptionHelpers(mutates self, t Count)
+		self.beginFunction("kmakeOpt{t}", params: "d KDepth, s KHash", result: "KOpt{t}")
+		self.line("{kwIf} d == 0 {kwOr} s mod 4 == 0 {kwThen} {kwReturn} Option.none")
+		self.line("{kwReturn} Option.some(kmake{t}(d, s: s))")
+		self.shut("kmakeOpt{t}")
+		self.writeReader("kdigOpt{t}", read: "KOpt{t}", arms: ["some(v) {kwGives} kdig{t}(v)", "none {kwGives} 2 {kwAs} KHash"])
+		self.writeTaker("kchurnOpt{t}", taken: "KOpt{t}", arms: ["some(v) {kwThen} {kwReturn} Option.some(kchurn{t}(v, s: s))", "none {kwThen} {kwReturn} kmakeOpt{t}(1, s: s)"])
+	end 'writeOptionHelpers'
+
+	function writePairHelpers(mutates self, t Count, inUnion bool)
+		var name = "kchurnMaybe{t}"
+		var type_ = "KMaybe{t}"
+		var second = "kchurnOpt{t}"
+		if inUnion 'payload'
+			name = "kchurnPair{t}"
+			type_ = "KPair{t}"
+			second = "kchurn{t}"
+		end 'payload'
+		self.beginFunction(name, params: "{kwConsumes} x {type_}, s KHash", result: type_)
+		self.line("{kwLet} (n, v) = x")
+		self.line("{kwReturn} (kmix(n, b: s), {second}(v, s: s))")
+		self.shut(name)
+	end 'writePairHelpers'
+
+	function writeArrayHelpers(mutates self, t Count)
+		self.beginFunction("kmakeArr{t}", params: "d KDepth, s KHash", result: "KArr{t}")
+		self.line("{kwVar} out = KArr{t}.create(0)")
+		self.line("{kwIf} d == 0 {kwThen} {kwReturn} out")
+		self.line("{kwIf} s mod 3 > 0 {kwThen} out.push(kmake{t}(d, s: s))")
+		self.line("{kwIf} s mod 3 > 1 {kwThen} out.push(kmake{t}(d, s: kmix(s, b: 6)))")
+		self.line("{kwReturn} out")
+		self.shut("kmakeArr{t}")
+		self.beginFunction("kdigArr{t}", params: "x KArr{t}", result: "KHash")
+		self.line("{kwVar} n = 3 {kwAs} KHash")
+		let walk = self.label()
+		self.open("{kwFor} v {kwIn} x '{walk}'")
+		self.line("n = kmix(n, b: kdig{t}(v))")
+		self.shut(walk)
+		self.line("{kwReturn} n")
+		self.shut("kdigArr{t}")
+		self.beginFunction("kchurnArr{t}", params: "{kwConsumes} x KArr{t}, s KHash", result: "KArr{t}")
+		self.line("{kwVar} r = x")
+		let empty = self.label()
+		self.open("{kwIf} r.count() == 0 '{empty}'")
+		self.line("r.push(kmake{t}(1, s: s))")
+		self.line("{kwReturn} r")
+		self.shut(empty)
+		self.line("{kwLet} last = {kwTry} r.pop() {kwOtherwise} panic(\"an array with elements gives none\")")
+		self.line("{kwLet} done = kchurn{t}(last, s: s)")
+		let front = self.label()
+		self.open("{kwIf} s mod 2 == 0 '{front}'")
+		self.line("{kwVar} q = KArr{t}.create(0)")
+		self.line("q.push(done)")
+		self.line("q.append(r)")
+		self.line("{kwReturn} q")
+		self.shut(front)
+		self.line("r.push(done)")
+		self.line("{kwReturn} r")
+		self.shut("kchurnArr{t}")
+	end 'writeArrayHelpers'
+
+	function writeListHelpers(mutates self, t Count)
+		self.beginFunction("kmakeList{t}", params: "d KDepth, s KHash", result: "KList{t}")
+		self.line("{kwIf} d == 0 {kwOr} s mod 3 == 0 {kwThen} {kwReturn} KList{t}.done")
+		self.line("{kwReturn} KList{t}.more(kmake{t}(d - 1, s: s), tail: kmakeList{t}(d - 1, s: kmix(s, b: 8)))")
+		self.shut("kmakeList{t}")
+		self.writeReader("kdigList{t}", read: "KList{t}", arms: ["done {kwGives} 4 {kwAs} KHash", "more(head, tail) {kwGives} kmix(kdig{t}(head), b: kdigList{t}(tail))"])
+		self.writeTaker("kchurnList{t}", taken: "KList{t}", arms: ["done {kwThen} {kwReturn} kmakeList{t}(2, s: s)", "more(head, tail) {kwThen} {kwReturn} KList{t}.more(kchurn{t}(head, s: s), tail: tail)"])
+	end 'writeListHelpers'
+
+	function writeCellHelpers(mutates self, t Count)
+		self.beginFunction("kmakeCell{t}", params: "d KDepth, s KHash", result: "KCell{t}")
+		self.line("{kwIf} d == 0 {kwThen} {kwReturn} KCell{t}.of(kmake{t}(0, s: s), next: Option.none)")
+		self.line("{kwReturn} KCell{t}.of(kmake{t}(d - 1, s: s), next: kmakeNext{t}(d - 1, s: kmix(s, b: 5)))")
+		self.shut("kmakeCell{t}")
+		self.beginFunction("kmakeNext{t}", params: "d KDepth, s KHash", result: "KNext{t}")
+		self.line("{kwIf} d == 0 {kwOr} s mod 3 == 0 {kwThen} {kwReturn} Option.none")
+		self.line("{kwReturn} Option.some(kmakeCell{t}(d, s: s))")
+		self.shut("kmakeNext{t}")
+		self.writeReader("kdigNext{t}", read: "KNext{t}", arms: ["some(v) {kwGives} kdigCell{t}(v)", "none {kwGives} 5 {kwAs} KHash"])
+		self.beginFunction("kdigCell{t}", params: "x KCell{t}", result: "KHash")
+		self.line("{kwReturn} kmix(kdig{t}(x.item), b: kdigNext{t}(x.next))")
+		self.shut("kdigCell{t}")
+		self.beginFunction("kchurnCell{t}", params: "{kwConsumes} x KCell{t}, s KHash", result: "KCell{t}")
+		self.line("{kwVar} r = x")
+		self.line("{kwLet} was = exchange(r.next, value: Option.none {kwAs} KNext{t})")
+		self.line("{kwIf} s mod 2 == 0 {kwThen} {kwReturn} KCell{t}.of(kmake{t}(1, s: s), next: was)")
+		self.line("r.next = was")
+		self.line("r.item = kchurn{t}(r.item.clone(), s: s)")
+		self.line("{kwReturn} r")
+		self.shut("kchurnCell{t}")
+	end 'writeCellHelpers'
+
+	// writeMain writes `knots`: a value and a second one of each type, and things done to them, each value's digest printed
+	// after.
+	function writeMain(mutates self)
+		self.beginFunction("knots", params: "", result: "")
+		for i in 0 upto types.count() 'values'
+			self.line("{kwVar} a{i} = kmake{i}(3, s: {self.rng.pick(1000)})")
+			self.line("{kwVar} b{i} = kmake{i}(2, s: {self.rng.pick(1000)})")
+			self.line("{kwVar} kept{i} = KArr{i}.create(0)")
+			self.line(printed("kdig{i}(a{i})"))
+		end 'values'
+		let steps = self.rng.atLeast(knotMainSteps, extra: knotExtraSteps)
+		for _ in 0 upto steps 'steps'
+			self.writeStep()
+		end 'steps'
+		for i in 0 upto types.count() 'last'
+			self.line(printed("kdig{i}(a{i})"))
+			self.line(printed("kdig{i}(b{i})"))
+			self.line(printed("kept{i}.count()"))
+		end 'last'
+		self.shut("knots")
+	end 'writeMain'
+
+	function writeStep(mutates self)
+		let i = self.rng.pick(types.count())
+		let s = self.rng.pick(1000)
+		let a = "a{i}"
+		let step = self.rng.pick(9)
+		if step == 0 then self.line("{a} = kchurn{i}({a}, s: {s})")
+		if step == 1 'copy'
+			let copy = self.label()
+			self.line("{kwLet} {copy} = {a}.clone()")
+			self.line("{a} = kchurn{i}({a}, s: {s})")
+			self.line(printed("kdig{i}({copy})"))
+		end 'copy'
+		if step == 2 'take'
+			let was = self.label()
+			self.line("{kwLet} {was} = exchange({a}, value: kmake{i}(2, s: {s}))")
+			self.line(printed("kdig{i}({was})"))
+		end 'take'
+		if step == 3 then self.line("kept{i}.push({a}.clone())")
+		if step == 4 'back'
+			let found = self.label()
+			self.open("{kwIf} kept{i}.count() > 0 '{found}'")
+			self.line("{a} = {kwTry} kept{i}.pop() {kwOtherwise} panic(\"a kept value is gone\")")
+			self.shut(found)
+		end 'back'
+		if step == 5 then self.line("{a} = kchurn{i}(b{i}.clone(), s: {s})")
+		if step == 6 'frozen'
+			let shared = self.label()
+			self.line("{kwLet} {shared} = freeze({a}.clone())")
+			self.line(printed("kdig{i}({shared})"))
+		end 'frozen'
+		if step == 7 'swap'
+			let spare = self.label()
+			self.line("{kwLet} {spare} = {a}")
+			self.line("{a} = b{i}")
+			self.line("b{i} = {spare}")
+		end 'swap'
+		if step == 8 then self.line("{a} = kchurn{i}({a}.clone(), s: {s})" if self.typeAt(i).isUnion() else "kpoke{i}({a}, s: {s})")
+		self.line(printed("kdig{i}({a})"))
+	end 'writeStep'
+end 'Knots'

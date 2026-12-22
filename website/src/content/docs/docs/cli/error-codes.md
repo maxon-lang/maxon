@@ -1676,11 +1676,11 @@ The compiler reports it as:
 
 ### E4014 — `irTypeCycle`
 
-A type contains itself, directly or through other types. Hold it through a container, as in `Array with Node`, or an interface value.
+No value of a type can exist: making one needs another of it first, directly or through other types. Hold it in a union that has a case without it, as `Option` does, or in an `Array`.
 
 The compiler reports it as:
 
-- `type '{name}' contains a reference cycle (via {path}); hold it through a container, as in 'Array with {name}', or an interface value`
+- `no value of '{name}' can exist: making one needs another first (via {path}); hold it in a union that has a case without it, or in an Array`
 
 ## Back end (E5xxx)
 

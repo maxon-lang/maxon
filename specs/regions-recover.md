@@ -18,8 +18,8 @@ ends, and a plain payload moves into a field of a local or of a service, or into
 
 A part moved out of a record (`h.k = t.b`) leaves the record without it, so the record cannot be sent in a message, passed
 to a function that sends it, given to `spawn` or returned as a reply (E3102). A record whose parts all stay in it crosses
-whole, and so does a value whose type holds itself through an array. A type that holds itself through a union payload is
-refused at its declaration (E4014), whichever of the two types comes first.
+whole, and so does a value whose type holds itself through an array or through a union payload, whichever of the two types
+comes first.
 
 A callee that is only lent a value cannot keep it, or a part of it, in what it returns (E3900): it takes the value
 `consumes`, which moves it from the caller. A callee that only lends leaves the value the caller's to write.
@@ -1139,8 +1139,8 @@ end 'main'
 error E3102: <fragment>:51:10: 't' lost 't.b', which was moved into field 'keep' at line 50, so it cannot be used as a whole; use its other fields, or assign 't.b' again first
 ```
 
-<!-- test: a-type-that-holds-itself-through-a-union-payload-is-refused -->
-`U` holds a `Link`, whose `next` payload holds a `U`, so `U` contains itself through a union payload and is refused at its declaration, whatever the services around it do.
+<!-- test: a-value-whose-type-holds-itself-through-a-union-payload-is-sent-whole -->
+`U` holds a `Link`, whose `next` payload holds a `U`, and whose `stop` case holds none, so a `U` can be made. `relay` sends the whole `U` to the service.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -1182,12 +1182,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E4014: <fragment>:4:6: type 'U' contains a reference cycle (via U → link: Link → next.u: U); hold it through a container, as in 'Array with U', or an interface value
+```exitcode
+0
 ```
 
-<!-- test: a-type-that-holds-itself-through-a-union-payload-is-refused-whichever-is-declared-first -->
-The same cycle with `Link` declared first: it is refused the same way, at `Link`, whichever of the two types comes first.
+<!-- test: a-value-whose-type-holds-itself-through-a-union-payload-is-sent-whole-whichever-is-declared-first -->
+The same two types with `Link` declared first.
 ```maxon
 typealias Num = int(i64.min to i64.max)
 
@@ -1229,8 +1229,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E4014: <fragment>:4:7: type 'Link' contains a reference cycle (via Link → next.u: U → link: Link); hold it through a container, as in 'Array with Link', or an interface value
+```exitcode
+0
 ```
 
 <!-- test: a-value-whose-type-holds-itself-through-an-array-is-sent-whole -->

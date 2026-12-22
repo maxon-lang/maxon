@@ -508,7 +508,8 @@ A case with a payload is constructed like a call — first argument positional, 
 payload fields: `Outcome.failure(404, message: "not found")`. A case without a payload is written like an
 enum case: `Outcome.pending`.
 
-Payloads may be integers, floats, booleans, strings, records, other unions and collections. An integer
+Payloads may be integers, floats, booleans, strings, records, unions and collections, the union itself among them
+where another case holds none of it ([Recursive Types](/docs/language/composite-types/#recursive-types)). An integer
 literal passed for a `float` payload widens to the float: `Reading.celsius(21)` carries `21.0`.
 
 ### Payload Declarations

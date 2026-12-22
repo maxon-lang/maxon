@@ -1,0 +1,296 @@
+// Whether a value of a type can exist: the least fixed point, over a type and every type it is made of, of "a record needs a
+// value of every field, a union one of every payload of some case". A type that only needs values of its own kind to be made
+// has none. What may be empty or is taken as given (a collection, a handle, a promise, a function or interface value, a type
+// parameter) has one without asking what it holds, so the walk goes into no such type and ends where types grow by a promise
+// (TypeEntry.nestsByPromise).
+//
+// An instance of a generic record or union holds values as far as its declaration and which of its type arguments have one
+// say, so each declaration is solved once for each such choice of arguments, and no instance is made: the walk asks only for
+// what its declarations write.
+
+typealias GateList = Array with Count
+
+// GenericUse is an instance of a generic record or union whose type arguments are still being solved: arguments has a '+' for
+// each that has a value.
+type GenericUse
+	export var origin as TypeID
+	export var arguments as String
+
+	static function make(origin TypeID, consumes arguments String) returns Self
+		return Self{origin: origin, arguments: arguments}
+	end 'make'
+end 'GenericUse'
+
+typealias GenericUses = Array with GenericUse
+
+// Unsolved is a record or union of one choice of arguments, whose gate is made and whose members are not yet read.
+type Unsolved
+	export var gate as Count
+	export var origin as TypeID
+	export var arguments as String
+
+	static function make(gate Count, origin TypeID, consumes arguments String) returns Self
+		return Self{gate: gate, origin: origin, arguments: arguments}
+	end 'make'
+end 'Unsolved'
+
+typealias UnsolvedTypes = Array with Unsolved
+
+let givenArgument = "+"
+
+let missingArgument = "-"
+
+let givenByte = 43 as Byte
+
+// The first two gates: one that has fired and one that never does.
+let trueGate = 0 as Count
+
+let falseGate = 1 as Count
+
+// Existence is the gates of one module's check, solved as they are asked of, each once. A gate fires when as many of its
+// inputs have fired as it needs: all of them for the fields of a record or the payloads of a case, one for the cases of a
+// union. A gate's value is whether it fired, so what never fires, as a type that needs itself does not, has no value.
+export type Existence
+	// needs is, by gate, the inputs still to fire before it does.
+	var needs as GateList
+	// The edges out of a gate, a list threaded by edgeNext from firstEdge: 0 ends it, and an edge is its place + 1. edgeArg is
+	// 0 for an input of the gate edgeTo, and the place + 1 of a type argument of the generic use that edgeTo is.
+	var firstEdge as GateList
+	var edgeTo as GateList
+	var edgeArg as GateList
+	var edgeNext as GateList
+	// fired are the gates that fired and have not yet told those that wait on them.
+	var fired as GateList
+	var unsolved as UnsolvedTypes
+	// solved is the gate of each record or union by its origin and arguments; useAt is, by gate, the place in pending of the
+	// generic use it is.
+	var solved as table.StringMap with Count
+	var useAt as table.IntMap with Count
+	var pending as GenericUses
+	// asked is the gate of each type asked of on its own.
+	var asked as table.IntMap with Count
+
+	export static function new() returns Existence
+		var existence = Existence{needs: GateList.create(0), firstEdge: GateList.create(0), edgeTo: GateList.create(0), edgeArg: GateList.create(0), edgeNext: GateList.create(0), fired: GateList.create(0), unsolved: UnsolvedTypes.create(0), solved: table.StringMap.new(), useAt: table.IntMap.new(), pending: GenericUses.create(0), asked: table.IntMap.new()}
+		_ = existence.gate(0)
+		_ = existence.gate(1)
+		return existence
+	end 'new'
+
+	// hasValue is whether a value of the type t can exist, its type parameters having values. Every record and union that it
+	// reaches has its members, and each type the compiler makes its cases.
+	export function hasValue(mutates self, tt TypeSlot, reads TypeTable, sideTable TypeID, t TypeID) returns bool
+		var slot as Count
+		if asked.find(t as Count, slot: slot) then return self.isFired(asked.valueAt(slot))
+		let none = TypeIDList.create(0)
+		let gate = self.gateOf(tt, reads: reads, sideTable: sideTable, t: t, params: none, arguments: "")
+		self.solve(tt, reads: reads, sideTable: sideTable)
+		asked.insert(t as Count, value: gate)
+		return self.isFired(gate)
+	end 'hasValue'
+
+	function gate(mutates self, need Count) returns Count
+		let made = needs.count()
+		needs.push(need)
+		firstEdge.push(0)
+		if need == 0 then fired.push(made)
+		return made
+	end 'gate'
+
+	function isFired(gate Count) returns bool
+		return table.itemAt(needs, at: gate) == 0
+	end 'isFired'
+
+	function connect(mutates self, from Count, to Count, arg Count)
+		if self.isFired(from) 'fired'
+			self.tell(to, arg: arg)
+			return
+		end 'fired'
+		edgeTo.push(to)
+		edgeArg.push(arg)
+		edgeNext.push(table.itemAt(firstEdge, at: from))
+		table.setItemAt(firstEdge, at: from, value: edgeTo.count())
+	end 'connect'
+
+	function tell(mutates self, to Count, arg Count)
+		if arg != 0 'argument'
+			self.argumentHasValue(to, place: table.predecessor(arg))
+			return
+		end 'argument'
+		let need = table.itemAt(needs, at: to)
+		if need == 0 then return
+		table.setItemAt(needs, at: to, value: table.predecessor(need))
+		if need == 1 then fired.push(to)
+	end 'tell'
+
+	// argumentHasValue moves the generic use at gate to the arguments with the one at place having a value: it has a value
+	// where its record or union has one at any of the choices it was at, since more arguments with a value take none away.
+	function argumentHasValue(mutates self, gate Count, place Count)
+		var slot as Count
+		if not useAt.find(gate as Count, slot: slot) then panic("ast: a type argument told to a gate that is no generic use")
+		let at = useAt.valueAt(slot)
+		let held = try pending.get(at) otherwise panic("ast: a generic use past the uses")
+		let origin = held.origin
+		var arguments = withGiven(held.arguments, place: place)
+		try pending.set(at, value: GenericUse.make(origin, arguments: arguments.clone())) otherwise panic("ast: a generic use past the uses")
+		let next = self.typeGate(origin, arguments: arguments)
+		self.connect(next, to: gate, arg: 0)
+	end 'argumentHasValue'
+
+	function solve(mutates self, tt TypeSlot, reads TypeTable, sideTable TypeID)
+		while true 'steps'
+			if unsolved.count() > 0 'type'
+				let next = unsolved.pop()
+				self.readMembers(tt, reads: reads, sideTable: sideTable, gate: next.gate, origin: next.origin, arguments: next.arguments)
+				continue 'steps'
+			end 'type'
+			if fired.count() == 0 then break 'steps'
+			let from = fired.pop()
+			var edge = table.itemAt(firstEdge, at: from)
+			table.setItemAt(firstEdge, at: from, value: 0)
+			while edge != 0 'edges'
+				let at = table.predecessor(edge)
+				self.tell(table.itemAt(edgeTo, at: at), arg: table.itemAt(edgeArg, at: at))
+				edge = table.itemAt(edgeNext, at: at)
+			end 'edges'
+		end 'steps'
+	end 'solve'
+
+	// typeGate is the gate of the record or union origin at the arguments, its members read by solve.
+	function typeGate(mutates self, origin TypeID, arguments String) returns Count
+		let key = "{origin} {arguments}"
+		var slot as Count
+		if solved.find(key, slot: slot) then return solved.valueAt(slot)
+		let made = self.gate(1)
+		solved.insert(key, value: made)
+		unsolved.push(Unsolved.make(made, origin: origin, arguments: arguments.clone()))
+		return made
+	end 'typeGate'
+
+	function readMembers(mutates self, tt TypeSlot, reads TypeTable, sideTable TypeID, gate Count, origin TypeID, arguments String)
+		// A record or union that an error refused may lack what would have given it a value, so it is taken as given: no cycle
+		// through it is refused beside that error.
+		if typeEntry(tt, reads: reads, t: origin).refused 'refused'
+			table.setItemAt(needs, at: gate, value: 0)
+			fired.push(gate)
+			return
+		end 'refused'
+		let params = cloneTypeArgs(typeEntry(tt, reads: reads, t: origin).typeParams)
+		if typeKind(tt, reads: reads, t: origin) == TypeKind.record 'record'
+			let fields = typeEntry(tt, reads: reads, t: origin).fields.count()
+			table.setItemAt(needs, at: gate, value: fields)
+			if fields == 0 then fired.push(gate)
+			for i in 0 upto fields 'fields'
+				let declared = typeEntry(tt, reads: reads, t: origin).fieldAt(i).ty
+				let held = self.gateOf(tt, reads: reads, sideTable: sideTable, t: declared, params: params, arguments: arguments)
+				self.connect(held, to: gate, arg: 0)
+			end 'fields'
+			return
+		end 'record'
+		let cases = typeEntry(tt, reads: reads, t: origin).cases.count()
+		for c in 0 upto cases 'cases'
+			let count = typeEntry(tt, reads: reads, t: origin).caseAt(c).payload.count()
+			let whole = self.gate(count)
+			self.connect(whole, to: gate, arg: 0)
+			for i in 0 upto count 'payload'
+				let declared = typeEntry(tt, reads: reads, t: origin).caseAt(c).payloadAt(i).ty
+				let held = self.gateOf(tt, reads: reads, sideTable: sideTable, t: declared, params: params, arguments: arguments)
+				self.connect(held, to: whole, arg: 0)
+			end 'payload'
+		end 'cases'
+	end 'readMembers'
+
+	// gateOf is the gate of the type t, written in a declaration whose type parameters params have a value where arguments
+	// says so.
+	function gateOf(mutates self, tt TypeSlot, reads TypeTable, sideTable TypeID, t TypeID, params TypeIDList, arguments String) returns Count
+		if t == noType then return trueGate
+		match typeKind(tt, reads: reads, t: t) 'kind'
+			typeParam then return paramGate(t, params: params, arguments: arguments)
+			record or
+			unionTy then return self.nominalGate(tt, reads: reads, sideTable: sideTable, t: t, params: params, arguments: arguments)
+			builtinFrozen then return self.gateOf(tt, reads: reads, sideTable: sideTable, t: typeArgAt(tt, reads: reads, t: t, index: 0), params: params, arguments: arguments)
+			builtinArray then return self.arrayGate(tt, reads: reads, sideTable: sideTable, t: t, params: params, arguments: arguments)
+			enumTy then return enumGate(tt, reads: reads, t: t)
+			primNever then return falseGate
+			invalid or
+			primBool or
+			primString or
+			primCharacter or
+			primCString or
+			primVoid or
+			intRange or
+			constInt or
+			floatRange or
+			constFloat or
+			builtinSlotKey or
+			builtinLogSink or
+			builtinVector128 or
+			builtinVector256 or
+			builtinCursor or
+			builtinView or
+			builtinGroups or
+			builtinPromise or
+			builtinReply or
+			builtinService or
+			builtinOwner or
+			interfaceTy or
+			funcTy then return trueGate
+		end 'kind'
+	end 'gateOf'
+
+	function arrayGate(mutates self, tt TypeSlot, reads TypeTable, sideTable TypeID, t TypeID, params TypeIDList, arguments String) returns Count
+		if not needsElement(tt, reads: reads, sideTable: sideTable, t: t) then return trueGate
+		return self.gateOf(tt, reads: reads, sideTable: sideTable, t: typeArgAt(tt, reads: reads, t: t, index: 0), params: params, arguments: arguments)
+	end 'arrayGate'
+
+	function nominalGate(mutates self, tt TypeSlot, reads TypeTable, sideTable TypeID, t TypeID, params TypeIDList, arguments String) returns Count
+		let origin = originOf(tt, reads: reads, t: t)
+		if typeEntry(tt, reads: reads, t: origin).typeParams.count() == 0 then return self.typeGate(origin, arguments: "")
+		let args = typeArgsOf(tt, reads: reads, t: t)
+		var held = GateList.create(0)
+		var given = ""
+		for arg in args 'args'
+			let at = self.gateOf(tt, reads: reads, sideTable: sideTable, t: arg, params: params, arguments: arguments)
+			held.push(at)
+			given = "{given}{givenArgument if self.isFired(at) else missingArgument}"
+		end 'args'
+		let made = self.gate(1)
+		useAt.insert(made as Count, value: pending.count())
+		pending.push(GenericUse.make(origin, arguments: given.clone()))
+		for (place, at) in held.enumerated() 'held'
+			if not self.isFired(at) then self.connect(at, to: made, arg: table.successor(place as Count))
+		end 'held'
+		self.connect(self.typeGate(origin, arguments: given), to: made, arg: 0)
+		return made
+	end 'nominalGate'
+end 'Existence'
+
+// enumGate is the gate of the enum t, which a case makes a value of. One that a refusal left with none is taken as given.
+function enumGate(tt TypeSlot, reads TypeTable, t TypeID) returns Count
+	let entry = typeEntry(tt, reads: reads, t: t)
+	return trueGate if entry.cases.count() > 0 or entry.refused else falseGate
+end 'enumGate'
+
+// paramGate is the gate of the type parameter param: one that the declaration does not bind is taken as given.
+function paramGate(param TypeID, params TypeIDList, arguments String) returns Count
+	for i in 0 upto params.count() 'params'
+		if params.get(i) != param then continue 'params'
+		if i >= arguments.byteLength() then break 'params'
+		return trueGate if arguments.byteAt(i) == givenByte else falseGate
+	end 'params'
+	return trueGate
+end 'paramGate'
+
+// withGiven is arguments with the one at place having a value.
+function withGiven(arguments String, place Count) returns String
+	let before = arguments.sliceBytes(0, endPos: place)
+	let after = arguments.sliceBytes(table.successor(place), endPos: arguments.byteLength())
+	return "{before}{givenArgument}{after}"
+end 'withGiven'
+
+// needsElement is whether a value of the array type t holds an element: a fixed array of a count of one or more, and a side
+// table, which always holds the value its new elements copy. Every other array may be empty.
+export function needsElement(tt TypeSlot, reads TypeTable, sideTable TypeID, t TypeID) returns bool
+	if originOf(tt, reads: reads, t: t) == sideTable then return true
+	return statesCount(tt, reads: reads, t: t) and statedCount(tt, reads: reads, t: t) > 0
+end 'needsElement'

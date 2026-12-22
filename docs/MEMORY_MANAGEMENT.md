@@ -158,7 +158,7 @@ Lowering emits a drop wherever the ownership rules free a value:
 - an assignment drops the value the variable held, a field or an element that is assigned drops its old value, and a value that is discarded or removed without a new owner is dropped at once;
 - a value that moved is gone from its place, and a drop of an empty place does nothing, so one drop at the end of a scope serves every path to it.
 
-A drop routine is generated for each concrete type: it drops the fields of a record, the payload of the case a union holds and each element of an array, then frees the box, where the value has one of its own. A type that contains itself through an array, an interface value or a generic container (a tree) is a routine that calls itself down the tree. A record's fields are dropped in the order they are declared in, with one exception: in a type that leads back to itself through records, tuples, unions and `frozen` values alone, the last part that does is dropped last, after the box is freed. The routine loops on that part, so a chain of any length is freed without using more stack, and `clone()` copies one the same way. Such a type takes a stack frame for each level along its other parts. A record that owns nothing needs no routine; a scalar and an enum are never dropped.
+A drop routine is generated for each concrete type: it drops the fields of a record, the payload of the case a union holds and each element of an array, then frees the box, where the value has one of its own. The routine of a type that contains itself (a list, a tree) calls itself down the value. A record's fields are dropped in the order they are declared in, with one exception: in a type that leads back to itself through records, tuples, unions and `frozen` values alone, the last part that does is dropped last, after the box is freed. The routine loops on that part, so a chain of any length is freed without using more stack, and `clone()` copies one the same way. Such a type takes a stack frame for each level along its other parts, and so does a chain held through arrays, interface values or closures, so a value millions of levels deep that way ends in `panic: stack overflow` when it is dropped or cloned. A record that owns nothing needs no routine; a scalar and an enum are never dropped.
 
 A drop routine never waits. The drop of a promise cancels its coroutine and queues it, and the code that dropped the value waits for every coroutine queued, and drops what each gave, once the whole value has been dropped ([Cancellation and Dropped Promises](LANGUAGE_REFERENCE.md#cancellation-and-dropped-promises)).
 
@@ -188,7 +188,32 @@ end 'main'
 
 ## Cycles
 
-A value has one owner, so a reference cycle cannot be made, and none needs a weak reference or a tracing collector. A type may hold itself through a container or an interface value: `var children as Array with Folder` inside `Folder` is accepted, and its drop routine calls itself down the tree.
+A value has one owner, so a reference cycle cannot be made, and none needs a weak reference or a tracing collector. The types do not ensure this, since a type may contain itself. The ways a value is made and changed do:
+
+- A value is built from values that already exist, each moved or copied into it, so no part of a new value is the value.
+- A value moved into a place leaves where it was, so it cannot be moved into itself. `a.next = Option.some(a)` uses `a` after it moved (`E3102`), `root.children.push(root)` reaches one place through two names (`E3186`), and after `a.next = Option.some(b)` the name `b` is gone, so `b.next = Option.some(a)` is `E3102`.
+- A borrowed value is not stored (`E3900`), so `self` or a part of a value cannot be put back inside it.
+- A closure owns what it moves in, which leaves where it was (`E3102`), and one that borrows what it captured cannot be kept past the borrow (`E3925`).
+
+What a value holds is therefore always a tree beneath its one owner.
+
+```maxon error
+type Node
+	export var next as Option with Node
+
+	static function create() returns Self
+		return Self{next: Option.none}
+	end 'create'
+end 'Node'
+
+function main() returns ExitCode
+	var a = Node.create()
+	a.next = Option.some(a) // error E3102: use of moved value 'a'
+	return 0
+end 'main'
+```
+
+A type may contain itself whenever a value of it can exist ([Recursive Types](LANGUAGE_REFERENCE.md#recursive-types)): in a union with a case that holds none of it, in an array or another collection, or in an interface or function value. The drop routine frees the whole tree of values.
 
 ```maxon
 typealias Folders = Array with Folder
@@ -196,25 +221,27 @@ typealias Folders = Array with Folder
 type Folder
 	export var name as String
 	export var children as Folders
+	export var link as Option with Folder
 
 	static function create(consumes name String) returns Self
-		return Self{name: name, children: Folders.create(0)}
+		return Self{name: name, children: Folders.create(0), link: Option.none}
 	end 'create'
 end 'Folder'
 
 function main() returns ExitCode
 	var root = Folder.create("root")
 	root.children.push(Folder.create("sub"))
+	root.link = Option.some(Folder.create("other"))
 	print("{root.children.count()}\n")
 	return 0
 end 'main'
 ```
 
-A type that contains itself directly is `E4014`:
+A type no value of which can exist, since making one needs another first, is `E4014`:
 
 ```maxon error
 type Node
-	export var next as Node // error E4014: type 'Node' contains a reference cycle
+	export var next as Node // error E4014: no value of 'Node' can exist: making one needs another first (via Node → next: Node)
 end 'Node'
 
 type A
@@ -222,7 +249,7 @@ type A
 end 'A'
 
 type B
-	export var a as A // error E4014: type 'A' contains a reference cycle (via A -> b: B -> a: A)
+	export var a as A // on the cycle of 'A', which is refused once, at 'A'
 end 'B'
 ```
 

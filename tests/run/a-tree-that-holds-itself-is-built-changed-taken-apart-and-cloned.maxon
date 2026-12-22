@@ -1,0 +1,97 @@
+// A record that holds itself through Option: built, read, changed in place, a subtree moved out and put elsewhere, cloned
+// apart from the original, and dropped.
+//> sum 21 depth 3
+//> after 1+100: 121 depth 3
+//> clone 3 original 121
+//> moved 109 rest 12
+//> labels root/left/below/right
+typealias Amount = int(0 to 100000)
+
+type Tree
+	export var value as Amount
+	export var label as String
+	export var left as Option with Tree
+	export var right as Option with Tree
+
+	static function leaf(value Amount, consumes label String) returns Tree
+		return Tree{value: value, label: label, left: Option.none, right: Option.none}
+	end 'leaf'
+end 'Tree'
+
+function sum(t Tree) returns Amount
+	var total = t.value
+	match t.left 'left'
+		some(l) then total = try total + sum(l) otherwise panic("sum")
+		none then break
+	end 'left'
+	match t.right 'right'
+		some(r) then total = try total + sum(r) otherwise panic("sum")
+		none then break
+	end 'right'
+	return total
+end 'sum'
+
+function depthOf(t Option with Tree) returns Amount
+	return match t 't'
+		some(tree) gives deeper(tree)
+		none gives 0 as Amount
+	end 't'
+end 'depthOf'
+
+function deeper(t Tree) returns Amount
+	let l = depthOf(t.left)
+	let r = depthOf(t.right)
+	return try (l if l > r else r) + 1 otherwise panic("depth")
+end 'deeper'
+
+function labels(t Tree) returns String
+	var out = t.label.clone()
+	match t.left 'left'
+		some(l) then out = "{out}/{labels(l)}"
+		none then break
+	end 'left'
+	match t.right 'right'
+		some(r) then out = "{out}/{labels(r)}"
+		none then break
+	end 'right'
+	return out
+end 'labels'
+
+function withLeft(consumes t Tree, consumes left Tree) returns Tree
+	var changed = t
+	changed.left = Option.some(left)
+	return changed
+end 'withLeft'
+
+function build() returns Tree
+	var root = Tree.leaf(1, label: "root")
+	var left = Tree.leaf(5, label: "left")
+	left.left = Option.some(Tree.leaf(6, label: "below"))
+	root.left = Option.some(left)
+	root.right = Option.some(Tree.leaf(9, label: "right"))
+	return root
+end 'build'
+
+function main() returns ExitCode
+	var tree = build()
+	print("sum {sum(tree)} depth {deeper(tree)}\n")
+	let right = exchange(tree.right, value: Option.none as Option with Tree)
+	match consumes right 'change'
+		some(r) then tree.right = Option.some(withLeft(r, left: Tree.leaf(100, label: "new")))
+		none then panic("no right")
+	end 'change'
+	print("after 1+100: {sum(tree)} depth {deeper(tree)}\n")
+	var copy = tree.clone()
+	copy.value = 3
+	copy.left = Option.none
+	copy.right = Option.none
+	print("clone {sum(copy)} original {sum(tree)}\n")
+	let taken = exchange(tree.right, value: Option.none as Option with Tree)
+	match consumes taken 'taken'
+		some(sub) then print("moved {sum(sub)} ")
+		none then panic("nothing to move")
+	end 'taken'
+	print("rest {sum(tree)}\n")
+	print("labels {labels(build())}\n")
+	return 0
+end 'main'

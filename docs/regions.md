@@ -247,8 +247,7 @@ Where this document was open, minimaxon does the following. The operations and t
   each call. Only the array is native, in a unit that is linked only when used. A map, a list and a slot map lower too,
   and the driver refuses a program that needs one when it builds an executable, with a code of its own. Nothing is
   freed yet, so an element that is removed or dropped is leaked, as every other box is.
-- **Not built.** Copying a record that contains itself through an array (`clone()` writes a copy out in place and
-  would not end), a `for x in a` loop, iteration over a map, a bound on map keys, and freeing elements in native code.
+- **Not built.** A `for x in a` loop, iteration over a map, a bound on map keys, and freeing elements in native code.
 
 ### Choices made in step 4
 
@@ -442,8 +441,8 @@ Where this document was open, minimaxon does the following.
   does a drop routine. `E9000` for a recursive copy is gone, and a tree copies natively.
 - **A routine for each type, after monomorphization.** Which words of a box are boxes depends on the type, so a drop and a
   copy are routines that the code of every module calls, generated once for the program for each concrete type that the
-  program drops or copies and for each type those reach. They call each other, so a type that contains itself needs no
-  special case. A box with nothing managed in it is dropped by the free itself.
+  program drops or copies and for each type those reach. They call each other, so a type that contains itself is a routine that
+  calls itself; one on a cycle of fields and payloads loops on its last part (docs/COMPILER.md, "Native freeing"). A box with nothing managed in it is dropped by the free itself.
 - **A literal is found by its address.** The alternatives were a flag in the string's header and a distinct pointer tag;
   both cost on every read of a string and tie the design to a representation. A check of the address against the
   executable's data section costs a few instructions, only when a string is dropped, and the linker, which knows the

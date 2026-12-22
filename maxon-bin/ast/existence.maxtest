@@ -1,0 +1,216 @@
+// has is what a new Existence says of t: whether a value of it can exist.
+function has(ms ModuleState, p Project, mutates existence Existence, t TypeID) returns bool
+	return existence.hasValue(ms.types, reads: p.types, sideTable: p.builtins.sideTableOrigin, t: t)
+end 'has'
+
+function expectValue(ms ModuleState, p Project, mutates existence Existence, t TypeID, want bool, label String)
+	table.assertEqStr("{has(ms, p: p, existence: existence, t: t)}", expected: "{want}", label: label)
+end 'expectValue'
+
+function recordWith(mutates ms ModuleState, consumes name String, fields TypeIDList) returns TypeID
+	let record = declared(ms, kind: TypeKind.record, name: name)
+	addFieldsOf(ms, record: record, fields: fields)
+	return record
+end 'recordWith'
+
+test 'a record needs every field, a union one case whose payloads all have a value, and a type that needs itself has none'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let count = p.builtins.countTy
+	var ms = lendProject(p)
+	let self_ = declared(ms, kind: TypeKind.record, name: "Self")
+	addFieldsOf(ms, record: self_, fields: TypeIDList from [count, self_])
+	let tree = declared(ms, kind: TypeKind.unionTy, name: "Tree")
+	addCaseOf(ms, owner: tree, payloads: TypeIDList from [tree, tree])
+	addCaseOf(ms, owner: tree, payloads: TypeIDList from [count, tree])
+	let list = declared(ms, kind: TypeKind.unionTy, name: "List")
+	addCaseOf(ms, owner: list, payloads: TypeIDList from [count, list])
+	addCaseOf(ms, owner: list, payloads: TypeIDList.create(0))
+	let nothing = declared(ms, kind: TypeKind.unionTy, name: "Nothing")
+	let needs = recordWith(ms, name: "Needs", fields: oneType(nothing))
+	let ping = declared(ms, kind: TypeKind.record, name: "Ping")
+	let pong = recordWith(ms, name: "Pong", fields: oneType(ping))
+	addFieldsOf(ms, record: ping, fields: oneType(pong))
+	let holds = recordWith(ms, name: "Holds", fields: TypeIDList from [list, count])
+	var existence = Existence.new()
+	expectValue(ms, p: p, existence: existence, t: self_, want: false, label: "a record that holds itself")
+	expectValue(ms, p: p, existence: existence, t: tree, want: false, label: "a union whose every case holds itself")
+	expectValue(ms, p: p, existence: existence, t: list, want: true, label: "a union with a case that holds none")
+	expectValue(ms, p: p, existence: existence, t: holds, want: true, label: "a record of a union that has a value")
+	expectValue(ms, p: p, existence: existence, t: nothing, want: false, label: "a union with no case")
+	expectValue(ms, p: p, existence: existence, t: needs, want: false, label: "a record of a union with no case")
+	expectValue(ms, p: p, existence: existence, t: ping, want: false, label: "records that hold each other")
+	expectValue(ms, p: p, existence: existence, t: pong, want: false, label: "records that hold each other, the other")
+	giveBack(p, ms: ms)
+end 'a record needs every field, a union one case whose payloads all have a value, and a type that needs itself has none'
+
+test 'what may be empty or is taken as given has a value, and what holds one needs it'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let count = p.builtins.countTy
+	var ms = lendProject(p)
+	let node = declared(ms, kind: TypeKind.record, name: "Node")
+	let nodes = arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: node)
+	let frozen = instantiateType(ms.types, reads: p.types, origin: p.builtins.frozenOrigin, args: oneType(node))
+	let promise = instantiateType(ms.types, reads: p.types, origin: p.builtins.promiseOrigin, args: oneType(node))
+	let fixed = instantiateType(ms.types, reads: p.types, origin: p.builtins.fixedArrayOrigin, args: oneType(node))
+	let none_ = countedType(ms.types, reads: p.types, unsized: fixed, count: 0)
+	let three = countedType(ms.types, reads: p.types, unsized: fixed, count: 3)
+	let side = instantiateType(ms.types, reads: p.types, origin: p.builtins.sideTableOrigin, args: TypeIDList from [node, count])
+	addFieldsOf(ms, record: node, fields: oneType(node))
+	let pair = tupleType(ms.types, reads: p.types, elems: TypeIDList from [count, node])
+	let arrays = tupleType(ms.types, reads: p.types, elems: TypeIDList from [count, nodes])
+	var existence = Existence.new()
+	expectValue(ms, p: p, existence: existence, t: node, want: false, label: "the node")
+	expectValue(ms, p: p, existence: existence, t: nodes, want: true, label: "an array")
+	expectValue(ms, p: p, existence: existence, t: promise, want: true, label: "a promise")
+	expectValue(ms, p: p, existence: existence, t: none_, want: true, label: "a fixed array of none")
+	expectValue(ms, p: p, existence: existence, t: fixed, want: true, label: "a fixed array of a count the program chooses")
+	expectValue(ms, p: p, existence: existence, t: three, want: false, label: "a fixed array of three")
+	expectValue(ms, p: p, existence: existence, t: frozen, want: false, label: "a frozen value")
+	expectValue(ms, p: p, existence: existence, t: side, want: false, label: "a side table")
+	expectValue(ms, p: p, existence: existence, t: pair, want: false, label: "a tuple of one")
+	expectValue(ms, p: p, existence: existence, t: arrays, want: true, label: "a tuple of an array")
+	giveBack(p, ms: ms)
+end 'what may be empty or is taken as given has a value, and what holds one needs it'
+
+test 'an instance of a generic type has a value where its declaration and its arguments say so, one solved after the instance included'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let count = p.builtins.countTy
+	var ms = lendProject(p)
+	let (slot, slotT) = genericUnion(ms, name: "Slot")
+	addCaseOf(ms, owner: slot, payloads: oneType(slotT))
+	let (option, optionT) = genericUnion(ms, name: "Maybe")
+	addCaseOf(ms, owner: option, payloads: oneType(optionT))
+	addCaseOf(ms, owner: option, payloads: TypeIDList.create(0))
+	let (needing, inNeeding) = selfHolder(ms, p: p, name: "Needing", origin: slot)
+	addFieldsOf(ms, record: needing, fields: oneType(inNeeding))
+	let (ended, inEnded) = selfHolder(ms, p: p, name: "Ended", origin: option)
+	addFieldsOf(ms, record: ended, fields: oneType(inEnded))
+	// The argument of this instance has a value only once the union it is has been solved.
+	let late = declared(ms, kind: TypeKind.unionTy, name: "Late")
+	addCaseOf(ms, owner: late, payloads: TypeIDList.create(0))
+	let slotOfLate = instantiateType(ms.types, reads: p.types, origin: slot, args: oneType(late))
+	let ofLate = recordWith(ms, name: "OfLate", fields: oneType(slotOfLate))
+	let slotOfOfLate = instantiateType(ms.types, reads: p.types, origin: slot, args: oneType(ofLate))
+	let lateArgument = recordWith(ms, name: "OfLater", fields: oneType(slotOfOfLate))
+	let slotOfNeeding = instantiateType(ms.types, reads: p.types, origin: slot, args: oneType(needing))
+	let slotOfCount = instantiateType(ms.types, reads: p.types, origin: slot, args: oneType(count))
+	var existence = Existence.new()
+	expectValue(ms, p: p, existence: existence, t: lateArgument, want: true, label: "an instance whose argument is solved after it")
+	expectValue(ms, p: p, existence: existence, t: needing, want: false, label: "a record that a slot of it cannot end")
+	expectValue(ms, p: p, existence: existence, t: ended, want: true, label: "a record that a case with none ends")
+	expectValue(ms, p: p, existence: existence, t: slot, want: true, label: "a generic union at its own parameters")
+	expectValue(ms, p: p, existence: existence, t: slotOfNeeding, want: false, label: "a slot of what has no value")
+	expectValue(ms, p: p, existence: existence, t: slotOfCount, want: true, label: "a slot of a count")
+	giveBack(p, ms: ms)
+end 'an instance of a generic type has a value where its declaration and its arguments say so, one solved after the instance included'
+
+test 'a long ring of types that need each other has no value, and one case that ends it gives every one a value'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	var ms = lendProject(p)
+	for ended in [false, true] 'rings'
+		var ring = TypeIDList.create(0)
+		for i in 0 upto 5000 'members'
+			ring.push(declared(ms, kind: TypeKind.unionTy, name: "Ring{ended}{i}"))
+		end 'members'
+		for (i, member) in ring.enumerated() 'linked'
+			let after = try (i as Count) + 1 otherwise panic("a place past the ring")
+			let next = try ring.get(after mod 5000) otherwise panic("a member of the ring")
+			addCaseOf(ms, owner: member, payloads: TypeIDList from [next, next])
+		end 'linked'
+		if ended then addCaseOf(ms, owner: try ring.get(2500) otherwise panic("a member"), payloads: TypeIDList.create(0))
+		var existence = Existence.new()
+		for member in ring 'asked'
+			expectValue(ms, p: p, existence: existence, t: member, want: ended, label: "a member of a ring")
+		end 'asked'
+	end 'rings'
+	giveBack(p, ms: ms)
+end 'a long ring of types that need each other has no value, and one case that ends it gives every one a value'
+
+// unionEndedBy is a union named name that holds a value of held in one case and itself in another, so that it has a value
+// exactly where held is taken to have one.
+function unionEndedBy(mutates ms ModuleState, consumes name String, held TypeID) returns TypeID
+	let u = declared(ms, kind: TypeKind.unionTy, name: name)
+	addCaseOf(ms, owner: u, payloads: oneType(held))
+	addCaseOf(ms, owner: u, payloads: oneType(u))
+	return u
+end 'unionEndedBy'
+
+// Given is a type, whether a value of it can exist, and what it is.
+typealias Given = (TypeID, bool, String)
+
+typealias Givens = Array with Given
+
+test 'every kind that is taken as given ends a union that holds itself, and an enum with no case and Never end none'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let count = p.builtins.countTy
+	var ms = lendProject(p)
+	let shape = declared(ms, kind: TypeKind.interfaceTy, name: "Shape")
+	let worker = declared(ms, kind: TypeKind.record, name: "Worker")
+	let nothing = declared(ms, kind: TypeKind.enumTy, name: "Nothing")
+	let colour = declared(ms, kind: TypeKind.enumTy, name: "Colour")
+	addCaseOf(ms, owner: colour, payloads: TypeIDList.create(0))
+	let lostCases = declared(ms, kind: TypeKind.enumTy, name: "Lost")
+	ms.types.openEntry(lostCases).refused = true
+	var given = Givens.create(0)
+	let closure = internFuncType(ms.types, reads: p.types, params: oneType(count), shape: FuncShape.make(ConventionList from [Convention.convLet], mutatesCaptures: false), result: count)
+	let handle = instantiateType(ms.types, reads: p.types, origin: p.builtins.serviceOrigin, args: oneType(worker))
+	let owner = instantiateType(ms.types, reads: p.types, origin: p.builtins.serviceOwnerOrigin, args: oneType(worker))
+	let reply = instantiateType(ms.types, reads: p.types, origin: p.builtins.replyOrigin, args: oneType(count))
+	let promise = instantiateType(ms.types, reads: p.types, origin: p.builtins.promiseOrigin, args: oneType(count))
+	let key = instantiateType(ms.types, reads: p.types, origin: p.builtins.slotKeyOrigin, args: oneType(count))
+	let view = instantiateType(ms.types, reads: p.types, origin: p.builtins.arrayViewOrigin, args: oneType(count))
+	let cursor = instantiateType(ms.types, reads: p.types, origin: p.builtins.managedMemoryCursorOrigin, args: oneType(count))
+	let groups = instantiateType(ms.types, reads: p.types, origin: p.builtins.groupMemoryOrigin, args: TypeIDList from [count, count])
+	let floating = internFloatRange(ms.types, reads: p.types, aliasName: "Share", lo: 0, hi: 1)
+	let constant = internConstInt(ms.types, reads: p.types, val: I128.fromCount(3))
+	let constantFloat = internConstFloat(ms.types, reads: p.types, bits: 0)
+	given.push((shape, true, "an interface value"))
+	given.push((closure, true, "a function value"))
+	given.push((handle, true, "a service handle"))
+	given.push((owner, true, "a service owner"))
+	given.push((reply, true, "a reply"))
+	given.push((promise, true, "a promise"))
+	given.push((key, true, "a slot key"))
+	given.push((view, true, "a view"))
+	given.push((cursor, true, "a cursor"))
+	given.push((groups, true, "a buffer of groups"))
+	given.push((floating, true, "a float"))
+	given.push((constant, true, "a constant integer"))
+	given.push((constantFloat, true, "a constant float"))
+	given.push((count, true, "an integer"))
+	given.push((p.builtins.boolTy, true, "a bool"))
+	given.push((p.builtins.stringTy, true, "a String"))
+	given.push((p.builtins.characterTy, true, "a Character"))
+	given.push((p.builtins.cStringTy, true, "a cstring"))
+	given.push((p.builtins.voidTy, true, "nothing"))
+	given.push((p.builtins.logSinkOrigin, true, "a log sink"))
+	given.push((p.builtins.vector128Ty, true, "a 16-byte vector"))
+	given.push((p.builtins.vector256Ty, true, "a 32-byte vector"))
+	given.push((noType, true, "a member whose type an error refused"))
+	given.push((colour, true, "an enum with a case"))
+	given.push((lostCases, true, "an enum that an error left with no case"))
+	given.push((nothing, false, "an enum with no case"))
+	given.push((p.builtins.neverTy, false, "Never"))
+	var existence = Existence.new()
+	for (i, one) in given.enumerated() 'given'
+		let (held, want, label) = one
+		let ended = unionEndedBy(ms, name: "Ended{i}", held: held)
+		expectValue(ms, p: p, existence: existence, t: ended, want: want, label: "a union ended by {label}")
+	end 'given'
+	giveBack(p, ms: ms)
+end 'every kind that is taken as given ends a union that holds itself, and an enum with no case and Never end none'
+
+test 'a record or a union that an error refused is taken as given, whatever members it kept'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	var ms = lendProject(p)
+	let record = declared(ms, kind: TypeKind.record, name: "Record")
+	addFieldsOf(ms, record: record, fields: oneType(record))
+	let kept = declared(ms, kind: TypeKind.unionTy, name: "Kept")
+	addCaseOf(ms, owner: kept, payloads: oneType(kept))
+	ms.types.openEntry(record).refused = true
+	ms.types.openEntry(kept).refused = true
+	var existence = Existence.new()
+	expectValue(ms, p: p, existence: existence, t: record, want: true, label: "a refused record")
+	expectValue(ms, p: p, existence: existence, t: kept, want: true, label: "a refused union with a case")
+	giveBack(p, ms: ms)
+end 'a record or a union that an error refused is taken as given, whatever members it kept'

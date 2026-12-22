@@ -41,9 +41,8 @@ end 'main'
 - **An unmarked field is visible to its type's declaring directory**:
   a method of another type, a free function and an `extension` written there all read and write it. Reading
   or writing it from any other directory, a subdirectory included, is **E3014** (`field 'Box.v' is not exported`).
-- A type cannot contain itself, directly or through other types: `var next as Node` inside `Node` is
-  **E4014** (`type 'Node' contains a reference cycle`). Hold it through a container, as in `Array with Node`, or an
-  interface value.
+- A type may contain itself, directly or through other types, whenever a value of it can exist
+  ([Recursive Types](#recursive-types)); `var next as Node` inside `Node` is **E4014**.
 
 ### Construction
 
@@ -199,6 +198,74 @@ belongs in a local `var` passed to a `mutates` parameter, in a field of a value 
   **E3220** like any call — a [`default` declaration](/docs/language/async/#shared-state-without-locks) starts a
   program-wide service before `main`.
 - A `let` without `static` in a type body is an ordinary field with a default.
+
+### Recursive Types
+
+A type may contain itself, directly or through other types, whenever a value of it can exist:
+
+```maxon
+typealias Amount = int(i64.min to i64.max)
+
+union Tree
+	leaf
+	node(left Tree, value Amount, right Tree)
+end 'Tree'
+
+type Task
+	export var name as String
+	export var next as Option with Task
+
+	static function create(consumes name String, consumes next Option with Task) returns Self
+		return Self{name: name, next: next}
+	end 'create'
+end 'Task'
+
+function sum(t Tree) returns Amount
+	return match t 'tree'
+		leaf gives 0 as Amount
+		node(left, value, right) gives try sum(left) + value + sum(right) otherwise panic("overflow")
+	end 'tree'
+end 'sum'
+
+function main() returns ExitCode
+	let tree = Tree.node(Tree.node(Tree.leaf, value: 1, right: Tree.leaf), value: 2, right: Tree.leaf)
+	let todo = Task.create("write", next: Option.some(Task.create("ship", next: Option.none)))
+	print("{sum(tree)} {todo.name}\n") // 3 write
+	return 0
+end 'main'
+```
+
+A value is made of values that already exist, so which types have one follows from their parts:
+
+| Type | A value of it can exist when |
+|---|---|
+| a number, `bool`, `String`, an enum with a case | always |
+| an `Array`, `Map`, `Set`, `List`, a view, a `FixedArray` sized at run time | always: it may be empty |
+| an interface value, a function value, a service handle, a promise, a type parameter | always |
+| a record, a tuple | every field's type has a value; a default does not help |
+| a union, `Option` included | some case has a value for each of its payloads |
+| `frozen with T`, `FixedArray with N T` (N of 1 or more), `SideTable with (K, T)` | `T` has a value |
+| a typealias | the type it names has a value |
+
+A type that no value can exist of, because making one needs another of it first, is **E4014**, reported once for each
+such cycle with the path back to the type:
+
+```maxon error
+type Node
+	export var next as Node // E4014: no value of 'Node' can exist: making one needs another first (via Node → next: Node)
+end 'Node'
+```
+
+Hold it in a union that has a case without it, as `Option with Node` does, or in an `Array`. A type that only needs a
+refused type, or a union with no case, is on no cycle and is not refused. A generic type is judged once, at its
+declaration, and one that holds itself over a larger type argument each time is **E3184**.
+
+**Depth.** A list of any length is freed and cloned in constant stack: where values are linked by a field, a tuple
+element or a union payload, the drop and the `clone()` loop on the last part that leads back to the type. Every other way
+down takes a stack frame for each level: a tree's other children, and whatever is held through an array, an interface
+value or a closure. So a tree millions of levels deep along another side, or a chain that long through arrays, ends in
+`panic: stack overflow` when it is freed or cloned. On WebAssembly the stack is far smaller, and a few thousand levels
+fill it.
 
 ### Equality and Copying
 

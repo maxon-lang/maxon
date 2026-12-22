@@ -395,9 +395,12 @@ Output: `total=7`.
   `Box.take.sendError with Small`, `Box.work.awaitError with Small`. Inside the service the member written bare is at
   the service's own parameters; outside it, bare, it is **E2056**.
 - **A message may take these types too**, of its own service as of another. The request union holds what the messages take, so
-  a message takes requests of its own service in a container, `consumes earlier Array with Store.request`: a parameter
-  `earlier Store.request` makes the union contain itself, which is **E4014**. A message of a generic service that takes one of
-  them over a larger type argument than its own, `Array with (Box.request with (Box.handle with T))`, is **E3184**.
+  a message takes a request of its own service in a container, `consumes earlier Array with Store.request`, or directly
+  where another message makes a request without one. Where no request can be made without another first, as where the one
+  message takes `earlier Store.request`, it is **E4014** at the parameter. A message that takes the error of its own send
+  is **E4014** too, since each case of that error holds the message's arguments: take the parts of the error, or a union of
+  your own with a case that holds none of it. A message of a generic service that takes one of these types over a larger
+  type argument than its own, `Array with (Box.request with (Box.handle with T))`, is **E3184**.
 - **Inside a message**, `self.handle` is a handle to the service itself, `self.stop()` stops it after the queued
   messages, and `reply.later()` defers the reply ([Deferred Replies](#deferred-replies--reply)). A `type` has none of
   these (**E3222**).

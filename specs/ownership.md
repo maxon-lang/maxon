@@ -30,9 +30,10 @@ garbage collector and no scope frame is involved.
 
 ### Cycles
 
-A value has one owner, so a type may hold itself through a container or an interface value, and a tree of such
-values is freed from its root down. Only a type that contains itself directly, as a struct field, an enum payload
-or a chain of them, can never be built, and the compiler reports `E4014` with the cycle path.
+A value has one owner, so a type may hold itself, and a tree of such values is freed from its root down. A type that
+holds itself must be one a value of which can exist: a union needs a case that holds none of it, and a container, an
+interface value or a function value holds it without needing one. Where making a value needs another of the same type
+first, the compiler reports `E4014` with the path back to it.
 
 ## Tests
 
@@ -1238,11 +1239,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: specs/ownership/cycle-direct-self-ref.maxon:4:6: type 'Node' contains a reference cycle (via Node → next: Node); hold it through a container, as in 'Array with Node', or an interface value
+error E4014: specs/ownership/cycle-direct-self-ref.maxon:4:6: no value of 'Node' can exist: making one needs another first (via Node → next: Node); hold it in a union that has a case without it, or in an Array
 ```
 
-<!-- test: cycle-enum-self-ref -->
-An enum with a case that references its own enum type is a compile error.
+<!-- test: a-union-may-hold-itself-beside-a-case-that-does-not -->
+`Link` holds a `Link` in its `link` case, and `tail` holds none, so a value of it can be made: a list of any length, ended
+by `tail`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1251,12 +1253,36 @@ union Link
 	link(value Integer, next Link)
 end 'Link'
 
+function sum(list Link) returns Integer
+	return match list 'list'
+		tail gives 0 as Integer
+		link(value, next) gives try value + sum(next) otherwise panic("overflow")
+	end 'list'
+end 'sum'
+
+function main() returns ExitCode
+	print("{sum(Link.link(1, next: Link.link(2, next: Link.tail)))}\n")
+	return 0
+end 'main'
+```
+```stdout
+3
+```
+
+<!-- test: cycle-union-with-no-case-that-ends-it -->
+Every case of `Loop` holds a `Loop`, so making one needs another first.
+```maxon
+union Loop
+	once(next Loop)
+	twice(first Loop, second Loop)
+end 'Loop'
+
 function main() returns ExitCode
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E4014: specs/ownership/cycle-enum-self-ref.maxon:4:7: type 'Link' contains a reference cycle (via Link → link.next: Link); hold it through a container, as in 'Array with Link', or an interface value
+error E4014: specs/ownership/cycle-union-with-no-case-that-ends-it.maxon:2:7: no value of 'Loop' can exist: making one needs another first (via Loop → once.next: Loop); hold it in a union that has a case without it, or in an Array
 ```
 
 <!-- test: a-type-may-hold-itself-through-a-container -->
@@ -1292,6 +1318,106 @@ end 'main'
 root 1 branch 1
 ```
 
+<!-- test: error.a-union-that-lost-a-case-is-not-refused-for-its-cycle -->
+The case that would have ended `U` is lost to its own error, which alone is reported: what a refused type would have held is
+unknown, so it is taken as given.
+```maxon
+typealias Small = int(0 to 10)
+
+union U
+	b(u U)
+	b(x Small)
+end 'U'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3030: specs/ownership/error.a-union-that-lost-a-case-is-not-refused-for-its-cycle.maxon:6:2: duplicate enum case: 'b'
+```
+
+<!-- test: error.types-that-lost-members-to-their-own-errors-are-not-refused-for-their-cycles -->
+Each type here lost a member to its own error: a field twice, an unknown type, a refused typealias, a payload, and a
+message's send error whose parameter names no type.
+```maxon
+typealias Small = int(0 to 10)
+
+typealias Unknown = Nope with Small
+
+type Twice
+	export var next as Twice
+	export var a as Small
+	export var a as Small
+end 'Twice'
+
+type Named
+	export var next as Named
+	export var a as Nope
+end 'Named'
+
+type Aliased
+	export var next as Aliased
+	export var a as Unknown
+end 'Aliased'
+
+union Lost
+	b(u Lost)
+	a(x Nope)
+end 'Lost'
+
+type Token
+	var id as Small
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+service Store
+	var puts as Small
+
+	static function create() returns Self
+		return Self{puts: 0}
+	end 'create'
+
+	export function put(mutates self, consumes previous Store.put.sendError, consumes token Token, x Nope)
+		self.puts = 1
+	end 'put'
+end 'Store'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3011: specs/ownership/error.types-that-lost-members-to-their-own-errors-are-not-refused-for-their-cycles.maxon:4:21: Unknown type 'Nope'
+error E3006: specs/ownership/error.types-that-lost-members-to-their-own-errors-are-not-refused-for-their-cycles.maxon:9:13: Duplicate field 'a' in type 'Twice'
+error E3011: specs/ownership/error.types-that-lost-members-to-their-own-errors-are-not-refused-for-their-cycles.maxon:14:18: Unknown type 'Nope'
+error E3011: specs/ownership/error.types-that-lost-members-to-their-own-errors-are-not-refused-for-their-cycles.maxon:24:6: Unknown type 'Nope'
+error E3011: specs/ownership/error.types-that-lost-members-to-their-own-errors-are-not-refused-for-their-cycles.maxon:42:99: Unknown type 'Nope'
+```
+
+<!-- test: error.a-union-of-an-enum-refused-with-no-case-is-not-refused-for-its-cycle -->
+`E` is refused and has no case, so whether a value of it could have existed is unknown, and `U` is not refused for
+holding one.
+```maxon
+enum E implements Nope
+end 'E'
+
+union U
+	a(e E)
+	b(u U)
+end 'U'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3015: specs/ownership/error.a-union-of-an-enum-refused-with-no-case-is-not-refused-for-its-cycle.maxon:2:6: type 'E' implements unknown interface 'Nope'
+```
+
 <!-- test: cycle-mutual-recursion -->
 Two structs that reference each other is a compile error.
 ```maxon
@@ -1308,7 +1434,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: specs/ownership/cycle-mutual-recursion.maxon:2:6: type 'A' contains a reference cycle (via A → b: B → a: A); hold it through a container, as in 'Array with A', or an interface value
+error E4014: specs/ownership/cycle-mutual-recursion.maxon:2:6: no value of 'A' can exist: making one needs another first (via A → b: B → a: A); hold it in a union that has a case without it, or in an Array
 ```
 
 <!-- test: a-type-may-reach-itself-through-an-interface-conformer -->

@@ -1,6 +1,6 @@
-// What a declaration owes the rest of the program, checked once its members are known: that a type does not contain
-// itself, that it implements the interfaces it names, and that the type arguments of an instance meet the bounds of the
-// parameters they stand for.
+// What a declaration owes the rest of the program, checked once its members are known: that a value of a type can exist,
+// that it implements the interfaces it names, and that the type arguments of an instance meet the bounds of the parameters
+// they stand for.
 
 // PartPlace is where a type holds a part: a record's field, or a payload of a union's case, both by their places, a send
 // error that has none yet counting as one case.
@@ -38,17 +38,20 @@ function heldParts(entry ast.TypeEntry) returns HeldParts
 	return parts
 end 'heldParts'
 
-// CycleSite is where a type that contains itself is refused: at its own declaration, or, for the request union of a service, at
-// the parameter of the messages that begins the cycle.
+// CycleSite is where a type that no value can exist of is refused: at its own declaration, or, for a union that the compiler
+// makes of the parameters of messages, at the parameter that begins the cycle.
 union CycleSite
 	declared(decl ast.NodeID)
-	messages(methods ast.FuncDeclList)
+	requests(methods ast.FuncDeclList)
+	sendError(params ast.ParamList)
 
 	// nodeAt is the node that a cycle which begins with the part at first is refused at.
 	function nodeAt(first PartPlace) returns ast.NodeID
 		return match self 'site'
 			declared(decl) gives decl
-			messages(methods) gives requestParam(methods, place: first)
+			requests(methods) gives requestParam(methods, place: first)
+			// Every case of a send error holds the parameters of its message, at their places.
+			sendError(params) gives (try params.get(first.member) otherwise panic("check: no parameter {first.member} of a send error")).id
 		end 'site'
 	end 'nodeAt'
 end 'CycleSite'
@@ -65,52 +68,145 @@ function requestParam(methods ast.FuncDeclList, place PartPlace) returns ast.Nod
 	panic("check: no message is the case {place.caseAt} of a request union")
 end 'requestParam'
 
-// CycleSearch is the search for a way from a type to itself through what it holds. intoErrors is whether it goes into a send
-// error, and path is the way it is at.
+// NeededPart is a part a walk of what has no value followed: the part held at place, of the type that the part before the
+// walk's place from - 1 holds, or of the type the walk began at where from is 0.
+type NeededPart
+	var part as HeldPart
+	var from as Count
+
+	static function make(consumes part HeldPart, from Count) returns Self
+		return Self{part: part, from: from}
+	end 'make'
+end 'NeededPart'
+
+typealias NeededParts = Array with NeededPart
+
+// CycleSearch is the search for a way from a type that has no value back to its declaration, at whatever arguments, through
+// the parts that have none. It is breadth first, so that the way it finds is a shortest one, the first in the order the
+// declarations write their parts. followed are the parts it followed, in that order.
 type CycleSearch
 	var target as ast.TypeID
-	var intoErrors as bool
-	var path as HeldParts
-	var spelled as ast.StringList
-	var visited as BoolIntMap
+	var followed as NeededParts
+	var visited as table.StringMap with bool
 
-	static function make(target ast.TypeID, intoErrors bool) returns Self
-		return Self{target: target, intoErrors: intoErrors, path: HeldParts.create(0), spelled: ast.StringList.create(0), visited: BoolIntMap.new()}
+	static function make(target ast.TypeID) returns Self
+		return Self{target: target, followed: NeededParts.create(0), visited: table.StringMap.new()}
 	end 'make'
+
+	// way is the parts from the type the walk began at to the one followed at last, in order.
+	function way(last Count) returns HeldParts
+		var back = HeldParts.create(0)
+		var at = last
+		while at != 0 'back'
+			let needed = try followed.get(table.predecessor(at)) otherwise panic("check: a part of a way past the parts followed")
+			back.push(needed.part.clone())
+			at = needed.from
+		end 'back'
+		var way = HeldParts.create(0)
+		while not back.isEmpty() 'forth'
+			way.push(back.pop())
+		end 'forth'
+		return way
+	end 'way'
 end 'CycleSearch'
 
-// checkCycle refuses a type or a union that contains itself, which would have no finite size. A request union that a send error
-// leads back to is legal, as a send error that holds itself is, so the search from one goes into no send error.
+// checkCycle refuses a type or a union that no value can exist of because making one needs another first. A type that only
+// needs such a type is not on its cycle and is not refused.
 function checkCycle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site CycleSite, t ast.TypeID, mutates errs diag.ErrorList)
 	let own = ast.selfType(ms.types, reads: p.types, declTy: t)
-	var search = CycleSearch.make(own, intoErrors: requestServiceOf(p, ms: ms, t: own) == ast.noType)
-	if not reaches(p, ms: ms, search: search, from: own) or c.cycled.has(own as Count) then return
-	for part in search.path 'members'
-		c.cycled.insert(part.ty as Count, value: true)
+	if hasValue(c, p: p, ms: ms, t: own) then return
+	let target = ast.originOf(ms.types, reads: p.types, t: own)
+	if c.cycled.has(target as Count) then return
+	var search = CycleSearch.make(target)
+	let found = shortestWayBack(c, p: p, ms: ms, search: search, from: own)
+	if found == 0 then return
+	let way = search.way(found)
+	for part in way 'members'
+		let member = beneath(p, ms: ms, t: part.ty)
+		c.cycled.insert(ast.originOf(ms.types, reads: p.types, t: member) as Count, value: true)
 	end 'members'
-	let name = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).name.clone()
-	let first = try search.path.first() otherwise panic("check: a cycle has a path")
-	failAt(c, p: p, ms: ms, node: site.nodeAt(first.place), code: diag.errTypeCycle, msg: diag.typeReferenceCycle(name, path: "{name} → {search.spelled.joined(separator: " → ")}"), errs: errs)
+	let name = ast.typeEntry(ms.types, reads: p.types, t: target).name.clone()
+	let first = try way.first() otherwise panic("check: a cycle has a path")
+	let spelled = spelledWay(p, ms: ms, path: way, from: own)
+	failAt(c, p: p, ms: ms, node: site.nodeAt(first.place), code: diag.errTypeCycle, msg: diag.typeReferenceCycle(name, path: "{name} → {spelled}"), errs: errs)
 end 'checkCycle'
 
-// reaches is whether a value of type from contains one of the type that search looks for. The instances it walks run out, since
-// no type of the module grows (refuseGrowingTypes).
-function reaches(p ast.Project, mutates ms ast.ModuleState, mutates search CycleSearch, from ast.TypeID) returns bool
-	let origin = ast.originOf(ms.types, reads: p.types, t: from)
-	for part in heldParts(ast.typeEntry(ms.types, reads: p.types, t: origin)) 'parts'
-		let held = partAt(p, ms: ms, owner: from, place: part.place)
-		search.path.push(HeldPart.make(held, place: part.place))
-		search.spelled.push("{partName(ast.typeEntry(ms.types, reads: p.types, t: origin), place: part.place)}: {nameOfType(p, ms: ms, t: held)}")
-		if held == search.target then return true
-		if not search.visited.has(held as Count) and (search.intoErrors or not isSendErrorUnion(p, ms: ms, t: held)) 'unseen'
-			search.visited.insert(held as Count, value: true)
-			if reaches(p, ms: ms, search: search, from: held) then return true
-		end 'unseen'
-		_ = try search.path.pop() otherwise panic("a part left that was never followed")
-		_ = try search.spelled.pop() otherwise panic("a part left that was never followed")
+// spelledWay is path, the parts a walk from the type from followed, each as its name and type.
+function spelledWay(p ast.Project, mutates ms ast.ModuleState, path HeldParts, from ast.TypeID) returns String
+	var spelled = ast.StringList.create(0)
+	var owner = from
+	for part in path 'parts'
+		let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner))
+		spelled.push("{partName(entry, place: part.place)}: {nameOfType(p, ms: ms, t: part.ty)}")
+		owner = beneath(p, ms: ms, t: part.ty)
 	end 'parts'
-	return false
-end 'reaches'
+	return spelled.joined(separator: " → ")
+end 'spelledWay'
+
+function hasValue(mutates c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return c.existence.hasValue(ms.types, reads: p.types, sideTable: p.builtins.sideTableOrigin, t: t)
+end 'hasValue'
+
+// shortestWayBack is the place in search's followed parts, plus one, of the part by which making a value of type from, which
+// has none, first needs one of the declaration that search looks for, or 0 where it needs none. The instances it walks run
+// out, since no type of the module grows but by a promise, which the walk does not follow.
+function shortestWayBack(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates search CycleSearch, from ast.TypeID) returns Count
+	var found = followNeeded(c, p: p, ms: ms, search: search, owner: from, before: 0)
+	var at = 0 as Count
+	while found == 0 and at < search.followed.count() 'breadth'
+		let followed = search.followed.get(at)
+		let owner = beneath(p, ms: ms, t: followed.part.ty)
+		at = table.successor(at)
+		found = followNeeded(c, p: p, ms: ms, search: search, owner: owner, before: at)
+	end 'breadth'
+	return found
+end 'shortestWayBack'
+
+// followNeeded adds to search's followed parts those of the type owner that have no value and lead somewhere new, and is the
+// place, plus one, of one that is of the declaration the search looks for, or 0. before is the place, plus one, of the part
+// that led to owner.
+function followNeeded(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates search CycleSearch, owner ast.TypeID, before Count) returns Count
+	let origin = ast.originOf(ms.types, reads: p.types, t: owner)
+	for part in heldParts(ast.typeEntry(ms.types, reads: p.types, t: origin)) 'parts'
+		let held = partAt(p, ms: ms, owner: owner, place: part.place)
+		let needed = beneath(p, ms: ms, t: held)
+		if hasValue(c, p: p, ms: ms, t: needed) then continue 'parts'
+		let ofTarget = ast.originOf(ms.types, reads: p.types, t: needed) == search.target
+		if not ofTarget 'other'
+			let shape = valuelessShape(c, p: p, ms: ms, t: needed)
+			if search.visited.has(shape) then continue 'parts'
+			search.visited.insert(shape.clone(), value: true)
+		end 'other'
+		search.followed.push(NeededPart.make(HeldPart.make(held, place: part.place), from: before))
+		if ofTarget then return search.followed.count()
+	end 'parts'
+	return 0
+end 'followNeeded'
+
+// beneath is the type whose value a value of t holds in place of its own: what a frozen value or an array that is never
+// empty holds, and t itself for any other.
+function beneath(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	var under = t
+	while true 'wrappers'
+		let kind = ast.typeKind(ms.types, reads: p.types, t: under)
+		let wraps = kind == ast.TypeKind.builtinFrozen or kind == ast.TypeKind.builtinArray and ast.needsElement(ms.types, reads: p.types, sideTable: p.builtins.sideTableOrigin, t: under)
+		if not wraps then break 'wrappers'
+		under = ast.typeArgAt(ms.types, reads: p.types, t: under, index: 0)
+	end 'wrappers'
+	return under
+end 'beneath'
+
+// valuelessShape tells the instances of a declaration apart as far as a walk of what has no value can: by each type argument,
+// those with a value, which the walk never follows, being one.
+function valuelessShape(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns String
+	var shape = "{ast.originOf(ms.types, reads: p.types, t: t)}"
+	for arg in ast.typeArgsOf(ms.types, reads: p.types, t: t) 'args'
+		let held = beneath(p, ms: ms, t: arg)
+		let part = "+" if hasValue(c, p: p, ms: ms, t: held) else valuelessShape(c, p: p, ms: ms, t: held)
+		shape = "{shape}({part})"
+	end 'args'
+	return shape
+end 'valuelessShape'
 
 // partAt is the type of the part at place of the type owner, at its type arguments.
 function partAt(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, place PartPlace) returns ast.TypeID
@@ -125,12 +221,11 @@ function partName(entry ast.TypeEntry, place PartPlace) returns String
 end 'partName'
 
 // refuseInconstructibleFieldBase refuses a member of a bare field name of the receiver whose type is a record no value of which
-// could exist, since its fields close a cycle of records (E2015, as maxon's parser refuses the base): there is no box for
-// the field's read to load. It is whether it refused.
+// can exist (E2015): there is no box for the field's read to load. It is whether it refused.
 function refuseInconstructibleFieldBase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
 	if ms.tree().kindOf(obj) != ast.NodeKind.nameExpr or not namesSelfField(c, node: obj) then return false
 	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.record or ast.originOf(ms.types, reads: p.types, t: t) != t then return false
-	if knownConstructible(c, p: p, ms: ms, t: t) then return false
+	if hasValue(c, p: p, ms: ms, t: t) then return false
 	failAt(c, p: p, ms: ms, node: obj, code: diag.errUnsupportedFeature, msg: diag.structTypedSelfFieldBase(ast.nameExprName(ms.tree(), id: obj)), errs: errs)
 	return true
 end 'refuseInconstructibleFieldBase'
@@ -140,32 +235,6 @@ function namesSelfField(c Checker, node ast.NodeID) returns bool
 	var slot as Count
 	return c.typing.names.find(node as Count, slot: slot) and c.typing.names.valueAt(slot).kind == ast.NameKind.nameSelfField
 end 'namesSelfField'
-
-// knownConstructible is constructible for the record t, asked once per record of the module's check.
-function knownConstructible(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
-	var slot as Count
-	if c.constructibles.find(t as Count, slot: slot) then return c.constructibles.valueAt(slot)
-	var visiting = BoolIntMap.new()
-	var proven = BoolIntMap.new()
-	let can = constructible(p, ms: ms, t: t, visiting: visiting, proven: proven)
-	c.constructibles.insert(t as Count, value: can)
-	return can
-end 'knownConstructible'
-
-// constructible is whether a value of the record t can exist: none of the records its fields hold, through records alone,
-// is t again. A field of any other type needs no record to exist, as maxon's walk judges it.
-function constructible(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, mutates visiting BoolIntMap, mutates proven BoolIntMap) returns bool
-	if proven.has(t as Count) then return true
-	if visiting.has(t as Count) then return false
-	visiting.insert(t as Count, value: true)
-	for fi in 0 upto ast.typeEntry(ms.types, reads: p.types, t: t).fields.count() 'fields'
-		let held = ast.fieldType(ms.types, reads: p.types, owner: t, index: fi)
-		if ast.typeKind(ms.types, reads: p.types, t: held) != ast.TypeKind.record or ast.originOf(ms.types, reads: p.types, t: held) != held then continue 'fields'
-		if not constructible(p, ms: ms, t: held, visiting: visiting, proven: proven) then return false
-	end 'fields'
-	proven.insert(t as Count, value: true)
-	return true
-end 'constructible'
 
 // checkConformance checks a declaration against each interface it says it implements: every method is there with the
 // signature the interface gives, so a bound that the declaration meets is never wrong at an instance. The interfaces granted,

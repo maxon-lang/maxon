@@ -1,0 +1,145 @@
+// Unions that hold themselves beside a case that holds none of them, one of them generic: built, matched, rebuilt from
+// their taken-apart parts, cloned and dropped, the dropped items running their destructors.
+//> 4 3 2 1 . = 10
+//> 1 2 3 4 . copy 4 3 2 1 .
+//> nat 5 5
+//> expr 502
+//> expr 1004
+//> items 2
+//> ended 1
+//> ended 2
+typealias Amount = int(0 to 100000)
+
+type Item
+	var id as Amount
+
+	static function make(id Amount) returns Item
+		return Item{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Item'
+
+union List uses T
+	nil
+	cons(head T, tail List with T)
+end 'List'
+
+typealias Numbers = List with Amount
+
+typealias Items = List with Item
+
+union Nat
+	zero
+	succ(pred Nat)
+end 'Nat'
+
+union Expr
+	num(v Amount)
+	add(a Expr, b Expr)
+	neg(e Expr)
+end 'Expr'
+
+function total(list Numbers) returns Amount
+	return match list 'list'
+		nil gives 0 as Amount
+		cons(head, tail) gives try head + total(tail) otherwise panic("total")
+	end 'list'
+end 'total'
+
+function prepend(consumes list Numbers, value Amount) returns Numbers
+	return Numbers.cons(value, tail: list)
+end 'prepend'
+
+function reversed(consumes list Numbers, consumes acc Numbers) returns Numbers
+	match consumes list 'list'
+		nil then return acc
+		cons(head, tail) then return reversed(tail, acc: prepend(acc, value: head))
+	end 'list'
+end 'reversed'
+
+function show(list Numbers) returns String
+	return match list 'list'
+		nil gives "."
+		cons(head, tail) gives "{head} {show(tail)}"
+	end 'list'
+end 'show'
+
+function count(n Nat) returns Amount
+	return match n 'n'
+		zero gives 0 as Amount
+		succ(pred) gives try count(pred) + 1 otherwise panic("count")
+	end 'n'
+end 'count'
+
+function natOf(value Amount) returns Nat
+	var n = Nat.zero
+	for _ in 0 upto value 'each'
+		n = Nat.succ(n)
+	end 'each'
+	return n
+end 'natOf'
+
+function eval(e Expr) returns Amount
+	return match e 'e'
+		num(v) gives v
+		add(a, b) gives try eval(a) + eval(b) otherwise panic("add")
+		neg(inner) gives try 1000 - eval(inner) otherwise panic("neg")
+	end 'e'
+end 'eval'
+
+function doubled(consumes e Expr) returns Expr
+	let copy = e.clone()
+	return Expr.add(e, b: copy)
+end 'doubled'
+
+function swapped(consumes e Expr) returns Expr
+	match consumes e 'e'
+		add(a, b) then return Expr.add(b, b: a)
+		num(v) then return Expr.num(v)
+		neg(inner) then return Expr.neg(inner)
+	end 'e'
+end 'swapped'
+
+function idOf(items Items) returns Amount
+	return match items 'items'
+		nil gives 0 as Amount
+		cons(_, tail) gives try idOf(tail) + 1 otherwise panic("length")
+	end 'items'
+end 'idOf'
+
+function endItems(consumes items Items)
+	match consumes items 'items'
+		nil then break
+		cons(head, tail) then endFirst(head, rest: tail)
+	end 'items'
+end 'endItems'
+
+function endFirst(consumes item Item, consumes rest Items)
+	item.end()
+	endItems(rest)
+end 'endFirst'
+
+function main() returns ExitCode
+	var numbers = Numbers.nil
+	for i in 1 to 4 'each'
+		numbers = prepend(numbers, value: i)
+	end 'each'
+	print("{show(numbers)} = {total(numbers)}\n")
+	let copy = numbers.clone()
+	numbers = reversed(numbers, acc: Numbers.nil)
+	print("{show(numbers)} copy {show(copy)}\n")
+	let five = natOf(5)
+	let again = five.clone()
+	print("nat {count(five)} {count(again)}\n")
+	var expr = Expr.add(Expr.num(2), b: Expr.neg(Expr.num(500)))
+	print("expr {eval(expr)}\n")
+	expr = swapped(doubled(expr))
+	print("expr {eval(expr)}\n")
+	let items = Items.cons(Item.make(1), tail: Items.cons(Item.make(2), tail: Items.nil))
+	print("items {idOf(items)}\n")
+	endItems(items)
+	return 0
+end 'main'

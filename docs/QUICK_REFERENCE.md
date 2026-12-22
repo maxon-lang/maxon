@@ -823,8 +823,13 @@ A default is re-evaluated at every struct literal that omits the field.
 
 A `type` or a `union` may say `is noncopyable` after its name (`type Socket is noncopyable`), which takes `Copyable`
 from it, and a method of either may be a destructor (`function close(destructs self)`): a value of a type with a
-destructor cannot be dropped, so it is ended by calling one (E3919 otherwise). A type may hold itself through a
-container or an interface value, and a generic type is named with its arguments.
+destructor cannot be dropped, so it is ended by calling one (E3919 otherwise). A generic type is named with its
+arguments.
+
+A type may contain itself, directly or through other types, whenever a value of it can exist: in a union with a case
+that holds none of it (`var next as Option with Node`), in an `Array` or another collection, or in an interface or
+function value. Where making one needs another first (`var next as Node` inside `Node`) it is E4014. A list of any
+length is freed and cloned in constant stack; a tree takes a stack frame per level along its other children.
 
 ## Interfaces
 

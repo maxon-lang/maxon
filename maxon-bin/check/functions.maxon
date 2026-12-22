@@ -701,6 +701,52 @@ function declareSendErrors(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	c.sendErrorsMade = true
 end 'declareSendErrors'
 
+// refuseValuelessMessageUnions refuses, at a parameter of the message that begins the cycle, each request union and each send
+// error of the module that no value can exist of because making one needs another first (checkCycle).
+function refuseValuelessMessageUnions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	for nt in declaredTypes(c, p: p, ms: ms) 'types'
+		let requests = ast.typeEntry(ms.types, reads: p.types, t: nt).requestTy
+		if requests != ast.noType 'requests'
+			let decl = ast.typeEntry(ms.types, reads: p.types, t: nt).decl.clone()
+			checkCycle(c, p: p, ms: ms, site: CycleSite.requests(serviceDeclOf(p, decl: decl).methods.clone()), t: requests, errs: errs)
+		end 'requests'
+		for kind in sendKinds(p, ms: ms, nt: nt) 'kinds'
+			let sendErr = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).sendErrTy
+			if sendErr == ast.noType then continue 'kinds'
+			checkCycle(c, p: p, ms: ms, site: CycleSite.sendError(kindParams(p, ms: ms, nt: nt, kind: kind)), t: sendErr, errs: errs)
+		end 'kinds'
+	end 'types'
+end 'refuseValuelessMessageUnions'
+
+// kindParams are the parameters that the declaration of the type nt, a service or an interface, writes for its kind.
+function kindParams(p ast.Project, ms ast.ModuleState, nt ast.TypeID, kind ast.FuncID) returns ast.ParamList
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).name.clone()
+	return match ast.moduleDecl(p, ref: ast.typeEntry(ms.types, reads: p.types, t: nt).decl.clone()) 'decl'
+		typeDecl(td) gives messageParams(td, name: name)
+		interfaceDecl(ifd) gives requirementParamsNamed(ifd, name: name)
+		funcDecl(_) gives panic("check: a function sends no kind")
+		constDecl(_) gives panic("check: a constant sends no kind")
+		enumDecl(_) gives panic("check: an enum sends no kind")
+		unionDecl(_) gives panic("check: a union sends no kind")
+		aliasDecl(_) gives panic("check: a typealias sends no kind")
+		extensionDecl(_) gives panic("check: an extension sends no kind")
+	end 'decl'
+end 'kindParams'
+
+function messageParams(service ast.TypeDecl, name String) returns ast.ParamList
+	for m in service.methods 'messages'
+		if m.name == name then return m.params.clone()
+	end 'messages'
+	panic("check: '{service.name}' writes no message '{name}'")
+end 'messageParams'
+
+function requirementParamsNamed(iface ast.InterfaceDecl, name String) returns ast.ParamList
+	for sig in iface.methods 'requirements'
+		if sig.name == name then return sig.params.clone()
+	end 'requirements'
+	panic("check: '{iface.name}' writes no requirement '{name}'")
+end 'requirementParamsNamed'
+
 // declareMessageErrors makes, once the module's policies are declared, the errors of the awaits of the messages of its types,
 // generic or not, whose reply may fail at its sender's await with more than its handler throws (docs/SUBSET.md, "Stops"): the
 // handler's cases, then busy where the message's policy sheds it, then serviceStopped where its type implements StopsNow, so the
@@ -934,6 +980,8 @@ function declareSendError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		end 'params'
 		ms.types.openEntry(made).addPlacedCase(name.clone(), payload: payload)
 	end 'cases'
+	// A header an error refused lacks what the error took from it, as the request union's case of it does.
+	if f.refused then ms.types.openEntry(made).refused = true
 	let sendErrTy = atOwnParams(p, ms: ms, t: made)
 	ms.funcs.openEntry(fid).sendErrTy = sendErrTy
 	c.capKnown = LackMap.new()

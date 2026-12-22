@@ -523,7 +523,7 @@ end 'main'
 ```
 
 <!-- test: model-finding-ae-rec-list-drop-tail -->
-The compiler refuses it with E4014, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `rec-list-drop-tail` of redteamAE/p11.txt, in capmodel `reggio/REPORTRTAE.txt`.
+The compiler refuses it with E3900 and E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `rec-list-drop-tail` of redteamAE/p11.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -556,12 +556,12 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: specs/model-linear/model-finding-ae-rec-list-drop-tail.maxon:4:7: type 'Ll' contains a reference cycle (via Ll → cons.t: Ll); hold it through a container, as in 'Array with Ll', or an interface value
 error E3900: specs/model-linear/model-finding-ae-rec-list-drop-tail.maxon:22:19: 'h' is borrowed, not owned, so it cannot be moved into a destructor; 'Rl' cannot be copied ('Rl' has a destructor), so move the whole value instead of copying it
+error E3919: specs/model-linear/model-finding-ae-rec-list-drop-tail.maxon:27:11: this value is dropped when the statement ends, because nothing takes it, but 'Ll' cannot be dropped ('Ll' holds 'Rl' in the payload 'h' of its case 'cons'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-finding-ae-mutual-union-drop -->
-The compiler refuses it with E4014, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `mutual-union-drop` of redteamAE/p11.txt, in capmodel `reggio/REPORTRTAE.txt`.
+The compiler refuses it with E3919, where the earlier model refused it by `R-LIN-DROP`, by the rule of docs/DIFFERENCES.md "A type or a union opts out of copying with `is noncopyable`, and declares a destructor to opt out of dropping". Model program `mutual-union-drop` of redteamAE/p11.txt, in capmodel `reggio/REPORTRTAE.txt`.
 
 ```maxon
 typealias Num = int(i64.min to i64.max)
@@ -599,7 +599,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: specs/model-linear/model-finding-ae-mutual-union-drop.maxon:4:7: type 'A' contains a reference cycle (via A → a1.b: B → b1.a: A); hold it through a container, as in 'Array with A', or an interface value
+error E3919: specs/model-linear/model-finding-ae-mutual-union-drop.maxon:32:11: this value is dropped when the statement ends, because nothing takes it, but 'A' cannot be dropped ('A' holds 'B' in the payload 'b' of its case 'a1'; 'B' holds 'Rl' in the payload 'r' of its case 'b1'; 'Rl' has a destructor); a 'Rl' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
 <!-- test: model-finding-ae-union-method-plain -->

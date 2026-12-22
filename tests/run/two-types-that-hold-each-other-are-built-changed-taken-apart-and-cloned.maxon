@@ -1,0 +1,92 @@
+// A record and a union that hold each other, the union with a case that holds neither: a forest of folders that is built,
+// grown in place, taken apart, cloned and dropped.
+//> root:2 a:1 aa:0 b:0 total 4
+//> root:3 c:0 a:1 aa:0 b:0 total 5
+//> clone root:3 original root:0
+//> pruned a:1 aa:0 total 2
+typealias Amount = int(0 to 100000)
+
+type Folder
+	export var name as String
+	export var kids as Forest
+
+	static function make(consumes name String) returns Folder
+		return Folder{name: name, kids: Forest.empty}
+	end 'make'
+end 'Folder'
+
+union Forest
+	empty
+	cons(head Folder, tail Forest)
+end 'Forest'
+
+function folderWith(consumes name String, consumes kids Forest) returns Folder
+	var f = Folder.make(name)
+	f.kids = kids
+	return f
+end 'folderWith'
+
+function show(f Folder) returns String
+	return "{f.name}:{length(f.kids)}{rows(f.kids)}"
+end 'show'
+
+function rows(forest Forest) returns String
+	return match forest 'forest'
+		empty gives ""
+		cons(head, tail) gives " {show(head)}{rows(tail)}"
+	end 'forest'
+end 'rows'
+
+function length(forest Forest) returns Amount
+	return match forest 'forest'
+		empty gives 0 as Amount
+		cons(_, tail) gives try length(tail) + 1 otherwise panic("length")
+	end 'forest'
+end 'length'
+
+function total(f Folder) returns Amount
+	return try totalOf(f.kids) + 1 otherwise panic("total")
+end 'total'
+
+function totalOf(forest Forest) returns Amount
+	return match forest 'forest'
+		empty gives 0 as Amount
+		cons(head, tail) gives try total(head) + totalOf(tail) otherwise panic("total")
+	end 'forest'
+end 'totalOf'
+
+function addFirst(mutates f Folder, consumes child Folder)
+	let kids = exchange(f.kids, value: Forest.empty)
+	f.kids = Forest.cons(child, tail: kids)
+end 'addFirst'
+
+function firstOf(consumes forest Forest) returns Folder
+	match consumes forest 'forest'
+		empty then panic("no folder")
+		cons(head, _) then return head
+	end 'forest'
+end 'firstOf'
+
+function build() returns Folder
+	let aa = Folder.make("aa")
+	let a = folderWith("a", kids: Forest.cons(aa, tail: Forest.empty))
+	let b = Folder.make("b")
+	return folderWith("root", kids: Forest.cons(a, tail: Forest.cons(b, tail: Forest.empty)))
+end 'build'
+
+function main() returns ExitCode
+	var root = build()
+	print("{show(root)} total {total(root)}\n")
+	addFirst(root, child: Folder.make("c"))
+	print("{show(root)} total {total(root)}\n")
+	var copy = root.clone()
+	copy.kids = Forest.empty
+	print("clone {root.name}:{length(root.kids)} original {copy.name}:{length(copy.kids)}\n")
+	let kids = exchange(root.kids, value: Forest.empty)
+	let c = firstOf(kids)
+	var again = build()
+	let branches = exchange(again.kids, value: Forest.empty)
+	let branch = firstOf(branches)
+	print("pruned {show(branch)} total {total(branch)}\n")
+	return 0 if c.name == "c" else 1
+end 'main'

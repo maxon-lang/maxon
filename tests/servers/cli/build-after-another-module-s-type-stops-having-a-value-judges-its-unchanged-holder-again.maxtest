@@ -1,0 +1,39 @@
+let ExistenceCaseDirName = "cli-build-after-a-type-of-another-module-stops-having-a-value"
+
+let ExistenceMain = "main.maxon"
+
+let ExistenceShelf = "shelf/box.maxon"
+
+let ExistenceDeep = "deep/inner.maxon"
+
+// Node holds itself through a record of one module that holds a union of a third, which alone has a case that holds nothing.
+let ExistenceMainSource = "typealias Boxed = shelf.Box with Node\n\ntype Node\n\texport var box as Boxed\nend 'Node'\n\nfunction main() returns ExitCode\n\tprint(\"built\\n\")\n\treturn 0\nend 'main'\n"
+
+let ExistenceShelfSource = "export type Box uses T\n\texport typealias Held = deep.Inner with T\n\texport var item as Held\nend 'Box'\n"
+
+let ExistenceEndedSource = "export union Inner uses T\n\tsome(item T)\n\tfree\nend 'Inner'\n"
+
+let ExistenceEndlessSource = "export union Inner uses T\n\tsome(item T)\nend 'Inner'\n"
+
+function expectBuilt(program BuildCase, when String) throws TestFailure
+	let built = program.build(StringArray.create(0))
+	try Expect.equal(built.exitCode(), expected: 0, message: "{when}, the build over the cache failed. It wrote to stderr: {built.stderr}")
+end 'expectBuilt'
+
+test 'a build after an edit of another module that leaves a type with no value refuses the unchanged module that holds itself through it'
+	let program = BuildCase.stagedIn(ExistenceCaseDirName)
+	_ = harness.stagingDir("{program.programDir.join("shelf").path}")
+	_ = harness.stagingDir("{program.programDir.join("deep").path}")
+	harness.writeStagedFile(program.programDir.join(ExistenceMain), content: ExistenceMainSource)
+	harness.writeStagedFile(program.programDir.join(FilePath.fromSlash(ExistenceShelf)), content: ExistenceShelfSource)
+	let inner = program.programDir.join(FilePath.fromSlash(ExistenceDeep))
+	harness.writeStagedFile(inner, content: ExistenceEndedSource)
+	try expectBuilt(program, when: "at first")
+	harness.writeStagedFile(inner, content: ExistenceEndlessSource)
+	let refused = program.build(StringArray.create(0))
+	try Expect.equal(refused.exitCode(), expected: 1, message: "over the cache, the build of the union with no case that ends it did not fail. It wrote to stderr: {refused.stderr}")
+	try Expect.isTrue(refused.stderr.contains("error E4014: ") and refused.stderr.contains("(via Node → box: Box with Node → item: Inner with Node → some.item: Node)"), message: "over the cache, the build of the union with no case that ends it did not refuse Node. It wrote to stderr: {refused.stderr}")
+	harness.writeStagedFile(inner, content: ExistenceEndedSource)
+	try expectBuilt(program, when: "with the case back")
+	program.discard()
+end 'a build after an edit of another module that leaves a type with no value refuses the unchanged module that holds itself through it'

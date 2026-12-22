@@ -75,8 +75,8 @@ function countTokens() returns Count
 end 'countTokens'
 ```
 
-A type cannot contain itself directly (**E4014**); it may hold itself through a container or an interface value. A
-value has one owner, so no cycle of owners can be built and every value is freed.
+A type may contain itself whenever a value of it can exist ([Recursive Types](/docs/language/composite-types/#recursive-types)). A value has one
+owner, so no cycle of owners can be built and every value is freed.
 
 ### Raw Memory and the Library Tier
 

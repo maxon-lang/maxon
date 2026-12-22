@@ -4,7 +4,7 @@ status: stable
 keywords: field, self, struct, receiver, E2015, ownership, unsupported, constructible
 category: type-system
 ---
-# A Struct-Typed Field Used As A Base Is MATERIALIZED — And Refused Only When Its Type Is On A Cycle
+# A Struct-Typed Field Used As A Base Is MATERIALIZED — And Refused Only When No Value Of Its Type Can Exist
 
 ## Documentation
 
@@ -13,9 +13,11 @@ type's own methods: `inner.value`, `inner.get()` and `inner.value = 7` do what `
 `self.inner.get()` and `self.inner.value = 7` do. The write is allowed where `inner` is a `let` field as well: a
 `let` field forbids reassigning `inner`, not writing the record it names.
 
-A field whose type holds the enclosing type again, `var next as Node` inside `type Node`, makes the type a
-reference cycle (`E4014`), and no program could build a `Node` to put there. Its use as a base, `next.a`,
-`next.readA()` and `next.a = 99`, is also `E2015`, reported at the base, the name that cannot be addressed.
+A field whose type holds the enclosing type again, `var next as Node` inside `type Node`, makes a type no value of which
+can exist (`E4014`): no program could build a `Node` to put there. Its use as a base, `next.a`,
+`next.readA()` and `next.a = 99`, is also `E2015`, reported at the base, the name that cannot be addressed. It is
+`E2015` wherever the field's record has no value, one that holds a union with no case among them, though no type is
+on a cycle and nothing is `E4014`.
 
 A scalar field is not a base: `count.x` is `E2015` ("not a struct type"), and it is not told that it is a
 struct-typed field.
@@ -29,15 +31,7 @@ rebinds it through the same base is `E3186`.
 `next.a` inside `type Node`'s own method. Refused at the BASE token — `next` is what cannot be
 addressed, not `a`.
 
-⛔ **THE DOOR MATERIALIZES THE FIELD, SO THERE IS NO RECEIVER-0 FOR A SABOTAGE TO RETURN.** With the
-constructibility test disabled at both doors, this case and the two below all answer
-**`error E4014: <fragment>:5:6: type 'Node' contains a reference cycle (via Node → next: Node)`** —
-a clean refusal one stage later, from `TypeCycleCheck`, whose graph is a strict SUPERSET of
-`structTypeIsConstructible`'s (it walks container element types and union payloads too). The other
-four cases stay green. ⇒ **these three pin the parser's E2015 beside the E4014 cycle refusal, not
-whether the program is refused**: both are reported, the E2015 first because a body's refusal is
-reported as the body is read. See
-`error.scalar-field-base-is-not-a-struct` for the sabotage on this file that IS still live.
+This case and the two below pin the E2015 beside the E4014 refusal of the type: both are reported.
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -56,7 +50,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: <fragment>:5:6: type 'Node' contains a reference cycle (via Node → next: Node); hold it through a container, as in 'Array with Node', or an interface value
+error E4014: <fragment>:5:6: no value of 'Node' can exist: making one needs another first (via Node → next: Node); hold it in a union that has a case without it, or in an Array
 error E2015: <fragment>:10:10: Unsupported: a field access through 'next', which is a struct-typed FIELD of the enclosing type (its box has to be loaded out of the receiver before it can be addressed)
 ```
 
@@ -86,7 +80,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: <fragment>:5:6: type 'Node' contains a reference cycle (via Node → next: Node); hold it through a container, as in 'Array with Node', or an interface value
+error E4014: <fragment>:5:6: no value of 'Node' can exist: making one needs another first (via Node → next: Node); hold it in a union that has a case without it, or in an Array
 error E2015: <fragment>:10:10: Unsupported: a field access through 'next', which is a struct-typed FIELD of the enclosing type (its box has to be loaded out of the receiver before it can be addressed)
 ```
 
@@ -113,8 +107,38 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4014: <fragment>:5:6: type 'Node' contains a reference cycle (via Node → next: Node); hold it through a container, as in 'Array with Node', or an interface value
+error E4014: <fragment>:5:6: no value of 'Node' can exist: making one needs another first (via Node → next: Node); hold it in a union that has a case without it, or in an Array
 error E2015: <fragment>:10:3: Unsupported: a field access through 'next', which is a struct-typed FIELD of the enclosing type (its box has to be loaded out of the receiver before it can be addressed)
+```
+
+<!-- test: error.struct-typed-field-of-a-record-no-value-of-which-can-exist -->
+`Row` holds a union with no case, so no `Row` can exist though no type is on a cycle: nothing is E4014, and reading a field of
+`row` is refused at its base.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+union Nothing
+end 'Nothing'
+
+type Row
+	export var a as Integer
+	export var none as Nothing
+end 'Row'
+
+type Holder
+	export var row as Row
+
+	function read() returns Integer
+		return row.a
+	end 'read'
+end 'Holder'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/self-field-struct-typed/error.struct-typed-field-of-a-record-no-value-of-which-can-exist.maxon:16:10: Unsupported: a field access through 'row', which is a struct-typed FIELD of the enclosing type (its box has to be loaded out of the receiver before it can be addressed)
 ```
 
 <!-- test: error.scalar-field-base-is-not-a-struct -->

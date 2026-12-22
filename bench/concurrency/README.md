@@ -68,9 +68,8 @@ is NOT bent to dodge a runtime cost, because the cost is what the instrument exi
 - **thread-ring** cannot await its successor: a message that awaits a reply waits while holding its
   service, which is E3221. The holder at 0 therefore sends a reply-less report to a `Reporter` service,
   `main` parks in `Scheduler.quiesce()` until the ring is idle and then asks the reporter who holds the
-  token. A service's state may not reach a handle to its own type (E4014), so no node holds its
-  successor: every message carries the ring as a frozen array of handles and the node looks its successor
-  up in it. The Go program reports over a channel.
+  token. No node holds its successor: every message carries the ring as a frozen array of
+  handles and the node looks its successor up in it. The Go program reports over a channel.
 - **worker-pool** distributes tasks round-robin by `t mod count` at the send. Go's workers pull tasks
   from a channel as they finish; Maxon has no multi-consumer queue, so the load balance is static. The
   tasks are uniform, so the balance is equal. Every task is queued at once, as Go's job channel is sized

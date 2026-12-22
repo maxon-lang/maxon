@@ -1226,6 +1226,13 @@ release's version as its heading when the release is cut.
   crashed or hung.
   Fix: copy the fields the closure reads into locals before it (`let n = holder.n`), or pass the holder to the closure's call
   as an argument.
+- A type no value of which can exist, since making one needs another first, is `E4014` in these forms too: a generic
+  record or union that holds itself at another argument (`next as Node with Small` in `type Node uses T`), a type that
+  holds itself through `frozen`, `FixedArray with N T` or `SideTable`, and a service message that takes the error of its
+  own send. Reading a field by its bare name through a record that has no value because of a union with no case is
+  `E2015`. 0.6.0 compiled these programs.
+  Fix: hold it in a union that has a case without it, such as `Option`, or in an `Array`; give the message the parts of
+  the error, or a union of your own with a case that holds none of it.
 
 ### Added
 
@@ -1242,6 +1249,11 @@ release's version as its heading when the release is cut.
 - The debugger runs on x64 and arm64 Linux, through `ptrace`: `maxon debug`, `maxon dap` and the MCP `debug_*` tools start a
   program under it, as they do on x64 Windows and arm64 macOS, and `StreamingSubprocess.spawnTraceable` with `traced` starts a
   child that stops at its `execve` under the calling thread's trace, where it threw `spawnFailed` on Linux.
+- A type may contain itself, directly or through other types, whenever a value of it can exist. A union with a case
+  that holds none of it (`var next as Option with Node`) needs no container between, so a list or a tree is written as a
+  record or a union that names itself. A list of any length is freed and cloned in constant stack. A tree takes a stack
+  frame for each level along its other children, so one millions of levels deep on another side ends in a stack
+  overflow. A WebAssembly program that drops or clones such a type needs an engine with tail calls.
 
 ### Fixed
 

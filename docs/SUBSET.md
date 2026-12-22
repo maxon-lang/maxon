@@ -1459,7 +1459,8 @@ end 'wrap'
   arguments (`ast.instantiateType`), so every module that needs an instance gets the same type, each holding its own copy
   of the entry, and the order in which modules interned it is never visible in any output. An instance reads the declaration's fields, cases and
   methods and substitutes its arguments.
-- **Limits.** A generic type may not contain itself (`E4014`), nor hold itself with a larger type argument each time (`E3184`), and a
+- **Limits.** A generic type no value of which can exist is `E4014` at its declaration, whatever arguments it names itself
+  at, as any type is; one that holds itself with a larger type argument each time is `E3184`, and a
   generic function may not call itself with ever larger type arguments (`E3906`, past a nesting depth of 16); a generic type
   whose methods reach an instance of itself through such a growing argument is maxon's `E2015`, at the start of the call that
   asks for the too deep instance, as maxon refuses it (its instances are as unbounded here as there). An instance of a generic
@@ -2492,9 +2493,13 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   is made with room for every case at once (`rt.array.newWith`, `rt.bytes.newWith`), so no push of a case grows it.
 - **Running them.** An array runs natively: heap-allocated, bounds-checked, and freed with what it holds where its owner
   dies (see "The primitives in the IR" in COMPILER.md and "Native freeing" in COMPILER.md).
-- **Limits.** A primitive implements no interface (`E3017`). A record
-  that contains itself through an array (`var kids as Array with Tree` in `Tree`) is fine, natively too: its drop and
-  its copy are routines that call themselves.
+- **Limits.** A primitive implements no interface (`E3017`).
+- **A type that contains itself** is legal wherever a value of it can exist: through an array (`var kids as Array with
+  Tree` in `Tree`), a union with a case that holds none of it, an interface or function value, or a handle. Its drop and
+  its copy are routines that call themselves (see "Native freeing" in COMPILER.md). Where making a value needs another
+  first it is `E4014`, a least fixed point over every type it is made of (`ast.Existence`): a record or tuple needs every
+  field, a union the payloads of one case, and `frozen`, `FixedArray with N T` of one or more and `SideTable` their
+  element.
 
 ### Raw values
 
@@ -3600,8 +3605,10 @@ maxon's surface, on the records of the service table, behaviours and green threa
   messages are declared (`check.declareRequestUnions`), so every module that names it has the one type; its `unionCases` is a
   structure keyed by the union (`ast.nestedShape`), the text of a string makes none, and a service whose body
   declares a member `request` has neither. A message may take the request union of its own service, or of one whose messages take
-  its own, in a container (`consumes earlier Array with Store.request`) or behind the error of a send; one that takes it directly
-  makes the union contain itself, `E4014` at the parameter, as a declared union with a payload of its own type does. The request union of a generic service takes the service's type parameters as its own,
+  its own, in a container (`consumes earlier Array with Store.request`), behind the error of another kind's send, or directly
+  where another message makes a request without one; where no request can be made without another first, it is `E4014` at
+  the parameter, as a declared union every case of which holds one is. A message that takes the error of its own send is
+  `E4014` too, each case of that error holding its parameters. The request union of a generic service takes the service's type parameters as its own,
   so it is named at an instance, `Box.request with Small`, a case made of it infers the instance from its payload as any
   generic union's does, and `Box.request.unionCases` is one enum for every instance; its payloads are the parameters alone,
   where maxon's add a `__reply` slot to a kind with a reply. The library's `PerClientFair` (`PerClientFair.create(ByClient.make())`,
