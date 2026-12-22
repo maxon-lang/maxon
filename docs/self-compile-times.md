@@ -1202,6 +1202,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 10:12:49 | 0365c3dd | gate: say who holds the machine's lock, and let others in between a timing's runs | 329748 | 5516 | 6217 | 6209 | 14523300 | 1319.2 | 1374.8 | eric-pc x64-windows | C2 +4.7% since 313895cd, Cached +15.6% since 42bc844c | 3982 | 88968 | 1.2 | 1.5 | 1.5 | 14715 | — |
 | 2026-12-22 10:12:49 | 8b1d7a62 | gate: a rebase stopped by a held file is put back and tried again, and no failed abort is said as one | 329748 | 5836 | 6343 | 6225 | 14523300 | 1326.2 | 1383.1 | eric-pc x64-windows | C2 +5.0% since 313895cd, Cached +15.5% since 42bc844c | 3977 | 88968 | 1.0 | 2.0 | 0.4 | 14521 | — |
 | 2026-12-22 10:12:50 | 6742093e | gate selftime: a control's base judges the rows it follows again, and rows are in the order of their commits | 329748 | 5864 | 6804 | 6216 | 14523300 | 1339.7 | 1397.3 | eric-pc x64-windows | C2 +4.8% since 313895cd, Cached +15.2% since 42bc844c | 3968 | 88968 | 3.4 | 0.8 | 1.2 | 14634 | — |
+| 2026-12-22 10:15:59 | b1923798 | A parallel loop keeps each failure as the type it is | 329865 | 5524 | 6336 | 6218 | 14525220 | 1329.9 | 1387.1 | eric-pc x64-windows | C2 +4.8% since 313895cd, Cached +15.5% since 42bc844c | 3979 | 88968 | 0.4 | 2.4 | 1.3 | 14767 | — |
 
 ## Accepted rises
 
@@ -1576,6 +1577,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 10:12:49 | 0365c3dd | eric-pc x64-windows | 6 | 78138839 | 10764.8 | 12203 | 1149.3 | 2.022 | 2.00 | 1.83 | — | 58725077 | 2.027 |
 | 2026-12-22 10:12:49 | 8b1d7a62 | eric-pc x64-windows | 6 | 78138839 | 10764.8 | 12218 | 1149.3 | 2.022 | 2.29 | 1.86 | — | 58725077 | 2.027 |
 | 2026-12-22 10:12:50 | 6742093e | eric-pc x64-windows | 6 | 78138839 | 10764.8 | 12265 | 1149.3 | 2.022 | 1.90 | 1.80 | — | 58725077 | 2.027 |
+| 2026-12-22 10:15:59 | b1923798 | eric-pc x64-windows | 6 | 78170577 | 10765.6 | 12187 | 1149.2 | 2.022 | 2.17 | 1.87 | — | 58751723 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
