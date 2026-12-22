@@ -1,0 +1,33 @@
+let LocationsKey = "locations"
+
+let IncompleteModulesKey = "incompleteModules"
+
+test 'references returns known locations across files and names modules whose errors may hide uses'
+	let root = harness.freshOutsideCheckoutDir("mcp-references")
+	harness.writeCorpusFile(root, fileName: harness.StagedProjectFileName, content: "")
+	harness.writeCorpusFile(root, fileName: harness.HelperFileName, content: harness.AnswerHelperSource)
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: harness.AnswerCallingMainSource)
+	var query = [pathMember(root.join(harness.StagedProgramFileName)), "\"line\":1", "\"character\":8"]
+	let complete = callTool(ReferencesTool, argumentsJson: argumentsOf(query))
+	harness.writeCorpusFile(root, fileName: harness.BrokenFileName, content: "function broken(item Missing)\nend 'broken'\n")
+	query.push("\"includeDeclaration\":true")
+	let partial = callTool(ReferencesTool, argumentsJson: argumentsOf(query))
+	harness.discardStagedDir(root)
+	try Expect.isFalse(toolCallIsError(complete), message: toolCallText(complete))
+	try expectTextCopyMatchesStructured(complete)
+	let calls = structuredArrayFields(complete, key: LocationsKey, field: "uri")
+	try Expect.equal(calls.count(), expected: 1, message: toolCallText(complete))
+	try Expect.contains(harness.joined(calls, separator: harness.Space), needle: harness.StagedProgramFileName, message: toolCallText(complete))
+	try Expect.equal(structuredArrayCount(complete, key: IncompleteModulesKey), expected: 0, message: toolCallText(complete))
+	try Expect.isFalse(toolCallIsError(partial), message: toolCallText(partial))
+	try expectTextCopyMatchesStructured(partial)
+	let both = structuredArrayFields(partial, key: LocationsKey, field: "uri")
+	try Expect.equal(both.count(), expected: 2, message: toolCallText(partial))
+	for file in [harness.HelperFileName, harness.StagedProgramFileName] 'files'
+		try Expect.contains(harness.joined(both, separator: harness.Space), needle: file, message: toolCallText(partial))
+	end 'files'
+	try Expect.equal(structuredArrayCount(partial, key: IncompleteModulesKey), expected: 1, message: toolCallText(partial))
+	let modules = structuredChild(partial, key: IncompleteModulesKey)
+	let first = try partial.arrayAt(modules, index: 0) otherwise panic("no incomplete module")
+	try Expect.equal(partial.get(first).stringValue, expected: "root module")
+end 'references returns known locations across files and names modules whose errors may hide uses'

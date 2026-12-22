@@ -1,0 +1,66 @@
+let MethodReferences = "textDocument/references"
+
+let MethodShowMessage = "window/showMessage"
+
+let WarningKind = 2 as JsonInt
+
+// The protocol's answer is a list of locations. A separate warning tells the reader where the list may be short.
+function warnReader(message String)
+	var doc = JsonDoc.create()
+	let params = textObject(doc, lead: LeadMember.number(LogTypeKey, value: WarningKind), key: MessageKey, text: message)
+	writeContentLengthFrame(jsonrpc.notificationText(MethodShowMessage, doc: doc, params: params))
+end 'warnReader'
+
+function referencesAnswerOf(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply throws JsonAccessError
+	let context = try call.doc.getChild(call.params, key: "context")
+	let include = try call.doc.getBool(context, key: "includeDeclaration")
+	let position = try positionOf(call)
+	var asked as Asked
+	match consumes session.asked(call) 'asking'
+		ready(found) then asked = found
+		parked then return jsonrpc.Reply.deferred
+		unopened then return jsonrpc.Reply.nothing()
+	end 'asking'
+	var doc = JsonDoc.create()
+	let (locations, incomplete) = referenceNodes(session, asked: asked, position: position, includeDeclaration: include, doc: doc)
+	if not incomplete.isEmpty() then warnReader("References may be incomplete in {incomplete.joined(separator: ", ")}.")
+	return listReply(doc, items: locations)
+end 'referencesAnswerOf'
+
+function referenceNodes(mutates session Session, asked Asked, position TextPosition, includeDeclaration bool, mutates doc JsonDoc) returns (JsonNodeIdArray, StringArray)
+	let index = session.indexFor(asked)
+	var incomplete = index.incomplete.clone()
+	let locations = referenceLocations(asked, position: position, index: index, includeDeclaration: includeDeclaration, incomplete: incomplete, doc: doc)
+	return (locations, incomplete)
+end 'referenceNodes'
+
+// The sites are in module and byte order. Place a file's spans with one line index, even when a name occurs many times.
+function referenceLocations(asked Asked, position TextPosition, index UseIndex, includeDeclaration bool, mutates incomplete StringArray, mutates doc JsonDoc) returns JsonNodeIdArray
+	let answer = usesAt(asked, position: position, index: index, includeDeclaration: includeDeclaration)
+	var items = JsonNodeIdArray.create(0)
+	var next = 0 as Count
+	while next < answer.sites.count() 'files'
+		let first = answer.sites.get(next)
+		let module = asked.snapshot.project.moduleAt(first.module)
+		let at = 0 as Count if module.files.isEmpty() else ast.findFileIndex(module.files, offset: try first.at as diag.U32 otherwise panic("referenceLocations: a name past the module"))
+		if at >= module.files.count() or first.at >= module.files.get(at).endOff as Count 'absent'
+			if not incomplete.contains(module.display()) then incomplete.push(module.display())
+			next = table.successor(next)
+			continue 'files'
+		end 'absent'
+		let file = module.files.get(at)
+		let range = ModuleFile.of(first.module, start: file.start as Count, finish: file.endOff as Count)
+		let lines = LineIndex.of(module.tree.text.sliceBytes(range.start, endPos: range.finish))
+		let uri = asked.uriOf(file.path)
+		if not uri.isSome() and not incomplete.contains(module.display()) then incomplete.push(module.display())
+		while next < answer.sites.count() 'names'
+			let site = answer.sites.get(next)
+			if site.module != range.module or not range.holds(site.at) then break 'names'
+			next = table.successor(next)
+			if not uri.isSome() then continue 'names'
+			let span = lines.spanOf(range.byteOf(site.at), until: range.byteOf(site.until))
+			items.push(locationNode(uri.clone().unwrap(), span: span, doc: doc))
+		end 'names'
+	end 'files'
+	return items
+end 'referenceLocations'

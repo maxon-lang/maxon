@@ -248,6 +248,7 @@ public type InitializeResult
 	public var hasHoverProvider = false
 	public var hasCompletionProvider = false
 	public var hasDefinitionProvider = false
+	public var hasReferencesProvider = false
 	public var hasFormattingProvider = false
 	public var hasDocumentSymbolProvider = false
 	public var hasFoldingRangeProvider = false
@@ -1108,6 +1109,30 @@ public type LspClient
 		return try readDefinition(doc, id: result)
 	end 'definition'
 
+	function references(mutates self, uri String, line LspCoordinate, character LspCoordinate, includeDeclaration bool = false) returns String throws LspClientError
+		var doc = JsonDoc.create()
+		var context = JsonObjectBuilder.create()
+		context.putBool(doc, key: "includeDeclaration", value: includeDeclaration)
+		let (reply, result) = try self.requestWithContext(MethodReferences, uri: uri, line: line, character: character, doc: doc, context: context)
+		var locations = StringArray.create(0)
+		for id in try elementsOf(reply, id: result) 'eachLocation'
+			let path = try stringMember(reply, of: id, key: UriKey)
+			let span = try readRange(reply, id: try memberNode(reply, of: id, key: RangeKey))
+			locations.push("{path}:{span.startLine}:{span.startCharacter}-{span.endLine}:{span.endCharacter}")
+		end 'eachLocation'
+		return locations.joined(separator: " ")
+	end 'references'
+
+	function takeWarnings(mutates self) returns StringArray throws LspClientError
+		var warnings = StringArray.create(0)
+		for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives isNotificationOf(candidate, method: "window/showMessage"), take: StashTake.every) 'notices'
+			let params = try memberNode(doc, of: doc.root, key: JsonRpcParamsKey)
+			let kind = try integerMember(doc, of: params, key: ChangeTypeKey)
+			if kind == WarningMessageKind then warnings.push(try logMessageText(doc))
+		end 'notices'
+		return warnings
+	end 'takeWarnings'
+
 	public function completion(mutates self, uri String, line LspCoordinate, character LspCoordinate) returns CompletionResult throws LspClientError
 		return try self.awaitCompletion(try self.startCompletion(uri, line: line, character: character))
 	end 'completion'
@@ -1125,18 +1150,22 @@ public type LspClient
 	// The trigger kind is what tells the server which of the two happened.
 	public function completionWithTrigger(mutates self, uri String, line LspCoordinate, character LspCoordinate, triggerCharacter String) returns CompletionResult throws LspClientError
 		var doc = JsonDoc.create()
-		var message = beginMessage(doc, method: MethodCompletion)
 		var context = JsonObjectBuilder.create()
 		context.putInt(doc, key: TriggerKindKey, value: TriggerCharacterKind)
 		context.putString(doc, key: TriggerCharacterKey, value: triggerCharacter)
+		let (replyDoc, result) = try self.requestWithContext(MethodCompletion, uri: uri, line: line, character: character, doc: doc, context: context)
+		return try readCompletion(replyDoc, id: result)
+	end 'completionWithTrigger'
+
+	function requestWithContext(mutates self, method String, uri String, line LspCoordinate, character LspCoordinate, mutates doc JsonDoc, mutates context JsonObjectBuilder) returns (JsonDoc, JsonNodeId) throws LspClientError
+		var message = beginMessage(doc, method: method)
 		var params = positionParams(doc, uri: uri, line: line, character: character)
 		let contextNode = context.finish(doc)
 		params.putNode(doc, key: ContextKey, value: contextNode)
 		let jsonRpcParamsNode = params.finish(doc)
 		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
-		let (replyDoc, result) = try self.sendRequest(doc, message: message)
-		return try readCompletion(replyDoc, id: result)
-	end 'completionWithTrigger'
+		return try self.sendRequest(doc, message: message)
+	end 'requestWithContext'
 
 	public function formatting(mutates self, uri String, tabSize TabWidth, insertSpaces bool) returns FormattingResult throws LspClientError
 		var doc = JsonDoc.create()
@@ -1741,7 +1770,7 @@ end 'clientCapabilities'
 // `capabilities.textDocument`. `synchronization` is what makes `didOpen` / `didChange` / `didClose`
 // legal; the rest are the requests the client exposes.
 function declaredTextDocumentFeatures() returns StringArray
-	return ["synchronization", "hover", "completion", "definition", "formatting", "documentSymbol", "foldingRange", "linkedEditingRange", "rename", "codeAction", "semanticTokens"]
+	return ["synchronization", "hover", "completion", "definition", "references", "formatting", "documentSymbol", "foldingRange", "linkedEditingRange", "rename", "codeAction", "semanticTokens"]
 end 'declaredTextDocumentFeatures'
 
 // ============================================================================================
@@ -1805,6 +1834,7 @@ function readAdvertised(replyDoc JsonDoc, result JsonNodeId) returns InitializeR
 	advertised.hasHoverProvider = advertises(replyDoc, capabilities: capabilities, key: HoverProviderKey)
 	advertised.hasCompletionProvider = advertises(replyDoc, capabilities: capabilities, key: CompletionProviderKey)
 	advertised.hasDefinitionProvider = advertises(replyDoc, capabilities: capabilities, key: DefinitionProviderKey)
+	advertised.hasReferencesProvider = advertises(replyDoc, capabilities: capabilities, key: ReferencesProviderKey)
 	advertised.hasFormattingProvider = advertises(replyDoc, capabilities: capabilities, key: FormattingProviderKey)
 	advertised.hasDocumentSymbolProvider = advertises(replyDoc, capabilities: capabilities, key: DocumentSymbolProviderKey)
 	advertised.hasFoldingRangeProvider = advertises(replyDoc, capabilities: capabilities, key: FoldingRangeProviderKey)
@@ -2255,6 +2285,8 @@ let MethodHover = "textDocument/hover"
 
 let MethodDefinition = "textDocument/definition"
 
+let MethodReferences = "textDocument/references"
+
 let MethodCompletion = "textDocument/completion"
 
 let MethodFormatting = "textDocument/formatting"
@@ -2353,6 +2385,8 @@ let PatternKey = "pattern"
 
 let ChangeTypeKey = "type"
 
+let WarningMessageKind = 2 as JsonInteger
+
 let ProcessIdKey = "processId"
 
 let RootUriKey = "rootUri"
@@ -2378,6 +2412,8 @@ let HoverProviderKey = "hoverProvider"
 let CompletionProviderKey = "completionProvider"
 
 let DefinitionProviderKey = "definitionProvider"
+
+let ReferencesProviderKey = "referencesProvider"
 
 let FormattingProviderKey = "documentFormattingProvider"
 

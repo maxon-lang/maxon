@@ -168,7 +168,8 @@ function functionHolding(m ast.Module, offset Count) returns Option with ast.Fun
 	var latest = 0 as Count
 	for f in functionsOf(m) 'functions'
 		let begins = m.tree.startOf(f.id) as Count
-		if begins < latest or not spansOffset(m, id: f.id, offset: offset) then continue 'functions'
+		if begins < latest or offset < begins then continue 'functions'
+		if offset >= spanEnd(m, start: begins, closer: f.closer, endRef: f.endRef) then continue 'functions'
 		holding = Option.some(f.clone())
 		latest = begins
 	end 'functions'
@@ -177,6 +178,10 @@ end 'functionHolding'
 
 function declarationEnd(module ast.Module, id ast.NodeID, start Count) returns Count
 	let (closer, endRef) = endsOf(module, id: id)
+	return spanEnd(module, start: start, closer: closer, endRef: endRef)
+end 'declarationEnd'
+
+function spanEnd(module ast.Module, start Count, closer ast.NodeID, endRef ast.NodeID) returns Count
 	if closer != NoNode then return ast.blockStop(module.tree, closer: closer, endLabel: endRef)
 	var next = module.tree.text.byteLength()
 	for decl in module.decls 'decls'
@@ -184,7 +189,7 @@ function declarationEnd(module ast.Module, id ast.NodeID, start Count) returns C
 		if at > start and at < next then next = at
 	end 'decls'
 	return next
-end 'declarationEnd'
+end 'spanEnd'
 
 // endsOf are the `end` of the declaration id, of the module's top or a method, and the end label of that `end`, each none
 // where it has none.
@@ -220,6 +225,8 @@ function sitesOf(p ast.Project, module Count, file ModuleFile) returns NameSites
 	let typing = p.typingAt(module)
 	let resolution = p.resolutionAt(module)
 	let callees = calleesOf(tree)
+	let locals = localBindings(typing)
+	let members = memberBindings(m)
 	var sites = NameSites.create(0)
 	var lastAtStart = SiteIndexes.new()
 	for at in 1 upto tree.records.count() 'records'
@@ -232,14 +239,14 @@ function sitesOf(p ast.Project, module Count, file ModuleFile) returns NameSites
 		end 'name'
 		let until = ast.nameEnd(tree, at: start)
 		if until <= start then continue 'records'
-		match consumes referentOf(p, m: m, typing: typing, resolution: resolution, callees: callees, id: id) 'referent'
+		match consumes referentOf(p, m: m, typing: typing, resolution: resolution, callees: callees, locals: locals, members: members, id: id) 'referent'
 			some(referent) then sites.push(NameSite.make(id, at: start, until: until, referent: referent))
 			none then continue 'records'
 		end 'referent'
 		lastAtStart.insert(start, value: sites.count() - 1)
 	end 'records'
 	// After the nodes, so that a name that no node spells is read as what it names.
-	for site in writtenSites(p, module: module, file: file) 'written'
+	for site in writtenSites(p, module: module, file: file, locals: locals) 'written'
 		sites.push(site.clone())
 		lastAtStart.insert(site.at, value: sites.count() - 1)
 	end 'written'
@@ -288,7 +295,7 @@ function calleesOf(tree ast.Tree) returns Callees
 end 'calleesOf'
 
 // referentOf is what the name the node id writes stands for, as the module's resolve and check recorded it.
-function referentOf(p ast.Project, m ast.Module, typing ast.Typing, resolution ast.Resolution, callees Callees, id ast.NodeID) returns Option with Referent
+function referentOf(p ast.Project, m ast.Module, typing ast.Typing, resolution ast.Resolution, callees Callees, locals LocalBindings, members MemberBindings, id ast.NodeID) returns Option with Referent
 	let kind = m.tree.kindOf(id)
 	let key = id as Count
 	if kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.memberExpr 'used'
@@ -303,7 +310,7 @@ function referentOf(p ast.Project, m ast.Module, typing ast.Typing, resolution a
 		return nestedAliasReferent(p, m: m, resolution: resolution, id: id)
 	end 'used'
 	if kind == ast.NodeKind.typeRef or kind == ast.NodeKind.structLitExpr then return typeReferent(p, typing: typing, resolution: resolution, id: id)
-	return Option.some(declaredReferent(m, typing: typing, id: id))
+	return Option.some(declaredReferent(m, typing: typing, locals: locals, members: members, id: id))
 end 'referentOf'
 
 function calledReferent(typing ast.Typing, call ast.NodeID) returns Option with Referent
@@ -325,7 +332,7 @@ function namedReferent(p ast.Project, m ast.Module, typing ast.Typing, resolutio
 			nameLocal then return localReferent(p, m: m, typing: typing, id: id, local: info.local)
 			nameConst then return declRefReferent(p, ref: info.decl)
 			nameFunc then return Option.some(Referent.function(info.func))
-			nameSelfField then return selfFieldReferent(typing, info: info)
+			nameSelfField then return selfFieldReferent(m.tree, typing: typing, info: info, id: id)
 			namePromiseHandle then return Option.none
 			nameUnresolved then return Option.none
 		end 'kind'
@@ -380,13 +387,23 @@ function deferredFieldReferent(p ast.Project, m ast.Module, id ast.NodeID, field
 	end 'field'
 end 'deferredFieldReferent'
 
-// selfFieldReferent is the field of the receiver that a bare name reads, which the receiver's local types.
-function selfFieldReferent(typing ast.Typing, info ast.NameInfo) returns Option with Referent
+// A closure records its captured receiver. A bare field of a method has no holder recorded, but only a method
+// declares a receiver, so its declaration is the last such declaration before the read in source order.
+function selfFieldReferent(tree ast.Tree, typing ast.Typing, info ast.NameInfo, id ast.NodeID) returns Option with Referent
 	if info.local != ast.noLocal then return Option.some(Referent.field(typing.localType(info.local), index: info.fieldIndex))
+	let read = tree.startOf(id)
+	var latest = 0 as diag.U32
+	var receiver = ast.noType
 	for local in typing.locals 'locals'
-		if local.isSelf or local.name == ast.receiverName then return Option.some(Referent.field(local.ty, index: info.fieldIndex))
+		if not local.isSelf then continue 'locals'
+		let start = tree.startOf(local.definedAt)
+		if start <= read and start >= latest 'nearer'
+			latest = start
+			receiver = local.ty
+		end 'nearer'
 	end 'locals'
-	return Option.none
+	if receiver == ast.noType then return Option.none
+	return Option.some(Referent.field(receiver, index: info.fieldIndex))
 end 'selfFieldReferent'
 
 function memberReferent(p ast.Project, tree ast.Tree, typing ast.Typing, id ast.NodeID) returns Option with Referent
@@ -396,6 +413,14 @@ function memberReferent(p ast.Project, tree ast.Tree, typing ast.Typing, id ast.
 		let info = typing.members.valueAt(slot)
 		if info.hasMethod then return Option.some(Referent.function(info.method))
 		if info.kind == ast.MemberKind.memberField then return fieldWritten(p, tree: tree, id: id, info: info)
+		if info.kind == ast.MemberKind.memberRawField or info.kind == ast.MemberKind.memberCaseRawField 'raw'
+			let owner = ast.originOf(ast.TypeSlot.none(), reads: p.types, t: info.ownerTy)
+			let entry = typeEntryOf(p, t: owner)
+			if not entry.hasDecl or entry.decl.module == diag.stdlibID then return Option.none
+			let raw = moduleOf(p, id: entry.decl.module).tables.rawType(owner)
+			if raw == ast.noType then return Option.none
+			return Option.some(Referent.field(raw, index: info.fieldIndex))
+		end 'raw'
 		if info.kind == ast.MemberKind.memberEnumCase or info.kind == ast.MemberKind.memberUnionCase then return Option.some(Referent.caseOf(info.ownerTy, index: info.enumCase))
 		if info.kind == ast.MemberKind.memberView then return Option.some(viewReferent(p, tree: tree, typing: typing, id: id, owner: info.ownerTy))
 		return Option.none
@@ -408,8 +433,9 @@ end 'memberReferent'
 // fieldWritten is the field that the member read id names, none for a read the check wrote of a tuple's element, which
 // stands at the name the element is bound to.
 function fieldWritten(p ast.Project, tree ast.Tree, id ast.NodeID, info ast.MemberInfo) returns Option with Referent
-	let fields = typeEntryOf(p, t: info.ownerTy).fields.clone()
-	if info.fieldIndex >= fields.count() or fields.get(info.fieldIndex).name != ast.memberExprName(tree, id: id) then return Option.none
+	let slot = ast.TypeSlot.none()
+	let entry = declaredType(p, slot: slot, t: info.ownerTy)
+	if info.fieldIndex >= entry.fields.count() or entry.fields.get(info.fieldIndex).name != ast.memberExprName(tree, id: id) then return Option.none
 	return Option.some(Referent.field(info.ownerTy, index: info.fieldIndex))
 end 'fieldWritten'
 
@@ -445,7 +471,17 @@ end 'viewReferent'
 function typeReferent(p ast.Project, typing ast.Typing, resolution ast.Resolution, id ast.NodeID) returns Option with Referent
 	let key = id as Count
 	var slot as Count
-	if typing.structLits.find(key, slot: slot) then return Option.some(Referent.type(typing.structLits.valueAt(slot).ty))
+	// An alias of an instance has the instance's type, but its written name belongs to the alias.
+	if resolution.decls.find(key, slot: slot) 'resolved'
+		let ref = resolution.decls.valueAt(slot)
+		if ref.module != diag.stdlibID 'source'
+			let m = moduleOf(p, id: ref.module)
+			let at = ref.ordinal as Count
+			if at < m.decls.count() and m.tree.kindOf(m.decls.get(at).nodeID()) == ast.NodeKind.aliasDecl then return declRefReferent(p, ref: ref)
+		end 'source'
+	end 'resolved'
+	var literal as Count
+	if typing.structLits.find(key, slot: literal) then return Option.some(Referent.type(typing.structLits.valueAt(literal).ty))
 	let typed = typedReferent(typing, key: key)
 	if typed.isSome() then return typed
 	return resolvedReferent(p, resolution: resolution, key: key)
@@ -475,34 +511,33 @@ end 'declRefReferent'
 
 // declaredReferent is what a declaration's own name stands for: the local it binds, where it binds one, the member of a
 // type it declares, or the declaration.
-function declaredReferent(m ast.Module, typing ast.Typing, id ast.NodeID) returns Referent
+function declaredReferent(m ast.Module, typing ast.Typing, locals LocalBindings, members MemberBindings, id ast.NodeID) returns Referent
 	var slot as Count
 	if typing.nodeLocals.find(id as Count, slot: slot) then return Referent.local(m.id, local: typing.nodeLocals.valueAt(slot))
-	for (at, local) in typing.locals.enumerated() 'locals'
-		if local.definedAt == id and not isDeclaredByNoName(m.tree, entry: local) then return Referent.local(m.id, local: try at as ast.LocalID otherwise panic("declaredReferent: more locals than their handles"))
-	end 'locals'
-	match consumes declaredMemberReferent(m, id: id) 'member'
-		some(member) then return member
-		none then return Referent.declaration(m.id, node: id)
-	end 'member'
+	var bound as Count
+	if locals.find(id as Count, slot: bound) and m.tree.kindOf(id) != ast.NodeKind.funcDecl then return Referent.local(m.id, local: locals.valueAt(bound))
+	var member as Count
+	if members.find(id as Count, slot: member) then return members.valueAt(member).clone()
+	return Referent.declaration(m.id, node: id)
 end 'declaredReferent'
 
-// declaredMemberReferent is the field, or the case, of a type of the module that the node id declares.
-function declaredMemberReferent(m ast.Module, id ast.NodeID) returns Option with Referent
-	let kind = m.tree.kindOf(id)
-	let field = kind == ast.NodeKind.fieldDecl
-	if not field and kind != ast.NodeKind.enumCaseDecl and kind != ast.NodeKind.unionCaseDecl then return Option.none
+typealias MemberBindings = table.IntMap with Referent
+
+function memberBindings(m ast.Module) returns MemberBindings
+	var members = MemberBindings.new()
 	for (at, decl) in m.decls.enumerated() 'decls'
+		var owner as ast.TypeID
+		match m.tables.declType(try at as ast.DeclOrdinal otherwise panic("memberBindings: more declarations than their ordinals")) 'owner'
+			some(found) then owner = found
+			none then continue 'decls'
+		end 'owner'
+		let field = decl.kind() == ast.DeclKind.typeDecl
 		for (index, node) in memberNodesOf(decl, fields: field).enumerated() 'members'
-			if node != id then continue 'members'
-			match m.tables.declType(try at as ast.DeclOrdinal otherwise panic("declaredMemberReferent: more declarations than their ordinals")) 'owner'
-				some(owner) then return Option.some(Referent.field(owner, index: index as Count) if field else Referent.caseOf(owner, index: index as Count))
-				none then return Option.none
-			end 'owner'
+			members.insert(node as Count, value: Referent.field(owner, index: index as Count) if field else Referent.caseOf(owner, index: index as Count))
 		end 'members'
 	end 'decls'
-	return Option.none
-end 'declaredMemberReferent'
+	return members
+end 'memberBindings'
 
 // placeOf is where the referent is declared, which a declaration of the compiler's own is not.
 function placeOf(p ast.Project, referent Referent) returns Option with Place
@@ -520,7 +555,7 @@ end 'placeOf'
 // localPlace is where local of the module is declared, none for one that no name declares.
 function localPlace(p ast.Project, module diag.ModuleID, local ast.LocalID) returns Option with Place
 	let tree = share(moduleOf(p, id: module).tree)
-	let entry = p.typingAt(moduleIndex(module)).localAt(local as Count).clone()
+	let entry = p.typingAt(moduleIndex(module)).localAt(local as Count)
 	if isDeclaredByNoName(tree, entry: entry) then return Option.none
 	return match consumes localNameStart(tree, typing: p.typingAt(moduleIndex(module)), entry: entry) 'bound'
 		some(at) gives Option.some(Place.of(module, at: at))
@@ -543,7 +578,8 @@ end 'nameStartOf'
 
 function functionPlace(p ast.Project, func ast.FuncID) returns Option with Place
 	if func == ast.noFunc then return Option.none
-	let entry = funcEntryOf(p, func: func)
+	let slot = ast.FuncSlot.none()
+	let entry = ast.funcEntry(slot, funcReads: p.funcs, f: func)
 	let origin = entry.genericOrigin
 	if origin != ast.noFunc and origin != func then return functionPlace(p, func: origin)
 	if entry.module == diag.stdlibID or entry.nodeID == NoNode then return Option.none
@@ -552,39 +588,46 @@ end 'functionPlace'
 
 // typeEntryOf is the entry of the declared type that t is, or is an instance of.
 function typeEntryOf(p ast.Project, t ast.TypeID) returns ast.TypeEntry
-	let entry = ast.typeEntry(ast.TypeSlot.none(), reads: p.types, t: t).clone()
-	if entry.origin != ast.noType and entry.origin != t then return typeEntryOf(p, t: entry.origin)
-	return entry
+	return declaredType(p, slot: ast.TypeSlot.none(), t: t).clone()
 end 'typeEntryOf'
 
+function declaredType(p ast.Project, slot ast.TypeSlot, t ast.TypeID) returns borrowed ast.TypeEntry
+	let origin = ast.typeEntry(slot, reads: p.types, t: t).origin
+	if origin != ast.noType and origin != t then return declaredType(p, slot: slot, t: origin)
+	return ast.typeEntry(slot, reads: p.types, t: t)
+end 'declaredType'
+
 // declOfType is the declaration of the type t, where the project's source declares it.
-function declOfType(p ast.Project, t ast.TypeID) returns Option with ast.Decl
+function declOfType(p ast.Project, t ast.TypeID) returns Option with ast.DeclRef
 	if t == ast.noType then return Option.none
-	let entry = typeEntryOf(p, t: t)
+	let slot = ast.TypeSlot.none()
+	let entry = declaredType(p, slot: slot, t: t)
 	if not entry.hasDecl or entry.decl.module == diag.stdlibID then return Option.none
-	let m = moduleOf(p, id: entry.decl.module)
-	let ordinal = entry.decl.ordinal as Count
-	if ordinal >= m.decls.count() then return Option.none
-	return Option.some(m.decls.get(ordinal).clone())
+	if entry.decl.ordinal as Count >= moduleOf(p, id: entry.decl.module).decls.count() then return Option.none
+	return Option.some(entry.decl.clone())
 end 'declOfType'
 
 function typePlace(p ast.Project, t ast.TypeID) returns Option with Place
-	match declOfType(p, t: t) 'decl'
-		some(decl) then return Option.some(Place.of(typeEntryOf(p, t: t).decl.module, at: moduleOf(p, id: typeEntryOf(p, t: t).decl.module).tree.declNameStart(decl.nodeID()) as Count))
+	var ref as ast.DeclRef
+	match consumes declOfType(p, t: t) 'decl'
+		some(found) then ref = found
 		none then return Option.none
 	end 'decl'
+	let m = moduleOf(p, id: ref.module)
+	return Option.some(Place.of(m.id, at: m.tree.declNameStart(m.declAt(ref.ordinal as Count).nodeID()) as Count))
 end 'typePlace'
 
-// memberPlace is where the field, or the case, at index of the type owner is declared.
 function memberPlace(p ast.Project, owner ast.TypeID, index Count, field bool) returns Option with Place
-	var nodes = MemberNodes.create(0)
-	match declOfType(p, t: owner) 'decl'
-		some(decl) then nodes = messageNodes(decl) if isRequestShape(p, entry: typeEntryOf(p, t: owner)) else memberNodesOf(decl, fields: field)
+	var ref as ast.DeclRef
+	match consumes declOfType(p, t: owner) 'decl'
+		some(found) then ref = found
 		none then return Option.none
 	end 'decl'
+	let m = moduleOf(p, id: ref.module)
+	let decl = m.declAt(ref.ordinal as Count)
+	let nodes = messageNodes(decl) if isRequestShape(p, entry: declaredType(p, slot: ast.TypeSlot.none(), t: owner)) else memberNodesOf(decl, fields: field)
 	if index >= nodes.count() then return Option.none
-	let module = typeEntryOf(p, t: owner).decl.module
-	return Option.some(Place.of(module, at: nameStartOf(moduleOf(p, id: module).tree, id: nodes.get(index))))
+	return Option.some(Place.of(m.id, at: nameStartOf(m.tree, id: nodes.get(index))))
 end 'memberPlace'
 
 // isRequestShape is whether entry, which has a declaration, is a service's request union or that union's companion. The
@@ -742,12 +785,16 @@ end 'referentOfSite'
 
 function locationReply(located Located) returns jsonrpc.Reply
 	var doc = JsonDoc.create()
-	var location = jsonrpc.ObjectBuilder.create()
-	location.putText(doc, key: UriKey, text: located.uri)
-	location.putNode(RangeKey, node: spanNode(located.span, doc: doc))
-	let node = location.finish(doc)
+	let node = locationNode(located.uri, span: located.span, doc: doc)
 	return jsonrpc.Reply.answered(doc, result: node)
 end 'locationReply'
+
+function locationNode(uri String, span Span, mutates doc JsonDoc) returns JsonNodeId
+	var location = jsonrpc.ObjectBuilder.create()
+	location.putText(doc, key: UriKey, text: uri)
+	location.putNode(RangeKey, node: spanNode(span, doc: doc))
+	return location.finish(doc)
+end 'locationNode'
 
 // moduleIndex is the place in the project's modules of the module id, which is never the compiler's own.
 function moduleIndex(id diag.ModuleID) returns Count

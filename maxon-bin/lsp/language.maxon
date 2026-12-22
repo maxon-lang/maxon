@@ -34,6 +34,7 @@ function addLanguageMethods(mutates methods SessionMethods)
 	methods.add(flaggedRequest(MethodFoldingRange, provider: "foldingRangeProvider", handler: answerFoldingRange))
 	methods.add(flaggedRequest(MethodLinkedEditingRange, provider: "linkedEditingRangeProvider", handler: answerLinkedEditingRange))
 	methods.add(flaggedRequest(MethodDefinition, provider: "definitionProvider", handler: answerDefinition))
+	methods.add(flaggedRequest(MethodReferences, provider: "referencesProvider", handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.references)))
 	methods.add(flaggedRequest(MethodHover, provider: "hoverProvider", handler: answerHover))
 	methods.add(flaggedRequest(MethodRename, provider: "renameProvider", handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.rename)))
 	methods.add(SessionMethod.request(MethodCodeAction, capability: jsonrpc.Capability.options(CodeActionProviderKey, json: CodeActionCapability), handler: function(mutates session Session, call jsonrpc.Call) gives answerReading(session, call: call, request: ReadRequest.codeAction)))
@@ -51,6 +52,7 @@ end 'flaggedRequest'
 // ReadRequest is a request whose answer reads params beyond the document it names.
 enum ReadRequest
 	codeAction
+	references
 	rename
 	generateIr
 end 'ReadRequest'
@@ -63,6 +65,7 @@ end 'answerReading'
 function readAnswerOf(mutates session Session, call jsonrpc.Call, request ReadRequest) returns jsonrpc.Reply throws JsonAccessError
 	match request 'request'
 		codeAction then return try codeActionsOf(session, call: call)
+		references then return try referencesAnswerOf(session, call: call)
 		rename then return try renameAnswerOf(session, call: call)
 		generateIr then return try generatedIrOf(session, call: call)
 	end 'request'
@@ -70,6 +73,7 @@ end 'readAnswerOf'
 
 // Asked is a request about an open document, with the snapshot of its project as of its current text.
 type Asked
+	var held as Count
 	var document as Document
 	var snapshot as frozen with Snapshot
 	// checkedPath is the document's path as the check read it, spelled under its project's root.
@@ -77,8 +81,8 @@ type Asked
 	var spelling as AnswerSpelling
 	var libraryTier as bool
 
-	static function of(consumes document Document, consumes snapshot frozen with Snapshot, consumes checkedPath String, consumes spelling AnswerSpelling, libraryTier bool) returns Asked
-		return Asked{document: document, snapshot: snapshot, checkedPath: checkedPath, spelling: spelling, libraryTier: libraryTier}
+	static function of(consumes document Document, held Count, consumes snapshot frozen with Snapshot, consumes checkedPath String, consumes spelling AnswerSpelling, libraryTier bool) returns Asked
+		return Asked{document: document, held: held, snapshot: snapshot, checkedPath: checkedPath, spelling: spelling, libraryTier: libraryTier}
 	end 'of'
 
 	function blocks() returns Blocks
@@ -128,8 +132,21 @@ extension Session
 		let checked = spelledUnder(document.path, root: root, places: places)
 		let spelling = AnswerSpelling.of(root, path: document.path, checked: checked)
 		let libraryTier = self.libraryTierAt(at)
-		return Asked.of(document, snapshot: snapshot, checkedPath: checked, spelling: spelling, libraryTier: libraryTier)
+		return Asked.of(document, held: held, snapshot: snapshot, checkedPath: checked, spelling: spelling, libraryTier: libraryTier)
 	end 'askedAt'
+
+	// The request is answered on the session's strand before another check can replace its snapshot.
+	function indexFor(mutates self, asked Asked) returns frozen with UseIndex
+		let held = asked.held
+		if held >= projects.count() then panic("Session.indexFor: the settled project is absent")
+		match projects.get(held).useIndex 'uses'
+			some(index) then return share(index)
+			none then break
+		end 'uses'
+		let index = freeze(useIndexOf(asked.snapshot))
+		projects.get(held).useIndex = Option.some(share(index))
+		return index
+	end 'indexFor'
 
 	// opened is the open document the request names, as it stands, for a request its text answers without a check.
 	function opened(call jsonrpc.Call) returns Option with Document

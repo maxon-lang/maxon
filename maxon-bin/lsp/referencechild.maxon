@@ -1,0 +1,54 @@
+// A one-request session for the MCP child. The parent reads one JSON value, so no editor notifications may share stdout.
+export function referenceChild(consumes compiler Compiler, request String) returns ExitCode
+	let params = try Json.parse(request) otherwise return referenceFailure("invalid references request")
+	let path = try params.getString(params.root, key: CompilerPathKey) otherwise return referenceFailure("missing file path")
+	let position = try positionIn(params, node: params.root) otherwise return referenceFailure("invalid position")
+	let include = try params.getBool(params.root, key: "includeDeclaration") otherwise return referenceFailure("missing includeDeclaration")
+	let file = try FilePath.from(path) otherwise return referenceFailure("invalid file path {path}")
+	let text = try File.readText(file) otherwise return referenceFailure("cannot read {path}")
+	let records = spawn DiskRecords.create(project.WorkGates.ofEnvironment(), home: compiler.home())
+	var session = Session.make(compiler, capabilities: capabilitiesText(sessionMethods()), records: records.handle)
+	session.editor = false
+	session.documents.push(Document.opened(fileUriOf(file), text: text, version: 0))
+	session.prompted(RunPrompt.text)
+	session.arrived(0)
+	let answer = childLocations(session, position: position, includeDeclaration: include)
+	session.stopWork()
+	session.sources.dropEmpty()
+	records.handle.shutdown()
+	records.wait()
+	print("{answer}\n")
+	return CleanExitCode
+end 'referenceChild'
+
+function referenceFailure(problem String) returns ExitCode
+	printError("references: {problem}\n")
+	return AbnormalExitCode
+end 'referenceFailure'
+
+function childLocations(mutates session Session, position TextPosition, includeDeclaration bool) returns String
+	while true 'events'
+		session.advanceWork()
+		session.dropUnheldProjects()
+		let ready = session.readyProject(0)
+		if ready.isSome() 'ready'
+			let asked = session.askedAt(0, held: ready.unwrap())
+			var doc = JsonDoc.create()
+			let (locations, incomplete) = referenceNodes(session, asked: asked, position: position, includeDeclaration: includeDeclaration, doc: doc)
+			var names = JsonNodeIdArray.create(0)
+			for name in incomplete 'modules'
+				names.push(doc.add(JsonNode.stringNode(name.clone())))
+			end 'modules'
+			var result = jsonrpc.ObjectBuilder.create()
+			result.putNode("locations", node: doc.add(JsonNode.arrayNode(locations)))
+			result.putNode("incompleteModules", node: doc.add(JsonNode.arrayNode(names)))
+			let root = result.finish(doc)
+			doc.root = root
+			return Json.stringify(doc)
+		end 'ready'
+		session.advanceWork()
+		session.startDue()
+		let event = session.nextEvent()
+		session.takeIn(event)
+	end 'events'
+end 'childLocations'

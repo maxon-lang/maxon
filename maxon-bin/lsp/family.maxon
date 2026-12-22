@@ -17,13 +17,11 @@ end 'FamilyMember'
 
 typealias FamilyMembers = Array with FamilyMember
 
-// Family is what a rename of a declaration has to write beside it: nothing for one that is no method and no requirement,
-// the declarations of the program that carry its name with it, or nothing it may, where one of them meets a requirement
-// that the standard library declares.
+// A library requirement prevents edits to the family, but its calls still belong in references.
 union Family
 	apart
 	ofProgram(members FamilyMembers)
-	ofLibrary
+	ofLibrary(members FamilyMembers)
 end 'Family'
 
 // TypeGroups are the groups that types and interfaces are joined in, by their handles.
@@ -103,18 +101,19 @@ end 'TypeParents'
 // familyOf is the family of the method or the requirement called name that target declares.
 function familyOf(p ast.Project, target Place, name String) returns Family
 	var members = FamilyMembers.create(0)
-	var parents = TypeParents.none()
-	for m in 0 upto p.moduleCount() 'modules'
-		if not isOfProgram(p.moduleAt(m)) then continue 'modules'
-		addRequirements(p, module: m, name: name, into: members)
-		addMethods(p, module: m, name: name, into: members)
-		addParents(p, module: m, into: parents)
-	end 'modules'
+	// A local, field or free function can rule out a family in its own module.
+	let home = moduleIndex(target.module)
+	addMembers(p, module: home, name: name, into: members)
 	var owner as Count
 	match consumes ownerDeclaringAt(members, place: target) 'declared'
 		some(found) then owner = found
 		none then return Family.apart
 	end 'declared'
+	var parents = TypeParents.none()
+	for m in 0 upto p.moduleCount() 'modules'
+		if m != home then addMembers(p, module: m, name: name, into: members)
+		addParents(p, module: m, into: parents)
+	end 'modules'
 	var declaring = table.IntMap.new() as table.IntMap with bool
 	for member in members 'members'
 		declaring.insert(member.owner, value: true)
@@ -136,14 +135,17 @@ function familyOf(p ast.Project, target Place, name String) returns Family
 		end 'above'
 	end 'children'
 	let root = groups.rootOf(owner)
-	for asking in required 'required'
-		if groups.rootOf(asking) == root then return Family.ofLibrary
-	end 'required'
 	var joined = FamilyMembers.create(0)
+	var library = false
 	for member in members 'joining'
-		if groups.rootOf(member.owner) == root then joined.push(member.clone())
+		if groups.rootOf(member.owner) != root then continue 'joining'
+		if ast.isLibraryModule(p, modID: member.place.module) then library = true
+		joined.push(member.clone())
 	end 'joining'
-	return Family.ofProgram(joined)
+	for asking in required 'required'
+		if groups.rootOf(asking) == root then library = true
+	end 'required'
+	return Family.ofLibrary(joined) if library else Family.ofProgram(joined)
 end 'familyOf'
 
 // isOfProgram is whether the module is one of the program's own, and not the library's or the runtime's.
@@ -172,30 +174,42 @@ function typeHandleOf(p ast.Project, t ast.TypeID) returns Count
 	return typeEntryOf(p, t: t).id as Count
 end 'typeHandleOf'
 
-function addRequirements(p ast.Project, module Count, name String, mutates into FamilyMembers)
+function addMembers(p ast.Project, module Count, name String, mutates into FamilyMembers)
 	let m = p.moduleAt(module)
 	for (ordinal, decl) in m.decls.enumerated() 'decls'
-		for sig in requirementsOf(decl) 'requirements'
-			if sig.name != name then continue 'requirements'
-			match m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("addRequirements: too many declarations")) 'declared'
-				some(iface) then into.push(FamilyMember.of(typeHandleOf(p, t: iface), place: Place.of(m.id, at: nameStartOf(m.tree, id: sig.id)), endRef: NoNode))
-				none then continue 'requirements'
-			end 'declared'
-		end 'requirements'
+		match decl 'decl'
+			interfaceDecl(i) then addRequirements(p, m: m, ordinal: ordinal as Count, methods: i.methods, name: name, into: into)
+			typeDecl(t) then addMethods(p, m: m, methods: t.methods, name: name, into: into)
+			enumDecl(e) then addMethods(p, m: m, methods: e.methods, name: name, into: into)
+			unionDecl(u) then addMethods(p, m: m, methods: u.methods, name: name, into: into)
+			extensionDecl(x) then addMethods(p, m: m, methods: x.methods, name: name, into: into)
+			funcDecl or
+			constDecl or
+			aliasDecl then continue 'decls'
+		end 'decl'
 	end 'decls'
+end 'addMembers'
+
+function addRequirements(p ast.Project, m ast.Module, ordinal Count, methods ast.FuncSigList, name String, mutates into FamilyMembers)
+	for sig in methods 'requirements'
+		if sig.name != name then continue 'requirements'
+		match m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("addRequirements: too many declarations")) 'declared'
+			some(iface) then into.push(FamilyMember.of(typeHandleOf(p, t: iface), place: Place.of(m.id, at: nameStartOf(m.tree, id: sig.id)), endRef: NoNode))
+			none then continue 'requirements'
+		end 'declared'
+	end 'requirements'
 end 'addRequirements'
 
-// addMethods adds the methods called name of the module: each of a type's, and of an extension of a type or an interface.
-function addMethods(p ast.Project, module Count, name String, mutates into FamilyMembers)
-	let m = p.moduleAt(module)
-	for method in functionsOf(m) 'methods'
+function addMethods(p ast.Project, m ast.Module, methods ast.FuncDeclList, name String, mutates into FamilyMembers)
+	for method in methods 'methods'
 		if method.name != name then continue 'methods'
 		var func as ast.FuncID
 		match consumes m.tables.nodeFunc(method.id) 'function'
 			some(found) then func = found
 			none then continue 'methods'
 		end 'function'
-		let entry = funcEntryOf(p, func: func)
+		let slot = ast.FuncSlot.none()
+		let entry = ast.funcEntry(slot, funcReads: p.funcs, f: func)
 		let owner = entry.extendedIface if entry.extendedIface != ast.noType else entry.ownerTy
 		if owner == ast.noType then continue 'methods'
 		into.push(FamilyMember.of(typeHandleOf(p, t: owner), place: Place.of(m.id, at: nameStartOf(m.tree, id: method.id)), endRef: method.endRef))

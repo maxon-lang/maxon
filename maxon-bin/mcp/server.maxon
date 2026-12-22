@@ -1216,6 +1216,8 @@ function answerText(call RunningCall, request CallRequest, command ChildCommand,
 	structured.putText(doc, key: StderrKey, text: call.stderr)
 	if printsReport(command) and exitCode.isSome() then putReport(structured, doc: doc, stdout: call.stdout)
 	let clean = exitCode.holds(0)
+	let badReferences = command == ChildCommand.references and clean and not timedOut and not putReferences(structured, doc: doc, stdout: call.stdout)
+	if badReferences then structured.putText(doc, key: ErrorKey, text: "The compiler did not return a references report.")
 	let shouldRead = not timedOut and (clean or product.readOnFailure())
 	let read = readProduct(product, callDir: call.callDir) if shouldRead else ProductRead.nothing
 	match read 'product'
@@ -1225,7 +1227,7 @@ function answerText(call RunningCall, request CallRequest, command ChildCommand,
 		missing(problem) then structured.putText(doc, key: ErrorKey, text: problem)
 	end 'product'
 	let node = structured.finish(doc)
-	let root = toolResult(doc, structured: node, isError: timedOut or not clean or read.isMissing())
+	let root = toolResult(doc, structured: node, isError: timedOut or not clean or read.isMissing() or badReferences)
 	return jsonrpc.resultResponseText(request.owner.id, doc: doc, result: root)
 end 'answerText'
 
@@ -1341,9 +1343,9 @@ function subjectPathOf(subject Subject, callDir Option with FilePath) returns Op
 	end 'subject'
 end 'subjectPathOf'
 
-// subjectWordOf is the subject the child's command line names: `version`'s path only chooses the compiler that answers.
+// A version request uses the path only to choose the compiler. A references request carries it in the query.
 function subjectWordOf(command ChildCommand, subject Option with FilePath) returns Option with String
-	if command == ChildCommand.version then return Option.none
+	if command == ChildCommand.version or command == ChildCommand.references then return Option.none
 	return match subject 'subject'
 		some(at) gives Option.some("{at.path}")
 		none gives Option.none
@@ -1485,6 +1487,16 @@ function putReport(mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc
 	let report = try Json.parse(stdout) otherwise return
 	structured.putNode("report", node: jsonrpc.copyNode(report, node: report.root, into: doc))
 end 'putReport'
+
+function putReferences(mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc, stdout String) returns bool
+	let report = try Json.parse(stdout) otherwise return false
+	for key in ["locations", "incompleteModules"] 'fields'
+		let node = try report.getChild(report.root, key: key) otherwise return false
+		if report.get(node).kind != JsonKind.jsonArray then return false
+		structured.putNode(key, node: jsonrpc.copyNode(report, node: node, into: doc))
+	end 'fields'
+	return true
+end 'putReferences'
 
 // toolResult carries structured both as `structuredContent` and as the text of its one content block.
 function toolResult(mutates doc JsonDoc, structured JsonNodeId, isError bool) returns JsonNodeId

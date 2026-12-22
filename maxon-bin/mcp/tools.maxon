@@ -30,6 +30,14 @@ let CasesArgument = "cases"
 
 let SinceArgument = "since"
 
+let LineArgument = "line"
+
+let CharacterArgument = "character"
+
+let IncludeDeclarationArgument = "includeDeclaration"
+
+let LastCoordinate = u32.max as JsonInt
+
 let FewestTimeoutSeconds = 1 as JsonInt
 
 let MostTimeoutSeconds = 3600 as JsonInt
@@ -100,6 +108,7 @@ enum ChildCommand
 	dumpIr
 	version
 	breakingChanges
+	references
 end 'ChildCommand'
 
 enum DebugTool
@@ -129,6 +138,7 @@ enum ArgumentKind
 	lineCount
 	threadId
 	frameNumber
+	coordinate
 	environment
 	workerCount
 
@@ -143,6 +153,7 @@ enum ArgumentKind
 			lineCount or
 			threadId or
 			frameNumber or
+			coordinate or
 			workerCount gives "integer"
 			fractionalSeconds gives "number"
 		end 'kind'
@@ -208,6 +219,7 @@ function toolRoster() returns Tools
 	tools.push(Tool.make(ToolKind.child(ChildCommand.check), name: "check", description: "Check a Maxon program for errors with `maxon check`, writing nothing.", arguments: [text(PathArgument, description: "The .maxon file or directory to check.", required: true)]))
 	tools.push(Tool.make(ToolKind.child(ChildCommand.dumpIr), name: "dump_ir", description: "Answer the IR a Maxon program compiles to for the host, the text `maxon build --emit-ir` writes, as `ir`; the build is written outside the project and removed.", arguments: [text(PathArgument, description: "The .maxon file or directory to compile.", required: true)]))
 	tools.push(Tool.make(ToolKind.lookupErrorCode, name: LookupToolName, description: LookupToolDescription, arguments: [text(CodeArgument, description: CodeArgumentDescription, required: true)]))
+	tools.push(Tool.make(ToolKind.child(ChildCommand.references), name: "references", description: "Find every resolved use of the name at a position in a source file. Returns LSP locations and the names of modules whose errors may hide uses.", arguments: [text(PathArgument, description: "Path to the source file.", required: true), Argument.make(LineArgument, kind: ArgumentKind.coordinate, description: "Zero-based line.", required: true), Argument.make(CharacterArgument, kind: ArgumentKind.coordinate, description: "Zero-based character on that line in UTF-16 code units.", required: true), flag(IncludeDeclarationArgument, description: "Include the declaration among the locations (default false).")]))
 	tools.push(Tool.make(ToolKind.child(ChildCommand.version), name: "version", description: "Answer the version, commit and host target of the compiler that answers for a path.", arguments: [text(PathArgument, description: "A path whose compiler answers: a checkout's own compiler inside it, the server's elsewhere; the working directory of the server when absent.")]))
 	tools.push(Tool.make(ToolKind.child(ChildCommand.breakingChanges), name: "breaking_changes", description: "List the breaking changes, each with its fix, since the compiler release that last built a project, as `maxon build` reports them, with `maxon breaking-changes --json`, answering its document as `report`. Writes nothing.", arguments: [text(PathArgument, description: "The project directory, or a file in it, whose record of the compiler release that last built it is read; the working directory of the server when absent."), text(SinceArgument, description: "A release, X.Y.Z, to list the changes since instead of the release the project's record holds (`--since=<release>`); no project is needed.")]))
 	// The debug tools share the client's one `maxon debug --batch --commands=-` child, which each call but debug_start sends
@@ -264,19 +276,25 @@ function propertySchema(argument Argument, mutates doc JsonDoc) returns JsonNode
 	schema.putText(doc, key: SchemaKey.valueType.rawValue, text: argument.kind.schemaType())
 	match argument.kind 'kind'
 		textList then schema.putNode(SchemaKey.items.rawValue, node: textValueSchema(doc))
-		seconds then putSecondsBounds(schema, doc: doc)
+		seconds then putIntegerBounds(schema, doc: doc, least: FewestTimeoutSeconds, most: MostTimeoutSeconds)
 		fractionalSeconds then putStopTimeoutBounds(schema, doc: doc)
-		lineCount then putLineCountBounds(schema, doc: doc)
+		lineCount then putIntegerBounds(schema, doc: doc, least: 1, most: debugger.traceLinesKept as JsonInt)
 		threadId then schema.putNumber(doc, key: SchemaKey.minimum.rawValue, number: 1)
 		frameNumber then schema.putNumber(doc, key: SchemaKey.minimum.rawValue, number: 0)
+		coordinate then putIntegerBounds(schema, doc: doc, least: 0, most: LastCoordinate)
 		environment then schema.putNode(SchemaKey.additionalProperties.rawValue, node: textValueSchema(doc))
-		workerCount then putWorkerCountBounds(schema, doc: doc)
+		workerCount then putIntegerBounds(schema, doc: doc, least: debugger.fewestWorkers as JsonInt, most: debugger.mostWorkers as JsonInt)
 		text or
 		flag then break
 	end 'kind'
 	schema.putText(doc, key: SchemaKey.description.rawValue, text: argument.description)
 	return schema.finish(doc)
 end 'propertySchema'
+
+function putIntegerBounds(mutates schema jsonrpc.ObjectBuilder, mutates doc JsonDoc, least JsonInt, most JsonInt)
+	schema.putNumber(doc, key: SchemaKey.minimum.rawValue, number: least)
+	schema.putNumber(doc, key: SchemaKey.maximum.rawValue, number: most)
+end 'putIntegerBounds'
 
 // textValueSchema is the schema of what a list holds and an object maps its names to: text.
 function textValueSchema(mutates doc JsonDoc) returns JsonNodeId
@@ -285,22 +303,7 @@ function textValueSchema(mutates doc JsonDoc) returns JsonNodeId
 	return value.finish(doc)
 end 'textValueSchema'
 
-function putWorkerCountBounds(mutates schema jsonrpc.ObjectBuilder, mutates doc JsonDoc)
-	schema.putNumber(doc, key: SchemaKey.minimum.rawValue, number: debugger.fewestWorkers as JsonInt)
-	schema.putNumber(doc, key: SchemaKey.maximum.rawValue, number: debugger.mostWorkers as JsonInt)
-end 'putWorkerCountBounds'
-
 function putStopTimeoutBounds(mutates schema jsonrpc.ObjectBuilder, mutates doc JsonDoc)
 	schema.put(doc, key: SchemaKey.minimum.rawValue, node: JsonNode.numberNode(FewestStopTimeoutSeconds))
 	schema.putNumber(doc, key: SchemaKey.maximum.rawValue, number: MostStopTimeoutSeconds)
 end 'putStopTimeoutBounds'
-
-function putLineCountBounds(mutates schema jsonrpc.ObjectBuilder, mutates doc JsonDoc)
-	schema.putNumber(doc, key: SchemaKey.minimum.rawValue, number: 1)
-	schema.putNumber(doc, key: SchemaKey.maximum.rawValue, number: debugger.traceLinesKept as JsonInt)
-end 'putLineCountBounds'
-
-function putSecondsBounds(mutates schema jsonrpc.ObjectBuilder, mutates doc JsonDoc)
-	schema.putNumber(doc, key: SchemaKey.minimum.rawValue, number: FewestTimeoutSeconds)
-	schema.putNumber(doc, key: SchemaKey.maximum.rawValue, number: MostTimeoutSeconds)
-end 'putSecondsBounds'

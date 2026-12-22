@@ -88,8 +88,24 @@ function planOf(tool Tool, command ChildCommand, doc JsonDoc, arguments JsonNode
 	if hasSource then subject = Subject.source(textOf(doc, given: arguments, name: SourceArgument))
 	let output = outputOf(command, subject: subject, namesOutput: doc.hasChild(arguments, key: OutputArgument))
 	let product = productOf(command, subject: subject, doc: doc, given: arguments)
-	return CallPlan.child(ChildPlan.make(command, subject: subject, deadlineMs: deadlineOf(doc, given: arguments), output: output, product: product, options: optionsOf(doc, given: arguments), programArguments: listOf(doc, given: arguments, name: ArgumentsArgument)))
+	let options = referenceOptions(doc, given: arguments) if command == ChildCommand.references else optionsOf(doc, given: arguments)
+	return CallPlan.child(ChildPlan.make(command, subject: subject, deadlineMs: deadlineOf(doc, given: arguments), output: output, product: product, options: options, programArguments: listOf(doc, given: arguments, name: ArgumentsArgument)))
 end 'planOf'
+
+// The child receives only the query. The parent selects the compiler by the same path and owns the deadline.
+function referenceOptions(doc JsonDoc, given JsonNodeId) returns StringArray
+	var query = JsonDoc.create()
+	var fields = jsonrpc.ObjectBuilder.create()
+	fields.putText(query, key: PathArgument, text: project.absolutePath(textOf(doc, given: given, name: PathArgument)))
+	for name in [LineArgument, CharacterArgument] 'position'
+		let value = try doc.getInt(given, key: name) otherwise panic("referenceOptions: '{name}' was checked to be a coordinate")
+		fields.putNumber(query, key: name, number: value)
+	end 'position'
+	fields.putBool(query, key: IncludeDeclarationArgument, flag: flagOf(doc, given: given, name: IncludeDeclarationArgument))
+	let root = fields.finish(query)
+	query.root = root
+	return [commandline.relayedFlag, "{commandline.referencesFlag}{Json.stringify(query)}"]
+end 'referenceOptions'
 
 // outputOf is where a build's output goes: in the call's scratch for `dump_ir`, and for a build of a staged source that names
 // no output.
@@ -110,6 +126,7 @@ function needsSubject(command ChildCommand) returns bool
 		check or
 		dumpIr or
 		version or
+		references or
 		breakingChanges gives false
 	end 'command'
 end 'needsSubject'
@@ -126,6 +143,7 @@ function printsReport(command ChildCommand) returns bool
 		fmt or
 		check or
 		dumpIr or
+		references or
 		version gives false
 	end 'command'
 end 'printsReport'
@@ -148,6 +166,7 @@ function valueProblem(argument Argument, doc JsonDoc, value JsonNodeId) returns 
 		lineCount gives kind == JsonKind.jsonNumber and isLineCount(doc.get(value).numberValue)
 		threadId gives kind == JsonKind.jsonNumber and isWholeFrom(doc.get(value).numberValue, least: 1)
 		frameNumber gives kind == JsonKind.jsonNumber and isWholeFrom(doc.get(value).numberValue, least: 0)
+		coordinate gives kind == JsonKind.jsonNumber and isWholeFrom(doc.get(value).numberValue, least: 0) and doc.get(value).numberValue <= LastCoordinate as JsonFloat
 		environment gives kind == JsonKind.jsonObject and isTextObject(doc, object: value)
 		workerCount gives kind == JsonKind.jsonNumber and isWorkerCount(doc.get(value).numberValue)
 	end 'kind'
@@ -175,6 +194,7 @@ function kindPhrase(kind ArgumentKind) returns String
 		lineCount gives "a whole number of lines, 1-{debugger.traceLinesKept}"
 		threadId gives "a green thread's id, a whole number from 1"
 		frameNumber gives "a frame's number, a whole number from 0"
+		coordinate gives "a whole number from 0 to {LastCoordinate}"
 		environment gives "an object whose values are text"
 		workerCount gives "a whole number of processors, {debugger.fewestWorkers}-{debugger.mostWorkers}"
 	end 'kind'
@@ -327,5 +347,6 @@ function commandOf(command ChildCommand) returns String
 		check gives commandline.checkCommandName
 		version gives commandline.versionCommandName
 		breakingChanges gives commandline.breakingChangesCommandName
+		references gives commandline.lspCommandName
 	end 'command'
 end 'commandOf'

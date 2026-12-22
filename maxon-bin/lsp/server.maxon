@@ -260,6 +260,8 @@ type ProjectEntry
 	var checker as HeldChecker
 	var stop as Option with projectfile.StopRequest.handle
 	var snapshot as Option with frozen with Snapshot
+	// Built on demand. Only a check whose snapshot we accept invalidates the index.
+	var useIndex as Option with frozen with UseIndex
 	var due as bool
 	var version as Count
 	var load as FirstLoad
@@ -267,7 +269,7 @@ type ProjectEntry
 	var outside as ast.StringList
 
 	static function make(ident ProjectIdent, root ProjectRoot, consumes checker Checker) returns ProjectEntry
-		return ProjectEntry{ident: ident, root: root.clone(), checker: Option.some(checker), stop: Option.none, snapshot: Option.none, due: false, version: 0, load: FirstLoad.notBegun, outside: ast.StringList.create(0)}
+		return ProjectEntry{ident: ident, root: root.clone(), checker: Option.some(checker), stop: Option.none, snapshot: Option.none, useIndex: Option.none, due: false, version: 0, load: FirstLoad.notBegun, outside: ast.StringList.create(0)}
 	end 'make'
 
 	function checking() returns bool
@@ -545,6 +547,7 @@ type Session
 	var shutdownRequested as bool
 	var exited as bool
 	var trusted as bool
+	var editor as bool
 	var projectFiles as ProjectFiles
 	var loads as Loads
 	var route as SessionRoute
@@ -568,7 +571,7 @@ type Session
 	var speculations as Speculations
 
 	static function make(consumes compiler Compiler, consumes capabilities String, records DiskRecords.handle) returns Session
-		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0)}
+		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, editor: true, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, keptPrompt: HeldPrompt.none, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0), parked: Parkeds.create(0), speculations: Speculations.create(0)}
 	end 'make'
 
 	function newIdent(mutates self) returns ProjectIdent
@@ -1024,6 +1027,7 @@ type Session
 	// clearDocument clears the diagnostics of the document at i, once for a text: a project file that settles within the event a
 	// text arrives in places the document again before that arrival does.
 	function clearDocument(mutates self, i Count)
+		if not editor then return
 		if i >= documents.count() then panic("Session.clearDocument: no document is at the place")
 		let arrival = documents.get(i).arrival
 		let already = match documents.get(i).clearedArrival 'cleared'
@@ -1040,6 +1044,7 @@ type Session
 	// runs of it found, placed in the text that check read. Where no check of it ran (its roster was refused, or declares no
 	// target), only the runs' findings are published, placed in the file as it is.
 	function publishProjectFileAlone(mutates self, path String)
+		if not editor then return
 		match self.projectFileSnapshot(path) 'snapshot'
 			some(snapshot) then self.publishCheckedFile(snapshot, path: path)
 			none then self.publishRunsAlone(path)
@@ -1264,16 +1269,21 @@ type Session
 	// readinessAt is whether the request call on the document at `at` can be answered now, from its project settled as of the
 	// document's text; where it cannot, the request is parked.
 	function readinessAt(mutates self, call jsonrpc.Call, at Count) returns Readiness
-		self.prompted(RunPrompt.request)
-		let root = self.answeringRootAt(at)
-		if root.isSome() 'placed'
-			let held = self.projectAtRoot(root.unwrap())
-			if self.settled(held) then return Readiness.settled(held)
-		end 'placed'
+		let ready = self.readyProject(at)
+		if ready.isSome() then return Readiness.settled(ready.unwrap())
 		let document = try documents.get(at) otherwise panic("Session.readinessAt: no document is at the place")
 		self.park(call, on: ParkedOn.document(document.uri.clone(), arrival: document.arrival))
 		return Readiness.parked
 	end 'readinessAt'
+
+	function readyProject(mutates self, at Count) returns Option with Count
+		self.prompted(RunPrompt.request)
+		let root = self.answeringRootAt(at)
+		if not root.isSome() then return Option.none
+		let held = self.projectAtRoot(root.unwrap())
+		if not self.settled(held) then return Option.none
+		return Option.some(held)
+	end 'readyProject'
 
 	// park holds the request call until it is answered again after a later event (reanswerParked).
 	function park(mutates self, call jsonrpc.Call, consumes on ParkedOn)
@@ -1406,6 +1416,7 @@ type Session
 	// the first check of the project its resolution describes has ended, and any other project of a directory around its first
 	// check.
 	function announceLoads(mutates self)
+		if not editor then return
 		var loading = ast.StringList.create(0)
 		for entry in projectFiles 'files'
 			if entry.run.isSome() then addRoot(loading, root: project.parentDir(entry.path), places: places)
@@ -1446,6 +1457,8 @@ type Session
 		end 'current'
 		if at >= projects.count() then panic("Session.checkEnded: no project is at the place")
 		projects.get(at).snapshot = Option.some(share(snapshot))
+		projects.get(at).useIndex = Option.none
+		if not editor then return
 		let root = projects.get(at).root.clone()
 		// Every open document of the project's places is published, each under its own uri, whatever spelling it was opened under.
 		var shown = Array.create(0) as Array with Option with Findings
@@ -1487,6 +1500,7 @@ type Session
 	// reached: what a project published on a file stays shown until a publish says otherwise, so every way a project's reach of a
 	// file ends comes here.
 	function clearUnreached(mutates self, paths ast.StringList)
+		if not editor then return
 		for path in paths 'paths'
 			if isOpenPath(documents, path: path, places: places) or self.reachedOutside(path) then continue 'paths'
 			publishCleared(uriOfPath(path))

@@ -1,0 +1,33 @@
+// A consequence can hide a use without adding a diagnostic to the snapshot. Keep the refusals of the parse
+// and resolve alongside the modules whose check reported an error.
+function incompleteModules(snapshot Snapshot) returns StringArray
+	if not snapshot.loaded() then return ["root module"]
+	let p = share(snapshot.project)
+	var failed = table.IntMap.new() as table.IntMap with bool
+	for error in snapshot.errors 'errors'
+		if diag.codeTier(error.code) == diag.CodeTier.lint or claimsNoEntry(error) then continue 'errors'
+		var owner = ast.modIndex(p.rootModule)
+		if error.placed and error.located 'located'
+			// A diagnostic made at a file and line has a zero module id even outside the first module.
+			match consumes moduleFileOf(snapshot, path: error.file) 'file'
+				some(file) then owner = file.module
+				none then break
+			end 'file'
+		end 'located' else if error.placed and error.site.module != diag.stdlibID 'site'
+			owner = ast.modIndex(error.site.module)
+		end 'site'
+		failed.insert(owner, value: true)
+	end 'errors'
+	var names = StringArray.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		let module = p.moduleAt(m)
+		let partial = module.lostNames or not module.tree.refusedBodies.isEmpty() or not module.tree.abandoned.isEmpty()
+		let typing = p.typingAt(m)
+		let undeclared = isOfProgram(module) and not module.files.isEmpty() and not typing.declared
+		let unsound = not typing.unsoundBodies.isEmpty() or not typing.unsoundValues.isEmpty() or not typing.refusedTypes.isEmpty()
+		if failed.has(m) or partial or undeclared or unsound or not p.resolutionAt(m).refusedNames.isEmpty() 'incomplete'
+			names.push(module.display())
+		end 'incomplete'
+	end 'modules'
+	return names
+end 'incompleteModules'

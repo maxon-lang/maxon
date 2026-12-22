@@ -1,0 +1,59 @@
+let ReferenceDeclarations = "typealias Mark = int(0 to 7)\nenum Shade\n\tdark\n\tlight\nend 'Shade'\ninterface Sized\n\tfunction size() returns Mark\nend 'Sized'\ntype Crate implements Sized\n\texport var weight as Mark\n\tfunction size() returns Mark\n\t\treturn self.weight\n\tend 'size'\nend 'Crate'\nfunction paint() returns Shade\n\treturn Shade.dark\nend 'paint'\n"
+
+let ReferenceUses = "function measure(box Sized) returns Mark\n\treturn box.size()\nend 'measure'\nfunction weigh(box Crate) returns Mark\n\tlet total = box.weight\n\treturn max(total, box.size())\nend 'weigh'\nfunction main() returns ExitCode\n\tlet total = paint()\n\tif total == Shade.dark then return 1\n\treturn 0\nend 'main'\n"
+
+function referenceProbes(mutates client LspClient, root FilePath, a String, b String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: b, content: ReferenceUses)
+	var answers = StringArray.create(0)
+	answers.push(try client.references(b, line: 8, character: 13, includeDeclaration: true))
+	answers.push(try client.references(b, line: 1, character: 12, includeDeclaration: true))
+	answers.push(try client.references(b, line: 3, character: 19))
+	answers.push(try client.references(b, line: 4, character: 17))
+	answers.push(try client.references(b, line: 9, character: 19))
+	answers.push(try client.references(b, line: 0, character: 36))
+	answers.push(try client.references(b, line: 4, character: 5))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	try client.openDocument(a, content: ReferenceDeclarations)
+	try client.changeDocument(b, content: "{ReferenceUses}function broken(item Missing)\nend 'broken'\n", version: BrokenEditVersion)
+	answers.push(try client.references(a, line: 14, character: 9))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	try client.changeDocument(b, content: "\n{ReferenceUses}", version: FixedEditVersion)
+	answers.push(try client.references(a, line: 14, character: 9))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'referenceProbes'
+
+test 'references follow checked declarations across files and refresh after a refused name is repaired'
+	let root = stagedProjectDiagnosticsRoot("references")
+	harness.writeCorpusFile(root, fileName: harness.FirstSiblingFileName, content: ReferenceDeclarations)
+	harness.writeCorpusFile(root, fileName: harness.SecondSiblingFileName, content: ReferenceUses)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	let b = fileUriOf(root.join(harness.SecondSiblingFileName))
+	var client = LspClient.start()
+	let answers = try referenceProbes(client, root: root, a: a, b: b) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading references across two files")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let wanted = ["{a}:14:9-14:14 {b}:8:13-8:18", "{a}:6:10-6:14 {a}:10:10-10:14 {b}:1:12-1:16 {b}:5:23-5:27", "{b}:3:19-3:24", "{a}:11:14-11:20 {b}:4:17-4:23", "{a}:15:14-15:18 {b}:9:19-9:23", "{a}:6:25-6:29 {a}:9:22-9:26 {a}:10:25-10:29 {b}:0:36-0:40 {b}:3:34-3:38", "{b}:5:12-5:17", "", "{b}:8:13-8:18", "References may be incomplete in root module.", "{b}:9:13-9:18", ""]
+	try Expect.equal(answers.joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: "function, conformance family, type, field, case, alias, unshadowed local, and uses and warnings across edits")
+end 'references follow checked declarations across files and refresh after a refused name is repaired'
+
+function libraryFamilyReferences(mutates client LspClient) returns String throws LspClientError
+	let source = String.from(b"type Tag implements Equatable\n\tfunction equals(other Self) returns bool\n\t\treturn true\n\tend 'equals'\nend 'Tag'\n\ntype Stamp implements Equatable\n\tfunction equals(other Self) returns bool\n\t\treturn true\n\tend 'equals'\nend 'Stamp'\n\nfunction same(item Stamp) returns bool\n\treturn item.equals(item)\nend 'same'\n")
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: source)
+	return try client.references(TestDocumentUri, line: 1, character: 11)
+end 'libraryFamilyReferences'
+
+test 'references include calls on a sibling implementing a library requirement'
+	var client = LspClient.start()
+	let calls = try libraryFamilyReferences(client) otherwise (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "reading references to a library family")
+		return
+	end 'failed'
+	client.release()
+	try Expect.contains(calls, needle: "{TestDocumentUri}:13:13-13:19", message: "Tag and Stamp both implement Equatable.equals")
+end 'references include calls on a sibling implementing a library requirement'

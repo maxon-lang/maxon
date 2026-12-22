@@ -1,0 +1,108 @@
+// Both ends of a use are a module and a byte in the same snapshot. A name ends where ast.nameEnd says, as in sitesOf,
+// so the index keeps just the start. A declaration is implicit even if a check found no use of it.
+type UseIndex
+	var byDeclaration as table.IntMap with table.Places
+	var incomplete as StringArray
+
+	static function make(consumes byDeclaration table.IntMap with table.Places, consumes incomplete StringArray) returns UseIndex
+		return UseIndex{byDeclaration: byDeclaration, incomplete: incomplete}
+	end 'make'
+end 'UseIndex'
+
+function declarationKey(place Place) returns Count
+	return table.pairKey(moduleIndex(place.module), value: place.at)
+end 'declarationKey'
+
+function useIndexOf(snapshot Snapshot) returns UseIndex
+	let p = share(snapshot.project)
+	var byDeclaration = table.IntMap.new() as table.IntMap with table.Places
+	for m in 0 upto p.moduleCount() 'modules'
+		let module = p.moduleAt(m)
+		if module.id == diag.stdlibID then continue 'modules'
+		let whole = ModuleFile.of(m, start: 0, finish: module.tree.text.byteLength())
+		for site in sitesOf(p, module: m, file: whole) 'sites'
+			var place as Place
+			match consumes placeOf(p, referent: site.referent) 'declared'
+				some(found) then place = found
+				none then continue 'sites'
+			end 'declared'
+			if place.module == diag.stdlibID then continue 'sites'
+			if place.module == module.id and place.at == site.at then continue 'sites'
+			table.pushPlace(byDeclaration, key: declarationKey(place), place: table.pairKey(m, value: site.at))
+		end 'sites'
+	end 'modules'
+	return UseIndex.make(byDeclaration, incomplete: incompleteModules(snapshot))
+end 'useIndexOf'
+
+type UseSite
+	var module as Count
+	var at as Count
+	var until as Count
+
+	static function atKey(p ast.Project, key Count) returns UseSite
+		let m = table.pairFirst(key)
+		let at = try key - table.pairKey(m, value: 0) otherwise panic("UseSite: a name before its module")
+		return UseSite{module: m, at: at, until: ast.nameEnd(p.moduleAt(m).tree, at: at)}
+	end 'atKey'
+end 'UseSite'
+
+typealias UseSites = Array with UseSite
+
+type UseAnswer
+	var sites as UseSites
+	var name as String
+	var library as bool
+
+	static function empty() returns UseAnswer
+		return UseAnswer{sites: UseSites.create(0), name: "", library: false}
+	end 'empty'
+
+	static function ordered(p ast.Project, selected SelectedUses, consumes name String, library bool) returns UseAnswer
+		var sites = UseSites.create(0)
+		for slot in selected.inKeyOrder() 'slots'
+			sites.push(UseSite.atKey(p, key: selected.keyAt(slot)))
+		end 'slots'
+		return UseAnswer{sites: sites, name: name, library: library}
+	end 'ordered'
+end 'UseAnswer'
+
+typealias SelectedUses = table.IntMap with bool
+
+function selectUses(index UseIndex, place Place, includeDeclaration bool, mutates selected SelectedUses)
+	let key = declarationKey(place)
+	if includeDeclaration then selected.insert(key, value: true)
+	var slot as Count
+	if not index.byDeclaration.find(key, slot: slot) then return
+	for use in index.byDeclaration.valueAt(slot) 'uses'
+		selected.insert(use, value: true)
+	end 'uses'
+end 'selectUses'
+
+function usesAt(asked Asked, position TextPosition, index UseIndex, includeDeclaration bool) returns UseAnswer
+	let p = share(asked.snapshot.project)
+	var referent as Referent
+	match consumes referentAt(asked, position: position) 'referent'
+		some(found) then referent = found
+		none then return UseAnswer.empty()
+	end 'referent'
+	var target as Place
+	match consumes placeOf(p, referent: referent) 'place'
+		some(place) then target = place
+		none then return UseAnswer.empty()
+	end 'place'
+	if target.module == diag.stdlibID then return UseAnswer.empty()
+	let name = nameSpelledAt(moduleOf(p, id: target.module).tree, start: target.at)
+	let library = ast.isLibraryModule(p, modID: target.module)
+	var selected = SelectedUses.new()
+	selectUses(index, place: target, includeDeclaration: includeDeclaration, selected: selected)
+	let (members, connected) = match consumes familyOf(p, target: target, name: name) 'family'
+		ofProgram(found) gives (found, false)
+		ofLibrary(found) gives (found, true)
+		apart gives (FamilyMembers.create(0), false)
+	end 'family'
+	for member in members 'members'
+		if member.place.sameAs(target) then continue 'members'
+		selectUses(index, place: member.place, includeDeclaration: includeDeclaration, selected: selected)
+	end 'members'
+	return UseAnswer.ordered(p, selected: selected, name: name, library: library or connected)
+end 'usesAt'
