@@ -1219,6 +1219,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 12:10:33 | ee650af5 | A value of any depth is freed and cloned in constant stack along its last part that leads back to its type | 332877 | 5580 | 6365 | 6303 | 14645220 | 1336.1 | 1390.0 | eric-pc x64-windows | C2 +5.4% since 313895cd, Cached +17.5% since 42bc844c, Lint +4.8% | 4077 | 89174 | 1.1 | 0.9 | 1.5 | 15407 | — |
 | 2026-12-22 12:51:53 | bd8ffc73 | fuzz --ownership lends places through methods, and tests unwritten calls, elided copies and generic layouts (#839) | 336889 | 5617 | 6410 | 6389 | 14952740 | 1356.2 | 1415.1 | eric-pc x64-windows | C2 +5.9% since 313895cd, Cached +17.5% since 42bc844c, Lint +4.4% since ee650af5 | 4119 | 89174 | 0.9 | 1.8 | 0.7 | 15501 | — |
 | 2026-12-22 12:58:30 | 515b1a79 | A library module is told which module to name for a member it cannot see (#744) | 337079 | 5727 | 6494 | 6383 | 14964004 | 1359.3 | 1420.0 | eric-pc x64-windows | C2 +5.7% since 313895cd, Cached +17.6% since 42bc844c, Lint +6.0% since ee650af5 | 4122 | 89174 | 3.6 | 1.7 | 1.9 | 15736 | — |
+| 2026-12-22 13:04:47 | b8f999c8 | Give two types that need different code two link names, and stop where one symbol gets two bodies | 337683 | 5666 | 6535 | 6401 | 15004772 | 1364.7 | 1425.8 | eric-pc x64-windows | C2 +5.9% since 313895cd, Cached +18.8% since 42bc844c, Lint +5.3% since ee650af5 | 4171 | 89174 | 1.3 | 2.3 | 0.3 | 15657 | — |
 
 ## Accepted rises
 
@@ -1610,6 +1611,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 12:10:33 | ee650af5 | eric-pc x64-windows | 6 | 77759427 | 10849.6 | 12437 | 1154.1 | 2.023 | 1.99 | 1.84 | — | 57759765 | 2.028 |
 | 2026-12-22 12:51:53 | bd8ffc73 | eric-pc x64-windows | 6 | 77891939 | 10853.2 | 12359 | 1145.1 | 2.023 | 2.22 | 1.87 | — | 57823325 | 2.028 |
 | 2026-12-22 12:58:30 | 515b1a79 | eric-pc x64-windows | 6 | 77891939 | 10853.2 | 12859 | 1145.4 | 2.023 | 2.32 | 1.90 | — | 57823325 | 2.028 |
+| 2026-12-22 13:04:47 | b8f999c8 | eric-pc x64-windows | 6 | 77968534 | 10858.3 | 12437 | 1156.1 | 2.022 | 2.11 | 1.84 | — | 57823758 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
