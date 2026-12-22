@@ -1,0 +1,87 @@
+// A `for mutates` over a lent array of noncopyable elements exchanges and replaces them, and returns and throws out of the body.
+typealias Score = int(0 to 1000)
+
+typealias Tokens = Array with Token
+
+typealias Queues = Array with Tokens
+
+type Token is noncopyable
+	export var name as String
+
+	static function make(n Score) returns Self
+		return Self{name: "token on the heap {n}"}
+	end 'make'
+end 'Token'
+
+interface Holds
+	function tokens() returns borrowed Tokens
+end 'Holds'
+
+type Desk implements Holds
+	var kept as Tokens
+	var spare as Token
+	export var tables as Queues
+	export var seen as Score
+
+	static function make() returns Self
+		var kept = Tokens.create(0)
+		kept.push(Token.make(1))
+		kept.push(Token.make(2))
+		return Self{kept: kept, spare: Token.make(3), tables: Queues.create(0), seen: 0}
+	end 'make'
+
+	function tokens() returns borrowed Tokens
+		return self.kept
+	end 'tokens'
+
+	function checked(ok bool) returns borrowed Tokens throws ArrayError
+		if ok then return self.tokens()
+		throw ArrayError.indexOutOfBounds
+	end 'checked'
+
+	function table() returns borrowed Tokens throws ArrayError
+		return try self.tables.get(0)
+	end 'table'
+
+	function swap(mutates self) returns Score throws ArrayError
+		for mutates t in try checked(true) 'a'
+			let old = exchange(t, value: Token.make(9))
+			print("{old.name}\n")
+			if t.name.byteLength() > 100 then throw ArrayError.indexOutOfBounds
+		end 'a'
+		for mutates t in self.tokens() 'b'
+			t = Token.make(5)
+			if t.name.byteLength() > 5 then return 1
+		end 'b'
+		return 2
+	end 'swap'
+
+	function failing(mutates self) returns Score throws ArrayError
+		for mutates t in self.tokens() 'a'
+			t.name = "{t.name} failing"
+			throw ArrayError.indexOutOfBounds
+		end 'a'
+		for mutates t in try table() 'b'
+			t.name = "no"
+		end 'b'
+		return 2
+	end 'failing'
+end 'Desk'
+
+function main() returns ExitCode
+	var d = Desk.make()
+	print("{try d.swap() otherwise 0} {try d.failing() otherwise 7}\n")
+	for t in d.tokens() 'each'
+		print("{t.name}\n")
+	end 'each'
+	for mutates t in try d.table() otherwise return 0 'none'
+		t.name = "no"
+	end 'none'
+	return 1
+end 'main'
+
+//> token on the heap 1
+//> token on the heap 2
+//> 1 7
+//> token on the heap 5 failing
+//> token on the heap 9

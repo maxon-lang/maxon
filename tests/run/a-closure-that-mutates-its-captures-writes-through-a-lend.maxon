@@ -1,0 +1,83 @@
+// A closure whose type mutates its captures writes through what a lend of a captured variable gives, as it writes the
+// variable's own field: of a `mutates` parameter, a `var` and `mutates self`, passed `mutates` and as the receiver of a
+// `mutates` method, in a closure and in one inside it.
+typealias Score = int(0 to 1000)
+
+typealias Act = function() returns Score mutates captures
+
+type Jar
+	export var name as String
+	export var n as Score
+
+	static function make() returns Self
+		return Self{name: "a jar on the heap {1}", n: 0}
+	end 'make'
+
+	function bump(mutates self) returns Score
+		self.n = self.n + 1 if self.n < 1000 else 0
+		return self.n
+	end 'bump'
+end 'Jar'
+
+type Shelf
+	export var j as Jar
+	export var at as Score
+
+	static function make() returns Self
+		return Self{j: Jar.make(), at: 1}
+	end 'make'
+
+	function level() returns borrowed Score
+		return self.at
+	end 'level'
+
+	function peek() returns borrowed Jar
+		return self.j
+	end 'peek'
+
+	function own(mutates self) returns Score
+		return run(function() gives try fill(self.level()) + peek().bump() otherwise 0)
+	end 'own'
+
+	function show()
+		print("{self.at} {self.j.name} {self.j.n}\n")
+	end 'show'
+end 'Shelf'
+
+function fill(mutates n Score) returns Score
+	n = n + 2 if n < 900 else 0
+	return n
+end 'fill'
+
+function rename(mutates j Jar) returns Score
+	j.name = "renamed on the heap {2}"
+	return j.n
+end 'rename'
+
+function run(mutates a Act) returns Score
+	return a()
+end 'run'
+
+function lent(mutates shelf Shelf) returns Score
+	_ = run(function() gives fill(shelf.level()))
+	_ = run(function() gives rename(shelf.peek()))
+	return run(function() gives run(function() gives shelf.peek().bump()))
+end 'lent'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	print("{lent(s)}\n")
+	s.show()
+	print("{s.own()}\n")
+	s.show()
+	var v = Shelf.make()
+	_ = run(function() gives try fill(v.level()) + rename(v.peek()) otherwise 0)
+	v.show()
+	return 0
+end 'main'
+
+//> 1
+//> 3 renamed on the heap 2 1
+//> 7
+//> 5 renamed on the heap 2 2
+//> 3 renamed on the heap 2 0

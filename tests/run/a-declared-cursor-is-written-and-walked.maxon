@@ -1,0 +1,172 @@
+// A cursor whose declaration names Iterator lends its element by address, and a `for` over it reads every element once: a var
+// and a let cursor, a cursor through a bound and an interface value, one a factory makes, one that lends a byte of an array,
+// a String, a record in place, a record of a box and a float.
+typealias Level = int(0 to 200)
+
+typealias Weight = float(0.0 to 100.0)
+
+type Point
+	export var x as Level
+	export var y as Weight
+
+	static function make(x Level, y Weight) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+end 'Point'
+
+type Jar
+	export var name as String
+
+	static function make(consumes name String) returns Self
+		return Self{name: name}
+	end 'make'
+end 'Jar'
+
+type Levels implements Iterator with Level
+	export var at as Level
+
+	static function make() returns Self
+		return Self{at: 1}
+	end 'make'
+
+	function current() returns borrowed Level
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 3 then throw IterationError.exhausted
+		self.at = self.at + 1
+	end 'advance'
+end 'Levels'
+
+type Points implements Iterator with Point
+	var at as Point
+
+	static function make() returns Self
+		return Self{at: Point.make(1, y: 0.5)}
+	end 'make'
+
+	function current() returns borrowed Point
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at.x >= 3 then throw IterationError.exhausted
+		self.at = Point.make(self.at.x + 1, y: 1.5)
+	end 'advance'
+end 'Points'
+
+type Jars implements Iterator with Jar
+	var at as Jar
+	var left as Level
+
+	static function make() returns Self
+		return Self{at: Jar.make("first jar with a long name on the heap"), left: 2}
+	end 'make'
+
+	function current() returns borrowed Jar
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.left == 0 then throw IterationError.exhausted
+		self.left = self.left - 1
+		self.at = Jar.make("jar with a long name on the heap {self.left}")
+	end 'advance'
+end 'Jars'
+
+type Weights implements Iterator with Weight
+	var at as Weight
+
+	static function make() returns Self
+		return Self{at: 0.5}
+	end 'make'
+
+	function current() returns borrowed Weight
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at > 2.0 then throw IterationError.exhausted
+		self.at = try (self.at + 1.0) as Weight otherwise 0.0
+	end 'advance'
+end 'Weights'
+
+type JarShelf implements Iterable with (Jar, Jars)
+	var n as Level
+
+	static function make() returns Self
+		return Self{n: 0}
+	end 'make'
+
+	function createIterator() returns Jars throws IterationError
+		if self.n > 0 then throw IterationError.exhausted
+		return Jars.make()
+	end 'createIterator'
+end 'JarShelf'
+
+function sumOf(mutates w W) uses W returns String where W implements Iterator with Level
+	var out = ""
+	for n in w 'each'
+		out = "{out}{n};"
+	end 'each'
+	return out
+end 'sumOf'
+
+function namesOf(mutates w Iterator with Jar) returns String
+	var out = ""
+	for j in w 'each'
+		out = "{out}{j.name};"
+	end 'each'
+	return out
+end 'namesOf'
+
+function bump(mutates n Level)
+	n = n + 1 if n < 200 else n
+end 'bump'
+
+function main() returns ExitCode
+	var l = Levels.make()
+	bump(l.current())
+	for n in l 'l'
+		print("{n} ")
+	end 'l'
+	print("| ")
+	for n in Levels.make() 'l2'
+		print("{n} ")
+	end 'l2'
+	var again = Levels.make()
+	var boxed = Jars.make() as Iterator with Jar
+	print(".\n{sumOf(again)}\n{namesOf(boxed)}\n")
+	for p in Points.make() 'p'
+		print("{p.x},{p.y} ")
+	end 'p'
+	for w in Weights.make() 'w'
+		print("{w} ")
+	end 'w'
+	print(".\n")
+	var js = Jars.make()
+	js.current().name = "renamed jar with a long name on the heap"
+	for j in js 'j'
+		print("{j.name}\n")
+	end 'j'
+	let shelf = JarShelf.make()
+	for j in shelf 'j3'
+		print("{j.name}\n")
+	end 'j3'
+	let names = shelf.map(function(j Jar) returns Jar gives Jar.make("<{j.name}>"))
+	print("{names.count()} {(try names.get(2) otherwise panic("n")).name}\n")
+	return 0
+end 'main'
+
+//> 2 3 | 1 2 3 .
+//> 1;2;3;
+//> first jar with a long name on the heap;jar with a long name on the heap 1;jar with a long name on the heap 0;
+//> 1,0.5 2,1.5 3,1.5 0.5 1.5 2.5 .
+//> renamed jar with a long name on the heap
+//> jar with a long name on the heap 1
+//> jar with a long name on the heap 0
+//> first jar with a long name on the heap
+//> jar with a long name on the heap 1
+//> jar with a long name on the heap 0
+//> 3 <jar with a long name on the heap 0>

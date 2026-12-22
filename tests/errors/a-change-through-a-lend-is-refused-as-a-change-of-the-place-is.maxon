@@ -1,0 +1,104 @@
+// Where what a call lends from may not be changed, a change through the lend is refused as a change of that place itself
+// is: a capture of a closure that does not mutate its captures, a capture a mutating closure only borrows, and a place
+// from around a parallel loop. A mutating closure that writes through a lend is held as one that writes the place: it
+// does not escape, and nothing else uses the variable while it lives.
+typealias Score = int(0 to 1000)
+
+typealias Act = function() returns Score mutates captures
+
+typealias Read = function() returns Score
+
+typealias Shelves = Array with Shelf
+
+type Jar
+	export var name as String
+
+	static function make() returns Self
+		return Self{name: "a jar"}
+	end 'make'
+end 'Jar'
+
+type Shelf
+	export var j as Jar
+	export var at as Score
+
+	static function make() returns Self
+		return Self{j: Jar.make(), at: 1}
+	end 'make'
+
+	function level() returns borrowed Score
+		return self.at
+	end 'level'
+
+	function peek() returns borrowed Jar
+		return self.j
+	end 'peek'
+end 'Shelf'
+
+function fill(mutates n Score) returns Score
+	n = 7
+	return n
+end 'fill'
+
+function rename(mutates j Jar) returns Score
+	j.name = "renamed"
+	return 3
+end 'rename'
+
+function run(mutates a Act) returns Score
+	return a()
+end 'run'
+
+function read(a Read) returns Score
+	return a()
+end 'read'
+
+function both(mutates a Act, shelf Shelf) returns Score
+	print("{shelf.at}\n")
+	return a()
+end 'both'
+
+function reads(mutates shelf Shelf) returns Score
+	return read(function() gives fill(shelf.level()))
+end 'reads'
+
+function readsRecord(mutates shelf Shelf) returns Score
+	return read(function() gives rename(shelf.peek()))
+end 'readsRecord'
+
+function borrowedElement(mutates shelves Shelves) returns Score
+	for shelf in shelves 'each'
+		return run(function() gives fill(shelf.level()))
+	end 'each'
+	return 0
+end 'borrowedElement'
+
+function letParameter(shelf Shelf) returns Score
+	return run(function() gives rename(shelf.peek()))
+end 'letParameter'
+
+function around(mutates shelf Shelf)
+	parallel i in 0 upto 2 'split'
+		shelf.peek().name = "{i}"
+	end 'split'
+end 'around'
+
+function escapes(mutates shelf Shelf) returns Act
+	return function() gives fill(shelf.level())
+end 'escapes'
+
+function held(mutates shelf Shelf) returns Score
+	return both(function() gives fill(shelf.level()), shelf: shelf)
+end 'held'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3210 at 62:42
+// expect-error: E3210 at 66:44
+// expect-error: E2013 at 71:42
+// expect-error: E2013 at 77:43
+// expect-error: E3962 at 82:3
+// expect-error: E3925 at 87:9
+// expect-error: E3186 at 91:59

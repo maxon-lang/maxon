@@ -798,7 +798,11 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   `inout` accessor, here one body. A method with a `let` receiver whose every returned place lies in `self`, a field of it
   at any depth or what another such call gives of one, which the checker proves from the body (`check.lendsInSelf`, kept in
   the module's typing), lends that place at its address (`ast.lendsByAddress`, the one function that lowering, the
-  interpreter and the tables of interface values ask). Each such place must also be of the declared result's type, held
+  interpreter and the tables of interface values ask). What another call gives is decided once every body of the module
+  is typed, in the verify (`check.decideLenders`), as the least set that holds, so the order of the declarations and of
+  the modules changes nothing: methods that lend only through one another lend by no address, and neither does one that
+  lends through itself on any path, whatever else it returns. A method with an error in it is taken to lend, so that no
+  write through it is refused for that error alone. Each such place must also be of the declared result's type, held
   alike and with the same range, as a `mutates` argument is (`check.writableAs`: a typealias is its own type, and two
   function types of one shape are one place). A method that returns a place of another type, an int field as a float, a
   packed byte as a wider int, a range or a subtype as another alias, lends the value that the return converts, read-only:
@@ -809,17 +813,19 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   (`check.requireLentReceiverChangeable`): while a `let` or a `var` bound to what the receiver lends is still used, or a
   `for`, a `match`, an argument, an operand, a part of a string, the target of an assignment or a value that holds a
   borrow holds the receiver, it is `E3186`; while a coroutine has the receiver it is `E3943` or `E3102`; in the argument
-  of a lazy parameter it is `E3983`; and a closure that reads the receiver allows it, as it allows a change of its parts;
+  of a lazy parameter it is `E3983`; and a closure that reads the receiver allows it, as it allows a change of its parts.
+  A `for mutates` may walk an array so lent (see "Iteration"). Where what the chain lends from is a capture of a closure
+  or a place from around a parallel loop, a change through the lend that may not be made is refused as a change of that
+  place itself is (`E3210`, `E2013`, `E3962`);
   called on a receiver the caller may only read (a `let`, a `let` parameter, a `let` receiver), the place is read-only
   and the receiver is shared, so several such reads may be live at once. The others stay read-only and give the value
-  where they lend, as before: a method that meets a requirement of an interface that its type's declaration says the type
-  implements, one whose receiver is passed in registers (a scalar, a String: what it lends is a copy, and a change through
-  it is `E2013`, saying so), one that lends a String (a view of bytes) or a tuple (a box of borrows), the contents of a
+  where they lend: a method whose receiver is passed in registers (a scalar, a String: what it lends is a copy, and a
+  change through it is `E2013`, saying so), one that lends a String (a view of bytes) or a tuple (a box of borrows), the contents of a
   frozen value, an element of a collection (a byte of a byte array and a record held in place have no word of their own),
   a place in a parameter, and a built-in that lends a view. A read through the address is the load the value's read was.
-  A conformance that an extension gives, of any module, changes nothing of how the method lends: a call through a type
-  parameter loads the value at the address where the requirement gives the value, and an interface value's table holds a
-  stub that does (`ast.loadStub`).
+  A conformance, of the type's declaration or of an extension in any module, changes nothing of how the method lends: a
+  call through a type parameter loads the value at the address where the requirement gives the value, and an interface
+  value's table holds a stub that does (`ast.loadStub`).
 - **A `mutates self` method lends a place to be changed** (`ast.lendsToChange`), as Hylo's `inout` accessor does: `function
   first(mutates self) returns borrowed Cell` gives a place that the caller assigns through (`p.first().n = 10`), passes to
   a `mutates` parameter (`bump(p.first().n)`), calls a `mutates self` method on, and reads as the form above lets it. The
@@ -901,7 +907,8 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   follows Hylo in everything but that it may be rebound.
 - **Exclusivity.** A place is a local or parameter followed by field selections and element selections (what `a.get(i)`
   lends, see "Primitives"), and two places overlap when one is a prefix of the other (`a` and `a.f`; `a.f` and `a.g` do
-  not; two elements of `a` do, for every index). An argument passed `mutates`, `consumes` or `sets`
+  not; two elements of `a` do, for every index; the variable of a `for mutates` is an element of the array it walks,
+  see "Iteration"). An argument passed `mutates`, `consumes` or `sets`
   must not overlap any other argument of the call, receiver included (`E3186`). The rule applies to every
   argument that names a place, scalars too, except that a value a `consumes` parameter copies (a scalar or a frozen
   value) is read there as a `let` argument is, so `m.upsert(i, value: i)` is fine, and a value that owns nothing (a
@@ -2355,6 +2362,11 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   (`E2013`), and its fields are as writable as the element's: `x.n = 3` needs a mutable `a`, through `var` fields.
   While the body runs, a place the loop walks is held as a match subject is: changing or moving it is `E3186`, and
   `for x in a.clone()` is the fix. The lowering is a loop over the indexes, reading the element in place.
+  `for mutates x in a` lends each element to change (see "Where it differs from Maxon" in DIFFERENCES.md). `x` is the
+  element of `a`: it overlaps `a` and what holds `a`, in the arguments of a call, for a `let` bound in the body to an
+  element of `a`, and for a coroutine that has what holds `a`. `a` may be what a lending call gives, where the call lends
+  it to be changed (see "Ownership"): the loop then holds what the call lends from, any part of which `a` may be, so the
+  body changes none of it and `x` overlaps all of it.
   `for (i, x) in a.enumerated()` walks it the same way and also binds each element's index, an `ElementIndex`, to `i`
   (`_` for the one the body does not use): the loop is the one over `a` with the index it counts given to `i`, so no
   pair and no iterator is made. `enumerated()` is a form of the `for` over a value and not a method (on a type's name,

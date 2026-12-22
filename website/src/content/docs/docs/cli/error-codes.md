@@ -1627,7 +1627,7 @@ The writer of a custom log sink (\_\_LogSink with W) is not a record that declar
 
 ### E3990 — `mutatesLoopSource`
 
-A `for mutates` walks what it cannot lend writably: anything but an Array (or its enumerated()) that is a place the function may change; a range, a view, a String, a cursor, a table's keys and a drain lend no element to change (docs/DIFFERENCES.md, "Where it differs from Maxon").
+A `for mutates` walks what it cannot lend writably: anything but an Array (or its enumerated()) that is a place the function may change, or one a call lends to be changed; a range, a view, a String, a cursor, a table's keys and a drain lend no element to change (docs/DIFFERENCES.md, "Where it differs from Maxon").
 
 ### E3991 — `tryCoversTwoErrors`
 

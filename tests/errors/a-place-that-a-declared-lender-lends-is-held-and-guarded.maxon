@@ -1,0 +1,94 @@
+// A lending method that meets a declared requirement lends to be changed only where its receiver may change and nothing holds
+// it: not on a let, a let parameter, a frozen value or its own let receiver, through a bound or an interface value, in a lazy
+// argument, or while a view of the receiver, a loop or a coroutine is still using it.
+typealias Score = int(0 to 1000)
+
+typealias Names = Array with String
+
+interface Peeks
+	function count() returns borrowed Score
+	function list() returns borrowed Names
+end 'Peeks'
+
+type Shelf implements Peeks
+	var n as Score
+	var xs as Names
+
+	static function make() returns Self
+		return Self{n: 1, xs: ["a", "b"]}
+	end 'make'
+
+	function count() returns borrowed Score
+		return self.n
+	end 'count'
+
+	function list() returns borrowed Names
+		return self.xs
+	end 'list'
+
+	function sneak()
+		bump(self.count())
+	end 'sneak'
+end 'Shelf'
+
+function bump(mutates n Score)
+	n = 7
+end 'bump'
+
+function bumped(mutates n Score) returns Score
+	n = 7
+	return n
+end 'bumped'
+
+function pick(ok bool, lazy other Score) returns Score
+	if ok then return other
+	return 0
+end 'pick'
+
+function read(xs Shelf) returns Score
+	return xs.count()
+end 'read'
+
+function both(mutates a Score, mutates b Score)
+	a = b
+end 'both'
+
+function byParameter(s Shelf)
+	bump(s.count())
+end 'byParameter'
+
+function byBound(mutates s T) uses T where T implements Peeks
+	bump(s.count())
+end 'byBound'
+
+function byValue(mutates s Peeks)
+	bump(s.count())
+end 'byValue'
+
+function main() returns ExitCode
+	let shelf = Shelf.make()
+	bump(shelf.count())
+	let cold = freeze(Shelf.make())
+	bump(cold.count())
+	var s = Shelf.make()
+	let first = s.list()
+	s.list().push("c")
+	print("{first.count()}\n")
+	for x in s.list() 'x'
+		s.list().push(x.clone())
+	end 'x'
+	print("{pick(true, other: bumped(s.count()))}\n")
+	both(s.count(), b: s.count())
+	return 0
+end 'main'
+
+// expect-error: E2013 at 30:13
+// expect-error: E2013 at 57:9
+// expect-error: E2013 at 61:9
+// expect-error: E2013 at 65:9
+// expect-error: E2013 at 70:13
+// expect-error: E3197 at 72:12
+// expect-error: E3186 at 75:4
+// expect-error: E3186 at 78:5
+// expect-error: E3983 at 80:37
+// expect-error: E3186 at 81:23

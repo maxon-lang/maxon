@@ -1,0 +1,144 @@
+// Every use of what a method that meets a declared requirement lends compiles as before and copies a scalar out: a let of it
+// outlives a change of the receiver, as an operand, an argument beside a change, in a string, a match, a conditional, a
+// comparison, a lazy argument, a closure and an async call.
+typealias Score = int(0 to 1000)
+
+typealias Weight = float(0.0 to 100.0)
+
+typealias Scores = Array with Score
+
+enum Color
+	red
+	green
+end 'Color'
+
+interface Peeks
+	function count() returns borrowed Score
+	function load() returns borrowed Weight
+	function color() returns borrowed Color
+	function open() returns borrowed bool
+	function word() returns borrowed String
+	function list() returns borrowed Scores
+end 'Peeks'
+
+type Shelf implements Peeks, Equatable, Comparable
+	var n as Score
+	var w as Weight
+	var c as Color
+	var o as bool
+	var s as String
+	var xs as Scores
+
+	static function make(n Score) returns Self
+		return Self{n: n, w: 1.5, c: Color.red, o: true, s: "word on the heap that is long {n}", xs: [n, 2]}
+	end 'make'
+
+	function count() returns borrowed Score
+		return self.n
+	end 'count'
+
+	function load() returns borrowed Weight
+		return self.w
+	end 'load'
+
+	function color() returns borrowed Color
+		return self.c
+	end 'color'
+
+	function open() returns borrowed bool
+		return self.o
+	end 'open'
+
+	function word() returns borrowed String
+		return self.s
+	end 'word'
+
+	function list() returns borrowed Scores
+		return self.xs
+	end 'list'
+
+	function equals(other Self) returns bool
+		return self.count() == other.count()
+	end 'equals'
+
+	function compare(other Self) returns Ordering
+		return self.count().compare(other.count())
+	end 'compare'
+
+	function change(mutates self) returns Score
+		self.n = try self.n + 1 otherwise 0
+		self.w = 9.5
+		self.c = Color.green
+		self.o = false
+		self.s = "another word on the heap that is long {self.n}"
+		self.xs = [7]
+		return self.n
+	end 'change'
+
+	function own() returns Score
+		return try count() + self.count() otherwise 0
+	end 'own'
+end 'Shelf'
+
+function both(a Score, b Score) returns String
+	return "{a}/{b}"
+end 'both'
+
+function pick(ok bool, lazy other Score) returns Score
+	if ok then return other
+	return 0
+end 'pick'
+
+function show(s Score, w Weight, xs Scores) returns String
+	return "{s},{w},{xs.count()}"
+end 'show'
+
+function main() returns ExitCode
+	var a = Shelf.make(5)
+	let n = a.count()
+	let w = a.load()
+	let c = a.color()
+	let o = a.open()
+	let word = a.word().clone()
+	print("{both(a.count(), b: a.change())}\n")
+	print("{n} {w} {c} {o} {word}\n")
+	print("{a.count()} {a.load()} {a.color()} {a.open()} {a.word()} {a.list().count()}\n")
+	let sum = a.count() + a.change()
+	print("{sum} {a.count() + 1 if a.count() < 10 else 0} {a.own()}\n")
+	match a.color() 'color'
+		red then print("red\n")
+		green then print("green\n")
+	end 'color'
+	if not a.open() then print("shut\n")
+	let b = Shelf.make(9)
+	print("{a == b} {a < b} {b > a} {pick(true, other: a.count())} {pick(false, other: a.count())}\n")
+	let read = function() returns Score gives b.count()
+	print("{read()}\n")
+	let p = async show(a.count(), w: a.load(), xs: a.list().clone())
+	print("{await p}\n")
+	var held = a.count()
+	held = try held + 1 otherwise 0
+	print("{held} {a.count()}\n")
+	var copy = a.list().clone()
+	copy.push(3)
+	print("{copy.count()} {a.list().count()}\n")
+	for x in a.list() 'x'
+		print("{x}\n")
+	end 'x'
+	return 0
+end 'main'
+
+//> 5/6
+//> 5 1.5 red true word on the heap that is long 5
+//> 6 9.5 green false another word on the heap that is long 6 1
+//> 13 8 14
+//> green
+//> shut
+//> false true true 7 0
+//> 9
+//> 7,9.5,1
+//> 8 7
+//> 2 1
+//> 7
+
+// unsupported-targets: wasm32-wasi

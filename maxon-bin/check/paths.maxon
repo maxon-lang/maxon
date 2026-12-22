@@ -1,33 +1,40 @@
 // What the ownership pass knows of a place: a local followed by the selections from it. Two fields overlap when they
 // are the same field. Every element overlaps every other element of the same collection, whatever their indexes say,
 // because two indexes cannot be told apart before the program runs. The contents of a frozen value are one place, and an
-// immutable one.
+// immutable one. A place a call lends lies somewhere in its receiver, which the caller does not know: it overlaps every
+// part of the receiver.
 
 enum StepKind
 	stepField
 	stepElement
 	stepFrozen
+	stepLent
 end 'StepKind'
 
 // PathStep is one selection from a value. A field is named by its index in the record it is selected from, which is
 // the field itself among the paths that share the steps before it; the record is kept for the field's name and whether
-// it is a var.
+// it is a var. A step to what a call lends names the expression that gave it, which a message writes for the path so far.
 type PathStep
 	var kind as StepKind
 	var owner as ast.TypeID
 	var field as Count
+	var lentBy as ast.NodeID
 
 	static function fieldOf(owner ast.TypeID, field Count) returns PathStep
-		return PathStep{kind: StepKind.stepField, owner: owner, field: field}
+		return PathStep{kind: StepKind.stepField, owner: owner, field: field, lentBy: 0 as ast.NodeID}
 	end 'fieldOf'
 
 	static function element() returns PathStep
-		return PathStep{kind: StepKind.stepElement, owner: ast.noType, field: 0 as Count}
+		return PathStep{kind: StepKind.stepElement, owner: ast.noType, field: 0 as Count, lentBy: 0 as ast.NodeID}
 	end 'element'
 
 	static function contents() returns PathStep
-		return PathStep{kind: StepKind.stepFrozen, owner: ast.noType, field: 0 as Count}
+		return PathStep{kind: StepKind.stepFrozen, owner: ast.noType, field: 0 as Count, lentBy: 0 as ast.NodeID}
 	end 'contents'
+
+	static function lent(by ast.NodeID) returns PathStep
+		return PathStep{kind: StepKind.stepLent, owner: ast.noType, field: 0 as Count, lentBy: by}
+	end 'lent'
 
 	function isElement() returns bool
 		return kind == StepKind.stepElement
@@ -42,6 +49,11 @@ type PathStep
 	function sameField(b PathStep) returns bool
 		return kind == StepKind.stepField and b.kind == StepKind.stepField and field == b.field
 	end 'sameField'
+
+	// sameLend is whether two steps are to what one expression's call lends.
+	function sameLend(b PathStep) returns bool
+		return kind == StepKind.stepLent and b.kind == StepKind.stepLent and lentBy == b.lentBy
+	end 'sameLend'
 end 'PathStep'
 
 typealias PathSteps = Array with PathStep
@@ -86,6 +98,10 @@ type AccessPath
 		var n = steps.count()
 		if q.steps.count() < n then n = q.steps.count()
 		for i in 0 upto n 'each'
+			// What a lend reaches may be any part of what it lends from, so nothing after it tells the two apart, unless both
+			// are what one expression's call lends.
+			let lent = steps.get(i).kind == StepKind.stepLent or q.steps.get(i).kind == StepKind.stepLent
+			if lent and not self.stepAt(i).sameLend(q.stepAt(i)) then return true
 			if not steps.get(i).overlaps(q.steps.get(i)) then return false
 		end 'each'
 		return true
@@ -122,7 +138,9 @@ function pathText(o Ownership, p ast.Project, ms ast.ModuleState, path AccessPat
 			b.append(".get({unnamedPlace})".toByteArray())
 		end 'element' else if k == StepKind.stepField 'field'
 			b.append(".{fieldName(p, ms: ms, step: path.steps.get(i))}".toByteArray())
-		end 'field'
+		end 'field' else if k == StepKind.stepLent 'lent'
+			b = exprText(ms.tree(), e: path.steps.get(i).lentBy).toByteArray()
+		end 'lent'
 	end 'each'
 	return String.from(b)
 end 'pathText'

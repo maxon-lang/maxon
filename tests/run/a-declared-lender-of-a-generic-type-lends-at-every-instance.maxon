@@ -1,0 +1,178 @@
+// A generic type whose declaration names an interface over its type parameter lends its place at every instance: of a String,
+// a byte range, a float, a tuple, a record held in place, a record of a box, an array and an interface value.
+typealias Score = int(0 to 1000)
+
+typealias Level = int(0 to 200)
+
+typealias Weight = float(0.0 to 100.0)
+
+typealias Pair = (String, Score)
+
+typealias Flat = (Score, Level)
+
+typealias Scores = Array with Score
+
+interface Holds uses Item
+	function held() returns borrowed Item
+end 'Holds'
+
+interface Deep uses Item extends Holds with Item
+	function again() returns borrowed Item
+	function plain() returns borrowed Score
+end 'Deep'
+
+type Point
+	export var x as Score
+	export var y as Level
+
+	static function make(x Score, y Level) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+end 'Point'
+
+type Jar
+	export var name as String
+
+	static function make(consumes name String) returns Self
+		return Self{name: name}
+	end 'make'
+end 'Jar'
+
+type Box uses T implements Deep with T
+	var pad as Level
+	var item as T
+	var tail as Score
+
+	static function make(consumes item T) returns Self
+		return Self{pad: 9, item: item, tail: 77}
+	end 'make'
+
+	function held() returns borrowed T
+		return self.item
+	end 'held'
+
+	function again() returns borrowed T
+		return self.held()
+	end 'again'
+
+	function plain() returns borrowed Score
+		return self.tail
+	end 'plain'
+end 'Box'
+
+type Nest uses T implements Holds with T
+	var inner as Boxed
+	typealias Boxed = Box with T
+
+	static function make(consumes item T) returns Self
+		return Self{inner: Boxed.make(item)}
+	end 'make'
+
+	function held() returns borrowed T
+		return self.inner.again()
+	end 'held'
+end 'Nest'
+
+typealias BoxS = Box with String
+
+typealias BoxL = Box with Level
+
+typealias BoxW = Box with Weight
+
+typealias BoxP = Box with Pair
+
+typealias BoxF = Box with Flat
+
+typealias BoxQ = Box with Point
+
+typealias BoxJ = Box with Jar
+
+typealias BoxA = Box with Scores
+
+typealias NestS = Nest with String
+
+typealias NestL = Nest with Level
+
+typealias NestP = Nest with Pair
+
+typealias NestF = Nest with Flat
+
+typealias NestQ = Nest with Point
+
+function put(mutates place T, consumes item T) uses T where T implements Droppable
+	place = item
+end 'put'
+
+function deepS(x Deep with String) returns String
+	return "{x.held()} {x.again()} {x.plain()}"
+end 'deepS'
+
+function holdS(x Holds with String) returns String
+	return x.held().clone()
+end 'holdS'
+
+function holdL(x Holds with Level) returns Level
+	return x.held()
+end 'holdL'
+
+function holdW(x Holds with Weight) returns Weight
+	return x.held()
+end 'holdW'
+
+function holdP(x Holds with Pair) returns String
+	let (a, b) = x.held()
+	return "{a}{b}"
+end 'holdP'
+
+function holdF(x Holds with Flat) returns String
+	let (a, b) = x.held()
+	return "{a}/{b}"
+end 'holdF'
+
+function holdQ(x Holds with Point) returns String
+	return "{x.held().x}:{x.held().y}"
+end 'holdQ'
+
+function holdJ(x Holds with Jar) returns String
+	return x.held().name.clone()
+end 'holdJ'
+
+function holdA(x Holds with Scores) returns Count
+	return x.held().count()
+end 'holdA'
+
+function main() returns ExitCode
+	var s = BoxS.make("a string long enough for the heap {1}")
+	var l = BoxL.make(5)
+	var w = BoxW.make(1.5)
+	var p = BoxP.make(("pair", 3))
+	var f = BoxF.make((8, 9))
+	var q = BoxQ.make(Point.make(1, y: 2))
+	var j = BoxJ.make(Jar.make("jar"))
+	var a = BoxA.make([1, 2])
+	print("{deepS(s)} {holdS(s)} {holdL(l)} {holdW(w)} {holdP(p)} {holdF(f)} {holdQ(q)} {holdJ(j)} {holdA(a)}\n")
+	put(s.held(), item: "another string long enough for the heap {2}")
+	put(l.held(), item: 200)
+	put(w.again(), item: 2.5)
+	put(q.held(), item: Point.make(3, y: 4))
+	put(j.again(), item: Jar.make("a jar with a long name for the heap {3}"))
+	a.held().push(3)
+	j.held().name = "{j.held().name}!"
+	print("{deepS(s)} {holdS(s)} {holdL(l)} {holdW(w)} {holdP(p)} {holdF(f)} {holdQ(q)} {holdJ(j)} {holdA(a)}\n")
+	print("{s.held()} {l.held()} {l.pad} {l.plain()} {w.held()} {q.again().x} {j.held().name}\n")
+	var ns = NestS.make("nested string long enough for the heap {4}")
+	var nl = NestL.make(6)
+	var nq = NestQ.make(Point.make(5, y: 6))
+	let np = NestP.make(("deep", 4))
+	let nf = NestF.make((6, 7))
+	put(ns.held(), item: "a second nested string long enough for the heap {5}")
+	put(nl.held(), item: 199)
+	nq.held().y = 100
+	print("{holdS(ns)} {holdL(nl)} {holdQ(nq)} {holdP(np)} {holdF(nf)} {nl.inner.pad} {nl.inner.tail}\n")
+	return 0
+end 'main'
+
+//> a string long enough for the heap 1 a string long enough for the heap 1 77 a string long enough for the heap 1 5 1.5 pair3 8/9 1:2 jar 2
+//> another string long enough for the heap 2 another string long enough for the heap 2 77 another string long enough for the heap 2 200 2.5 pair3 8/9 3:4 a jar with a long name for the heap 3! 3
+//> another string long enough for the heap 2 200 9 77 2.5 3 a jar with a long name for the heap 3!
+//> a second nested string long enough for the heap 5 199 5:100 deep4 6/7 9 77

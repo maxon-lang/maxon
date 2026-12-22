@@ -1,0 +1,109 @@
+// A `for mutates` over an array that a call lends holds what the call lends from, which the array may be any part of, for
+// as long as the loop runs: the body changes no field of it, passes it beside the variable to nothing and lets no earlier
+// `let` of it be used after a change. It walks a lend only where the lend may be written.
+typealias Score = int(0 to 1000)
+
+typealias Rows = Array with Row
+
+type Row
+	export var name as String
+
+	static function make() returns Self
+		return Self{name: "a row"}
+	end 'make'
+end 'Row'
+
+type Shelf
+	export var rows as Rows
+	export var other as Score
+
+	static function make() returns Self
+		return Self{rows: [Row.make()], other: 1}
+	end 'make'
+
+	function list() returns borrowed Rows
+		return self.rows
+	end 'list'
+
+	function first() returns borrowed Row throws ArrayError
+		return try self.rows.get(0)
+	end 'first'
+end 'Shelf'
+
+function pick(all Rows) returns borrowed Rows
+	return all
+end 'pick'
+
+function beside(mutates x Row, s Shelf)
+	x.name = "{s.other}"
+end 'beside'
+
+function grows(mutates s Shelf)
+	for mutates x in s.list() 'each'
+		s.rows.push(Row.make())
+		x.name = "z"
+	end 'each'
+end 'grows'
+
+function changes(mutates s Shelf)
+	for mutates x in s.list() 'each'
+		s.other = 2
+		x.name = "z"
+	end 'each'
+end 'changes'
+
+function overlaps(mutates s Shelf)
+	for mutates x in s.list() 'each'
+		beside(x, s: s)
+	end 'each'
+end 'overlaps'
+
+function stale(mutates s Shelf)
+	for mutates x in s.list() 'each'
+		let head = try s.first() otherwise panic("head")
+		x.name = "z"
+		print(head.name)
+	end 'each'
+end 'stale'
+
+function again(mutates s Shelf)
+	for mutates x in s.list() 'out'
+		for mutates y in s.list() 'in'
+			y.name = x.name.clone()
+		end 'in'
+	end 'out'
+end 'again'
+
+function readOnly(s Shelf)
+	for mutates x in s.list() 'each'
+		print(x.name)
+	end 'each'
+end 'readOnly'
+
+function lentToBeRead(mutates all Rows)
+	for mutates x in pick(all) 'each'
+		print(x.name)
+	end 'each'
+end 'lentToBeRead'
+
+function around(mutates s Shelf)
+	parallel i in 0 upto 2 'split'
+		for mutates x in s.list() 'each'
+			x.name = "{i}"
+		end 'each'
+	end 'split'
+end 'around'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 43:5
+// expect-error: E3186 at 50:3
+// expect-error: E3186 at 57:16
+// expect-error: E3186 at 64:3
+// expect-error: E3186 at 71:22
+// expect-error: E2013 at 78:21
+// expect-error: E2013 at 84:19
+// expect-error: E3962 at 91:22
+// expect-error: E3962 at 92:4

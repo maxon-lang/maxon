@@ -1,0 +1,126 @@
+// A `for mutates` over a lent array writes packed integers, bytes, Strings, records and unions where they stand.
+typealias Score = int(0 to 1000)
+
+typealias Small = int(0 to 7)
+
+typealias Smalls = Array with Small
+
+typealias Words = Array with String
+
+typealias Points = Array with Point
+
+typealias Shapes = Array with Shape
+
+type Point
+	export var x as Score
+	export var y as Small
+
+	static function make(x Score) returns Self
+		return Self{x: x, y: 1}
+	end 'make'
+
+	function lentX() returns borrowed Score
+		return self.x
+	end 'lentX'
+end 'Point'
+
+union Shape
+	dot
+	text(words String)
+end 'Shape'
+
+type Hold
+	export var smalls as Smalls
+	export var bytes as ByteArray
+	export var words as Words
+	export var points as Points
+	export var shapes as Shapes
+
+	static function make() returns Self
+		return Self{smalls: [1, 2, 3], bytes: "abc".toByteArray(), words: ["w{1}", "a long word that lives on the heap {2}"], points: [Point.make(1), Point.make(2)], shapes: [Shape.dot, Shape.text("text on the heap {3} and long")]}
+	end 'make'
+
+	function theSmalls() returns borrowed Smalls
+		return self.smalls
+	end 'theSmalls'
+
+	function theBytes() returns borrowed ByteArray
+		return self.bytes
+	end 'theBytes'
+
+	function theWords() returns borrowed Words
+		return self.words
+	end 'theWords'
+
+	function thePoints() returns borrowed Points
+		return self.points
+	end 'thePoints'
+
+	function theShapes() returns borrowed Shapes
+		return self.shapes
+	end 'theShapes'
+end 'Hold'
+
+function setSmall(mutates n Small)
+	n = 7
+end 'setSmall'
+
+function setScore(mutates n Score)
+	n = 77
+end 'setScore'
+
+function setPoint(mutates n Point)
+	n = Point.make(n.x)
+	n.y = 5
+end 'setPoint'
+
+function setShape(mutates n Shape)
+	n = Shape.text("another text on the heap {1}")
+end 'setShape'
+
+function main() returns ExitCode
+	var h = Hold.make()
+	for mutates x in h.theSmalls() 'a'
+		if x == 2 then setSmall(x)
+	end 'a'
+	for mutates x in h.theBytes() 'b'
+		x = 100
+	end 'b'
+	for mutates x in h.theWords() 'c'
+		x = "{x}+{x}"
+		x = "{x.sliceBytes(0, endPos: 1)}"
+	end 'c'
+	for mutates x in h.thePoints() 'd'
+		setScore(x.lentX())
+		setPoint(x)
+	end 'd'
+	for mutates x in h.theShapes() 'e'
+		match x 'm'
+			dot then x = Shape.text("from a dot on the heap {1}")
+			text(w) then print("{w.byteLength()} ")
+		end 'm'
+		setShape(x)
+	end 'e'
+	for x in h.smalls 'a'
+		print("{x} ")
+	end 'a'
+	for x in h.bytes 'b'
+		print("{x} ")
+	end 'b'
+	for x in h.words 'c'
+		print("{x} ")
+	end 'c'
+	for x in h.points 'd'
+		print("{x.x},{x.y} ")
+	end 'd'
+	for x in h.shapes 'e'
+		match x 'm'
+			dot then print("dot ")
+			text(w) then print("{w} ")
+		end 'm'
+	end 'e'
+	print("end\n")
+	return 0
+end 'main'
+
+//> 27 1 7 3 100 100 100 w a 77,5 77,5 another text on the heap 1 another text on the heap 1 end

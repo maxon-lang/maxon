@@ -1,0 +1,65 @@
+// The variable of an inner `for mutates` is a part of the element that the variable of the outer one is: while a coroutine
+// reads that element, whether its place is named or lent, a change of the inner variable, or of a part of it, is refused.
+typealias Rows = Array with Row
+
+typealias Parts = Array with Part
+
+type Part
+	export var name as String
+
+	static function make() returns Self
+		return Self{name: "a part on the heap {1}"}
+	end 'make'
+end 'Part'
+
+type Row
+	export var parts as Parts
+
+	static function make() returns Self
+		return Self{parts: [Part.make()]}
+	end 'make'
+
+	function list() returns borrowed Parts
+		return self.parts
+	end 'list'
+end 'Row'
+
+function slow(r Row) returns Count
+	for p in r.parts 'parts'
+		sleep(1)
+		print("{p.name}\n")
+	end 'parts'
+	return r.parts.count()
+end 'slow'
+
+function named(mutates rows Rows)
+	for mutates x in rows 'outer'
+		for mutates y in x.parts 'inner'
+			let p = async slow(x)
+			y.name = "changed"
+			print("{await p}\n")
+		end 'inner'
+	end 'outer'
+end 'named'
+
+function lent(mutates rows Rows)
+	for mutates x in rows 'outer'
+		for mutates y in x.list() 'inner'
+			let p = async slow(x)
+			y = Part.make()
+			print("{await p}\n")
+		end 'inner'
+	end 'outer'
+end 'lent'
+
+function main() returns ExitCode
+	var rows = [Row.make()] as Rows
+	named(rows)
+	lent(rows)
+	return 0
+end 'main'
+
+// expect-error: E3943 at 39:4
+// expect-error: E3943 at 49:4
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,130 @@
+// A `for mutates` walks an array that a call lends where the lend may be written: a lending method on a receiver the caller
+// may change, a chain of them, one of a `mutates self` method, the receiver of `enumerated()`, and an element of an array
+// of arrays. Every change of the variable reaches the element where it stands.
+typealias Score = int(0 to 1000)
+
+typealias Scores = Array with Score
+
+typealias Grid = Array with Scores
+
+typealias Rows = Array with Row
+
+type Row
+	export var name as String
+	export var at as Score
+	export var ns as Scores
+
+	static function make() returns Self
+		return Self{name: "a name on the heap {1}", at: 1, ns: [1, 2]}
+	end 'make'
+
+	function touch(mutates self)
+		self.at = self.at + 1 if self.at < 1000 else 0
+	end 'touch'
+end 'Row'
+
+type Shelf
+	var rows as Rows
+	var xs as Scores
+	export var changed as Score
+
+	static function make() returns Self
+		return Self{rows: [Row.make(), Row.make()], xs: [1, 2, 3], changed: 0}
+	end 'make'
+
+	function list() returns borrowed Rows
+		return self.rows
+	end 'list'
+
+	function scores() returns borrowed Scores
+		return self.xs
+	end 'scores'
+
+	function changing(mutates self) returns borrowed Scores
+		self.changed = 5
+		return self.xs
+	end 'changing'
+
+	function raise(mutates self)
+		for mutates n in list() 'bare'
+			n.at = 21
+		end 'bare'
+	end 'raise'
+
+	function show()
+		for x in self.rows 'each'
+			print("{x.name} {x.at} {x.ns.count()} {try x.ns.get(0) otherwise 0};")
+		end 'each'
+		for n in self.xs 'nums'
+			print("{n},")
+		end 'nums'
+		print(" {self.changed}\n")
+	end 'show'
+end 'Shelf'
+
+type Case
+	export var shelf as Shelf
+
+	static function make() returns Self
+		return Self{shelf: Shelf.make()}
+	end 'make'
+
+	function inner() returns borrowed Shelf
+		return self.shelf
+	end 'inner'
+end 'Case'
+
+function set(mutates a Score, mutates b Score)
+	a = 3
+	b = 4
+end 'set'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	for mutates x in s.list() 'records'
+		x.name = "{x.name}!"
+		x.touch()
+		x.ns.push(3)
+		var k = 9 as Score
+		set(x.at, b: k)
+		for mutates n in x.ns 'inner'
+			n = x.at
+		end 'inner'
+		parallel y in x.ns 'split'
+			y = y + 1 if y < 1000 else 0
+		end 'split'
+	end 'records'
+	for mutates n in s.scores() 'scalars'
+		n = n + 1 if n < 1000 else 0
+	end 'scalars'
+	for mutates n in s.changing() 'throughAChange'
+		n = n + 10 if n < 900 else 0
+	end 'throughAChange'
+	for mutates (i, n) in s.scores().enumerated() 'numbered'
+		n = n + 100 if n < 900 and i == 0 else n
+	end 'numbered'
+	s.show()
+	s.raise()
+	s.show()
+	var c = Case.make()
+	for mutates x in c.inner().list() 'chained'
+		x.at = 7
+	end 'chained'
+	c.shelf.show()
+	var grid = [[1 as Score, 2], [3]] as Grid
+	for mutates x in try grid.get(0) otherwise panic("grid") 'element'
+		x = x + 5 if x < 900 else 0
+	end 'element'
+	for row in grid 'rows'
+		for x in row 'cells'
+			print("{x};")
+		end 'cells'
+	end 'rows'
+	print("\n")
+	return 0
+end 'main'
+
+//> a name on the heap 1! 3 3 4;a name on the heap 1! 3 3 4;112,13,14, 5
+//> a name on the heap 1! 21 3 4;a name on the heap 1! 21 3 4;112,13,14, 5
+//> a name on the heap 1 7 2 1;a name on the heap 1 7 2 1;1,2,3, 0
+//> 6;7;3;

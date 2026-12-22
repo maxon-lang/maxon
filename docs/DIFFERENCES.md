@@ -1814,9 +1814,10 @@
   where the array is a place the function may write), and `for mutates x in xs` lends it to change: a mutates method on it, an
   assignment to it and a change of its fields all reach the element where it stands, with no copy, as a parallel loop's
   iteration does. The array, or the receiver of its `enumerated()`, must be a place the function may write, a `var`, a
-  `mutates` parameter or a field of a mutable `self` (`E2013` otherwise, as for a `mutates` argument); the marker on a range, a
-  view, a String, a cursor, a table's keys, a drain or a temporary is `E3990`. The loop holds the array while the body runs, so
-  a body that changes the array itself is `E3186`, naming the loop's hold. maxon infers the writability; minimaxon writes it,
+  `mutates` parameter or a field of a mutable `self`, or what a call lends to be changed (a lending method on such a
+  place, or a read of an element of an array of arrays; `E2013` otherwise, as for a `mutates` argument); the marker on a
+  range, a view, a String, a cursor, a table's keys, a drain or a temporary is `E3990`. The loop holds the array, or what
+  the call lends from, while the body runs, so a body that changes it is `E3186`, naming the loop's hold. maxon infers the writability; minimaxon writes it,
   as it writes `mutates self`, and the conversion's `fix` adds the marker where a converted loop's body changes its element.
 - **A `let` is a read-only place**: a `let` local, a `let` field, a `let` parameter and a match binding are not changed
   through, by a store into a field of it, a `mutates` method or a `mutates` argument (`E2013`), where maxon's `let`

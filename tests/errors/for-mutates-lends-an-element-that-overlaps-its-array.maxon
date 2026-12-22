@@ -1,0 +1,81 @@
+// The variable of a `for mutates` is an element of the array it walks: a call that changes it overlaps the array and
+// whatever holds the array, a change of it makes a `let` of the array's element stale, and it is a change of what a
+// coroutine reading the array has.
+typealias Rows = Array with Row
+
+type Row
+	export var name as String
+
+	static function make() returns Self
+		return Self{name: "a row"}
+	end 'make'
+end 'Row'
+
+type Shelf
+	export var rows as Rows
+
+	static function make() returns Self
+		return Self{rows: [Row.make()]}
+	end 'make'
+end 'Shelf'
+
+function among(mutates r Row, all Rows)
+	r.name = "{all.count()}"
+end 'among'
+
+function beside(mutates r Row, s Shelf)
+	r.name = "{s.rows.count()}"
+end 'beside'
+
+function count(s Shelf) returns Count
+	sleep(1)
+	return s.rows.count()
+end 'count'
+
+function passesItsArray(mutates s Shelf)
+	for mutates r in s.rows 'each'
+		among(r, all: s.rows)
+	end 'each'
+end 'passesItsArray'
+
+function passesItsHolder(mutates s Shelf)
+	for mutates r in s.rows 'each'
+		beside(r, s: s)
+	end 'each'
+end 'passesItsHolder'
+
+function stale(mutates s Shelf)
+	for mutates r in s.rows 'each'
+		let first = try s.rows.get(0) otherwise panic("first")
+		r.name = "another"
+		print(first.name)
+	end 'each'
+end 'stale'
+
+function lentToACoroutine(mutates s Shelf)
+	for mutates r in s.rows 'each'
+		let p = async count(s)
+		r.name = "another"
+		print("{await p}")
+	end 'each'
+end 'lentToACoroutine'
+
+function loopedAgain(mutates s Shelf)
+	for mutates r in s.rows 'out'
+		for q in s.rows 'in'
+			r.name = "{q.name}."
+		end 'in'
+	end 'out'
+end 'loopedAgain'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 37:19
+// expect-error: E3186 at 43:16
+// expect-error: E3186 at 50:3
+// expect-error: E3943 at 58:3
+// expect-error: E3186 at 66:4
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,173 @@
+// One lending method meets the requirement of two declared interfaces, one of them inherited, and one that takes `mutates
+// self` lends beside it, while an extension adds a third and a conditional conformance holds a bound: every call reads the
+// place that a direct call wrote, also where the lender throws, and an interface value kept in an array.
+typealias Score = int(0 to 1000)
+
+typealias Level = int(0 to 200)
+
+typealias Held = Array with Left
+
+enum Bad implements Error
+	shut
+end 'Bad'
+
+interface Root
+	function at() returns borrowed Level
+end 'Root'
+
+interface Left extends Root
+	function jar(ok bool) returns borrowed Jar throws Bad
+end 'Left'
+
+interface Right
+	function at() returns borrowed Level
+	function next(mutates self) returns borrowed Level
+end 'Right'
+
+interface Third
+	function at() returns borrowed Level
+	function score(ok bool) returns borrowed Score throws Bad
+end 'Third'
+
+type Jar implements Equatable
+	export var name as String
+
+	static function make(consumes name String) returns Self
+		return Self{name: name}
+	end 'make'
+
+	function equals(other Self) returns bool
+		return self.name == other.name
+	end 'equals'
+end 'Jar'
+
+type Shelf implements Left, Right
+	export var before as Level
+	export var pos as Level
+	export var after as Level
+	var j as Jar
+	var n as Score
+
+	static function make(consumes name String) returns Self
+		return Self{before: 11, pos: 1, after: 12, j: Jar.make(name), n: 3}
+	end 'make'
+
+	function at() returns borrowed Level
+		return self.pos
+	end 'at'
+
+	function next(mutates self) returns borrowed Level
+		self.pos = self.pos + 1 if self.pos < 200 else 0
+		return self.pos
+	end 'next'
+
+	function jar(ok bool) returns borrowed Jar throws Bad
+		if not ok then throw Bad.shut
+		return self.j
+	end 'jar'
+
+	function score(ok bool) returns borrowed Score throws Bad
+		if ok then return self.n
+		throw Bad.shut
+	end 'score'
+end 'Shelf'
+
+extension Shelf implements Third
+end 'Shelf'
+
+type Box uses T
+	var item as T
+
+	static function of(consumes item T) returns Self
+		return Self{item: item}
+	end 'of'
+
+	function open() returns borrowed T
+		return self.item
+	end 'open'
+end 'Box'
+
+extension Box implements Root where T implements Root
+	function at() returns borrowed Level
+		return self.item.at()
+	end 'at'
+end 'Box'
+
+typealias Boxed = Box with Shelf
+
+typealias Twice = Box with Boxed
+
+function root(x T) uses T returns Level where T implements Root
+	return x.at()
+end 'root'
+
+function rootValue(x Root) returns Level
+	return x.at()
+end 'rootValue'
+
+function left(x T, ok bool) uses T returns String where T implements Left
+	let j = try x.jar(ok) otherwise return "shut {x.at()}"
+	return "{j.name} {x.at()}"
+end 'left'
+
+function leftValue(x Left, ok bool) returns String
+	let j = try x.jar(ok) otherwise return "shut {x.at()}"
+	return "{j.name} {x.at()}"
+end 'leftValue'
+
+function right(mutates x T) uses T returns Level where T implements Right
+	return x.next()
+end 'right'
+
+function rightValue(mutates x Right) returns Level
+	return x.next()
+end 'rightValue'
+
+function third(x Third, ok bool) returns Score
+	return try x.score(ok) otherwise 999
+end 'third'
+
+function setLevel(mutates l Level)
+	l = 200
+end 'setLevel'
+
+function setScore(mutates s Score)
+	s = 1000
+end 'setScore'
+
+function main() returns ExitCode
+	var s = Shelf.make("a jar with a long name on the heap {1}")
+	print("{left(s, ok: true)} {leftValue(s, ok: false)} {root(s)} {rootValue(s)} {third(s, ok: true)} {third(s, ok: false)}\n")
+	setLevel(s.at())
+	setScore(try s.score(true) otherwise panic("open"))
+	(try s.jar(true) otherwise panic("open")).name = "another jar with a long name on the heap {2}"
+	print("{left(s, ok: true)} {leftValue(s, ok: false)} {root(s)} {rootValue(s)} {third(s, ok: true)} {s.before} {s.after}\n")
+	print("{right(s)} {s.at()}\n")
+	setLevel(s.next())
+	print("{s.at()}\n")
+	var boxed = s.clone() as Right
+	print("{rightValue(boxed)} {boxed.at()}\n")
+	print("{(try s.jar(true) otherwise panic("open")) == Jar.make("another jar with a long name on the heap {2}")}\n")
+	var b = Twice.of(Boxed.of(s.clone()))
+	b.open().open().pos = 77
+	setLevel(b.open().open().at())
+	b.open().open().pos = 78
+	print("{b.at()} {root(b)} {rootValue(b)}\n")
+	var held = Held.create(0)
+	held.push(s.clone())
+	held.push(s)
+	for h in held 'each'
+		print("{h.at()} {leftValue(h, ok: true)}\n")
+	end 'each'
+	return 0
+end 'main'
+
+//> a jar with a long name on the heap 1 1 shut 1 1 1 3 999
+//> another jar with a long name on the heap 2 200 shut 200 200 200 1000 11 12
+//> 0 0
+//> 200
+//> 0 0
+//> true
+//> 78 78 78
+//> 200 another jar with a long name on the heap 2 200
+//> 200 another jar with a long name on the heap 2 200

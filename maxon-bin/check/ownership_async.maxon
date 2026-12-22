@@ -335,23 +335,31 @@ function releaseHolder(mutates o Ownership, p ast.Project, root ast.LocalID, sit
 	return withoutLends(s, holder: root)
 end 'releaseHolder'
 
-// requireUnlentRead refuses a read of a local that a coroutine borrows to change.
-function requireUnlentRead(mutates o Ownership, p ast.Project, ms ast.ModuleState, root ast.LocalID, site diag.U32, s OwnState)
+// requireUnlent refuses a change or a move of a place whose root a coroutine borrows, and, where reading, a read of one
+// that a coroutine borrows to change. The variable of a for that lends an element is a part of the collection, which the
+// coroutine may have by its root, or by the variable of any for between the two.
+function requireUnlent(mutates o Ownership, p ast.Project, ms ast.ModuleState, root ast.LocalID, site diag.U32, s OwnState, reading bool = false)
 	for i in 0 upto s.lends.count() 'each'
-		if s.lends.get(i).root == root and s.lends.get(i).exclusive 'lent'
+		if reading and not s.lends.get(i).exclusive then continue 'each'
+		if liesInLocal(o, local: root, holder: s.lends.get(i).root) 'lent'
 			lentFail(o, p: p, ms: ms, lend: s.lends.get(i).clone(), site: site)
 			return
 		end 'lent'
 	end 'each'
-end 'requireUnlentRead'
-
-// requireUnlent refuses a change or a move of a place whose root a coroutine borrows.
-function requireUnlent(mutates o Ownership, p ast.Project, ms ast.ModuleState, root ast.LocalID, site diag.U32, s OwnState)
-	match lendOf(s, local: root, side: LendSide.root) 'lent'
-		some(lend) then lentFail(o, p: p, ms: ms, lend: lend, site: site)
-		none then break
-	end 'lent'
 end 'requireUnlent'
+
+// liesInLocal is whether local is holder, or the variable of a for that lends it an element of what lies in holder.
+function liesInLocal(o Ownership, local ast.LocalID, holder ast.LocalID) returns bool
+	var at = local
+	for _ in 0 to o.lenders.count() 'lenders'
+		if at == holder then return true
+		match consumes lenderOf(o, local: at) 'lender'
+			some(lender) then at = lender.collection.root
+			none then return false
+		end 'lender'
+	end 'lenders'
+	return false
+end 'liesInLocal'
 
 // lentText is what a use of the local that lend borrows says of it.
 function lentText(o Ownership, p ast.Project, ms ast.ModuleState, lend OwnLend) returns String

@@ -94,12 +94,15 @@ function refusedBefore(c Checker, what String)
 end 'refusedBefore'
 
 function checkWhenDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, isDeclared BoolIntMap, mutates errs diag.ErrorList)
-	if isDeclared.has(fid as Count) and not ms.tree().refusesBody(f.id) 'declared'
-		let mark = errs.count()
-		checkParamDefaults(c, p: p, ms: ms, f: f, fid: fid, errs: errs)
-		checkFunction(c, p: p, ms: ms, f: f, fid: fid, errs: errs)
-		if failedSince(errs, mark: mark) then c.typing.unsoundBodies.insert(fid as Count, value: true)
-	end 'declared'
+	if not isDeclared.has(fid as Count) then return
+	if ms.tree().refusesBody(f.id) 'unread'
+		assumeLender(c, p: p, ms: ms, fid: fid)
+		return
+	end 'unread'
+	let mark = errs.count()
+	checkParamDefaults(c, p: p, ms: ms, f: f, fid: fid, errs: errs)
+	checkFunction(c, p: p, ms: ms, f: f, fid: fid, errs: errs)
+	if failedSince(errs, mark: mark) then c.typing.unsoundBodies.insert(fid as Count, value: true)
 end 'checkWhenDeclared'
 
 // checkFieldDefaults types the default of each field of a record as a value of the field's type.
@@ -254,6 +257,7 @@ function checkFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	declareReceiverAndParams(c, p: p, ms: ms, f: f, fid: fid, errs: errs)
 	declareDeferredFields(c, p: p, ms: ms, f: f, fid: fid, errs: errs)
 	if failedSince(errs, mark: mark) 'badParams'
+		assumeLender(c, p: p, ms: ms, fid: fid)
 		finishFunction(c, node: f.id)
 		return
 	end 'badParams'
@@ -263,21 +267,28 @@ function checkFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	checkBlock(c, p: p, ms: ms, body: f.body, errs: errs)
 	refuseUnadmittedLets(c, p: p, ms: ms, errs: errs)
 	resolveBrandLinks(c, p: p, ms: ms, errs: errs)
-	if failedSince(errs, mark: mark) or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).refused or holdsErrorSite(c, tree: ms.tree(), f: f) 'failed'
+	let failed = failedSince(errs, mark: mark) or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).refused or holdsErrorSite(c, tree: ms.tree(), f: f)
+	if failed 'failed'
 		// The verify checks a body that the check found sound, of a declaration no error of an earlier stage stands in: what it
 		// left for the verify of another would be judged against what the error refused.
 		dropPendingSince(c)
 		// Nor is what it may wait for known: it is taken to wait for nothing, as a function whose body the check never saw.
 		startWaits(c)
 	end 'failed'
+	// A body that reaches what an error refused is unsound with no error of its own.
+	if failed or c.typing.unsoundBodies.has(fid as Count) 'unproven'
+		assumeLender(c, p: p, ms: ms, fid: fid)
+	end 'unproven' else 'proven'
+		match consumes lendsInSelf(c, p: p, ms: ms, f: f, fid: fid) 'lender'
+			some(calls) then c.pendingLenders.push(PendingLender.make(fid, calls: calls))
+			none then break
+		end 'lender'
+	end 'proven'
 	if c.halted 'halted'
 		diag.dropProvisionalSince(errs, mark: mark)
 		finishFunction(c, node: f.id)
 		return
 	end 'halted'
-	if not failedSince(errs, mark: mark) and lendsInSelf(c, p: p, ms: ms, f: f, fid: fid) 'lendsPlace'
-		c.typing.facts.lendsPlace.insert(fid as Count, value: true)
-	end 'lendsPlace'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).retTy != p.builtins.voidTy and not ast.terminatesBody(ms.tree(), ref: f.body) and not endsInEndlessLoop(c, tree: ms.tree(), body: f.body) 'missingReturn'
 		failAt(c, p: p, ms: ms, node: f.id, code: diag.errMissingReturn, msg: diag.missingReturn(f.name), errs: errs)
 	end 'missingReturn'
@@ -293,17 +304,10 @@ function holdsErrorSite(c Checker, tree ast.Tree, f ast.FuncDecl) returns bool
 	return false
 end 'holdsErrorSite'
 
-// lendsInSelf is whether f, a method with a let receiver that returns a borrowed place, lends at every return a place that
-// lies in self and may be written as the declared result (writableAs): a field of self at any depth, or what a call that
-// lends by address (ast.lendsByAddress) gives of such a place. Such a method lends with the access its caller has to the
-// receiver, at the place's address. It is decided once here, from the body's typing, which the verify of every module that
-// calls it waits on. A receiver passed in registers (a scalar, a String), a String or a tuple lent (a view of bytes, a box
-// of borrows), an element of a collection (a byte of a byte array and a record held in place have no word of their own),
-// the contents of a frozen value, a method that meets a requirement of an interface its type's declaration names and a
-// place of another type than the result, whose address a reader would read and a writer write as that result, keep lending
-// the value, which a return converts. A conformance an extension adds changes nothing: the method's module cannot see every
-// one, and a table gives the requirement's form itself (ir.witnessTable).
-function lendsInSelf(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID) returns bool
+// mayLendInSelf is whether the signature of fid lets it lend by address: a method with a let receiver of a record that
+// returns a borrowed place which is no view of bytes, box of borrows or frozen value's contents. A receiver passed in
+// registers (a scalar, a String) lends a copy.
+function mayLendInSelf(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 	if entry.result != ast.ResultConv.resultBorrowed or not entry.hasReceiver or entry.selfConv != ast.Convention.convLet 'notLetLender'
 		return false
@@ -311,21 +315,70 @@ function lendsInSelf(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast
 	if ast.typeKind(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)) != ast.TypeKind.record 'notRecord'
 		return false
 	end 'notRecord'
-	if ast.heldAsString(ms.types, reads: p.types, t: entry.retTy) or ast.isTupleType(ms.types, reads: p.types, t: entry.retTy) or ast.typeKind(ms.types, reads: p.types, t: entry.retTy) == ast.TypeKind.builtinFrozen 'view'
-		return false
-	end 'view'
-	if meetsRequirement(p, ms: ms, owner: entry.ownerTy, name: entry.name) then return false
+	return not ast.heldAsString(ms.types, reads: p.types, t: entry.retTy) and not ast.isTupleType(ms.types, reads: p.types, t: entry.retTy) and ast.typeKind(ms.types, reads: p.types, t: entry.retTy) != ast.TypeKind.builtinFrozen
+end 'mayLendInSelf'
+
+// assumeLender takes a method whose body holds an error, or was not read, to lend by address where its signature may, so
+// that no write through what it lends is refused for that error alone.
+function assumeLender(mutates c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID)
+	if mayLendInSelf(p, ms: ms, fid: fid) then c.pendingLenders.push(PendingLender.make(fid, calls: ast.FuncIDList.create(0)))
+end 'assumeLender'
+
+// lendsInSelf is, for f, a method that may lend by address (mayLendInSelf) and at every return gives a place that lies in
+// self and may be written as the declared result (writableAs), the methods that those places are lent through, and none for
+// any other function. Such a place is a field of self at any depth, or what a call gives of such a place where the call
+// lends by address (ast.lendsByAddress), so f lends by address where every one of them does (decideLenders), and then lends
+// with the access its caller has to the receiver, at the place's address. An element of a collection (a byte of a byte array
+// and a record held in place have no word of their own), the contents of a frozen value and a place of another type than
+// the result, whose address a reader would read and a writer write as that result, keep lending the value, which a return
+// converts. A conformance changes nothing, wherever it is declared: the method's module cannot see every one, and a table
+// gives the requirement's form itself (ir.witnessTable).
+function lendsInSelf(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID) returns Option with ast.FuncIDList
+	if not mayLendInSelf(p, ms: ms, fid: fid) then return Option.none
+	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).retTy
 	var lent = 0 as Count
+	var calls = ast.FuncIDList.create(0)
 	for n in (f.id as Count) upto (f.closer as Count) 'nodes'
 		let id = n as ast.NodeID
 		if ms.tree().kindOf(id) != ast.NodeKind.returnStmt then continue 'nodes'
 		let value = ast.returnStmtValue(ms.tree(), id: id)
-		if value == 0 or not placeInSelf(c, p: p, ms: ms, e: value) then return false
-		if not writableAs(p, ms: ms, t: ast.nodeType(c.typing, node: value), want: entry.retTy, targetReads: c.reads) then return false
+		if value == 0 or not placeInSelf(c, p: p, ms: ms, e: value, calls: calls) then return Option.none
+		if not writableAs(p, ms: ms, t: ast.nodeType(c.typing, node: value), want: declared, targetReads: c.reads) then return Option.none
 		lent = try lent + 1 otherwise lent
 	end 'nodes'
-	return lent > 0
+	if lent == 0 then return Option.none
+	return Option.some(calls)
 end 'lendsInSelf'
+
+// decideLenders records the methods of the module that lend by address (CallFacts.lendsPlace): the least set of the pending
+// lenders in which every method that one lends through lends by address. It grows until a pass adds none, so the order of
+// the declarations changes nothing, and methods that lend only through one another are in none. It reads the lenders of the
+// modules this one names, whose verify has run.
+function decideLenders(mutates c Checker, p ast.Project, ms ast.ModuleState)
+	var undecided = exchange(c.pendingLenders, value: PendingLenderList.create(0))
+	var grew = true
+	while grew 'passes'
+		grew = false
+		var left = PendingLenderList.create(0)
+		for lender in undecided 'lenders'
+			if everyOneLends(c, p: p, ms: ms, methods: lender.calls) 'lends'
+				c.typing.facts.lendsPlace.insert(lender.fn as Count, value: true)
+				grew = true
+			end 'lends' else 'waits'
+				left.push(lender.clone())
+			end 'waits'
+		end 'lenders'
+		undecided = left
+	end 'passes'
+end 'decideLenders'
+
+// everyOneLends is whether each of methods lends by address, as far as is decided.
+function everyOneLends(c Checker, p ast.Project, ms ast.ModuleState, methods ast.FuncIDList) returns bool
+	for f in methods 'each'
+		if not ast.lendsByAddress(p, typing: c.typing, module: c.modID, ft: ms.funcs, funcReads: p.funcs, f: f) then return false
+	end 'each'
+	return true
+end 'everyOneLends'
 
 // lendsReceiverByAddress is whether the call of info lends a place inside its receiver by address, which a bound call does
 // not: its receiver is no argument of its own.
@@ -334,8 +387,9 @@ function lendsReceiverByAddress(c Checker, p ast.Project, ms ast.ModuleState, in
 end 'lendsReceiverByAddress'
 
 // placeInSelf is whether e is a place inside self that has a word of its own: a field of self or of such a place, or what a
-// call that lends by address gives of one. Self itself is the caller's, passed as a value.
-function placeInSelf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+// call of a method gives of one, where that method, which it adds to calls, lends by address. Self itself is the caller's,
+// passed as a value.
+function placeInSelf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates calls ast.FuncIDList) returns bool
 	var at = ast.through(ms.tree(), e: e)
 	var steps = 0 as Count
 	while true 'walk'
@@ -356,9 +410,10 @@ function placeInSelf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 			return steps > 0
 		end 'self' else if k == ast.NodeKind.callExpr and c.typing.calls.has(at as Count) 'call'
 			let info = (try c.typing.calls.get(at as Count) otherwise panic("table: no value was recorded for the key"))
-			if not lendsReceiverByAddress(c, p: p, ms: ms, info: info) then return false
+			if info.kind == ast.CallKind.callBound then return false
 			let receiver = ast.callReceiver(ms.tree(), e: at, kind: info.kind)
 			if receiver == 0 then return false
+			calls.push(info.fn)
 			at = ast.through(ms.tree(), e: receiver)
 			steps = try steps + 1 otherwise steps
 		end 'call' else 'other'

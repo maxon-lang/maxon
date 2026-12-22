@@ -6486,6 +6486,10 @@ with a read-only receiver that returns a place of another type (an `int` field a
 typealias, a subtype as its parent) gives the converted value, to be read only (**E2013** to change it), and a
 `mutates self` method that does is **E3926**; declare the result with the place's type.
 
+A method that returns what another such method lends is changed through where that one is, whatever order the two, their
+types and their modules are declared in. A method that lends through itself, directly or through others, is only read.
+
+
 ```maxon
 typealias Coord = int(i64.min to i64.max)
 

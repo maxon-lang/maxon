@@ -366,8 +366,9 @@ function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 		return true
 	end 'registers'
 	let info = ownCall(o, node: call).clone()
-	if receiver != 0 and info.kind != ast.CallKind.callBound and ast.lendsByAddress(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn) 'readOnly'
-		let text = placeText(ms.tree(), e: receiver)
+	if receiver != 0 and lendsReceiverByAddress(o.c, p: p, ms: ms, info: info) 'readOnly'
+		if refusedAtLendingPlace(o, p: p, ms: ms, call: call, site: site) then return true
+		let text = exprText(ms.tree(), e: receiver)
 		if lentPlace(o, path: lendingPath(o, p: p, ms: ms, e: receiver)).crossesFrozen() 'frozen'
 			fail(o, p: p, site: site, code: diag.errFrozenChange, msg: "'{name}' lends from '{text}', whose contents are those of a frozen value, immutable and shared with its other owners, so what it gives cannot be {what}; change a copy: 'var c = thaw(...)'")
 			return true
@@ -378,6 +379,34 @@ function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{name}' returns a borrowed place to be read, so what it gives cannot be {what}; change the place it borrows from instead, or change a copy: 'var x = {name}(...).clone()'")
 	return true
 end 'changesProjection'
+
+// refusedAtLendingPlace refuses a change through call where what its chain lends from (lendingPlace) is a place that the
+// code around it may not change whatever its declaration says: a capture of a closure, or a place from around a parallel
+// loop. It is refused as a change of that place itself is, and is whether it was. Any other lend that may not be written
+// through is refused by the call.
+function refusedAtLendingPlace(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, site diag.U32) returns bool
+	let path = lendingPlace(o, p: p, ms: ms, call: call)
+	if not path.isPlace() or (parallelAllows(o, place: path) and not o.c.typing.localAt(path.root as Count).isCapture) then return false
+	return not requireMutable(o, p: p, ms: ms, site: site, path: path, call: ast.noType, change: ChangeKind.inPlace)
+end 'refusedAtLendingPlace'
+
+// lendingPlace is the place that call, and every call that lends its receiver in turn, lends from: the receiver at the
+// bottom of the chain. It is no place where a call of the chain lends otherwise than at an address in its receiver, or a
+// try gives a value on a failure, which no receiver would make writable.
+function lendingPlace(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns AccessPath
+	var link = call
+	var receiver = call
+	while link != 0 'chain'
+		let info = ownCall(o, node: link).clone()
+		if not ast.lendsToChange(info.result, selfConv: info.selfConv) and not lendsReceiverByAddress(o.c, p: p, ms: ms, info: info) 'otherwise'
+			return AccessPath.none()
+		end 'otherwise'
+		receiver = ast.callReceiver(ms.tree(), e: link, kind: info.kind)
+		if receiver == 0 or readsLentTry(o, ms: ms, e: receiver) then return AccessPath.none()
+		link = projectionOf(o, ms: ms, e: receiver)
+	end 'chain'
+	return lendingPath(o, p: p, ms: ms, e: receiver)
+end 'lendingPlace'
 
 // requireLentReceiverChangeable holds a change of a place that call lends to be changed to what a change of a part of its
 // receiver is held to, through the chain of calls that lend the receiver in turn. A call that takes its receiver mutates
@@ -637,7 +666,7 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	let writable = forVariable and ast.lendsElementWritably(ms.tree(), st: root.definedAt)
 	if writable or (root.projected and not forVariable and path.steps.count() > 0) 'lent'
 		match consumes lenderOf(o, local: path.root) 'lender'
-			some(collection) then return requireMutable(o, p: p, ms: ms, site: site, path: throughElement(collection, path: path), call: call, change: change)
+			some(lender) then return requireMutable(o, p: p, ms: ms, site: site, path: throughElement(lender.collection, path: path), call: call, change: change)
 			none then break
 		end 'lender'
 	end 'lent'
@@ -654,7 +683,7 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 			// The marker needs an array the function may write: where the array is not one, that is refused first, with its own
 			// fix (a let declared var), after which the marker is offered.
 			let lender = lenderOf(o, local: path.root)
-			if lender.isSome() and not requireMutable(o, p: p, ms: ms, site: site, path: throughElement(lender.unwrap(), path: path), call: call, change: change) then return false
+			if lender.isSome() and not requireMutable(o, p: p, ms: ms, site: site, path: throughElement(lender.unwrap().collection, path: path), call: call, change: change) then return false
 		end 'noMarker'
 		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: root, path: path, change: change, fix: fix)
 	end 'plainFor'
@@ -663,7 +692,7 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: root, path: path, change: change, fix: fix)
 	end 'projected'
 	for i in 0 upto path.steps.count() 'steps'
-		if not path.steps.get(i).isElement() and not fieldIsVar(p, ms: ms, step: path.steps.get(i)) 'letField'
+		if path.steps.get(i).kind == StepKind.stepField and not fieldIsVar(p, ms: ms, step: path.steps.get(i)) 'letField'
 			let field = fieldName(p, ms: ms, step: path.steps.get(i))
 			let reassigns = change == ChangeKind.rebinding and i + 1 == path.steps.count()
 			let shown = diag.letFieldReassigned(field) if reassigns else "'{field}' is a let field and cannot be changed in place; declare it with 'var'"
@@ -776,11 +805,11 @@ function parallelWriteText(text String) returns String
 	return "the body of a parallel loop changes or moves '{text}', which it did not declare, while its other iterations run at once on other processors; an iteration changes only its own element (parallel loop x in xs) and what it declares, so write each iteration's result into its element and combine them after the loop"
 end 'parallelWriteText'
 
-// lenderOf is the collection that the variable of an enclosing for borrows its elements from: none for any other local,
-// and for one over a temporary.
-function lenderOf(o Ownership, local ast.LocalID) returns Option with AccessPath
+// lenderOf is the lender of the variable of an enclosing for, which borrows its elements from a collection: none for any
+// other local, and for one over a temporary.
+function lenderOf(o Ownership, local ast.LocalID) returns Option with OwnLender
 	for i in 0 upto o.lenders.count() 'each'
-		if o.lenders.get(i).local == local then return Option.some(o.lenders.get(i).collection.clone())
+		if o.lenders.get(i).local == local then return Option.some(o.lenders.get(i).clone())
 	end 'each'
 	return Option.none
 end 'lenderOf'
@@ -867,21 +896,38 @@ end 'requireNotProjected'
 
 // requireNotProjectedBy is requireNotProjected for a change of the place where byChange, which what keepsItsPlace holds may
 // see, and for a move otherwise. ofPart is whether what changes is a part of path that no path names, which leaves what
-// path holds in place.
+// path holds in place. Where path goes through the variable of a for that lends an element, what the loop's body holds is
+// asked about the element's place too.
 function requireNotProjectedBy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, byChange bool, ofPart bool = false)
-	for i in 0 upto o.projections.count() 'each'
+	if refusedByHeld(o, p: p, ms: ms, path: path, since: 0, site: site, byChange: byChange, ofPart: ofPart) then return
+	var place = path.clone()
+	var rounds = o.lenders.count()
+	while rounds > 0 'lenders'
+		rounds = rounds - 1
+		let found = lenderOf(o, local: place.root)
+		if not found.isSome() then return
+		let lender = found.unwrap()
+		place = throughElement(lender.collection, path: place)
+		if refusedByHeld(o, p: p, ms: ms, path: place, since: lender.since, site: site, byChange: byChange, ofPart: ofPart) then return
+	end 'lenders'
+end 'requireNotProjectedBy'
+
+// refusedByHeld is requireNotProjectedBy for the places held from since on, and is whether it refused one.
+function refusedByHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, since Count, site diag.U32, byChange bool, ofPart bool) returns bool
+	for i in since upto o.projections.count() 'each'
 		if not projectionOverlaps(o, p: p, ms: ms, index: i, path: path) then continue 'each'
 		if o.projectionAt(i).kind == OwnProjectionKind.projectCapture and (ofPart or path.steps.count() > 0) then continue 'each'
 		let pr = o.projectionAt(i).clone()
 		if pr.lender != ast.noLocal 'lent'
-			if lentChanged(o, p: p, ms: ms, holder: pr.lender, lender: pathText(o, p: p, ms: ms, path: pr.subject), bound: pr.bound, site: site) then return
+			if lentChanged(o, p: p, ms: ms, holder: pr.lender, lender: pathText(o, p: p, ms: ms, path: pr.subject), bound: pr.bound, site: site) then return true
 			continue 'each'
 		end 'lent'
 		if byChange and keepsItsPlace(o, pr: pr) then continue 'each'
 		projectionConflict(o, p: p, ms: ms, pr: pr, path: path, site: site)
-		return
+		return true
 	end 'each'
-end 'requireNotProjectedBy'
+	return false
+end 'refusedByHeld'
 
 // keepsItsPlace is whether what the projection pr holds stays where it is through a change of what it overlaps, which a call
 // nested in the rest makes before the holder uses it: the receiver 'self', whole, held as an argument, or a field of it held
@@ -1319,7 +1365,7 @@ function nameExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		let local = ownName(o, node: e).local
 		if o.lazyArgs > 0 then o.lazyReads.push(local)
 		requireNotMutablyHeld(o, p: p, local: local, site: site)
-		requireUnlentRead(o, p: p, ms: ms, root: local, site: site, s: s)
+		requireUnlent(o, p: p, ms: ms, root: local, site: site, s: s, reading: true)
 		if o.c.typing.localAt(local as Count).isLazy then return lazyRead(o, p: p, ms: ms, node: e, l: local, site: site, s: s)
 		return readRoot(o, p: p, ms: ms, node: e, l: local, site: site, s: s)
 	end 'local'
@@ -1841,7 +1887,7 @@ function requireExclusive(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		for i in 0 upto j 'earlier'
 			let a = o.accessAt(i).clone()
 			let b = o.accessAt(j).clone()
-			if a.expr == b.expr or (not ast.excludesOtherAccess(a.conv) and not ast.excludesOtherAccess(b.conv)) or not a.path.overlaps(b.path) or a.copiedOutOf(b) or b.copiedOutOf(a) 'apart'
+			if a.expr == b.expr or (not ast.excludesOtherAccess(a.conv) and not ast.excludesOtherAccess(b.conv)) or not lentPlace(o, path: a.path).overlaps(lentPlace(o, path: b.path)) or a.copiedOutOf(b) or b.copiedOutOf(a) 'apart'
 				continue 'earlier'
 			end 'apart'
 			let site = offsetOfOwn(o, p: p, ms: ms, node: b.expr)
@@ -1881,7 +1927,7 @@ function requireApartFromClosure(mutates o Ownership, p ast.Project, ms ast.Modu
 		let path = AccessPath.at(b.roots.get(r))
 		for i in 0 upto o.accesses.count() 'earlier'
 			let a = o.accessAt(i).clone()
-			if (not ast.excludesOtherAccess(a.conv) and not b.mutableAt(r)) or not a.path.overlaps(path) 'apart'
+			if (not ast.excludesOtherAccess(a.conv) and not b.mutableAt(r)) or not lentPlace(o, path: a.path).overlaps(lentPlace(o, path: path)) 'apart'
 				continue 'earlier'
 			end 'apart'
 			let name = o.c.typing.localAt(b.roots.get(r) as Count).name.clone()

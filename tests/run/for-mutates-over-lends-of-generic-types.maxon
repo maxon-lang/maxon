@@ -1,0 +1,159 @@
+// A `for mutates` walks what lends of generic types, of a declared conformance, of a chain and of a throwing lender give.
+typealias Score = int(0 to 1000)
+
+typealias Scores = Array with Score
+
+typealias Words = Array with String
+
+typealias Grid = Array with Scores
+
+typealias Small = int(0 to 7)
+
+type Point
+	export var x as Score
+	export var y as Small
+
+	static function make(x Score) returns Self
+		return Self{x: x, y: 1}
+	end 'make'
+
+	function lentX() returns borrowed Score
+		return self.x
+	end 'lentX'
+end 'Point'
+
+union Shape
+	dot
+	text(words String)
+end 'Shape'
+
+interface Lists uses Item
+	function list() returns borrowed Array with Item
+end 'Lists'
+
+type Bag uses Item
+	export var items as Array with Item
+
+	static function make(consumes items Array with Item) returns Self
+		return Self{items: items}
+	end 'make'
+
+	function list() returns borrowed Array with Item
+		return self.items
+	end 'list'
+end 'Bag'
+
+type Box uses Item
+	export var bag as Bag with Item
+
+	static function make(consumes items Array with Item) returns Self
+		return Self{bag: Bag.make(items)}
+	end 'make'
+
+	function list() returns borrowed Array with Item
+		return self.bag.list()
+	end 'list'
+
+	function each(mutates self, value Item) where Item implements Copyable
+		for mutates x in self.list() 'x'
+			x = value.clone()
+		end 'x'
+	end 'each'
+end 'Box'
+
+function fill(mutates b Box with T, value T) uses T where T implements Cloneable
+	for mutates x in b.list() 'x'
+		x = value.clone()
+	end 'x'
+end 'fill'
+
+type Shelf implements Peeks
+	var words as Words
+	var n as Score
+
+	static function make() returns Self
+		return Self{words: ["one on the heap {1}", "two on the heap {2}"], n: 0}
+	end 'make'
+
+	function peek() returns borrowed Words
+		return self.words
+	end 'peek'
+
+	function deep() returns borrowed Words
+		return self.peek()
+	end 'deep'
+
+	function checked(ok bool) returns borrowed Words throws ArrayError
+		if ok then return self.words
+		throw ArrayError.indexOutOfBounds
+	end 'checked'
+
+	function walk(mutates self) returns Score throws ArrayError
+		for mutates w in try checked(true) 'w'
+			w = "{w}."
+			if w.byteLength() > 300 then return 1
+		end 'w'
+		for mutates w in try self.checked(false) 'w'
+			w = "no"
+		end 'w'
+		return 2
+	end 'walk'
+end 'Shelf'
+
+interface Peeks
+	function peek() returns borrowed Words
+end 'Peeks'
+
+extension Peeks
+	function twice() returns borrowed Words
+		return self.peek()
+	end 'twice'
+end 'Peeks'
+
+function lens(p T) uses T returns Count where T implements Peeks
+	return p.peek().count()
+end 'lens'
+
+function main() returns ExitCode
+	var b = Box.make(["a {1}", "b {2}"] as Words)
+	fill(b, value: "filled on the heap {3}")
+	b.each("each on the heap {3}")
+	for mutates x in b.list() 'x'
+		x = "{x}!"
+	end 'x'
+	for x in b.bag.items 'x'
+		print("{x}\n")
+	end 'x'
+	var g = Box.make([[1, 2], [3]] as Grid)
+	for mutates row in g.list() 'row'
+		for mutates n in row 'n'
+			n = 9
+		end 'n'
+		row.push(4)
+	end 'row'
+	for row in g.list() 'row'
+		for n in row 'n'
+			print("{n}")
+		end 'n'
+	end 'row'
+	print("\n")
+	var s = Shelf.make()
+	for mutates w in s.peek() 'w'
+		w = "{w}, walked"
+	end 'w'
+	for mutates w in s.deep() 'w'
+		w = "{w} deep"
+	end 'w'
+	print("{try s.walk() otherwise 0}\n")
+	for w in s.twice() 'w'
+		print("{w} {lens(s)}\n")
+	end 'w'
+	return 0
+end 'main'
+
+//> each on the heap 3!
+//> each on the heap 3!
+//> 99494
+//> 0
+//> one on the heap 1, walked deep. 2
+//> two on the heap 2, walked deep. 2

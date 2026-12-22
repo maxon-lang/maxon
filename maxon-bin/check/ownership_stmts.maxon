@@ -517,7 +517,7 @@ end 'changedThroughProjection'
 function requireOverwriteDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, s OwnState)
 	if not s.dead 'live'
 		if s.emptied.count() > 0 and s.isEmptied(pathOf(o, p: p, ms: ms, e: target)) then return
-		let name = placeText(ms.tree(), e: target)
+		let name = exprText(ms.tree(), e: target)
 		requirePartDroppable(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: st), t: ownType(o, node: target), d: OwnDrop.make(OwnDropKind.dropOverwrite, name: name))
 	end 'live'
 end 'requireOverwriteDroppable'
@@ -1098,7 +1098,13 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	let lending = lendingPath(o, p: p, ms: ms, e: source)
 	if ast.forStmtIsMutates(ms.tree(), id: st) then requireLendsWritably(o, p: p, ms: ms, st: st, path: lending, s: start)
 	var held = path.isPlace() or projected
-	var lends = path.isPlace()
+	// An array that a call lends to be walked by `for mutates` is some part of what the call lends from.
+	var walked = lending.clone()
+	if projected and ast.forStmtIsMutates(ms.tree(), id: st) 'lentArray'
+		walked = lendingPlace(o, p: p, ms: ms, call: projectionOf(o, ms: ms, e: source))
+		if walked.isPlace() then walked.steps.push(PathStep.lent(source))
+	end 'lentArray'
+	var lends = walked.isPlace()
 	var fresh = ast.noLocal
 	if o.c.typing.iterations.has(st as Count) 'protocol'
 		let info = iterationOwn(o, node: st)
@@ -1126,9 +1132,6 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 			fresh = ownLocalOf(o, node: st)
 		end 'slots'
 	end 'element'
-	for i in 0 upto lent.count() 'lend'
-		o.lenders.push(OwnLender.make(lent.get(i), collection: lending.clone()))
-	end 'lend'
 	let mark = o.projections.count()
 	if held 'hold'
 		let lent = lentPaths(o, p: p, ms: ms, e: source)
@@ -1139,6 +1142,9 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 			o.projections.push(loop)
 		end 'each'
 	end 'hold'
+	for i in 0 upto lent.count() 'lend'
+		o.lenders.push(OwnLender.make(lent.get(i), collection: walked.clone(), since: o.projections.count()))
+	end 'lend'
 	// A source that holds a borrow and is no place, a temporary of the statement, holds what it borrows for the walk, as a
 	// local bound to it would.
 	if not path.isPlace() and holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: source)) 'borrows'
@@ -1195,10 +1201,12 @@ end 'forSourceOwn'
 // requireLendsWritably refuses a `for mutates` over what the function may not change: its elements are changed through the
 // variable, so the array, at path (lendingPath), must be a place that is mutable (E2013 where it is a let, as a 'mutates'
 // argument would be, and E3197 where its elements lie inside a frozen value) and that no let still borrows, and not a
-// temporary, which nothing would see changed (E3990).
+// temporary, which nothing would see changed (E3990). An array that a call lends is changed as any part of what it lends
+// is (changesProjection).
 function requireLendsWritably(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, path AccessPath, s OwnState)
 	let source = ast.forStmtFrom(ms.tree(), id: st)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: source)
+	if changesProjection(o, p: p, ms: ms, e: source, site: site, what: "walked by 'for mutates', which changes its elements", s: s) then return
 	if not path.isPlace() 'temporary'
 		fail(o, p: p, site: site, code: diag.errMutatesLoopSource, msg: "a 'for mutates' changes the elements of the array it walks, which takes an array place the function may write: a 'var', a 'mutates' parameter or a field of a mutable 'self'; this one is a temporary that nothing would see changed; bind it to a 'var' first, or drop 'mutates'")
 		return
@@ -1528,7 +1536,7 @@ function enterParallel(mutates o Ownership, ms ast.ModuleState, st ast.NodeID) r
 	let index = o.c.typing.indexes.getOr(st as Count, fallback: ast.noLocal)
 	if index != ast.noLocal and (index as Count) < (first as Count) then first = index
 	match consumes lenderOf(o, local: element) 'lender'
-		some(collection) then o.parallels.push(ParallelScope.make(first, hasOwn: true, own: lentPlace(o, path: throughElement(collection, path: AccessPath.at(element)))))
+		some(lender) then o.parallels.push(ParallelScope.make(first, hasOwn: true, own: lentPlace(o, path: throughElement(lender.collection, path: AccessPath.at(element)))))
 		none then o.parallels.push(ParallelScope.make(first, hasOwn: false, own: AccessPath.at(element)))
 	end 'lender'
 	return true
@@ -1565,15 +1573,15 @@ function lentPlace(o Ownership, path AccessPath) returns AccessPath
 	while rounds > 0 'lenders'
 		rounds = rounds - 1
 		match consumes lenderOf(o, local: out.root) 'lender'
-			some(collection) then out = throughElement(collection, path: out)
+			some(lender) then out = throughElement(lender.collection, path: out)
 			none then return out
 		end 'lender'
 	end 'lenders'
 	return out
 end 'lentPlace'
 
-// sameStep is whether two steps select the same part: one field, or an element, which for the element a parallel loop
-// lends is the iteration's own whatever its index is written as.
+// sameStep is whether two steps select the same part: one field, an element, which for the element a parallel loop lends
+// is the iteration's own whatever its index is written as, or what one expression's call lends.
 function sameStep(a PathStep, b PathStep) returns bool
-	return a.sameField(b) or (a.isElement() and b.isElement())
+	return a.sameField(b) or (a.isElement() and b.isElement()) or a.sameLend(b)
 end 'sameStep'

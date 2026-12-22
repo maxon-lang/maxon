@@ -1,0 +1,86 @@
+// A service whose declaration names an interface, and a message of it that calls a lending method on its state, of the service
+// itself and of a record it holds: a write through each changes the state, which later messages read.
+typealias Score = int(0 to 1000)
+
+interface Peeks requires service
+	function hits() returns borrowed Score
+	function jar() returns borrowed Jar
+end 'Peeks'
+
+type Jar
+	export var name as String
+
+	static function make(consumes name String) returns Self
+		return Self{name: name}
+	end 'make'
+end 'Jar'
+
+type Shelf implements Peeks
+	var n as Score
+	var j as Jar
+
+	static function make() returns Self
+		return Self{n: 1, j: Jar.make("a jar with a long name on the heap")}
+	end 'make'
+
+	function hits() returns borrowed Score
+		return self.n
+	end 'hits'
+
+	function jar() returns borrowed Jar
+		return self.j
+	end 'jar'
+end 'Shelf'
+
+function bump(mutates n Score)
+	n = try n + 1 otherwise 0
+end 'bump'
+
+function named(x Peeks) returns String
+	return "{x.jar().name} {x.hits()}"
+end 'named'
+
+service Depot
+	var shelf as Shelf
+	var own as Score
+
+	static function create() returns Self
+		return Self{shelf: Shelf.make(), own: 10}
+	end 'create'
+
+	function count() returns borrowed Score
+		return self.own
+	end 'count'
+
+	function inner() returns borrowed Shelf
+		return self.shelf
+	end 'inner'
+
+	export function poke(mutates self, consumes name String)
+		bump(self.shelf.hits())
+		bump(self.count())
+		bump(self.inner().hits())
+		self.inner().jar().name = name
+	end 'poke'
+
+	export function read() returns String
+		return "{named(self.shelf)} {self.count()} {self.inner().hits()}"
+	end 'read'
+end 'Depot'
+
+function main() returns ExitCode
+	let depot = spawn Depot.create()
+	print("{try await depot.read() otherwise "gone"}\n")
+	for i in 0 upto 20 'pokes'
+		try depot.poke("poked jar with a long name on the heap {i}") otherwise panic("send")
+	end 'pokes'
+	print("{try await depot.read() otherwise "gone"}\n")
+	depot.handle.shutdown()
+	depot.wait()
+	return 0
+end 'main'
+
+//> a jar with a long name on the heap 1 10 1
+//> poked jar with a long name on the heap 19 41 30 41
+
+// unsupported-targets: wasm32-wasi

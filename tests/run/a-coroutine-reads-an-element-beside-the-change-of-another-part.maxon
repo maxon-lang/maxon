@@ -1,0 +1,83 @@
+// A coroutine reads an element of one array while an inner `for mutates` changes another part of the same owner.
+// unsupported-targets: wasm32-wasi
+typealias Score = int(0 to 1000)
+
+typealias Rows = Array with Row
+
+typealias Parts = Array with Part
+
+type Part
+	export var name as String
+
+	static function make(n Score) returns Self
+		return Self{name: "a part on the heap number {n}"}
+	end 'make'
+
+	function view() returns borrowed String
+		return self.name
+	end 'view'
+end 'Part'
+
+type Row
+	export var name as String
+	export var parts as Parts
+
+	static function make(n Score) returns Self
+		return Self{name: "a row on the heap number {n}", parts: [Part.make(n), Part.make(n)]}
+	end 'make'
+
+	function list() returns borrowed Parts
+		return self.parts
+	end 'list'
+end 'Row'
+
+type Shelf
+	export var rows as Rows
+	export var other as Row
+
+	static function make() returns Self
+		return Self{rows: [Row.make(1), Row.make(2)], other: Row.make(3)}
+	end 'make'
+
+	function list() returns borrowed Rows
+		return self.rows
+	end 'list'
+
+	function rowName() returns borrowed String
+		return self.first().name
+	end 'rowName'
+
+	function first() returns borrowed Row
+		return try self.rows.get(0) otherwise panic("first")
+	end 'first'
+end 'Shelf'
+
+function slowHold(r Row) returns String
+	let first = try r.parts.get(0) otherwise panic("a row has two parts")
+	let second = try r.parts.get(1) otherwise panic("a row has two parts")
+	let held = first.view()
+	sleep(20)
+	return "{held},{second.view()},"
+end 'slowHold'
+
+function alterPart(mutates r Part) returns String
+	r.name = "altered part {1 + 1} on the heap"
+	return "[altered]"
+end 'alterPart'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	for x in s.rows 'x'
+		for mutates y in s.other.parts 'y'
+			let q = async slowHold(x)
+			_ = alterPart(y)
+			print("{await q}\n")
+		end 'y'
+	end 'x'
+	return 0
+end 'main'
+
+//> a part on the heap number 1,a part on the heap number 1,
+//> a part on the heap number 1,a part on the heap number 1,
+//> a part on the heap number 2,a part on the heap number 2,
+//> a part on the heap number 2,a part on the heap number 2,

@@ -1,0 +1,89 @@
+// Nested `for mutates` over what two parts of one tuple lend change both, which do not overlap.
+typealias Score = int(0 to 1000)
+
+typealias Rows = Array with Row
+
+typealias Parts = Array with Part
+
+type Part
+	export var name as String
+
+	static function make(n Score) returns Self
+		return Self{name: "a part on the heap number {n}"}
+	end 'make'
+
+	function view() returns borrowed String
+		return self.name
+	end 'view'
+end 'Part'
+
+type Row
+	export var name as String
+	export var parts as Parts
+
+	static function make(n Score) returns Self
+		return Self{name: "a row on the heap number {n}", parts: [Part.make(n), Part.make(n)]}
+	end 'make'
+
+	function list() returns borrowed Parts
+		return self.parts
+	end 'list'
+end 'Row'
+
+type Shelf
+	export var rows as Rows
+	export var other as Row
+
+	static function make() returns Self
+		return Self{rows: [Row.make(1), Row.make(2)], other: Row.make(3)}
+	end 'make'
+
+	function list() returns borrowed Rows
+		return self.rows
+	end 'list'
+
+	function rowName() returns borrowed String
+		return self.first().name
+	end 'rowName'
+
+	function first() returns borrowed Row
+		return try self.rows.get(0) otherwise panic("first")
+	end 'first'
+end 'Shelf'
+
+function alter(mutates r Row) returns String
+	r.name = "altered {r.parts.count()} on the heap"
+	return "[altered]"
+end 'alter'
+
+function beside(mutates r Row, t String) returns Score
+	r.name = "beside {r.parts.count()} on the heap"
+	print("{t}\n")
+	return 1
+end 'beside'
+
+function besideRow(mutates r Row, t Row) returns Score
+	r.name = "beside {r.parts.count()} on the heap"
+	print("{t.name}\n")
+	return 1
+end 'besideRow'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	var pair = (s.clone(), s.clone())
+	for mutates x in pair.0.list() 'x'
+		for mutates y in pair.1.list() 'y'
+			y.name = "{x.name}{y.name}"
+			_ = besideRow(x, t: y)
+		end 'y'
+		_ = alter(x)
+	end 'x'
+	print("{pair.0.rowName()} {pair.1.rowName()}\n")
+	return 0
+end 'main'
+
+//> a row on the heap number 1a row on the heap number 1
+//> beside 2 on the heapa row on the heap number 2
+//> a row on the heap number 2a row on the heap number 1a row on the heap number 1
+//> beside 2 on the heapbeside 2 on the heapa row on the heap number 2
+//> altered 2 on the heap a row on the heap number 2a row on the heap number 1a row on the heap number 1
