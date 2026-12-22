@@ -1,0 +1,64 @@
+// A socket that the event queue refuses is closed, and the listen, the accept or the connect that made it fails: a connect that is still
+// going is cancelled and has ended by then, since the system writes its outcome into memory that is freed with it. The registration is
+// refused by the socket's base handle, whose call (WSAIoctl) the test has the table of the sockets' functions give as shutdown, which
+// fails with any control code. That also leaves out the loopback's fast failure, so a connect to a port that is bound and not listened on
+// goes on for its retries. The program is counted, so a box that a refusal leaves fails the run.
+// with: runtime/members
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> the accept was refused: true
+//> the listen was refused: true
+//> the connect was going: true
+//> its registration was refused: true
+//> its socket is closed: true
+//> the connect of a socket was refused: true
+
+function main() returns ExitCode
+	let address = loopbackAddress()
+	let listener = rendezvousOpen()
+	var error = 0 as Count
+	let listenerPort = socketBoundPort(listener, errorAddress: __Raw.addressOf(error))
+	let client = socketConnect(address, port: listenerPort, ms: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	if error != 0 then panic("the client's connect failed")
+	let name = sockaddrOf(address, length: ipv4AddressBytes, port: 0)
+	let holder = socketOpen(ipv4AddressBytes, datagram: false)
+	if failed(socketBind(holder, name: name, length: sockaddrIn4Bytes)) then panic("no port was bound")
+	var length = sockaddrIn4Bytes
+	if failed(socketName(holder, name: name, lengthAddress: __Raw.addressOf(length))) then panic("the bound port is not known")
+	let table = winsockTable()
+	let control = __Raw.loadWord(table, offset: wsaIoctlSlot)
+	__Raw.storeWord(table, offset: wsaIoctlSlot, value: __Raw.loadWord(table, offset: shutdownSlot))
+	let accepted = socketAccept(listener, errorAddress: __Raw.addressOf(error))
+	report("the accept was refused", holds: accepted == 0 and error == wordOf(listenerAcceptRetriable))
+	let listened = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	report("the listen was refused", holds: listened == 0 and error == wordOf(listenerBindFailed))
+	refuseGoingConnect(name)
+	let connected = socketConnect(address, port: portOf(name), ms: 0, datagram: false, errorAddress: __Raw.addressOf(error))
+	report("the connect of a socket was refused", holds: connected == 0 and error == wordOf(socketConnectFailed))
+	__Raw.storeWord(table, offset: wsaIoctlSlot, value: control)
+	closeFd(holder)
+	freeUncounted(name)
+	socketClose(client, errorAddress: __Raw.addressOf(error))
+	rendezvousClose(listener)
+	dropBytes(address)
+	return 0
+end 'main'
+
+// refuseGoingConnect registers a socket whose connect to a name is going, as socketConnect does.
+function refuseGoingConnect(name Count)
+	let fd = socketOpen(ipv4AddressBytes, datagram: false)
+	let attempt = connectAttemptMake()
+	let started = connectCall(fd, name: name, length: sockaddrIn4Bytes, attempt: attempt, datagram: false)
+	report("the connect was going", holds: failed(started) and errnoOf(started) == einprogress and connectOutcome(fd, attempt: attempt) == einprogress)
+	report("its registration was refused", holds: socketOf(fd, attempt: attempt) == 0)
+	let asked = shutdownWriteCall(fd)
+	report("its socket is closed", holds: failed(asked) and errnoOf(asked) == enotsock)
+end 'refuseGoingConnect'
+
+// wordOf is the error word of a case.
+function wordOf(errorCase Count) returns Count
+	return __Raw.wrappingAdd(errorCase, right: 1)
+end 'wordOf'
+
+function report(what String, holds bool)
+	write(standardOutputStream, text: "{what}: {holds}\n")
+end 'report'

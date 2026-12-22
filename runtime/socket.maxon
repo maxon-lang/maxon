@@ -270,7 +270,7 @@ end 'armedWordOf'
 			failWith(errorAddress, errorCase: listenerBindFailed)
 			return 0
 		end 'unlistened'
-		let socket = socketOf(fd)
+		let socket = socketOf(fd, attempt: noConnectAttempt)
 		if socket == 0 'unregistered'
 			failWith(errorAddress, errorCase: listenerBindFailed)
 			return 0
@@ -324,7 +324,7 @@ end 'armedWordOf'
 			let accepted = acceptCall(fd)
 			exitBlocking()
 			if not failed(accepted) 'taken'
-				let connection = socketOf(accepted)
+				let connection = socketOf(accepted, attempt: noConnectAttempt)
 				__Raw.storeWord(connectionAddress, offset: 0, value: connection)
 				if connection == 0 'unregistered'
 					failWith(errorAddress, errorCase: listenerAcceptRetriable)
@@ -373,16 +373,14 @@ end 'armedWordOf'
 				pending = true
 			end 'inProgress' else 'refused'
 				if errno != eisconn 'failedConnect'
-					connectAttemptEnd(fd, attempt: attempt)
-					closeFd(fd)
+					closeConnecting(fd, attempt: attempt)
 					failWith(errorAddress, errorCase: socketConnectFailed)
 					return 0
 				end 'failedConnect'
 			end 'refused'
 		end 'unconnected'
-		let socket = socketOf(fd)
+		let socket = socketOf(fd, attempt: attempt)
 		if socket == 0 'unregistered'
-			connectAttemptEnd(fd, attempt: attempt)
 			failWith(errorAddress, errorCase: socketConnectFailed)
 			return 0
 		end 'unregistered'
@@ -762,12 +760,25 @@ end 'armedWordOf'
 		end 'closeSocketHandle'
 	#endif
 
-	// socketOf is the record of a socket's fd, registered with the event queue for both modes, no deadline set; or 0, the fd
-	// closed, when the event queue refuses it.
-	function socketOf(fd Count) returns Count
+	// noConnectAttempt is the attempt of a socket that no connect was started on. Linux and macOS keep nothing for a connect, so it is
+	// every connect's there: the socket's pending error says how it went.
+	let noConnectAttempt = 0 as Count
+
+	// closeConnecting gives a connect's attempt back and closes its fd, in that order: on Windows the system writes into the attempt
+	// until the connect has ended, which only the open fd can cancel and wait for. Go's FD.waitIO waits for a cancelled call's end
+	// before its caller lets go of the fd.
+	function closeConnecting(fd Count, attempt Count)
+		connectAttemptEnd(fd, attempt: attempt)
+		closeFd(fd)
+	end 'closeConnecting'
+
+	// socketOf is the record of a socket's fd, registered with the event queue for both modes, no deadline set; or 0, the attempt
+	// given back and the fd closed, when the event queue refuses it. It takes the attempt of the connect that may be going on the fd,
+	// or noConnectAttempt, so that no caller is left with one whose fd is closed.
+	function socketOf(fd Count, attempt Count) returns Count
 		let entry = eventRegisterSocket(fd)
 		if entry == noEntry 'refused'
-			closeFd(fd)
+			closeConnecting(fd, attempt: attempt)
 			return 0
 		end 'refused'
 		let socket = allocUncounted(socketBytes)
@@ -829,9 +840,6 @@ end 'armedWordOf'
 	end 'systemFamily'
 
 	#if os(Linux) or os(macOS)
-		// noConnectAttempt is the attempt of a connect on Linux and macOS, which keep nothing for one: the socket's pending error says how it went.
-		let noConnectAttempt = 0 as Count
-
 		function connectAttemptMake() returns Count
 			return noConnectAttempt
 		end 'connectAttemptMake'
