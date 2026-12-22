@@ -1228,6 +1228,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 13:41:02 | 32fef086 | A read of a raw value is stored code, run by every reader of ast.storedCodeAt | 338018 | 6130 | 6556 | 6411 | 15016804 | 1374.9 | 1434.9 | eric-pc x64-windows | C2 +5.9% since 313895cd, Cached +18.0% since 42bc844c, Lint +5.2% since ee650af5 | 4147 | 89193 | 1.2 | 1.1 | 1.0 | 15663 | — |
 | 2026-12-22 13:55:11 | eadff37e | A conditional conformance is checked and listed once, however many ways lead to it (#845) | 338259 | 5610 | 6448 | 6406 | 15022372 | 1366.9 | 1429.4 | eric-pc x64-windows | C2 +5.8% since 313895cd, Cached +17.8% since 42bc844c, Lint +4.4% since ee650af5 | 4140 | 89193 | 0.5 | 1.5 | 0.8 | 15555 | — |
 | 2026-12-22 14:05:56 | 00ad3a3f | A closure's capture of a constant let copies the let's value | 338304 | 5934 | 6667 | 6423 | 15024228 | 1362.6 | 1422.7 | eric-pc x64-windows | C2 +6.1% since 313895cd, Cached +19.3% since 42bc844c, Lint +4.7% since ee650af5 | 4196 | 89193 | 1.3 | 2.1 | 0.2 | 15602 | — |
+| 2026-12-22 14:09:06 | 6f45641f | A stub is named by the function it stands for, not by the module that builds it | 338351 | 5626 | 6799 | 6429 | 15024804 | 1355.8 | 1413.3 | eric-pc x64-windows | C2 +6.2% since 313895cd, Cached +17.5% since 42bc844c, Lint +4.9% since ee650af5 | 4130 | 89193 | 0.2 | 0.9 | 0.6 | 15624 | — |
 
 ## Accepted rises
 
@@ -1628,6 +1629,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 13:41:02 | 32fef086 | eric-pc x64-windows | 6 | 78110730 | 10862.3 | 12468 | 1156.0 | 2.022 | 2.11 | 1.82 | — | 57912930 | 2.028 |
 | 2026-12-22 13:55:11 | eadff37e | eric-pc x64-windows | 6 | 78147061 | 10862.8 | 12531 | 1150.9 | 2.022 | 2.22 | 1.86 | — | 57946528 | 2.028 |
 | 2026-12-22 14:05:56 | 00ad3a3f | eric-pc x64-windows | 6 | 78228017 | 10865.0 | 12359 | 1152.2 | 2.022 | 2.07 | 1.84 | — | 57988499 | 2.028 |
+| 2026-12-22 14:09:06 | 6f45641f | eric-pc x64-windows | 6 | 78230073 | 10865.1 | 12453 | 1152.2 | 2.022 | 2.23 | 1.88 | — | 57990555 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
