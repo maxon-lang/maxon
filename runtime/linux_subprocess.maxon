@@ -566,15 +566,18 @@
 	end 'orphanClose'
 
 	// watchChild makes the relay the run's event entry, which wakes the run's wait for the child's exit, and opens the child, pinned
-	// by its reaper, as the identity that a signal and an end of the tree go by. A run it cannot watch is ended and let go.
+	// by its reaper, as the identity that a signal and an end of the tree go by. A run it cannot watch is ended and let go, its reaper
+	// held first (runReaperHeld), so that no pass takes it for an adopted orphan and reaps it before what it is let go to
+	// (noteDetached). A test has the watch refused with testRefuseWatch.
 	function watchChild(run Count) returns Count
 		let wait = waitOf(run)
 		let pid = wordAt(wait, offset: waitPidOffset)
 		let relay = relayFd(run, reaperEnd: false)
+		runReaperHeld(wordAt(wait, offset: waitReaperOffset))
 		var opened = 0 as Count
 		let child = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
 		var entry = noEntry
-		if child != noMember then entry = eventRegister(relay, kind: entryKindProcess)
+		if child != noMember and not testHeld(schedulerOf(__Raw.threadContext()), bits: testRefuseWatch) then entry = eventRegister(relay, kind: entryKindProcess)
 		if entry == noEntry 'unwatched'
 			if child != noMember then memberRelease(child)
 			// The reaper holds the child unreaped until the relay closes, so its id is its own here.
@@ -586,7 +589,6 @@
 		end 'unwatched'
 		storeEntryKey(wait, offset: waitProcessKeyOffset, entry: entry)
 		__Raw.storeWord(wait, offset: waitChildOffset, value: child)
-		runReaperHeld(wordAt(wait, offset: waitReaperOffset))
 		return 0
 	end 'watchChild'
 
@@ -789,6 +791,7 @@
 			noteDetached(reaper)
 		end 'tree'
 		if entry != noEntry then closeFd(relayFd(run, reaperEnd: false))
+		strayChildrenReaped(greenWalk())
 	end 'letRunGo'
 
 	// reaperChildless lets the reaper of a run that read STATUS go, and waits until it has reaped the child: the shutdown of the run's

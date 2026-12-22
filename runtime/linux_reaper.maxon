@@ -143,9 +143,6 @@
 
 	let deadlineLaunchProgramIndex = 5 as Count
 
-	// launchUnbounded is the bound of a launcher's wait that has none: no deadline, or one past the end of the clock.
-	let launchUnbounded = 0xFFFFFFFFFFFFFFFF as Count
-
 	// launchDeadlineReport is the line of the frame that the deadline form writes once its deadline has ended the tree
 	// (the library's wslDeadlineFrame): no process's line, which starts with its id.
 	let launchDeadlineReport = "deadline\n"
@@ -599,17 +596,17 @@
 		if failed(untaken) then launchFailed(path, errno: errnoOf(untaken), errors: stderrFd, token: token)
 		let program = startReaped(run, path: path, at: programIndex, kept: everySignal)
 		if failed(program) then launchFailed(path, errno: errnoOf(program), errors: childStream(run, stream: stderrFd), token: token)
-		let deadline = boundAfter(monotonicNanos(), ms: deadlineMs) if deadlined else launchUnbounded
+		let deadline = boundAfter(monotonicNanos(), ms: deadlineMs) if deadlined else eventNoDeadline
 		let errors = childStream(run, stream: stderrFd) if ending else noFd
 		quietOwnFds(run, relay: signals, program: errors)
 		launchLoop(run, program: program, signals: signals, errors: errors, token: token if ending else noToken, deadline: deadline, graceMs: graceMs)
 	end 'serveLaunch'
 
-	// boundAfter is the monotonic clock's reading a count of milliseconds after another, or launchUnbounded for one past the end of the
+	// boundAfter is the monotonic clock's reading a count of milliseconds after another, or eventNoDeadline for one past the end of the
 	// clock, which never comes.
 	function boundAfter(now Count, ms Count) returns Count
-		let nanos = try ms * nanosPerMilli otherwise return launchUnbounded
-		return try now + nanos otherwise launchUnbounded
+		let nanos = try ms * nanosPerMilli otherwise return eventNoDeadline
+		return try now + nanos otherwise eventNoDeadline
 	end 'boundAfter'
 
 	// serveLaunchAsk is the life of the process that a launcher route starts (subprocess.maxon: routeAnswered), which never returns: it
@@ -772,14 +769,18 @@
 	// The deadline form holds the run's deadline itself, as Go's test binary holds its -test.timeout (testing's M.startAlarm) and cmd/go's
 	// kill of it is only a backstop (testKillTimeout): at the deadline the program is sent SIGQUIT for its dump and given the grace to
 	// write it and end, and then the whole tree is ended and the deadline framed with the token (deadlineEnded). Go's alarm panics in
-	// the binary's own process; the launcher is a process apart, which outlives its program to end the tree and report.
+	// the binary's own process; the launcher is a process apart, which outlives its program to end the tree and report. A deadline, and
+	// the end of the grace, find the program running only by a look that they came before (looked): a program that has ended is asked for
+	// no dump and no deadline is framed for it, however late the launcher runs again.
 	function launchLoop(run Count, program Count, signals Count, errors Count, token Count, deadline Count, graceMs Count)
 		let info = fieldAt(run, offset: runRelayRecordOffset)
 		var reporting = token
+		let pair = lookedPair(__Raw.frameBuffer(lookedPairBytes), first: program, second: info)
 		var bound = deadline
 		var dumpAsked = false
 		while true 'serve'
-			if childEnded(program, info: info, options: noWaitOptions, usage: noUsage) 'ended'
+			let look = looked(__Raw.codeAddress("programLooked"), subject: pair, deadline: bound, greenThread: false)
+			if look == WaitLook.seen 'ended'
 				let status = waitStatusOfSiginfo(info)
 				if dumpAsked 'inTheGrace'
 					deadlineEnded(errors, token: reporting)
@@ -789,7 +790,7 @@
 				endAsProgram(run, status: status)
 			end 'ended'
 			_ = reapOthers(program)
-			if bound != launchUnbounded and monotonicNanos() >= bound 'due'
+			if look == WaitLook.spent 'due'
 				if not dumpAsked and graceMs != noDumpGrace and not failed(signalProcess(program, signal: dumpSignal)) 'dump'
 					dumpAsked = true
 					bound = boundAfter(monotonicNanos(), ms: graceMs)
@@ -798,7 +799,7 @@
 				deadlineEnded(errors, token: reporting)
 				reporting = noToken
 				dumpAsked = false
-				bound = launchUnbounded
+				bound = eventNoDeadline
 				continue 'serve'
 			end 'due'
 			if not signalAwaited(signals, bound: bound) then continue 'serve'
@@ -809,12 +810,17 @@
 				_ = belowEnded(osProcessId(), errors: noFd, token: noToken, eachFramed: false)
 				reporting = noToken
 				dumpAsked = false
-				bound = launchUnbounded
+				bound = eventNoDeadline
 			end 'hungUp' else if got == linuxSiginfoBytes and signal != linuxSigchld 'passed'
 				_ = signalProcess(program, signal: signal)
 			end 'passed'
 		end 'serve'
 	end 'launchLoop'
+
+	// programLooked is the look of launchLoop, at the pair of the program and the record that its status is read into.
+	function programLooked(pair Count) returns Count
+		return set if childEnded(__Raw.loadWord(pair, offset: lookedFirstOffset), info: __Raw.loadWord(pair, offset: lookedSecondOffset), options: noWaitOptions, usage: noUsage) else unset
+	end 'programLooked'
 
 	// signalAwaited is whether a signal is ready on the launcher's signalfd, waited for until a bound of the monotonic clock, ppoll's,
 	// or for as long as it takes where it has none; a wait that the bound ended has none ready.
@@ -823,9 +829,8 @@
 		let time = __Raw.frameBuffer(linuxTimespecBytes)
 		pollSet(poll, index: 0, fd: signals)
 		var timeout = noTimeout
-		if bound != launchUnbounded 'bounded'
-			let now = monotonicNanos()
-			let left = __Raw.wrappingSub(bound, right: now) if bound > now else 0
+		if bound != eventNoDeadline 'bounded'
+			let left = leftUntil(bound, now: monotonicNanos())
 			__Raw.storeWord(time, offset: 0, value: left / nanosPerSecond)
 			__Raw.storeWord(time, offset: wordBytes, value: left mod nanosPerSecond)
 			timeout = time

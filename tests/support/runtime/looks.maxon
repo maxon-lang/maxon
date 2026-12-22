@@ -34,7 +34,8 @@
 		everyProcessorIdle
 	end 'UnsignalledState'
 
-	// lookUntil looks until the state has come, for at most withinNanos, and is whether it has. A look whose thread holds a lock of the
+	// lookUntil looks until the state has come, for at most withinNanos, and is whether it has. The clock is read before each look, so that
+	// the last is one that the bound came before, however long this program did not run (the runtime's looked). A look whose thread holds a lock of the
 	// runtime's may neither park nor block (switchToScheduler, enterBlocking), so it yields its thread between looks instead of sleeping;
 	// one whose thread is no green thread (a test's thread, startTestThread) has none to park, so it sleeps its thread.
 	export function lookUntil(state UnsignalledState, withinNanos Count) returns bool
@@ -42,8 +43,9 @@
 		let context = __Raw.threadContext()
 		let holdsLock = __Raw.loadWord(context, offset: contextLocksOffset) != 0
 		let isGreen = __Raw.loadWord(context, offset: contextGreenOffset) != noGreen
+		var last = monotonicNanos() >= deadline
 		while not hasCome(state) 'looks'
-			if monotonicNanos() >= deadline then return false
+			if last then return false
 			if holdsLock 'yields'
 				osyield()
 			end 'yields' else 'sleeps'
@@ -53,6 +55,7 @@
 					sleepMicros(context, micros: lookPauseNanos / nanosPerMicro)
 				end 'thread'
 			end 'sleeps'
+			last = monotonicNanos() >= deadline
 		end 'looks'
 		return true
 	end 'lookUntil'

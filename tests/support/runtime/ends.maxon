@@ -209,6 +209,37 @@
 		return ended
 	end 'openHasEnded'
 
+	#if os(Linux) or os(macOS)
+		// ownZombies is how many children of this program have ended and were not waited for.
+		export function ownZombies() returns Count
+			let own = osProcessId()
+			var zombies = 0 as Count
+			#if os(macOS)
+				var count = 0 as Count
+				let block = kinfoListing(kernProcAll, argument: 0, countAddress: __Raw.addressOf(count))
+				if block == 0 then panic("the processes did not list")
+				for i in 0 upto count 'processes'
+					let info = kinfoAt(block, index: i)
+					if __Raw.loadWord32(info, offset: kinfoParentOffset) == own and __Raw.loadByte(info, offset: kinfoStateOffset) == stateZombie then zombies = __Raw.wrappingAdd(zombies, right: 1)
+				end 'processes'
+				freeUncounted(block)
+			#endif
+			#if os(Linux)
+				let walk = walkNew(own)
+				var unlisted = 0 as Count
+				if not walkRoundBegin(walk) then panic("the children did not list")
+				let children = walkChildren(walk, pid: own, greenThread: true, unlistedAddress: __Raw.addressOf(unlisted))
+				if unlisted != 0 then panic("a child did not list")
+				for i in 0 upto idsCount(children) 'children'
+					if __Raw.loadWord(idsAt(children, index: i, each: listedBytes), offset: listedEndedOffset) != 0 then zombies = __Raw.wrappingAdd(zombies, right: 1)
+				end 'children'
+				freeUncounted(children)
+				walkRelease(walk)
+			#endif
+			return zombies
+		end 'ownZombies'
+	#endif
+
 	#if os(Linux)
 		let nameRoom = 64 as Count
 
@@ -271,6 +302,29 @@
 			if not groupOf(pid, groupAddress: __Raw.addressOf(group)) then panic("the group of {pid} did not read")
 			return group
 		end 'groupOfPid'
+
+		// startedGroup is the group of the tree of the one run that this program has under way: the id of its one live child that leads a
+		// group, the run's anchor. The anchor of an earlier run is live until its kill has landed, which an end past its bound does not
+		// wait for, so a test with several runs waits for each anchor's end before it starts the next.
+		export function startedGroup() returns Count
+			var count = 0 as Count
+			let block = kinfoListing(kernProcAll, argument: 0, countAddress: __Raw.addressOf(count))
+			if block == 0 then panic("the processes did not list")
+			let own = osProcessId()
+			var found = 0 as Count
+			for i in 0 upto count 'processes'
+				let info = kinfoAt(block, index: i)
+				let pid = kinfoPid(info)
+				let leads = __Raw.loadWord32(info, offset: kinfoGroupOffset) == pid
+				let live = __Raw.loadByte(info, offset: kinfoStateOffset) != stateZombie
+				if __Raw.loadWord32(info, offset: kinfoParentOffset) != own or not leads or not live then continue 'processes'
+				if found != 0 then panic("two live children of this program lead a group, {found} and {pid}: which is the run's anchor?")
+				found = pid
+			end 'processes'
+			freeUncounted(block)
+			if found == 0 then panic("the anchor of the run was not listed")
+			return found
+		end 'startedGroup'
 
 		// reaped waits for a child of this program that has ended or is ending.
 		export function reaped(pid Count)

@@ -270,6 +270,7 @@
 		end 'reaped' else 'running'
 			eventProcessOrphan(entryOfWord(wait, offset: waitProcessKeyOffset), pid: wordAt(wait, offset: waitChildOffset))
 		end 'running'
+		strayChildrenReaped(greenWalk())
 	end 'finishRun'
 
 	// childWaited waits for the child with the options of wait4, its wait status kept in the wait, and gives whether it had ended
@@ -294,7 +295,7 @@
 	// ended too; then round after round of the one rule of membership (adoptRound) the end stops each process it adds, kills every
 	// member newest first by its identity, the child last, then the anchor with its group, which reaches a process the listings missed,
 	// waits for them, and lists the group again, which the anchor's zombie holds, until it holds no live member (endWalked, as the end
-	// of the descendants does), at most treeEndBoundMs. It says whether the end was complete. The child is reaped after the end, by the
+	// of the descendants does), at most treeEndMostMs. It says whether the end was complete. The child is reaped after the end, by the
 	// run's wait or treeEnded. One that names keeps what it ended in the wait (noteLeft).
 	function runTreeEnded(wait Count, names bool) returns bool
 		let run = runOfWait(wait)
@@ -393,19 +394,13 @@
 	// The group of a child that a wait reaped before is held by its anchor, which the end reached and waited for by identity, so its
 	// end's word answers.
 	function treeEnded(wait Count) returns bool
-		let run = runOfWait(wait)
-		let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
-		while true 'poll'
-			if endedNow(wait) 'ended'
-				if isReaped(wait) then return wordAt(wait, offset: waitSweptOffset) == unset
-				if not anchoredGroupRuns(run) 'gone'
-					_ = exitedNow(wait)
-					return wordAt(wait, offset: waitSweptOffset) == unset
-				end 'gone'
-			end 'ended'
-			if osClockMillis() >= bound then return false
-			treePause()
-		end 'poll'
-		panic("a wait for the end of a child's tree left the loop that only its answers leave")
+		if not lookedUntil(__Raw.codeAddress("treeEndLooked"), subject: wait, deadline: runDeadline(treeEndBoundMs), greenThread: greenWalk()) then return false
+		_ = exitedNow(wait)
+		return wordAt(wait, offset: waitSweptOffset) == unset
 	end 'treeEnded'
+
+	// treeEndLooked is the look of treeEnded.
+	function treeEndLooked(wait Count) returns Count
+		return set if endedNow(wait) and (isReaped(wait) or not treeRuns(wait)) else unset
+	end 'treeEndLooked'
 #endif

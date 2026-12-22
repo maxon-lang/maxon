@@ -2039,7 +2039,8 @@ function notetsleep(record Count, offset Count, nanos Count) returns bool
 		let deadline = __Raw.wrappingAdd(nanotime(context), right: nanos)
 		while true 'sleep'
 			let left = timeLeft(context, deadline: deadline)
-			if left == 0 then return false
+			// Go's loop leaves for a last load of the key, which finds a wake that came after the one below looked.
+			if left == 0 then return __Raw.loadAcquire(record, offset: offset) != 0
 			futexWaitFor(__Raw.wrappingAdd(record, right: offset), value: 0, nanos: left, time: time)
 			if __Raw.loadAcquire(record, offset: offset) != 0 then return true
 		end 'sleep'
@@ -2065,12 +2066,16 @@ end 'notetsleep'
 // signal can end one on Linux and macOS. A test that holds testHoldShortWaits is given at most shortWaitNanos, as from a system
 // whose every timeout ends early.
 function timeLeft(context Count, deadline Count) returns Count
-	let now = nanotime(context)
-	if now >= deadline then return 0
-	let left = __Raw.wrappingSub(deadline, right: now)
+	let left = leftUntil(deadline, now: nanotime(context))
 	if left > shortWaitNanos and shortWaitsHeld(__Raw.loadWord(context, offset: contextSchedulerOffset)) then return shortWaitNanos
 	return left
 end 'timeLeft'
+
+// leftUntil is the time from a reading of the monotonic clock to a deadline on it, 0 once the deadline has passed: a deadline that has
+// passed is subtracted from nowhere else, since the time past it would wrap to the end of the clock.
+function leftUntil(deadline Count, now Count) returns Count
+	return __Raw.wrappingSub(deadline, right: now) if deadline > now else 0
+end 'leftUntil'
 
 // waitMillis is a timed wait's time in the milliseconds a system's timeout counts, rounded up so that the wait is never asked to end
 // before its deadline.

@@ -1,0 +1,48 @@
+// The last round of an end on Linux, the one that begins past the bound, lists again where all it found is a child that had ended, and is
+// complete where nothing is left: that child is a run's reaper, which the end passes through and never waits for, and the run may let it
+// go at any moment. The child of a run is a held member. The test shortens the end's bound (testShortTreeEnd) and holds the end after its
+// kills (testHoldEndKilled), by which the member has ended, lets the run go there, waits until its reaper has ended, and keeps the end
+// held past the bound that its first kills began. The event queue does not watch the reaper (testRefuseDetachedWatch), so it is a zombie
+// for the round that follows, which finds it ended for the first time.
+// model-gap: processes
+// with: runtime/members
+// with: runtime/ends
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> the reaper was a zombie as the last round began: true
+//> the end is complete: true
+
+let memberLine = "member"
+
+let theReaper = 1 as Count
+
+// How long the hold keeps the end: past its short bound.
+let pastBoundNanos = (shortTreeEndMs + 200) * nanosPerMilli
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	let run = memberRun(memberLine, port: portOfRendezvous(rendezvous))
+	let member = heldMember(rendezvous, line: memberLine, step: "the child of the run")
+	let reaper = opened(parentOf(memberPid(member)))
+	let ending = endBegun(testShortTreeEnd or testHoldEndKilled)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testRefuseDetachedWatch)
+	if not awaitHeld(testHoldEndKilled) then panic("the end was never held after its kills")
+	subprocessReleaseHandle(run)
+	if osProcessWait(reaper, ms: memberEndsWithinMs) != processWaitEnded then panic("the reaper of the run that was let go did not end")
+	greenSleep(pastBoundNanos)
+	let zombies = ownZombies()
+	letHeldGo()
+	while awaitHeld(testHoldEndKilled) 'holds'
+		letHeldGo()
+	end 'holds'
+	endReturned(ending)
+	print("the reaper was a zombie as the last round began: {zombies == theReaper}\n")
+	print("the end is complete: {completeOrSaid(ending)}\n")
+	endDropped(ending)
+	osProcessClose(reaper)
+	memberLetGo(member)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'

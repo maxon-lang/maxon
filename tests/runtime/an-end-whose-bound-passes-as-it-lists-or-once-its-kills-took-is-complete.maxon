@@ -1,0 +1,157 @@
+// An end whose bound passes while it runs answers by what it finds, not by the clock: a process that did not run for the length of the
+// bound (stopped, or starved of its processors) meanwhile. Where the bound passes as the end lists, before its first kills, those begin
+// it anew (killedDeadline), for the wait for what they killed and for the looks that follow, so that a child which the program starts
+// while the end lists is ended too; where it passes once every process the end killed has ended, the end looks once more; and each is
+// complete where nothing is left. Each trial starts a shell with a sleeper, which has come before the end begins, shortens the end's bound
+// (testShortTreeEnd) and holds the end at one of the two points, after its first listing (testHoldEndRound) or after its first kills and
+// its wait for them (testHoldEndKilled), until the bound has passed. The bound of the wait for the killed is whole, since the test
+// ends the short one before the kills: a loaded host takes long to end a process. The ends are that of the descendants, that of an open
+// process's tree, and that of a run at its child's exit, each on a green thread of its own while main answers the holds. Windows's end
+// of a job has no such points to hold it at.
+// model-gap: processes
+// with: runtime/members
+// with: runtime/ends
+// with: runtime/runs
+// unsupported-targets: x64-windows, wasm32-wasi
+// deadline-ms: 60000
+//> an end that passes its bound as the program starts another child is complete: true
+//> the end ended that child: true
+//> as it lists: the end of the descendants is complete: true
+//> as it lists: the end of an open process's tree: 0
+//> as it lists: the end at a child's exit is complete: true
+//> once its kills took: the end of the descendants is complete: true
+//> once its kills took: the end of an open process's tree: 0
+//> once its kills took: the end at a child's exit is complete: true
+
+let sleeperLine = "sleeper"
+
+let lateLine = "late"
+
+let sleeperScript = "\"$0\" await \"$1\" sleeper & wait"
+
+let leavingScript = "sleep 60 & exit 0"
+
+let exitWaitMs = 10000 as Count
+
+let shortHeldEnd = testShortTreeEnd or testHoldEndRound
+
+// How long the hold at the trial's point keeps the end: past its short bound.
+let pastBoundNanos = (shortTreeEndMs + 200) * nanosPerMilli
+
+// The record that the run's green thread shares with main: whether the end at the child's exit was complete.
+let runCompleteOffset = 0 as Count
+
+let runRecordBytes = 8 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	lateTrial(rendezvous)
+	trials("as it lists", rendezvous: rendezvous, listing: true)
+	trials("once its kills took", rendezvous: rendezvous, listing: false)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+// trials is a trial of each end, whose bound passes after its first listing or else after its first kills.
+function trials(label String, rendezvous Count, listing bool)
+	descendantsTrial(label, rendezvous: rendezvous, listing: listing)
+	openTreeTrial(label, rendezvous: rendezvous, listing: listing)
+	runTrial(label, listing: listing)
+end 'trials'
+
+// boundPassed answers the holds of an end: the first after a listing, which the short bound ends with, and those after its kills. The
+// first at the trial's point is let go once the end's bound has passed.
+function boundPassed(listing bool)
+	if not awaitHeld(testHoldEndRound) then panic("the end was never held after a round")
+	if listing then greenSleep(pastBoundNanos)
+	testHoldsChange(schedulerOfThread(), clear: testShortTreeEnd or testHoldEndRound or testEndHeld, add: testHoldEndKilled)
+	if not awaitHeld(testHoldEndKilled) then panic("the end was never held after its kills")
+	if not listing then greenSleep(pastBoundNanos)
+	letHeldGo()
+	while awaitHeld(testHoldEndKilled) 'holds'
+		letHeldGo()
+	end 'holds'
+end 'boundPassed'
+
+// lateTrial holds the end of the descendants after its first listing while the program starts a child, which the round that begins past
+// the bound finds.
+function lateTrial(rendezvous Count)
+	let shell = scriptRun(sleeperScript, port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
+	let sleeper = heldMember(rendezvous, line: sleeperLine, step: "the shell's sleeper")
+	let ending = endBegun(shortHeldEnd)
+	if not awaitHeld(testHoldEndRound) then panic("the end was never held after its first round")
+	let lateOpen = opened(spawnMember(lateLine, rendezvous: rendezvous))
+	let late = heldMember(rendezvous, line: lateLine, step: "the child started as the end lists")
+	boundPassed(true)
+	endReturned(ending)
+	print("an end that passes its bound as the program starts another child is complete: {completeOrSaid(ending)}\n")
+	print("the end ended that child: {openHasEnded(lateOpen)}\n")
+	endDropped(ending)
+	osProcessClose(lateOpen)
+	memberLetGo(late)
+	memberLetGo(sleeper)
+	runDropped(shell)
+end 'lateTrial'
+
+function descendantsTrial(label String, rendezvous Count, listing bool)
+	let shell = scriptRun(sleeperScript, port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
+	let sleeper = heldMember(rendezvous, line: sleeperLine, step: "the shell's sleeper")
+	let ending = endBegun(shortHeldEnd)
+	boundPassed(listing)
+	endReturned(ending)
+	print("{label}: the end of the descendants is complete: {completeOrSaid(ending)}\n")
+	endDropped(ending)
+	memberLetGo(sleeper)
+	runDropped(shell)
+end 'descendantsTrial'
+
+function openTreeTrial(label String, rendezvous Count, listing bool)
+	let shell = scriptRun(sleeperScript, port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
+	let sleeper = heldMember(rendezvous, line: sleeperLine, step: "the shell's sleeper")
+	let open = opened(subprocessGetPid(shell))
+	let ending = treeEndBegun(open, hold: shortHeldEnd)
+	boundPassed(listing)
+	endReturned(ending)
+	print("{label}: the end of an open process's tree: {endAnswer(ending)}\n")
+	endDropped(ending)
+	osProcessClose(open)
+	memberLetGo(sleeper)
+	runDropped(shell)
+end 'openTreeTrial'
+
+function runTrial(label String, listing bool)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: shortHeldEnd)
+	let record = alloc(runRecordBytes)
+	let runner = startHelper(__Raw.codeAddress("leavingRunMain"), argument: record)
+	boundPassed(listing)
+	_ = greenAwait(runner)
+	print("{label}: the end at a child's exit is complete: {__Raw.loadWord(record, offset: runCompleteOffset) == set}\n")
+	free(record)
+end 'runTrial'
+
+// leavingRunMain runs the shell that exits beside its sleeper as a run that ends its tree at its child's exit, says in the record that is
+// its argument whether that end was complete, and ends the holds, of which none is to come.
+function leavingRunMain(g Count) returns Count
+	let argv = bytesNew()
+	token(argv, text: "sh")
+	token(argv, text: "-c")
+	token(argv, text: leavingScript)
+	let run = runStarted(argv, argc: 3, output: spawnOutputDiscard, flags: spawnFlagEndsTreeAtExit)
+	let result = subprocessWaitCollect(run, ms: exitWaitMs)
+	if result == noHandle then panic("the run gave no result")
+	subprocessResultRelease(result)
+	let report = reportNew()
+	let complete = descendantsEndComplete(subprocessLeftRunning(run, buffer: report, capacity: reportRoom))
+	dropBytes(report)
+	subprocessReleaseHandle(run)
+	__Raw.storeWord(greenArgument(g, index: 0), offset: runCompleteOffset, value: set if complete else unset)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'leavingRunMain'
+
+// runDropped waits for a run whose child an end has killed and lets it go.
+function runDropped(run Count)
+	_ = subprocessWaitExit(run, ms: exitWaitMs)
+	subprocessReleaseHandle(run)
+end 'runDropped'

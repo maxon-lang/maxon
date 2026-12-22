@@ -1,0 +1,43 @@
+// The kill of an end's root on macOS goes to the whole group that the root leads (killRoot), so it reaches a process that entered the group
+// after the last listing before the kills, which no kill by a member's own identity does. The root is a sleeper that this program starts
+// into a group of its own. The test holds the end after its first listing (testHoldEndRound), starts a second sleeper into the group
+// there, and holds the end again after its kills (testHoldEndKilled), before the round that would list the newcomer: it has ended by then
+// by the group's kill alone. The end runs on a green thread of its own while main answers the holds.
+// with: runtime/members
+// with: runtime/ends
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> the newcomer entered the root's group after the listing: true
+//> the group's kill ended the newcomer before another listing: true
+//> the end of the open tree: 0
+
+// How long the kill, sent before the end was held, is given to land on the newcomer.
+let killLandsMs = 5000 as Count
+
+function main() returns ExitCode
+	let root = rootSpawned()
+	let open = opened(root)
+	let ending = treeEndBegun(open, hold: testHoldEndRound)
+	if not awaitHeld(testHoldEndRound) then panic("the end was never held after its first listing")
+	let newcomer = sleeperSpawn(root)
+	if failed(newcomer) then panic("the newcomer did not start")
+	let newcomerOpen = opened(newcomer)
+	let entered = groupOfPid(newcomer) == root and stateOf(root) != stateZombie
+	testHoldsChange(schedulerOfThread(), clear: testHoldEndRound or testEndHeld, add: testHoldEndKilled)
+	if not awaitHeld(testHoldEndKilled) then panic("the end was never held after its kills")
+	let ended = osProcessWait(newcomerOpen, ms: killLandsMs) == processWaitEnded
+	letHeldGo()
+	while awaitHeld(testHoldEndKilled) 'holds'
+		letHeldGo()
+	end 'holds'
+	endReturned(ending)
+	if not ended then _ = signalProcess(newcomer, signal: macosSigkill)
+	reaped(newcomer)
+	reaped(root)
+	osProcessClose(newcomerOpen)
+	osProcessClose(open)
+	print("the newcomer entered the root's group after the listing: {entered}\n")
+	print("the group's kill ended the newcomer before another listing: {ended}\n")
+	print("the end of the open tree: {endAnswer(ending)}\n")
+	endDropped(ending)
+	return 0
+end 'main'

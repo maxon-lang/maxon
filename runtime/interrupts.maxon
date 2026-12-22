@@ -476,12 +476,14 @@
 	end 'watchPosts'
 
 	// osInterruptNext parks the running green thread until a signal of a watch is pending, takes the lowest and gives its number;
-	// interruptExpired where the milliseconds (0 for none) passed first and interruptCancelled where the coroutine was cancelled.
+	// interruptExpired where the milliseconds (0 for none) passed first, which a look at the watch after them says, and
+	// interruptCancelled where the coroutine was cancelled.
 	function osInterruptNext(watch Count, ms Count) returns Count
 		let hub = hubOf()
 		let entry = __Raw.loadWord(watch, offset: sigWatchEntryOffset)
 		var deadline = eventNoDeadline
 		if ms != 0 then deadline = eventDeadline(try ms * nanosPerMilli otherwise panic("a deadline past the end of the clock"))
+		var spent = false
 		while true 'next'
 			lock(hub, offset: hubLockOffset)
 			let pending = __Raw.loadWord(watch, offset: sigWatchPendingOffset)
@@ -492,8 +494,9 @@
 				return signal
 			end 'taken'
 			unlock(hub, offset: hubLockOffset)
+			if spent then return interruptExpired
 			let status = eventWait(entry, mode: eventRead, deadline: deadline)
-			if status == eventExpired then return interruptExpired
+			spent = status == eventExpired
 			if status == eventCancelled then return interruptCancelled
 			if status == eventClosed then panic("a watch of interrupts was cancelled while a next waited on it")
 		end 'next'

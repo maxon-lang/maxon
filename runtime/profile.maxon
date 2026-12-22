@@ -309,23 +309,38 @@ end 'profileWriteWord'
 	function traceAwait(a0 Count, a1 Count, a2 Count) returns Count
 		#if os(Linux)
 			let deadline = __Raw.wrappingAdd(monotonicNanos(), right: try a1 * nanosPerMilli otherwise panic("a wait for a traced thread past the clock"))
+			let wait = __Raw.frameBuffer(tracedWaitBytes)
+			__Raw.storeWord(wait, offset: tracedIdOffset, value: a2)
+			__Raw.storeWord(wait, offset: tracedStatusAtOffset, value: a0)
 			let pause = tracePauseNew()
-			while true 'poll'
-				let reporter = __Raw.syscall4(linuxSysWait4, arg1: a2, arg2: a0, arg3: traceWaitOptions, arg4: 0)
-				if failed(reporter) then break 'poll'
-				if reporter != 0 'reported'
-					freeUncounted(pause)
-					return reporter
-				end 'reported'
-				if monotonicNanos() >= deadline then break 'poll'
+			while looked(__Raw.codeAddress("tracedLooked"), subject: wait, deadline: deadline, greenThread: false) == WaitLook.again 'poll'
 				tracePause(pause)
 			end 'poll'
 			freeUncounted(pause)
-			return 0
+			let reporter = __Raw.loadWord(wait, offset: tracedReporterOffset)
+			return 0 if failed(reporter) else reporter
 		#else
 			panic("ptrace was asked of a system that has none: maxon's library drives a debuggee there by its own interface")
 		#endif
 	end 'traceAwait'
+
+	#if os(Linux)
+		// The words of a wait for a traced thread (traceAwait): the id it asks of, the address of the status, and what the last look answered.
+		let tracedIdOffset = 0 as Count
+
+		let tracedStatusAtOffset = 8 as Count
+
+		let tracedReporterOffset = 16 as Count
+
+		let tracedWaitBytes = 24 as Count
+
+		// tracedLooked is the look of traceAwait, which a refusal of the wait ends as a report does: none will come.
+		function tracedLooked(wait Count) returns Count
+			let reporter = __Raw.syscall4(linuxSysWait4, arg1: __Raw.loadWord(wait, offset: tracedIdOffset), arg2: __Raw.loadWord(wait, offset: tracedStatusAtOffset), arg3: traceWaitOptions, arg4: 0)
+			__Raw.storeWord(wait, offset: tracedReporterOffset, value: reporter)
+			return unset if reporter == 0 else set
+		end 'tracedLooked'
+	#endif
 
 	// traceThreadSignal sends the signal a2 to the thread a1 of the process a0 (tgkill), 1 where it succeeded and 0 where it failed.
 	function traceThreadSignal(a0 Count, a1 Count, a2 Count) returns Count
@@ -1051,24 +1066,31 @@ end 'profileWriteWord'
 			if heldTraceOf(thread) == HeldTrace.elsewhere then return false
 			_ = traceRequest(heldPtraceInterrupt, a1: thread, a2: 0, a3: 0)
 			var deadline = heldStopDeadline()
+			let pair = lookedPair(__Raw.frameBuffer(lookedPairBytes), first: base, second: entry)
 			let pause = tracePauseNew()
-			var gone = false
 			var said = false
-			while not gone and monotonicNanos() < deadline 'untilStopped'
-				tracePause(pause)
-				gone = heldDetachedOrGone(base, entry: entry)
+			var look = looked(__Raw.codeAddress("heldLooked"), subject: pair, deadline: deadline, greenThread: false)
+			while look != WaitLook.seen 'untilStopped'
 				let standing = threadStanding(thread)
-				if gone or standing == ThreadStanding.runs then continue 'untilStopped'
-				deadline = heldStopDeadline()
-				if not said and __Raw.wrappingSub(monotonicNanos(), right: began) > heldStopBudgetMillis * nanosPerMilli 'long'
+				let runs = standing == ThreadStanding.runs
+				if runs and look == WaitLook.spent then break 'untilStopped'
+				if not runs then deadline = heldStopDeadline()
+				if not runs and not said and __Raw.wrappingSub(monotonicNanos(), right: began) > heldStopBudgetMillis * nanosPerMilli 'long'
 					let room = __Raw.frameBuffer(heldBudgetBytes)
 					heldSays(base, thread: thread, bound: heldBudgetSpent(room), outcome: heldWaitsFor(standing))
 					said = true
 				end 'long'
+				tracePause(pause)
+				look = looked(__Raw.codeAddress("heldLooked"), subject: pair, deadline: deadline, greenThread: false)
 			end 'untilStopped'
 			freeUncounted(pause)
-			return gone
+			return look == WaitLook.seen
 		end 'heldDetached'
+
+		// heldLooked is the look of heldDetached, at the pair of the table and the thread's entry.
+		function heldLooked(pair Count) returns Count
+			return set if heldDetachedOrGone(__Raw.loadWord(pair, offset: lookedFirstOffset), entry: __Raw.loadWord(pair, offset: lookedSecondOffset)) else unset
+		end 'heldLooked'
 
 		// heldWaitsFor is why a let-go goes on past its budget, as its line says it.
 		function heldWaitsFor(standing ThreadStanding) returns String

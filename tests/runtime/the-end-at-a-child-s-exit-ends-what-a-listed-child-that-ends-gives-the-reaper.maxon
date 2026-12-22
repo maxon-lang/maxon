@@ -6,11 +6,13 @@
 // end, by which the member is the reaper's child, and until the reaper has waited for the shell. The file is then read on from the
 // place after the shell, counted in children, where a shell still in the list would have the member named, so it names the member
 // nowhere. In the first trial the end lists the reaper's children again and ends the member, and the run ends at once, far inside its
-// deadline. In the second the end's bound is short (testShortTreeEnd) and the first hold outlasts it, so the end stops before it
-// lists again and leaves the member; the run then reaches its deadline, which finds the run's output held by the member and ends it.
-// In the third the run makes no end at the exit, and its deadline's end is the one held past its short bound: it leaves the member,
-// so the run answers that part of its tree outlived that end, with the output that the member held. The run waits on a green thread
-// of its own while main answers the holds.
+// deadline. In the second the end's bound is short (testShortTreeEnd) and the first hold outlasts it, so the round after it is the
+// end's last, which lists again where all it found is a child that had ended, as often as the end's list has entries: once, since the
+// list has the reaper alone. Two more shells stand between the second and the member, and are what those two listings name: the test
+// kills each at its hold as it did the second, so the end leaves the member; the run then reaches its deadline, which finds the run's
+// output held by the member and ends it. In the third, with the same shells, the run makes no end at the exit, and its deadline's end
+// is the one held past its short bound: it leaves the member, so the run answers that part of its tree outlived that end, with the
+// output that the member held. The run waits on a green thread of its own while main answers the holds.
 // with: runtime/members
 // with: runtime/ends
 // with: runtime/runs
@@ -19,23 +21,31 @@
 // model-gap: files
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 //> raced: the run reached its deadline: false
-//> raced: its member was the reaper's child at the first hold: true
+//> raced: its member was the reaper's child once its shell had ended: true
 //> raced: its member is running: false
 //> past its bound: the run reached its deadline: true
 //> past its bound: part of its tree outlived the deadline's end: false
-//> past its bound: its member was the reaper's child at the first hold: true
+//> past its bound: its member was the reaper's child once its shell had ended: true
 //> past its bound: its member is running: false
 //> the deadline's end past its bound: the run reached its deadline: true
 //> the deadline's end past its bound: part of its tree outlived the deadline's end: true
-//> the deadline's end past its bound: its member was the reaper's child at the first hold: true
+//> the deadline's end past its bound: its member was the reaper's child once its shell had ended: true
 //> the deadline's end past its bound: its member is running: true
 
-let childScript = "sh -c '\"$0\" await \"$1\" $$ & wait' \"$0\" \"$1\" & exit 0"
+// The scripts of the shells, each run with the program and the rendezvous's port as $0 and $1: the child's, which starts the script $2
+// and hands it $3 and $4, that of a shell between, which starts the script $2 and hands it $3, and the one that starts the member.
+let childScript = "sh -c \"$2\" \"$0\" \"$1\" \"$3\" \"$4\" & exit 0"
+
+let betweenScript = "sh -c \"$2\" \"$0\" \"$1\" \"$3\" & wait"
+
+let memberScript = "\"$0\" await \"$1\" $$ & wait"
+
+let noShell = 0 as Count
 
 let endedWithinMs = 5000 as Count
 
 // The deadline of a run that is to reach it, and of one that is to end before it: past the bounds of all that the first hold waits for,
-// the member, the end of the shell and the reaper's wait for it, so that each of those fails by its own name.
+// the member, the end of a shell and the reaper's wait for it, so that each of those fails by its own name.
 let runReachedMs = 1000 as Count
 
 let runUnreachedMs = memberWithinMs + 2 * endedWithinMs + 1000
@@ -44,7 +54,8 @@ let runUnreachedMs = memberWithinMs + 2 * endedWithinMs + 1000
 let pastBoundNanos = (shortTreeEndMs + 200) * nanosPerMilli
 
 // The record that the run's green thread shares with main: the flags of the run's spawn, its deadline, its rendezvous, the kind of the
-// run's result, the streams that its result names held, and the id of the run's reaper, read before the wait, which reaps the child.
+// run's result, the streams that its result names held, the id of the run's reaper, read before the wait, which reaps the child, and
+// whether two more shells stand before the member.
 let runFlagsOffset = 0 as Count
 
 let runDeadlineOffset = 8 as Count
@@ -57,7 +68,9 @@ let runHeldOffset = 32 as Count
 
 let runReaperOffset = 40 as Count
 
-let runRecordBytes = 48 as Count
+let runBetweenOffset = 48 as Count
+
+let runRecordBytes = 56 as Count
 
 function main() returns ExitCode
 	if servedAsMember() then return 0
@@ -71,7 +84,7 @@ end 'main'
 
 // trial runs the child with the spawn's flags on a green thread of its own and answers the end's holds: at the first it kills the second
 // shell, and where pastBound keeps the end past its short bound, which stays short for the run's later ends only where the run makes
-// no end at the exit.
+// no end at the exit, and kills each of the two more at a hold after it.
 function trial(label String, pastBound bool, flags Count, rendezvous Count)
 	let scheduler = schedulerOfThread()
 	let short = testShortTreeEnd if pastBound else 0
@@ -81,35 +94,48 @@ function trial(label String, pastBound bool, flags Count, rendezvous Count)
 	__Raw.storeWord(record, offset: runDeadlineOffset, value: runReachedMs if pastBound else runUnreachedMs)
 	__Raw.storeWord(record, offset: runRendezvousOffset, value: rendezvous)
 	__Raw.storeWord(record, offset: runReaperOffset, value: 0)
+	__Raw.storeWord(record, offset: runBetweenOffset, value: set if pastBound else unset)
 	let runner = greenSpawn(__Raw.codeAddress("runChildMain"))
 	greenSetArgument(runner, index: 0, value: record)
 	greenReady(runner)
 	var member = noMember
 	var memberOpen = noHandle
+	var between = noShell
+	var starter = noShell
+	var settled = false
 	var adopted = false
 	while awaitHeld(testHoldChildListed) 'holds'
 		if member == noMember 'first'
 			member = memberMet(rendezvous, step: "{label}: the member of the second shell")
 			memberOpen = opened(memberPid(member))
-			let shell = decimalOf(memberSaid(member))
-			let shellOpen = opened(shell)
-			_ = signalProcess(shell, signal: linuxSigkill)
-			if osProcessWait(shellOpen, ms: endedWithinMs) != processWaitEnded then panic("the killed shell {shell} did not end")
-			osProcessClose(shellOpen)
-			if not lookUntil(UnsignalledState.reapedByAnother(shell), withinNanos: endedWithinMs * nanosPerMilli) then panic("the reaper did not wait for the shell {shell}")
-			adopted = parentOf(memberPid(member)) == __Raw.loadAcquire(record, offset: runReaperOffset)
+			starter = decimalOf(memberSaid(member))
 			if pastBound 'past'
+				between = parentOf(starter)
+				shellEnded(parentOf(between))
 				greenSleep(pastBoundNanos)
 				if flags != 0 then testHoldsChange(scheduler, clear: testShortTreeEnd, add: 0)
-			end 'past'
-		end 'first'
+			end 'past' else 'within'
+				shellEnded(starter)
+				starter = noShell
+			end 'within'
+		end 'first' else if between != noShell 'between'
+			shellEnded(between)
+			between = noShell
+		end 'between' else if starter != noShell 'last'
+			shellEnded(starter)
+			starter = noShell
+		end 'last'
+		if starter == noShell and not settled 'moved'
+			adopted = parentOf(memberPid(member)) == __Raw.loadAcquire(record, offset: runReaperOffset)
+			settled = true
+		end 'moved'
 		letHeldGo()
 	end 'holds'
 	_ = greenAwait(runner)
 	let kind = __Raw.loadWord(record, offset: runKindOffset)
 	print("{label}: the run reached its deadline: {__Raw.loadWord(record, offset: runHeldOffset) != 0}\n")
 	if pastBound then print("{label}: part of its tree outlived the deadline's end: {kind == resultTreeNotEnded}\n")
-	print("{label}: its member was the reaper's child at the first hold: {adopted}\n")
+	print("{label}: its member was the reaper's child once its shell had ended: {adopted}\n")
 	let running = member != noMember and not openHasEnded(memberOpen)
 	print("{label}: its member is running: {running}\n")
 	if running then _ = signalProcess(memberPid(member), signal: linuxSigkill)
@@ -119,6 +145,16 @@ function trial(label String, pastBound bool, flags Count, rendezvous Count)
 	end 'met'
 	free(record)
 end 'trial'
+
+// shellEnded kills a shell of the tree and waits until the run's reaper, its parent, has waited for it: what it started is the
+// reaper's child then.
+function shellEnded(shell Count)
+	let shellOpen = opened(shell)
+	_ = signalProcess(shell, signal: linuxSigkill)
+	if osProcessWait(shellOpen, ms: endedWithinMs) != processWaitEnded then panic("the killed shell {shell} did not end")
+	osProcessClose(shellOpen)
+	if not lookUntil(UnsignalledState.reapedByAnother(shell), withinNanos: endedWithinMs * nanosPerMilli) then panic("the reaper did not wait for the shell {shell}")
+end 'shellEnded'
 
 // runChildMain runs the child script with the flags that the record that is its argument names and its output collected, until
 // the record's deadline, says in the record the run's reaper and what the result says, and ends the holds, of which none is to come.
@@ -130,7 +166,16 @@ function runChildMain(g Count) returns Count
 	token(argv, text: childScript)
 	token(argv, text: ownPath())
 	token(argv, text: portOfRendezvous(__Raw.loadWord(record, offset: runRendezvousOffset)))
-	let handle = tokensSpawned(argv, argc: 5, output: spawnOutputCollect, flags: __Raw.loadWord(record, offset: runFlagsOffset))
+	if __Raw.loadWord(record, offset: runBetweenOffset) == set 'twoMore'
+		token(argv, text: betweenScript)
+		token(argv, text: betweenScript)
+		token(argv, text: memberScript)
+	end 'twoMore' else 'none'
+		token(argv, text: memberScript)
+		token(argv, text: "")
+		token(argv, text: "")
+	end 'none'
+	let handle = tokensSpawned(argv, argc: 8, output: spawnOutputCollect, flags: __Raw.loadWord(record, offset: runFlagsOffset))
 	if handle == noHandle then panic("the child did not start")
 	__Raw.storeRelease(record, offset: runReaperOffset, value: parentOf(subprocessGetPid(handle)))
 	runEnded(handle, ms: __Raw.loadWord(record, offset: runDeadlineOffset), kindAddress: fieldAt(record, offset: runKindOffset), heldAddress: fieldAt(record, offset: runHeldOffset))

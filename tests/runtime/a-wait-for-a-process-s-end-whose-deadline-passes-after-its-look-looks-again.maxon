@@ -1,0 +1,83 @@
+// A wait for a process's end by looks (looked) reads its clock before each look, so its deadline never answers for what came after the
+// last one: a wait whose program did not run while the process ended and the deadline passed says that it has ended. The test holds the
+// wait of an end for its root (rootEnded, and on Windows endedByDeadline) after a look that found the process running (testHoldLooked)
+// until its deadline has passed: once with the process ended meanwhile, and once with it running, where the wait is over and asks the
+// system for no pause up to an instant that is past. The process is a member that the test lets go. The wait is on a green thread of
+// its own.
+// model-gap: files
+// with: runtime/members
+// with: runtime/ends
+// with: runtime/looks
+// unsupported-targets: wasm32-wasi
+// deadline-ms: 60000
+//> a wait held past its deadline while the process ended says it has ended: true
+//> a wait held past its deadline while the process ran on says it has ended: false
+
+let memberLine = "member"
+
+let boundNanos = shortTreeEndMs * nanosPerMilli
+
+// How long the hold keeps the wait: past its deadline.
+let pastBoundNanos = (shortTreeEndMs + 200) * nanosPerMilli
+
+// The record that the wait's green thread shares with main: the word of the open process, and whether the wait said it has ended.
+let waitOpenOffset = 0 as Count
+
+let waitEndedOffset = 8 as Count
+
+let waitBytes = 16 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	print("a wait held past its deadline while the process ended says it has ended: {heldWait(rendezvous, ends: true)}\n")
+	print("a wait held past its deadline while the process ran on says it has ended: {heldWait(rendezvous, ends: false)}\n")
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+// heldWait holds the wait for a member's end past its deadline, ends the member meanwhile where ends, and gives what the wait said.
+function heldWait(rendezvous Count, ends bool) returns bool
+	_ = spawnMember(memberLine, rendezvous: rendezvous)
+	let member = heldMember(rendezvous, line: memberLine, step: "the process that is waited for")
+	let pid = memberPid(member)
+	let open = opened(pid)
+	let wait = alloc(waitBytes)
+	__Raw.storeWord(wait, offset: waitOpenOffset, value: open)
+	let waiter = startHeld(__Raw.codeAddress("waiterMain"), argument: wait, holds: testHoldLooked, step: "the wait for the member's end")
+	if ends then memberLeaves(member, pid: pid, open: open)
+	greenSleep(pastBoundNanos)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	_ = greenAwait(waiter)
+	if not ends then memberLeaves(member, pid: pid, open: open)
+	let ended = __Raw.loadWord(wait, offset: waitEndedOffset) == set
+	free(wait)
+	osProcessClose(open)
+	return ended
+end 'heldWait'
+
+// memberLeaves lets a member go and returns once its process has ended, by no wait of the runtime's, which the hold would keep.
+function memberLeaves(member Count, pid Count, open Count)
+	memberLetGo(member)
+	#if os(Windows)
+		let record = processHold(open)
+		if not endWaited(wordAt(record, offset: openHostOffset), ms: memberEndsWithinMs) then panic("the member {pid} did not end")
+		processDrop(record)
+	#else
+		if not lookUntil(UnsignalledState.reapedByAnother(pid), withinNanos: memberEndsWithinMs * nanosPerMilli) then panic("the member {pid} did not end")
+	#endif
+end 'memberLeaves'
+
+function waiterMain(g Count) returns Count
+	let wait = greenArgument(g, index: 0)
+	let record = processHold(__Raw.loadWord(wait, offset: waitOpenOffset))
+	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: boundNanos)
+	#if os(Windows)
+		let ended = endedByDeadline(wordAt(record, offset: openHostOffset), deadline: deadline, greenThread: greenWalk())
+	#else
+		let ended = rootEnded(record, deadline: deadline, greenThread: greenWalk())
+	#endif
+	processDrop(record)
+	__Raw.storeWord(wait, offset: waitEndedOffset, value: set if ended else unset)
+	return 0
+end 'waiterMain'

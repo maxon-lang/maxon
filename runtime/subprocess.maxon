@@ -145,14 +145,6 @@
 	// killedExitCode is the exit code of a child that a run ended at its deadline.
 	let killedExitCode = 1
 
-	// treePollMs is how often the end of a child's tree, given treeEndBoundMs to leave no process of it running, looks at it.
-	let treePollMs = 1
-
-	// treePause is the wait between two such looks, a green thread's, so that the scheduler runs on.
-	function treePause()
-		greenPause(treePollMs * nanosPerMilli)
-	end 'treePause'
-
 	function spawnFailures() returns Count
 		return failureCases(executableNotFound, accessDenied: spawnFailed, busy: spawnBusy, alreadyExists: spawnFailed, other: spawnFailed)
 	end 'spawnFailures'
@@ -851,7 +843,7 @@
 			let state = __Raw.loadAcquire(wait, offset: waitKilledOffset)
 			if state == endClosed then return endClosed
 			if state != endHeld and __Raw.compareExchange(wait, offset: waitKilledOffset, expected: state, desired: endHeld) == state then return state
-			treePause()
+			descendantPause(greenWalk())
 		end 'claim'
 		panic("the claim of the end of a child's tree left the loop that only its answers leave")
 	end 'endClaim'
@@ -876,10 +868,9 @@
 	// What the end of a run's tree at the child's exit stands at (waitLeftVerdictOffset): not asked, the run's flag (endsTreeAtExit) not
 	// given or another end made first; asked and not made yet, as an end at once (armed) or as a wait for the tree to end by itself
 	// (awaited, a transport's: transportAwaited); and made, with a verdict that every end of a tree or of the descendants comes to
-	// (endVerdict): every member ended, a listing the host could not give, the end's bound passed with nothing it found still running,
-	// a start on its way, a tree still changing or a Linux end that killed its root past a stop no look saw (unfinished), or a member
-	// still running after the bound (its id kept,
-	// waitLeftUnendedOffset).
+	// (endVerdict): every member ended; a listing the host could not give; nothing it found still running, but once its bound had passed
+	// a start on its way or a tree still changing, or a Linux end that killed its root past a stop no look saw (unfinished); or a member
+	// still running after the bound (its id kept, waitLeftUnendedOffset).
 	let leftNotAsked = 0 as Count
 
 	let leftArmed = 1 as Count
@@ -992,12 +983,12 @@
 			asked = routeAnswered(wait, verb: routeDumpVerb)
 		end 'routed'
 		if not asked then return
-		let bound = try osClockMillis() + grace otherwise panic("a dump grace past the end of the clock")
-		while not endedNow(wait) 'grace'
-			if osClockMillis() >= bound then return
-			treePause()
-		end 'grace'
+		_ = lookedUntil(__Raw.codeAddress("exitLooked"), subject: wait, deadline: runDeadline(grace), greenThread: greenWalk())
 	end 'askedForDump'
+
+	function exitLooked(wait Count) returns Count
+		return set if endedNow(wait) else unset
+	end 'exitLooked'
 
 	// noRoute is the launcher route of a child that is reached by its own process.
 	let noRoute = 0 as Count
@@ -1017,8 +1008,8 @@
 	let routeBytesOffset = 16 as Count
 
 	// routeBoundMs is how long the run of a route is waited for, whatever its verb: its own start (a new wsl.exe session takes up to a second)
-	// comes before the walk of an end, which is bounded by treeEndBoundMs, and the dump grace begins only once the run has exited.
-	let routeBoundMs = (treeEndBoundMs * 2) as Count
+	// comes before the walk of an end, which lasts treeEndMostMs at most, and the dump grace begins only once the run has exited.
+	let routeBoundMs = (treeEndMostMs + treeEndBoundMs) as Count
 
 	// routeAnswered runs the launcher route of a wait's child with a verb added, as a run of its own that discards its streams, and says
 	// whether its program exited 0 within routeBoundMs: a program that could not start, was ended at the bound or exited with another code (no
@@ -1215,16 +1206,20 @@
 	// (eventNoDeadline for none), which ends the run (deadlineEnd) and is waited on, or until the entry it parks on is evicted or the green
 	// thread is cancelled, which it says too. The exit is waited for on its own entry, the rest on the run's progress entry, which the
 	// settle and the end of each output stream kick. An event that was taken by an earlier wait is not there again, and a wake says
-	// nothing of the run (runReached does), which is asked before every wait. A cancel of the green thread cancelledWith (noGreen for none)
-	// ends the wait until the deadline has ended the run, whose end is then the only one.
+	// nothing of the run (runReached does), which is asked before every wait, and a deadline ends the run only where it had passed before
+	// that look (looked): what the run had come to by then may be taken after the timer, and Go's exec.Cmd.Wait reports a process that
+	// had exited by its context's end so too. A cancel of the green thread cancelledWith (noGreen for none) ends the wait until the
+	// deadline has ended the run, whose end is then the only one.
 	function waitForRun(wait Count, deadline Count, until Count, cancelledWith Count) returns bool
 		var bound = deadline
 		var parent = cancelledWith
+		let pair = lookedPair(__Raw.frameBuffer(lookedPairBytes), first: wait, second: until)
 		while true 'run'
-			if runReached(wait, until: until) then return true
+			let look = looked(__Raw.codeAddress("runLooked"), subject: pair, deadline: bound, greenThread: true)
+			if look == WaitLook.seen then return true
 			let key = exitKeyOf(wait) if until == untilExitWatched or until == untilExitSeen else __Raw.loadAcquire(wait, offset: waitProgressKeyOffset)
 			let status = eventWaitAttached(entryOfKey(key), deadline: bound, parent: parent)
-			if status == eventReady then continue 'run'
+			if status == eventReady or (status == eventExpired and look == WaitLook.again) then continue 'run'
 			if status != eventExpired then return false
 			deadlineEnd(wait, afterExit: until == untilOutputEnded)
 			bound = eventNoDeadline
@@ -1256,6 +1251,11 @@
 		if until == untilOutputEnded then return outputEnded(wait)
 		panic("a wait for a run waits for none of its exit, its settle and its output's end")
 	end 'runReached'
+
+	// runLooked is the look of waitForRun, at the pair of the wait and what it waits for.
+	function runLooked(pair Count) returns Count
+		return set if runReached(__Raw.loadWord(pair, offset: lookedFirstOffset), until: __Raw.loadWord(pair, offset: lookedSecondOffset)) else unset
+	end 'runLooked'
 
 	// exitKeyOf is the key of the entry that the wait for a run's child parks on (waitForRun): the run's, or the child's own once the
 	// run's status is lost (markLost).
@@ -1598,6 +1598,9 @@
 	// process's descendants decided before it (process.maxon), frees the request, and gives 0 or the failure of the start. The output
 	// streams of a child that is not detached start with it, since an end of the run (closeRunEnds) may come before any wait for it.
 	function startRequest(request Count, run Count) returns Count
+		#if os(Linux) or os(macOS)
+			strayChildrenReaped(greenWalk())
+		#endif
 		let held = descendantsBeforeStart()
 		let failure = startChild(request, run: run)
 		let wait = waitOf(run)
@@ -1918,15 +1921,16 @@
 		// endTree ends the child and every process of its tree, and gives the Win32 error of an end of the tree that was refused, or 0.
 		// The tree is the members of the outer job that the child was put in (attachedResumed), which a process that breaks away from the
 		// inner job, a detach or msys's fork, never leaves: the end of the job and of the members its tree holds (jobMembersEnded) waits for
-		// each, at most treeEndBoundMs, ends any that the job's end was racing, and says in the wait how many still ran (treeEnded). One
-		// that names keeps the members its first round held in the wait (noteLeft).
+		// each until its bound (killedDeadline), ends any that the job's end was racing, and says in the wait how many still ran
+		// (treeEnded). One that names keeps the members its first round held in the wait (noteLeft).
 		function endTree(wait Count, names bool) returns Count
 			var refused = 0 as Count
 			var cause = leftEnded
 			var unended = 0 as Count
 			var found = foundNew(osProcessId(), record: noMember)
 			let foundAddress = __Raw.addressOf(found) if names else noFoundList
-			let survived = jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: true, foundAddress: foundAddress, refusedAddress: __Raw.addressOf(refused), deadline: treeEndDeadline(), greenThread: greenWalk(), causeAddress: __Raw.addressOf(cause), unendedAddress: __Raw.addressOf(unended))
+			var killedBy = 0 as Count
+			let survived = jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: true, foundAddress: foundAddress, refusedAddress: __Raw.addressOf(refused), deadline: treeEndDeadline(), killedByAddress: __Raw.addressOf(killedBy), greenThread: greenWalk(), causeAddress: __Raw.addressOf(cause), unendedAddress: __Raw.addressOf(unended))
 			__Raw.storeWord(wait, offset: waitSweptOffset, value: survived)
 			// A job whose end the system refused may hold a process that no member's handle reached, which the end could not list.
 			if refused != 0 then noteCause(__Raw.addressOf(cause), cause: leftUnlisted)
@@ -2071,7 +2075,8 @@
 			endHold(greenWalk(), hold: testHoldTreeAwaited)
 			var cause = leftEnded
 			var unended = 0 as Count
-			return jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: false, foundAddress: noFoundList, refusedAddress: noJobEnd, deadline: treeEndDeadline(), greenThread: greenWalk(), causeAddress: __Raw.addressOf(cause), unendedAddress: __Raw.addressOf(unended)) == 0
+			var killedBy = 0 as Count
+			return jobMembersEnded(outerTree(wait), tracking: trackOff, terminates: false, foundAddress: noFoundList, refusedAddress: noJobEnd, deadline: treeEndDeadline(), killedByAddress: __Raw.addressOf(killedBy), greenThread: greenWalk(), causeAddress: __Raw.addressOf(cause), unendedAddress: __Raw.addressOf(unended)) == 0
 		end 'treeAwaited'
 
 		// treeEnded waits until every member of the outer job of the child has ended (treeAwaited), and says whether it came to and the
@@ -2744,13 +2749,12 @@
 		// treeAwaited waits, as long as an end of a tree's bound (treeEndDeadline), until no process of the child's tree runs (treeRuns, each
 		// system's), ending none, and says whether it came to.
 		function treeAwaited(wait Count) returns bool
-			let deadline = treeEndDeadline()
-			while treeRuns(wait) 'running'
-				if monotonicNanos() >= deadline then return false
-				treePause()
-			end 'running'
-			return true
+			return lookedUntil(__Raw.codeAddress("treeLooked"), subject: wait, deadline: treeEndDeadline(), greenThread: greenWalk())
 		end 'treeAwaited'
+
+		function treeLooked(wait Count) returns Count
+			return unset if treeRuns(wait) else set
+		end 'treeLooked'
 
 		// forkLockMade is the address of the fork lock, the scheduler's word (schedForkLockOffset), which it makes when there is none yet:
 		// a spawn's, and on Linux an open's or a close's of a file open for writing, whose fd must be on the list a later clone reads.
@@ -3069,11 +3073,76 @@
 
 		// noteDetached has the event queue reap a detached child once it has ended: a child that nothing waits for stays a zombie of
 		// this process until something does, and no thread of the runtime may wait for it, since a thread parked on a child that never
-		// ends would keep the program from ending.
+		// ends would keep the program from ending. One that the event queue refuses to watch is kept for the passes to look at
+		// (unwatchedKept). A test has each refused with testRefuseDetachedWatch.
 		function noteDetached(pid Count)
-			let watch = eventProcessNew(pid)
-			if watch != noEntry then eventProcessOrphan(watch, pid: pid)
+			let watch = noEntry if testHeld(schedulerOf(__Raw.threadContext()), bits: testRefuseDetachedWatch) else eventProcessNew(pid)
+			if watch == noEntry 'refused'
+				unwatchedKept(pid)
+			end 'refused' else 'watched'
+				eventProcessOrphan(watch, pid: pid)
+			end 'watched'
 		end 'noteDetached'
+
+		// The program's record of the children that nothing waits for and that the event queue refused to watch (schedUnwatchedOffset),
+		// kept for the life of the process (keptOnce): a lock, and the list of their ids, kept (keep), with its count and its room. Go has no
+		// counterpart: a child that its program does not wait for stays a zombie until the program ends.
+		let unwatchedLockOffset = 0 as Count
+
+		let unwatchedListOffset = 8 as Count
+
+		let unwatchedCountOffset = 16 as Count
+
+		let unwatchedCapacityOffset = 24 as Count
+
+		let unwatchedRecordBytes = 32 as Count
+
+		// No child is left on the record of the unwatched (unwatchedTaken): no process that a program can start has the id.
+		let noUnwatched = 0 as Count
+
+		// unwatchedKept puts a child on the record of the unwatched, until a pass reaps it (unwatchedReaped).
+		function unwatchedKept(pid Count)
+			var record = __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedUnwatchedOffset)
+			if record == 0 then record = keptOnce(schedUnwatchedOffset, made: keep(unwatchedRecordBytes), bytes: unwatchedRecordBytes)
+			trackedPush(record, lockOffset: unwatchedLockOffset, listOffset: unwatchedListOffset, countOffset: unwatchedCountOffset, capacityOffset: unwatchedCapacityOffset, value: pid)
+		end 'unwatchedKept'
+
+		// unwatchedReaped waits for each child on the record of the unwatched that has ended (orphanEnded), and blocks for none. A pass takes
+		// an id off the record before it looks, and puts it back only where the child still runs, so that one party at a time may wait for
+		// it and none does once it was reaped, when the id may be another child's. The looks go from the record's end down, where an id put
+		// back lands on no index still to come.
+		function unwatchedReaped()
+			let record = __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedUnwatchedOffset)
+			if record == 0 then return
+			var index = __Raw.loadAcquire(record, offset: unwatchedCountOffset)
+			while index != 0 'unwatched'
+				index = __Raw.wrappingSub(index, right: 1)
+				let pid = unwatchedTaken(record, index: index)
+				if pid != noUnwatched and not orphanEnded(pid) then unwatchedKept(pid)
+			end 'unwatched'
+		end 'unwatchedReaped'
+
+		// unwatchedTaken takes the id at an index off the record of the unwatched, or gives noUnwatched where another pass left fewer.
+		function unwatchedTaken(record Count, index Count) returns Count
+			lock(record, offset: unwatchedLockOffset)
+			var pid = noUnwatched
+			if index < __Raw.loadWord(record, offset: unwatchedCountOffset) 'there'
+				let entries = __Raw.loadWord(record, offset: unwatchedListOffset)
+				pid = __Raw.loadWord(entries, offset: entriesBytes(index, each: wordBytes))
+				entriesRemoveAt(entries, counted: record, countOffset: unwatchedCountOffset, each: wordBytes, index: index)
+			end 'there'
+			unlock(record, offset: unwatchedLockOffset)
+			return pid
+		end 'unwatchedTaken'
+
+		// strayChildrenReaped is the pass that reaps the ended children of this process that no wait and no event of the event queue
+		// reaps: those the event queue refused to watch (unwatchedReaped), and on Linux the orphans that a subreaper adopted
+		// (reapAdoptedOrphans). It is made at every start, at the end of every run and at every end of the descendants, as Windows sweeps the
+		// trees it keeps (liveTreesSwept), so that their zombies do not grow with the children the process has started.
+		function strayChildrenReaped(greenThread bool)
+			unwatchedReaped()
+			reapAdoptedOrphans(greenThread)
+		end 'strayChildrenReaped'
 
 		// detachLetGo hands a detached child, once its spawn has opened it, to the event queue that reaps it (noteDetached): until then it
 		// is an unreaped child of this process, whose id no other process can take.

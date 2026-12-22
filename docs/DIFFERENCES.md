@@ -1433,7 +1433,7 @@
   the row. `processEndTree(handle)` ends the process and the tree below it as the host knows it, whoever started it, and answers `0`
   once none is left running, `-1` for a word that names no open process, for a root that has ended on Linux and macOS and for a root
   whose id another process has taken, `-2` where the end of the root was refused (nothing was ended) and `-3` where part of the tree
-  still ran, or the tree still made processes, five seconds after the end began (`descendantEndBoundMs`), its error the last failure's. **The tree is the host's, and every act on it is
+  still ran, or the tree still made processes, five seconds after its first kills (`killedDeadline`), its error the last failure's. **The tree is the host's, and every act on it is
   tied to the identity of the process it is on, never to an id alone.** On Linux it is the process, stopped first, by its own
   identity, so that it forks no more, and what descends from it by parent, walked down from the root through the children of each
   member (`/proc/<pid>/task/<tid>/children`, so that no process outside the tree is read; where a kernel has no such file, one
@@ -2424,12 +2424,12 @@
   the job's list is read too, and the report of a member's exit opens it as its first report does. Each member is opened by its id
   and asked whether it is in the job and has not ended, so that an id that another process took is left. The end ends the job
   (`TerminateJobObject`) once it holds the members, then ends every one, and looks again and ends what is new until a look finds no
-  member to end, before it waits for each on its handle, at most five seconds in all (`endRounds`). It
+  member to end, before it waits for each on its handle, at most five seconds from its first kills (`endRounds`). It
   looks again until a look that began with no process of the job running has waited for every member, or until one that began after
-  the five seconds, which is the last whatever it finds; a run's wait for the tree of
+  those five seconds, which is the last whatever it finds; a run's wait for the tree of
   its transport (`LauncherRoute`) waits the same way and ends none. `treeNotEnded` is what a member still running after that bound
   makes it, a member that refuses its open and is still listed then (as `Process.endDescendants`, which does not end its own job,
-  counts it too), a list that the system would not give, or a job that still counted a process as the last look began, five seconds after the end.
+  counts it too), a list that the system would not give, or a job that still counted a process as the last look began, five seconds after the first kills.
   **The tree of a run on Windows and Linux is every process the child starts, and every process they start, at any depth,
   whatever became of their parents, and a detach made by a process inside the tree belongs to it; on macOS it is the process
   groups the run holds; and on every host a program's own `runDetached` belongs to none of its runs** (it leaves every run of the
@@ -2477,7 +2477,7 @@
   is the process groups the run holds, and nothing else**: the run's anchor, started before the child, leads a process group that the child joins (so that at no moment does the child run with no anchor to end its group, and an anchor that cannot start fails the start before the child exists), and the tree is the live
   members of the groups the end holds, the one rule of membership that the end of this process's descendants and the end of an
   open process's tree (`processEndTree`) use too (`adoptRound`). Each member is opened by its unique id and ended through it. An end
-  kills, lists the held groups again and repeats until each lists no live member other than its holders, within five seconds, and
+  kills, lists the held groups again and repeats until each lists no live member other than its holders, within five seconds of its first kills, and
   then answers that the tree was not ended: a child that a stopped member was forking is in neither a listing nor the group's kill
   while the kernel creates it, and the held group keeps its id until the child is listed, which the end's next look then reaches.
   **A process that leaves its group is outside the tree**, as macOS has no subreaper and every name the kernel keeps for a process

@@ -1,0 +1,77 @@
+// A program on Linux that ends its descendants is the subreaper of its orphans, which nothing but the runtime can wait for: it does so at
+// the program's later starts and ends of runs, not only at an end of the descendants, so that a program which goes on starting children
+// that leave an orphan each has no zombie of the earlier ones. Each trial starts a detached shell that leaves a member, and ends the
+// member once the shell has ended. The event queue watches none of the shells (testRefuseWatch), so that a count after each trial finds
+// the last shell's zombie and the last orphan's at most, whenever the event queue would have reaped the shell. The reaper of a run whose
+// start failed, for a watch the system refused, is no orphan, though no run holds it: the orphans' pass leaves it to the pass that has
+// its id, which would else wait for an id that another child may have taken.
+// model-gap: processes
+// with: runtime/members
+// with: runtime/ends
+// with: runtime/runs
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> the orphans left at most the last trial's zombies: true
+//> the orphans' pass left the reaper of a start that failed: true
+//> the reaper's own pass reaped it: true
+
+let trials = 12 as Count
+
+let orphanLine = "orphan"
+
+// The zombies that one trial leaves: the shell's and the orphan's.
+let trialZombies = 2 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testRefuseWatch)
+	var most = 0 as Count
+	for _ in 0 upto trials 'trials'
+		let shell = leavingShell(rendezvous)
+		let orphan = heldMember(rendezvous, line: orphanLine, step: "the shell's orphan")
+		if osProcessWait(shell, ms: memberEndsWithinMs) != processWaitEnded then panic("the shell did not end")
+		osProcessClose(shell)
+		if parentOf(memberPid(orphan)) != osProcessId() then panic("the orphan is not this program's child")
+		memberLetEnd(orphan)
+		let zombies = ownZombies()
+		if zombies > most then most = zombies
+	end 'trials'
+	print("the orphans left at most the last trial's zombies: {most <= trialZombies}\n")
+	reaperTrial(rendezvous)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	rendezvousClose(rendezvous)
+	_ = descendantsEnded()
+	return 0
+end 'main'
+
+// leavingShell starts a detached shell that starts the orphan and exits, and gives the word of its open process.
+function leavingShell(rendezvous Count) returns Count
+	let argv = bytesNew()
+	token(argv, text: "sh")
+	token(argv, text: "-c")
+	token(argv, text: "\"$0\" {awaitVerb} \"$1\" {orphanLine} & exit 0")
+	token(argv, text: ownPath())
+	token(argv, text: portOfRendezvous(rendezvous))
+	let open = tokensSpawned(argv, argc: 5, output: spawnOutputDiscard, flags: spawnFlagDetach)
+	if open == noHandle then panic("the detached shell did not start")
+	return open
+end 'leavingShell'
+
+// reaperTrial fails the start of a run, whose reaper the record of the unwatched then has alone, and makes the orphans' pass once the
+// reaper has ended, before the pass that waits for it.
+function reaperTrial(rendezvous Count)
+	strayChildrenReaped(true)
+	let started = tokensSpawned(memberTokens(orphanLine, port: portOfRendezvous(rendezvous)), argc: memberTokenCount, output: spawnOutputDiscard, flags: 0)
+	if started != noHandle then panic("a run whose child cannot be watched started")
+	let record = __Raw.loadAcquire(schedulerOfThread(), offset: schedUnwatchedOffset)
+	let unwatched = __Raw.loadWord(record, offset: unwatchedCountOffset)
+	if unwatched != 1 then panic("the record of the unwatched has {unwatched} children, and not the reaper alone")
+	let reaper = opened(__Raw.loadWord(__Raw.loadWord(record, offset: unwatchedListOffset), offset: 0))
+	if osProcessWait(reaper, ms: memberEndsWithinMs) != processWaitEnded then panic("the reaper did not end")
+	osProcessClose(reaper)
+	reapAdoptedOrphans(true)
+	print("the orphans' pass left the reaper of a start that failed: {ownZombies() == 1}\n")
+	unwatchedReaped()
+	print("the reaper's own pass reaped it: {ownZombies() == 0}\n")
+end 'reaperTrial'

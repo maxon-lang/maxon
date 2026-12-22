@@ -216,9 +216,11 @@ end 'eventUserFree'
 	// eventProcessNew gives the event entry of a process that the caller started, named by its pid, whose eventWait in the mode
 	// eventRead ends with eventReady once the process has exited, or noEntry when the system refused to watch it. On a Linux whose
 	// kernel lacks pidfd_open the program stops with a message that says so, never waits another way. Windows watches its child
-	// with the jobs it joined (eventChildNew).
+	// with the jobs it joined (eventChildNew). A test of the runtime has every watch refused with testRefuseWatch.
 	function eventProcessNew(process Count) returns Count
-		return processWatch(schedulerOf(__Raw.threadContext()), process: process)
+		let scheduler = schedulerOf(__Raw.threadContext())
+		if testHeld(scheduler, bits: testRefuseWatch) then return noEntry
+		return processWatch(scheduler, process: process)
 	end 'eventProcessNew'
 #endif
 
@@ -345,14 +347,22 @@ end 'eventProcessOrphan'
 
 	// traceeWaited names the process by its pidfd, since its id may be a child's by then.
 	function traceeWaited(pidfd Count) returns TraceeWait
+		var ended = 0 as Count
+		let answered = endedLook(linuxIdPidfd, id: pidfd, options: linuxWaitAll, endedAddress: __Raw.addressOf(ended))
+		if failed(answered) then return TraceeWait.settled if errnoOf(answered) == linuxEchild else TraceeWait.unanswered
+		return TraceeWait.settled if ended != 0 else TraceeWait.runs
+	end 'traceeWaited'
+
+	// endedLook is a waitid that does not block, of the processes that an id of a kind (linuxIdAll, linuxIdPidfd) names, with the options
+	// added: it gives 0 or -errno, and stores at an address the id of one that has ended, or 0 for none.
+	function endedLook(kind Count, id Count, options Count, endedAddress Count) returns Count
 		let info = allocUncounted(linuxSiginfoBytes)
 		__Raw.storeWord32(info, offset: linuxSiginfoPidOffset, value: 0)
-		let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdPidfd, arg2: pidfd, arg3: info, arg4: linuxWaitExited or linuxWaitNoHang or linuxWaitAll, arg5: noUsage)
-		let ended = __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) != 0
+		let answered = __Raw.syscall5(linuxSysWaitid, arg1: kind, arg2: id, arg3: info, arg4: linuxWaitExited or linuxWaitNoHang or options, arg5: noUsage)
+		__Raw.storeWord(endedAddress, offset: 0, value: __Raw.loadWord32(info, offset: linuxSiginfoPidOffset))
 		freeUncounted(info)
-		if failed(answered) then return TraceeWait.settled if errnoOf(answered) == linuxEchild else TraceeWait.unanswered
-		return TraceeWait.settled if ended else TraceeWait.runs
-	end 'traceeWaited'
+		return answered
+	end 'endedLook'
 #endif
 
 #if os(Linux) or os(macOS)

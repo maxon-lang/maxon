@@ -1,11 +1,15 @@
-// A run's deadline that comes after its child's exit, while a process the child started holds the run's output, ends both output
-// streams as held and then ends the tree; where that end is cut short, the run answers that its tree was not ended, with the streams
-// that were held, as a deadline before the exit answers it. The child, a shell, starts a sleeper into the run's group and exits. The
-// test shortens the end's bound (testShortTreeEnd) and holds the end after each round's listing (testHoldEndRound): the first hold
-// outlasts the bound, so the end, whose first round found the sleeper, is not complete. The end still kills what it found. The run
-// waits on a green thread of its own while main answers the holds. Linux counts an end complete by what still runs after it, which
-// the reaper's test makes (the end at a child's exit and the reaper), and Windows's end of a job has no round to hold.
+// A run's deadline that comes after its child's exit, while a process the child started holds the run's output, ends both output streams
+// as held and then ends the tree; where that end is cut short, the run answers that its tree was not ended, with the streams that were
+// held, as a deadline before the exit answers it. The child, a shell, starts a sleeper into the run's group and exits. The test shortens
+// the end's bound (testShortTreeEnd) and holds the end after its first round's listing (testHoldEndRound), where it reads the run's
+// group, and then after its kills (testHoldEndKilled): there it starts a newcomer into the group, which no kill has reached, and keeps
+// the end held past the bound that its first kills began, so the last round finds the newcomer, and the end is not complete. The event
+// queue does not watch the run's anchor (testRefuseDetachedWatch), whose zombie so holds the group for the newcomer until the run is let
+// go. The end still kills what it found. The run waits on a green thread of its own while main answers the holds. Linux counts an end
+// complete by what still runs after it, which the reaper's test makes (the end at a child's exit and the reaper), and Windows's end of a
+// job has no round to hold.
 // with: runtime/members
+// with: runtime/ends
 // with: runtime/runs
 // unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
 //> the run answers its tree not ended: true
@@ -15,7 +19,7 @@ let childScript = "sleep 60 & exit 0"
 
 let runDeadlineMs = 500 as Count
 
-// How long the first hold keeps the end: past its short bound.
+// How long the first hold after the kills keeps the end: past its short bound.
 let pastBoundNanos = (shortTreeEndMs + 200) * nanosPerMilli
 
 // The record that the run's green thread shares with main: the kind of the run's result and the streams that it names held.
@@ -27,15 +31,22 @@ let runRecordBytes = 16 as Count
 
 function main() returns ExitCode
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testShortTreeEnd or testHoldEndRound)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testRefuseDetachedWatch)
 	let record = alloc(runRecordBytes)
 	let runner = startHelper(__Raw.codeAddress("runChildMain"), argument: record)
-	var first = true
-	while awaitHeld(testHoldEndRound) 'holds'
-		if first then greenSleep(pastBoundNanos)
-		first = false
+	if not awaitHeld(testHoldEndRound) then panic("the end was never held after a round")
+	let group = startedGroup()
+	testHoldsChange(schedulerOfThread(), clear: testHoldEndRound or testEndHeld, add: testHoldEndKilled)
+	if not awaitHeld(testHoldEndKilled) then panic("the end was never held after its kills")
+	let newcomer = sleeperSpawn(group)
+	if failed(newcomer) then panic("the newcomer did not start")
+	greenSleep(pastBoundNanos)
+	letHeldGo()
+	while awaitHeld(testHoldEndKilled) 'holds'
 		letHeldGo()
 	end 'holds'
 	_ = greenAwait(runner)
+	reaped(newcomer)
 	print("the run answers its tree not ended: {__Raw.loadWord(record, offset: runKindOffset) == resultTreeNotEnded}\n")
 	print("the run names its output and its error held: {__Raw.loadWord(record, offset: runHeldOffset) == (resultHeldStdout or resultHeldStderr)}\n")
 	free(record)

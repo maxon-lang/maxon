@@ -1,0 +1,69 @@
+// A wait whose deadline fires while the end it waits for has come and is not taken yet asks the system before it answers, and answers the
+// end: a process that did not run for a while finds its timers and its events due together. The test has every take of the event queue
+// find nothing (testHoldTake), so that the deadline always comes first. The waits are one for an open process's end, whose member is
+// killed once the wait is parked on it, and one for a run, whose child exits by itself.
+// model-gap: files
+// with: runtime/members
+// with: runtime/ends
+// with: runtime/runs
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the wait for an open process answers its end: true
+//> the wait for a run answers its child's exit: true
+
+let sleeperScript = "sleep 60"
+
+let exitScript = "exit 0"
+
+// How long a wait of the test may take: long enough for the kill and the exit to be over by it, however late the host runs them.
+let waitMs = 2000 as Count
+
+let exitWaitMs = 10000 as Count
+
+// The record that a wait's green thread shares with main: what it waits for, and its answer.
+let waitForOffset = 0 as Count
+
+let waitAnswerOffset = 8 as Count
+
+let waitRecordBytes = 16 as Count
+
+function main() returns ExitCode
+	processTrial()
+	runTrial()
+	return 0
+end 'main'
+
+function processTrial()
+	let shell = scriptRun(sleeperScript, port: "", output: spawnOutputDiscard)
+	let pid = subprocessGetPid(shell)
+	let open = opened(pid)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testHoldTake)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	let record = alloc(waitRecordBytes)
+	__Raw.storeWord(record, offset: waitForOffset, value: open)
+	let waiter = startHelper(__Raw.codeAddress("processWaitMain"), argument: record)
+	awaitParked(waiter)
+	_ = signalProcess(pid, signal: killSignal)
+	_ = greenAwait(waiter)
+	print("the wait for an open process answers its end: {__Raw.loadWord(record, offset: waitAnswerOffset) == processWaitEnded}\n")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	osProcessClose(open)
+	free(record)
+	_ = subprocessWaitExit(shell, ms: exitWaitMs)
+	subprocessReleaseHandle(shell)
+end 'processTrial'
+
+function processWaitMain(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	__Raw.storeWord(record, offset: waitAnswerOffset, value: osProcessWait(__Raw.loadWord(record, offset: waitForOffset), ms: waitMs))
+	return 0
+end 'processWaitMain'
+
+function runTrial()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testHoldTake)
+	var kind = 0 as Count
+	var held = 0 as Count
+	runEnded(scriptRun(exitScript, port: "", output: spawnOutputDiscard), ms: waitMs, kindAddress: __Raw.addressOf(kind), heldAddress: __Raw.addressOf(held))
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("the wait for a run answers its child's exit: {kind == resultExited}\n")
+end 'runTrial'

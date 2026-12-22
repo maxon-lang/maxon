@@ -1,11 +1,13 @@
 // The round of an end on Windows that begins past the bound is the last: an end whose members go on starting processes, each starting the
 // next before it ends, is over by its bound and not complete, whatever that round found. A job's end (jobMembersEnded) is run on a green
-// thread of its own with its deadline passed, and the test holds it after its listing (testHoldMemberLooked) while the one member
-// starts its successor and ends, and the console host that the system made for that member after it: the round, which looks once at
-// each process it found, finds every one ended, and the job counted a process as it began, so the end is unfinished. The sweep of an
-// open tree (sweepEnd) is held between its listing and the open of what it listed (testHoldListedOpen) until its bound has passed and
-// the root has started another child: the last round ends that child, and the sweep answers that the tree may go on. The root's
-// children lead no tree of their own (spawnFlagDetachInTree), so they are of the sweep's, and no job ends them with the root.
+// thread of its own with the bound that its first kills began passed (killedDeadline), and the test holds it after its listing
+// (testHoldMemberLooked) while the one member starts its successor and ends, and the console host that the system made for that member
+// after it: the round, which looks once at each process it found, finds every one ended, and the job counted a process as it began, so
+// the end is unfinished. The end of an open tree (sweepEnd) has its bound shortened (testShortTreeEnd) and is held between its listings
+// and the open of what they listed (testHoldListedOpen): at the first the root starts another child, and at the listing that finds this
+// one, which follows the root's kill, the child starts one of its own and the bound that the kill began passes. The last round ends that
+// process too, and the end answers that the tree may go on. The root's children and theirs lead no tree of their own
+// (spawnFlagDetachInTree), so they are of the sweep's, and no job ends them with the root.
 // with: runtime/members
 // with: runtime/ends
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
@@ -13,10 +15,13 @@
 //> a job's end past its bound is over with the successor still to end: true
 //> a sweep whose bound has passed is not complete: true
 //> the sweep ended what the root started after the listing: true
+//> the last round of the sweep ended what that child started: true
 
 let memberMode = "member"
 
 let rootMode = "root"
+
+let laterMode = "later"
 
 let memberLine = "member"
 
@@ -28,6 +33,8 @@ let belowLine = "below"
 
 let laterLine = "later"
 
+let latestLine = "latest"
+
 #if os(Windows)
 	// The record that the end's green thread shares with the test: how many members the end left, its cause and the first of them.
 	let trialSurvivedOffset = 0 as Count
@@ -37,6 +44,10 @@ let laterLine = "later"
 	let trialUnendedOffset = 16 as Count
 
 	let trialBytes = 24 as Count
+
+	// How long the test waits for the root's end at a hold of the sweep: at one of the first listing the root has not been killed, and at
+	// any later one it has.
+	let rootEndsWithinMs = 1000 as Count
 
 	// member starts its successor once the test lets it go, and ends.
 	function member(port String) returns ExitCode
@@ -48,11 +59,16 @@ let laterLine = "later"
 	// root starts a child, starts another once the test lets it go, and stays until it is ended.
 	function root(port String) returns ExitCode
 		osProcessClose(selfStarted(awaitVerb, second: port, third: belowLine, flags: spawnFlagDetachInTree))
-		heldByTest(port, line: rootLine)
-		osProcessClose(selfStarted(awaitVerb, second: port, third: laterLine, flags: spawnFlagDetachInTree))
+		return starter(port, line: rootLine, verb: laterMode, childLine: "")
+	end 'root'
+
+	// starter says a line, starts a child of the tree once the test lets it go, and stays until it is ended.
+	function starter(port String, line String, verb String, childLine String) returns ExitCode
+		heldByTest(port, line: line)
+		osProcessClose(selfStarted(verb, second: port, third: childLine, flags: spawnFlagDetachInTree))
 		greenSleep(memberWithinMs * nanosPerMilli)
 		return 0
-	end 'root'
+	end 'starter'
 
 	// programTree is the tree of the program's descendants, the one that an end of them ends.
 	function programTree() returns Count
@@ -109,7 +125,8 @@ let laterLine = "later"
 	function jobEnder(g Count) returns Count
 		let trial = greenArgument(g, index: 0)
 		var found = foundNew(osProcessId(), record: noMember)
-		__Raw.storeWord(trial, offset: trialSurvivedOffset, value: jobMembersEnded(programTree(), tracking: trackOff, terminates: true, foundAddress: __Raw.addressOf(found), refusedAddress: noJobEnd, deadline: monotonicNanos(), greenThread: greenWalk(), causeAddress: __Raw.wrappingAdd(trial, right: trialCauseOffset), unendedAddress: __Raw.wrappingAdd(trial, right: trialUnendedOffset)))
+		var killedBy = monotonicNanos()
+		__Raw.storeWord(trial, offset: trialSurvivedOffset, value: jobMembersEnded(programTree(), tracking: trackOff, terminates: true, foundAddress: __Raw.addressOf(found), refusedAddress: noJobEnd, deadline: monotonicNanos(), killedByAddress: __Raw.addressOf(killedBy), greenThread: greenWalk(), causeAddress: __Raw.wrappingAdd(trial, right: trialCauseOffset), unendedAddress: __Raw.wrappingAdd(trial, right: trialUnendedOffset)))
 		freeUncounted(found)
 		return 0
 	end 'jobEnder'
@@ -146,7 +163,8 @@ let laterLine = "later"
 		return over
 	end 'jobTrial'
 
-	// sweepTrial holds the sweep of the root's tree past its bound while the root starts a child that the first listing did not have.
+	// sweepTrial ends the root's tree while the root starts a child that the first listing did not have, and that child, which the listing
+	// after the root's kill has, one more, with the sweep held there past the bound that the kill began.
 	function sweepTrial(rendezvous Count)
 		osProcessClose(selfStarted(rootMode, second: portOfRendezvous(rendezvous), third: "", flags: spawnFlagDetach))
 		let one = memberMet(rendezvous, step: "the root or its child")
@@ -159,6 +177,14 @@ let laterLine = "later"
 		memberLetGo(rootMember)
 		let later = heldMember(rendezvous, line: laterLine, step: "the child started after the listing")
 		let laterOpen = opened(memberPid(later))
+		// The first listing may hold console hosts that the system made for its processes, each a hold of its own.
+		while osProcessWait(rootOpen, ms: rootEndsWithinMs) != processWaitEnded 'firstListing'
+			letHeldGo()
+			if not awaitHeld(testHoldListedOpen) then panic("the sweep opened nothing after the root's kill")
+		end 'firstListing'
+		memberLetGo(later)
+		let latest = heldMember(rendezvous, line: latestLine, step: "the child of the child started after the listing")
+		let latestOpen = opened(memberPid(latest))
 		greenSleep(shortTreeEndMs * nanosPerMilli)
 		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 		endReturned(ending)
@@ -166,12 +192,14 @@ let laterLine = "later"
 		if answer != processEndTreeSurvived then print("the sweep answered {answer}, where one that is not complete answers {processEndTreeSurvived}\n")
 		print("a sweep whose bound has passed is not complete: {answer == processEndTreeSurvived}\n")
 		print("the sweep ended what the root started after the listing: {osProcessWait(laterOpen, ms: memberEndsWithinMs) == processWaitEnded}\n")
+		print("the last round of the sweep ended what that child started: {osProcessWait(latestOpen, ms: memberEndsWithinMs) == processWaitEnded}\n")
 		_ = descendantsEnded()
 		endDropped(ending)
 		osProcessClose(rootOpen)
 		osProcessClose(laterOpen)
+		osProcessClose(latestOpen)
 		memberLetGo(below)
-		memberLetGo(later)
+		memberLetGo(latest)
 	end 'sweepTrial'
 
 	function trials() returns ExitCode
@@ -185,6 +213,7 @@ let laterLine = "later"
 	function modeRun() returns ExitCode
 		if streq(ownArgument(1), right: memberMode) then return member(ownArgument(2))
 		if streq(ownArgument(1), right: rootMode) then return root(ownArgument(2))
+		if streq(ownArgument(1), right: laterMode) then return starter(ownArgument(2), line: laterLine, verb: awaitVerb, childLine: latestLine)
 		return trials()
 	end 'modeRun'
 #else
