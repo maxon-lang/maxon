@@ -1148,6 +1148,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 | 382c36ce | Four rules close what a value that holds a borrow could still outlive | 321346 | 5934 | 6610 | 6274 | 14187876 | 1299.6 | 1355.4 | eric-pc x64-windows | busy machine | 3801 | 88919 | 9.1 | 2.2 | 1.5 | 14386 | — |
 | 2026-12-22 | 276b489b | A frozen interface value meets the bound of its own interface, and a call nobody wrote is held to its conventions | 321843 | 5537 | 6150 | 6062 | 14214500 | 1304.3 | 1360.1 | eric-pc x64-windows |  | 3800 | 88919 | 0.4 | 1.3 | 0.5 | 13893 | — |
 | 2026-12-22 | 1de3f5a4 | A service's reply is owned by the one who awaits it, whatever the requirement lends | 321846 | 6099 | 6157 | 6373 | 14214500 | 1303.7 | 1361.5 | eric-pc x64-windows |  | 3877 | 88919 | 3.3 | 1.7 | 0.7 | 13947 | — |
+| 2026-12-22 | 2b8d5bc5 | An early error switches passes off only in the modules that reach it (#457) | 321955 | 5503 | 6147 | 6043 | 14218532 | 1306.2 | 1361.5 | eric-pc x64-windows | busy machine | 3847 | 88919 | 0.5 | 4.3 | 0.5 | 13706 | — |
 
 ## Growth with the size of a program
 
@@ -1453,6 +1454,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 | 382c36ce | eric-pc x64-windows | 6 | 74617541 | 10571.9 | 12796 | 1128.6 | 2.023 | 2.12 | 1.87 | — | 55414243 | 2.029 |
 | 2026-12-22 | 276b489b | eric-pc x64-windows | 6 | 74671435 | 10573.5 | 12390 | 1135.0 | 2.023 | 2.02 | 1.84 | — | 55456241 | 2.029 |
 | 2026-12-22 | 1de3f5a4 | eric-pc x64-windows | 6 | 74671435 | 10573.5 | 12375 | 1145.0 | 2.023 | 1.97 | 1.83 | — | 55456241 | 2.029 |
+| 2026-12-22 | 2b8d5bc5 | eric-pc x64-windows | 6 | 74671448 | 10573.6 | 12109 | 1136.9 | 2.023 | 2.08 | 1.85 | — | 55456250 | 2.029 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
