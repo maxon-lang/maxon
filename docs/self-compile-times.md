@@ -1245,6 +1245,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 16:30:48 | b986d821 | A take of a constant beside a lazy argument that reads it copies | 341635 | 5661 | 6483 | 6487 | 15235364 | 1373.0 | 1434.1 | eric-pc x64-windows | C2 +6.2% since 313895cd, Cached +16.4% since 42bc844c, Lint +56.5% since b297a20e | 4127 | 89489 | 0.9 | 1.1 | 2.0 | 23503 | — |
 | 2026-12-22 16:43:51 | f30566d0 | --sanitize reports a read of freed memory at any address in the freed box | 342640 | 5675 | 6491 | 6496 | 15272804 | 1391.8 | 1454.1 | eric-pc x64-windows | C2 +6.1% since 313895cd, Cached +16.9% since 42bc844c, Lint +56.8% since b297a20e | 4156 | 89738 | 0.7 | 2.3 | 2.0 | 23625 | — |
 | 2026-12-22 16:52:19 | 66362547 | An x64 jump table starts on a doubleword of its function | 342645 | 5739 | 6499 | 6474 | 15273060 | 1398.0 | 1458.5 | eric-pc x64-windows | C2 +5.7% since 313895cd, Cached +17.3% since 42bc844c, Lint +56.8% since b297a20e | 4171 | 89738 | 0.7 | 1.3 | 1.0 | 23616 | — |
+| 2026-12-22 16:59:45 | 4b3d7bd3 | The test of the freed-read plants fails on Windows, whose fault outside the program is no panic | 342645 | 5678 | 6556 | 6511 | 15273060 | 1376.9 | 1437.6 | eric-pc x64-windows | C2 +6.3% since 313895cd, Cached +16.9% since 42bc844c, Lint +56.9% since b297a20e | 4157 | 89738 | 1.4 | 0.4 | 1.8 | 23637 | — |
 
 ## Accepted rises
 
@@ -1662,6 +1663,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 16:30:48 | b986d821 | eric-pc x64-windows | 6 | 76693423 | 10811.4 | 12375 | 1158.8 | 2.023 | 2.08 | 1.85 | — | 56600340 | 2.029 |
 | 2026-12-22 16:43:51 | f30566d0 | eric-pc x64-windows | 6 | 76811911 | 10830.2 | 12796 | 1153.9 | 2.023 | 1.72 | 1.77 | — | 56602964 | 2.029 |
 | 2026-12-22 16:52:19 | 66362547 | eric-pc x64-windows | 6 | 76811911 | 10830.2 | 12343 | 1147.8 | 2.023 | 2.02 | 1.83 | — | 56602964 | 2.029 |
+| 2026-12-22 16:59:45 | 4b3d7bd3 | eric-pc x64-windows | 6 | 76811911 | 10830.2 | 12531 | 1147.2 | 2.023 | 2.13 | 1.85 | — | 56602964 | 2.029 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
