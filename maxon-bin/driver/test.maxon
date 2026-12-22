@@ -47,6 +47,10 @@ let deadlineMsPrefix = "// deadline-ms:"
 // for each and outlives its deadline, or one that measures a wake within a few milliseconds.
 let runsAloneDirective = "// runs: alone"
 
+// A program that takes so long to run that it would end the run of the corpus late where the runner reached it in its turn: the
+// runner starts it, and runs its executable, before the others. Its result is printed and counted in its turn.
+let runsLongDirective = "// runs: long"
+
 // A program that runs for long, which a run of the corpus leaves out unless it is given the --manual flag, or the program's own
 // path: the runner names it in the summary, as one it left out. The gate runs none of them (docs/COMPILER.md, "Tests").
 let runsManualDirective = "// runs: manual"
@@ -174,6 +178,8 @@ type Expectation
 	var runsAlone as bool
 	// manual is whether the program says it is run by hand (runsManualDirective).
 	var manual as bool
+	// runsLong is whether the program says the runner starts it before the others (runsLongDirective).
+	var runsLong as bool
 	// frees is the order in which the free log of the program's sanitized build must list its frees (sanitizerFreePrefix), when the program says it.
 	var frees as ast.StringList
 	var checkOnly as bool
@@ -215,7 +221,7 @@ type Expectation
 	var files as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), modelGap: Option.none, modelled: false, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
+		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), modelGap: Option.none, modelled: false, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
 	end 'new'
 end 'Expectation'
 
@@ -431,7 +437,9 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 		expect.runsAlone = true
 	end 'alone' else if line == runsManualDirective 'manual'
 		expect.manual = true
-	end 'manual' else if line.startsWith(unsupportedTargetsPrefix) 'targets'
+	end 'manual' else if line == runsLongDirective 'long'
+		expect.runsLong = true
+	end 'long' else if line.startsWith(unsupportedTargetsPrefix) 'targets'
 		let value = trimSpace(afterPrefix(line, prefix: unsupportedTargetsPrefix))
 		match consumes targetListFault(value) 'fault'
 			some(reason) then expect.refusals.push("{file}: {unsupportedTargetsPrefix} {reason}")

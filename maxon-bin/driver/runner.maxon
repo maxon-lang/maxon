@@ -204,6 +204,14 @@ union PendingRun
 			spec(value) gives value.index
 		end 'pending'
 	end 'index'
+
+	// runsLong is whether the run is of a program that says it runs long (runsLongDirective).
+	function runsLong() returns bool
+		return match self 'pending'
+			corpus(value) gives value.expect.runsLong
+			spec(_) gives false
+		end 'pending'
+	end 'runsLong'
 end 'PendingRun'
 
 typealias PendingRuns = Array with PendingRun
@@ -548,8 +556,13 @@ service Board
 		return Self{results: results, compiles: SharedCompiles.new(), sharing: SharingCounts.new(), next: 0, underWay: 0, running: 0, deferred: project.CountList.create(0), deferredAt: 0, starts: StartQueue.new(), waiting: PendingRuns.create(0), resting: Resting.new(), taken: 0, ended: false, tally: tally, scratch: scratch, code: 0}
 	end 'create'
 
-	// start starts the first tests of the run.
+	// start starts the first tests of the run: those that start before the others (startsFirst), and then as fill does.
 	export function start(mutates self, bench frozen with Bench)
+		for index in 0 upto results.count() 'long'
+			if not startsFirst(bench, index: index) then continue 'long'
+			sayStart(bench, index: index)
+			self.queueCompile(index)
+		end 'long'
 		fill(bench)
 	end 'start'
 
@@ -558,7 +571,7 @@ service Board
 	export function take(mutates self, bench frozen with Bench) returns Work
 		if self.mayRun(bench) 'run'
 			running = offsetBy(running, by: 1)
-			let at = earliestWaiting(waiting)
+			let at = nextWaiting(waiting)
 			let last = try waiting.pop() otherwise panic("test: a run is taken that does not wait")
 			if at < waiting.count() then return Work.run(exchange(waiting.get(at), value: last))
 			return Work.run(last)
@@ -629,7 +642,7 @@ service Board
 				if runsAloneAt(bench, index: index) then deferred.push(index)
 			end 'copy' else if runsAlone(try bench.jobs.get(index) otherwise panic("jobs: index out of range")) 'alone'
 				deferred.push(index)
-			end 'alone' else 'run'
+			end 'alone' else if not startsFirst(bench, index: index) 'run'
 				sayStart(bench, index: index)
 				self.queueCompile(index)
 			end 'run'
@@ -790,14 +803,29 @@ service Board
 	end 'finishRun'
 end 'Board'
 
-// earliestWaiting is the place in waiting of the test that comes first in the run.
-function earliestWaiting(waiting PendingRuns) returns Count
+// startsFirst is whether the run starts the test at index before the others, in the order of the tests: the first copy of a
+// program that says it runs long (runsLongDirective), which the run neither leaves out nor runs alone.
+function startsFirst(bench frozen with Bench, index Count) returns bool
+	let job = try bench.jobs.get(index) otherwise panic("jobs: index out of range")
+	if isLeftOut(job) or runsAlone(job) or copiesOf(bench, index: index).copy > 1 then return false
+	return match job 'job'
+		corpus(value) gives value.expect.runsLong
+		spec(_) gives false
+	end 'job'
+end 'startsFirst'
+
+// nextWaiting is the place in waiting of the run that a lane is given next: of a program that says it runs long before one of
+// any other, and else of the test that comes first in the run.
+function nextWaiting(waiting PendingRuns) returns Count
 	var at = 0 as Count
 	for i in 1 upto waiting.count() 'each'
-		if waiting.get(i).index() < (try waiting.get(at) otherwise panic("waiting: index out of range")).index() then at = i
+		let best = try waiting.get(at) otherwise panic("waiting: index out of range")
+		let each = waiting.get(i)
+		let sooner = each.index() < best.index() if each.runsLong() == best.runsLong() else each.runsLong()
+		if sooner then at = i
 	end 'each'
 	return at
-end 'earliestWaiting'
+end 'nextWaiting'
 
 function takenByCorpus(consumes tally CorpusTally, job Job, result TestResult) returns CorpusTally
 	var held = tally

@@ -1,0 +1,37 @@
+let LongFirstCaseDirName = "cli-corpus-starts-long-programs-first"
+
+let LongFirstTestsDir = "tests"
+
+function quietProgram(more StringArray) returns String
+	var lines = more.clone()
+	lines.append(["function main() returns ExitCode", "\treturn 0", "end 'main'", ""])
+	return harness.sourceText(lines)
+end 'quietProgram'
+
+// filesOfLines are the names of the files that the lines of the output starting with mark end in, in the order of the lines.
+function filesOfLines(output String, mark String) returns String
+	var found = StringArray.create(0)
+	for line in output.split("\n") 'lines'
+		if not line.startsWith(mark) then continue 'lines'
+		let text = line.trim().clone()
+		var named = "?"
+		for file in ["a.maxon", "b.maxon", "c.maxon"] 'files'
+			if text.endsWith(file) then named = file.clone()
+		end 'files'
+		found.push(named)
+	end 'lines'
+	return found.joined(separator: " ")
+end 'filesOfLines'
+
+test 'a run starts the program that says it runs long before the others, and prints its result in its turn'
+	let plain = quietProgram(StringArray.create(0))
+	let files = [harness.TreeFile.make("tests/run/a.maxon", content: plain), harness.TreeFile.make("tests/run/b.maxon", content: plain.clone()), harness.TreeFile.make("tests/run/c.maxon", content: quietProgram(["// runs: long"]))]
+	let home = CorpusHomeCase.staged(LongFirstCaseDirName, files: files)
+	let ran = home.run([CorpusWord, "--target={harness.hostTarget()}", "--verbose", LongFirstTestsDir])
+	home.discard()
+	if not ran.succeeded() then panic("the corpus failed: {ran.stdout}{ran.stderr}")
+	let started = filesOfLines(ran.stdout, mark: "RUN ")
+	let passed = filesOfLines(ran.stdout, mark: "PASS ")
+	if started != "c.maxon a.maxon b.maxon" then panic("the programs started in the order {started}: {ran.stdout}")
+	if passed != "a.maxon b.maxon c.maxon" then panic("the results were printed in the order {passed}: {ran.stdout}")
+end 'a run starts the program that says it runs long before the others, and prints its result in its turn'
