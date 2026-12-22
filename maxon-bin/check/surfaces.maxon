@@ -144,9 +144,8 @@ function refuseMissingMethod(c Checker, p ast.Project, ms ast.ModuleState, call 
 		code = diag.errUnsupportedFeature
 		msg = diag.memberOfNonStruct(name, kind: functionValueWord)
 	end 'function'
-	var refusal = diag.CompileError.atSite(code, message: msg, site: diag.Site.make(c.modID, offset: off))
-	refusal.fix = fix
-	errs.push(refusal)
+	if refusedAsUnnamed(c, p: p, ms: ms, t: content, member: name, isStatic: false, off: off, code: code, errs: errs) then return ast.noType
+	checkFailFixed(c.modID, off: off, code: code, msg: msg, fix: fix, errs: errs)
 	return ast.noType
 end 'refuseMissingMethod'
 
@@ -258,19 +257,15 @@ function refuseStaticOfNamedType(c Checker, p ast.Project, ms ast.ModuleState, c
 	if not callee.isSome() then return false
 	let head = ast.namedObject(ms.tree(), member: callee.unwrap())
 	if not head.isSome() then return false
-	return refuseMissingStatic(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), t: t, spelled: writtenType(c, p: p, ms: ms, obj: head.unwrap()), member: name, called: true, errs: errs)
+	return refuseMissingStatic(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), t: t, spelled: writtenType(c, p: p, ms: ms, obj: head.unwrap()), member: name, errs: errs)
 end 'refuseStaticOfNamedType'
 
 // refuseMissingStatic refuses the static `member` written after the type t at off, in the words that maxon refuses it with
 // (E2073), and says whether it did: the type has none to refuse it with where the library declares it.
-function refuseMissingStatic(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, spelled String, member String, called bool, mutates errs diag.ErrorList) returns bool
+function refuseMissingStatic(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, spelled String, member String, mutates errs diag.ErrorList) returns bool
 	let words = missingStaticWords(p, ms: ms, modIdx: c.modIdx, t: t, spelled: spelled, member: member)
 	if not words.isSome() then return false
-	var refusal = diag.CompileError.atSite(diag.errUnknownStaticMember, message: words.unwrap(), site: diag.Site.make(c.modID, offset: off))
-	if called 'call'
-		// A call may name a function that a library module adds to the type, which the fix of the call writes.
-		refusal.fix = libraryNamingFix(c, p: p, name: member)
-	end 'call'
-	errs.push(refusal)
+	if refusedAsUnnamed(c, p: p, ms: ms, t: t, member: member, isStatic: true, off: off, code: diag.errUnknownStaticMember, errs: errs) then return true
+	checkFail(c.modID, off: off, code: diag.errUnknownStaticMember, msg: words.unwrap(), errs: errs)
 	return true
 end 'refuseMissingStatic'

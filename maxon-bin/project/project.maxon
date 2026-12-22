@@ -36,15 +36,10 @@ export function endsWithMaxon(name String) returns bool
 	return name.sliceBytes(start, endPos: n) == sourceExtension
 end 'endsWithMaxon'
 
-// endsWithMaxtest is whether a file name ends in `.maxtest`, the extension of the files that hold tests.
-export function endsWithMaxtest(name String) returns bool
-	return name.endsWith(".maxtest")
-end 'endsWithMaxtest'
-
 // isSourceFile is whether a file name is Maxon source: a `.maxon` file, or a file of tests, which holds declarations and `test`
 // ones. Every command that walks files for source asks it, so that none leaves the files of tests out.
 export function isSourceFile(name String) returns bool
-	return endsWithMaxon(name) or endsWithMaxtest(name)
+	return endsWithMaxon(name) or ast.endsWithMaxtest(name)
 end 'isSourceFile'
 
 // generatedHeader starts the first line of every Maxon source a generator writes.
@@ -888,7 +883,7 @@ end 'EntryRole'
 function entryRole(entry Entry) returns EntryRole
 	if entry.isDirectory() then return EntryRole.leftOutDirectory if isLeftOutDirectoryName(entry.name) else EntryRole.directory
 	if endsWithMaxon(entry.name) then return EntryRole.source
-	if endsWithMaxtest(entry.name) then return EntryRole.tests
+	if ast.endsWithMaxtest(entry.name) then return EntryRole.tests
 	if entry.name.endsWith(projectFileExtension) then return EntryRole.projectFile
 	if entry.name == ignoreMarkerName then return EntryRole.ignoreMarker
 	return EntryRole.other
@@ -2315,7 +2310,7 @@ export function discoverProjectInto(mutates p ast.Project, rootPath String, test
 		if not discoverDirectory(p, rootPath: rootPath, memory: files, walk: walk, errs: errs) then return Option.none
 		return Option.some(files.clone())
 	end 'dir'
-	if endsWithMaxtest(rootPath) 'tests'
+	if ast.endsWithMaxtest(rootPath) 'tests'
 		let root = match testsRoot 'root'
 			some(decided) gives decided.clone()
 			none panic("project: the file of tests {rootPath} was named with no root of its project")
@@ -2612,7 +2607,7 @@ end 'refuseTestFileProject'
 // file of a project, and of one named by a file of tests or by a program of one file that file alone, the source around it, a support
 // file among it, being read to check it.
 export function mayChangeFile(root String, path String) returns bool
-	if not (endsWithMaxtest(root) or endsWithMaxon(root)) then return true
+	if not (ast.endsWithMaxtest(root) or endsWithMaxon(root)) then return true
 	return samePlace(path, b: root)
 end 'mayChangeFile'
 
@@ -2630,7 +2625,7 @@ end 'manualTestFilesUnder'
 // files, after its source files, which a compile of tests reads, those that are run by hand only when includesManual; it gives
 // how many it added.
 export function addTestFiles(mutates p ast.Project, first Count, under String, files SourceFiles, includesManual bool, mutates errs diag.ErrorList) returns Count
-	if endsWithMaxtest(under) then return addOneTestFile(p, first: first, file: under)
+	if ast.endsWithMaxtest(under) then return addOneTestFile(p, first: first, file: under)
 	var added = 0 as Count
 	var walk = Walk.new()
 	for m in first upto p.moduleCount() 'modules'
@@ -2661,7 +2656,7 @@ end 'addOneTestFile'
 // file of tests holds that file already, and no other. The library's modules get theirs only where the project is the library:
 // a program's tests are its own, and the library's would make a program of no test one that holds tests.
 export function addEveryTestFile(mutates p ast.Project, first Count, files SourceFiles, mutates walk Walk, mutates errs diag.ErrorList)
-	if endsWithMaxtest(p.root) then return
+	if ast.endsWithMaxtest(p.root) then return
 	let ofLibrary = p.moduleAt(ast.modIndex(p.rootModule)).tier.isLibrary
 	for m in first upto p.moduleCount() 'modules'
 		if p.moduleAt(m).tier.isLibrary and not ofLibrary then continue 'modules'
@@ -2751,7 +2746,7 @@ function testFilesOverDisk(dir String, memory SourceFileList, includesManual boo
 		none then return ast.StringList.create(0)
 	end 'listed'
 	for held in memory 'held'
-		let tested = endsWithMaxtest(held.path) and (includesManual or not isManualTestFile(held.path))
+		let tested = ast.endsWithMaxtest(held.path) and (includesManual or not isManualTestFile(held.path))
 		if tested and walk.places.samePlace(parentDir(held.path), b: dir) and not walk.places.holdsPlace(found, path: held.path) then found.push(held.path.clone())
 	end 'held'
 	found.sort()

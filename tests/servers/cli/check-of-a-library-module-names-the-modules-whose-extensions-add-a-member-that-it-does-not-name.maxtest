@@ -1,0 +1,46 @@
+let UnnamedMemberCaseDirName = "cli-check-of-a-library-module-names-the-modules-whose-extensions-add-a-member"
+
+let UnnamedAlphaPath = "stdlib/kinds/alpha/Alpha.maxon"
+
+let UnnamedFacesPath = "stdlib/kinds/alpha/Faces.maxon"
+
+let UnnamedGammaPath = "stdlib/gamma/Gamma.maxon"
+
+let UnnamedFacePath = "stdlib/face/Face.maxon"
+
+let UnnamedCallerPath = "stdlib/beta/Beta.maxon"
+
+let UnnamedAlpha = "export type Tag\n\texport var n as Count\nend 'Tag'\n\nexport extension String\n\texport function shout() returns Count\n\t\treturn byteLength()\n\tend 'shout'\n\n\texport function twice() returns Count\n\t\treturn byteLength()\n\tend 'twice'\n\n\texport static function ofMark() returns String\n\t\treturn \"!\"\n\tend 'ofMark'\nend 'String'\n\nexport extension int\n\texport function doubled() returns Count\n\t\treturn 2\n\tend 'doubled'\nend 'int'\n\nexport extension Array\n\texport function third() returns Count\n\t\treturn 3\n\tend 'third'\nend 'Array'\n"
+
+let UnnamedFaces = "export extension face.Named\n\texport function described() returns Count\n\t\treturn label()\n\tend 'described'\nend 'Named'\n"
+
+let UnnamedGamma = "export type Mark\n\texport var n as Count\nend 'Mark'\n\nexport extension String\n\texport function twice() returns Count\n\t\treturn byteLength()\n\tend 'twice'\nend 'String'\n"
+
+let UnnamedFace = "export interface Named\n\tfunction label() returns Count\nend 'Named'\n\nexport interface Titled extends Named\n\tfunction title() returns Count\nend 'Titled'\n"
+
+let SeveralCall = "export function several(s String) returns Count\n\treturn s.twice()\nend 'several'\n"
+
+// Each function reaches a member that the module does not name in another way: the refusals of them are made in different places.
+let UnnamedCallers = "export type Own implements face.Titled\n\texport var n as Count\n\n\texport function label() returns Count\n\t\treturn n\n\tend 'label'\n\n\texport function title() returns Count\n\t\treturn n\n\tend 'title'\nend 'Own'\n\nexport typealias Counts = Array with Count\n\nexport function several(s String) returns Count\n\treturn s.twice()\nend 'several'\n\nexport function ofNumber(n Count) returns Count\n\treturn n.doubled()\nend 'ofNumber'\n\nexport function ofArray(xs Counts) returns Count\n\treturn xs.third()\nend 'ofArray'\n\nexport function read(s String) returns Count\n\treturn s.shout\nend 'read'\n\nexport function ofValue(x face.Titled) returns Count\n\treturn x.described()\nend 'ofValue'\n\nexport function ofParam(x T) uses T returns Count where T implements face.Titled\n\treturn x.described()\nend 'ofParam'\n\nexport function ofOwn(x Own) returns Count\n\treturn x.described()\nend 'ofOwn'\n\nexport extension String\n\texport function selfStatic() returns String\n\t\treturn Self.ofMark()\n\tend 'selfStatic'\n\n\texport function bare() returns Count\n\t\treturn shout()\n\tend 'bare'\nend 'String'\n"
+
+let UnnamedRule = "a module of the library sees the extensions only of the modules it names, so"
+
+// refusal is the line that refuses, at the place at of the caller, the member written by lacked, which the one module alpha adds.
+function unnamedRefusal(code String, at String, lacked String) returns String
+	return "error {code}: <TREE>/{UnnamedCallerPath}:{at}: {lacked} is an extension's of module 'alpha', which this module does not name: {UnnamedRule} name it by declaring 'function alphaAnchor(anchored alpha.Tag)' in this module"
+end 'unnamedRefusal'
+
+test 'check of a library module names the modules whose extensions add a member that it does not name'
+	let files = [harness.TreeFile.make(UnnamedAlphaPath, content: UnnamedAlpha), harness.TreeFile.make(UnnamedFacesPath, content: UnnamedFaces), harness.TreeFile.make(UnnamedGammaPath, content: UnnamedGamma), harness.TreeFile.make(UnnamedFacePath, content: UnnamedFace), harness.TreeFile.make(UnnamedCallerPath, content: UnnamedCallers), harness.TreeFile.make(HomeTiersRuntimeFile, content: "")]
+	let staged = HomeTiersCase.staged(UnnamedMemberCaseDirName, files: files)
+	let several = "error E2015: <TREE>/{UnnamedCallerPath}:16:11: `String` member 'twice' is an extension's of modules 'gamma' and 'alpha', none of which this module names: {UnnamedRule} name the one whose member is meant, by declaring 'function gammaAnchor(anchored gamma.Mark)' or 'function alphaAnchor(anchored alpha.Tag)' in this module"
+	let refusals = harness.sourceText([several, unnamedRefusal("E2015", at: "20:11", lacked: "`int` member 'doubled'"), unnamedRefusal("E2015", at: "24:12", lacked: "`Array` member 'third'"), unnamedRefusal("E3018", at: "28:11", lacked: "`String` member 'shout'"), unnamedRefusal("E3004", at: "32:11", lacked: "`Titled` member 'described'"), unnamedRefusal("E2015", at: "36:11", lacked: "`T` member 'described'"), unnamedRefusal("E4006", at: "40:11", lacked: "`Own` member 'described'"), unnamedRefusal("E2073", at: "45:15", lacked: "`String` member 'ofMark'"), unnamedRefusal("E3004", at: "49:10", lacked: "`String` member 'shout'"), ""])
+	try staged.expectRun([harness.CheckCommandName, harness.CheckoutStdlibDirName], exitCode: 1, stdout: "", stderr: refusals)
+	// With the anchor of the one whose member is meant, the module checks clean.
+	let anchored = "{SeveralCall}\nfunction gammaAnchor(anchored gamma.Mark)\nend 'gammaAnchor'\n"
+	harness.writeStagedFile(staged.commands.tree.join(FilePath.fromSlash(UnnamedCallerPath)), content: anchored)
+	let clean = staged.run([harness.CheckCommandName, harness.CheckoutStdlibDirName])
+	try Expect.equal(harness.normalizedOutput(clean.stderr, staged: staged.commands.tree), expected: "", message: "`maxon check stdlib` of a module that declares the anchor a refusal named")
+	try Expect.equal(clean.exitCode() as Count, expected: 0, message: "`maxon check stdlib` of a module that declares the anchor a refusal named did not exit 0")
+	staged.discard()
+end 'check of a library module names the modules whose extensions add a member that it does not name'

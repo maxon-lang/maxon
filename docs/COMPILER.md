@@ -975,7 +975,7 @@ declarations written with their module first, the fixes halting at the expected 
 instead of clean; when its first line is `// tier: library`, its files
 are the standard library's instead, each at its path below the library's directory, so that the first directories are modules or group directories of the library
 and the fixes only a library module gets apply (the function `<module>Anchor` that names another module, which a module needs to call a member of that module's extension, is added once,
-to the module's first file, whichever of its files call: `library-anchor-once`). A `.md.fix` file is a spec file, whose tests are fixed as `fix --choices specs` fixes
+to the module's first file that is no file of tests, whichever of its files call: `library-anchor-once`). A `.md.fix` file is a spec file, whose tests are fixed as `fix --choices specs` fixes
 them, on the host's targets alone: one run must make the `.md.fixed` file beside it, and a second run over that must change nothing,
 since fix fixes each test again as its fixes left it until a pass changes nothing.
 
@@ -1263,7 +1263,13 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   name that two modules have is `E3970` where it is written, which lists the whole paths, and only the whole path names one
   of them. The library's modules are named the way they were when the directory was flat, so moving a module into a group
   rewrote no reference: `fix` writes the last name, or the whole path where the last name is ambiguous, and the function that
-  names a module for a call of a method of its extension is `<last name>Anchor`, never dotted. A static member that a module's
+  names a module for a call of a method of its extension is `<last name>Anchor`, never dotted. A use of a member that only the
+  extensions of modules the user does not name add is refused, under the code of a missing member, naming those modules and the
+  function to declare (`check.refusedAsUnnamed`). Where one module alone adds it, `fix` declares the function in a file that the
+  failed compile reads: for a use in a file of tests, in that file, as `<last name>In<file>Anchor`, since a run of one file of
+  tests reads no other and a run of the module reads them all; for any other use, in the module's first file that is no file of
+  tests. Where the module already declares something as `<last name>Anchor`, the whole path names the function
+  (`otherAlphaAnchor`). A static member that a module's
   extension adds to a type it does not declare (`Clock.elapsedNanos`, `Process.namespace`) needs no anchor: another module of
   the library that writes it after the type's name depends on that module as a program does (`resolve.noteLibraryMember`),
   as maxon's library, one program, reaches it, and the scan reaches the module by that `Type.member` (`project.staticWord`). A module's identity is its

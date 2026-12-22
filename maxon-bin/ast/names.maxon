@@ -148,6 +148,79 @@ export type ProjectNames
 	end 'libraryModuleAt'
 end 'ProjectNames'
 
+// ExtendedOwner is a type that an extension may add a member to, by the name the extension writes, with the module that
+// declares it.
+export type ExtendedOwner
+	export var name as String
+	export var declaredIn as diag.ModuleID
+
+	export static function make(consumes name String, declaredIn diag.ModuleID) returns ExtendedOwner
+		return ExtendedOwner{name: name, declaredIn: declaredIn}
+	end 'make'
+end 'ExtendedOwner'
+
+export typealias ExtendedOwners = Array with ExtendedOwner
+
+// unnamedExtensionHosts are the modules of the library, other than from and those it names, whose extensions add to one of the
+// owners a member of the name that another module may write, a static one where isStatic, in the modules' order. It reads what
+// the modules declare as they are parsed (ProjectNames), which every module may, so it holds nothing back: only the message of
+// an error that refuses the build asks it, after which no compile keeps a module.
+export function unnamedExtensionHosts(p Project, ms ModuleState, from diag.ModuleID, owners ExtendedOwners, member String, isStatic bool) returns ModuleIDList
+	var hosts = ModuleIDList.create(0)
+	for host in p.heldNames().extensionHostsOf(member) 'hosts'
+		if host == from or namesModule(p, ms: ms, from: from, named: host) then continue 'hosts'
+		if extendsOneOf(moduleWithId(p, modID: host), owners: owners, member: member, isStatic: isStatic) then hosts.push(host)
+	end 'hosts'
+	return hosts
+end 'unnamedExtensionHosts'
+
+function namesModule(p Project, ms ModuleState, from diag.ModuleID, named diag.ModuleID) returns bool
+	for i in 0 upto namedCount(p, ms: ms, module: from) 'deps'
+		if namedModule(p, ms: ms, module: from, index: i) == named then return true
+	end 'deps'
+	return false
+end 'namesModule'
+
+// extendsOneOf is whether an extension of the module m adds the member to one of the owners.
+function extendsOneOf(m Module, owners ExtendedOwners, member String, isStatic bool) returns bool
+	for decl in m.decls 'decls'
+		let adds = match decl 'd'
+			extensionDecl(xd) gives addsWritable(xd, member: member, isStatic: isStatic) and extendsAmong(m, xd: xd, owners: owners)
+			funcDecl(_) gives false
+			constDecl(_) gives false
+			typeDecl(_) gives false
+			enumDecl(_) gives false
+			unionDecl(_) gives false
+			aliasDecl(_) gives false
+			interfaceDecl(_) gives false
+		end 'd'
+		if adds then return true
+	end 'decls'
+	return false
+end 'extendsOneOf'
+
+// extendsAmong is whether the extension xd of the module m extends one of the owners. The name of a type that m declares means
+// that type there, and no other type of the name.
+function extendsAmong(m Module, xd ExtensionDecl, owners ExtendedOwners) returns bool
+	let target = leafOf(extendedTypeName(m.tree, xd: xd))
+	let own = m.names.has(target)
+	for owner in owners 'owners'
+		if owner.name == target and (not own or owner.declaredIn == m.id) then return true
+	end 'owners'
+	return false
+end 'extendsAmong'
+
+function addsWritable(xd ExtensionDecl, member String, isStatic bool) returns bool
+	for method in xd.methods 'methods'
+		if method.name == member and method.isStatic == isStatic and visibilityOf(method.visibility) != Visibility.unexported then return true
+	end 'methods'
+	if not isStatic then return false
+	for constant in xd.statics 'statics'
+		if constant.name == member and visibilityOf(constant.visibility) != Visibility.unexported then return true
+	end 'statics'
+	return false
+end 'addsWritable'
+
 // fileUnder adds item to the list that lists files under name, once. Every index files its items one module at a time, in the
 // modules' order, so an item filed again is the list's last.
 function fileUnder(mutates lists table.StringMap with (Array with E), name String, consumes item E) uses E where E implements Equatable and Droppable

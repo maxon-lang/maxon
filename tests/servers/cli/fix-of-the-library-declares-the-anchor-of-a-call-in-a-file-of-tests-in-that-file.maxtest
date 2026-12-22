@@ -1,0 +1,45 @@
+let TestsAnchorCaseDirName = "cli-fix-of-the-library-declares-the-anchor-of-a-call-in-a-file-of-tests"
+
+let TestsAnchorFixWord = "fix"
+
+let TestsAnchorSourcePath = "stdlib/beta/One.maxon"
+
+let TestsAnchorFirstPath = "stdlib/beta/a-first.maxtest"
+
+let TestsAnchorSecondPath = "stdlib/beta/Second.maxtest"
+
+let TestsAnchorAlpha = "export type Tag\n\texport var n as Count\nend 'Tag'\n\nexport extension String\n\texport function shout() returns Count\n\t\treturn byteLength()\n\tend 'shout'\nend 'String'\n"
+
+let TestsAnchorSource = "export function one() returns Count\n\treturn 1\nend 'one'\n"
+
+let TestsAnchorFirst = "test 'first'\n\tif \"a\".shout() != one() then panic(\"shout\")\nend 'first'\n"
+
+let TestsAnchorSecond = "test 'second'\n\tif \"b\".shout() != one() then panic(\"shout\")\nend 'second'\n"
+
+// Each file of tests has its own anchor, under a name of its own: a run of one file reads no other, and a run of the module reads both.
+let TestsAnchorFirstFixed = "test 'first'\n\tif \"a\".shout() != one() then panic(\"shout\")\nend 'first'\n\nfunction alphaInAFirstAnchor(anchored alpha.Tag)\nend 'alphaInAFirstAnchor'\n"
+
+let TestsAnchorSecondFixed = "test 'second'\n\tif \"b\".shout() != one() then panic(\"shout\")\nend 'second'\n\nfunction alphaInSecondAnchor(anchored alpha.Tag)\nend 'alphaInSecondAnchor'\n"
+
+let TestsOptionName = "--tests"
+
+function testsAnchorFiles(first String, second String) returns harness.TreeFileArray
+	return [harness.TreeFile.make("stdlib/alpha/Alpha.maxon", content: TestsAnchorAlpha), harness.TreeFile.make(TestsAnchorSourcePath, content: TestsAnchorSource), harness.TreeFile.make(TestsAnchorFirstPath, content: first), harness.TreeFile.make(TestsAnchorSecondPath, content: second), harness.TreeFile.make(HomeTiersRuntimeFile, content: "")]
+end 'testsAnchorFiles'
+
+function testsAnchorRefusal(path String, anchor String) returns String
+	return "error E2015: <TREE>/{path}:2:9: `String` member 'shout' is an extension's of module 'alpha', which this module does not name: a module of the library sees the extensions only of the modules it names, so name it by declaring 'function {anchor}(anchored alpha.Tag)' in this file of tests"
+end 'testsAnchorRefusal'
+
+test 'fix of the library declares the anchor of a call in a file of tests in that file'
+	let staged = HomeTiersCase.staged(TestsAnchorCaseDirName, files: testsAnchorFiles(TestsAnchorFirst, second: TestsAnchorSecond))
+	let refusals = harness.sourceText([testsAnchorRefusal(TestsAnchorSecondPath, anchor: "alphaInSecondAnchor"), testsAnchorRefusal(TestsAnchorFirstPath, anchor: "alphaInAFirstAnchor"), ""])
+	try staged.expectRun([harness.CheckCommandName, TestsOptionName, harness.CheckoutStdlibDirName], exitCode: 1, stdout: "", stderr: refusals)
+	let fixed = staged.run([TestsAnchorFixWord, harness.CheckoutStdlibDirName])
+	let after = testsAnchorFiles(TestsAnchorFirstFixed, second: TestsAnchorSecondFixed)
+	let said = "fixed  <TREE>/{TestsAnchorSecondPath}\nfixed  <TREE>/{TestsAnchorFirstPath}\nfixed 1 programs, by kind of fix: name 1, in at most 1 rounds of fixes\nleft with a diagnostic that has no fix that can be made, or one that is a choice, by the code of the first: none\n"
+	harness.expectRun(fixed, staged: staged.commands.tree, exitCode: 0, stdout: said, stderr: "", tree: after, what: "`maxon fix stdlib` of calls in two files of tests")
+	let clean = staged.run([harness.CheckCommandName, TestsOptionName, harness.CheckoutStdlibDirName])
+	harness.expectRun(clean, staged: staged.commands.tree, exitCode: 0, stdout: "", stderr: "", tree: after, what: "`maxon check --tests stdlib` after the fix")
+	staged.discard()
+end 'fix of the library declares the anchor of a call in a file of tests in that file'

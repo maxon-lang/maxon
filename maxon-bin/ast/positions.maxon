@@ -15,19 +15,42 @@ export function findFileIndex(files FileSpanList, offset diag.U32) returns Count
 	return try after - 1 otherwise panic("positions: no file starts at or before offset {offset}")
 end 'findFileIndex'
 
-// beforeLastNewlineOfFirstFile is where a module's one anchor goes (check.anchorFix): before the last newline of the first
-// file of the module that has text, the first in the order the files lie. It is the same place for every call of the module
-// that needs an anchor, so that the fixes of those calls are one edit, which a round of fixes makes once. It is none when no
-// file of the module has text.
-export function beforeLastNewlineOfFirstFile(p Project, modID diag.ModuleID) returns Option with diag.U32
-	for file in moduleWithId(p, modID: modID).files 'files'
-		if file.endOff > file.start 'text'
-			let before = (file.endOff as Count) - 1
-			return Option.some(before as diag.U32)
-		end 'text'
+// testFileExtension ends the name of a file of tests, which a build does not compile.
+export let testFileExtension = ".maxtest"
+
+// endsWithMaxtest is whether a file name is that of a file of tests.
+export function endsWithMaxtest(name String) returns bool
+	return name.endsWith(testFileExtension)
+end 'endsWithMaxtest'
+
+// firstBuiltFile is the place of the first file of the module, in the order the files lie, that has text and that every
+// compile of the module reads: one that is no file of tests. A module whose text is all of tests has none.
+export function firstBuiltFile(m Module) returns Option with Count
+	for i in 0 upto m.files.count() 'files'
+		let file = m.fileAt(i)
+		if file.endOff > file.start and not endsWithMaxtest(file.path) then return Option.some(i)
 	end 'files'
 	return Option.none
-end 'beforeLastNewlineOfFirstFile'
+end 'firstBuiltFile'
+
+// editAtEndOfFile is the edit that writes text after the last line of the file at the place file of the module, which has
+// text: before the newline that ends it, or, where none does, over its last character, as an insertion at the end of a file
+// lies where the next file of the module starts.
+export function editAtEndOfFile(p Project, modID diag.ModuleID, file Count, consumes text String) returns diag.FixEdit
+	let m = moduleWithId(p, modID: modID)
+	let endOff = m.fileAt(file).endOff
+	var at = try (endOff as Count) - 1 otherwise panic("positions: an edit at the end of a file of no text")
+	if m.tree.text.byteAt(at) == newlineByte then return diag.FixEdit.insert(modID, at: at as diag.U32, text: text)
+	while m.tree.text.byteAt(at) >= firstContinuationByte and m.tree.text.byteAt(at) <= lastContinuationByte 'character'
+		at = try at - 1 otherwise panic("positions: a text that starts inside a character")
+	end 'character'
+	return diag.FixEdit.make(modID, begin: try at as diag.U32 otherwise panic("positions: an offset past the module's text"), until: endOff, text: "{m.tree.text.sliceBytes(at, endPos: endOff as Count)}{text}")
+end 'editAtEndOfFile'
+
+// The bytes of a UTF-8 character after its first.
+let firstContinuationByte = 0x80 as Byte
+
+let lastContinuationByte = 0xBF as Byte
 
 // declaresName is whether the module of the id declares something under the name, in any of its files.
 export function declaresName(p Project, modID diag.ModuleID, name String) returns bool
@@ -287,10 +310,30 @@ let anchorSuffix = "Anchor"
 
 export let anchoredParam = "anchored"
 
-// moduleAnchorName is the name of the anchor (isModuleAnchor) by which a module of the library names the module at path.
-export function moduleAnchorName(path String) returns String
-	return "{leafOf(path)}{anchorSuffix}"
+// moduleAnchorName is the name of an anchor (isModuleAnchor) after words, whose runs of the bytes of a name it joins in camel
+// case: the last name of the module that the anchor names, or more where that name alone does not tell it apart.
+export function moduleAnchorName(words String) returns String
+	var name = ByteArray.create(0)
+	var starts = false
+	for i in 0 upto words.byteLength() 'bytes'
+		var byte = words.byteAt(i)
+		if not isWordByte(byte) 'between'
+			starts = name.count() > 0
+			continue 'bytes'
+		end 'between'
+		if starts and byte >= lowerCaseFirst and byte <= lowerCaseLast then byte = (byte - caseDistance) as Byte
+		name.push(byte)
+		starts = false
+	end 'bytes'
+	return "{String.from(name)}{anchorSuffix}"
 end 'moduleAnchorName'
+
+let lowerCaseFirst = 97 as Byte
+
+let lowerCaseLast = 122 as Byte
+
+// What an upper case ASCII letter lies below its lower case one.
+let caseDistance = 32 as Byte
 
 // isModuleAnchor is whether fd is a module's anchor, which check.anchorFix writes: a function that no code calls, whose one
 // parameter, `anchored`, is of a type of another module of the library, so that the module names that one and sees the members

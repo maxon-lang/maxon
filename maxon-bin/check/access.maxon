@@ -387,12 +387,7 @@ function refusePrimitiveMember(mutates c Checker, p ast.Project, ms ast.ModuleSt
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	var method as ast.FuncID
 	if not methodOf(c, p: p, ms: ms, t: primitive, name: member, node: e, method: method, errs: errs) then return ast.noType
-	if method == ast.noFunc 'absent'
-		if not refuseMissingStatic(c, p: p, ms: ms, off: off, t: primitive, spelled: writtenType(c, p: p, ms: ms, obj: obj), member: member, called: false, errs: errs) 'owned'
-			checkFail(c.modID, off: off, code: diag.errUnknownStaticMember, msg: diag.noStaticMember(nameOfType(p, ms: ms, t: primitive), member: member), errs: errs)
-		end 'owned'
-		return ast.noType
-	end 'absent'
+	if method == ast.noFunc then return refuseAbsentStatic(c, p: p, ms: ms, off: off, t: primitive, obj: obj, member: member, errs: errs)
 	failMethodRead(c, p: p, ms: ms, e: e, obj: obj, method: method, errs: errs)
 	return ast.noType
 end 'refusePrimitiveMember'
@@ -487,12 +482,16 @@ function checkTypeMember(mutates c Checker, p ast.Project, mutates ms ast.Module
 		diag.pushConsequence(errs, code: diag.errUnknownStaticMember, message: diag.noStaticMember(nameOfType(p, ms: ms, t: named), member: member), module: c.modID, offset: off)
 		return ast.noType
 	end 'refused'
-	if refuseMissingStatic(c, p: p, ms: ms, off: off, t: named, spelled: writtenType(c, p: p, ms: ms, obj: obj), member: member, called: false, errs: errs) 'owned'
-		return ast.noType
-	end 'owned'
-	checkFail(c.modID, off: off, code: diag.errUnknownStaticMember, msg: diag.noStaticMember(nameOfType(p, ms: ms, t: named), member: member), errs: errs)
-	return ast.noType
+	return refuseAbsentStatic(c, p: p, ms: ms, off: off, t: named, obj: obj, member: member, errs: errs)
 end 'checkTypeMember'
+
+// refuseAbsentStatic refuses, at off, the static member read after the name obj of the type t, which has none of the name.
+function refuseAbsentStatic(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, obj ast.NodeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
+	if refuseMissingStatic(c, p: p, ms: ms, off: off, t: t, spelled: writtenType(c, p: p, ms: ms, obj: obj), member: member, errs: errs) then return ast.noType
+	if refusedAsUnnamed(c, p: p, ms: ms, t: t, member: member, isStatic: true, off: off, code: diag.errUnknownStaticMember, errs: errs) then return ast.noType
+	checkFail(c.modID, off: off, code: diag.errUnknownStaticMember, msg: diag.noStaticMember(nameOfType(p, ms: ms, t: t), member: member), errs: errs)
+	return ast.noType
+end 'refuseAbsentStatic'
 
 // extensionStaticOf is the static let that an extension seen from the module adds to the type nt under the name member, or none.
 // Two that the module sees are ambiguous, which it refuses at e.
@@ -861,6 +860,7 @@ function failUnknownMember(c Checker, p ast.Project, mutates ms ast.ModuleState,
 	// A slice's view has no buffer and no fields of an array: a fix copies it where maxon's program reads them of its copy.
 	var fix = diag.Fix.none()
 	if copiesView(p, ms: ms, t: t) and ms.tree().kindOf(node) == ast.NodeKind.memberExpr then fix = viewCopyAt(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: node), bound: true)
+	if refusedAsUnnamed(c, p: p, ms: ms, t: t, member: field, isStatic: false, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errUnknownField, errs: errs) then return
 	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errUnknownField, msg: msg, fix: fix, errs: errs)
 end 'failUnknownMember'
 
