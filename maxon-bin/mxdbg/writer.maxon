@@ -190,11 +190,23 @@ export type MxdbgWriter
 		figures.push(figure)
 	end 'addLayoutFigure'
 
-	// addConstantWord adds a constant word; its index is its place, which a local's figure names the first of its words by.
+	// addConstantWord adds a constant word, and gives the offset of its first byte in the constant data, which a local's
+	// figure names it by.
 	export function addConstantWord(mutates self, word MxdbgRecordFigure) returns MxdbgIndex
+		let at = try constWords.count() * MxdbgConstEntrySize otherwise panic("mxdbg: constant words past memory")
 		constWords.push(word)
-		return mxdbgWord(table.predecessor(constWords.count()))
+		return mxdbgWord(at)
 	end 'addConstantWord'
+
+	// addConstantData adds data, a whole number of constant words, after those there are.
+	export function addConstantData(mutates self, data ByteArray)
+		if data.count() mod MxdbgConstEntrySize != 0 then panic("MxdbgWriter: {data.count()} bytes of constant data are no whole number of words")
+		var at = 0 as Count
+		while at < data.count() 'words'
+			_ = self.addConstantWord(mxdbgSignedWord(readDword(data, offset: at)))
+			at = sumOf(at, b: MxdbgConstEntrySize)
+		end 'words'
+	end 'addConstantData'
 
 	export function addGlobal(mutates self, name String, imageOffset MxdbgIndex, slotBytes MxdbgIndex)
 		let globalName = self.intern(name)
@@ -357,7 +369,7 @@ export type MxdbgWriter
 		end 'locals'
 	end 'writeLocals'
 
-	// requireLocalsAndTypes holds each local to its function's code, constant words the file holds, a type and a site the file
+	// requireLocalsAndTypes holds each local to its function's code, constant data the file holds, a type and a site the file
 	// holds, and each element type and field type to a type it holds.
 	function requireLocalsAndTypes()
 		for i in 0 upto funcNames.count() 'functionsLocals'
@@ -367,10 +379,10 @@ export type MxdbgWriter
 				if locals.localStartAt(k) >= locals.localEndAt(k) or locals.localStartAt(k) < (try funcStarts.get(i) otherwise panic("funcStarts: index out of range")) or locals.localEndAt(k) > (try funcEnds.get(i) otherwise panic("funcEnds: index out of range")) 'outside'
 					panic("MxdbgWriter: local {k} holds over code that is empty or outside that of its function, {i}")
 				end 'outside'
-				let firstWord = locals.localValueAt(k)
-				if mxdbgHoldsConstantWords(locals.localKindAt(k), flags: locals.localFlagAt(k)) and (firstWord < 0 or firstWord as Count >= constWords.count()) 'words'
-					panic("MxdbgWriter: local {k} names constant word {firstWord}, past the {constWords.count()} words")
-				end 'words'
+				match consumes mxdbgConstantLocalRefusal(k, kindWord: locals.localKindAt(k), flags: locals.localFlagAt(k), figure: mxdbgFigureWord(locals.localValueAt(k)), words: constWords.count()) 'data'
+					some(reason) then panic("MxdbgWriter: {reason}")
+					none then break
+				end 'data'
 				if locals.localTypeAt(k) as Count >= types.typeNames.count() 'type'
 					panic("MxdbgWriter: local {k} names type {locals.localTypeAt(k)}, past the {types.typeNames.count()} types")
 				end 'type'

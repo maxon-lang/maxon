@@ -481,3 +481,101 @@ test 'split piece harvesting emits distinct word-level pieces and suppresses who
 	end 'check'
 	if not hasPieceRecord(sel, name: "allDead", piece: ir.noPiece, kind: mxdbg.MxdbgLocKind.optimizedOut) then panic("allDead missing whole-local optimizedOut")
 end 'split piece harvesting emits distinct word-level pieces and suppresses whole-local optimized-out when placed'
+
+let removedText = "a literal too long to be held in the two words of its String"
+
+let removedRootMark = 0x1122 as ir.Word
+
+let removedKey = 1 as Count
+
+// removedConstantsFunction is a function whose bindings hold constants no instruction of its blocks makes, as a pass leaves
+// them: text a long literal, whole a datum, tagged the tagged word of removedKey over that datum, and split a piece that
+// holds the datum. spans says whether it keeps what debug info is made of.
+function removedConstantsFunction(mutates p ast.Project, spans bool) returns ir.IrFunction
+	var span as ir.Word
+	var v as ir.Reg
+	var b = paramFunction(p, name: "removed", span: span, param: v)
+	b.f.keepsSpans = spans
+	let literal = b.regOf(ir.IrKind.kindString)
+	let at = b.f.strings.count()
+	b.f.strings.push(removedText)
+	b.f.removedConstants.push(ir.newStr(literal, text: ir.indexOf(at), character: false))
+	let datum = b.regOf(ir.IrKind.kindManaged)
+	let item = b.f.datumIndex(ir.taggedFixture("removed.datum", rootMark: removedRootMark, boxMark: 0 as ir.Word, payloadKey: removedKey, emptyKey: removedKey))
+	b.f.removedConstants.push(ir.newDatum(datum, item: item))
+	let word = b.regOf(ir.IrKind.kindManaged)
+	b.f.removedConstants.push(ir.newTagWord(word, payload: datum, key: removedKey))
+	let text = ir.declaredLocal(b.f, name: "text", slot: ir.noBinding)
+	let whole = ir.declaredLocal(b.f, name: "whole", slot: ir.noBinding)
+	let tagged = ir.declaredLocal(b.f, name: "tagged", slot: ir.noBinding)
+	let split = declaredPiece(b.f, name: "split", piece: 8)
+	ir.holdIn(b.f, binding: text, r: literal, block: 0, offset: 1)
+	ir.holdIn(b.f, binding: whole, r: datum, block: 0, offset: 1)
+	ir.holdIn(b.f, binding: tagged, r: word, block: 0, offset: 1)
+	ir.holdIn(b.f, binding: split, r: datum, block: 0, offset: 1)
+	spannedReturn(b, r: v, span: span)
+	return b.f.clone()
+end 'removedConstantsFunction'
+
+// addressedAt is where in the unit's debugData the one constant address record of a name says its word is.
+function addressedAt(sel Selector, name String) returns Count
+	let records = recordsOf(sel, name: name, kind: mxdbg.MxdbgLocKind.constantAddress)
+	if records.count() != 1 then panic("{name} has {records.count()} constant address records")
+	let record = records.get(0)
+	if not record.inData then panic("{name}'s figure is no offset of the debug data")
+	return try record.value as Count otherwise panic("{name}'s figure is below 0")
+end 'addressedAt'
+
+test 'a removed constant whose word is an address is described by its contents in the debug data'
+	var p = ir.irProject()
+	let f = removedConstantsFunction(p, spans: true)
+	let sel = harvested(p, f: f, symbol: "removed")
+	let data = sel.u.debugData.bytes.clone()
+	let text = addressedAt(sel, name: "text")
+	for (i, byte) in removedText.toByteArray().enumerated() 'bytes'
+		let at = try text + i as Count otherwise panic("a text past memory")
+		if (try data.get(at) otherwise panic("a text past the debug data")) != byte then panic("text's bytes are not at {text}")
+	end 'bytes'
+	if recordsOf(sel, name: "text", kind: mxdbg.MxdbgLocKind.constant).count() != 1 then panic("text's second word has no record")
+	let whole = addressedAt(sel, name: "whole")
+	if target.readLittle(data, at: whole, width: wordBytes) != ir.bitsOfWord(removedRootMark) then panic("whole's box is not at {whole}")
+	if addressedAt(sel, name: "tagged") != whole + removedKey then panic("tagged is not the box of whole with its key")
+	let split = recordsOf(sel, name: "split", kind: mxdbg.MxdbgLocKind.constantAddress)
+	if split.count() != 1 or split.get(0).piece != 8 or split.get(0).value as Count != whole then panic("the piece of split does not hold the box of whole")
+end 'a removed constant whose word is an address is described by its contents in the debug data'
+
+test 'the debug data of constants adds nothing to the data of the unit'
+	var p = ir.irProject()
+	let kept = removedConstantsFunction(p, spans: true)
+	let debugged = unitOf(p, f: kept)
+	var q = ir.irProject()
+	let unkept = removedConstantsFunction(q, spans: false)
+	let plain = unitOf(q, f: unkept)
+	if debugged.debugData.bytes.count() == 0 or plain.debugData.bytes.count() != 0 then panic("the debug data is {debugged.debugData.bytes.count()} bytes with debug info and {plain.debugData.bytes.count()} without")
+	if debugged.data.bytes != plain.data.bytes then panic("the debug info changes the data")
+	if debugged.dataSymbols.count() != plain.dataSymbols.count() then panic("the debug info changes the data's symbols")
+end 'the debug data of constants adds nothing to the data of the unit'
+
+// A kept unit holds no types by their handles, so its locals' types are closed before it is written.
+test 'the debug data of a unit and the locals that name it survive being stored and read'
+	var p = ir.irProject()
+	p.keepsSpans = true
+	let f = removedConstantsFunction(p, spans: true)
+	var u = unitOf(p, f: f)
+	var ms = ast.lendProject(p)
+	closeUnitTypes(p, ms: ms, u: u)
+	ast.giveBack(p, ms: ms)
+	let kept = keptUnit(u, modules: UnitModules.of(p))
+	if kept.debugData.bytes != u.debugData.bytes or kept.debugData.pieces != u.debugData.pieces then panic("the debug data is not the one stored")
+	if u.debugData.pointers.count() == 0 or kept.debugData.pointers.count() != u.debugData.pointers.count() then panic("the debug data keeps {kept.debugData.pointers.count()} of {u.debugData.pointers.count()} pointers")
+	for i in 0 upto u.debugData.pointers.count() 'pointers'
+		let was = u.debugData.pointers.get(i).clone()
+		let now = kept.debugData.pointers.get(i).clone()
+		if now.pos != was.pos or now.target != was.target or now.addend != was.addend then panic("pointer {i} is not the one stored")
+	end 'pointers'
+	for i in 0 upto u.debugLocals.count() 'locals'
+		let was = u.debugLocals.get(i).clone()
+		let now = kept.debugLocals.get(i).clone()
+		if now.kind != was.kind or now.value != was.value or now.inData != was.inData then panic("the record of {was.name} is not the one stored")
+	end 'locals'
+end 'the debug data of a unit and the locals that name it survive being stored and read'

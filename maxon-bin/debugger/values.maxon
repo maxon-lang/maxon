@@ -6,8 +6,9 @@
 // a tagged word that word, its case's key in its low bits and its payload's box the rest. A record
 // held in place among the words of a field or an element is its fields at that place, and a parameter taken by `mutates` or
 // `sets` is found at the address its location holds. A constant local is the value its record or the sidecar's constant words
-// hold, and a folded aggregate its box laid out in the constant words. How each is held is the layout table's (ir.holding); the sidecar's
-// types and local flags carry it here.
+// hold. A local whose word is a constant address has what it names in the sidecar's constant data, and every value is read
+// by recordedBytes, which serves those addresses from there. How each is held is the layout table's (ir.holding); the
+// sidecar's types and local flags carry it here.
 
 let optimizedOutReason = "optimized-out"
 
@@ -94,14 +95,13 @@ type SplitBox
 	end 'reasonAt'
 end 'SplitBox'
 
-// Source is where a value is: words already read (a String's two), a place in the program's memory, the one byte of a
-// packed array's element in it, a place offset bytes into the value the sidecar's constant words from first hold, a place
-// offset bytes into a split aggregate's live field words, or nowhere.
+// Source is where a value is: words already read (a String's two), a place in the program's memory or at a constant
+// address, the one byte of a packed array's element there, a place offset bytes into a split aggregate's live field words,
+// or nowhere.
 union Source
 	words(first Count, second Count)
 	memory(address Count)
 	byte(address Count)
-	folded(first Count, offset Count)
 	split(box SplitBox, offset Count)
 	nowhere
 end 'Source'
@@ -110,7 +110,6 @@ end 'Source'
 function shifted(source Source, by Count) returns Source
 	return match source 'source'
 		memory(address) gives Source.memory(plus(address, by: by))
-		folded(first, offset) gives Source.folded(first, offset: plus(offset, by: by))
 		split(box, offset) gives Source.split(box.clone(), offset: plus(offset, by: by))
 		words(_, _) gives panic("debugger: words already read are no place a field is in")
 		byte(_) gives panic("debugger: a packed element's byte is no place a field is in")
@@ -119,13 +118,13 @@ function shifted(source Source, by Count) returns Source
 end 'shifted'
 
 // Place is where a value is: the source that holds it, or the box of a record or a union, which holds its fields or its case
-// and payload, as a folded aggregate's constant words do.
+// and payload, as a split aggregate's live field words do.
 union Place
 	value(source Source)
 	box(source Source)
 end 'Place'
 
-// ProgramMemory is the memory of the stopped program, which a value is read from.
+// ProgramMemory is the memory of the stopped program.
 interface ProgramMemory
 	function readMemory(address Count, count Count) returns Option with ByteArray
 end 'ProgramMemory'
@@ -148,6 +147,23 @@ extension ProgramMemory
 		end 'read'
 	end 'knownWord'
 end 'ProgramMemory'
+
+// recordedBytes are count bytes at an address as a value is read: a constant address's from the sidecar's constant data,
+// none where they reach past it, and every other address's from the stopped program.
+function recordedBytes(host M, reader mxdbg.MxdbgReader, address Count, count Count) uses M returns Option with ByteArray where M implements ProgramMemory
+	return match consumes mxdbg.mxdbgConstantOffset(address) 'constant'
+		some(offset) gives reader.constantBytes(offset, count: count)
+		none gives host.readMemory(address, count: count)
+	end 'constant'
+end 'recordedBytes'
+
+// recordedWord is the little-endian word at an address (recordedBytes), or none.
+function recordedWord(host M, reader mxdbg.MxdbgReader, address Count) uses M returns Option with Count where M implements ProgramMemory
+	return match consumes recordedBytes(host, reader: reader, address: address, count: wordBytes) 'read'
+		some(bytes) gives Option.some(word(bytes, at: 0, width: wordBytes))
+		none gives Option.none
+	end 'read'
+end 'recordedWord'
 
 // Reading is what a value is read with: the stopped frame's registers and frame pointer, and why a register local has no
 // value where the registers are not there.
@@ -286,7 +302,7 @@ union LocalPlace
 end 'LocalPlace'
 
 // localPlace is where a local of a name is at the offset: its record's word, a String's two words, the place a parameter
-// taken by `mutates` or `sets` holds the address of, a folded aggregate's box, or a split aggregate's live field words.
+// taken by `mutates` or `sets` holds the address of, or a split aggregate's live field words.
 function localPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, name String) uses M returns LocalPlace where M implements ProgramMemory
 	let records = localRecords(reader, scope: scope, name: name)
 	let typeId = records.typeId
@@ -297,7 +313,6 @@ function localPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading 
 		return LocalPlace.missing("", reason: notLiveHereReason.clone())
 	end 'notWhole'
 	let record = records.held.unwrap()
-	if reader.localKind(record) == mxdbg.MxdbgLocKind.foldedAggregate then return LocalPlace.placed(typeId, place: Place.box(Source.folded(reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalLocValue) as Count, offset: 0)))
 	let byRef = (reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagByRef) != 0
 	let stringWords = not byRef and mxdbg.mxdbgTypeKindIsStringWords(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord))
 	var held = [record]
@@ -337,9 +352,9 @@ function recordWord(host M, record Count, reader mxdbg.MxdbgReader, reading Read
 	let value = reader.figureAt(reader.locals, i: record, field: mxdbg.MxdbgLocalLocValue)
 	return match reader.localKind(record) 'kind'
 		register gives registerWord(reading, value: value)
-		stackSlot gives host.readWord(plus(reading.fp, by: displacementWord(value)))
+		stackSlot gives recordedWord(host, reader: reader, address: plus(reading.fp, by: displacementWord(value)))
 		constant gives reader.constantValue(record)
-		foldedAggregate gives panic("debugger: a folded aggregate is the words of its box, which renderLocal renders, and no one word")
+		constantAddress gives Option.some(reader.constantAddress(record))
 		optimizedOut gives panic("debugger: an optimized-out record has no word, and renderLocal reads none")
 	end 'kind'
 end 'recordWord'
@@ -386,9 +401,8 @@ end 'isBoolType'
 function firstWord(host M, reader mxdbg.MxdbgReader, source Source) uses M returns Option with Count where M implements ProgramMemory
 	return match source 'source'
 		words(first, second) gives Option.some(first)
-		memory(address) gives host.readWord(address)
-		byte(address) gives byteWord(host.readMemory(address, count: packedElementBytes))
-		folded(first, offset) gives reader.constantBits(first, offset: offset)
+		memory(address) gives recordedWord(host, reader: reader, address: address)
+		byte(address) gives byteWord(recordedBytes(host, reader: reader, address: address, count: packedElementBytes))
 		split(box, offset) gives box.wordAt(offset)
 		nowhere gives Option.none
 	end 'source'
@@ -400,7 +414,6 @@ function unreadWordReason(source Source) returns String
 		words or
 		memory or
 		byte or
-		folded or
 		nowhere gives readFailedReason.clone()
 	end 'source'
 end 'unreadWordReason'
@@ -411,7 +424,6 @@ function unreadStringReason(source Source) returns String
 		words or
 		memory or
 		byte or
-		folded or
 		nowhere gives readFailedReason.clone()
 	end 'source'
 end 'unreadStringReason'
@@ -476,7 +488,9 @@ function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, n
 	end 'array'
 	if kindWord == mxdbg.MxdbgTypeKindManagedRecord 'record'
 		if raw == 0 then return rendered(tree, name: name, typeName: typeName, kind: kind, display: nullDisplay)
-		return rendered(tree, name: name, typeName: typeName, kind: kind, display: "<record {hexWord(raw)}>")
+		// A constant address is the sidecar's and nowhere in the program.
+		let record = "<record>" if mxdbg.mxdbgConstantOffset(raw).isSome() else "<record {hexWord(raw)}>"
+		return rendered(tree, name: name, typeName: typeName, kind: kind, display: record)
 	end 'record'
 	if kindWord == mxdbg.MxdbgTypeKindFunction 'function'
 		return rendered(tree, name: name, typeName: typeName, kind: kind, display: "<code {hexWord(raw)}>")
@@ -493,14 +507,13 @@ function renderInPlace(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader,
 		words or
 		byte gives missing(tree, name: name, typeName: typeName, kind: kind, reason: layoutNotDescribedReason)
 		memory or
-		folded or
 		split gives renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: source)
 		nowhere gives missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
 	end 'source'
 end 'renderInPlace'
 
-// renderBox is a record or a union from its box, which is at the place box: in the program's memory, the constant words of
-// a folded aggregate, or a split aggregate's live field words.
+// renderBox is a record or a union from its box, which is at the place box: in the program's memory, at a constant address,
+// or a split aggregate's live field words.
 function renderBox(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, box Source) uses M returns Count where M implements ProgramMemory
 	let kindWord = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
 	if kindWord == mxdbg.MxdbgTypeKindStruct or mxdbg.mxdbgTypeKindIsInPlace(kindWord) then return renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: box)
@@ -549,7 +562,7 @@ function stringText(host M, reader mxdbg.MxdbgReader, source Source, most Count)
 	let length = ir.stringLengthOfWord(held.lengthWord)
 	let shown = length if length < most else most
 	if shown == 0 then return Option.some(StringText.make(length, bytes: ByteArray.create(0)))
-	return match consumes host.readMemory(held.bytesAt, count: shown) 'read'
+	return match consumes recordedBytes(host, reader: reader, address: held.bytesAt, count: shown) 'read'
 		some(bytes) gives Option.some(StringText.make(length, bytes: bytes))
 		none gives Option.none
 	end 'read'
@@ -578,7 +591,6 @@ function stringWords(host M, reader mxdbg.MxdbgReader, source Source) uses M ret
 	return match source 'source'
 		words(first, second) gives Option.some(StringWords.make(first, lengthWord: second))
 		memory or
-		folded or
 		split gives stringWordsAt(host, reader: reader, place: source)
 		byte(_) gives panic("debugger: a packed element's byte holds no String")
 		nowhere gives Option.none
@@ -762,7 +774,7 @@ end 'caseWord'
 function renderArray(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, box Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	if box == 0 then return rendered(tree, name: name, typeName: typeName, kind: kind, display: nullDisplay)
-	let read = arrayBuffer(host, box: box)
+	let read = arrayBuffer(host, reader: reader, box: box)
 	if not read.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
 	let element = elementType(reader, typeId: typeId)
 	if not element.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: layoutNotDescribedReason)
@@ -803,9 +815,9 @@ type ArrayBuffer
 	end 'element'
 end 'ArrayBuffer'
 
-function arrayBuffer(host M, box Count) uses M returns Option with ArrayBuffer where M implements ProgramMemory
-	let length = host.readWord(plus(box, by: arrayLengthAt))
-	let data = host.readWord(plus(box, by: arrayDataAt))
+function arrayBuffer(host M, reader mxdbg.MxdbgReader, box Count) uses M returns Option with ArrayBuffer where M implements ProgramMemory
+	let length = recordedWord(host, reader: reader, address: plus(box, by: arrayLengthAt))
+	let data = recordedWord(host, reader: reader, address: plus(box, by: arrayDataAt))
 	if not length.isSome() or not data.isSome() then return Option.none
 	return Option.some(ArrayBuffer.make(length.unwrap(), data: data.unwrap()))
 end 'arrayBuffer'
@@ -1048,7 +1060,6 @@ end 'fieldsAt'
 function inPlaceAt(source Source) returns Option with Source
 	return match source 'source'
 		memory or
-		folded or
 		split gives Option.some(source.clone())
 		words or
 		byte or
@@ -1139,7 +1150,7 @@ end 'elementPlace'
 function elementAt(host M, reader mxdbg.MxdbgReader, typeId Count, source Source, index Count) uses M returns Option with Place where M implements ProgramMemory
 	let box = boxWord(host, reader: reader, source: source)
 	if not box.isSome() then return Option.none
-	let read = arrayBuffer(host, box: box.unwrap())
+	let read = arrayBuffer(host, reader: reader, box: box.unwrap())
 	if not read.isSome() then return Option.none
 	let buffer = read.unwrap()
 	if index >= buffer.shown() then return Option.none

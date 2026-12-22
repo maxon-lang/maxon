@@ -17,16 +17,16 @@
 
 // DebugLocal is a binding over a stretch of a unit's code, from start up to end: its name and its type's place among the unit's
 // debug types (CodeUnit.debugTypeOf), where it is (a location kind of the sidecar and its figure: a register's number, a
-// displacement from the frame pointer, a constant, or the first of the words of CodeUnit.debugConstWords that hold its value,
-// words of them), whether it is the second word of a String, whether it is a parameter the caller's place holds (byRef), and
-// the body that declares it: ir.ownBody for the function's own, or s + 1 for the inline site s of the unit, or of the
-// executable once the link has placed it.
+// displacement from the frame pointer, a constant, or an offset into CodeUnit.debugData, which inData says), whether it is
+// the second word of a String, whether it is a parameter the caller's place holds (byRef), and the body that declares it:
+// ir.ownBody for the function's own, or s + 1 for the inline site s of the unit, or of the executable once the link has
+// placed it.
 export type DebugLocal
 	export var name as String
 	export var ty as Count
 	export var kind as mxdbg.MxdbgLocKind
 	export var value as mxdbg.MxdbgRecordFigure
-	export var words as Count
+	export var inData as bool
 	export var start as Count
 	export var stop as Count
 	export var second as bool
@@ -34,8 +34,8 @@ export type DebugLocal
 	export var body as Count
 	export var piece as Count
 
-	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, words Count, start Count, stop Count, second bool, byRef bool, body Count, piece Count) returns DebugLocal
-		return DebugLocal{name: name, ty: ty, kind: kind, value: value, words: words, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: piece}
+	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, inData bool, start Count, stop Count, second bool, byRef bool, body Count, piece Count) returns DebugLocal
+		return DebugLocal{name: name, ty: ty, kind: kind, value: value, inData: inData, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: piece}
 	end 'make'
 end 'DebugLocal'
 
@@ -49,7 +49,7 @@ function pushLocal(mutates u CodeUnit, f ir.IrFunction, binding Count, ty Count,
 		if second then piece = try piece + wordBytes otherwise panic("backend: a split piece offset past memory")
 		isSecond = false
 	end 'splitPiece'
-	u.debugLocals.push(DebugLocal.make(entry.name.clone(), ty: ty, kind: held.kind, value: held.value, words: held.words, start: start, stop: stop, second: isSecond, byRef: entry.byRef, body: body, piece: piece))
+	u.debugLocals.push(DebugLocal.make(entry.name.clone(), ty: ty, kind: held.kind, value: held.value, inData: held.inData, start: start, stop: stop, second: isSecond, byRef: entry.byRef, body: body, piece: piece))
 end 'pushLocal'
 
 // pushReach adds to u a record of f's binding that names the binding and def: an optimized-out stretch from start up to stop
@@ -57,7 +57,7 @@ end 'pushLocal'
 function pushReach(mutates u CodeUnit, f ir.IrFunction, binding Count, def String, start Count, stop Count)
 	let entry = f.debugAt(binding)
 	let ty = u.debugTypeOf(entry.ty)
-	pushLocal(u, f: f, binding: binding, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, words: 0), start: start, stop: stop, second: false)
+	pushLocal(u, f: f, binding: binding, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false), start: start, stop: stop, second: false)
 	let last = table.predecessor(u.debugLocals.count())
 	let label = "{entry.name}+{entry.piece}#{def}" if entry.piece != ir.noPiece else "{entry.name}#{def}"
 	(try u.debugLocals.get(last) otherwise panic("debugLocals: index out of range")).name = label
@@ -2088,7 +2088,7 @@ type LocalHarvest
 			if f.debug.get(i).kind != ir.DebugKind.debugLocal or f.debug.get(i).piece != ir.noPiece or table.itemAt(placed, at: i) or lay.codeStart >= functionEnd then continue 'optimizedOut'
 			if table.itemAt(namePlaced, at: table.itemAt(baseOf, at: i)) > 0 then continue 'optimizedOut'
 			let ty = u.debugTypeOf(f.debug.get(i).ty)
-			pushLocal(u, f: f, binding: i, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, words: 0), start: lay.codeStart, stop: functionEnd, second: false)
+			pushLocal(u, f: f, binding: i, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false), start: lay.codeStart, stop: functionEnd, second: false)
 		end 'optimizedOut'
 		if reportsReach then self.reportReach(u, f: f, constants: constants, start: lay.codeStart, stop: functionEnd)
 		self.spareConstants = constants
@@ -2112,7 +2112,7 @@ type LocalHarvest
 			for p in 0 upto pendingStart.count() 'pending'
 				let def = table.itemAt(pendingDef, at: p)
 				var label = "all"
-				if def != noValue then label = "{def}c" if constants.foldFor(u, f: f, binding: i, v: def, word: firstWord).isSome() else "{def}"
+				if def != noValue then label = "{def}c" if constants.foldAt(u, f: f, v: def, word: firstWord).isSome() else "{def}"
 				pushReach(u, f: f, binding: i, def: label, start: table.itemAt(pendingStart, at: p), stop: table.itemAt(pendingStop, at: p))
 			end 'pending'
 			self.clearPending()
@@ -2191,7 +2191,7 @@ type LocalHarvest
 		let pending = pendingStart.count()
 		for e in reachStops.rowStart(binding) upto reachStops.rowEnd(binding) 'reach'
 			let def = table.itemAt(reachDefSorted, at: e)
-			if not constants.foldFor(u, f: f, binding: binding, v: def, word: word).isSome() then continue 'reach'
+			if not constants.foldAt(u, f: f, v: def, word: word).isSome() then continue 'reach'
 			self.pendWithinBody(binding, def: def, kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, body: f.debugAt(binding).body, start: table.itemAt(reachStart, at: e), stop: reachStops.entryAt(e))
 		end 'reach'
 		self.notePending(u, f: f, placed: placed, binding: binding, pending: pending)
@@ -2288,13 +2288,13 @@ type LocalHarvest
 			let start = table.itemAt(pendingStart, at: p)
 			let stop = table.itemAt(pendingStop, at: p)
 			let binding = table.itemAt(pendingBinding, at: p)
-			var held = LocalFold.make(try pendingKind.get(p) otherwise panic("pendingKind: index out of range"), value: try (try pendingValue.get(p) otherwise panic("pendingValue: index out of range")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a location past the sidecar's figure"), words: 0)
-			let fold = constants.foldFor(u, f: f, binding: binding, v: table.itemAt(pendingDef, at: p), word: word)
+			var held = LocalFold.make(try pendingKind.get(p) otherwise panic("pendingKind: index out of range"), value: try (try pendingValue.get(p) otherwise panic("pendingValue: index out of range")) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a location past the sidecar's figure"), inData: false)
+			let fold = constants.foldAt(u, f: f, v: table.itemAt(pendingDef, at: p), word: word)
 			if fold.isSome() then held = fold.unwrap()
 			let count = u.debugLocals.count()
 			if count > first 'joins'
 				let last = table.predecessor(count)
-				if table.itemAt(u.debugLocals, at: last).kind == held.kind and table.itemAt(u.debugLocals, at: last).value == held.value and table.itemAt(u.debugLocals, at: last).words == held.words and table.itemAt(u.debugLocals, at: last).stop >= start 'same'
+				if table.itemAt(u.debugLocals, at: last).kind == held.kind and table.itemAt(u.debugLocals, at: last).value == held.value and table.itemAt(u.debugLocals, at: last).inData == held.inData and table.itemAt(u.debugLocals, at: last).stop >= start 'same'
 					if stop > table.itemAt(u.debugLocals, at: last).stop then (try u.debugLocals.get(last) otherwise panic("debugLocals: index out of range")).stop = stop
 					continue 'pending'
 				end 'same'
@@ -2387,7 +2387,7 @@ end 'incomingStackDisp'
 
 // optimizedOutOver adds a record to u that the named word entry, of f, is optimized out from start up to stop.
 function optimizedOutOver(mutates u CodeUnit, f ir.IrFunction, entry MNamed, ty Count, start Count, stop Count)
-	pushLocal(u, f: f, binding: entry.binding, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, words: 0), start: start, stop: stop, second: entry.word == secondWord)
+	pushLocal(u, f: f, binding: entry.binding, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false), start: start, stop: stop, second: entry.word == secondWord)
 end 'optimizedOutOver'
 
 // nameNumbers gives each local of f's debug list the number of its (body, name, piece) key (nameOf) and of its (body, name)
@@ -2552,23 +2552,24 @@ function ascending(counts project.CountList) returns bool
 	return true
 end 'ascending'
 
-// LocalFold is where a record says a local's word is: a location kind, its figure, and how many constant words from the
-// figure on hold it.
+// LocalFold is where a record says a local's word is: a location kind, its figure, and whether the figure is an offset into
+// the unit's debugData, which the link moves.
 type LocalFold
 	var kind as mxdbg.MxdbgLocKind
 	var value as mxdbg.MxdbgRecordFigure
-	var words as Count
+	var inData as bool
 
-	static function make(kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, words Count) returns LocalFold
-		return LocalFold{kind: kind, value: value, words: words}
+	static function make(kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, inData bool) returns LocalFold
+		return LocalFold{kind: kind, value: value, inData: inData}
 	end 'make'
 end 'LocalFold'
 
 typealias LocalFolds = Array with Option with LocalFold
 
 // LocalConstants is, by IR register of f, the instruction that makes it from constants (ir.constantDefinitions), and what
-// each word of such a register holds (foldOf), found the first time a local's definition asks for it: a datum's words go
-// into the unit's pool. The harvest keeps one for all the functions it describes, so its lists keep their room (reset).
+// each word of such a register holds (foldOf), found the first time a local's definition asks for it, which lays what the
+// word names in the unit's debugData. The harvest keeps one for all the functions it describes, so its lists keep their
+// room (reset).
 type LocalConstants
 	var defAt as project.CountList
 	// By register and word, recordWords of them a register.
@@ -2590,15 +2591,6 @@ type LocalConstants
 		ir.resetFlags(found, n: n)
 	end 'reset'
 
-	// foldFor is foldAt of value v for binding: a split piece describes machine words and never takes a foldedAggregate.
-	function foldFor(mutates self, mutates u CodeUnit, f ir.IrFunction, binding Count, v Count, word Count) returns Option with LocalFold
-		if f.debugAt(binding).piece != ir.noPiece and v < defAt.count() 'piece'
-			let k = table.itemAt(defAt, at: v)
-			if k == ir.notConstant or f.constantAt(k).op == ir.Opcode.opDatum then return Option.none
-		end 'piece'
-		return self.foldAt(u, f: f, v: v, word: word)
-	end 'foldFor'
-
 	// foldAt is what the word of value v holds where v is a register made from constants, and none for every other value and
 	// for a word it has none of.
 	function foldAt(mutates self, mutates u CodeUnit, f ir.IrFunction, v Count, word Count) returns Option with LocalFold
@@ -2608,7 +2600,7 @@ type LocalConstants
 		let at = try v * recordWords + word otherwise panic("backend: more registers than a count holds")
 		if not table.itemAt(found, at: at) 'first'
 			table.setItemAt(found, at: at, value: true)
-			try folds.set(at, value: foldOf(u, f: f, x: f.constantAt(k), word: word)) otherwise panic("folds: index out of range")
+			try folds.set(at, value: foldOf(u, f: f, defAt: defAt, x: f.constantAt(k), word: word)) otherwise panic("folds: index out of range")
 		end 'first'
 		return (try folds.get(at) otherwise panic("folds: index out of range")).clone()
 	end 'foldAt'
@@ -2643,7 +2635,7 @@ end 'soleRegisters'
 function pushConstant(mutates u CodeUnit, f ir.IrFunction, mutates constants LocalConstants, binding Count, ty Count, r ir.Reg, start Count, stop Count) returns bool
 	var held = false
 	for word in 0 upto recordWords 'words'
-		let fold = constants.foldFor(u, f: f, binding: binding, v: ir.regIndex(r), word: word)
+		let fold = constants.foldAt(u, f: f, v: ir.regIndex(r), word: word)
 		if not fold.isSome() then continue 'words'
 		pushLocal(u, f: f, binding: binding, ty: ty, held: fold.unwrap(), start: start, stop: stop, second: word == secondWord)
 		held = true
@@ -2652,42 +2644,41 @@ function pushConstant(mutates u CodeUnit, f ir.IrFunction, mutates constants Loc
 end 'pushConstant'
 
 // foldOf is the word of the value that the instruction x of ir.constantDefinitions makes, or none where the value has no
-// such word or the word is an address, which is where the link puts it. A number and a tagged word are one word
-// (constantFold), a String two, the first of which is the address of its bytes unless it holds them or is empty
-// (shownTextBits), and a constant's box is the words of the box where every one is free of addresses (plainBits), as one
-// record.
-function foldOf(mutates u CodeUnit, f ir.IrFunction, x ir.Instr, word Count) returns Option with LocalFold
+// second word. A number is one word (constantFold), and a tagged word over no datum is its key. A String is two, the first
+// of which is the address of its bytes unless it holds them or is empty (shownTextBits). A datum, tagged or not, is the
+// address of its box. What an address names goes into u's debugData (addressFold). defAt finds a tagged word's payload.
+function foldOf(mutates u CodeUnit, f ir.IrFunction, defAt project.CountList, x ir.Instr, word Count) returns Option with LocalFold
 	if x.op == ir.Opcode.opStrNiche then return Option.some(constantFold(u, bits: table.itemAt(stringNicheBits(), at: word)))
 	if x.op == ir.Opcode.opStr 'literal'
 		let text = ir.strText(f, x: x)
 		let both = shownTextBits(text)
 		if both.isSome() then return Option.some(constantFold(u, bits: table.itemAt(both.unwrap(), at: word)))
-		if word != secondWord then return Option.none
-		return Option.some(constantFold(u, bits: ir.bitsOfWord(literalWord(text) as ir.Word)))
+		if word == secondWord then return Option.some(constantFold(u, bits: ir.bitsOfWord(literalWord(text) as ir.Word)))
+		return Option.some(addressFold(u.debugData.textOffset(text)))
 	end 'literal'
 	if word != firstWord then return Option.none
 	if x.op == ir.Opcode.opConst then return Option.some(constantFold(u, bits: ir.bitsOfWord(ir.constValue(x))))
-	if x.op == ir.Opcode.opTagWord then return Option.some(constantFold(u, bits: ir.tagWordKey(x)))
-	let d = try f.datums.get(ir.datumItem(x)) otherwise panic("backend: a Datum of a datum the function does not hold")
-	let root = (try d.boxes.get(d.root) otherwise panic("backend: a datum whose root is past its boxes")).clone()
-	if root.shape != ir.DatumShape.words then return Option.none
-	var bits = project.CountList.create(0)
-	for w in root.first upto try root.first + root.count otherwise panic("backend: a constant past memory") 'words'
-		let plain = plainBits(d, w: w)
-		if not plain.isSome() then return Option.none
-		bits.append(plain.clone().unwrap())
-	end 'words'
-	return Option.some(LocalFold.make(mxdbg.MxdbgLocKind.foldedAggregate, value: addConstantWords(u, bits: bits), words: constantWordsOf(bits)))
+	if x.op == ir.Opcode.opTagWord 'tagged'
+		let key = ir.tagWordKey(x)
+		let payload = f.constantAt(table.itemAt(defAt, at: ir.regIndex(ir.tagWordPayload(x))))
+		if payload.op != ir.Opcode.opDatum then return Option.some(constantFold(u, bits: key))
+		let box = u.debugDatumOffset(f.datumAt(ir.datumItem(payload)))
+		return Option.some(addressFold(try box + key otherwise panic("backend: a constant past memory")))
+	end 'tagged'
+	return Option.some(addressFold(u.debugDatumOffset(f.datumAt(ir.datumItem(x)))))
 end 'foldOf'
 
-// constantFold is a Constant of the word bits: in the record's figure where its signed value fits it, else in two constant words
-// added to u's.
+// constantFold is a Constant of the word bits: in the record's figure where its signed value fits it, else in a word of u's
+// debugData.
 function constantFold(mutates u CodeUnit, bits Count) returns LocalFold
-	if bits <= figureMostBits or bits >= figureLeastBits then return LocalFold.make(mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgHalfFigure(bits, high: false), words: 0)
-	var words = project.CountList.create(0)
-	words.push(bits)
-	return LocalFold.make(mxdbg.MxdbgLocKind.constant, value: addConstantWords(u, bits: words), words: constantWordsOf(words))
+	if bits <= figureMostBits or bits >= figureLeastBits then return LocalFold.make(mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgHalfFigure(bits, high: false), inData: false)
+	return LocalFold.make(mxdbg.MxdbgLocKind.constant, value: figureOf(u.debugData.wordOffset(bits)), inData: true)
 end 'constantFold'
+
+// addressFold is the address of what is at offset of a unit's debugData.
+function addressFold(offset Count) returns LocalFold
+	return LocalFold.make(mxdbg.MxdbgLocKind.constantAddress, value: figureOf(offset), inData: true)
+end 'addressFold'
 
 // figureMostBits and figureLeastBits are the bits of the highest and the lowest word a record's figure holds.
 let figureMostBits = 0x7FFFFFFF as Count
@@ -2706,7 +2697,7 @@ function foldConstantTypes(p ast.Project, ms ast.ModuleState, mutates u CodeUnit
 		let fold = constantFold(u, bits: bits.unwrap())
 		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).kind = fold.kind
 		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).value = fold.value
-		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).words = fold.words
+		(try u.debugLocals.get(k) otherwise panic("debugLocals: index out of range")).inData = fold.inData
 	end 'records'
 end 'foldConstantTypes'
 
@@ -2793,23 +2784,6 @@ function constantBitsOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) ret
 		funcTy gives Option.none
 	end 'kind'
 end 'constantBitsOfType'
-
-// constantWordsPerWord is how many of the sidecar's constant words a word of the machine takes.
-let constantWordsPerWord = 2 as Count
-
-function constantWordsOf(bits project.CountList) returns Count
-	return bits.count() * constantWordsPerWord
-end 'constantWordsOf'
-
-// addConstantWords adds the words, each its low half first, to u's constant words, and gives where they start.
-function addConstantWords(mutates u CodeUnit, bits project.CountList) returns mxdbg.MxdbgRecordFigure
-	let first = try u.debugConstWords.count() as mxdbg.MxdbgRecordFigure otherwise panic("backend: constant words past a figure")
-	for word in bits 'words'
-		u.debugConstWords.push(mxdbg.mxdbgHalfFigure(word, high: false))
-		u.debugConstWords.push(mxdbg.mxdbgHalfFigure(word, high: true))
-	end 'words'
-	return first
-end 'addConstantWords'
 
 // newIndex is where the code of the instruction k of the function before the rewrite starts after it, with the copies the
 // rewrite put before it: a change of place at k is one there, so the stretches on either side of it still meet.

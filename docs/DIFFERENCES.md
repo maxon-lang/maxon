@@ -877,12 +877,12 @@
   read or a write of any length, a window of its scratch region at a time, where maxon's refuses one past 512 bytes. It holds
   a thread it suspends by the thread's id, never by the value of the handle that named it, and `resumeAll` lets every one go.
 - **The debug info sidecar**, which `build`, `run` and `test` write unless `--no-debug-info` (see "Debug info" in COMPILER.md),
-  is maxon's format, version 15. A `--coverage` build fills its coverage points, where a point that no code carries is
+  is maxon's format, version 16. A `--coverage` build fills its coverage points, where a point that no code carries is
   eliminated only while code of its function is live: a function that no code is left of reads as never run, where maxon's
   read it as eliminated. The globals are this runtime's words
   (`g.mainContext`, `g.tlsSlot`, `g.tlsOffset`, `g.processStart`, `g.pinDepth`, `g.exitCode`, `g.exitSet`, those the target
   defines and the link keeps), where maxon's had words this runtime has not (the green threads' list, the hold epoch, the
-  saved frame). A constant word is four bytes of a value's layout, a word two of them, where maxon's held one field's value. A
+  saved frame). A constant word is four bytes of the constant data, a word two of them, where maxon's held one field's value. A
   row is where the span of the code changes (every
   statement's start, and the code of inlined bodies), a line entry where its line differs from the row's before it or it
   starts its function; the layout table adds `ImageTextBytes`, the length of the code the build id hashes, beside maxon's
@@ -894,9 +894,11 @@
   and its records say where it is held, not its lexical scope. Each 40-byte local record carries a piece-offset column
   (`MxdbgLocalPieceOffset`, `MxdbgWholeLocal` for a whole local), so a local whose box or frame area became per-field slots
   carries one word-level piece record per 64-bit word at its byte offset. A local is a constant where its type is
-  a constant type, and a constant or a folded record
-  where the register that gives its value is made from constants alone, a constant past the record's figure in two constant words (the flag
-  `constantWords`, 8, minimaxon's) where maxon's is optimized out.
+  a constant type, and a constant or a constant address
+  where the register that gives its value is made from constants alone: a constant past the record's figure is in two constant
+  words (the flag `constantWords`, 8, minimaxon's), and a value that is an address (of a long String literal, of a constant's
+  box or array, or a tagged word over one) is a `constantAddress` (minimaxon's), whose contents the sidecar holds, where
+  maxon's is optimized out.
 - A compiled program frees each value where its owner dies, as the IR says (see "Drops" in COMPILER.md and "Native freeing" in COMPILER.md), with one
   free and no reference counting; Maxon counts references. A panic and a fault write the stack of every green thread after their line,
   its frames named by address (the spec runner leaves maxon's `Stack trace:` lines out of what it compares). A frozen value, a service's record and a

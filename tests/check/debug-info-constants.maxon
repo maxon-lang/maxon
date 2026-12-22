@@ -1,15 +1,56 @@
-// The program whose constant locals the debug info step reads: limit's one register is a constant that fits a record's figure,
-// big's one is past it, so its value is in the sidecar's constant words, and tile's is a union's box laid out in the
-// executable's data, whose words are all numbers, folded into the constant words. seven and ratio are of constant types,
-// const(7) and a float's, whose value the type is where no register holds them. The calls are recursive, so that none is
-// inlined and each register reaches a call.
+// The program whose constant locals the debug info step reads. limit's one register is a constant that fits a record's
+// figure and big's one is past it, so its value is in the sidecar's constant words. seven and ratio are of constant types,
+// const(7) and a float's, whose value the type is where no register holds them. The others are known addresses, of which the
+// sidecar holds what they name, so that each is shown where no register or slot holds it: a long literal (text, and folded,
+// whose every use the compiler works out), a union's box (tile and label), an array's (list and words), a tagged word over
+// a box (node) and the two words of a String that the executable's data holds (optional). grown is a copy of such a
+// constant that a push changes, so it shows what it holds and not the constant. unread's locals are of data that only code
+// which never runs reads. The calls are recursive, so that none is inlined and each register reaches a call.
 union Shape
 	empty
 	circle(radius Count)
 	square(side Count)
+	named(title String)
 end 'Shape'
 
+export type Point
+	export var x as Count
+	export var y as Count
+
+	export static function make(x Count, y Count) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+end 'Point'
+
+union Node
+	point(value Point)
+	words(values Words)
+	nothing
+end 'Node'
+
+typealias Counts = Array with Count
+
+export typealias Words = Array with String
+
 let unit = Shape.square(2)
+
+let titled = Shape.named("a title long enough that no word of it holds it inline")
+
+let numbers = [11, 22, 33] as Counts
+
+let names = ["first", "a second name that is too long to be held in two words"] as Words
+
+let spot = Node.point(Point.make(5, y: 6))
+
+let maybe = Option.some("an optional string that is much too long to be inline") as Option with String
+
+let unreadTitle = Shape.named("a title that only code which never runs reads")
+
+let unreadNumbers = [44, 55] as Counts
+
+let unreadMaybe = Option.some("an optional text that only code which never runs reads") as Option with String
+
+let loud = false
 
 function sideOf(s Shape, depth Count) returns Count
 	if depth > 0 then return sideOf(s, depth: depth - 1)
@@ -17,13 +58,41 @@ function sideOf(s Shape, depth Count) returns Count
 		empty gives 0
 		circle(r) gives r
 		square(d) gives d
+		named(t) gives t.byteLength()
 	end 's'
 end 'sideOf'
+
+function acrossOf(n Node, depth Count) returns Count
+	if depth > 0 then return acrossOf(n, depth: depth - 1)
+	return match n 'n'
+		point(p) gives p.x
+		words(w) gives w.count()
+		nothing gives 0
+	end 'n'
+end 'acrossOf'
 
 function counted(n Count, depth Count) returns Count
 	if depth > 0 then return counted(n, depth: depth - 1)
 	return n
 end 'counted'
+
+function lengthOf(s String, depth Count) returns Count
+	if depth > 0 then return lengthOf(s, depth: depth - 1)
+	return s.byteLength()
+end 'lengthOf'
+
+function unread() returns Count
+	let shape = unreadTitle
+	let list = unreadNumbers
+	let optional = unreadMaybe
+	print("unread\n")
+	if loud 'loud'
+		print("{list.count()} {sideOf(shape, depth: 1)}\n")
+		if optional.isSome() then print("some\n")
+	end 'loud'
+	print("still unread\n")
+	return 0
+end 'unread'
 
 function main() returns ExitCode
 	let limit = 7 as Count
@@ -31,6 +100,20 @@ function main() returns ExitCode
 	let tile = unit
 	let seven = 7
 	let ratio = 2.5
+	let text = "a string literal that is far too long to be held inline"
+	let folded = "a string literal whose every use the compiler works out"
+	let label = titled
+	let list = numbers
+	let words = names
+	let node = spot
+	let optional = maybe
+	var grown = numbers
+	grown.push(44)
 	print("{counted(limit, depth: 2)} {counted(big, depth: 2)} {sideOf(tile, depth: 2)} {seven} {ratio}\n")
+	print("{lengthOf(text, depth: 2)} {folded.byteLength()} {sideOf(label, depth: 1)} {list.count()} {words.count()} {acrossOf(node, depth: 1)}\n")
+	if optional.isSome() then print("some\n")
+	print("{counted(grown.count(), depth: 1)}\n")
+	print("{unread()}\n")
+	print("end\n")
 	return 0
 end 'main'

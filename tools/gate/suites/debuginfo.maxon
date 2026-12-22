@@ -9,7 +9,8 @@
 // to sessionSteps, and a conversational session (debug, its commands as standard input) is held to conversationLines. The
 // holdings program is built for every target too, its dump held to holdingsExpected, and on a served host a batch session reads
 // back the values that every holder keeps in every way the layout table has. The constants program's dump, on every target, must
-// hold its constant locals, their constant words and the globals (constantsExpected). The programs are the corpus's
+// hold its constant locals, their constant words and the globals (constantsExpected), and on a served host a batch session
+// reads back the constants that are known addresses (constantsSteps). The programs are the corpus's
 // tests/check/debug-info-*.maxon, which the step builds under the names its expectations give them. On a served host the
 // batch sessions of a program that writes to both streams and reads its input are held to their output events, a detached
 // one fed its commands while it runs to writing nothing between a ready line and its next command, and those of
@@ -492,21 +493,36 @@ function localsExpected() returns Expects
 end 'localsExpected'
 
 // constantsExpected is what the dump of the constants program must show: a constant in its record's figure, one past it in two
-// constant words, each of a register's constant or of a constant type's value, a union's box folded into its constant words, the
-// constant words by their field, and the main thread's context among the globals with each record's fields.
+// constant words, each of a register's constant or of a constant type's value, the constants whose words are addresses as
+// constant addresses, marked * where the value is a box, the constant words by their field, and the main thread's context among
+// the globals with each record's fields.
 function constantsExpected() returns Expects
 	var all = Expects.create(0)
 	all.push(wholeLine(["        limit  [0x", ")  constant 7  : Count"]))
 	all.push(wholeLine(["        big  [0x", ")  constant 12345678901 words [", ") = -539222987 2  : Count"]))
-	all.push(wholeLine(["        tile  [0x", ")  folded-aggregate words [", ") = 2 0 2 0  : Shape"]))
 	all.push(wholeLine(["        seven  [0x", ")  constant 7  : const(7)"]))
 	all.push(wholeLine(["        ratio  [0x", ")  constant 4612811918334230528 words [", ") = 0 1074003968  : float"]))
+	all.push(constantAddressLine("tile", marks: " *", typeName: "Shape"))
+	all.push(constantAddressLine("label", marks: " *", typeName: "Shape"))
+	all.push(constantAddressLine("list", marks: " *", typeName: "Array with Count"))
+	all.push(constantAddressLine("words", marks: " *", typeName: "Array with String"))
+	all.push(constantAddressLine("node", marks: "", typeName: "Node"))
+	all.push(constantAddressLine("text", marks: "", typeName: "String"))
+	all.push(constantAddressLine("folded", marks: "", typeName: "String"))
+	all.push(constantAddressLine("optional", marks: "", typeName: "Option with String"))
+	// unread's local is marked with the inline site too where unread is inlined.
+	all.push(Expect.line(parts(["        shape  [0x", ")  constant-address +0x", " *", " : Shape"]), ends: true))
 	all.push(Expect.lineStarts("  constant words ("))
 	all.push(wholeLine(["    [", "] word=-539222987"]))
 	all.push(Expect.lineStarts("  globals ("))
 	all.push(Expect.placedGlobal("g.mainContext"))
 	return all
 end 'constantsExpected'
+
+// constantAddressLine is the line of a local of the name whose word is a constant address.
+function constantAddressLine(name String, marks String, typeName String) returns Expect
+	return wholeLine(["        {name}  [0x", ")  constant-address +0x", "{marks}  : {typeName}"])
+end 'constantAddressLine'
 
 function breakpointEvent(action String, owner String, file String) returns String
 	return "\{\"event\":\"breakpoint\",\"action\":\"{action}\",\"function\":\"export::{owner}\",\"file\":\"{file}\","
@@ -862,6 +878,37 @@ function holdingsSteps(source String) returns SessionSteps
 	return all
 end 'holdingsSteps'
 
+let constantsFile = "constants.maxon"
+
+// constantsSteps drive the constants program: constants as they are where the program reads them, one that was changed among
+// them, the locals of data that only code which never runs reads, and, past the last use of each, those of main.
+function constantsSteps(source String) returns SessionSteps
+	let grownLine = lineOf(source, marker: "print(\"\{counted(grown.count()")
+	let unreadLine = lineOf(source, marker: "print(\"still unread")
+	let endLine = lineOf(source, marker: "print(\"end")
+	var all = SessionSteps.create(0)
+	all.push(breakAt(grownLine, owner: "main", file: constantsFile))
+	all.push(breakAt(unreadLine, owner: "unread", file: constantsFile))
+	all.push(breakAt(endLine, owner: "main", file: constantsFile))
+	all.push(stopAt("run", reason: "breakpoint", owner: "main", line: grownLine, file: constantsFile))
+	all.push(countOf("grown.[3]", display: "44"))
+	all.push(stopAt("continue", reason: "breakpoint", owner: "unread", line: unreadLine, file: constantsFile))
+	all.push(textOf("shape.named", display: quoted("a title that only code which never runs reads", length: 45)))
+	all.push(countOf("list.[1]", display: "55"))
+	all.push(textOf("optional.some", display: quoted("an optional text that only code which never runs reads", length: 54)))
+	all.push(stopAt("continue", reason: "breakpoint", owner: "main", line: endLine, file: constantsFile))
+	all.push(countOf("tile.square", display: "2"))
+	all.push(textOf("text", display: quoted("a string literal that is far too long to be held inline", length: 55)))
+	all.push(textOf("folded", display: quoted("a string literal whose every use the compiler works out", length: 55)))
+	all.push(textOf("label.named", display: quoted("a title long enough that no word of it holds it inline", length: 54)))
+	all.push(countOf("list.[2]", display: "33"))
+	all.push(textOf("words.[1]", display: quoted("a second name that is too long to be held in two words", length: 54)))
+	all.push(countOf("node.point.y", display: "6"))
+	all.push(textOf("optional.some", display: quoted("an optional string that is much too long to be inline", length: 53)))
+	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	return all
+end 'constantsSteps'
+
 let splitFile = "split.maxon"
 
 // splitExpected is what the dump of the split program must show on every target: split pieces for heap boxes promoted by
@@ -1005,6 +1052,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 		if debugServedTargets.contains(suite.host.target) 'session'
 			try debuggerSession(suite, session: hostBuilt(suite, root: root, stem: "locals"), lines: localsLines)
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "holdings"), steps: holdingsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "holdings.maxon"))))
+			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "constants"), steps: constantsSteps(try sys.readText(FilePath.joinedSpelling(root, name: constantsFile))))
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "split"), steps: splitSteps(try sys.readText(FilePath.joinedSpelling(root, name: "split.maxon"))))
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "params"), steps: paramsSteps())
 			try outputSessions(suite, root: root)

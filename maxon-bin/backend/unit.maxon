@@ -12,9 +12,6 @@ typealias StringOffsets = table.StringMap with Count
 
 typealias WordOffsets = table.IntMap with Count
 
-// ConstWords are constant words of the sidecar (mxdbg.MxdbgConstWord), each four bytes of a value no code holds.
-export typealias ConstWords = Array with mxdbg.MxdbgRecordFigure
-
 // vectorAlignment is the boundary a vector constant's piece starts on, which the aligned 16-byte load that reads it needs.
 let vectorAlignment = 16 as Count
 
@@ -564,6 +561,14 @@ export type DataSection
 		return at
 	end 'countedTextOffset'
 
+	// pieceHolding is the piece that holds the byte at offset: its place among the pieces, where it starts and where it stops.
+	function pieceHolding(offset Count) returns (Count, Count, Count)
+		let piece = containing(pieces, offset: offset)
+		let next = table.successor(piece)
+		let stop = bytes.count() if next == pieces.count() else try pieces.get(next) otherwise panic("DataSection.pieces: an index past the end")
+		return (piece, try pieces.get(piece) otherwise panic("DataSection.pieces: a byte before the first piece"), stop)
+	end 'pieceHolding'
+
 	function readOnlyAt(at Count) returns borrowed bool
 		return try readOnly.get(at) otherwise panic("DataSection.readOnly: an index past the end")
 	end 'readOnlyAt'
@@ -619,9 +624,11 @@ export type CodeUnit
 	export var debugTypeRoots as ast.TypeIDList
 	export var debugRootAt as table.IntMap with Count
 	export var debugTypes as UnitDebugTypes
-	// debugConstWords are the constant words of the values of the locals whose kind holds them (mxdbg.mxdbgHoldsConstantWords),
-	// which such a local's value indexes.
-	export var debugConstWords as ConstWords
+	// debugData holds what the figures of the locals that are inData are offsets of: the words no figure holds, and what the
+	// addresses of constants name, laid out as data is. Only the sidecar holds it, so it keeps nothing in the executable.
+	// debugDatumAt is where each datum laid out there has its value, by its symbol.
+	export var debugData as DataSection
+	var debugDatumAt as StringOffsets
 	// originBase and siteBase are where the origins and the inline sites of the function being written start among
 	// lineOrigins and siteCallees; opensRows says that the next row starts the function, at rowStart, so that its prologue is
 	// the code of its first statement. firstRow is the place of that row among lineOffsets.
@@ -643,8 +650,18 @@ export type CodeUnit
 	var typeSymbols as TypeSymbols
 
 	export static function new() returns CodeUnit
-		return CodeUnit{asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), waitNames: WaitNameList.create(0), sections: CodeSectionList.create(0), steps: RoutineSteps.create(0), wasmFunctions: WasmFunctionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineContinues: Array.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugConstWords: ConstWords.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, tableEnd: 0, tableEnds: false, typeNames: table.StringMap.new(), typeSymbols: TypeSymbols.new()}
+		return CodeUnit{asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), waitNames: WaitNameList.create(0), sections: CodeSectionList.create(0), steps: RoutineSteps.create(0), wasmFunctions: WasmFunctionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineContinues: Array.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugData: DataSection.new(), debugDatumAt: StringOffsets.new(), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, tableEnd: 0, tableEnds: false, typeNames: table.StringMap.new(), typeSymbols: TypeSymbols.new()}
 	end 'new'
+
+	// debugDatumOffset is where the value of the datum d is in debugData, where it is laid out once however many functions of
+	// the unit name it.
+	export function debugDatumOffset(mutates self, d ir.Datum) returns Count
+		var knownSlot as Count
+		if debugDatumAt.find(d.symbol, slot: knownSlot) then return debugDatumAt.valueAt(knownSlot)
+		let at = layOutDatum(debugData, d: d)
+		debugDatumAt.insert(d.symbol.clone(), value: at)
+		return at
+	end 'debugDatumOffset'
 
 	// addSites makes the inline sites and the origins of the function to be written next, whose callees' link names are
 	// callees, the unit's.

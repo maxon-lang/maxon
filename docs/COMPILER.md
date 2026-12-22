@@ -3291,19 +3291,25 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   function never reads it, as far as an argument register would. A local that is nowhere is optimized out over the whole function.
   A register made from constants alone is known wherever a definition giving it reaches (`ir.constantDefinitions`): a `Const`,
   but a String register's, which is what a read of an empty slot gives; a `Datum`; a `Str` or a `StrNiche`, the two words of a
-  String; and the `TagWord` of a case with no payload, whose word is its key. Where a definition of a local gives such a
-  register, each word of the local is that constant wherever it has a record, and over the reach of its definitions where it
-  has none and no other local has its name: a `constant`, its value in the record's figure where it fits it and else in two
-  constant words, or a `folded aggregate`, the words of the datum's box, only where every word is free of addresses
-  (`plainBits`). The first word of a String literal whose words do not hold its bytes, and which is not empty, is the address
-  the link gives, which only a register or a slot holds; its second word is a constant all the same. The constant words are the
-  unit's (`CodeUnit.debugConstWords`), which the link copies to the executable's and the locals' figures with them
-  (`keptWords`). A local of a constant type (`const(7)`, a float literal's) is its type's value, by the same rules, wherever it
+  String; and a `TagWord` over a `Datum`, or of a case with no payload, whose word is its key. A function value and a closure
+  are allocated, so they are no constants. Where a definition of a local gives such a register, each word of the local is that
+  constant wherever it has a record, over any register or slot that holds it, and over the reach of its definitions where it
+  has none and no other local has its name. A known value is described by its contents in the sidecar, never by its place in
+  the image: the data of a unit belongs to its live code, and debug info keeps none of it alive. A word that is a number is a
+  `constant`, its value in the record's figure where it fits it and else in two constant words. A word that is an address (of
+  the bytes of a String that does not hold them in its words and is not empty, or of a datum's box, its key added for a tagged
+  word) is a `constantAddress`. The unit lays what such a record names in `CodeUnit.debugData`, as it lays its data, a datum
+  once however many of its functions name it (`debugDatumOffset`), and the figure is the offset there, plus the key. The link
+  copies each piece that a kept local names to the sidecar's constant data (`keptPiece`), writes each address in it as
+  `MxdbgConstantBase` plus the offset of what it names (`pointConstants`), and gives the record the offset in that data.
+  `MxdbgConstantBase` is no canonical address of x64 or arm64, so the debugger tells a constant address from one of the
+  program's: every value it reads goes through `recordedBytes`, which serves a constant address from the sidecar, and none
+  past the end of the constant data. A local of a constant type (`const(7)`, a float literal's) is its type's value, by the same rules, wherever it
   would be optimized out and no other local of its name holds there (`foldConstantTypes`, as its unit closes its types). A
   split-aggregate piece binding (`DebugLocal.piece != ir.noPiece`) emits
   uniform 64-bit word records (a two-word String piece at offset `off` emits its first word at `off` and its second word at
-  `off + 8`, both without the `secondWord` flag), runs constant and datum folding for unplaced pieces so constant-folded fields
-  are captured, and suppresses the whole-local `optimizedOut` record whenever any record of that `(body, name)` is placed. The encoder
+  `off + 8`, both without the `secondWord` flag), describes a piece by its constant where its register is made from constants,
+  placed or not, so constant-folded fields are captured, and suppresses the whole-local `optimizedOut` record whenever any record of that `(body, name)` is placed. The encoder
   notes where each
   instruction's code starts, and where two instructions are written as one (an `ldp` or `stp`, a `lea`, a branch over a
   jump) puts the second where that one ends, so a record that starts or stops between them does so there. The link
@@ -3347,7 +3353,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   words of a record held in place, one byte for a packed byte or small enum). A local is `indirect` when `ir.holding` says a
   variable of its type holds an address, and `byRef` (minimaxon's flag) when it is a parameter taken by `mutates` or `sets`,
   whose location holds the address of the caller's place that holds the value.
-- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`), format version 15: a 160-byte header (the target, the
+- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`), format version 16: a 160-byte header (the target, the
   build id, the root as an absolute path whatever its spelling on the command line, the image base, the compiler), the files (each named by `mxdbg.MxdbgSourcePlaces.recordedName` and read back by its
   `sourcePath`, one pair over `mxdbg.rootDirectory`: a file of a tier of the library by the tier's directory and its path below it,
   `runtime/<file>`, `stdlib/<path>` or `scriptlib/<path>` as maxon names them, read from that tier of the compiler that reads the
@@ -3360,11 +3366,12 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   0 for a call with no place, and the writer holds each to the start of an inline range; `--dump-info` tags them `call-entry`),
   the types and their fields, the locals (40-byte records with `MxdbgLocalPieceOffset`: a register by its number in the target's register file, a slot by its
   displacement from the frame pointer, `indirect` for the address of a box, a constant by its value or, with the flag
-  `constantWords` (8, minimaxon's), by its first constant word, a folded aggregate by its first constant word, and
-  `MxdbgWholeLocal` for a whole local or the 8-byte-aligned byte offset of one 64-bit word of a split aggregate—including a
+  `constantWords` (8, minimaxon's), by the offset of its two constant words, a constant address by its offset in the constant
+  data, a tagged word's key added, and `MxdbgWholeLocal` for a whole local or the 8-byte-aligned byte offset of one 64-bit word of a split aggregate—including a
   split String field's two words at `off` and `off + 8`, with none of `indirect`, `secondWord` or `byRef` set), the inline
-  sites and the disjoint code ranges under each, the constant words (4 bytes each, a value's bytes as its box or its word
-  lays them out, a word's low half first), the coverage points of a `--coverage` build (one 36-byte record each, in the order
+  sites and the disjoint code ranges under each, the constant words (4 bytes each and little-endian: the constant data, which
+  holds each word past its record's figure and what each constant address names, laid out as the executable's data would
+  hold it, with each address in it a constant address), the coverage points of a `--coverage` build (one 36-byte record each, in the order
   of the `.mxcov` counters: the code offset of the first live row that carries its span, or 0 when none does, its file, line
   and column, its branch's line and column, its owner's name, and flags for its kind and for Eliminated; a row of the line
   table whose span is a point's has the `coverage` flag; see "Coverage"), the globals and the layout figures: `ImageTextRva` and `ImageTextBytes`, and the
@@ -3382,8 +3389,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   "Where it differs from Maxon" lists what v1 leaves empty.
 - **`debug --dump-info`** prints the sections as maxon's does: each function with its frame, `  as <display name>` where that is not its link name, and its locals (a register by
   its name, a slot as `[rbp-0x18]` or `[x29+0x20]`, an indirect value marked `*`, a String's second word as such, a
-  constant as `constant 7`, and with the constant words that hold it, `words [first, end) = ...`, one past its figure and a
-  folded aggregate, its window as many words as its type's bytes, and a split piece marked `+<hex>` before any inline-site mark by `localLine`), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the constant words
+  constant as `constant 7`, and with the constant words that hold it, `words [first, end) = ...`, one past its figure, a
+  constant address as `constant-address +0x<offset>`, and a split piece marked `+<hex>` before any inline-site mark by `localLine`), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the constant words
   (`consts`, each `[i] word=<n>`) and the globals (`globals`, each `[i] <name>  imageOffset=0x<hex>  slotBytes=<n>`). A spec test with `<!-- DebugInfo -->` is built with debug info and its sidecar walked as
   maxon's runner walks it: it loads, names some type, and gives the functions windows of locals with no gap or overlap.
 - **`debug --symbolize`** takes code offsets, the `image=0x<offset>` of a sampler that counts from the image's start (macOS's

@@ -11,11 +11,17 @@ function built(mutates w MxdbgWriter) returns ByteArray
 	return w.build(ByteArray.create(0), targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test")
 end 'built'
 
-test 'a global and the constant words round-trip from the writer to the reader'
+// addressWriter is writerOfMain with one local, the constant address of its one constant word, 7.
+function addressWriter() returns MxdbgWriter
 	var w = writerOfMain()
-	let first = w.addConstantWord(7)
+	let at = w.addConstantWord(7)
+	w.addLocal("pair", locKind: MxdbgLocKind.constantAddress, locValue: try at as MxdbgRecordFigure otherwise panic("a figure past 32 bits"), typeId: 0, scopeStart: 0, scopeEnd: 16, flags: MxdbgLocalFlagIndirect, site: MxdbgNoInlineSite)
+	return w
+end 'addressWriter'
+
+test 'a global and the constant words round-trip from the writer to the reader'
+	var w = addressWriter()
 	_ = w.addConstantWord(-1)
-	w.addLocal("pair", locKind: MxdbgLocKind.foldedAggregate, locValue: try first as MxdbgRecordFigure otherwise panic("a figure past 32 bits"), typeId: 0, scopeStart: 0, scopeEnd: 16, flags: 0, site: MxdbgNoInlineSite)
 	w.addGlobal("g.mainContext", imageOffset: 8192, slotBytes: 64)
 	let r = match consumes MxdbgReader.parse(built(w)) 'parsed'
 		read(reader) gives reader
@@ -24,9 +30,10 @@ test 'a global and the constant words round-trip from the writer to the reader'
 	if r.globalCount() != 1 or r.nameOf(r.globals, i: 0) != "g.mainContext" then panic("the global's name")
 	if r.word(r.globals, i: 0, field: MxdbgGlobalImageOffset) != 8192 or r.word(r.globals, i: 0, field: MxdbgGlobalSlotBytes) != 64 then panic("the global's offset and bytes")
 	if r.constantWordCount() != 2 or r.figureAt(r.consts, i: 0, field: MxdbgConstWord) != 7 or r.figureAt(r.consts, i: 1, field: MxdbgConstWord) != -1 then panic("the constant words")
-	if r.localKind(0) != MxdbgLocKind.foldedAggregate or r.figureAt(r.locals, i: 0, field: MxdbgLocalLocValue) != 0 then panic("the folded local")
-	if r.constantBits(0, offset: 0).unwrap() != 0xFFFFFFFF00000007 then panic("the word of the constant words")
-	if r.constantBits(0, offset: 8).isSome() then panic("a word past the constant words")
+	if r.localKind(0) != MxdbgLocKind.constantAddress or r.constantAddress(0) != MxdbgConstantBase then panic("the constant address local")
+	if r.constantWord(0).unwrap() != 0xFFFFFFFF00000007 then panic("the word of the constant words")
+	if r.constantWord(4).isSome() or r.constantWord(8).isSome() then panic("a word past the constant words")
+	if mxdbgConstantOffset(r.constantAddress(0)).unwrap() != 0 or mxdbgConstantOffset(MxdbgConstantBase - 1).isSome() then panic("the constant range")
 end 'a global and the constant words round-trip from the writer to the reader'
 
 test 'a global and the figures of the contract are read by name'
@@ -55,14 +62,39 @@ end 'a global and the figures of the contract are read by name'
 test 'a local whose constant words are past the table is refused'
 	var w = writerOfMain()
 	_ = w.addConstantWord(1)
+	_ = w.addConstantWord(0)
 	w.addLocal("big", locKind: MxdbgLocKind.constant, locValue: 0, typeId: 0, scopeStart: 0, scopeEnd: 16, flags: MxdbgLocalFlagConstantWords, site: MxdbgNoInlineSite)
-	var image = built(w)
-	patchDword(image, offset: MxdbgOffConstCount, value: 0)
-	match consumes MxdbgReader.parse(image) 'parsed'
-		read(_) then panic("a local past the constant table was read")
-		refused(reason) then expectReason(reason, want: "local 0 names a constant word past the constant table")
-	end 'parsed'
+	requirePatchedRefused(w, inLocals: false, at: MxdbgOffConstCount, value: 0, want: "local 0 names a constant word past the constant table")
 end 'a local whose constant words are past the table is refused'
+
+// requirePatchedRefused holds the reader to refusing, for want, the sidecar w builds once the dword at the offset from the
+// start of its local table (inLocals), or of the file, is value.
+function requirePatchedRefused(mutates w MxdbgWriter, inLocals bool, at Count, value MxdbgIndex, want String)
+	var image = built(w)
+	let base = readDword(image, offset: MxdbgOffLocalTableOff) as Count if inLocals else 0 as Count
+	patchDword(image, offset: sumOf(base, b: at), value: value)
+	match consumes MxdbgReader.parse(image) 'parsed'
+		read(_) then panic("a sidecar was read instead of refused with '{want}'")
+		refused(reason) then expectReason(reason, want: want)
+	end 'parsed'
+end 'requirePatchedRefused'
+
+test 'a constant address past the constant data is refused'
+	var w = addressWriter()
+	requirePatchedRefused(w, inLocals: true, at: MxdbgLocalLocValue, value: 4, want: "local 0 names a constant address past the constant table")
+end 'a constant address past the constant data is refused'
+
+test 'a location kind the format does not have is refused, naming the version'
+	for kind in [4, 6] 'kinds'
+		var w = addressWriter()
+		requirePatchedRefused(w, inLocals: true, at: MxdbgLocalLocKind, value: kind as MxdbgIndex, want: "local 0 names location kind {kind}, which version 16 of the format does not have")
+	end 'kinds'
+end 'a location kind the format does not have is refused, naming the version'
+
+test 'a sidecar of another version of the format is refused'
+	var w = addressWriter()
+	requirePatchedRefused(w, inLocals: false, at: MxdbgOffVersion, value: 15, want: "it is version 15 of the format, and this compiler reads version 16")
+end 'a sidecar of another version of the format is refused'
 
 function expectReason(reason String, want String)
 	if reason != want then panic("refused for {reason}, want {want}")
@@ -97,25 +129,22 @@ function requirePieceRefused(field Count, value MxdbgIndex, want String)
 	var w = writerOfMain()
 	_ = w.addConstantWord(1)
 	w.addLocal("split", locKind: MxdbgLocKind.register, locValue: 0, typeId: 0, scopeStart: 0, scopeEnd: 16, flags: 0, site: MxdbgNoInlineSite, pieceOffset: 0)
-	var image = built(w)
-	let localTableOff = readDword(image, offset: MxdbgOffLocalTableOff) as Count
-	patchDword(image, offset: sumOf(localTableOff, b: field), value: value)
-	match consumes MxdbgReader.parse(image) 'parsed'
-		read(_) then panic("invalid split piece local was read instead of refused with '{want}'")
-		refused(reason) then expectReason(reason, want: want)
-	end 'parsed'
+	requirePatchedRefused(w, inLocals: true, at: field, value: value, want: want)
 end 'requirePieceRefused'
+
+// expectPiece holds the validator to refusing, or not (refused), a split piece of the piece offset, the kind and the flags.
+function expectPiece(pieceOffset MxdbgIndex, kind MxdbgLocKind, flags MxdbgIndex, refused bool)
+	if mxdbgPieceLocalRefusal(0, pieceOffset: pieceOffset, kindWord: mxdbgLocKindWord(kind), flags: flags).isSome() != refused then panic("a {mxdbgLocKindName(kind)} piece at {pieceOffset} with flags {flags} is refused: {not refused}, not {refused}")
+end 'expectPiece'
 
 test 'invalid split piece local records are refused by the reader and validator'
 	requirePieceRefused(MxdbgLocalPieceOffset, value: 4, want: "local 0 has piece offset 4, which is not a multiple of 8")
-	requirePieceRefused(MxdbgLocalLocKind, value: mxdbgLocKindWord(MxdbgLocKind.foldedAggregate), want: "local 0 is a folded aggregate with piece offset 0")
 	requirePieceRefused(MxdbgLocalFlags, value: MxdbgLocalFlagIndirect, want: "local 0 has piece offset 0 with flags 1 that a split piece cannot carry")
 	requirePieceRefused(MxdbgLocalFlags, value: MxdbgLocalFlagSecondWord, want: "local 0 has piece offset 0 with flags 2 that a split piece cannot carry")
 	requirePieceRefused(MxdbgLocalFlags, value: MxdbgLocalFlagByRef, want: "local 0 has piece offset 0 with flags 4 that a split piece cannot carry")
-	if not mxdbgPieceLocalRefusal(0, pieceOffset: 4, kindWord: mxdbgLocKindWord(MxdbgLocKind.register), flags: 0).isSome() then panic("unaligned piece accepted")
-	if not mxdbgPieceLocalRefusal(0, pieceOffset: 0, kindWord: mxdbgLocKindWord(MxdbgLocKind.foldedAggregate), flags: 0).isSome() then panic("foldedAggregate piece accepted")
-	if not mxdbgPieceLocalRefusal(0, pieceOffset: 0, kindWord: mxdbgLocKindWord(MxdbgLocKind.register), flags: MxdbgLocalFlagIndirect).isSome() then panic("Indirect piece accepted")
-	if mxdbgPieceLocalRefusal(0, pieceOffset: 16, kindWord: mxdbgLocKindWord(MxdbgLocKind.constant), flags: MxdbgLocalFlagConstantWords).isSome() then panic("valid constantWords piece refused")
+	for (pieceOffset, kind, flags, refused) in [(4, MxdbgLocKind.register, 0, true), (0, MxdbgLocKind.register, MxdbgLocalFlagIndirect, true), (0, MxdbgLocKind.constantAddress, 0, false), (16, MxdbgLocKind.constant, MxdbgLocalFlagConstantWords, false)] 'pieces'
+		expectPiece(pieceOffset as MxdbgIndex, kind: kind, flags: flags as MxdbgIndex, refused: refused)
+	end 'pieces'
 end 'invalid split piece local records are refused by the reader and validator'
 
 test 'a sidecar path names the executable beside it, and an executable path names none'
