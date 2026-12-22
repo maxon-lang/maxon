@@ -3,7 +3,7 @@ function checkCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let t = typeCall(c, p: p, ms: ms, call: e, errs: errs)
 	if t == ast.noType then return ast.noType
 	if not refuseFactoryCall(c, p: p, ms: ms, call: e, errs: errs) then return ast.noType
-	recordCallFailure(c, p: p, ms: ms, call: e)
+	recordCallFailure(c, p: p, ms: ms, call: e, errs: errs)
 	recordTypedCall(c, p: p, ms: ms, call: e)
 	return t
 end 'checkCall'
@@ -72,7 +72,7 @@ function refuseFactoryCall(mutates c Checker, p ast.Project, ms ast.ModuleState,
 end 'refuseFactoryCall'
 
 // recordCallFailure notes that the function a call runs can fail, for the try that catches it.
-function recordCallFailure(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID)
+function recordCallFailure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList)
 	var slot as Count
 	if not c.typing.calls.find(call as Count, slot: slot) then return
 	let failure = callErrorType(p, ms: ms, info: c.typing.calls.valueAt(slot))
@@ -81,7 +81,7 @@ function recordCallFailure(mutates c Checker, p ast.Project, ms ast.ModuleState,
 		recordAccessFailure(c, e: failure, source: call)
 		return
 	end 'access'
-	recordFailure(c, e: failure, source: call)
+	recordFailure(c, p: p, ms: ms, e: failure, source: call, errs: errs)
 end 'recordCallFailure'
 
 // callErrorType is the error that the function a call runs throws, at the type arguments of the call, or none.
@@ -1890,7 +1890,7 @@ function recordOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let intrinsic = call.intrinsic
 	let target = call.fn
 	recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(call))
-	recordCallFailure(c, p: p, ms: ms, call: e)
+	recordCallFailure(c, p: p, ms: ms, call: e, errs: errs)
 	if intrinsic != ast.Intrinsic.intrNone 'builtIn'
 		let mark = errs.count()
 		checkIntrinsicArgs(c, p: p, ms: ms, call: e, target: target, ordered: ordered, errs: errs)
@@ -1974,7 +1974,7 @@ function copyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "an expression with no value cannot be copied", errs: errs)
 		return ast.noType
 	end 'noValue'
-	if holdsPromise(p, ms: ms, t: t) 'promise'
+	if ast.holdsPromise(ms.types, reads: p.types, t: t) 'promise'
 		failAt(c, p: p, ms: ms, node: call, code: diag.errPromiseBorrowed, msg: "a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `{nameOfType(p, ms: ms, t: t)}` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT", errs: errs)
 		return ast.noType
 	end 'promise'

@@ -1666,23 +1666,109 @@ function typeLinkNamesIn(p Project, tt TypeSlot, reads TypeTable, args TypeIDLis
 	return names
 end 'typeLinkNamesIn'
 
-// nominalLinkName is the link name of a declared type, and of an instance of a generic one.
-function nominalLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID, naming TypeNaming) returns String
+// NameForm is how the name of a type joins what the type gives of itself with the names of the types it is made of.
+enum NameForm
+	plain
+	familyParam
+	declared
+	counted
+	tuple
+	function
+end 'NameForm'
+
+// NameShape is the link name of a type taken apart: the text the type gives of itself, the module that declares it where the
+// name spells one, and the types whose names the name is made of, in order. Two types have one link name where their shapes
+// agree and their parts have one link name each, so whatever must tell types apart as the linker does asks this.
+type NameShape
+	var form as NameForm
+	var declaring as Option with diag.ModuleID
+	var text as String
+	var parts as TypeIDList
+
+	static function make(form NameForm, consumes declaring Option with diag.ModuleID, consumes text String, consumes parts TypeIDList) returns Self
+		return Self{form: form, declaring: declaring, text: text, parts: parts}
+	end 'make'
+
+	static function leaf(consumes text String) returns Self
+		return Self.make(NameForm.plain, declaring: Option.none, text: text, parts: TypeIDList.create(0))
+	end 'leaf'
+
+	// identity is what the shape says of itself, but for its parts: the same for two types where their link names differ only
+	// in the names of their parts.
+	function identity() returns String
+		let module = match declaring 'declaring'
+			some(at) gives "{at}"
+			none gives ""
+		end 'declaring'
+		return "{form.name}\n{module}\n{text}"
+	end 'identity'
+end 'NameShape'
+
+// nameShape is the shape of the link name of the type t.
+function nameShape(tt TypeSlot, reads TypeTable, t TypeID) returns NameShape
+	return match typeKind(tt, reads: reads, t: t) 'k'
+		invalid or
+		primBool or
+		primString or
+		primCharacter or
+		primCString or
+		primVoid or
+		primNever or
+		interfaceTy gives NameShape.leaf(typeEntry(tt, reads: reads, t: t).name.clone())
+		typeParam gives typeParamShape(tt, reads: reads, t: t)
+		intRange gives NameShape.leaf(intLinkName(tt, reads: reads, t: t))
+		constInt gives NameShape.leaf("integer constant {typeEntry(tt, reads: reads, t: t).minVal.toString()}")
+		floatRange gives NameShape.leaf(floatLinkName(tt, reads: reads, t: t))
+		constFloat gives NameShape.leaf("float constant {floatLowBits(tt, reads: reads, t: t)}")
+		record or
+		enumTy or
+		unionTy or
+		builtinArray or
+		builtinSlotKey or
+		builtinLogSink or
+		builtinVector128 or
+		builtinVector256 or
+		builtinFrozen or
+		builtinCursor or
+		builtinView or
+		builtinGroups or
+		builtinPromise or
+		builtinReply or
+		builtinService or
+		builtinOwner gives nominalShape(tt, reads: reads, t: t)
+		funcTy gives funcShape(tt, reads: reads, t: t)
+	end 'k'
+end 'nameShape'
+
+// nominalShape is the shape of a declared type, and of an instance of a generic one.
+function nominalShape(tt TypeSlot, reads TypeTable, t TypeID) returns NameShape
 	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
-	if typeEntry(tt, reads: reads, t: origin).isTuple 'tuple'
-		return "({typeLinkNamesIn(p, tt: tt, reads: reads, args: typeEntry(tt, reads: reads, t: t).typeArgs, naming: naming).joined(separator: ", ")})"
-	end 'tuple'
-	if not typeEntry(tt, reads: reads, t: origin).hasDecl 'undeclared'
-		panic("the type {typeEntry(tt, reads: reads, t: origin).name} has no declaration, so no module can be named for its code")
-	end 'undeclared'
-	let declaring = typeEntry(tt, reads: reads, t: origin).decl.module
-	let base = qualifiedLinkName(p, modID: declaring, name: typeEntry(tt, reads: reads, t: origin).name)
-	if typeEntry(tt, reads: reads, t: t).typeArgs.count() == 0 then return base
-	if statesCount(tt, reads: reads, t: t) 'counted'
-		return countedSpelling(base, count: "{statedCount(tt, reads: reads, t: t)}", element: typeNamedIn(p, tt: tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(0), naming: naming))
-	end 'counted'
-	return instanceSpelling(base, args: typeLinkNamesIn(p, tt: tt, reads: reads, args: typeEntry(tt, reads: reads, t: t).typeArgs, naming: naming))
-end 'nominalLinkName'
+	let args = cloneTypeArgs(typeEntry(tt, reads: reads, t: t).typeArgs)
+	if typeEntry(tt, reads: reads, t: origin).isTuple then return NameShape.make(NameForm.tuple, declaring: Option.none, text: "", parts: args)
+	let form = NameForm.counted if statesCount(tt, reads: reads, t: t) else NameForm.declared
+	return NameShape.make(form, declaring: Option.some(declaringModuleIn(tt, reads: reads, t: t)), text: typeEntry(tt, reads: reads, t: origin).name.clone(), parts: args)
+end 'nominalShape'
+
+// typeParamShape is the shape of a type parameter: its name, and for the Self of an extension of a primitive family the
+// family, so that the statics of the extensions of every integer and every float are told apart.
+function typeParamShape(tt TypeSlot, reads TypeTable, t TypeID) returns NameShape
+	let family = typeEntry(tt, reads: reads, t: t).family
+	let name = typeEntry(tt, reads: reads, t: t).name.clone()
+	if family == noType then return NameShape.leaf(name)
+	return NameShape.make(NameForm.familyParam, declaring: Option.none, text: name, parts: TypeIDList from [family])
+end 'typeParamShape'
+
+// funcShape is the shape of a function type: its conventions, and its parameters and its result as its parts.
+function funcShape(tt TypeSlot, reads TypeTable, t TypeID) returns NameShape
+	var conventions = StringList.create(0)
+	var parts = TypeIDList.create(0)
+	for i in 0 upto funcParamCount(tt, reads: reads, t: t) 'params'
+		conventions.push(funcParamConv(tt, reads: reads, t: t, index: i).keyword())
+		parts.push(funcParamType(tt, reads: reads, t: t, index: i))
+	end 'params'
+	parts.push(funcResult(tt, reads: reads, t: t))
+	return NameShape.make(NameForm.function, declaring: Option.none, text: conventions.joined(separator: ","), parts: parts)
+end 'funcShape'
 
 // typeLinkName is the link name of a type. Two integer aliases of one name are told apart by their ranges, which is all the
 // code for an integer type depends on.
@@ -1699,75 +1785,53 @@ export function debugTypeKeyIn(p Project, tt TypeSlot, reads TypeTable, t TypeID
 end 'debugTypeKeyIn'
 
 function typeNamedIn(p Project, tt TypeSlot, reads TypeTable, t TypeID, naming TypeNaming) returns String
-	return match typeKind(tt, reads: reads, t: t) 'k'
-		invalid gives typeEntry(tt, reads: reads, t: t).name.clone()
-		primBool gives typeEntry(tt, reads: reads, t: t).name.clone()
-		primString gives typeEntry(tt, reads: reads, t: t).name.clone()
-		primCharacter gives typeEntry(tt, reads: reads, t: t).name.clone()
-		primCString gives typeEntry(tt, reads: reads, t: t).name.clone()
-		primVoid gives typeEntry(tt, reads: reads, t: t).name.clone()
-		primNever gives typeEntry(tt, reads: reads, t: t).name.clone()
-		typeParam gives typeParamLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		interfaceTy gives interfaceLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		intRange gives intLinkName(tt, reads: reads, t: t)
-		constInt gives "integer constant {typeEntry(tt, reads: reads, t: t).minVal.toString()}"
-		floatRange gives floatLinkName(tt, reads: reads, t: t)
-		constFloat gives "float constant {floatLowBits(tt, reads: reads, t: t)}"
-		record gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		enumTy gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		unionTy gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		builtinArray gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		builtinSlotKey gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		builtinLogSink gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		builtinVector128 gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		builtinVector256 gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		builtinFrozen gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		builtinCursor gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		builtinView gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		builtinGroups gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		builtinPromise gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		builtinReply gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		builtinService gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		builtinOwner gives nominalLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-		funcTy gives funcTypeLinkName(p, tt: tt, reads: reads, t: t, naming: naming)
-	end 'k'
+	let kind = typeKind(tt, reads: reads, t: t)
+	if naming == TypeNaming.debug and kind == TypeKind.interfaceTy then return interfaceDebugKey(p, tt: tt, reads: reads, t: t)
+	let shape = nameShape(tt, reads: reads, t: t)
+	let names = typeLinkNamesIn(p, tt: tt, reads: reads, args: shape.parts, naming: naming)
+	var base = shape.text.clone()
+	if shape.declaring.isSome() 'declared'
+		let origin = originOf(tt, reads: reads, t: t)
+		if not typeEntry(tt, reads: reads, t: origin).hasDecl 'undeclared'
+			panic("the type {typeEntry(tt, reads: reads, t: origin).name} has no declaration, so no module can be named for its code")
+		end 'undeclared'
+		base = qualifiedLinkName(p, modID: shape.declaring.unwrap(), name: shape.text)
+	end 'declared'
+	return match shape.form 'form'
+		plain gives base
+		familyParam gives "{base}{familyLinkMark}{try names.get(0) otherwise panic("a type parameter's family has no name")}"
+		declared gives base if names.count() == 0 else instanceSpelling(base, args: names)
+		counted gives countedSpelling(base, count: "{statedCount(tt, reads: reads, t: t)}", element: try names.get(0) otherwise panic("a fixed array without an element"))
+		tuple gives "({names.joined(separator: ", ")})"
+		function gives funcTypeName(p, tt: tt, reads: reads, t: t, names: names, naming: naming)
+	end 'form'
 end 'typeNamedIn'
-
-// typeParamLinkName is the link name of a type parameter: its name, and for the Self of an extension of a primitive family the
-// family, so that the statics of the extensions of every integer and every float are told apart.
-function typeParamLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID, naming TypeNaming) returns String
-	let family = typeEntry(tt, reads: reads, t: t).family
-	if family == noType then return typeEntry(tt, reads: reads, t: t).name.clone()
-	return "{typeEntry(tt, reads: reads, t: t).name}{familyLinkMark}{typeNamedIn(p, tt: tt, reads: reads, t: family, naming: naming)}"
-end 'typeParamLinkName'
 
 let familyLinkMark = " of "
 
-// interfaceLinkName is the link name of an interface, its name, which a value of any interface is laid out alike under; its debug
-// key adds its module and its type arguments, which the debug info names it by.
-function interfaceLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID, naming TypeNaming) returns String
-	let name = typeEntry(tt, reads: reads, t: t).name.clone()
-	return match naming 'naming'
-		link gives name
-		debug gives instanceSpelling(qualifiedLinkName(p, modID: declaringModuleIn(tt, reads: reads, t: t), name: name), args: typeLinkNamesIn(p, tt: tt, reads: reads, args: typeEntry(tt, reads: reads, t: t).typeArgs, naming: naming))
-	end 'naming'
-end 'interfaceLinkName'
+// interfaceDebugKey is the debug key of an interface, its module, name and type arguments, which the debug info names it by;
+// its link name is its name alone, which a value of any interface is laid out alike under.
+function interfaceDebugKey(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
+	let name = qualifiedLinkName(p, modID: declaringModuleIn(tt, reads: reads, t: t), name: typeEntry(tt, reads: reads, t: t).name)
+	return instanceSpelling(name, args: typeLinkNamesIn(p, tt: tt, reads: reads, args: typeEntry(tt, reads: reads, t: t).typeArgs, naming: TypeNaming.debug))
+end 'interfaceDebugKey'
 
 // brandLinkMark and capturesLinkMark begin what a function type's debug key adds to its link name.
 let brandLinkMark = " brand "
 
 let capturesLinkMark = " mutates captures"
 
-// funcTypeLinkName is the link name of a function type: its conventions, its parameters and its result. Its debug key adds its
-// brand and whether it mutates what it captures, which its code does not depend on and the debug info names it by.
-function funcTypeLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID, naming TypeNaming) returns String
+// funcTypeName is the name of a function type whose parameters' and result's names are names: its conventions, its
+// parameters and its result. Its debug key adds its brand and whether it mutates what it captures, which its code does not
+// depend on and the debug info names it by.
+function funcTypeName(p Project, tt TypeSlot, reads TypeTable, t TypeID, names StringList, naming TypeNaming) returns String
 	var b = ByteArray.create(0)
 	b.append("function(".toByteArray())
 	for i in 0 upto funcParamCount(tt, reads: reads, t: t) 'params'
 		if i > 0 then b.append(", ".toByteArray())
-		b.append("{funcParamConv(tt, reads: reads, t: t, index: i).keyword()} {typeNamedIn(p, tt: tt, reads: reads, t: funcParamType(tt, reads: reads, t: t, index: i), naming: naming)}".toByteArray())
+		b.append("{funcParamConv(tt, reads: reads, t: t, index: i).keyword()} {try names.get(i) otherwise panic("a parameter of a function type has no name")}".toByteArray())
 	end 'params'
-	b.append(") {typeNamedIn(p, tt: tt, reads: reads, t: funcResult(tt, reads: reads, t: t), naming: naming)}".toByteArray())
+	b.append(") {try names.get(funcParamCount(tt, reads: reads, t: t)) otherwise panic("the result of a function type has no name")}".toByteArray())
 	if naming == TypeNaming.debug 'debug'
 		if funcIsBrand(tt, reads: reads, t: t) 'brand'
 			let brand = funcBrandDecl(tt, reads: reads, t: t)
@@ -1776,7 +1840,7 @@ function funcTypeLinkName(p Project, tt TypeSlot, reads TypeTable, t TypeID, nam
 		if funcMutatesCaptures(tt, reads: reads, t: t) then b.append(capturesLinkMark.toByteArray())
 	end 'debug'
 	return String.from(b)
-end 'funcTypeLinkName'
+end 'funcTypeName'
 
 function floatLinkName(tt TypeSlot, reads TypeTable, t TypeID) returns String
 	let spelling = "float({floatLowBits(tt, reads: reads, t: t)} to {floatHighBits(tt, reads: reads, t: t)})"

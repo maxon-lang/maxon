@@ -158,7 +158,9 @@ Lowering emits a drop wherever the ownership rules free a value:
 - an assignment drops the value the variable held, a field or an element that is assigned drops its old value, and a value that is discarded or removed without a new owner is dropped at once;
 - a value that moved is gone from its place, and a drop of an empty place does nothing, so one drop at the end of a scope serves every path to it.
 
-A drop routine is generated for each concrete type: it drops the fields of a record, the payload of the case a union holds and each element of an array, then frees the box, where the value has one of its own. A type that contains itself through an array, an interface value or a generic container (a tree) is a routine that calls itself down the tree. A record that owns nothing needs no routine; a scalar and an enum are never dropped.
+A drop routine is generated for each concrete type: it drops the fields of a record, the payload of the case a union holds and each element of an array, then frees the box, where the value has one of its own. A type that contains itself through an array, an interface value or a generic container (a tree) is a routine that calls itself down the tree. A record's fields are dropped in the order they are declared in, with one exception: in a type that leads back to itself through records, tuples, unions and `frozen` values alone, the last part that does is dropped last, after the box is freed. The routine loops on that part, so a chain of any length is freed without using more stack, and `clone()` copies one the same way. Such a type takes a stack frame for each level along its other parts. A record that owns nothing needs no routine; a scalar and an enum are never dropped.
+
+A drop routine never waits. The drop of a promise cancels its coroutine and queues it, and the code that dropped the value waits for every coroutine queued, and drops what each gave, once the whole value has been dropped ([Cancellation and Dropped Promises](LANGUAGE_REFERENCE.md#cancellation-and-dropped-promises)).
 
 ### Destructors
 

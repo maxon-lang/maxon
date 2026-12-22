@@ -41,7 +41,37 @@ type DapNumbering
 		if column == 0 or columnsFrom1 then return column
 		return column - 1
 	end 'columnOut'
+
+	// columnIn is a column the client sent, as the count before it on its line.
+	function columnIn(column Count) returns Count
+		if not columnsFrom1 or column == 0 then return column
+		return column - 1
+	end 'columnIn'
 end 'DapNumbering'
+
+// SourceTexts are the program's sources read for their columns, by path.
+typealias SourceTexts = table.StringMap with lsp.LineIndex
+
+// protocolColumn is a frame's column, which the debug info counts in bytes from 1, counted from 1 in UTF-16 code units,
+// as the protocol counts; the column as it is where its source cannot be read.
+function protocolColumn(frame debugger.Frame, sources debugger.SourceFiles, mutates texts SourceTexts) returns Count
+	if frame.column == 0 or frame.file == mxdbg.MxdbgNoSourceFile then return frame.column
+	let located = sources.path(frame.file)
+	if not located.isSome() then return frame.column
+	let path = located.unwrap()
+	if not texts.has(path) 'unread'
+		let file = try FilePath.from(path) otherwise return frame.column
+		let text = try File.readText(file) otherwise return frame.column
+		texts.insert(path.clone(), value: lsp.LineIndex.of(text))
+	end 'unread'
+	var slot as Count
+	if not texts.find(path, slot: slot) then panic("dap: a source just read is not held")
+	let line = try frame.line - 1 otherwise panic("dap: a column on no line")
+	let before = frame.column - 1
+	let start = texts.valueAt(slot).lineStart(line)
+	let at = try start + before otherwise panic("dap: a column past memory")
+	return (texts.valueAt(slot).positionOf(at).character as Count) + 1
+end 'protocolColumn'
 
 // dapThreadId is a green thread's id as the client names it: past mainThreadId, which a green thread never is.
 function dapThreadId(green Option with Count) returns Count
@@ -140,8 +170,8 @@ function greenThreadName(row debugger.GreenRow) returns String
 end 'greenThreadName'
 
 // frameObject is a frame of a stack trace under the id the adapter gave it, in the client's numbering.
-function frameObject(id Count, frame debugger.Frame, numbering DapNumbering, sources debugger.SourceFiles) returns String
-	var out = "\{\"id\":{id},\"name\":{Json.quote(frame.functionName)},\"line\":{numbering.lineOut(frame.line)},\"column\":{numbering.columnOut(frame.column)}"
+function frameObject(id Count, frame debugger.Frame, column Count, numbering DapNumbering, sources debugger.SourceFiles) returns String
+	var out = "\{\"id\":{id},\"name\":{Json.quote(frame.functionName)},\"line\":{numbering.lineOut(frame.line)},\"column\":{numbering.columnOut(column)}"
 	if frame.file != mxdbg.MxdbgNoSourceFile then out = "{out},\"source\":{sourceObject(frame.file, sources: sources)}"
 	if frame.inlined then out = "{out},\"presentationHint\":{Json.quote(subtleHint)}"
 	return "{out}\}"
@@ -176,11 +206,15 @@ function evaluateBody(result String, typeName String, reference Count) returns S
 	return "\{\"result\":{Json.quote(result)},\"type\":{Json.quote(typeName)},\"variablesReference\":{reference}\}"
 end 'evaluateBody'
 
-function completionsBody(completions debugger.Completions, numbering DapNumbering) returns String
+// completionsBody is the words that complete the typed line, the bytes each replaces counted in UTF-16 code units.
+function completionsBody(completions debugger.Completions, typed lsp.LineIndex, numbering DapNumbering) returns String
 	var targets = StringArray.create(0)
 	for c in completions 'completions'
-		let start = c.start if not numbering.columnsFrom1 else try c.start + 1 otherwise panic("dap: a column past the counts")
-		targets.push("\{\"label\":{Json.quote(c.text)},\"start\":{start},\"length\":{c.length}\}")
+		let first = typed.positionOf(c.start).character as Count
+		let past = typed.positionOf(try c.start + c.length otherwise panic("dap: a completion past memory")).character as Count
+		let length = try past - first otherwise panic("dap: a completion that ends before it starts")
+		let start = first if not numbering.columnsFrom1 else first + 1
+		targets.push("\{\"label\":{Json.quote(c.text)},\"start\":{start},\"length\":{length}\}")
 	end 'completions'
 	return "\{\"targets\":[{targets.joined(separator: ",")}]\}"
 end 'completionsBody'

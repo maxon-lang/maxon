@@ -1,0 +1,44 @@
+let DeepValueCaseDirName = "cli-debug-print-cuts-a-deep-value"
+
+let DeepValueProgramSource = "typealias Small = int(0 to 1000000)\n\ntypealias SmallNode = Node with Small\n\ntypealias Rest = Link with SmallNode\n\nunion Link uses T\n\tstop\n\tmore(next T)\nend 'Link'\n\ntype Node uses T\n\texport var label as T\n\texport var rest as Rest\n\n\tstatic function make(consumes label T, consumes rest Rest) returns Self\n\t\treturn Self\{label: label, rest: rest\}\n\tend 'make'\nend 'Node'\n\nfunction main() returns ExitCode\n\tvar head = SmallNode.make(0, rest: Rest.stop)\n\tfor i in 1 upto 100000 'links'\n\t\thead = SmallNode.make(i, rest: Rest.more(head))\n\tend 'links'\n\tprint(\"built\\n\")\n\tprint(\"\{head.label\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let DeepValueStopLine = "print(\"built"
+
+let DeepValueLabel = 99999 as Count
+
+// DeepValueRecords is the records a print opens: each is two values below the one before it, a record and its union, so the
+// one after them is at the depth limit.
+let DeepValueRecords = 4 as Count
+
+let DeepValueCutPath = "head.rest.more.rest.more.rest.more.rest.more"
+
+let DeepValueEventStart = "\{\"event\":\"value\""
+
+// deepNode is a Node as a print shows it under the name: its label, opened of it and of the records it leads to, and the
+// record after them cut.
+function deepNode(name String, label Count, opened Count) returns String
+	let start = "\{\"name\":\"{name}\",\"type\":\"Node with Small\",\"kind\":\"Struct\""
+	if opened == 0 then return "{start},\"display\":\"\",\"unavailable\":\"too-deep\"\}"
+	let next = deepNode("more", label: try label - 1 otherwise panic("a label below the chain"), opened: opened - 1)
+	return "{start},\"display\":\"\{…\}\",\"children\":[\{\"name\":\"label\",\"type\":\"Small\",\"kind\":\"IntRanged\",\"display\":\"{label}\"\},\{\"name\":\"rest\",\"type\":\"Link with (Node with Small)\",\"kind\":\"Union\",\"display\":\"more\",\"children\":[{next}]\}]\}"
+end 'deepNode'
+
+function deepValueEvent(name String, label Count) returns String
+	return "{DeepValueEventStart},\"value\":{deepNode(name, label: label, opened: DeepValueRecords)}\}"
+end 'deepValueEvent'
+
+test 'a print cuts a value past the depth limit, and a print of the path to the cut shows what is under it'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(DeepValueCaseDirName, source: DeepValueProgramSource)
+	let caseDir = harness.testScratchDir().join(DeepValueCaseDirName)
+	let line = sourceLineStarting(DeepValueProgramSource, text: DeepValueStopLine)
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=break main.maxon:{line};run;print head;print {DeepValueCutPath};quit", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.equal(session.exitCode(), expected: 0, message: "the session ended with {session.exitCode()}. {said}")
+	let shown = eventLines(session.stdout, start: DeepValueEventStart)
+	try Expect.equal(shown.count(), expected: 2, message: "the session did not print both values. {said}")
+	try Expect.equal(try shown.get(0) otherwise panic("two values"), expected: deepValueEvent("head", label: DeepValueLabel), message: "the chain from its head. {said}")
+	let past = DeepValueLabel - DeepValueRecords
+	try Expect.equal(try shown.get(1) otherwise panic("two values"), expected: deepValueEvent(DeepValueCutPath, label: past), message: "the chain from the record that was cut. {said}")
+end 'a print cuts a value past the depth limit, and a print of the path to the cut shows what is under it'

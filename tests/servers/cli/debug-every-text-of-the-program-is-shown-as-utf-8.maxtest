@@ -1,0 +1,38 @@
+let TextCaseDirName = "cli-debug-every-text-of-the-program-is-utf-8"
+
+// long ends in a two-byte character that the text shown of a String would cut in half; broken is no UTF-8.
+let TextProgramSource = "function main() returns ExitCode\n\tvar long = \"\"\n\tfor _ in 0 upto 255 'bytes'\n\t\tlong = \"\{long\}a\"\n\tend 'bytes'\n\tlong = \"\{long\}ébc\"\n\tlet broken = String.from(ByteArray from [0x61, 0xFF, 0x62, 0xC3])\n\tprint(\"\{broken\}\\n\")\n\t__DebugStream.text(1, 2, 7, broken)\n\tprint(\"built\\n\")\n\tprint(\"\{long\}\{broken\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let TextStopLine = "print(\"built"
+
+// TextShownAs is how many of long's bytes come before the character the cut would split.
+let TextShownAs = 255 as Count
+
+let TextLongBytes = 259 as Count
+
+let TextReplaced = "a�b�"
+
+function shownString(name String, text String, length Count) returns String
+	let display = "\"{text}\" (len={length})"
+	return "\{\"event\":\"value\",\"value\":\{\"name\":{Json.quote(name)},\"type\":\"String\",\"kind\":\"String\",\"display\":{Json.quote(display)}\}\}"
+end 'shownString'
+
+test 'a String cut to be shown ends at a character, and bytes that are no UTF-8 are replaced in values and the debug stream'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(TextCaseDirName, source: TextProgramSource, extraArguments: ["--debugstream"])
+	let caseDir = harness.testScratchDir().join(TextCaseDirName)
+	let line = sourceLineStarting(TextProgramSource, text: TextStopLine)
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--trace", "--commands=break main.maxon:{line};run;print long;print broken;trace;quit", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.equal(session.exitCode(), expected: 0, message: "the session ended with {session.exitCode()}. {said}")
+	let shown = eventLines(session.stdout, start: "\{\"event\":\"value\"")
+	try Expect.equal(shown.count(), expected: 2, message: "the session did not print both values. {said}")
+	var first = ""
+	for _ in 0 upto TextShownAs 'bytes'
+		first = "{first}a"
+	end 'bytes'
+	try Expect.equal(try shown.get(0) otherwise panic("two values"), expected: shownString("long", text: first, length: TextLongBytes), message: "a String cut at a character. {said}")
+	try Expect.equal(try shown.get(1) otherwise panic("two values"), expected: shownString("broken", text: TextReplaced, length: 4), message: "a String of bytes that are no UTF-8. {said}")
+	try Expect.contains(session.stdout, needle: "unit=7 {TextReplaced}\"", message: "the line of the debug stream that holds them. {said}")
+end 'a String cut to be shown ends at a character, and bytes that are no UTF-8 are replaced in values and the debug stream'

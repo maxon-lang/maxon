@@ -1,0 +1,57 @@
+// A closure in the state of a service would carry a promise past the refusal of one in the state (E3216), to the green thread that
+// drops the state, which is not the one that started the coroutine.
+typealias Small = int(0 to 1000)
+
+typealias Poke = function() returns Count
+
+function later(label Small) returns Small
+	sleep(1)
+	return label
+end 'later'
+
+type Holder
+	export var a as Promise with Small
+	export var n as Count
+
+	static function make(consumes a Promise with Small) returns Self
+		return Self{a: a, n: 1}
+	end 'make'
+end 'Holder'
+
+function poke(at Small) returns Poke
+	let holder = Holder.make(async later(at))
+	return function() gives holder.n
+end 'poke'
+
+service Keeper
+	var f as Poke
+
+	static function create() returns Self
+		return Self{f: poke(1)}
+	end 'create'
+
+	export function ask(mutates self) returns Count
+		return 4
+	end 'ask'
+
+	export function again(mutates self)
+		self.f = poke(2)
+	end 'again'
+end 'Keeper'
+
+function main() returns ExitCode
+	var sum = 0 as Count
+	for i in 0 upto 2000 'each'
+		let k = spawn Keeper.create()
+		try k.again() otherwise panic("send")
+		sum = try sum + (try await k.ask() otherwise 0) otherwise 0
+		k.handle.shutdown()
+		k.wait()
+	end 'each'
+	print("{sum}\n")
+	return 0
+end 'main'
+
+// expect-error: E3141 at 23:26
+
+// unsupported-targets: wasm32-wasi

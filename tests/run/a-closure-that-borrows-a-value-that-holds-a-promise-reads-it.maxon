@@ -1,0 +1,59 @@
+//> 3 true
+//> ran 1
+//> false 7
+// A closure may read a value that holds a promise where it only borrows it: a parameter the function is lent, and a variable that
+// a mutating closure changes. The value stays with its owner, which awaits the promise.
+// unsupported-targets: wasm32-wasi
+typealias Small = int(0 to 100)
+
+typealias Reader = function() returns Count
+
+typealias Bump = function() returns Count mutates captures
+
+function announce(label Small) returns Small
+	print("ran {label}\n")
+	return label
+end 'announce'
+
+type Holder
+	export var p as Promise with Small
+	export var n as Count
+
+	static function make(consumes p Promise with Small, n Count) returns Self
+		return Self{p: p, n: n}
+	end 'make'
+end 'Holder'
+
+function read(f Reader) returns Count
+	return f()
+end 'read'
+
+function look(h Holder) returns Count
+	let n = function() gives h.n
+	return read(function() gives n())
+end 'look'
+
+function waits(h Holder) returns bool
+	let started = function() gives h.p.isComplete()
+	return not started()
+end 'waits'
+
+function add(mutates n Count) returns Count
+	n = try n + 2 otherwise 0
+	return n
+end 'add'
+
+function twice(mutates f Bump) returns Count
+	_ = f()
+	return f()
+end 'twice'
+
+function main() returns ExitCode
+	var h = Holder.make(async announce(1), n: 3)
+	print("{look(h)} {waits(h)}\n")
+	Scheduler.yield()
+	let n = twice(function() gives add(h.n))
+	print("{waits(h)} {n}\n")
+	_ = await h.p
+	return 0
+end 'main'

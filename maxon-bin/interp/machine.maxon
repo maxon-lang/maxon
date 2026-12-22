@@ -597,6 +597,13 @@ function requireSlotsDropped(mutates vm Vm, f ir.IrFunction) throws Halt
 	end 'slots'
 end 'requireSlotsDropped'
 
+// requireSettled is a violation where code of the program leaves a drop for other code, what says how, while a promise that the
+// drop cancelled is not waited for: the drops of a value are one stretch of a function's code, and rt.async.settleDrops ends it.
+function requireSettled(mutates vm Vm, what String) throws Halt
+	if vm.dropWaits.count() == 0 then return
+	throw violation(vm, kind: leak, message: "{what} with {vm.dropWaits.count()} dropped promise(s) that nothing waited for: no rt.async.settleDrops follows the drop")
+end 'requireSettled'
+
 // execRet hands the result to the caller. It must be a value that nothing owns, and no slot may still own anything: an owner
 // that dies without dropping what it holds leaks it. A function that lends its result returns a live value that an owner
 // the caller reaches still holds.
@@ -609,6 +616,7 @@ function execRet(mutates vm Vm, f ir.IrFunction, t ir.Term) throws Halt
 		try requireHandedOn(vm, src: src, verb: "returns")
 	end 'managed'
 	try requireSlotsDropped(vm, f: f)
+	try requireSettled(vm, what: "the function returns")
 	let at = vm.regAt(src)
 	let n = vm.regNAt(at)
 	let r = vm.regRAt(at)
@@ -667,6 +675,7 @@ function execThrow(mutates vm Vm, f ir.IrFunction, t ir.Term) throws Halt
 		if f.kindAt(src) != ir.IrKind.kindTagged then err = managedErrorMark
 	end 'managed'
 	try requireSlotsDropped(vm, f: f)
+	try requireSettled(vm, what: "the function throws")
 	let errRef = vm.regRAt(vm.regAt(src))
 	leaveFrame(vm, n: 0, r: 0, err: err, errRef: errRef)
 end 'execThrow'
@@ -846,10 +855,6 @@ end 'runEndings'
 // finishInstruction is what follows an instruction that has run: the destructors of the services it freed, and the windows its
 // result opens for the calls that wait for the arguments after it.
 function finishInstruction(mutates m Executor, info Count, f ir.IrFunction)
-	if m.vm.dropWaits.count() > 0 'dropped'
-		let settled = try settleDrops(m.vm) otherwise return
-		if not settled then return
-	end 'dropped'
 	if m.vm.endingFn.count() > 0 'endings'
 		m.vm.post = true
 		try runEndings(m.vm) otherwise ignore
@@ -928,7 +933,7 @@ function runFrame(mutates m Executor, f ir.IrFunction)
 			m.vm.curPc = 0
 			continue 'run'
 		end 'failed'
-		if m.vm.endingFn.count() == 0 and m.vm.dropWaits.count() == 0 and m.vm.prog.infoAt(fi).headAt(idx) == 0 'plain'
+		if m.vm.endingFn.count() == 0 and m.vm.prog.infoAt(fi).headAt(idx) == 0 'plain'
 			m.vm.curPc = try m.vm.curPc + 1 otherwise panic("interp: an instruction past a word")
 		end 'plain' else 'followed'
 			m.vm.post = true

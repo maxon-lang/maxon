@@ -1,0 +1,557 @@
+//> tree true true true
+//> expression true true true
+//> mixed true true true
+//> node list true true true
+//> nulls true true true
+//> pings true true true
+//> interface true true true
+//> static true true true true
+//> frozen true
+//> union array true true true
+//> map true true true
+// Clones of types that lead back to themselves hold what their originals hold: a tree with two parts that lead back, a
+// boxed union with cases of one and of two, a tagged union with a case that leads back to nothing, records held through a
+// one-word union in an array, two records through each other, and an interface value of a type on a cycle, beside
+// Strings, arrays, records held in place, frozen values and interface values, and unions on a cycle in an array and records
+// held by the values of a map. Each clone is changed, which leaves its
+// original as it was. Cases without a payload and empty lists are cloned, and so is a union whose only way back is
+// through a frozen value.
+typealias Small = int(0 to 1000000)
+
+typealias Words = Array with String
+
+type Point
+	export var x as Small
+	export var y as Small
+
+	static function make(x Small, y Small) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+end 'Point'
+
+interface Shape extends Copyable
+	function shown() returns String
+end 'Shape'
+
+type Square implements Shape
+	export var side as Small
+	export var label as String
+
+	static function make(side Small, consumes label String) returns Self
+		return Self{side: side, label: label}
+	end 'make'
+
+	function shown() returns String
+		return "square {side} {label}"
+	end 'shown'
+end 'Square'
+
+// Leaves are what a node of a tree holds beside its two parts that lead back.
+type Leaves
+	export var name as String
+	export var tags as Words
+	export var at as Point
+	export var shape as Shape
+	export var kept as frozen with Words
+
+	static function of(value Small) returns Self
+		return Self{name: "tree-{value}-held-on-the-heap", tags: ["first-tag-of-{value}-held-on-the-heap"], at: Point.make(1, y: 2), shape: Square.make(3, label: "side-of-{value}-held-on-the-heap"), kept: freeze(["frozen-{value}-held-on-the-heap"])}
+	end 'of'
+end 'Leaves'
+
+type Tree uses T
+	export var left as Option with (Tree with Small)
+	export var name as String
+	export var right as Option with (Tree with Small)
+	export var tags as Words
+	export var at as Point
+	export var shape as Shape
+	export var kept as frozen with Words
+	export var value as T
+
+	static function make(consumes left Option with (Tree with Small), consumes right Option with (Tree with Small), consumes leaves Leaves, consumes value T) returns Self
+		var from = leaves
+		return Self{left: left, name: exchange(from.name, value: ""), right: right, tags: exchange(from.tags, value: Words.create(0)), at: from.at.clone(), shape: from.shape.clone(), kept: from.kept.clone(), value: value}
+	end 'make'
+end 'Tree'
+
+typealias SmallTree = Tree with Small
+
+typealias TreeSlot = Option with SmallTree
+
+function more(value Small) returns Small
+	return try value + 1 otherwise panic("a value past the range")
+end 'more'
+
+function less(value Small) returns Small
+	return try (value - 1) as Small otherwise panic("a value below 0")
+end 'less'
+
+function wordsShown(words Words) returns String
+	return words.joined(separator: ",")
+end 'wordsShown'
+
+function treeShown(tree SmallTree) returns String
+	let left = match tree.left 'left'
+		none gives "."
+		some(under) gives treeShown(under)
+	end 'left'
+	let right = match tree.right 'right'
+		none gives "."
+		some(under) gives treeShown(under)
+	end 'right'
+	return "({left} {tree.name} {wordsShown(tree.tags)} {tree.at.x} {tree.at.y} {tree.shape.shown()} {tree.kept.joined(separator: ",")} {tree.value} {right})"
+end 'treeShown'
+
+// treeChange changes every node of a tree, to depth levels down.
+function treeChange(mutates tree SmallTree, depth Small)
+	tree.value = more(tree.value)
+	tree.name = "changed-{tree.value}-held-on-the-heap"
+	tree.tags.push("second-tag-held-on-the-heap")
+	tree.at.x = 9
+	if depth == 0 then return
+	var left = exchange(tree.left, value: TreeSlot.none)
+	if left.isSome() 'left'
+		var under = left.unwrap()
+		treeChange(under, depth: less(depth))
+		tree.left = Option.some(under)
+	end 'left'
+	var right = exchange(tree.right, value: TreeSlot.none)
+	if right.isSome() 'right'
+		var under = right.unwrap()
+		treeChange(under, depth: less(depth))
+		tree.right = Option.some(under)
+	end 'right'
+end 'treeChange'
+
+// treeOf is a full tree of depth levels below its root, each node's value its place.
+function treeOf(depth Small, at Small) returns SmallTree
+	if depth == 0 then return SmallTree.make(Option.none, right: Option.none, leaves: Leaves.of(at), value: at)
+	let place = try (at * 2) as Small otherwise panic("a place past the range")
+	let left = treeOf(less(depth), at: place)
+	let right = treeOf(less(depth), at: more(place))
+	return SmallTree.make(Option.some(left), right: Option.some(right), leaves: Leaves.of(at), value: at)
+end 'treeOf'
+
+function report(what String, original String, copy String, changed String, after String)
+	print("{what} {original == copy} {original == after} {original != changed}\n")
+end 'report'
+
+function trees()
+	let tree = treeOf(4, at: 1)
+	var copy = tree.clone()
+	let before = treeShown(tree)
+	let copied = treeShown(copy)
+	treeChange(copy, depth: 4)
+	report("tree", original: before, copy: copied, changed: treeShown(copy), after: treeShown(tree))
+end 'trees'
+
+union Expr uses T
+	nothing
+	leaf(value T, name String)
+	pair(left Expr with Small, name String, right Expr with Small)
+	named(tags Words, inner Expr with Small, value T)
+	kept(shape Shape, words frozen with Words)
+end 'Expr'
+
+typealias SmallExpr = Expr with Small
+
+function exprShown(expr SmallExpr) returns String
+	return match expr 'expr'
+		nothing gives "."
+		leaf(value, name) gives "{value} {name}"
+		pair(left, name, right) gives "({exprShown(left)} {name} {exprShown(right)})"
+		named(tags, inner, value) gives "[{wordsShown(tags)} {exprShown(inner)} {value}]"
+		kept(shape, words) gives "{shape.shown()} {words.joined(separator: ",")}"
+	end 'expr'
+end 'exprShown'
+
+// exprChanged is an expression with one more in every value and every name changed.
+function exprChanged(consumes expr SmallExpr) returns SmallExpr
+	return match consumes expr 'expr'
+		nothing gives SmallExpr.nothing
+		leaf(value, name) gives SmallExpr.leaf(more(value), name: "changed-{name}")
+		pair(left, name, right) gives SmallExpr.pair(exprChanged(left), name: "changed-{name}", right: exprChanged(right))
+		named(tags, inner, value) gives SmallExpr.named(tags, inner: exprChanged(inner), value: more(value))
+		kept(shape, words) gives SmallExpr.kept(shape, words: words)
+	end 'expr'
+end 'exprChanged'
+
+function exprOf(depth Small) returns SmallExpr
+	if depth == 0 then return SmallExpr.leaf(depth, name: "leaf-name-held-on-the-heap")
+	let kept = SmallExpr.kept(Square.make(depth, label: "kept-shape-held-on-the-heap"), words: freeze(["kept-word-{depth}-held-on-the-heap"]))
+	let right = SmallExpr.pair(SmallExpr.nothing, name: "pair-with-nothing-{depth}-on-the-heap", right: kept)
+	let inner = SmallExpr.pair(exprOf(less(depth)), name: "pair-name-{depth}-held-on-the-heap", right: right)
+	return SmallExpr.named(["tag-{depth}-held-on-the-heap"], inner: inner, value: depth)
+end 'exprOf'
+
+function expressions()
+	let expr = exprOf(5)
+	let copy = expr.clone()
+	let before = exprShown(expr)
+	let copied = exprShown(copy)
+	let changed = exprChanged(copy)
+	report("expression", original: before, copy: copied, changed: exprShown(changed), after: exprShown(expr))
+end 'expressions'
+
+union Mixed uses T
+	nothing
+	words(list Words)
+	deeper(next Holder with Small)
+	again(next Holder with Small)
+end 'Mixed'
+
+typealias SmallMixed = Mixed with Small
+
+type Holder uses T
+	export var value as T
+	export var next as Mixed with Small
+
+	static function make(consumes value T, consumes next Mixed with Small) returns Self
+		return Self{value: value, next: next}
+	end 'make'
+end 'Holder'
+
+typealias SmallHolder = Holder with Small
+
+function mixedShown(mixed SmallMixed) returns String
+	return match mixed 'mixed'
+		nothing gives "."
+		words(list) gives "words {wordsShown(list)}"
+		deeper(next) gives "deeper {next.value} {mixedShown(next.next)}"
+		again(next) gives "again {next.value} {mixedShown(next.next)}"
+	end 'mixed'
+end 'mixedShown'
+
+function mixedOf(links Small, consumes last SmallMixed) returns SmallMixed
+	var mixed = last
+	for i in 0 upto links 'links'
+		let holder = SmallHolder.make(i, next: mixed)
+		if i mod 3 == 0 'third'
+			mixed = SmallMixed.deeper(holder)
+		end 'third' else 'other'
+			mixed = SmallMixed.again(holder)
+		end 'other'
+	end 'links'
+	return mixed
+end 'mixedOf'
+
+function mixedChanged(consumes mixed SmallMixed) returns SmallMixed
+	return match consumes mixed 'mixed'
+		nothing gives SmallMixed.nothing
+		words(list) gives SmallMixed.words(longer(list))
+		deeper(next) gives SmallMixed.deeper(holderChanged(next))
+		again(next) gives SmallMixed.again(holderChanged(next))
+	end 'mixed'
+end 'mixedChanged'
+
+function longer(consumes list Words) returns Words
+	var out = list
+	out.push("another-word-held-on-the-heap")
+	return out
+end 'longer'
+
+function holderChanged(consumes holder SmallHolder) returns SmallHolder
+	var h = holder
+	h.value = more(h.value)
+	let under = mixedChanged(exchange(h.next, value: SmallMixed.nothing))
+	h.next = under
+	return h
+end 'holderChanged'
+
+function mixes()
+	let mixed = mixedOf(20, last: SmallMixed.words(["the-last-word-held-on-the-heap"]))
+	let copy = mixed.clone()
+	let before = mixedShown(mixed)
+	let copied = mixedShown(copy)
+	let changed = mixedChanged(copy)
+	report("mixed", original: before, copy: copied, changed: mixedShown(changed), after: mixedShown(mixed))
+end 'mixes'
+
+type Node uses T
+	export var next as Option with (Node with Small)
+	export var name as String
+	export var value as T
+
+	static function make(consumes next Option with (Node with Small), consumes name String, consumes value T) returns Self
+		return Self{next: next, name: name, value: value}
+	end 'make'
+end 'Node'
+
+typealias SmallNode = Node with Small
+
+typealias NodeSlot = Option with SmallNode
+
+typealias Slots = Array with NodeSlot
+
+function nodeOf(links Small) returns NodeSlot
+	var list = NodeSlot.none
+	for i in 0 upto links 'links'
+		list = Option.some(SmallNode.make(list, name: "node-{i}-held-on-the-heap", value: i))
+	end 'links'
+	return list
+end 'nodeOf'
+
+function nodeShown(node SmallNode) returns String
+	return "{node.name} {node.value} {slotShown(node.next)}"
+end 'nodeShown'
+
+function slotShown(slot NodeSlot) returns String
+	return match slot 'slot'
+		none gives "."
+		some(node) gives nodeShown(node)
+	end 'slot'
+end 'slotShown'
+
+function slotsShown(slots Slots) returns String
+	var out = ""
+	for slot in slots 'slots'
+		out = "{out}[{slotShown(slot)}]"
+	end 'slots'
+	return out
+end 'slotsShown'
+
+// nodesChanged changes the head of a list and depth nodes after it.
+function nodesChanged(consumes slot NodeSlot, depth Small) returns NodeSlot
+	var at = slot
+	if not at.isSome() then return at
+	var node = at.unwrap()
+	node.name = "changed-{node.value}-held-on-the-heap"
+	if depth > 0 'deeper'
+		let under = nodesChanged(exchange(node.next, value: NodeSlot.none), depth: less(depth))
+		node.next = under
+	end 'deeper'
+	return Option.some(node)
+end 'nodesChanged'
+
+function nodeLists()
+	var slots = Slots.create(0)
+	slots.push(nodeOf(10))
+	slots.push(NodeSlot.none)
+	slots.push(nodeOf(1))
+	var copy = slots.clone()
+	let before = slotsShown(slots)
+	let copied = slotsShown(copy)
+	try copy.set(0, value: nodesChanged(nodeOf(10), depth: 3)) otherwise panic("no first slot")
+	try copy.set(1, value: nodeOf(2)) otherwise panic("no second slot")
+	report("node list", original: before, copy: copied, changed: slotsShown(copy), after: slotsShown(slots))
+end 'nodeLists'
+
+// A one-word union is its payload's box or nothing, and is cloned as that box is.
+function nulls()
+	let list = nodeOf(30)
+	let copy = list.clone()
+	let before = slotShown(list)
+	let copied = slotShown(copy)
+	let changed = nodesChanged(copy, depth: 25)
+	report("nulls", original: before, copy: copied, changed: slotShown(changed), after: slotShown(list))
+end 'nulls'
+
+type Ping uses T
+	export var other as Option with (Pong with Small)
+	export var name as String
+	export var value as T
+
+	static function make(consumes other Option with (Pong with Small), consumes name String, consumes value T) returns Self
+		return Self{other: other, name: name, value: value}
+	end 'make'
+end 'Ping'
+
+type Pong uses T
+	export var words as Words
+	export var other as Option with (Ping with Small)
+	export var value as T
+
+	static function make(consumes words Words, consumes other Option with (Ping with Small), consumes value T) returns Self
+		return Self{words: words, other: other, value: value}
+	end 'make'
+end 'Pong'
+
+typealias SmallPing = Ping with Small
+
+typealias SmallPong = Pong with Small
+
+typealias PongSlot = Option with SmallPong
+
+function pingShown(ping SmallPing) returns String
+	let under = match ping.other 'other'
+		none gives "."
+		some(pong) gives pongShown(pong)
+	end 'other'
+	return "{ping.name} {ping.value} {under}"
+end 'pingShown'
+
+function pongShown(pong SmallPong) returns String
+	let under = match pong.other 'other'
+		none gives "."
+		some(ping) gives pingShown(ping)
+	end 'other'
+	return "{wordsShown(pong.words)} {pong.value} {under}"
+end 'pongShown'
+
+function pingOf(links Small) returns SmallPing
+	var ping = SmallPing.make(Option.none, name: "the-last-ping-held-on-the-heap", value: 0)
+	for i in 0 upto links 'links'
+		let pong = SmallPong.make(["pong-{i}-held-on-the-heap"], other: Option.some(ping), value: i)
+		ping = SmallPing.make(Option.some(pong), name: "ping-{i}-held-on-the-heap", value: i)
+	end 'links'
+	return ping
+end 'pingOf'
+
+function pings()
+	let ping = pingOf(12)
+	var copy = ping.clone()
+	let before = pingShown(ping)
+	let copied = pingShown(copy)
+	copy.name = "changed-ping-held-on-the-heap"
+	copy.other = PongSlot.none
+	report("pings", original: before, copy: copied, changed: pingShown(copy), after: pingShown(ping))
+end 'pings'
+
+type Link uses T implements Shape where T implements Copyable
+	export var next as Option with (Link with Small)
+	export var value as T
+
+	static function make(consumes next Option with (Link with Small), consumes value T) returns Self
+		return Self{next: next, value: value}
+	end 'make'
+
+	function shown() returns String
+		let under = match next 'next'
+			none gives "."
+			some(link) gives linkShown(link)
+		end 'next'
+		return "link {under}"
+	end 'shown'
+end 'Link'
+
+typealias SmallLink = Link with Small
+
+typealias LinkSlot = Option with SmallLink
+
+typealias Shapes = Array with Shape
+
+function linkShown(link SmallLink) returns String
+	let under = match link.next 'next'
+		none gives "."
+		some(below) gives linkShown(below)
+	end 'next'
+	return "{link.value} {under}"
+end 'linkShown'
+
+function shapesShown(shapes Shapes) returns String
+	var out = ""
+	for shape in shapes 'shapes'
+		out = "{out}[{shape.shown()}]"
+	end 'shapes'
+	return out
+end 'shapesShown'
+
+function interfaces()
+	var list = LinkSlot.none
+	for i in 0 upto 15 'links'
+		list = Option.some(SmallLink.make(list, value: i))
+	end 'links'
+	var shapes = Shapes.create(0)
+	shapes.push(SmallLink.make(list, value: 99))
+	var copy = shapes.clone()
+	let before = shapesShown(shapes)
+	let copied = shapesShown(copy)
+	try copy.set(0, value: Square.make(1, label: "in-its-place-held-on-the-heap")) otherwise panic("no first shape")
+	report("interface", original: before, copy: copied, changed: shapesShown(copy), after: shapesShown(shapes))
+end 'interfaces'
+
+// statics clones what holds nothing: cases without a payload, an empty list and an empty array.
+function statics()
+	let expr = SmallExpr.nothing
+	let mixed = SmallMixed.nothing
+	let empty = NodeSlot.none
+	let slots = Slots.create(0)
+	let exprCopy = expr.clone()
+	let mixedCopy = mixed.clone()
+	let emptyCopy = empty.clone()
+	let slotsCopy = slots.clone()
+	print("static {exprShown(exprCopy) == exprShown(expr)} {mixedShown(mixedCopy) == mixedShown(mixed)} {slotShown(emptyCopy) == slotShown(empty)} {slotsShown(slotsCopy) == slotsShown(slots)}\n")
+end 'statics'
+
+union Ice uses T
+	empty
+	link(value T, rest frozen with (Ice with Small))
+end 'Ice'
+
+typealias SmallIce = Ice with Small
+
+function iceShown(ice SmallIce) returns String
+	return match ice 'ice'
+		empty gives "."
+		link(value, rest) gives "{value} {iceShown(rest)}"
+	end 'ice'
+end 'iceShown'
+
+function frozenOnly()
+	var ice = SmallIce.empty
+	for i in 0 upto 20 'links'
+		ice = SmallIce.link(i, rest: freeze(ice))
+	end 'links'
+	let copy = ice.clone()
+	print("frozen {iceShown(copy) == iceShown(ice)}\n")
+end 'frozenOnly'
+
+typealias Mixeds = Array with SmallMixed
+
+function mixedsShown(mixeds Mixeds) returns String
+	var out = ""
+	for mixed in mixeds 'mixeds'
+		out = "{out}[{mixedShown(mixed)}]"
+	end 'mixeds'
+	return out
+end 'mixedsShown'
+
+function unionArray()
+	var several = Mixeds.create(0)
+	several.push(SmallMixed.nothing)
+	several.push(mixedOf(4, last: SmallMixed.words(["a-word-in-an-array-held-on-the-heap"])))
+	several.push(mixedOf(1, last: SmallMixed.nothing))
+	var copy = several.clone()
+	let before = mixedsShown(several)
+	let copied = mixedsShown(copy)
+	try copy.set(1, value: mixedOf(2, last: SmallMixed.nothing)) otherwise panic("no second union")
+	report("union array", original: before, copy: copied, changed: mixedsShown(copy), after: mixedsShown(several))
+end 'unionArray'
+
+typealias NodeMap = Map with (Small, NodeSlot)
+
+function mapShown(map NodeMap) returns String
+	var out = ""
+	for key in 0 upto 40 'keys'
+		if map.contains(key) then out = "{out}[{key} {slotShown(try map.get(key) otherwise panic("no such key"))}]"
+	end 'keys'
+	return out
+end 'mapShown'
+
+function maps()
+	var map = NodeMap.create()
+	for i in 0 upto 30 'keys'
+		map.upsert(i, value: nodeOf(i mod 4))
+	end 'keys'
+	var copy = map.clone()
+	let before = mapShown(map)
+	let copied = mapShown(copy)
+	copy.upsert(7, value: nodeOf(9))
+	report("map", original: before, copy: copied, changed: mapShown(copy), after: mapShown(map))
+end 'maps'
+
+function main() returns ExitCode
+	trees()
+	expressions()
+	mixes()
+	nodeLists()
+	nulls()
+	pings()
+	interfaces()
+	statics()
+	frozenOnly()
+	unionArray()
+	maps()
+	return 0
+end 'main'

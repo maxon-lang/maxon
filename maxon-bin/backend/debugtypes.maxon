@@ -6,8 +6,8 @@
 // a union's first word its case index); a record held in place its fields' words themselves where a field or an element
 // holds it (kind inPlaceStruct, its own entry beside the struct's, which a variable's address of the words is); an enum its
 // case index, which its fields' offsets are. A field of an enum or a union is a case, typed by its payload: void for none,
-// the one value's type, and noType, described as a managed record, for several. An array's size is its elements' stride in
-// its buffer.
+// the one value's type, and for several a struct held in place from the first of them, a field for each value under its
+// name, an entry of the union's and the case's own. An array's size is its elements' stride in its buffer.
 
 // Sizes and alignments of what the table describes.
 let wordSize = 8 as Count
@@ -18,9 +18,9 @@ let vector256Size = 32 as Count
 
 let boolSize = 1 as Count
 
-// severalValuesName is how the table names noType, the payload of a case that holds more than one value, or a type it
-// cannot name.
-let severalValuesName = "<values>"
+// valuesName is how the table names the struct of the values of a case that holds several, and noType, a type it cannot
+// name.
+let valuesName = "<values>"
 
 // An entry is told by its reference: the type shifted up one bit, and the bit that says the entry is of the type held in place.
 let inPlaceBit = 1 as Count
@@ -70,8 +70,12 @@ end 'isAddress'
 // inPlaceKeyMark ends the key of the entry of a type held in place, beside the entry of the type as a variable holds it.
 let inPlaceKeyMark = " in place"
 
-// severalValuesKey is the key of the entry of noType, which no type's key (ast.debugTypeKeyIn) is.
-let severalValuesKey = "<several values>"
+// noTypeKey is the key of the entry of noType, which no type's key (ast.debugTypeKeyIn) is.
+let noTypeKey = "<no type>"
+
+// caseValuesKeyMark stands between a union's key and a case's name in the key of the struct of that case's values, and no
+// type's key holds it.
+let caseValuesKeyMark = " <values of> "
 
 // DebugTypeEntry is a described type: its key, its name, kind, size, alignment and flags, whether a variable's word of it is
 // an address, its element's place where it has one, and where its fields start among its table's.
@@ -197,15 +201,30 @@ export function closeUnitTypes(p ast.Project, mutates ms ast.ModuleState, mutate
 	u.debugRootAt = table.IntMap.new()
 end 'closeUnitTypes'
 
-// DebugTypes is the closing of a unit's types: its entries, the place of each reference described, and the references still
-// to describe. An entry's element and fields name references until finish places them.
+// SeveralCase is a case of several values whose struct is still to describe: the union, the case, and the union's field
+// of the case, which names the struct.
+type SeveralCase
+	var owner as ast.TypeID
+	var caseIndex as Count
+	var field as Count
+
+	static function make(owner ast.TypeID, caseIndex Count, field Count) returns SeveralCase
+		return SeveralCase{owner: owner, caseIndex: caseIndex, field: field}
+	end 'make'
+end 'SeveralCase'
+
+// DebugTypes is the closing of a unit's types: its entries, the place of each reference described, and the references and
+// the cases of several values still to describe. An entry's element and fields name references until finish places them,
+// but for the fields placedFields has, which name places already: a case's struct is no type's, so no reference names it.
 type DebugTypes
 	var described as UnitDebugTypes
 	var found as table.IntMap with Count
 	var pending as project.CountList
+	var placedFields as table.IntMap with bool
+	var severalPending as Array with SeveralCase
 
 	static function new() returns DebugTypes
-		return DebugTypes{described: UnitDebugTypes.new(), found: table.IntMap.new(), pending: project.CountList.create(0)}
+		return DebugTypes{described: UnitDebugTypes.new(), found: table.IntMap.new(), pending: project.CountList.create(0), placedFields: table.IntMap.new(), severalPending: Array.create(0)}
 	end 'new'
 
 	// describeRoot describes ref, which takes the next place, and leaves the references it refers to pending.
@@ -219,9 +238,15 @@ type DebugTypes
 		self.close(p, ms: ms)
 	end 'closeRef'
 
-	// close describes every reference pending and those they refer to.
+	// close describes every reference and case of several values pending, and those they refer to. The cases wait for it,
+	// after the roots, whose places are the first ones.
 	function close(mutates self, p ast.Project, mutates ms ast.ModuleState)
-		while pending.count() > 0 'work'
+		while pending.count() > 0 or severalPending.count() > 0 'work'
+			if pending.count() == 0 'cases'
+				let held = try severalPending.pop() otherwise panic("backend: a pending case that is not there")
+				self.describeCaseValues(p, ms: ms, held: held)
+				continue 'work'
+			end 'cases'
 			let next = pending.pop()
 			if found.has(next) then continue 'work'
 			self.describe(p, ms: ms, ref: next)
@@ -235,7 +260,7 @@ type DebugTypes
 			if entry.hasElement then described.setElement(i, ref: self.placeOf(entry.element))
 		end 'elements'
 		for i in 0 upto described.fields.count() 'fields'
-			described.fields.get(i).ref = self.placeOf(described.fields.get(i).ref)
+			if not placedFields.has(i) then described.fields.get(i).ref = self.placeOf(described.fields.get(i).ref)
 		end 'fields'
 		described.voidAt = self.placeOf(voidRef)
 		return exchange(described, value: UnitDebugTypes.new())
@@ -253,7 +278,7 @@ type DebugTypes
 		if not isInPlaceRef(ref) and t != ast.noType 'variable'
 			address = isAddress(ir.holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: ir.Holder.inVariable))
 		end 'variable'
-		var key = severalValuesKey
+		var key = noTypeKey
 		if t != ast.noType then key = ast.debugTypeKeyIn(p, tt: ms.types, reads: p.types, t: t)
 		if isInPlaceRef(ref) then key = "{key}{inPlaceKeyMark}"
 		found.insert(ref, value: described.add(DebugTypeEntry.make(key, name: name, kind: kind, size: size, align: align, flag: flag, address: address)))
@@ -273,7 +298,7 @@ type DebugTypes
 	function describe(mutates self, p ast.Project, mutates ms ast.ModuleState, ref Count)
 		let t = typeOfRef(ref)
 		if t == ast.noType 'none'
-			self.begin(p, ms: ms, ref: ref, name: severalValuesName, kind: mxdbg.MxdbgTypeKindManagedRecord, size: wordSize, align: wordSize, flag: 0)
+			self.begin(p, ms: ms, ref: ref, name: valuesName, kind: mxdbg.MxdbgTypeKindManagedRecord, size: wordSize, align: wordSize, flag: 0)
 			return
 		end 'none'
 		let name = ast.typeName(ms.types, reads: p.types, t: t)
@@ -361,8 +386,9 @@ type DebugTypes
 		let cases = ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count()
 		var size = ir.stringValueBytes if kind == mxdbg.MxdbgTypeKindUnionString else wordSize
 		var payloads = project.CountList.create(0)
+		var several = project.CountList.create(0)
 		for c in 0 upto cases 'cases'
-			let count = ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(c).payload.count()
+			let count = ir.payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: c)
 			if kind == mxdbg.MxdbgTypeKindUnion 'box'
 				let bytes = ir.caseBoxBytes(ms.types, reads: p.types, owner: t, caseIndex: c)
 				if bytes > size then size = bytes
@@ -370,18 +396,52 @@ type DebugTypes
 			if count == 0 'none'
 				payloads.push(refOf(p.builtins.voidTy, inPlace: false))
 			end 'none' else if count == 1 'one'
-				let payload = ast.payloadType(ms.types, reads: p.types, owner: t, caseIndex: c, index: 0)
-				payloads.push(entryOf(ir.holding(ms.types, reads: p.types, b: p.builtins, t: payload, holder: ir.Holder.inPayload), t: payload))
+				payloads.push(payloadRef(p, ms: ms, owner: t, caseIndex: c, index: 0))
 			end 'one' else 'several'
-				payloads.push(refOf(ast.noType, inPlace: false))
+				several.push(c)
+				payloads.push(0)
 			end 'several'
 		end 'cases'
 		self.begin(p, ms: ms, ref: ref, name: name.clone(), kind: kind, size: size, align: wordSize, flag: 0)
+		let first = described.fields.count()
 		for c in 0 upto cases 'fields'
-			self.addField(ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(c).name.clone(), offset: caseWord(p, ms: ms, t: t, kind: kind, caseIndex: c), ref: try payloads.get(c) otherwise panic("payloads: index out of range"))
+			let caseName = ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(c).name.clone()
+			let offset = caseWord(p, ms: ms, t: t, kind: kind, caseIndex: c)
+			if several.contains(c) 'struct'
+				described.fields.push(DebugTypeField.make(caseName, offset: offset, ref: 0))
+			end 'struct' else 'value'
+				self.addField(caseName, offset: offset, ref: try payloads.get(c) otherwise panic("payloads: index out of range"))
+			end 'value'
 		end 'fields'
+		for c in several 'structs'
+			severalPending.push(SeveralCase.make(t, caseIndex: c, field: try first + c otherwise panic("backend: a field past memory")))
+		end 'structs'
 	end 'describeCases'
+
+	// describeCaseValues adds the entry of the values of a case that holds several, as they lie in the union's box from the
+	// first of them, which is where a case's payload is read from, and places the case's field at it.
+	function describeCaseValues(mutates self, p ast.Project, mutates ms ast.ModuleState, held SeveralCase)
+		let t = held.owner
+		let caseIndex = held.caseIndex
+		let origin = ast.originOf(ms.types, reads: p.types, t: t)
+		let key = "{ast.debugTypeKeyIn(p, tt: ms.types, reads: p.types, t: t)}{caseValuesKeyMark}{ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(caseIndex).name}"
+		let first = ir.payloadOffset(ms.types, reads: p.types, owner: t, caseIndex: caseIndex, index: 0)
+		let bytes = try ir.caseBoxBytes(ms.types, reads: p.types, owner: t, caseIndex: caseIndex) - first otherwise panic("backend: a case's box that ends before its payload")
+		let place = described.add(DebugTypeEntry.make(key, name: valuesName, kind: mxdbg.MxdbgTypeKindInPlaceStruct, size: bytes, align: wordSize, flag: 0, address: false))
+		(try described.fields.get(held.field) otherwise panic("UnitDebugTypes.fields: an index past the end")).ref = place
+		placedFields.insert(held.field, value: true)
+		for i in 0 upto ir.payloadsOf(ms.types, reads: p.types, owner: t, caseIndex: caseIndex) 'values'
+			let offset = try ir.payloadOffset(ms.types, reads: p.types, owner: t, caseIndex: caseIndex, index: i) - first otherwise panic("backend: a payload before the first of its case")
+			self.addField(ast.payloadName(ms.types, reads: p.types, owner: t, caseIndex: caseIndex, index: i), offset: offset, ref: payloadRef(p, ms: ms, owner: t, caseIndex: caseIndex, index: i))
+		end 'values'
+	end 'describeCaseValues'
 end 'DebugTypes'
+
+// payloadRef is the reference of the entry of the value at index of a case's payload, as the union's box holds it.
+function payloadRef(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, caseIndex Count, index Count) returns Count
+	let payload = ast.payloadType(ms.types, reads: p.types, owner: owner, caseIndex: caseIndex, index: index)
+	return entryOf(ir.holding(ms.types, reads: p.types, b: p.builtins, t: payload, holder: ir.Holder.inPayload), t: payload)
+end 'payloadRef'
 
 // DebugTypeMerge is the types of an executable's debug info, merged from those of its units under their keys
 // (ast.debugTypeKeyIn), which more than one unit may describe a type under: by key, its place, and by place and by field, the

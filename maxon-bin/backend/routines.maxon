@@ -5,13 +5,14 @@
 //
 // A routine is called by the internal convention with one argument, the value, which its prologue stores in its frame,
 // and a copy returns the new value in the convention's result register; a String's are two words, its word in the
-// second argument and the second result; between calls the routines work in the registers of routine_asm.maxon and
+// second argument and the second result. A copy into a place (RoutineKind.copyIntoRoutine) takes two arguments more and
+// returns nothing. Between calls the routines work in the registers of routine_asm.maxon and
 // the other registers every call may leave holding anything, so they keep no callee-saved register. A drop of a value
 // that is 0 does nothing, which is how a place that was moved from, or never assigned, is dropped.
 //
 // The routines are in units of their own, built after the units of the modules, because which of them a program needs is
 // known only once every module has been generated. Which they are, and in what order, comes from the modules in source
-// order and from each routine's own parts in field order.
+// order and from the order each routine reaches its own parts in.
 
 // routinesPerUnit is how many routines go into one unit.
 let routinesPerUnit = 256
@@ -29,6 +30,11 @@ let routineLocal2 = -32
 let routineLocal3 = -40
 
 let routineLocal5 = -56
+
+// copyBox is the local of a copy of a box that holds the new box, and in a copy into a place the address of the place until
+// there is a box. The place itself holds the key to add to the box until the box is stored there, so a copy into a place
+// has a copy's frame.
+let copyBox = routineLocal0
 
 // routineBoxSave is the local that a routine in a build given --sanitize keeps the box it lets go of an owner of in, across
 // the call of the runtime's count door (releaseHold), and boxSaveLocals how many locals it takes to have it.
@@ -48,11 +54,20 @@ let lastOwner = 1 as Imm32
 export enum RoutineKind
 	dropRoutine = 0
 	copyRoutine = 1
+	// copyIntoRoutine copies a value of a type on a copy cycle into a place. Its arguments are the word of the value, the
+	// address of the place, and the key to add to the copy: that of a case where the place holds a tagged word, and else 0.
+	// It stores the copy before it copies the parts, and copies the last part that leads back by jumping to that part's
+	// copy-into routine, so a chain of values takes one frame. A part on a copy cycle that a routine copies otherwise is
+	// copied by a call of its copy-into routine, and an array's element by one where its copy routine would only call
+	// another (copyForwards). A record's or a boxed union's frame is its copy's, so no value takes more stack than it
+	// would by copy routines that each return.
+	copyIntoRoutine = 2
 
 	export function symbolPrefix() returns String
 		return match self 'kind'
 			dropRoutine gives "drop"
 			copyRoutine gives "copy"
+			copyIntoRoutine gives "copy into"
 		end 'kind'
 	end 'symbolPrefix'
 
@@ -63,11 +78,12 @@ export enum RoutineKind
 		return match self 'kind'
 			dropRoutine gives stringOwnedBit
 			copyRoutine gives stringOwnedBit or stringViewBit
+			copyIntoRoutine gives panic("routines: a String is on no copy cycle, so nothing copies one into a place")
 		end 'kind'
 	end 'stringBits'
 end 'RoutineKind'
 
-// TypeRoutine is the routine that drops or copies a value of one type. Its symbol is the kind and the type's link name, so
+// TypeRoutine is a routine that drops or copies a value of one type. Its symbol is the kind and the type's link name, so
 // two units that ask for the routine of one type name one routine, whichever compile made them.
 export type TypeRoutine
 	export var kind as RoutineKind
@@ -90,33 +106,70 @@ function routineSymbol(kind RoutineKind, typeLinkName String) returns String
 	return "{kind.symbolPrefix()} {typeLinkName}"
 end 'routineSymbol'
 
+// KindSymbols are the symbols of routines, those of each kind by the type.
+type KindSymbols
+	var drops as RoutineSymbols
+	var copies as RoutineSymbols
+	var copiesInto as RoutineSymbols
+
+	static function new() returns KindSymbols
+		return KindSymbols{drops: RoutineSymbols.new(), copies: RoutineSymbols.new(), copiesInto: RoutineSymbols.new()}
+	end 'new'
+
+	function known(kind RoutineKind, ty ast.TypeID) returns Option with String
+		return match kind 'kind'
+			dropRoutine gives drops.copied(ty as Count)
+			copyRoutine gives copies.copied(ty as Count)
+			copyIntoRoutine gives copiesInto.copied(ty as Count)
+		end 'kind'
+	end 'known'
+
+	function remember(mutates self, kind RoutineKind, ty ast.TypeID, symbol String)
+		match kind 'kind'
+			dropRoutine then drops.insert(ty as Count, value: symbol.clone())
+			copyRoutine then copies.insert(ty as Count, value: symbol.clone())
+			copyIntoRoutine then copiesInto.insert(ty as Count, value: symbol.clone())
+		end 'kind'
+	end 'remember'
+
+	// add adds the symbols of from, where every unit that names a type's routine gives it the same symbol (addSymbols).
+	function add(mutates self, from KindSymbols)
+		addSymbols(from.drops, into: drops)
+		addSymbols(from.copies, into: copies)
+		addSymbols(from.copiesInto, into: copiesInto)
+	end 'add'
+end 'KindSymbols'
+
 // RoutineSet is the routines a body of code asks for, each once, in the order they were first asked for. The name of a
 // routine is made once for each type.
 export type RoutineSet
 	export var list as TypeRoutineList
-	var dropSymbols as RoutineSymbols
-	var copySymbols as RoutineSymbols
+	var symbols as KindSymbols
+	// droppingCycles and copyingCycles are the cycles found of the types the code asked of, so that each is walked once.
+	var droppingCycles as ast.TypeCycles
+	var copyingCycles as ast.TypeCycles
 
 	export static function new() returns RoutineSet
-		return RoutineSet{list: TypeRoutineList.create(0), dropSymbols: RoutineSymbols.new(), copySymbols: RoutineSymbols.new()}
+		return RoutineSet{list: TypeRoutineList.create(0), symbols: KindSymbols.new(), droppingCycles: ast.TypeCycles.new(ast.PartWalk.dropping), copyingCycles: ast.TypeCycles.new(ast.PartWalk.copying)}
 	end 'new'
 
-	function known(kind RoutineKind, ty ast.TypeID) returns Option with String
-		if kind == RoutineKind.dropRoutine then return dropSymbols.copied(ty as Count)
-		return copySymbols.copied(ty as Count)
-	end 'known'
+	// partOrder is ast.partOrder.
+	function partOrder(mutates self, p ast.Project, ms ast.ModuleState, holder ast.TypeID, parts ast.TypeIDList, walk ast.PartWalk) returns ast.PartOrder
+		return match walk 'walk'
+			dropping gives droppingCycles.partOrder(ms.types, reads: p.types, holder: holder, parts: parts)
+			copying gives copyingCycles.partOrder(ms.types, reads: p.types, holder: holder, parts: parts)
+		end 'walk'
+	end 'partOrder'
 
-	function remember(mutates self, kind RoutineKind, ty ast.TypeID, symbol String)
-		if kind == RoutineKind.dropRoutine 'drop'
-			dropSymbols.insert(ty as Count, value: symbol.clone())
-		end 'drop' else 'copy'
-			copySymbols.insert(ty as Count, value: symbol.clone())
-		end 'copy'
-	end 'remember'
+	// onCopyCycle is whether a part of the type ty leads back to it as a copy follows parts, so that it has a copy-into
+	// routine.
+	function onCopyCycle(mutates self, p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns bool
+		return copyingCycles.isOnCycle(ms.types, reads: p.types, t: ty)
+	end 'onCopyCycle'
 
 	// lookup is the symbol of a routine that symbol has been asked for already.
 	export function lookup(kind RoutineKind, ty ast.TypeID) returns String
-		match self.known(kind, ty: ty) 'hit'
+		match symbols.known(kind, ty: ty) 'hit'
 			some(name) then return name.clone()
 			none then panic("backend: the routine of a type was not asked for before its code")
 		end 'hit'
@@ -125,23 +178,23 @@ export type RoutineSet
 	// symbol is the name of the code that drops or copies a value of a type, and notes that the code asks for it. A drop of a
 	// box that holds nothing to drop is the free itself, with no routine of its own.
 	export function symbol(mutates self, p ast.Project, mutates ms ast.ModuleState, kind RoutineKind, ty ast.TypeID) returns String
-		match self.known(kind, ty: ty) 'hit'
+		match symbols.known(kind, ty: ty) 'hit'
 			some(name) then return name.clone()
 			none then break
 		end 'hit'
 		if kind == RoutineKind.dropRoutine and onlyFrees(p, ms: ms, ty: ty) 'frees'
 			let free = ir.rtSymbol(ir.Rt.rtFree)
-			self.remember(kind, ty: ty, symbol: free)
+			symbols.remember(kind, ty: ty, symbol: free)
 			return free
 		end 'frees'
 		if routineOfPayload(p, ms: ms, kind: kind, ty: ty) 'payload'
 			let payloadTy = heldPayload(ms, p: p, ty: ty)
 			let payload = self.symbol(p, ms: ms, kind: kind, ty: payloadTy)
-			self.remember(kind, ty: ty, symbol: payload)
+			symbols.remember(kind, ty: ty, symbol: payload)
 			return payload
 		end 'payload'
 		let name = routineSymbol(kind, typeLinkName: ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: ty))
-		self.remember(kind, ty: ty, symbol: name)
+		symbols.remember(kind, ty: ty, symbol: name)
 		list.push(TypeRoutine.make(kind, ty: ty, symbol: name.clone()))
 		return name
 	end 'symbol'
@@ -155,6 +208,7 @@ function routineOfPayload(p ast.Project, ms ast.ModuleState, kind RoutineKind, t
 	return match kind 'kind'
 		dropRoutine gives true
 		copyRoutine gives ast.heldAsString(ms.types, reads: p.types, t: ty)
+		copyIntoRoutine gives false
 	end 'kind'
 end 'routineOfPayload'
 
@@ -331,8 +385,8 @@ function takeResult(mutates u CodeUnit, a ast.TargetArch)
 end 'takeResult'
 
 // routinePrologue starts a routine that keeps its argument and a number of words of its own below the frame pointer. A
-// routine is called once for each level of a nested value, so a tree that is deep enough would use up the stack: a
-// routine reserves only what it uses.
+// routine is called once for each level of a nested value, but along a part that it jumps to (jumpToRoutine), so a tree
+// that is deep enough would use up the stack: a routine reserves only what it uses.
 function routinePrologue(mutates u CodeUnit, a ast.TargetArch, locals Count)
 	RoutineOp.prologue(table.successor(locals)).emit(u, a: a)
 end 'routinePrologue'
@@ -424,10 +478,11 @@ function emitRoutine(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutate
 	match routine.kind 'kind'
 		dropRoutine then emitDrop(u, a: a, p: p, ms: ms, shape: shape, ty: routine.ty)
 		copyRoutine then emitCopy(u, a: a, p: p, ms: ms, shape: shape, ty: routine.ty)
+		copyIntoRoutine then emitCopyInto(u, a: a, p: p, ms: ms, shape: shape, ty: routine.ty)
 	end 'kind'
 end 'emitRoutine'
 
-// RoutineShape is what the drop and the copy routine of a type are written for.
+// RoutineShape is what the routines of a type are written for.
 enum RoutineShape
 	stringValue
 	cstring
@@ -506,8 +561,8 @@ function emitCopy(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates m
 		stringValue then copyString(u, a: a, p: p, ms: ms)
 		cstring then copyWords(u, a: a)
 		nativeRecord or
-		record then copyRecord(u, a: a, p: p, ms: ms, ty: ty)
-		boxedUnion then copyUnion(u, a: a, p: p, ms: ms, ty: ty)
+		record then copyRecord(u, a: a, p: p, ms: ms, ty: ty, into: false)
+		boxedUnion then copyUnion(u, a: a, p: p, ms: ms, ty: ty, into: false)
 		nullUnion then copyNullUnion(u, a: a, p: p, ms: ms, ty: ty)
 		taggedUnion then taggedUnion(u, a: a, p: p, ms: ms, kind: RoutineKind.copyRoutine, ty: ty)
 		array then copyArrayByElement(u, a: a, p: p, ms: ms, ty: ty)
@@ -522,6 +577,173 @@ function emitCopy(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates m
 		reply then panic("routines: no copy routine for {ast.typeName(ms.types, reads: p.types, t: ty)}, which the driver should have refused")
 	end 'shape'
 end 'emitCopy'
+
+// BackPart is the part of a box that a copy into a place jumps to the routine of: where it lies and its type.
+type BackPart
+	var offset as Count
+	var ty as ast.TypeID
+
+	static function make(offset Count, ty ast.TypeID) returns BackPart
+		return BackPart{offset: offset, ty: ty}
+	end 'make'
+end 'BackPart'
+
+// backPart is the last of the parts at offsets, of the types given, that leads back to the box's type holder as a copy
+// follows parts, or none.
+function backPart(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, holder ast.TypeID, offsets project.CountList, types ast.TypeIDList) returns Option with BackPart
+	let order = u.needed.partOrder(p, ms: ms, holder: holder, parts: types, walk: ast.PartWalk.copying)
+	if not order.endsBack then return Option.none
+	let at = table.itemAt(order.places, at: table.predecessor(order.places.count()))
+	return Option.some(BackPart.make(table.itemAt(offsets, at: at), ty: table.itemAt(types, at: at)))
+end 'backPart'
+
+function recordBackPart(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns Option with BackPart
+	var offsets = project.CountList.create(0)
+	var types = ast.TypeIDList.create(0)
+	managedFields(p, ms: ms, ty: ty, offsets: offsets, types: types)
+	return backPart(u, p: p, ms: ms, holder: ty, offsets: offsets, types: types)
+end 'recordBackPart'
+
+function caseBackPart(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, caseIndex Count) returns Option with BackPart
+	var offsets = project.CountList.create(0)
+	var types = ast.TypeIDList.create(0)
+	managedPayloads(p, ms: ms, ty: ty, caseIndex: caseIndex, offsets: offsets, types: types)
+	return backPart(u, p: p, ms: ms, holder: ty, offsets: offsets, types: types)
+end 'caseBackPart'
+
+// managedFields adds to offsets and types where each field of the record ty that holds something managed lies, and its type.
+function managedFields(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, mutates offsets project.CountList, mutates types ast.TypeIDList)
+	for i in 0 upto ir.fieldsOf(ms.types, reads: p.types, owner: ty) 'fields'
+		if fieldHoldsManaged(p, ms: ms, ty: ty, index: i) 'managed'
+			offsets.push(ir.recordFieldOffset(ms.types, reads: p.types, owner: ty, index: i))
+			types.push(ast.fieldType(ms.types, reads: p.types, owner: ty, index: i))
+		end 'managed'
+	end 'fields'
+end 'managedFields'
+
+// managedPayloads is managedFields of the payloads of the case caseIndex of the union ty, whose offsets are those in its box.
+function managedPayloads(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, caseIndex Count, mutates offsets project.CountList, mutates types ast.TypeIDList)
+	for j in 0 upto ir.payloadsOf(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex) 'payload'
+		let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex, index: j)
+		if ast.holdsManaged(ms.types, reads: p.types, t: payloadTy) 'managed'
+			offsets.push(ir.payloadOffset(ms.types, reads: p.types, owner: ty, caseIndex: caseIndex, index: j))
+			types.push(payloadTy)
+		end 'managed'
+	end 'payload'
+end 'managedPayloads'
+
+function emitCopyInto(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, shape RoutineShape, ty ast.TypeID)
+	match shape 'shape'
+		record then copyRecord(u, a: a, p: p, ms: ms, ty: ty, into: true)
+		boxedUnion then copyUnion(u, a: a, p: p, ms: ms, ty: ty, into: true)
+		nullUnion then copyNullUnionInto(u, a: a, p: p, ms: ms, ty: ty)
+		taggedUnion then taggedUnion(u, a: a, p: p, ms: ms, kind: RoutineKind.copyIntoRoutine, ty: ty)
+		stringValue or
+		cstring or
+		nativeRecord or
+		array or
+		groups or
+		closure or
+		interfaceValue or
+		frozen or
+		serviceRecord or
+		cursor or
+		view or
+		promise or
+		reply then panic("routines: {ast.typeName(ms.types, reads: p.types, t: ty)} is on no copy cycle, so nothing copies it into a place")
+	end 'shape'
+end 'emitCopyInto'
+
+// beginCopy starts a copy routine of a box. A copy into a place writes the key at the place and keeps the place's address
+// before any call, which would lose the registers they arrive in.
+function beginCopy(mutates u CodeUnit, a ast.TargetArch, into bool)
+	routinePrologue(u, a: a, locals: 1)
+	if not into then return
+	RoutineOp.store(rArgWord, disp: 0, src: rArgThird).emit(u, a: a)
+	RoutineOp.store(rFrame, disp: copyBox, src: rArgWord).emit(u, a: a)
+end 'beginCopy'
+
+// storeAtPlace stores the copy in the work register, with the key that the place holds added, at the place whose address
+// the local of the new box holds. It leaves the key in the third register.
+function storeAtPlace(mutates u CodeUnit, a ast.TargetArch)
+	RoutineOp.load(rSecond, base: rFrame, disp: copyBox).emit(u, a: a)
+	RoutineOp.load(rThird, base: rSecond, disp: 0).emit(u, a: a)
+	RoutineOp.add(rWork, src: rThird).emit(u, a: a)
+	RoutineOp.store(rSecond, disp: 0, src: rWork).emit(u, a: a)
+end 'storeAtPlace'
+
+// allocateCopyBox allocates the new box of a copy, keeps it and leaves it in the work register. A copy into a place stores
+// it at the place at once.
+function allocateCopyBox(mutates u CodeUnit, a ast.TargetArch, p ast.Project, ms ast.ModuleState, bytes Count, ty ast.TypeID, into bool)
+	if not into 'returned'
+		allocateKept(u, a: a, p: p, ms: ms, bytes: bytes, kind: ir.recordBoxKind, ty: ty)
+		return
+	end 'returned'
+	allocate(u, a: a, p: p, ms: ms, bytes: bytes, kind: ir.recordBoxKind, ty: ty)
+	storeAtPlace(u, a: a)
+	RoutineOp.sub(rWork, src: rThird).emit(u, a: a)
+	RoutineOp.store(rFrame, disp: copyBox, src: rWork).emit(u, a: a)
+end 'allocateCopyBox'
+
+// endAtPlace ends a copy into a place with the word in the work register as the copy.
+function endAtPlace(mutates u CodeUnit, a ast.TargetArch)
+	storeAtPlace(u, a: a)
+	rEpilogue(u, a: a)
+end 'endAtPlace'
+
+// returnCopy ends a copy routine of a box, which returns the new box, or has stored it at its place already.
+function returnCopy(mutates u CodeUnit, a ast.TargetArch, into bool)
+	if into 'stored'
+		rEpilogue(u, a: a)
+		return
+	end 'stored'
+	RoutineOp.load(rWork, base: rFrame, disp: copyBox).emit(u, a: a)
+	routineReturn(u, a: a)
+end 'returnCopy'
+
+// jumpToBackPart ends a copy into a place by copying the part that leads back into the new box, by the part's copy-into
+// routine in place of the routine running.
+function jumpToBackPart(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, part BackPart)
+	keepPartWord(u, a: a, offset: part.offset)
+	passPartPlace(u, a: a, offset: part.offset)
+	jumpToRoutine(u, a: a, p: p, ms: ms, kind: RoutineKind.copyIntoRoutine, disp: routineArg, ty: part.ty)
+end 'jumpToBackPart'
+
+// passPartPlace passes a copy-into routine the place of the part at offset of the new box, which takes no key.
+function passPartPlace(mutates u CodeUnit, a ast.TargetArch, offset Count)
+	RoutineOp.load(rArgWord, base: rFrame, disp: copyBox).emit(u, a: a)
+	RoutineOp.addImm(rArgWord, imm: imm32Of(offset)).emit(u, a: a)
+	RoutineOp.zero(rArgThird).emit(u, a: a)
+end 'passPartPlace'
+
+// passCasePlace passes a copy-into routine the place of a copy into a place of a tagged union, which the argument's slot
+// holds, with the key of the case at caseIndex.
+function passCasePlace(mutates u CodeUnit, a ast.TargetArch, caseIndex Count)
+	RoutineOp.load(rArgWord, base: rFrame, disp: routineArg).emit(u, a: a)
+	RoutineOp.moveImm(rArgThird, imm: imm32Of(ast.taggedKeyOf(caseIndex)) as FullRangeInt).emit(u, a: a)
+end 'passCasePlace'
+
+// copyPart copies the part at offset, of the type ty, of the box that the argument is into the new box. A part on a copy
+// cycle is stored there by its copy-into routine.
+function copyPart(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, offset Count, ty ast.TypeID)
+	if not u.needed.onCopyCycle(p, ms: ms, ty: ty) 'value'
+		copyWord(u, a: a, p: p, ms: ms, offset: offset, ty: ty)
+		return
+	end 'value'
+	let symbol = u.needed.symbol(p, ms: ms, kind: RoutineKind.copyIntoRoutine, ty: ty)
+	RoutineOp.load(rArg, base: rFrame, disp: routineArg).emit(u, a: a)
+	RoutineOp.load(rArg, base: rArg, disp: imm32Of(offset)).emit(u, a: a)
+	passPartPlace(u, a: a, offset: offset)
+	RoutineOp.callSymbol(symbol).emit(u, a: a)
+end 'copyPart'
+
+// keepPartWord keeps the word of the part at offset of the box that the argument is in the argument's slot, which nothing
+// reads after it as the box.
+function keepPartWord(mutates u CodeUnit, a ast.TargetArch, offset Count)
+	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
+	RoutineOp.load(rSecond, base: rWork, disp: imm32Of(offset)).emit(u, a: a)
+	RoutineOp.store(rFrame, disp: routineArg, src: rSecond).emit(u, a: a)
+end 'keepPartWord'
 
 // dropArrayByElement drops an array by how its buffer keeps an element: a buffer of bytes holds nothing to drop.
 function dropArrayByElement(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
@@ -547,23 +769,39 @@ function copyArrayByElement(mutates u CodeUnit, a ast.TargetArch, p ast.Project,
 	copyArray(u, a: a, p: p, ms: ms, ty: ty)
 end 'copyArrayByElement'
 
-// dropPromise is the drop of a promise, which cancels it as `p.cancel()` does: the coroutine is marked, so it does not
-// start or its sleeps end at once, it is waited for, and what its function gave, a value or an error, is dropped. The
-// ownership pass drops no promise a program holds (E3213), so this meets the empty place an await leaves, and a promise
-// that a coroutine cancelled before it started was given to own. One that gives a type which nests without end by promises
-// (ast.holdsNesting) is dropped where its place is empty alone, and would need the routines of types without end otherwise.
+// dropPromise writes the drop of a promise, which cancels it and leaves it for the code that dropped to wait for (rt.async.drop,
+// rt.async.settleDrops): a routine that waited here would do so before the parts that the holder's drop has not reached yet
+// are cancelled. It meets the empty place an await leaves too. Beside it goes the settle routine the drop names. One that gives
+// a type which nests without end by promises (ast.holdsNesting) is dropped where its place is empty alone, since the check
+// refuses every other drop of one, and has no settle routine, which would need the routines of types without end.
 function dropPromise(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
-	let done = beginNonEmpty(u, a: a, locals: 2)
-	let result = ast.promiseResult(ms.types, reads: p.types, t: ty)
-	let errTy = ast.promiseError(ms.types, reads: p.types, t: ty)
-	if ast.holdsNesting(ms.types, reads: p.types, t: result) or ast.holdsNesting(ms.types, reads: p.types, t: errTy) 'nests'
+	let settle = "settle {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: ty)}"
+	let done = beginNonEmpty(u, a: a, locals: 0)
+	let nests = ast.holdsNesting(ms.types, reads: p.types, t: ast.promiseResult(ms.types, reads: p.types, t: ty)) or ast.holdsNesting(ms.types, reads: p.types, t: ast.promiseError(ms.types, reads: p.types, t: ty))
+	if nests 'nests'
 		RoutineOp.trap.emit(u, a: a)
 		RoutineOp.bind(done).emit(u, a: a)
 		rEpilogue(u, a: a)
 		return
 	end 'nests'
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncCancel)
+	RoutineOp.move(rArg, src: rWork).emit(u, a: a)
+	RoutineOp.address(rArgWord, symbol: settle.clone()).emit(u, a: a)
+	RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtAsyncDrop)).emit(u, a: a)
+	RoutineOp.bind(done).emit(u, a: a)
+	rEpilogue(u, a: a)
+	u.beginSection(SectionKind.routine)
+	u.defineFunction(settle, instance: true)
+	settlePromise(u, a: a, p: p, ms: ms, ty: ty)
+end 'dropPromise'
+
+// settlePromise writes the end of a promise that was dropped, which rt.async.settleDrops calls with it: its coroutine is
+// waited for, and what its function gave, a value or an error, is dropped, which only queues the promises it holds.
+function settlePromise(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
+	let done = u.asm.newLabel()
+	let result = ast.promiseResult(ms.types, reads: p.types, t: ty)
+	let errTy = ast.promiseError(ms.types, reads: p.types, t: ty)
 	let managed = ast.holdsManaged(ms.types, reads: p.types, t: result)
+	routinePrologue(u, a: a, locals: 2)
 	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
 	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncDropWait)
 	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
@@ -587,7 +825,7 @@ function dropPromise(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutate
 	end 'throws'
 	RoutineOp.bind(done).emit(u, a: a)
 	rEpilogue(u, a: a)
-end 'dropPromise'
+end 'settlePromise'
 
 // dropDeferredReply is the drop of a Reply that no answer consumed, which fails its sender's await with
 // ReplyStopped.serviceStopped (rt.reply.drop, rt.reply.dropString for a String, whose await takes its words out of a box),
@@ -615,13 +853,32 @@ function copyNullUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, muta
 	routineReturn(u, a: a)
 end 'copyNullUnion'
 
+// copyNullUnionInto stores the 0 of a union held in the null form at the place, and copies a payload by its copy-into
+// routine, with the place and the key still in their registers. A union is no payload of a tagged word, so the key is 0.
+function copyNullUnionInto(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
+	let payload = heldPayload(ms, p: p, ty: ty)
+	routinePrologue(u, a: a, locals: 0)
+	let empty = branchOnWordAt(u, a: a, reg: rArg, base: rFrame, disp: routineArg, cond: MCond.equal)
+	jumpToRoutine(u, a: a, p: p, ms: ms, kind: RoutineKind.copyIntoRoutine, disp: routineArg, ty: payload)
+	RoutineOp.bind(empty).emit(u, a: a)
+	RoutineOp.store(rArgWord, disp: 0, src: rArg).emit(u, a: a)
+	rEpilogue(u, a: a)
+end 'copyNullUnionInto'
+
 // taggedUnion drops or copies, as kind says, a union held as a tagged word (ast.UnionForm.unionTagged) by the payload that
 // the word holds under the key of its case, and a copy is under the same key. The word of an empty place, 0, and that of a
 // case without a payload hold nothing to drop and are their own copies. A case that holds what is not Copyable traps in a
 // copy, as copyUnion's does.
 function taggedUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, kind RoutineKind, ty ast.TypeID)
-	let copies = kind == RoutineKind.copyRoutine
-	let done = beginNonEmpty(u, a: a, locals: 0)
+	let copies = kind != RoutineKind.dropRoutine
+	let into = kind == RoutineKind.copyIntoRoutine
+	let called = RoutineKind.copyRoutine if copies else RoutineKind.dropRoutine
+	routinePrologue(u, a: a, locals: 0)
+	let done = u.asm.newLabel()
+	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
+	// A copy into a place keeps the place in the argument's slot. A union is no payload of a tagged word, so its key is 0.
+	if into then RoutineOp.store(rFrame, disp: routineArg, src: rArgWord).emit(u, a: a)
+	RoutineOp.branchTest(MCond.equal, left: rWork, right: rWork, label: done).emit(u, a: a)
 	var taken = beginTaggedCases(u, a: a)
 	for i in 0 upto ir.casesOf(ms.types, reads: p.types, owner: ty) 'cases'
 		if ir.payloadsOf(ms.types, reads: p.types, owner: ty, caseIndex: i) == 0 then continue 'cases'
@@ -630,17 +887,70 @@ function taggedUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutate
 			RoutineOp.trap.emit(u, a: a)
 		end 'uncopied' else 'held'
 			let payload = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: i, index: 0)
-			routineCall(u, a: a, p: p, ms: ms, kind: kind, ty: payload)
-			if copies then RoutineOp.addImm(rWork, imm: imm32Of(ast.taggedKeyOf(i))).emit(u, a: a)
-			RoutineOp.jump(done).emit(u, a: a)
+			let back = jumpsToPayload(u, p: p, ms: ms, kind: kind, ty: ty, payload: payload)
+			if into and u.needed.onCopyCycle(p, ms: ms, ty: payload) 'place'
+				RoutineOp.move(rArg, src: rWork).emit(u, a: a)
+				passCasePlace(u, a: a, caseIndex: i)
+				if back 'jumped'
+					jumpWithArguments(u, a: a, p: p, ms: ms, kind: kind, ty: payload)
+				end 'jumped' else 'returns'
+					let symbol = u.needed.symbol(p, ms: ms, kind: kind, ty: payload)
+					RoutineOp.callSymbol(symbol).emit(u, a: a)
+					rEpilogue(u, a: a)
+				end 'returns'
+			end 'place' else if back 'dropped'
+				RoutineOp.store(rFrame, disp: routineArg, src: rWork).emit(u, a: a)
+				jumpToRoutine(u, a: a, p: p, ms: ms, kind: kind, disp: routineArg, ty: payload)
+			end 'dropped' else 'call'
+				routineCall(u, a: a, p: p, ms: ms, kind: called, ty: payload)
+				if copies then RoutineOp.addImm(rWork, imm: imm32Of(ast.taggedKeyOf(i))).emit(u, a: a)
+				RoutineOp.jump(done).emit(u, a: a)
+			end 'call'
 		end 'held'
 		RoutineOp.bind(next).emit(u, a: a)
 	end 'cases'
-	if copies then RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
-	RoutineOp.bind(done).emit(u, a: a)
-	if copies then RoutineOp.move(rResult, src: rWork).emit(u, a: a)
-	rEpilogue(u, a: a)
+	// A case with no payload to copy is its own copy.
+	match kind 'word'
+		dropRoutine then RoutineOp.bind(done).emit(u, a: a)
+		copyRoutine then bindAfterArgument(u, a: a, label: done)
+		copyIntoRoutine then bindAfterKey(u, a: a, label: done, taken: taken)
+	end 'word'
+	match kind 'kind'
+		dropRoutine then rEpilogue(u, a: a)
+		copyRoutine then routineReturn(u, a: a)
+		copyIntoRoutine then endAtKeptPlace(u, a: a)
+	end 'kind'
 end 'taggedUnion'
+
+// bindAfterArgument binds label where the fall-through to it takes the argument as its word.
+function bindAfterArgument(mutates u CodeUnit, a ast.TargetArch, label LabelID)
+	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
+	RoutineOp.bind(label).emit(u, a: a)
+end 'bindAfterArgument'
+
+// bindAfterKey binds label where the fall-through to it has the word again, of which the work register holds what is left
+// past the key taken.
+function bindAfterKey(mutates u CodeUnit, a ast.TargetArch, label LabelID, taken Count)
+	RoutineOp.addImm(rWork, imm: imm32Of(taken)).emit(u, a: a)
+	RoutineOp.bind(label).emit(u, a: a)
+end 'bindAfterKey'
+
+// endAtKeptPlace ends a copy into a place of a tagged union with the word in the work register as the copy, at the place
+// that the argument's slot holds.
+function endAtKeptPlace(mutates u CodeUnit, a ast.TargetArch)
+	RoutineOp.load(rSecond, base: rFrame, disp: routineArg).emit(u, a: a)
+	RoutineOp.store(rSecond, disp: 0, src: rWork).emit(u, a: a)
+	rEpilogue(u, a: a)
+end 'endAtKeptPlace'
+
+// jumpsToPayload is whether the routine of a kind of the tagged union ty reaches a payload of the type payload by a jump.
+function jumpsToPayload(mutates u CodeUnit, p ast.Project, ms ast.ModuleState, kind RoutineKind, ty ast.TypeID, payload ast.TypeID) returns bool
+	return match kind 'kind'
+		dropRoutine gives u.needed.partOrder(p, ms: ms, holder: ty, parts: ast.oneType(payload), walk: ast.PartWalk.dropping).endsBack
+		copyRoutine gives false
+		copyIntoRoutine gives u.needed.partOrder(p, ms: ms, holder: ty, parts: ast.oneType(payload), walk: ast.PartWalk.copying).endsBack
+	end 'kind'
+end 'jumpsToPayload'
 
 // beginTaggedCases starts the tests of the cases of the tagged word in the work register (branchPastTaggedCase), and gives how
 // much of its key the work register has lost, none.
@@ -690,6 +1000,7 @@ function callStringArgs(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mut
 	match kind 'kind'
 		dropRoutine then RoutineOp.bind(skip).emit(u, a: a)
 		copyRoutine then skipToSameWords(u, a: a, skip: skip)
+		copyIntoRoutine then panic("routines: a String copied into a place")
 	end 'kind'
 end 'callStringArgs'
 
@@ -741,23 +1052,57 @@ end 'storeCopy'
 function dropRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let done = beginNonEmpty(u, a: a, locals: 0)
 	if ir.staticErrorBox(ms.types, reads: p.types, box: ty) then branchOnStaticErrorBox(u, a: a, p: p, ms: ms, box: ty, label: done)
-	// Each promise a field holds is cancelled before the drop of any of them waits, as an array's are (cancelElements).
-	for i in 0 upto ir.fieldsOf(ms.types, reads: p.types, owner: ty) 'promises'
-		let fieldTy = ast.fieldType(ms.types, reads: p.types, owner: ty, index: i)
-		if ast.hasTypeKind(ms.types, reads: p.types, t: fieldTy, kind: ast.TypeKind.builtinPromise) 'promise'
-			RoutineOp.load(rSecond, base: rFrame, disp: routineArg).emit(u, a: a)
-			cancelPromiseAt(u, a: a, base: rSecond, disp: imm32Of(ir.recordFieldOffset(ms.types, reads: p.types, owner: ty, index: i)))
-		end 'promise'
-	end 'promises'
-	for i in 0 upto ir.fieldsOf(ms.types, reads: p.types, owner: ty) 'fields'
-		if fieldHoldsManaged(p, ms: ms, ty: ty, index: i) 'managed'
-			let offset = ir.recordFieldOffset(ms.types, reads: p.types, owner: ty, index: i)
-			let fieldTy = ast.fieldType(ms.types, reads: p.types, owner: ty, index: i)
-			dropWord(u, a: a, p: p, ms: ms, offset: offset, ty: fieldTy)
-		end 'managed'
-	end 'fields'
+	var offsets = project.CountList.create(0)
+	var types = ast.TypeIDList.create(0)
+	managedFields(p, ms: ms, ty: ty, offsets: offsets, types: types)
+	if dropParts(u, a: a, p: p, ms: ms, holder: ty, offsets: offsets, types: types) 'jumped'
+		RoutineOp.bind(done).emit(u, a: a)
+		rEpilogue(u, a: a)
+		return
+	end 'jumped'
 	endDrop(u, a: a, done: done)
 end 'dropRecord'
+
+// dropParts drops the parts at offsets, of the types given, of the box that the argument is, in the order of
+// ast.partOrder, and gives whether that ended the routine: where a part leads back to the box's type holder, the last such
+// one is dropped by a jump, after the box is given back.
+function dropParts(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, holder ast.TypeID, offsets project.CountList, types ast.TypeIDList) returns bool
+	let order = u.needed.partOrder(p, ms: ms, holder: holder, parts: types, walk: ast.PartWalk.dropping)
+	for k in 0 upto order.places.count() 'parts'
+		let at = table.itemAt(order.places, at: k)
+		let offset = table.itemAt(offsets, at: at)
+		let partTy = table.itemAt(types, at: at)
+		if order.endsBack and table.successor(k) == order.places.count() 'back'
+			freeThenDrop(u, a: a, p: p, ms: ms, offset: offset, ty: partTy)
+			return true
+		end 'back'
+		dropWord(u, a: a, p: p, ms: ms, offset: offset, ty: partTy)
+	end 'parts'
+	return false
+end 'dropParts'
+
+// freeThenDrop ends a drop routine by giving back the box that the argument is and dropping its part at offset, of the
+// type ty, in its place. The part's word is read before the free, which ends the box.
+function freeThenDrop(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, offset Count, ty ast.TypeID)
+	keepPartWord(u, a: a, offset: offset)
+	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtFree)
+	jumpToRoutine(u, a: a, p: p, ms: ms, kind: RoutineKind.dropRoutine, disp: routineArg, ty: ty)
+end 'freeThenDrop'
+
+// jumpToRoutine goes to the routine of a kind of the type ty, with the word at disp of the frame as its argument and any
+// other argument in its register already, in place of the routine running: the frame is given back first, so a chain of
+// values that lead back takes one frame however long it is.
+function jumpToRoutine(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, kind RoutineKind, disp Imm32, ty ast.TypeID)
+	RoutineOp.load(rArg, base: rFrame, disp: disp).emit(u, a: a)
+	jumpWithArguments(u, a: a, p: p, ms: ms, kind: kind, ty: ty)
+end 'jumpToRoutine'
+
+// jumpWithArguments is jumpToRoutine with every argument in its register.
+function jumpWithArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, kind RoutineKind, ty ast.TypeID)
+	let symbol = u.needed.symbol(p, ms: ms, kind: kind, ty: ty)
+	RoutineOp.leaveFrame.emit(u, a: a)
+	RoutineOp.tailSymbol(symbol).emit(u, a: a)
+end 'jumpWithArguments'
 
 // dropNativeRecord is the drop of a record of a type the library declares with a native drop (ast.hasNativeDrop), maxon's
 // last-owner drop of a __ManagedPages or a __ManagedHandle: the runtime's entry releases what the box still holds (it reads
@@ -803,14 +1148,10 @@ function dropUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 		if not anyManagedPayload(ms.types, reads: p.types, owner: ty, caseIndex: i) then continue 'cases'
 		let next = u.asm.newLabel()
 		branchOnCase(u, a: a, caseIndex: i, cond: MCond.notEqual, label: next)
-		for j in 0 upto ir.payloadsOf(ms.types, reads: p.types, owner: ty, caseIndex: i) 'payload'
-			let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
-			if ast.holdsManaged(ms.types, reads: p.types, t: payloadTy) 'managed'
-				let offset = ir.payloadOffset(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
-				dropWord(u, a: a, p: p, ms: ms, offset: offset, ty: payloadTy)
-			end 'managed'
-		end 'payload'
-		RoutineOp.jump(release).emit(u, a: a)
+		var offsets = project.CountList.create(0)
+		var types = ast.TypeIDList.create(0)
+		managedPayloads(p, ms: ms, ty: ty, caseIndex: i, offsets: offsets, types: types)
+		if not dropParts(u, a: a, p: p, ms: ms, holder: ty, offsets: offsets, types: types) then RoutineOp.jump(release).emit(u, a: a)
 		RoutineOp.bind(next).emit(u, a: a)
 	end 'cases'
 	RoutineOp.bind(release).emit(u, a: a)
@@ -868,19 +1209,13 @@ end 'anyManagedColumn'
 function wordAddress(mutates u CodeUnit, a ast.TargetArch, boxDisp Imm32, indexDisp Imm32, offset Count)
 	RoutineOp.load(rSecond, base: rFrame, disp: boxDisp).emit(u, a: a)
 	RoutineOp.load(rWork, base: rFrame, disp: indexDisp).emit(u, a: a)
-	indexedWordAddress(u, a: a, offset: offset)
-end 'wordAddress'
-
-// indexedWordAddress leaves in second the address of the word at an offset in words from the index in the work register,
-// in the buffer of the array box in second.
-function indexedWordAddress(mutates u CodeUnit, a ast.TargetArch, offset Count)
 	RoutineOp.load(rSecond, base: rSecond, disp: arrayDataOffset).emit(u, a: a)
 	scaleBy(u, a: a, value: rWork, scratch: rThird, factor: wordBytes)
 	RoutineOp.add(rSecond, src: rWork).emit(u, a: a)
 	if offset != 0 'offset'
 		RoutineOp.addImm(rSecond, imm: imm32Of(try offset * wordBytes otherwise panic("a column past memory"))).emit(u, a: a)
 	end 'offset'
-end 'indexedWordAddress'
+end 'wordAddress'
 
 // ArrayColumns is the words of an array box's buffer (wordColumns): the type of each, the word each starts at in its
 // element or group, a String's two words apart, and the stride, the words of an element or a group.
@@ -988,7 +1323,6 @@ end 'endArrayCopy'
 function dropArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let done = beginNonEmpty(u, a: a, locals: 1)
 	let columns = ArrayColumns.make(p, ms: ms, ty: ty)
-	if columns.types.count() == 1 and ast.hasTypeKind(ms.types, reads: p.types, t: columns.types.get(0), kind: ast.TypeKind.builtinPromise) then cancelElements(u, a: a)
 	if anyManagedColumn(ms.types, reads: p.types, columns: columns.types) 'managed'
 		let out = u.asm.newLabel()
 		let top = beginIndexLoop(u, a: a, indexDisp: routineLocal0, perLength: lengthWords(ms.types, reads: p.types, ty: ty, stride: columns.stride), out: out)
@@ -1004,25 +1338,6 @@ function dropArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 	freeBuffer(u, a: a)
 	endDrop(u, a: a, done: done)
 end 'dropArray'
-
-// cancelElements cancels each promise an array holds, its address in the routine's argument, before the drop of any of
-// them waits for its coroutine: a coroutine that has not started then never starts, where the wait for one before it
-// would otherwise let it run. An element that a take left empty is skipped.
-function cancelElements(mutates u CodeUnit, a ast.TargetArch)
-	let out = u.asm.newLabel()
-	let top = beginIndexLoop(u, a: a, indexDisp: routineLocal0, perLength: 1, out: out)
-	indexedWordAddress(u, a: a, offset: 0)
-	cancelPromiseAt(u, a: a, base: rSecond, disp: 0)
-	nextIndex(u, a: a, indexDisp: routineLocal0, stride: 1, top: top)
-	RoutineOp.bind(out).emit(u, a: a)
-end 'cancelElements'
-
-// cancelPromiseAt cancels the promise at disp from the address in base, unless the place is empty, 0.
-function cancelPromiseAt(mutates u CodeUnit, a ast.TargetArch, base RoutineReg, disp Imm32)
-	let skip = branchOnWordAt(u, a: a, reg: rWork, base: base, disp: disp, cond: MCond.equal)
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncCancel)
-	RoutineOp.bind(skip).emit(u, a: a)
-end 'cancelPromiseAt'
 
 // dropClosure lets go of one of the function values that share a closure: the last one drops what the closure owns, by the
 // routine the closure holds, and frees the box.
@@ -1109,6 +1424,13 @@ function dropFrozen(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 	leaveUnlessLast(u, a: a, sanitizes: p.switches.sanitizes, countOffset: frozenCountOffset, done: done)
 	keepHeld(u, a: a, offset: frozenValueOffset)
 	freeArgument(u, a: a)
+	let held = heldType(ms.types, reads: p.types, owner: ty)
+	if u.needed.partOrder(p, ms: ms, holder: ty, parts: ast.oneType(held), walk: ast.PartWalk.dropping).endsBack 'back'
+		jumpToRoutine(u, a: a, p: p, ms: ms, kind: RoutineKind.dropRoutine, disp: routineLocal0, ty: held)
+		RoutineOp.bind(done).emit(u, a: a)
+		rEpilogue(u, a: a)
+		return
+	end 'back'
 	dropKeptAndReturn(u, a: a, p: p, ms: ms, owner: ty, done: done)
 end 'dropFrozen'
 
@@ -1817,13 +2139,14 @@ end 'dropResult'
 // dropOwnedArguments drops the arguments of a coroutine that it owns and its function does not: the let arguments whose
 // places owns holds, a set of wide, which the async call moved in, and, for a coroutine whose promise was cancelled before
 // it started, what a consumes parameter took, which a function that ran dropped itself. The rest the caller lent, and
-// keeps.
+// keeps. The promises that the drops queued are settled once every argument is dropped.
 function dropOwnedArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, callee ast.FuncID, args CoroutineArgs, owns table.ArgSet, wide table.WideArgs, started bool)
 	var sigWide = table.WideArgs.none
 	let sig = ir.funcSignature(p, ms: ms, fid: callee, wide: sigWide)
 	let first = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee))
 	var words as Array with bool
 	words = Array.create(0)
+	var settles = false
 	for place in 0 upto signaturePlaces(p, ms: ms, fid: callee) 'places'
 		let word = words.count()
 		pushPlaceWords(words, args: sig.args, strings: sig.strings, wide: sigWide, place: place)
@@ -1833,25 +2156,36 @@ function dropOwnedArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project,
 		let ty = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramTypeAt(i)
 		if table.hasArg(owns, place: place, wide: wide) 'moved'
 			dropMovedArgument(u, a: a, p: p, ms: ms, args: args, word: word, ty: ty)
+			let owned = movedArgumentType(p, ms: ms, ty: ty)
+			settles = settles or ast.dropSettles(ms.types, reads: p.types, t: owned)
 		end 'moved' else if not started and (conv == ast.Convention.convConsumes or conv == ast.Convention.convDestructs) and ast.holdsManaged(ms.types, reads: p.types, t: ty) 'consumed'
 			loadArgsBase(u, a: a, args: args, dst: rThunkBase)
 			dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: args.wordAt(word), ty: ty)
+			settles = settles or ast.dropSettles(ms.types, reads: p.types, t: ty)
 		end 'consumed'
 	end 'places'
+	if settles then RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtAsyncSettleDrops)).emit(u, a: a)
 end 'dropOwnedArguments'
+
+// movedArgumentType is the type of what an argument moved in for a let parameter of the type ty owns: the array that a view sees,
+// or the value itself.
+function movedArgumentType(p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns ast.TypeID
+	if ast.originOf(ms.types, reads: p.types, t: ty) != p.builtins.arrayViewOrigin then return ty
+	return ast.withElementOf(ms.types, reads: p.types, wrapper: ty, origin: p.builtins.arrayOrigin)
+end 'movedArgumentType'
 
 // dropMovedArgument drops the argument at word of a coroutine that its async call moved into it for a let parameter of the
 // type ty: a value as a consumes parameter's, and for a view the box of its words, which owns the array it sees
 // (ir.viewBox).
 function dropMovedArgument(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, args CoroutineArgs, word Count, ty ast.TypeID)
 	loadArgsBase(u, a: a, args: args, dst: rThunkBase)
-	if ast.originOf(ms.types, reads: p.types, t: ty) != p.builtins.arrayViewOrigin 'value'
+	let owned = movedArgumentType(p, ms: ms, ty: ty)
+	if owned == ty 'value'
 		dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: args.wordAt(word), ty: ty)
 		return
 	end 'value'
-	let array = ast.withElementOf(ms.types, reads: p.types, wrapper: ty, origin: p.builtins.arrayOrigin)
 	RoutineOp.load(rThunkBase, base: rThunkBase, disp: imm32Of(args.wordAt(word))).emit(u, a: a)
-	dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: ir.viewSourceWord * wordBytes, ty: array)
+	dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: ir.viewSourceWord * wordBytes, ty: owned)
 	// The drop's call leaves no register as it was, so the box's address is read again.
 	loadArgsBase(u, a: a, args: args, dst: rWork)
 	RoutineOp.load(rWork, base: rWork, disp: imm32Of(args.wordAt(word))).emit(u, a: a)
@@ -2008,43 +2342,61 @@ function dropBytes(mutates u CodeUnit, a ast.TargetArch)
 	endDrop(u, a: a, done: done)
 end 'dropBytes'
 
-// copyWord copies the word at an offset of the box that the argument is into the same offset of the new box, which is
-// the first local: a managed word is copied by the routine of its type.
+// copyWord copies the word at an offset of the box that the argument is into the same offset of the new box (copyBox):
+// a managed word is copied by the routine of its type.
 function copyWord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, offset Count, ty ast.TypeID)
 	RoutineOp.load(rSecond, base: rFrame, disp: routineArg).emit(u, a: a)
 	copyValueInto(u, a: a, p: p, ms: ms, offset: offset, ty: ty)
-	RoutineOp.load(rSecond, base: rFrame, disp: routineLocal0).emit(u, a: a)
+	RoutineOp.load(rSecond, base: rFrame, disp: copyBox).emit(u, a: a)
 	storeCopy(u, a: a, p: p, ms: ms, offset: offset, ty: ty)
 end 'copyWord'
 
-function copyRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
+// copyRecord copies the fields of a record into a new box, which it returns. A copy into a place (into) stores the box at
+// the place first, and copies the last field that leads back after the others, by a jump.
+function copyRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, into bool)
 	let fields = ir.fieldsOf(ms.types, reads: p.types, owner: ty)
-	routinePrologue(u, a: a, locals: 1)
+	beginCopy(u, a: a, into: into)
 	let shared = u.asm.newLabel()
 	let ofData = ir.staticErrorBox(ms.types, reads: p.types, box: ty)
 	if ofData then branchOnStaticErrorBox(u, a: a, p: p, ms: ms, box: ty, label: shared)
 	let bytes = ir.recordBoxBytes(ms.types, reads: p.types, owner: ty)
-	allocateKept(u, a: a, p: p, ms: ms, bytes: bytes, kind: ir.recordBoxKind, ty: ty)
+	allocateCopyBox(u, a: a, p: p, ms: ms, bytes: bytes, ty: ty, into: into)
+	var back = Option.none as Option with BackPart
+	if into then back = recordBackPart(u, p: p, ms: ms, ty: ty)
 	for i in 0 upto fields 'fields'
 		let offset = ir.recordFieldOffset(ms.types, reads: p.types, owner: ty, index: i)
+		if isBackPart(back, offset: offset) then continue 'fields'
 		let fieldTy = ast.fieldType(ms.types, reads: p.types, owner: ty, index: i)
 		match ir.holding(ms.types, reads: p.types, b: p.builtins, t: fieldTy, holder: ir.Holder.inField(ty, index: i)) 'holding'
 			heldInline(words) then copyInlineWords(u, a: a, p: p, ms: ms, offset: offset, words: words)
 			heldWord or
 			heldString or
 			heldBox or
-			heldTagged then copyWord(u, a: a, p: p, ms: ms, offset: offset, ty: fieldTy)
+			heldTagged then copyPart(u, a: a, p: p, ms: ms, offset: offset, ty: fieldTy)
 			heldAddress(_) panic("backend: a field held as the address of words elsewhere or a byte of a buffer")
 			heldPacked panic("backend: a field held as the address of words elsewhere or a byte of a buffer")
 		end 'holding'
 	end 'fields'
-	RoutineOp.load(rWork, base: rFrame, disp: routineLocal0).emit(u, a: a)
-	routineReturn(u, a: a)
+	match back 'back'
+		some(part) then jumpToBackPart(u, a: a, p: p, ms: ms, part: part)
+		none then returnCopy(u, a: a, into: into)
+	end 'back'
 	if not ofData then return
 	RoutineOp.bind(shared).emit(u, a: a)
 	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
-	routineReturn(u, a: a)
+	if into 'stored'
+		endAtPlace(u, a: a)
+	end 'stored' else 'value'
+		routineReturn(u, a: a)
+	end 'value'
 end 'copyRecord'
+
+function isBackPart(back Option with BackPart, offset Count) returns bool
+	return match back 'back'
+		some(part) gives part.offset == offset
+		none gives false
+	end 'back'
+end 'isBackPart'
 
 // branchOnStaticErrorBox goes to label where the box that the argument is, of the type box, is the error box of the data
 // (ir.staticErrorBox), which the unit defines as every unit that reads a datum does.
@@ -2082,41 +2434,92 @@ end 'copiesPayloads'
 
 // copyUnion makes a box for the case the value holds, sized for its payload as lowering sizes it, and gives a static case's
 // box itself (ir.staticCase). A case that holds what is not Copyable traps: no copy the lowering makes reaches it (ir's
-// copyValue).
-function copyUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
+// copyValue). A copy into a place (into) stores the box at the place first, and copies the last payload that leads back
+// after the others, by a jump.
+function copyUnion(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, into bool)
 	let done = u.asm.newLabel()
-	routinePrologue(u, a: a, locals: 1)
+	beginCopy(u, a: a, into: into)
 	let cases = ir.casesOf(ms.types, reads: p.types, owner: ty)
 	for i in 0 upto cases 'cases'
 		let payload = ir.payloadsOf(ms.types, reads: p.types, owner: ty, caseIndex: i)
 		let last = i + 1 == cases
 		let next = u.asm.newLabel()
 		if not last then branchOnCase(u, a: a, caseIndex: i, cond: MCond.notEqual, label: next)
+		var back = Option.none as Option with BackPart
 		if ir.staticCase(ms.types, reads: p.types, owner: ty, caseIndex: i) 'static'
 			RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
-			RoutineOp.store(rFrame, disp: routineLocal0, src: rWork).emit(u, a: a)
+			if into 'place'
+				storeAtPlace(u, a: a)
+			end 'place' else 'value'
+				RoutineOp.store(rFrame, disp: copyBox, src: rWork).emit(u, a: a)
+			end 'value'
 		end 'static' else if not copiesPayloads(p, ms: ms, ty: ty, caseIndex: i) 'uncopied'
 			RoutineOp.trap.emit(u, a: a)
 		end 'uncopied' else 'boxed'
 			let bytes = ir.caseBoxBytes(ms.types, reads: p.types, owner: ty, caseIndex: i)
-			allocateKept(u, a: a, p: p, ms: ms, bytes: bytes, kind: ir.recordBoxKind, ty: ty)
+			allocateCopyBox(u, a: a, p: p, ms: ms, bytes: bytes, ty: ty, into: into)
 			RoutineOp.moveImm(rSecond, imm: try i as FullRangeInt otherwise panic("a case index past memory")).emit(u, a: a)
 			RoutineOp.store(rWork, disp: imm32Of(ir.tagOffset), src: rSecond).emit(u, a: a)
+			if into then back = caseBackPart(u, p: p, ms: ms, ty: ty, caseIndex: i)
 			for j in 0 upto payload 'payload'
 				let payloadTy = ast.payloadType(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
 				let offset = ir.payloadOffset(ms.types, reads: p.types, owner: ty, caseIndex: i, index: j)
-				copyWord(u, a: a, p: p, ms: ms, offset: offset, ty: payloadTy)
+				if not isBackPart(back, offset: offset) then copyPart(u, a: a, p: p, ms: ms, offset: offset, ty: payloadTy)
 			end 'payload'
 		end 'boxed'
+		let jumped = back.isSome()
+		match back 'back'
+			some(part) then jumpToBackPart(u, a: a, p: p, ms: ms, part: part)
+			none then break
+		end 'back'
 		if not last 'skip'
-			RoutineOp.jump(done).emit(u, a: a)
+			if not jumped then RoutineOp.jump(done).emit(u, a: a)
 			RoutineOp.bind(next).emit(u, a: a)
 		end 'skip'
 	end 'cases'
 	RoutineOp.bind(done).emit(u, a: a)
-	RoutineOp.load(rWork, base: rFrame, disp: routineLocal0).emit(u, a: a)
-	routineReturn(u, a: a)
+	returnCopy(u, a: a, into: into)
 end 'copyUnion'
+
+// copyForwards is whether the copy routine of the union ty on a copy cycle only calls its payload's, a frame that its
+// copy-into routine does not take.
+function copyForwards(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID) returns bool
+	if not u.needed.onCopyCycle(p, ms: ms, ty: ty) then return false
+	return match routineShapeOf(p, ms: ms, kind: RoutineKind.copyRoutine, ty: ty) 'shape'
+		nullUnion or
+		taggedUnion gives true
+		stringValue or
+		cstring or
+		nativeRecord or
+		record or
+		boxedUnion or
+		array or
+		groups or
+		closure or
+		interfaceValue or
+		frozen or
+		serviceRecord or
+		cursor or
+		view or
+		promise or
+		reply gives false
+	end 'shape'
+end 'copyForwards'
+
+// copyElementInto copies the element of the type ty at offset from the index into its slot of the new buffer by its
+// copy-into routine, which stores the 0 of an empty slot too. The source word is kept in the local at keptDisp while the
+// slot's address is found.
+function copyElementInto(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID, header Imm32, index Imm32, offset Count, keptDisp Imm32)
+	wordAddress(u, a: a, boxDisp: routineArg, indexDisp: index, offset: offset)
+	RoutineOp.load(rWork, base: rSecond, disp: 0).emit(u, a: a)
+	RoutineOp.store(rFrame, disp: keptDisp, src: rWork).emit(u, a: a)
+	wordAddress(u, a: a, boxDisp: header, indexDisp: index, offset: offset)
+	let symbol = u.needed.symbol(p, ms: ms, kind: RoutineKind.copyIntoRoutine, ty: ty)
+	RoutineOp.move(rArgWord, src: rSecond).emit(u, a: a)
+	RoutineOp.load(rArg, base: rFrame, disp: keptDisp).emit(u, a: a)
+	RoutineOp.zero(rArgThird).emit(u, a: a)
+	RoutineOp.callSymbol(symbol).emit(u, a: a)
+end 'copyElementInto'
 
 // copyArray makes a box with room for exactly the length (beginArrayCopy) and writes into it a copy of each element of an
 // array, or of each word of a buffer of groups, by its type: every word of the room, an empty managed slot as 0. A buffer of
@@ -2132,6 +2535,10 @@ function copyArray(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates 
 	beginArrayCopy(u, a: a, locals: 4, elementBytes: elementBytes, headerDisp: header)
 	let top = beginIndexLoop(u, a: a, indexDisp: index, perLength: perLength, out: done)
 	for j in 0 upto columns.types.count() 'columns'
+		if copyForwards(u, p: p, ms: ms, ty: columns.types.get(j)) 'forwards'
+			copyElementInto(u, a: a, p: p, ms: ms, ty: columns.types.get(j), header: header, index: index, offset: columns.startOf(j), keptDisp: routineLocal2)
+			continue 'columns'
+		end 'forwards'
 		wordAddress(u, a: a, boxDisp: routineArg, indexDisp: index, offset: columns.startOf(j))
 		// An empty slot of a managed element, 0, stays empty in the copy (ir.SlotRead), as a String's 0 and 0 does.
 		let empty = u.asm.newLabel()

@@ -2113,15 +2113,17 @@ end 'extendsInterface'
 // the interface have extends, directly or through others, at the associated types that have binds; none where have does not
 // extend it. The first reach found is the only one: an interface reaches each declaration at one binding (reachConflict).
 function ancestorBindings(tt TypeSlot, reads TypeTable, have TypeID, want TypeID) returns Option with TypeIDList
-	return ancestorBindingsOf(tt, reads: reads, orig: typeEntry(tt, reads: reads, t: have).effectiveOrigin(), bindings: typeArgsOf(tt, reads: reads, t: have), want: want)
+	var walked = BindingsWalked.new()
+	return ancestorBindingsOf(tt, reads: reads, orig: typeEntry(tt, reads: reads, t: have).effectiveOrigin(), bindings: typeArgsOf(tt, reads: reads, t: have), want: want, walked: walked)
 end 'ancestorBindings'
 
-function ancestorBindingsOf(tt TypeSlot, reads TypeTable, orig TypeID, bindings TypeIDList, want TypeID) returns Option with TypeIDList
+function ancestorBindingsOf(tt TypeSlot, reads TypeTable, orig TypeID, bindings TypeIDList, want TypeID, mutates walked BindingsWalked) returns Option with TypeIDList
 	for parent in typeEntry(tt, reads: reads, t: orig).conforms 'parents'
 		let parentBindings = inheritedBindings(tt, reads: reads, child: orig, bindings: bindings, parent: parent)
 		let parentOrigin = typeEntry(tt, reads: reads, t: parent).effectiveOrigin()
 		if parentOrigin == want then return Option.some(parentBindings)
-		match consumes ancestorBindingsOf(tt, reads: reads, orig: parentOrigin, bindings: parentBindings, want: want) 'deeper'
+		if not walked.enters(parentOrigin, bindings: parentBindings) then continue 'parents'
+		match consumes ancestorBindingsOf(tt, reads: reads, orig: parentOrigin, bindings: parentBindings, want: want, walked: walked) 'deeper'
 			some(found) then return Option.some(found)
 			none then break
 		end 'deeper'
@@ -3009,17 +3011,12 @@ end 'sharesOnCopy'
 // its array only to be read, and a record of `let` fields, a union of payloads or a tuple of elements that are each such
 // a value.
 export function changesInPlace(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	var visiting = TypeIDList.create(0)
+	var visiting = TypesWalked.new()
 	return partChangesInPlace(tt, reads: reads, t: t, visiting: visiting)
 end 'changesInPlace'
 
-// partChangesInPlace is changesInPlace of a part reached from the types in visiting, which a recursive type reaches again:
-// that part adds nothing the walk has not already looked at.
-function partChangesInPlace(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypeIDList) returns bool
+function partChangesInPlace(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns bool
 	if t == noType then return false
-	for seen in visiting 'seen'
-		if seen == t then return false
-	end 'seen'
 	return match typeKind(tt, reads: reads, t: t) 'k'
 		invalid gives true
 		builtinArray gives true
@@ -3056,11 +3053,11 @@ end 'partChangesInPlace'
 
 // fieldsChangeInPlace is whether a field of the record t can be changed in place: a `var` field, other than a tuple's
 // element, which is a value of the tuple's own, or a field of a type that can be.
-function fieldsChangeInPlace(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypeIDList) returns bool
+function fieldsChangeInPlace(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns bool
+	if not visiting.enters(t) then return false
 	let tuple = isTupleType(tt, reads: reads, t: t)
 	let origin = originOf(tt, reads: reads, t: t)
 	let n = typeEntry(tt, reads: reads, t: origin).fields.count()
-	visiting.push(t)
 	for i in 0 upto n 'fields'
 		let isVar = typeEntry(tt, reads: reads, t: origin).fieldAt(i).isVar
 		if isVar and not tuple then return true
@@ -3071,10 +3068,10 @@ function fieldsChangeInPlace(mutates tt TypeSlot, reads TypeTable, t TypeID, mut
 end 'fieldsChangeInPlace'
 
 // payloadsChangeInPlace is whether a payload of a case of the union or enum t is of a type that can be changed in place.
-function payloadsChangeInPlace(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypeIDList) returns bool
+function payloadsChangeInPlace(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns bool
+	if not visiting.enters(t) then return false
 	let origin = originOf(tt, reads: reads, t: t)
 	let cases = typeEntry(tt, reads: reads, t: origin).cases.count()
-	visiting.push(t)
 	for c in 0 upto cases 'cases'
 		let n = typeEntry(tt, reads: reads, t: origin).caseAt(c).payload.count()
 		for i in 0 upto n 'payload'
@@ -4013,15 +4010,21 @@ let hashableName = "Hashable"
 
 // namesHashable is whether the interface is Hashable or extends it, directly or through the interfaces it extends.
 function namesHashable(tt TypeSlot, reads TypeTable, iface TypeID) returns bool
+	var walked = TypesWalked.new()
+	return namesHashableWithin(tt, reads: reads, iface: iface, walked: walked)
+end 'namesHashable'
+
+function namesHashableWithin(tt TypeSlot, reads TypeTable, iface TypeID, mutates walked TypesWalked) returns bool
 	if iface == noType then return false
 	let origin = typeEntry(tt, reads: reads, t: iface).effectiveOrigin()
 	if typeEntry(tt, reads: reads, t: origin).name == hashableName then return true
+	if not walked.enters(origin) then return false
 	let extended = cloneTypeArgs(typeEntry(tt, reads: reads, t: origin).conforms)
 	for parent in extended 'each'
-		if parent != iface and namesHashable(tt, reads: reads, iface: parent) then return true
+		if namesHashableWithin(tt, reads: reads, iface: parent, walked: walked) then return true
 	end 'each'
 	return false
-end 'namesHashable'
+end 'namesHashableWithin'
 
 // byteEnumCases is the most cases an enum whose values a byte holds has: ordinals 0 to 255.
 let byteEnumCases = 256 as Count

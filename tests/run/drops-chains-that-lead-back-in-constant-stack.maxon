@@ -1,0 +1,148 @@
+//> boxed true
+//> record true
+//> tagged true
+//> two types true
+//> frozen true
+// Chains of types that lead back to themselves, each 100,000 values deep: a boxed union, a record that holds itself
+// through a one-word union, a record and a tagged union through each other, two records through each other, and a union
+// through a frozen value. Each drop loops on the part that leads back, in one frame, which on wasm32-wasi a frame for
+// each level would not fit in.
+// schedules: 1
+typealias Small = int(0 to 100000000)
+
+union Chain uses T
+	empty
+	link(value T, rest Chain with Small)
+end 'Chain'
+
+typealias SmallChain = Chain with Small
+
+type Node uses T
+	export var value as T
+	export var next as Option with (Node with Small)
+
+	static function make(consumes value T, consumes next Option with (Node with Small)) returns Self
+		return Self{value: value, next: next}
+	end 'make'
+end 'Node'
+
+typealias SmallNode = Node with Small
+
+union Step uses T
+	stop
+	one(next Cell with Small)
+	other(next Cell with Small)
+end 'Step'
+
+typealias SmallStep = Step with Small
+
+type Cell uses T
+	export var value as T
+	export var next as Step with Small
+
+	static function make(consumes value T, consumes next Step with Small) returns Self
+		return Self{value: value, next: next}
+	end 'make'
+end 'Cell'
+
+typealias SmallCell = Cell with Small
+
+type Ping uses T
+	export var value as T
+	export var other as Option with (Pong with Small)
+
+	static function make(consumes value T, consumes other Option with (Pong with Small)) returns Self
+		return Self{value: value, other: other}
+	end 'make'
+end 'Ping'
+
+type Pong uses T
+	export var value as T
+	export var other as Option with (Ping with Small)
+
+	static function make(consumes value T, consumes other Option with (Ping with Small)) returns Self
+		return Self{value: value, other: other}
+	end 'make'
+end 'Pong'
+
+typealias SmallPing = Ping with Small
+
+typealias SmallPong = Pong with Small
+
+union Ice uses T
+	empty
+	link(value T, rest frozen with (Ice with Small))
+end 'Ice'
+
+typealias SmallIce = Ice with Small
+
+function boxed(links Small) returns bool
+	var c = SmallChain.empty
+	for i in 0 upto links 'links'
+		c = SmallChain.link(i, rest: c)
+	end 'links'
+	return match c 'c'
+		empty gives false
+		link gives true
+	end 'c'
+end 'boxed'
+
+function record(links Small) returns bool
+	var c = Option.none as Option with SmallNode
+	for i in 0 upto links 'links'
+		c = Option.some(SmallNode.make(i, next: c))
+	end 'links'
+	return match c 'c'
+		none gives false
+		some gives true
+	end 'c'
+end 'record'
+
+function tagged(links Small) returns bool
+	var c = SmallStep.stop
+	for i in 0 upto links 'links'
+		let cell = SmallCell.make(i, next: c)
+		if i mod 2 == 0 'even'
+			c = SmallStep.one(cell)
+		end 'even' else 'odd'
+			c = SmallStep.other(cell)
+		end 'odd'
+	end 'links'
+	return match c 'c'
+		stop gives false
+		one gives true
+		other gives true
+	end 'c'
+end 'tagged'
+
+function twoTypes(links Small) returns bool
+	var c = Option.none as Option with SmallPing
+	for i in 0 upto links 'links'
+		let pong = SmallPong.make(i, other: c)
+		c = Option.some(SmallPing.make(i, other: Option.some(pong)))
+	end 'links'
+	return match c 'c'
+		none gives false
+		some gives true
+	end 'c'
+end 'twoTypes'
+
+function frozenChain(links Small) returns bool
+	var c = SmallIce.empty
+	for i in 0 upto links 'links'
+		c = SmallIce.link(i, rest: freeze(c))
+	end 'links'
+	return match c 'c'
+		empty gives false
+		link gives true
+	end 'c'
+end 'frozenChain'
+
+function main() returns ExitCode
+	print("boxed {boxed(100000)}\n")
+	print("record {record(100000)}\n")
+	print("tagged {tagged(100000)}\n")
+	print("two types {twoTypes(100000)}\n")
+	print("frozen {frozenChain(100000)}\n")
+	return 0
+end 'main'

@@ -1,0 +1,210 @@
+// leadingBackSource is a program of the runtime's tier whose types lead back to themselves, one for each shape that carries
+// the part, and Holder, which holds such a type and leads back to nothing. Its main makes an array of each, and runs body.
+function leadingBackSource(body StringArray) returns String
+	var lines = StringArray.create(0)
+	lines.push("typealias Small = int(0 to 100)")
+	lines.push("typealias Big = int(0 to 1000)")
+	lines.push("union Maybe uses E")
+	lines.push("\tnone")
+	lines.push("\tsome(value E)")
+	lines.push("end 'Maybe'")
+	lines.push("union Chain uses T")
+	lines.push("\tempty")
+	lines.push("\tlink(value T, rest Chain with Small)")
+	lines.push("end 'Chain'")
+	lines.push("type Node uses T")
+	lines.push("\tvar next as Maybe with (Node with Small)")
+	lines.push("\tvar value as T")
+	lines.push("end 'Node'")
+	lines.push("union Step uses T")
+	lines.push("\tstop")
+	lines.push("\tone(next Cell with Small)")
+	lines.push("\tother(next Cell with Small)")
+	lines.push("end 'Step'")
+	lines.push("type Cell uses T")
+	lines.push("\tvar next as Step with Small")
+	lines.push("\tvar value as T")
+	lines.push("end 'Cell'")
+	lines.push("type Tree uses T")
+	lines.push("\tvar left as Maybe with (Tree with Small)")
+	lines.push("\tvar right as Maybe with (Tree with Small)")
+	lines.push("\tvar value as T")
+	lines.push("end 'Tree'")
+	lines.push("union Ice uses T")
+	lines.push("\tempty")
+	lines.push("\tlink(value T, rest frozen with (Ice with Small))")
+	lines.push("end 'Ice'")
+	lines.push("union Holder uses T")
+	lines.push("\tempty")
+	lines.push("\tlink(value T, rest Chain with Small)")
+	lines.push("end 'Holder'")
+	lines.push("typealias Chains = Array with (Chain with Small)")
+	lines.push("typealias Nodes = Array with (Node with Small)")
+	lines.push("typealias Steps = Array with (Step with Small)")
+	lines.push("typealias Ices = Array with (Ice with Small)")
+	lines.push("typealias Trees = Array with (Tree with Small)")
+	lines.push("typealias Holders = Array with (Holder with Big)")
+	lines.push("function main() returns ExitCode")
+	lines.push("\tvar chains = Chains.create(0)")
+	lines.push("\tvar nodes = Nodes.create(0)")
+	lines.push("\tvar steps = Steps.create(0)")
+	lines.push("\tvar ices = Ices.create(0)")
+	lines.push("\tvar trees = Trees.create(0)")
+	lines.push("\tvar holders = Holders.create(0)")
+	for line in body 'body'
+		lines.push("\t{line}")
+	end 'body'
+	lines.push("\treturn 0")
+	lines.push("end 'main'")
+	return lines.joined(separator: "\n")
+end 'leadingBackSource'
+
+// NoTarget is a step that names no routine in the way asked.
+enum NoTarget implements Error
+	otherStep
+end 'NoTarget'
+
+function tailTargetOf(op backend.RoutineOp) returns String throws NoTarget
+	match op 'op'
+		tailSymbol(to) then return to.clone()
+		default throws NoTarget.otherStep
+	end 'op'
+end 'tailTargetOf'
+
+function frameWordsOf(op backend.RoutineOp) returns Count throws NoTarget
+	match op 'op'
+		prologue(words) then return words
+		default throws NoTarget.otherStep
+	end 'op'
+end 'frameWordsOf'
+
+// noteFrame adds to frames the words of the frame that op opens in the routine symbol, if it opens one.
+function noteFrame(symbol String, op backend.RoutineOp, mutates frames StringArray)
+	let words = try frameWordsOf(op) otherwise return
+	frames.push("{symbol}: {words}")
+end 'noteFrame'
+
+function callTargetOf(op backend.RoutineOp) returns String throws NoTarget
+	match op 'op'
+		callSymbol(to) then return to.clone()
+		default throws NoTarget.otherStep
+	end 'op'
+end 'callTargetOf'
+
+// noteTailJump adds to jumps where op jumps in the place of the routine symbol, if it does.
+function noteTailJump(symbol String, op backend.RoutineOp, mutates jumps StringArray)
+	let to = try tailTargetOf(op) otherwise return
+	jumps.push("{symbol} -> {to}")
+end 'noteTailJump'
+
+// noteCopyCall adds to copies the copy routine that op calls in the routine symbol, if it calls one.
+function noteCopyCall(symbol String, op backend.RoutineOp, mutates copies StringArray)
+	let to = try callTargetOf(op) otherwise return
+	if to.startsWith("copy ") then copies.push("{symbol} -> {to}")
+end 'noteCopyCall'
+
+// noteRoutine adds symbol to symbols, and each step of its routine to jumps, copies and frames.
+function noteRoutine(symbol String, steps backend.RoutineSteps, mutates symbols StringArray, mutates jumps StringArray, mutates copies StringArray, mutates frames StringArray)
+	symbols.push(symbol.clone())
+	for step in steps 'steps'
+		noteTailJump(symbol, op: step.op, jumps: jumps)
+		noteCopyCall(symbol, op: step.op, copies: copies)
+		noteFrame(symbol, op: step.op, frames: frames)
+	end 'steps'
+end 'noteRoutine'
+
+// noteRoutines adds to symbols the symbol of each routine of linked, to jumps each of their jumps that takes its
+// routine's place and to copies each of their calls of a copy routine, both with where they go, and to frames the words
+// of each one's frame, all in order.
+function noteRoutines(linked backend.Linked, mutates symbols StringArray, mutates jumps StringArray, mutates copies StringArray, mutates frames StringArray)
+	for section in linked.sections() 'sections'
+		match section.source 'source'
+			routine(symbol, steps) then noteRoutine(symbol, steps: steps, symbols: symbols, jumps: jumps, copies: copies, frames: frames)
+			irFunction(_, _) then continue 'sections'
+			intrinsic(_) then continue 'sections'
+			data then continue 'sections'
+		end 'source'
+	end 'sections'
+	symbols.sort()
+	jumps.sort()
+	copies.sort()
+end 'noteRoutines'
+
+// leadingBackImage is the linked image of leadingBackSource with body.
+function leadingBackImage(body StringArray) returns ModelProgram
+	var made = TestDirectory.make("recursive-drops", of: "model")
+	let file = FilePath.joinedSpelling(made.path, name: "leading-back.maxon")
+	writeTestFile(file, text: leadingBackSource(body))
+	let program = modelProgramAt(file)
+	made.ended()
+	return program
+end 'leadingBackImage'
+
+test 'the drop of a type on a cycle jumps to the drop of the part that leads back, and no other routine jumps'
+	let program = leadingBackImage(StringArray.create(0))
+	var symbols = StringArray.create(0)
+	var jumps = StringArray.create(0)
+	var copies = StringArray.create(0)
+	var frames = StringArray.create(0)
+	noteRoutines(program.image.linked, symbols: symbols, jumps: jumps, copies: copies, frames: frames)
+	// Holder with Big holds a Chain with Small and leads back to nothing, so its routine makes a call. Step has a jump for each
+	// of its two cases that carry a Cell.
+	var expected = StringArray.create(0)
+	expected.push("drop export::Cell with Small=int(0 to 100) -> drop export::Step with Small=int(0 to 100)")
+	expected.push("drop export::Chain with Small=int(0 to 100) -> drop export::Chain with Small=int(0 to 100)")
+	expected.push("drop export::Ice with Small=int(0 to 100) -> drop stdlib::frozen with (export::Ice with Small=int(0 to 100))")
+	expected.push("drop export::Node with Small=int(0 to 100) -> drop export::Node with Small=int(0 to 100)")
+	expected.push("drop export::Step with Small=int(0 to 100) -> drop export::Cell with Small=int(0 to 100)")
+	expected.push("drop export::Step with Small=int(0 to 100) -> drop export::Cell with Small=int(0 to 100)")
+	expected.push("drop export::Tree with Small=int(0 to 100) -> drop export::Tree with Small=int(0 to 100)")
+	expected.push("drop stdlib::frozen with (export::Ice with Small=int(0 to 100)) -> drop export::Ice with Small=int(0 to 100)")
+	table.assertEqStr(jumps.joined(separator: "\n"), expected: expected.joined(separator: "\n"), label: "the jumps of the drop routines")
+end 'the drop of a type on a cycle jumps to the drop of the part that leads back, and no other routine jumps'
+
+// startingWith are those of lines that start with prefix.
+function startingWith(lines StringArray, prefix String) returns StringArray
+	var out = StringArray.create(0)
+	for line in lines 'lines'
+		if line.startsWith(prefix) then out.push(line.clone())
+	end 'lines'
+	return out
+end 'startingWith'
+
+// A clone of each array: Ice leads back only through a frozen value, whose copy counts an owner, and Holder leads back to
+// nothing, so neither has a routine that copies it into a place.
+test 'a type on a copy cycle has a routine that copies it into a place, which jumps to that of the part that leads back'
+	var body = StringArray.create(0)
+	// The counts are read, so that no clone is removed as a value nothing uses.
+	for name in ["chains", "nodes", "steps", "ices", "holders", "trees"] 'arrays'
+		body.push("let {name}Copy = {name}.clone()")
+		body.push("if {name}Copy.count() > 0 then return 1")
+	end 'arrays'
+	let program = leadingBackImage(body)
+	var symbols = StringArray.create(0)
+	var allJumps = StringArray.create(0)
+	var copies = StringArray.create(0)
+	var frames = StringArray.create(0)
+	noteRoutines(program.image.linked, symbols: symbols, jumps: allJumps, copies: copies, frames: frames)
+	let prefix = "copy into "
+	let jumps = startingWith(allJumps, prefix: prefix)
+	let routines = startingWith(symbols, prefix: prefix)
+	let cell = "copy into export::Cell with Small=int(0 to 100)"
+	let chain = "copy into export::Chain with Small=int(0 to 100)"
+	let maybe = "copy into export::Maybe with (export::Node with Small=int(0 to 100))"
+	let node = "copy into export::Node with Small=int(0 to 100)"
+	let step = "copy into export::Step with Small=int(0 to 100)"
+	let tree = "copy into export::Tree with Small=int(0 to 100)"
+	let branch = "copy into export::Maybe with (export::Tree with Small=int(0 to 100))"
+	table.assertEqStr(routines.joined(separator: "\n"), expected: "{cell}\n{chain}\n{maybe}\n{branch}\n{node}\n{step}\n{tree}", label: "the routines that copy into a place")
+	table.assertEqStr(jumps.joined(separator: "\n"), expected: "{cell} -> {step}\n{chain} -> {chain}\n{maybe} -> {node}\n{branch} -> {tree}\n{node} -> {maybe}\n{step} -> {cell}\n{step} -> {cell}\n{tree} -> {branch}", label: "the jumps of the routines that copy into a place")
+	// Only a Tree has a part on a copy cycle beside the one its routine jumps for.
+	table.assertEqStr(startingWith(copies, prefix: prefix).joined(separator: "\n"), expected: "{tree} -> {branch}", label: "the copies that the routines that copy into a place call")
+	// A copy into a place takes the frame of the copy of its type, so no shape of value takes more stack than by copies that
+	// return.
+	for name in ["Chain", "Node", "Tree"] 'types'
+		let args = "export::{name} with Small=int(0 to 100)"
+		for frame in ["copy into {args}: 2", "copy {args}: 2"] 'frames'
+			if not frames.contains(frame) then panic("no routine has the frame {frame}: {frames.joined(separator: ", ")}")
+		end 'frames'
+	end 'types'
+end 'a type on a copy cycle has a routine that copies it into a place, which jumps to that of the part that leads back'

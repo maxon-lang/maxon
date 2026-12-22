@@ -1,0 +1,70 @@
+// An error whose type mentions a type parameter is judged at each instance where a handler takes it, and nowhere where each
+// iteration drops its own: a handler that names none, or `otherwise ignore` in the body.
+typealias Num = int(0 to 1000)
+
+interface Making
+	function again() returns Self
+end 'Making'
+
+type Plain implements Making
+	export var n as Num
+
+	static function make(n Num) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function again() returns Self
+		return Self.make(n)
+	end 'again'
+end 'Plain'
+
+union Kept uses T implements Error
+	kept(p Promise with T)
+	none
+end 'Kept'
+
+function same(consumes x T) uses T returns T where T implements Droppable
+	return x
+end 'same'
+
+function keeps(i Count, from T) uses T throws Kept with T where T implements Making and Droppable
+	if i > 3 then throw Kept.kept(async same(from.again()))
+end 'keeps'
+
+function named(from T) uses T returns Num where T implements Making and Droppable
+	try 'loop'
+		parallel i in 0 upto 9 'each'
+			try keeps(i, from: from)
+		end 'each'
+	end 'loop' otherwise (e) 'failed'
+		match consumes e 'e'
+			kept(p) then p.cancel()
+			none then return 2
+		end 'e'
+	end 'failed'
+	return 0
+end 'named'
+
+function unnamed(from T) uses T returns Num where T implements Making and Droppable
+	try 'loop'
+		parallel i in 0 upto 9 'each'
+			try keeps(i, from: from)
+		end 'each'
+	end 'loop' otherwise 'failed'
+		return 4
+	end 'failed'
+	parallel i in 0 upto 9 'each'
+		try keeps(i, from: from) otherwise ignore
+	end 'each'
+	return 0
+end 'unnamed'
+
+function main() returns ExitCode
+	let plain = Plain.make(1)
+	print("{named(plain)} {unnamed(plain)}\n")
+	return 0
+end 'main'
+
+// expect-error: E3963 at 37:8
+
+// unsupported-targets: wasm32-wasi

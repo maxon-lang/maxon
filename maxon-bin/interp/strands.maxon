@@ -295,6 +295,23 @@ function finishPromise(mutates vm Vm, row Count)
 	if w != 0 then readyThread(vm, t: w)
 end 'finishPromise'
 
+// requireStrandEnded is a violation where the thread t, which has nothing more to run, is the root of a strand whose coroutine still
+// runs: the native runtime keeps the strand in the root's record, which it reuses once the root ends, so a coroutine never
+// outlives its root, and its promise never leaves the thread that started it. Main's own is found where main returns
+// (liveAtMainEnd).
+function requireStrandEnded(mutates vm Vm, t Count) throws Halt
+	let s = vm.threadAt(t).strand
+	if s == 0 or vm.strands.rootAt(s) != t or (vm.threadAt(t).promise == 0 and vm.threadAt(t).behaviour == 0) then return
+	var other = vm.live.nextAt(0)
+	while other != 0 'live'
+		if other != t and vm.threadAt(other).strand == s 'outlives'
+			let name = vm.prog.symbolAt(vm.threadAt(other).name).clone()
+			throw violation(vm, kind: race, message: "a thread ends while the coroutine of {name} that it started has still to run: the coroutine's promise left the thread, whose strand the coroutine runs in")
+		end 'outlives'
+		other = vm.live.nextAt(other)
+	end 'live'
+end 'requireStrandEnded'
+
 // finishThread ends a thread whose last frame has returned and whose drops are done: a coroutine finishes its promise,
 // and a member gives up its strand.
 function finishThread(mutates vm Vm, t Count)
@@ -417,17 +434,19 @@ function dropOutcome(mutates vm Vm, row Count) throws Halt
 	if err > 0 then try drop(vm, o: err as Count)
 end 'dropOutcome'
 
-// dropPromise is the drop of a promise that nothing awaited, as its drop routine cancels it, waits for it and drops what it
-// gave: the cancel is at once, so a drop of many cancels each before it waits for any, and the wait follows the
-// instruction that dropped (settleDrops).
-function dropPromise(mutates vm Vm, row Count) throws Halt
+// dropPromise is the drop of a promise that nothing awaited, as rt.async.drop: the cancel is at once, so a drop of many cancels
+// each before it waits for any, and the code that dropped waits for it and drops what it gave (settleDrops).
+function dropPromise(mutates vm Vm, row Count)
 	cancelPromise(vm, row: row)
-	if vm.promises.finishedAt(row) 'finished'
-		try dropOutcome(vm, row: row)
-		return
-	end 'finished'
 	vm.dropWaits.push(row)
 end 'dropPromise'
+
+// settleQueued is rt.async.settleDrops, what follows the drops of the compiled code that may have queued a promise. It is run
+// again, at the first promise that has not finished, once that one has.
+function settleQueued(mutates vm Vm) throws Halt
+	let settled = try settleDrops(vm)
+	if not settled then vm.ticked = true
+end 'settleQueued'
 
 // settleDrops waits for each promise a drop of the thread that runs cancelled, in the order they were dropped, and drops what
 // each gave; it gives false while the thread waits for one.

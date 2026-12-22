@@ -343,27 +343,17 @@ end 'SlotLoop'
 
 typealias SlotLoopList = Array with SlotLoop
 
-// LoopFailure is what becomes of the failure of a parallel loop, which decides what a failure in its body leaves for it
-// (chunkError): the error is taken, by a handler that names it or by the caller of the function, either of which takes one
-// error type; dropped, by the handler of a try block that names none, which every error type may reach; or reported, by the
-// test around the loop, which any error type fails.
-enum LoopFailure
-	failureTaken
-	failureDropped
-	failureReported
-end 'LoopFailure'
-
 // ChunkErrors is what the failures of a parallel loop's body leave for the loop, as failure says: errorDrop and errorBias
 // are, of an error that is taken, the type that drops it (noType for a word), its bias and what the first failure said of
 // it; reports are, of a loop in a test, the reports that the word a failure leaves picks from (chunkReport).
 type ChunkErrors
-	var failure as LoopFailure
+	var failure as ast.LoopFailure
 	var errorDrop as ast.TypeID
 	var errorBias as Word
 	var raised as Option with Raised
 	var reports as ast.StringList
 
-	static function make(failure LoopFailure) returns ChunkErrors
+	static function make(failure ast.LoopFailure) returns ChunkErrors
 		return ChunkErrors{failure: failure, errorDrop: ast.noType, errorBias: 0, raised: Option.none, reports: ast.StringList.create(0)}
 	end 'make'
 end 'ChunkErrors'
@@ -381,7 +371,7 @@ type ChunkState
 	var errors as ChunkErrors
 
 	static function none() returns ChunkState
-		return ChunkState{active: false, paramSlots: Array.create(0), outerParams: DebugList.create(0), errorSlot: noSlot, errors: ChunkErrors.make(LoopFailure.failureTaken)}
+		return ChunkState{active: false, paramSlots: Array.create(0), outerParams: DebugList.create(0), errorSlot: noSlot, errors: ChunkErrors.make(ast.LoopFailure.failureTaken)}
 	end 'none'
 
 	function paramSlotAt(at Count) returns borrowed Index
@@ -899,20 +889,40 @@ function emitWhen(mutates l Lowerer, behaviour Count, serviceRecord Reg, capture
 	emit(l, i: instr)
 end 'emitWhen'
 
-function emitDropReg(mutates l Lowerer, src Reg, ty ast.TypeID)
+// emitDropReg, emitDropSlot and emitDropAt are the door of every drop the compiled code makes: the drop, and after it the
+// settling of the promises it queued (emitSettleDrops).
+function emitDropReg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, src Reg, ty ast.TypeID)
 	let instr = l.b.drop(src, ty: ty)
 	emit(l, i: instr)
+	emitSettleDrops(l, p: p, ms: ms, ty: ty)
 end 'emitDropReg'
 
-function emitDropSlot(mutates l Lowerer, slot Count, ty ast.TypeID)
+function emitDropSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, slot Count, ty ast.TypeID)
 	let instr = l.b.dropSlot(slot, ty: ty)
 	emit(l, i: instr)
+	emitSettleDrops(l, p: p, ms: ms, ty: ty)
 end 'emitDropSlot'
 
-function emitDropAt(mutates l Lowerer, addr Reg, ty ast.TypeID)
+function emitDropAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, ty ast.TypeID)
+	emitPartDrop(l, addr: addr, ty: ty)
+	emitSettleDrops(l, p: p, ms: ms, ty: ty)
+end 'emitDropAt'
+
+// emitPartDrop drops, at addr, one of the values of the type ty that one drop of the program ends. Its promises are only
+// cancelled: the caller settles them (emitSettleDrops) once it has dropped every one, so that each is cancelled before any is
+// waited for.
+function emitPartDrop(mutates l Lowerer, addr Reg, ty ast.TypeID)
 	let instr = l.b.dropAt(addr, ty: ty)
 	emit(l, i: instr)
-end 'emitDropAt'
+end 'emitPartDrop'
+
+// emitSettleDrops waits for the promises that the drop of a value of the type ty just queued, where it may hold one
+// (ast.dropSettles) and the target has promises: a program that makes none has no drop of one.
+function emitSettleDrops(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
+	var unrecorded = ast.TargetReads.none()
+	if entryMissingOn(Rt.rtAsyncDrop, system: p.targetReadBy(unrecorded).system) or not ast.dropSettles(ms.types, reads: p.types, t: ty) then return
+	emitCallRuntime(l, dst: noReg, symbol: Rt.rtAsyncSettleDrops, args: RegList.create(0), routine: ast.noFunc)
+end 'emitSettleDrops'
 
 function emitCopy(mutates l Lowerer, dst Reg, src Reg, ty ast.TypeID)
 	let instr = l.b.copy(dst, src: src, ty: ty)

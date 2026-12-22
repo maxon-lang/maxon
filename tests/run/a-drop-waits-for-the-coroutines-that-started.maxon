@@ -1,0 +1,81 @@
+//> naps 1
+//> naps 1
+//> naps 1
+//> leaves 1
+//> ended 1
+//> ended 1
+//> ended 1
+//> left
+//> naps 4
+//> naps 2
+//> naps 2
+//> assigns
+//> naps 4
+//> naps 4
+//> ended 2
+//> ended 2
+//> assigned
+//> ended 4
+//> ended 4
+//> ended 4
+//> dropped
+// The drop of a value returns only once every coroutine whose promise the value held has ended, those parked in a sleep among
+// them, which the cancel ends at once: at the end of a scope, and at the assignment of a field that held a record of promises,
+// which leaves the promise beside the field alone.
+// unsupported-targets: wasm32-wasi
+typealias Small = int(0 to 100)
+
+typealias Poke = function() returns Count
+
+// nap sleeps for longer than any run takes unless its promise is cancelled, which ends the sleep.
+function nap(label Small) returns Small
+	print("naps {label}\n")
+	sleep(600000)
+	print("ended {label}\n")
+	return label
+end 'nap'
+
+type Naps
+	export var a as Promise with Small
+	export var n as Count
+	export var b as Promise with Small
+
+	static function make(at Small) returns Self
+		return Self{a: async nap(at), n: 1, b: async nap(at)}
+	end 'make'
+end 'Naps'
+
+type Outer
+	export var first as Promise with Small
+	export var inner as Naps
+
+	static function make(at Small) returns Self
+		return Self.of(async nap(at), inner: Naps.make(at))
+	end 'make'
+
+	static function of(consumes first Promise with Small, consumes inner Naps) returns Self
+		return Self{first: first, inner: inner}
+	end 'of'
+end 'Outer'
+
+function scope()
+	let held = Outer.make(1)
+	Scheduler.yield()
+	print("leaves {held.inner.n}\n")
+end 'scope'
+
+function assign()
+	var held = Outer.of(async nap(4), inner: Naps.make(2))
+	Scheduler.yield()
+	print("assigns\n")
+	held.inner = Naps.make(4)
+	print("assigned\n")
+end 'assign'
+
+function main() returns ExitCode
+	scope()
+	print("left\n")
+	assign()
+	print("dropped\n")
+	return 0
+end 'main'

@@ -1,0 +1,77 @@
+// An error union that is held as its payload is thrown in a box of its own. Its case without a payload is a constant that a copy
+// of it owns, but a union that may hold a promise has no copy, so each case of one is thrown in a new box.
+// unsupported-targets: wasm32-wasi
+typealias Small = int(0 to 1000)
+
+function later(label Small) returns Small
+	sleep(1)
+	print("ran {label}\n")
+	return label
+end 'later'
+
+type Holder
+	export var a as Promise with Small
+
+	static function make(at Small) returns Self
+		return Self{a: async later(at)}
+	end 'make'
+
+	export function finish(consumes self) returns Small
+		return await self.a
+	end 'finish'
+end 'Holder'
+
+union Bad implements Error
+	bad(h Holder)
+	plain
+end 'Bad'
+
+union Direct implements Error
+	held(p Promise with Small)
+	plain
+end 'Direct'
+
+function fails(i Count) returns Count throws Bad
+	if i == 1 then throw Bad.bad(Holder.make(7))
+	if i == 2 then throw Bad.plain
+	return i
+end 'fails'
+
+function direct(i Count) returns Count throws Direct
+	if i == 1 then throw Direct.held(async later(8))
+	if i == 2 then throw Direct.plain
+	return i
+end 'direct'
+
+function awaited(i Count) returns Count
+	return try fails(i) otherwise (e) 'failed'
+		match consumes e 'case'
+			bad(h) then return ended(h)
+			plain then return 100
+		end 'case'
+	end 'failed'
+end 'awaited'
+
+function ended(consumes h Holder) returns Count
+	return (h.finish()) as Count
+end 'ended'
+
+function main() returns ExitCode
+	for i in 0 upto 3 'each'
+		print("{awaited(i)}\n")
+		print("{try fails(i) otherwise 50}\n")
+		print("{try direct(i) otherwise 60}\n")
+	end 'each'
+	return 0
+end 'main'
+
+//> 0
+//> 0
+//> 0
+//> ran 7
+//> 7
+//> 50
+//> 60
+//> 100
+//> 50
+//> 60

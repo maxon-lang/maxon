@@ -900,8 +900,8 @@ error E3919: specs/promise-must-use/error.a-closure-that-takes-an-array-of-promi
 ```
 
 <!-- test: error.a-closure-that-captures-an-array-of-promises-is-refused -->
-A closure drops what it owns when it ends, so it may not capture an array of promises of values that only a destructor
-ends.
+A closure may not own an array of promises, whose coroutines belong to the green thread that started them, whatever they
+give: here values that only a destructor ends, which is said once.
 
 ```maxon
 typealias Digit = int(0 to 99)
@@ -940,7 +940,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/promise-must-use/error.a-closure-that-captures-an-array-of-promises-is-refused.maxon:29:28: a closure drops what it owns, 'ps' among it, but 'Array with (Promise with Resp)' cannot be dropped ('Array with (Promise with Resp)' holds 'Promise with Resp' as its elements; 'Promise with Resp' holds 'Resp' as its result; 'Resp' has a destructor); end it before the closure, or pass it to the closure's call as an argument
+error E3141: specs/promise-must-use/error.a-closure-that-captures-an-array-of-promises-is-refused.maxon:29:28: the closure would own 'ps', and 'Array with (Promise with Resp)' holds 'Promise with Resp' as its elements: a promise's coroutine belongs to the green thread that started it, and a closure may be stored or sent anywhere while its type says nothing of what it owns. Await or cancel the promise before the closure, capture only the fields the closure reads, or pass the value to the closure's call as an argument
 ```
 
 <!-- test: error.promises-chosen-by-a-conditional-expression-are-each-refused-where-the-other-is-dropped -->

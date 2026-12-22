@@ -1420,7 +1420,7 @@ end 'apply'
 A function value is a bare free-function name or a closure literal. A method in value position, `apply(Ops.twice, x: 3)`,
 is **E2078**: pass a closure that calls it. A function that throws is no function value (E3101). A function type that
 may change what its closures captured says `mutates captures` at its end; a closure that does more than its type allows is
-**E3210**. A closure does not capture a promise (E3141). Two typealiases of one function shape are different types (brands):
+**E3210**. A closure does not capture a promise, or a local that holds one (E3141). Two typealiases of one function shape are different types (brands):
 `h as Callback` re-brands a value.
 
 ### Tuples

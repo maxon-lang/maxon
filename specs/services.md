@@ -14565,8 +14565,8 @@ end 'main'
 total=4950 idleServicesHoldNoThread=true
 ```
 
-<!-- test: a-promise-captured-by-a-closure-in-service-state-drops-with-the-state -->
-A closure in the state captures an array that holds the promise of a coroutine the factory started. The state's type names no `Promise`, so the build accepts it, and the state is dropped by the runner that finishes the service, a green thread that does not hold the coroutine's strand. The program ends with exit 0 and no report: the drop reaches the promise from that thread and releases it.
+<!-- test: error.a-promise-held-by-what-a-closure-in-service-state-captures-is-refused -->
+A closure in the state would own an array that holds the promise of a coroutine the factory started. The state's type names no `Promise`, so nothing would refuse it there, and the state is dropped by the runner that finishes the service, a green thread that does not hold the coroutine's strand. The capture is refused.
 ```maxon
 typealias Count = int(0 to u64.max)
 
@@ -14603,11 +14603,8 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```exitcode
-0
-```
-```stdout
-reading=3
+```maxoncstderr
+error E3141: specs/services/error.a-promise-held-by-what-a-closure-in-service-state-captures-is-refused.maxon:19:28: the closure would own 'ps', and 'Array with (Promise with Count)' holds 'Promise with Count' as its elements: a promise's coroutine belongs to the green thread that started it, and a closure may be stored or sent anywhere while its type says nothing of what it owns. Await or cancel the promise before the closure, capture only the fields the closure reads, or pass the value to the closure's call as an argument
 ```
 
 <!-- test: a-service-yields-its-processor-after-a-batch -->

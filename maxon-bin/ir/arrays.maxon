@@ -806,7 +806,7 @@ function arrayBoundsBegin(mutates l Lowerer, p ast.Project, ms ast.ModuleState, 
 end 'arrayBoundsBegin'
 
 // arrayInBounds fails with indexOutOfBounds unless index is below the length.
-function arrayInBounds(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, raised Raised)
+function arrayInBounds(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, raised Raised)
 	let ok = arrayBoundsBegin(l, p: p, ms: ms, box: box, arr: arr, index: index)
 	failUnlessEnd(l, p: p, ms: ms, errorCase: ast.errorIndexOutOfBounds, ok: ok, raised: raised)
 end 'arrayInBounds'
@@ -855,7 +855,7 @@ function elementDrop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 end 'elementDrop'
 
 // shrinkWith is arrayShrinkTo with the drop of an element worked out.
-function shrinkWith(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, keep Reg, drop ElementDrop)
+function shrinkWith(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, keep Reg, drop ElementDrop)
 	match drop.way 'way'
 		heldInline(words) then recordsCall(l, p: p, box: box, symbol: Rt.rtRecsShrink, arr: arr, n: keep, words: words)
 		heldPacked or
@@ -868,7 +868,7 @@ function shrinkWith(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box Ar
 end 'shrinkWith'
 
 // shrinkForms makes an array of bytes, words or Strings keep elements long, as arrayShrinkTo says.
-function shrinkForms(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box ArrayBox, arr Reg, keep Reg, drop ElementDrop)
+function shrinkForms(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, keep Reg, drop ElementDrop)
 	if drop.walks 'owning'
 		let length = arrayLength(l, p: p, ms: ms, box: box, arr: arr)
 		let extra = wrappingBin(l, op: BinOp.binSub, a: length, b: keep, unsigned: true)
@@ -879,10 +879,11 @@ function shrinkForms(mutates l Lowerer, p ast.Project, ms ast.ModuleState, box A
 		// The index runs from the last element down to keep, which every caller gives at most the length read above; a drop
 		// of an element cannot reach the array that holds it, so that length holds through the loop and no index needs a test.
 		let addr = arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: false)
-		if drop.drops then emitDropAt(l, addr: addr, ty: drop.ty)
+		if drop.drops then emitPartDrop(l, addr: addr, ty: drop.ty)
 		countedLoopEnd(l, loop: loop)
 	end 'owning'
 	entryVoid(l, p: p, site: box.site, symbol: Rt.rtArrayShrink, args: argsOf2(arr, b: keep))
+	if drop.drops then emitSettleDrops(l, p: p, ms: ms, ty: drop.ty)
 end 'shrinkForms'
 
 // arrayClear drops every element and keeps the buffer.
@@ -944,7 +945,7 @@ end 'appendSliceOf'
 
 // checkedRun is the count of elements of a run from start to below endIndex inside length elements, which fails with
 // indexOutOfBounds unless start is not above endIndex and endIndex is not above length, as maxon's slice does.
-function checkedRun(mutates l Lowerer, p ast.Project, ms ast.ModuleState, start Reg, endIndex Reg, length Reg, raised Raised) returns Reg
+function checkedRun(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, start Reg, endIndex Reg, length Reg, raised Raised) returns Reg
 	countBoundsTest(l, p: p)
 	failIfAbove(l, p: p, ms: ms, index: start, bound: endIndex, raised: raised)
 	failIfAbove(l, p: p, ms: ms, index: endIndex, bound: length, raised: raised)
@@ -952,7 +953,7 @@ function checkedRun(mutates l Lowerer, p ast.Project, ms ast.ModuleState, start 
 end 'checkedRun'
 
 // failIfAbove fails with indexOutOfBounds, as raised says, where index is above bound.
-function failIfAbove(mutates l Lowerer, p ast.Project, ms ast.ModuleState, index Reg, bound Reg, raised Raised)
+function failIfAbove(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Reg, bound Reg, raised Raised)
 	let within = compare(l, op: CmpOp.cmpLe, a: index, b: bound, unsigned: true)
 	failUnless(l, p: p, ms: ms, cond: within, errorCase: ast.errorIndexOutOfBounds, raised: raised)
 end 'failIfAbove'

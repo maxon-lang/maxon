@@ -1,0 +1,78 @@
+let UnitsCaseLabel = "dap-columns-are-counted-in-utf-16-code-units"
+
+let UnitsTestFile = "units.maxtest"
+
+// The call that stops stands after characters of two and four bytes on its line, and the tests' names hold them too, which
+// differ only past what a column counted in bytes would cut.
+let UnitsTestSource = "function reached() returns ExitCode\n\tprint(\"reached\\n\") // anchor: reached\n\treturn 0\nend 'reached'\n\nfunction opened(name String) returns ExitCode\n\tif name == \"é𝄞\" then return reached()\n\treturn 1\nend 'opened'\n\ntest 'café 𝄞 opens'\n\tif opened(\"é𝄞\") != 0 then panic(\"not reached\")\nend 'café 𝄞 opens'\n\ntest 'café 𝄞 shuts'\n\tprint(\"shut\\n\")\nend 'café 𝄞 shuts'\n"
+
+let UnitsStopAnchor = "reached"
+
+let UnitsSelect = "|0|"
+
+// The caller's line up to the statement the frame stands on, as the source spells it.
+let UnitsCallerBefore = "\tif name == \"é𝄞\" then "
+
+let UnitsCommandBefore = "break "
+
+let UnitsPartialName = "test 'café 𝄞 op"
+
+let UnitsWholeName = "test 'café 𝄞 opens'"
+
+let UnitsCallerFrame = 1
+
+type UnitsSession implements DapSession
+	let test as FilePath
+	let anchored as SourceLine
+	let countsFromOne as bool
+	export var columns as DapNumberArray
+	export var labels as StringArray
+	export var starts as DapNumberArray
+	export var lengths as DapNumberArray
+
+	static function create(test FilePath, anchored SourceLine, countsFromOne bool) returns UnitsSession
+		return Self{test: test.clone(), anchored: anchored, countsFromOne: countsFromOne, columns: DapNumberArray.create(0), labels: StringArray.create(0), starts: DapNumberArray.create(0), lengths: DapNumberArray.create(0)}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments(self.countsFromOne))
+		_ = try client.request(LaunchCommand, argumentsJson: dapTestLaunchArguments(self.test, select: UnitsSelect))
+		_ = try client.awaitEvent(InitializedEvent)
+		let asked = try client.request(CompletionsCommand, argumentsJson: dapCompletionsArguments("{UnitsCommandBefore}{UnitsPartialName}", countsFromOne: self.countsFromOne))
+		self.labels = dapCompletionLabels(asked)
+		self.starts = dapCompletionStarts(asked)
+		self.lengths = dapCompletionLengths(asked)
+		let line = self.anchored if self.countsFromOne else try (self.anchored - 1) as SourceLine otherwise panic("a line before the first")
+		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(self.test, line: line))
+		_ = try client.request(ConfigurationDoneCommand)
+		let threadId = dapBodyNumber(try client.awaitEvent(StoppedEvent), key: ThreadIdKey)
+		self.columns = dapStackFrameColumns(try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(threadId)))
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'UnitsSession'
+
+// requireUnits runs the session for a client that counts columns from first, and holds what it was answered to the code units
+// of the text before each column.
+function requireUnits(countsFromOne bool) throws TestFailure
+	let caseDir = harness.freshCaseDir("{UnitsCaseLabel}-{countsFromOne}")
+	let test = caseDir.join(UnitsTestFile)
+	harness.writeStagedFile(test, content: UnitsTestSource)
+	var session = UnitsSession.create(test, anchored: anchorLine(test, anchor: UnitsStopAnchor), countsFromOne: countsFromOne)
+	try dapRunSession(session, completing: "complete")
+	let first = 1 if countsFromOne else 0
+	try Expect.equal(session.labels.joined(separator: ","), expected: UnitsWholeName, message: "a column after characters of more than one byte must take the whole partial name")
+	try Expect.equal(dapFrameNumberAt(session.starts, frame: 0), expected: (UnitsCommandBefore.utf16().count() + first) as DapNumber, message: "where the completion starts")
+	try Expect.equal(dapFrameNumberAt(session.lengths, frame: 0), expected: UnitsPartialName.utf16().count() as DapNumber, message: "how much of the line the completion replaces")
+	try Expect.equal(dapFrameNumberAt(session.columns, frame: UnitsCallerFrame), expected: (UnitsCallerBefore.utf16().count() + first) as DapNumber, message: "the column of the caller's statement")
+	harness.discardStagedDir(caseDir)
+end 'requireUnits'
+
+test 'a column is read and written in UTF-16 code units by a client that counts from one'
+	if not (try harness.sessionsRun()) then return
+	try requireUnits(true)
+end 'a column is read and written in UTF-16 code units by a client that counts from one'
+
+test 'a column is read and written in UTF-16 code units by a client that counts from zero'
+	if not (try harness.sessionsRun()) then return
+	try requireUnits(false)
+end 'a column is read and written in UTF-16 code units by a client that counts from zero'

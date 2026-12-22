@@ -1,0 +1,90 @@
+// An iteration of a parallel loop runs on a green thread of its own, which ends before the loop throws what the iteration threw, so an
+// error that may hold a promise that the iteration started leaves no iteration: by a call, a throw, an await, the throw of an
+// 'otherwise' or a loop in another's body. What the body catches, and a throw outside the loop, is any error.
+typealias Small = int(0 to 1000)
+
+function later(label Small) returns Small
+	sleep(1)
+	return label
+end 'later'
+
+type Holder
+	export var a as Promise with Small
+
+	static function make(at Small) returns Self
+		return Self{a: async later(at)}
+	end 'make'
+end 'Holder'
+
+union Bad implements Error
+	bad(h Holder)
+	plain
+end 'Bad'
+
+function fails(i Count) throws Bad
+	if i > 3 then throw Bad.bad(Holder.make(1))
+end 'fails'
+
+enum Few implements Error
+	few
+end 'Few'
+
+function few(i Count) throws Few
+	if i == 9 then throw Few.few
+end 'few'
+
+function called() throws Bad
+	parallel i in 0 upto 8 'l'
+		try fails(i)
+	end 'l'
+end 'called'
+
+function thrown() throws Bad
+	parallel i in 0 upto 8 'l'
+		if i == 3 then throw Bad.bad(Holder.make(2))
+	end 'l'
+end 'thrown'
+
+function awaited() throws Bad
+	parallel i in 0 upto 8 'l'
+		let p = async fails(i)
+		try await p
+	end 'l'
+end 'awaited'
+
+function rethrown() throws Bad
+	parallel i in 0 upto 8 'l'
+		try few(i) otherwise throw Bad.plain
+	end 'l'
+end 'rethrown'
+
+function nested() throws Bad
+	parallel i in 0 upto 8 'l'
+		parallel k in 0 upto 8 'm'
+			try fails(k)
+		end 'm'
+	end 'l'
+end 'nested'
+
+function caught() throws Bad
+	parallel i in 0 upto 8 'l'
+		try fails(i) otherwise ignore
+	end 'l'
+	throw Bad.plain
+end 'caught'
+
+function main() returns ExitCode
+	try called() otherwise ignore
+	try thrown() otherwise ignore
+	try awaited() otherwise ignore
+	try rethrown() otherwise ignore
+	try nested() otherwise ignore
+	try caught() otherwise ignore
+	return 0
+end 'main'
+
+// expect-error: E3963 at 38:7
+// expect-error: E3963 at 44:18
+// expect-error: E3963 at 51:7
+// expect-error: E3963 at 57:24
+// expect-error: E3963 at 64:8

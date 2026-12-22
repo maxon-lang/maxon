@@ -1,0 +1,69 @@
+//> cancels
+//> naps 1
+//> naps 1
+//> naps 1
+//> naps 1
+//> naps 1
+//> naps 1
+//> naps 1
+//> ended 1
+//> ended 1
+//> ended 1
+//> ended 1
+//> ended 1
+//> ended 1
+//> ended 1
+//> cancelled
+// A coroutine that is cancelled before it starts drops what it was given to own: a record of promises and one below it, a union that
+// holds some, and an array lent to a let parameter as a view, which the call moved in. Their coroutines start before it
+// would have and nap, and the cancel returns only once each has ended.
+// unsupported-targets: wasm32-wasi
+typealias Small = int(0 to 100)
+
+// nap sleeps for longer than any run takes unless its promise is cancelled, which ends the sleep.
+function nap(label Small) returns Small
+	print("naps {label}\n")
+	sleep(600000)
+	print("ended {label}\n")
+	return label
+end 'nap'
+
+type Naps
+	export var a as Promise with Small
+	export var n as Count
+	export var b as Promise with Small
+
+	static function make(at Small) returns Self
+		return Self{a: async nap(at), n: 1, b: async nap(at)}
+	end 'make'
+end 'Naps'
+
+type Outer
+	export var first as Promise with Small
+	export var inner as Naps
+
+	static function make(at Small) returns Self
+		return Self.of(async nap(at), inner: Naps.make(at))
+	end 'make'
+
+	static function of(consumes first Promise with Small, consumes inner Naps) returns Self
+		return Self{first: first, inner: inner}
+	end 'of'
+end 'Outer'
+
+typealias NapList = Array with Naps
+
+typealias MaybeNaps = Option with Naps
+
+function hold(consumes held Outer, consumes other MaybeNaps, list NapList) returns Count
+	print("held\n")
+	return try held.inner.n + (1 as Count if other.isSome() else 0) + list.count() otherwise 0
+end 'hold'
+
+function main() returns ExitCode
+	let p = async hold(Outer.make(1), other: MaybeNaps.some(Naps.make(1)), list: [Naps.make(1)] as NapList)
+	print("cancels\n")
+	p.cancel()
+	print("cancelled\n")
+	return 0
+end 'main'

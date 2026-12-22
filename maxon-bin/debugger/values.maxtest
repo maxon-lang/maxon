@@ -100,13 +100,18 @@ function addFramelessFunction(mutates w mxdbg.MxdbgWriter, name String, displayN
 	w.addFunction(name, displayName: displayName, origin: origin, codeStart: codeStart, codeEnd: codeEnd, prologueOffset: 0, frameSize: 0, paramCount: 0)
 end 'addFramelessFunction'
 
-// addShape adds the union Shape as the type at, whose case empty carries nothing, the void type after it, and whose case
-// square carries a Count.
-function addShape(mutates w mxdbg.MxdbgWriter, at mxdbg.MxdbgIndex)
-	w.addType("Shape", kind: mxdbg.MxdbgTypeKindUnion, size: 16, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+// addUnion adds a union held in a box as the type at, whose case empty carries nothing, the void type after it, and whose
+// case carried, at offset, carries a value of the type payload.
+function addUnion(mutates w mxdbg.MxdbgWriter, name String, size mxdbg.MxdbgIndex, at mxdbg.MxdbgIndex, carried String, offset mxdbg.MxdbgIndex, payload mxdbg.MxdbgIndex)
+	w.addType(name, kind: mxdbg.MxdbgTypeKindUnion, size: size, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
 	w.addField("empty", offset: 0, typeId: try at + 1 otherwise panic("a type past the index"))
-	w.addField("square", offset: 2, typeId: 0)
+	w.addField(carried, offset: offset, typeId: payload)
 	w.addType("void", kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+end 'addUnion'
+
+// addShape adds the union Shape as the type at, whose case square carries a Count.
+function addShape(mutates w mxdbg.MxdbgWriter, at mxdbg.MxdbgIndex)
+	addUnion(w, name: "Shape", size: 16, at: at, carried: "square", offset: 2, payload: 0)
 end 'addShape'
 
 // addStructOfTwo adds a boxed record of two fields, a word apart.
@@ -407,6 +412,13 @@ function expectStruct(tree ValueTree, node Count, fields StringArray)
 	end 'fields'
 end 'expectStruct'
 
+// expectHeldStruct holds the union local of a name to the case display, whose one child is a record of the fields.
+function expectHeldStruct(reader mxdbg.MxdbgReader, host WordMemory, reading Reading, name String, display String, fields StringArray)
+	var tree = ValueTree.new()
+	let node = renderParent(tree, reader: reader, host: host, reading: reading, name: name, display: display, children: 1)
+	expectStruct(tree, node: childAt(tree, parent: node, index: 0), fields: fields)
+end 'expectHeldStruct'
+
 function expectSplitUnion(reader mxdbg.MxdbgReader, host WordMemory, reading Reading, name String, display String, payload Option with String)
 	var tree = ValueTree.new()
 	let node = renderSplitLocal(tree, reader: reader, host: host, reading: reading, name: name, display: display)
@@ -498,9 +510,7 @@ test 'a union held as a tagged word renders its case from the word masked, and i
 	let host = taggedMemory()
 	let reading = Reading.make(Option.none, fp: 0)
 	for (name, display) in [("one", "first"), ("two", "second")] 'cases'
-		var tree = ValueTree.new()
-		let node = renderParent(tree, reader: reader, host: host, reading: reading, name: name, display: display, children: 1)
-		expectStruct(tree, node: childAt(tree, parent: node, index: 0), fields: ["10", "20"])
+		expectHeldStruct(reader, host: host, reading: reading, name: name, display: display, fields: ["10", "20"])
 	end 'cases'
 end 'a union held as a tagged word renders its case from the word masked, and its payload from the box the rest addresses'
 
@@ -523,3 +533,89 @@ test 'a path steps into the payload of the case a tagged word holds, and into no
 		if splitPathSummary(host, reader: reader, reading: reading, path: path).isSome() then panic("{path} resolved")
 	end 'refused'
 end 'a path steps into the payload of the case a tagged word holds, and into no other'
+
+let chainAddress = 0x4000 as Count
+
+let chainRecordBytes = 16 as Count
+
+// chainSidecar describes main with the local head, a Node: its label and the next Node.
+function chainSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	addStructType(w, name: "Node", size: 16, inPlace: false)
+	w.addField("label", offset: 0, typeId: 0)
+	w.addField("next", offset: 8, typeId: 1)
+	addOverMain(w, name: "head", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(chainAddress), typeId: 1, flags: 0)
+	return readSidecar(w)
+end 'chainSidecar'
+
+// chainMemory is length Nodes, each labelled with its place in the chain, the last with no next.
+function chainMemory(length Count) returns WordMemory
+	var words = project.CountList.create(0)
+	for i in 0 upto length 'records'
+		let after = plus(i, by: 1)
+		words.push(i)
+		words.push(0 if after == length else plus(chainAddress, by: try after * chainRecordBytes otherwise panic("a chain past the addresses")))
+	end 'records'
+	return WordMemory.of(chainAddress, words: words)
+end 'chainMemory'
+
+// expectOpened holds each of the first opened Nodes from node to its label and its next, and returns the next of the last.
+function expectOpened(tree ValueTree, node Count, opened Count) returns Count
+	var at = node
+	for i in 0 upto opened 'records'
+		expectNode(tree, index: at, display: structDisplay, unavailable: "")
+		expectNode(tree, index: childAt(tree, parent: at, index: 0), display: "{i}", unavailable: "")
+		at = childAt(tree, parent: at, index: 1)
+	end 'records'
+	return at
+end 'expectOpened'
+
+test 'a chain of records is opened to the depth limit, its scalars there shown, and the record past it marked too deep'
+	let reader = chainSidecar()
+	for length in [minus(mostDepth, by: 1), mostDepth] 'whole'
+		var tree = ValueTree.new()
+		let head = renderSplitLocal(tree, reader: reader, host: chainMemory(length), reading: Reading.make(Option.none, fp: 0), name: "head", display: structDisplay)
+		let end_ = expectOpened(tree, node: head, opened: length)
+		expectNode(tree, index: end_, display: nullDisplay, unavailable: "")
+	end 'whole'
+	var tree = ValueTree.new()
+	let head = renderSplitLocal(tree, reader: reader, host: chainMemory(plus(mostDepth, by: 1)), reading: Reading.make(Option.none, fp: 0), name: "head", display: structDisplay)
+	let cut = expectOpened(tree, node: head, opened: mostDepth)
+	expectNode(tree, index: cut, display: "", unavailable: tooDeepReason)
+	expectNoChildren("the record past the limit", count: tree.nodeAt(cut).children.count())
+end 'a chain of records is opened to the depth limit, its scalars there shown, and the record past it marked too deep'
+
+test 'a path to a value past the depth limit is rendered from depth 0'
+	let reader = chainSidecar()
+	var path = "head"
+	for _ in 0 upto mostDepth 'steps'
+		path = "{path}.next"
+	end 'steps'
+	expectSplitPaths(chainMemory(plus(mostDepth, by: 1)), reader: reader, reading: Reading.make(Option.none, fp: 0), paths: ["{path}", "{path}.label"], wanted: ["{structDisplay}|", "{mostDepth}|"])
+end 'a path to a value past the depth limit is rendered from depth 0'
+
+// severalSidecar describes main with a union Pair whose case two holds a and b, held in the constant data, tile, and by a
+// split local, cut, whose b is in a register.
+function severalSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	addStructType(w, name: "<values>", size: 16, inPlace: true)
+	w.addField("a", offset: 0, typeId: 0)
+	w.addField("b", offset: 8, typeId: 0)
+	addUnion(w, name: "Pair", size: 24, at: 2, carried: "two", offset: 1, payload: 1)
+	let tile = addConstantWords(w, words: [1, 3, 4])
+	addAddressOverMain(w, name: "tile", offset: tile, typeId: 2, flags: mxdbg.MxdbgLocalFlagIndirect)
+	addOverMain(w, name: "cut", kind: mxdbg.MxdbgLocKind.constant, value: 1, typeId: 2, flags: 0, pieceOffset: 0)
+	addOverMain(w, name: "cut", kind: mxdbg.MxdbgLocKind.constant, value: 3, typeId: 2, flags: 0, pieceOffset: 8)
+	addOverMain(w, name: "cut", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 2, flags: 0, pieceOffset: 16)
+	return readSidecar(w)
+end 'severalSidecar'
+
+test 'a constant or split union in a case of several values shows each of them, and a path reads one'
+	let reader = severalSidecar()
+	let host = splitMemory()
+	let reading = readingOf(Option.some(splitRegisters(4)))
+	for name in ["tile", "cut"] 'locals'
+		expectHeldStruct(reader, host: host, reading: reading, name: name, display: "two", fields: ["3", "4"])
+	end 'locals'
+	expectSplitPaths(host, reader: reader, reading: reading, paths: ["tile.two.b", "cut.two.a", "cut.two.b"], wanted: ["4|", "3|", "4|"])
+end 'a constant or split union in a case of several values shows each of them, and a path reads one'

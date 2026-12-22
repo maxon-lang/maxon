@@ -524,14 +524,17 @@ type DapServer implements debugger.SessionClient
 
 	function completions(mutates self, consumes request DapRequest)
 		let text = request.textOr("text", absent: "")
-		let column = request.numberOr("column", absent: 0)
-		let start = column - 1 if numbering.columnsFrom1 and column > 0 else column
-		let line = text.sliceBytes(0, endPos: start if start < text.byteLength() else text.byteLength())
+		let units = numbering.columnIn(request.numberOr("column", absent: 0))
+		let typed = lsp.LineIndex.of(text)
+		// A line has no more UTF-16 code units than bytes, so the bound keeps every column within a position's.
+		let bounded = units if units < text.byteLength() else text.byteLength()
+		let character = try bounded as lsp.Coordinate otherwise panic("dap: a line longer than the protocol counts")
+		let line = text.sliceBytes(0, endPos: typed.byteOf(lsp.TextPosition.at(0, character: character)))
 		let completed = match reader 'sidecar'
 			some(r) gives debugger.completionsOf(line, reader: r)
 			none gives panic("dap: a live program without its sidecar")
 		end 'sidecar'
-		let body = completionsBody(completed, numbering: numbering)
+		let body = completionsBody(completed, typed: typed, numbering: numbering)
 		self.respond(request, body: body)
 	end 'completions'
 
@@ -656,10 +659,12 @@ type DapServer implements debugger.SessionClient
 		let window = try start + levels otherwise total
 		let stop = total if levels == 0 or window > total else window
 		var shown = StringArray.create(0)
+		var texts = SourceTexts.new()
 		for i in start upto stop 'frames'
 			let f = sorted.walk.get(i)
 			frames.push(FrameRef.make(sorted.walkedGreen.clone(), number: f.number))
-			shown.push(frameObject(frames.count(), frame: f, numbering: numbering, sources: sources))
+			let column = protocolColumn(f, sources: sources, texts: texts)
+			shown.push(frameObject(frames.count(), frame: f, column: column, numbering: numbering, sources: sources))
 		end 'frames'
 		self.respond(request, body: stackTraceBody(shown, total: total))
 	end 'answerStack'

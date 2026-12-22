@@ -4,13 +4,13 @@ function pushScope(mutates l Lowerer, block bool)
 end 'pushScope'
 
 // popScope leaves the innermost scope, dropping what it holds.
-function popScope(mutates l Lowerer, p ast.Project, ms ast.ModuleState)
+function popScope(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState)
 	unwind(l, p: p, ms: ms, depth: table.predecessor(l.scopes.count()))
 	try l.scopes.pop() otherwise ignore
 end 'popScope'
 
 // emitDrain empties the array walked by a draining scope.
-function emitDrain(mutates l Lowerer, p ast.Project, ms ast.ModuleState, scope Count)
+function emitDrain(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, scope Count)
 	let walk = l.scopeAt(scope).walk.clone()
 	let arr = load(l, slot: walk.slot)
 	let none = konst(l, value: 0 as Word)
@@ -19,11 +19,11 @@ end 'emitDrain'
 
 // unwind drops what the scopes from depth inwards hold, innermost first, and empties the arrays their walks drain, and
 // keeps them open.
-function unwind(mutates l Lowerer, p ast.Project, ms ast.ModuleState, depth Count)
+function unwind(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, depth Count)
 	var i = l.scopes.count()
 	while i > depth 'scopes'
 		i = i - 1
-		emitDropsFrom(l, scope: i, mark: 0)
+		emitDropsFrom(l, p: p, ms: ms, scope: i, mark: 0)
 		if l.scopeAt(i).drains then emitDrain(l, p: p, ms: ms, scope: i)
 	end 'scopes'
 	endBindings(l, depth: depth)
@@ -48,14 +48,14 @@ function hasSharedCleanup(l Lowerer, dest ExitDest) returns bool
 end 'hasSharedCleanup'
 
 // leaveDirect terminates an exit that has no pure-slot drops, drains, or wipes directly in the current block.
-function leaveDirect(mutates l Lowerer, dest ExitDest, consumes term Term)
+function leaveDirect(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dest ExitDest, consumes term Term)
 	let lowest = dest.lowestScope(l.scopes.count())
 	if lowest.isSome() 'inline'
 		let floor = lowest.unwrap()
 		var s = l.scopes.count()
 		while s > floor 'scopes'
 			s = s - 1
-			emitDropsFrom(l, scope: s, mark: dest.baseOf(s))
+			emitDropsFrom(l, p: p, ms: ms, scope: s, mark: dest.baseOf(s))
 		end 'scopes'
 	end 'inline'
 	endBindings(l, depth: dest.stopDepth())
@@ -63,28 +63,28 @@ function leaveDirect(mutates l Lowerer, dest ExitDest, consumes term Term)
 	if not l.b.terminated(l.cur) then l.b.terminate(l.cur, t: term)
 end 'leaveDirect'
 
-function leaveReturn(mutates l Lowerer, p ast.Project, ms ast.ModuleState, consumes value Option with Reg, storeSlot bool)
+function leaveReturn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, consumes value Option with Reg, storeSlot bool)
 	if hasSharedCleanup(l, dest: ExitDest.ret) 'shared'
 		if storeSlot then storeReturnValue(l, v: value.unwrap())
 		leaveThrough(l, p: p, ms: ms, dest: ExitDest.ret)
 		return
 	end 'shared'
 	let retVal = value.unwrap() if value.isSome() else konst(l, value: 0 as Word)
-	leaveDirect(l, dest: ExitDest.ret, term: newRet(retVal))
+	leaveDirect(l, p: p, ms: ms, dest: ExitDest.ret, term: newRet(retVal))
 end 'leaveReturn'
 
-function leaveThrow(mutates l Lowerer, p ast.Project, ms ast.ModuleState, error Reg)
+function leaveThrow(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, error Reg)
 	if hasSharedCleanup(l, dest: ExitDest.throwErr) 'shared'
 		storeThrowError(l, error: error)
 		leaveThrough(l, p: p, ms: ms, dest: ExitDest.throwErr)
 		return
 	end 'shared'
-	leaveDirect(l, dest: ExitDest.throwErr, term: newThrow(error))
+	leaveDirect(l, p: p, ms: ms, dest: ExitDest.throwErr, term: newThrow(error))
 end 'leaveThrow'
 
 // leaveThrough routes a non-fallthrough exit through the shared drop ladder for dest. Non-slot drops stay inline in the
 // exit stub so ladder blocks never reference external SSA registers or lazy reads.
-function leaveThrough(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dest ExitDest)
+function leaveThrough(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dest ExitDest)
 	if not hasSharedCleanup(l, dest: dest) 'direct'
 		let directTarget = match dest 'kind'
 			jump(target, _) gives Option.some(target)
@@ -93,7 +93,7 @@ function leaveThrough(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dest
 			throwErr gives Option.none as Option with BlockID
 		end 'kind'
 		if directTarget.isSome() 'jumpDirect'
-			leaveDirect(l, dest: dest, term: newJump(directTarget.unwrap()))
+			leaveDirect(l, p: p, ms: ms, dest: dest, term: newJump(directTarget.unwrap()))
 			return
 		end 'jumpDirect'
 	end 'direct'
@@ -106,7 +106,7 @@ function leaveThrough(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dest
 	if not l.b.terminated(l.cur) then l.b.terminate(l.cur, t: newJump(entry))
 end 'leaveThrough'
 
-function leaveFromScope(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dest ExitDest, floor Count) returns BlockID
+function leaveFromScope(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dest ExitDest, floor Count) returns BlockID
 	var hasInline = false
 	var lowScope = floor
 	var lowIdx = 0 as Count
@@ -127,10 +127,10 @@ function leaveFromScope(mutates l Lowerer, p ast.Project, ms ast.ModuleState, de
 		var s = l.scopes.count()
 		while s > table.successor(lowScope) 'above'
 			s = s - 1
-			emitDropsFrom(l, scope: s, mark: 0 as Count)
+			emitDropsFrom(l, p: p, ms: ms, scope: s, mark: 0 as Count)
 			if s >= dest.stopDepth() and l.scopeAt(s).drains then emitDrain(l, p: p, ms: ms, scope: s)
 		end 'above'
-		emitDropsFrom(l, scope: lowScope, mark: lowIdx)
+		emitDropsFrom(l, p: p, ms: ms, scope: lowScope, mark: lowIdx)
 		stopScope = lowScope
 		stopCount = lowIdx
 	end 'inline'
@@ -138,7 +138,7 @@ function leaveFromScope(mutates l Lowerer, p ast.Project, ms ast.ModuleState, de
 end 'leaveFromScope'
 
 // ladderFrom returns the entry block of the shared pure-slot drop ladder for dest from scope down to floor.
-function ladderFrom(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dest ExitDest, scope Count, count Count, floor Count) returns BlockID
+function ladderFrom(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dest ExitDest, scope Count, count Count, floor Count) returns BlockID
 	let base = dest.baseOf(scope)
 	let drainsThis = scope >= dest.stopDepth() and l.scopeAt(scope).drains
 	let needed = try count - base otherwise 0 as Count
@@ -185,7 +185,7 @@ function ladderFrom(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dest E
 		let prev = (try l.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).drainBlock if j == 0 else try (try l.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).steps.get(table.predecessor(j)) otherwise panic("ScopeLadder.steps: index out of range")
 		let blk = l.b.newBlock()
 		l.cur = blk
-		emitDrop(l, d: l.scopeAt(scope).dropAt(try base + j otherwise panic("ir: ladder step past memory")).clone())
+		emitDrop(l, p: p, ms: ms, d: l.scopeAt(scope).dropAt(try base + j otherwise panic("ir: ladder step past memory")).clone())
 		l.b.terminate(l.cur, t: newJump(prev))
 		(try l.scopeAt(scope).ladders.get(idx) otherwise panic("Scope.ladders: index out of range")).steps.push(blk)
 	end 'grow'
@@ -365,22 +365,22 @@ function pushDrainScope(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	l.scopes.push(scope)
 end 'pushDrainScope'
 
-function emitDrop(mutates l Lowerer, d PendingDrop)
+function emitDrop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, d PendingDrop)
 	if d.lazy 'lazy'
 		emit(l, i: newLazyRelease(d.slot))
 	end 'lazy' else if d.inSlot 'slot'
-		emitDropSlot(l, slot: d.slot, ty: d.ty)
+		emitDropSlot(l, p: p, ms: ms, slot: d.slot, ty: d.ty)
 	end 'slot' else 'reg'
-		emitDropReg(l, src: d.reg, ty: d.ty)
+		emitDropReg(l, p: p, ms: ms, src: d.reg, ty: d.ty)
 	end 'reg'
 end 'emitDrop'
 
 // emitDropsFrom drops what the scope at scope holds past its first mark drops, the last first.
-function emitDropsFrom(mutates l Lowerer, scope Count, mark Count)
+function emitDropsFrom(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, scope Count, mark Count)
 	var n = l.scopeAt(scope).drops.count()
 	while n > mark 'drops'
 		n = n - 1
-		emitDrop(l, d: l.scopeAt(scope).dropAt(n).clone())
+		emitDrop(l, p: p, ms: ms, d: l.scopeAt(scope).dropAt(n).clone())
 	end 'drops'
 end 'emitDropsFrom'
 
@@ -450,7 +450,7 @@ end 'recordSlotScope'
 // promoteTempsToParent moves the temporaries of the innermost non-block scope into its parent scope, used by a branch
 // that returns a borrow (lentTry) before its arm scope pops, so the borrow outlives the arm. Each register temporary is
 // spilled into a fresh slot, emptied first of what a prior pass of a loop left there, so the parent drops it along any exit.
-function promoteTempsToParent(mutates l Lowerer)
+function promoteTempsToParent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState)
 	let top = table.predecessor(l.scopes.count())
 	if top == 0 then panic("lower: no parent scope for temporary promotion")
 	let parent = table.predecessor(top)
@@ -462,7 +462,7 @@ function promoteTempsToParent(mutates l Lowerer)
 		if d.lazy or d.inSlot 'alreadySlot'
 			l.scopeAt(parent).drops.push(d.clone())
 		end 'alreadySlot' else 'reg'
-			let slot = spillAnew(l, v: d.reg, ty: d.ty)
+			let slot = spillAnew(l, p: p, ms: ms, v: d.reg, ty: d.ty)
 			l.scopeAt(parent).drops.push(PendingDrop.ofSlot(slot, ty: d.ty.clone()))
 		end 'reg'
 	end 'each'
@@ -470,9 +470,9 @@ end 'promoteTempsToParent'
 
 // spillAnew moves the owned value v into a new slot, and gives the slot. An earlier pass of a loop through this code may have
 // left its value there, which nothing lies in any more, so the slot is emptied first.
-function spillAnew(mutates l Lowerer, v Reg, ty ast.TypeID) returns Count
+function spillAnew(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, ty ast.TypeID) returns Count
 	let slot = l.b.f.newSlot(regKind(l, v: v))
-	emitDropSlot(l, slot: slot, ty: ty)
+	emitDropSlot(l, p: p, ms: ms, slot: slot, ty: ty)
 	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
 	return slot
 end 'spillAnew'
@@ -498,7 +498,7 @@ function keepValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		emit(l, i: newStoreSlot(kept, src: v, borrow: false))
 		return
 	end 'unowned'
-	let fresh = spillAnew(l, v: v, ty: ty)
+	let fresh = spillAnew(l, p: p, ms: ms, v: v, ty: ty)
 	l.scopeAt(scope).drops.push(PendingDrop.ofSlot(fresh, ty: ty))
 	l.keptSites.push(KeptSite.make(kept, fresh: fresh, ty: ty))
 end 'keepValue'
@@ -511,7 +511,7 @@ function settleKept(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let held = lentWordAt(l, addr: addr, kind: slotKind(l, slot: site.fresh))
 	let there = notZero(l, element: held)
 	let done = whenBegin(l, cond: there)
-	emitDropSlot(l, slot: site.kept, ty: site.ty)
+	emitDropSlot(l, p: p, ms: ms, slot: site.kept, ty: site.ty)
 	let made = fetch(l, slot: site.fresh)
 	emit(l, i: newStoreSlot(site.kept, src: made, borrow: false))
 	goTo(l, target: done)
@@ -521,7 +521,7 @@ end 'settleKept'
 function dropValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID)
 	if owning(regKind(l, v: v)) 'managed'
 		let ty = dropType(l, p: p, ms: ms, t: t)
-		emitDropReg(l, src: v, ty: ty)
+		emitDropReg(l, p: p, ms: ms, src: v, ty: ty)
 	end 'managed'
 end 'dropValue'
 
@@ -530,7 +530,7 @@ end 'dropValue'
 function dropAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, t ast.TypeID)
 	if holderOwns(l, p: p, ms: ms, t: t) 'managed'
 		let ty = dropType(l, p: p, ms: ms, t: t)
-		emitDropAt(l, addr: addr, ty: ty)
+		emitDropAt(l, p: p, ms: ms, addr: addr, ty: ty)
 	end 'managed'
 end 'dropAt'
 

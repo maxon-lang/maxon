@@ -84,3 +84,7 @@ its entry. A local's word is read from the register or the frame slot its record
 sidecar's constant words. A known value that is an address (of a long String literal's bytes, of a constant's box) is a
 constant address, which is none of the program's: every value is read by `recordedBytes`, which serves a constant address from
 the sidecar's constant data and every other address from the program, and the value is rendered by its type.
+The rendering is eager and bounded: an array shows its first 32 elements, a
+String the whole characters of its first 256 bytes, and a value 8 values below the one asked for that has parts of its own is marked `too-deep` and not
+opened, so a chain in the program's memory costs neither a deep recursion nor a large tree. A path (`print a.b.c`) is rendered
+from the value it ends at, so its depth starts there.

@@ -467,7 +467,7 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		checkFail(c.modID, off: ifTryKeywordOffset(ms.tree(), call: call), code: diag.errExpressionError, msg: "'if try' tests a call that can fail: write the call after 'try'", errs: errs)
 		return
 	end 'notCall'
-	beginCatching(c)
+	beginCatching(c, names: ast.ifTryStmtErrName(ms.tree(), id: s) != "")
 	let t = checkExpr(c, p: p, ms: ms, e: call, errs: errs)
 	let caught = endCatching(c)
 	if t == ast.noType then return
@@ -636,6 +636,7 @@ function enterForBody(mutates c Checker, p ast.Project, ms ast.ModuleState, s as
 		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).isParallel = true
 		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).firstInner = try c.typing.locals.count() as ast.LocalID otherwise panic("check: more variables than a LocalID counts")
 		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).walked = walkedVariable(c, p: p, ms: ms, s: s)
+		(try c.blocks.get(top) otherwise panic("check: no element {top} in blocks")).tries = c.tries.count()
 	end 'parallel'
 	pushScope(c)
 end 'enterForBody'
@@ -680,44 +681,48 @@ end 'innermostParallel'
 
 // requireParallelRead refuses a variable from around a parallel loop that its body names where the iterations cannot all
 // read it at once: the array whose elements they are lent, and a value that cannot be read from another thread. Each is
-// refused once a loop.
+// judged once a loop.
 function requireParallelRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, use ast.NodeID, local ast.LocalID, mutates errs diag.ErrorList)
 	var i = c.blocks.count()
 	while i > 0 'blocks'
 		i = i - 1
 		if not c.blockAt(i).isParallel or (local as Count) >= (c.blockAt(i).firstInner as Count) then continue 'blocks'
-		for refusedItem in c.blockAt(i).refused 'refused'
-			if refusedItem == local then return
-		end 'refused'
+		// A read judged at this loop was judged at those around it too, unless it was refused.
+		if c.blockAt(i).judged.contains(local) then return
+		c.blockAt(i).judged.push(local)
 		let name = c.typing.localAt(local as Count).name.clone()
 		if local == c.blockAt(i).walked 'walked'
-			c.blockAt(i).refused.push(local)
 			failAt(c, p: p, ms: ms, node: use, code: diag.errParallelWrite, msg: "the parallel loop lends each element of '{name}' to its own iteration to change, so its body cannot name '{name}', which another iteration is changing; use the loop's element, and walk '{name}.enumerated()' for its index", errs: errs)
 			return
 		end 'walked'
 		let t = c.typing.localAt(local as Count).ty
-		if t == ast.noType or ast.mentionsTypeParam(ms.types, reads: p.types, t: t) then continue 'blocks'
-		let refusal = ast.unsharable(ms.types, reads: p.types, t: t)
-		if refusal.isSome() 'unsharable'
-			let why = refusal.unwrap()
-			c.blockAt(i).refused.push(local)
-			failAt(c, p: p, ms: ms, node: use, code: diag.errParallelCapture, msg: "the body of a parallel loop reads '{name}' on several threads at once, and {why}; read what it needs into a value that crosses before the loop", errs: errs)
-			return
-		end 'unsharable'
+		if t == ast.noType then continue 'blocks'
+		let read = ast.ParallelCrossing.make(ast.ParallelPart.read(name), at: use, ty: t)
+		if not requireParallelCrossing(c, p: p, ms: ms, loop: c.blockAt(i).node, crossing: read, errs: errs) then return
 	end 'blocks'
 end 'requireParallelRead'
 
-// requireParallelElement refuses a parallel loop over an array whose elements cannot be read on another thread, which each
-// iteration's processor does, by the rule of what the body reads from around it (ast.unsharable): an OS handle bound to its
-// green thread, a promise, or a value that holds one.
-function requireParallelElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, elem ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if ast.mentionsTypeParam(ms.types, reads: p.types, t: elem) then return true
-	let refusal = ast.unsharable(ms.types, reads: p.types, t: elem)
-	if not refusal.isSome() then return true
-	let why = refusal.unwrap()
-	failAt(c, p: p, ms: ms, node: s, code: diag.errParallelCapture, msg: "a parallel loop lends each element of the array it walks to an iteration on another thread, and an element, {describeType(p, ms: ms, t: elem)}, cannot be read there: {why}; walk an Array of what crosses, or use a plain 'for'", errs: errs)
+// requireParallelCrossing refuses a value that crosses between the code around the parallel loop at loop and an iteration where
+// its type may not (ast.parallelRefusal): an OS handle bound to its green thread, a promise, whose coroutine belongs to the
+// strand that started it, or a value that holds one. One whose type mentions a type parameter is judged at each instance
+// (ir.requireParallelCrossings). It is false when it refused one.
+function requireParallelCrossing(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, loop ast.NodeID, consumes crossing ast.ParallelCrossing, mutates errs diag.ErrorList) returns bool
+	if ast.mentionsTypeParam(ms.types, reads: p.types, t: crossing.ty) 'generic'
+		// Code after the live statements of its block is never lowered, so no instance has it.
+		if c.dead then return true
+		if not c.typing.parallelCrossings.has(loop as Count) 'first'
+			c.typing.parallelCrossings.insert(loop as Count, value: ast.ParallelCrossingList.create(0))
+			recordUse(c, call: loop)
+		end 'first'
+		c.typing.parallelCrossings.expect(loop as Count, what: "parallel loop").push(crossing)
+		return true
+	end 'generic'
+	match consumes ast.parallelRefusal(ms.types, reads: p.types, part: crossing.part, t: crossing.ty) 'refusal'
+		some(msg) then failAt(c, p: p, ms: ms, node: crossing.at, code: diag.errParallelCapture, msg: msg, errs: errs)
+		none then return true
+	end 'refusal'
 	return false
-end 'requireParallelElement'
+end 'requireParallelCrossing'
 
 function leaveForBody(mutates c Checker)
 	popScope(c)
@@ -789,7 +794,7 @@ function forElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if kind == ast.TypeKind.builtinArray 'inPlace'
 		let elem = typeElemType(p, ms: ms, ownerTy: t)
 		lent = ast.isManagedType(ms.types, reads: p.types, t: elem)
-		if ast.forStmtIsParallel(ms.tree(), id: s) and not requireParallelElement(c, p: p, ms: ms, s: s, elem: elem, errs: errs) then return ast.noType
+		if ast.forStmtIsParallel(ms.tree(), id: s) and not requireParallelCrossing(c, p: p, ms: ms, loop: s, crossing: ast.ParallelCrossing.make(ast.ParallelPart.element, at: s, ty: elem), errs: errs) then return ast.noType
 		return elem
 	end 'inPlace'
 	// A view of an array lends each element of its run where it stands, read-only, as an array's loop lends its own.
@@ -1817,7 +1822,7 @@ function checkThrow(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.thrownValueNotAnErrorEnum(), errs: errs)
 		return
 	end 'notError'
-	recordFailure(c, e: e, source: s)
+	recordFailure(c, p: p, ms: ms, e: e, source: s, errs: errs)
 end 'checkThrow'
 
 function checkJump(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, isBreak bool, mutates errs diag.ErrorList)
@@ -1877,9 +1882,10 @@ function resolveJump(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID,
 	return Option.none
 end 'resolveJump'
 
-// catching: beginCatching and endCatching surround code whose failures a try catches, and give the errors they fail with.
-function beginCatching(mutates c Checker)
-	c.tries.push(TryFrame.make())
+// catching: beginCatching and endCatching surround code whose failures a try catches, whose handler names the error or not, and
+// give the errors they fail with.
+function beginCatching(mutates c Checker, names bool)
+	c.tries.push(TryFrame.make(names))
 end 'beginCatching'
 
 // endCatching gives the errors the try's handler takes. Where one error is certain, the others come only from accesses the
@@ -1893,15 +1899,36 @@ function endCatching(mutates c Checker) returns Caught
 	return caught
 end 'endCatching'
 
-// recordFailure notes that the node source can fail with the error e, for the try that catches it.
-function recordFailure(mutates c Checker, e ast.TypeID, source ast.NodeID)
+// errorLeaves is the innermost parallel loop, where the error of a failure of the code being checked leaves its iteration: no try
+// in the loop's body catches it, and what is around the loop takes it (ast.LoopFailure). A loop with no try between it and a loop
+// around it has as many tries around it, so the two fail alike, as the lowering has them do (ir.loopFailure).
+function errorLeaves(c Checker, p ast.Project, ms ast.ModuleState) returns Option with ast.NodeID
+	let innermost = innermostParallel(c)
+	if not innermost.isSome() then return Option.none
+	let at = innermost.unwrap()
+	let tries = c.tries.count()
+	if c.blockAt(at).tries != tries then return Option.none
+	let handled = tries > 0
+	let names = (try c.tries.get(table.predecessor(tries)) otherwise panic("check: a try past those around the code")).names if handled else false
+	let becomes = ast.loopFailureOf(handled, names: names, inTest: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).isTest)
+	return Option.some(c.blockAt(at).node) if becomes == ast.LoopFailure.failureTaken else Option.none
+end 'errorLeaves'
+
+// recordFailure notes that the node source can fail with the error e, for the try that catches it. Where the error leaves
+// an iteration of a parallel loop, it must cross to the code around the loop.
+function recordFailure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.TypeID, source ast.NodeID, mutates errs diag.ErrorList)
+	match errorLeaves(c, p: p, ms: ms) 'left'
+		some(loop) then _ = requireParallelCrossing(c, p: p, ms: ms, loop: loop, crossing: ast.ParallelCrossing.make(ast.ParallelPart.error, at: source, ty: e), errs: errs)
+		none then break
+	end 'left'
 	if c.tries.count() == 0 then return
 	let last = c.tries.count() - 1
 	c.tries.get(last).errors.add(e, source: source)
 	c.tries.get(last).certain.add(e, source: source)
 end 'recordFailure'
 
-// recordAccessFailure notes the error e of the access source, whose precondition the range analysis may prove.
+// recordAccessFailure notes the error e of the access source, whose precondition the range analysis may prove. Such an error is a
+// case of an enum, which crosses anywhere.
 function recordAccessFailure(mutates c Checker, e ast.TypeID, source ast.NodeID)
 	if c.tries.count() == 0 then return
 	c.tries.get(c.tries.count() - 1).errors.add(e, source: source)
@@ -1929,7 +1956,7 @@ function checkTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		return
 	end 'plain'
 	let mark = errs.count()
-	beginCatching(c)
+	beginCatching(c, names: ast.tryStmtBinding(ms.tree(), id: s) != "")
 	checkBlock(c, p: p, ms: ms, body: body, errs: errs)
 	let caught = endCatching(c)
 	let handler = ast.tryStmtHandlerRef(ms.tree(), id: s)

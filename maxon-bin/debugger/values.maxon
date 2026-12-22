@@ -22,6 +22,8 @@ let inRegisterReason = "in-register"
 
 let layoutNotDescribedReason = "layout-not-described"
 
+let tooDeepReason = "too-deep"
+
 let nullDisplay = "<null>"
 
 let structDisplay = "\{…\}"
@@ -38,6 +40,12 @@ let byteTypeName = "Byte"
 let mostChildren = 32 as Count
 
 let mostTextBytes = 256 as Count
+
+// How far the longest UTF-8 sequence reaches past its first byte.
+let mostContinuationBytes = 3 as Count
+
+// A value with parts this many values below the one asked for is not opened, as Delve's MaxVariableRecurse bounds a load.
+let mostDepth = 8 as Count
 
 // The layout of an array's box (maxon-bin/backend/layout_gen.maxon).
 let bitsPerByte = 8 as Count
@@ -256,8 +264,8 @@ end 'renderLocal'
 
 function renderPlace(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, place Place) uses M returns Count where M implements ProgramMemory
 	return match place 'place'
-		value(source) gives renderTyped(tree, host: host, reader: reader, name: name, typeId: typeId, source: source)
-		box(source) gives renderBox(tree, host: host, reader: reader, name: name, typeId: typeId, box: source)
+		value(source) gives renderTyped(tree, host: host, reader: reader, name: name, typeId: typeId, source: source, depth: 0)
+		box(source) gives renderBox(tree, host: host, reader: reader, name: name, typeId: typeId, box: source, depth: 0)
 	end 'place'
 end 'renderPlace'
 
@@ -396,9 +404,27 @@ function rendered(mutates tree ValueTree, name String, typeName String, kind Str
 	return tree.add(ValueNode.make(name.clone(), typeName: typeName.clone(), kind: kind.clone(), display: display, unavailable: "", children: project.CountList.create(0)))
 end 'rendered'
 
-function withChildren(mutates tree ValueTree, name String, typeName String, kind String, consumes display String, consumes children project.CountList) returns Count
+// Part is a value another holds: its name among the holder's children, its type and where it is.
+type Part
+	var name as String
+	var typeId as Count
+	var source as Source
+
+	static function make(consumes name String, typeId Count, consumes source Source) returns Part
+		return Part{name: name, typeId: typeId, source: source}
+	end 'make'
+end 'Part'
+
+// renderHolder is a value at depth with its parts as its children. Every value is opened here and nowhere else, which
+// bounds both the tree and the recursion that builds it, however far the program's values chain.
+function renderHolder(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeName String, kind String, consumes display String, parts Array with Part, depth Count) uses M returns Count where M implements ProgramMemory
+	if depth >= mostDepth and parts.count() > 0 then return missing(tree, name: name, typeName: typeName, kind: kind, reason: tooDeepReason)
+	var children = project.CountList.create(0)
+	for part in parts 'parts'
+		children.push(renderTyped(tree, host: host, reader: reader, name: part.name, typeId: part.typeId, source: part.source, depth: plus(depth, by: 1)))
+	end 'parts'
 	return tree.add(ValueNode.make(name.clone(), typeName: typeName.clone(), kind: kind.clone(), display: display, unavailable: "", children: children))
-end 'withChildren'
+end 'renderHolder'
 
 function isBoolType(reader mxdbg.MxdbgReader, typeId Count) returns bool
 	return reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord) == mxdbg.MxdbgTypeKindPrimitive and reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeSize) as Count == boolBytes
@@ -443,7 +469,7 @@ function byteWord(consumes read Option with ByteArray) returns Option with Count
 end 'byteWord'
 
 // renderTyped renders a value of a type from where it is.
-function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, source Source) uses M returns Count where M implements ProgramMemory
+function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, source Source, depth Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	let kindWord = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
 	let kind = mxdbg.mxdbgTypeKindName(kindWord)
@@ -451,10 +477,10 @@ function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, n
 		return renderString(tree, host: host, reader: reader, name: name, typeName: typeName, kind: kind, source: source)
 	end 'string'
 	if kindWord == mxdbg.MxdbgTypeKindUnionString 'unionString'
-		return renderUnionString(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, source: source)
+		return renderUnionString(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, source: source, depth: depth)
 	end 'unionString'
 	if mxdbg.mxdbgTypeKindIsInPlace(kindWord) 'inPlace'
-		return renderInPlace(tree, host: host, reader: reader, name: name, typeId: typeId, source: source)
+		return renderInPlace(tree, host: host, reader: reader, name: name, typeId: typeId, source: source, depth: depth)
 	end 'inPlace'
 	let read = firstWord(host, reader: reader, source: source)
 	if not read.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: unreadWordReason(source))
@@ -482,16 +508,16 @@ function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, n
 	end 'enum'
 	if kindWord == mxdbg.MxdbgTypeKindStruct or kindWord == mxdbg.MxdbgTypeKindUnion 'boxed'
 		if raw == 0 then return rendered(tree, name: name, typeName: typeName, kind: kind, display: nullDisplay)
-		return renderBox(tree, host: host, reader: reader, name: name, typeId: typeId, box: Source.memory(raw))
+		return renderBox(tree, host: host, reader: reader, name: name, typeId: typeId, box: Source.memory(raw), depth: depth)
 	end 'boxed'
 	if kindWord == mxdbg.MxdbgTypeKindUnionWord 'unionWord'
-		return renderUnionWord(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, raw: raw)
+		return renderUnionWord(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, raw: raw, depth: depth)
 	end 'unionWord'
 	if kindWord == mxdbg.MxdbgTypeKindUnionTagged 'unionTagged'
-		return renderUnionTagged(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, raw: raw)
+		return renderUnionTagged(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, raw: raw, depth: depth)
 	end 'unionTagged'
 	if kindWord == mxdbg.MxdbgTypeKindArray 'array'
-		return renderArray(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, box: raw)
+		return renderArray(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, box: raw, depth: depth)
 	end 'array'
 	if kindWord == mxdbg.MxdbgTypeKindManagedRecord 'record'
 		if raw == 0 then return rendered(tree, name: name, typeName: typeName, kind: kind, display: nullDisplay)
@@ -507,44 +533,57 @@ end 'renderTyped'
 
 // renderInPlace is a record held among the words of its holder: its fields are at its place, which the holder's field or
 // element gives.
-function renderInPlace(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, source Source) uses M returns Count where M implements ProgramMemory
+function renderInPlace(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, source Source, depth Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	let kind = mxdbg.mxdbgTypeKindName(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord))
 	return match source 'source'
 		words or
 		byte gives missing(tree, name: name, typeName: typeName, kind: kind, reason: layoutNotDescribedReason)
 		memory or
-		split gives renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: source)
+		split gives renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: source, depth: depth)
 		nowhere gives missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
 	end 'source'
 end 'renderInPlace'
 
 // renderBox is a record or a union from its box, which is at the place box: in the program's memory, at a constant address,
 // or a split aggregate's live field words.
-function renderBox(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, box Source) uses M returns Count where M implements ProgramMemory
+function renderBox(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, box Source, depth Count) uses M returns Count where M implements ProgramMemory
 	let kindWord = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
-	if kindWord == mxdbg.MxdbgTypeKindStruct or mxdbg.mxdbgTypeKindIsInPlace(kindWord) then return renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: box)
-	if kindWord == mxdbg.MxdbgTypeKindUnion then return renderUnion(tree, host: host, reader: reader, name: name, typeId: typeId, kind: mxdbg.mxdbgTypeKindName(kindWord), box: box)
+	if kindWord == mxdbg.MxdbgTypeKindStruct or mxdbg.mxdbgTypeKindIsInPlace(kindWord) then return renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: box, depth: depth)
+	if kindWord == mxdbg.MxdbgTypeKindUnion then return renderUnion(tree, host: host, reader: reader, name: name, typeId: typeId, kind: mxdbg.mxdbgTypeKindName(kindWord), box: box, depth: depth)
 	return missing(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: mxdbg.mxdbgTypeKindName(kindWord), reason: layoutNotDescribedReason)
 end 'renderBox'
 
 // renderFields is a record whose fields are at the place at, each at its offset.
-function renderFields(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, at Source) uses M returns Count where M implements ProgramMemory
-	var children = project.CountList.create(0)
+function renderFields(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, at Source, depth Count) uses M returns Count where M implements ProgramMemory
+	var parts = Array.create(0) as Array with Part
 	let held = reader.windowOf(reader.types, i: typeId, firstField: mxdbg.MxdbgTypeFieldFirst, countField: mxdbg.MxdbgTypeFieldCount)
 	for k in held.first upto held.stop 'fields'
-		children.push(renderTyped(tree, host: host, reader: reader, name: reader.nameOf(reader.fields, i: k), typeId: reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldTypeId) as Count, source: shifted(at, by: reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldOffset) as Count)))
+		parts.push(Part.make(reader.nameOf(reader.fields, i: k), typeId: fieldType(reader, field: k), source: shifted(at, by: reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldOffset) as Count)))
 	end 'fields'
-	return withChildren(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: mxdbg.mxdbgTypeKindName(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)), display: structDisplay, children: children)
+	return renderHolder(tree, host: host, reader: reader, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: mxdbg.mxdbgTypeKindName(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)), display: structDisplay, parts: parts, depth: depth)
 end 'renderFields'
 
 // renderString is a String's text, as maxon's display has it: quoted, with its length.
 function renderString(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeName String, kind String, source Source) uses M returns Count where M implements ProgramMemory
-	return match consumes stringText(host, reader: reader, source: source, most: mostTextBytes) 'text'
-		some(text) gives rendered(tree, name: name, typeName: typeName, kind: kind, display: "\"{String.from(text.bytes)}\" (len={text.length})")
+	return match consumes stringText(host, reader: reader, source: source, most: mostTextBytes + mostContinuationBytes) 'text'
+		some(text) gives rendered(tree, name: name, typeName: typeName, kind: kind, display: "\"{wellFormedText(wholeCharacters(text.bytes, most: mostTextBytes))}\" (len={text.length})")
 		none gives missing(tree, name: name, typeName: typeName, kind: kind, reason: unreadStringReason(source))
 	end 'text'
 end 'renderString'
+
+// wholeCharacters is the text of as many of the bytes as are at most most without cutting a sequence: one that starts
+// within them and ends past them is left out.
+function wholeCharacters(bytes ByteArray, most Count) returns String
+	let text = String.from(bytes)
+	var finish = 0 as Count
+	while finish < text.byteLength() 'characters'
+		let next = finish + utf8ByteLengthAt(text, pos: finish as BytePos) as Count
+		if next > most then break
+		finish = next
+	end 'characters'
+	return text.sliceBytes(0, endPos: finish).clone()
+end 'wholeCharacters'
 
 // StringText is a String's length and its first bytes, as many as its reader asked for.
 type StringText
@@ -612,20 +651,20 @@ function stringWordsAt(host M, reader mxdbg.MxdbgReader, place Source) uses M re
 end 'stringWordsAt'
 
 // renderUnion is the case a union's box, at the place box, holds, with its payload as a child.
-function renderUnion(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, box Source) uses M returns Count where M implements ProgramMemory
+function renderUnion(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, box Source, depth Count) uses M returns Count where M implements ProgramMemory
 	let read = firstWord(host, reader: reader, source: box)
 	if not read.isSome() then return missing(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: kind, reason: unreadWordReason(box))
-	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(read.unwrap()), payload: shifted(box, by: unionPayloadAt))
+	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(read.unwrap()), payload: shifted(box, by: unionPayloadAt), depth: depth)
 end 'renderUnion'
 
 // renderUnionString is the case a union held as its payload's String words holds (UnionString): the case with no payload
 // where the words are the String niche, and else the case that carries the String, which the words are.
-function renderUnionString(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, source Source) uses M returns Count where M implements ProgramMemory
+function renderUnionString(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, source Source, depth Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	let words = stringWords(host, reader: reader, source: source)
 	if not words.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: unreadStringReason(source))
 	let held = words.unwrap()
-	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: stringCaseChoice(held), payload: Source.words(held.bytesAt, second: held.lengthWord))
+	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: stringCaseChoice(held), payload: Source.words(held.bytesAt, second: held.lengthWord), depth: depth)
 end 'renderUnionString'
 
 // stringCaseChoice is the case a union's String words hold: the one with no payload where they are the String niche.
@@ -642,17 +681,17 @@ union CaseChoice
 	function chooses(reader mxdbg.MxdbgReader, field Count) returns bool
 		return match self 'choice'
 			atOffset(word) gives reader.word(reader.fields, i: field, field: mxdbg.MxdbgFieldOffset) as Count == word
-			carrying(payload) gives carriesPayload(reader, field: field) == payload
+			carrying(payload) gives isVoidCase(reader, field: field) != payload
 		end 'choice'
 	end 'chooses'
 end 'CaseChoice'
 
 // renderChosenCase is the case of the union typeId that chosen names, with its payload, read from payload, as a child where
-// the debug info describes it (carriesPayload): an offset that no case has is shown as the tag it is.
-function renderChosenCase(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, chosen CaseChoice, payload Source) uses M returns Count where M implements ProgramMemory
+// it has one: an offset that no case has is shown as the tag it is.
+function renderChosenCase(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, chosen CaseChoice, payload Source, depth Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	return match chosenCase(reader, typeId: typeId, chosen: chosen) 'case'
-		some(k) gives renderCase(tree, host: host, reader: reader, name: name, typeName: typeName, kind: kind, field: k, payload: payload)
+		some(k) gives renderCase(tree, host: host, reader: reader, name: name, typeName: typeName, kind: kind, field: k, payload: payload, depth: depth)
 		none gives match chosen 'choice'
 			atOffset(word) gives rendered(tree, name: name, typeName: typeName, kind: kind, display: "<tag {word}>")
 			carrying(_) gives missing(tree, name: name, typeName: typeName, kind: kind, reason: layoutNotDescribedReason)
@@ -660,12 +699,17 @@ function renderChosenCase(mutates tree ValueTree, host M, reader mxdbg.MxdbgRead
 	end 'case'
 end 'renderChosenCase'
 
-// renderCase is a union's case at a field, with its payload as a child where it carries one (carriesPayload).
-function renderCase(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeName String, kind String, field Count, payload Source) uses M returns Count where M implements ProgramMemory
-	var children = project.CountList.create(0)
-	if carriesPayload(reader, field: field) then children.push(renderTyped(tree, host: host, reader: reader, name: reader.nameOf(reader.fields, i: field), typeId: fieldType(reader, field: field), source: payload))
-	return withChildren(tree, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: field), children: children)
+// renderCase is a union's case at a field, with its payload as a child where it carries one.
+function renderCase(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeName String, kind String, field Count, payload Source, depth Count) uses M returns Count where M implements ProgramMemory
+	var parts = Array.create(0) as Array with Part
+	if not isVoidCase(reader, field: field) then parts.push(casePart(reader, field: field, source: payload))
+	return renderHolder(tree, host: host, reader: reader, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: field), parts: parts, depth: depth)
 end 'renderCase'
+
+// casePart is the payload of a union's case at a field, from where it is.
+function casePart(reader mxdbg.MxdbgReader, field Count, source Source) returns Part
+	return Part.make(reader.nameOf(reader.fields, i: field), typeId: fieldType(reader, field: field), source: source.clone())
+end 'casePart'
 
 // chosenCase is the field of the case of the union typeId that chosen names, none where no case is named so.
 function chosenCase(reader mxdbg.MxdbgReader, typeId Count, chosen CaseChoice) returns Option with Count
@@ -688,13 +732,6 @@ function fieldType(reader mxdbg.MxdbgReader, field Count) returns Count
 	return reader.word(reader.fields, i: field, field: mxdbg.MxdbgFieldTypeId) as Count
 end 'fieldType'
 
-// carriesPayload is whether the case at the field of a union's type carries a payload the debug info describes: one that is
-// not void, and not a word that points at what it does not describe.
-function carriesPayload(reader mxdbg.MxdbgReader, field Count) returns bool
-	let payload = reader.word(reader.fields, i: field, field: mxdbg.MxdbgFieldTypeId) as Count
-	return reader.nameOf(reader.types, i: payload) != voidPayloadName and reader.word(reader.types, i: payload, field: mxdbg.MxdbgTypeKindWord) != mxdbg.MxdbgTypeKindManagedRecord
-end 'carriesPayload'
-
 // highOffsetBits is the high half of a word whose low half is an offset with its sign bit set: an offset is 32 bits, and
 // the word that stands for a case of a union held as a word may be negative.
 let highOffsetBits = 0xFFFFFFFF00000000 as Count
@@ -703,11 +740,11 @@ let offsetSignBit = 0x80000000 as Count
 
 // renderUnionWord is the case a union held as a word holds (UnionWord): a case with no payload where the word is the one its
 // field's offset gives, and else the case that carries a payload, which is the word itself.
-function renderUnionWord(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, raw Count) uses M returns Count where M implements ProgramMemory
+function renderUnionWord(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, raw Count, depth Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	return match wordCase(reader, typeId: typeId, raw: raw) 'case'
 		bare(k) gives rendered(tree, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: k))
-		carried(k) gives renderCarried(tree, host: host, reader: reader, name: name, typeName: typeName, kind: kind, field: k, raw: raw)
+		carried(k) gives renderHolder(tree, host: host, reader: reader, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: k), parts: [casePart(reader, field: k, source: Source.words(raw, second: 0))], depth: depth)
 		unnamed gives rendered(tree, name: name, typeName: typeName, kind: kind, display: "<tag {raw}>")
 	end 'case'
 end 'renderUnionWord'
@@ -715,9 +752,9 @@ end 'renderUnionWord'
 // renderUnionTagged is the case a union held as a tagged word holds (UnionTagged): the case at the key the word's low bits
 // are, its payload, where the case carries one, the box the rest of the word addresses. The word 0 is a place no case was put
 // in.
-function renderUnionTagged(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, raw Count) uses M returns Count where M implements ProgramMemory
+function renderUnionTagged(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, raw Count, depth Count) uses M returns Count where M implements ProgramMemory
 	if raw == 0 then return rendered(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: kind, display: nullDisplay)
-	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(keyOfWord(raw)), payload: payloadOfWord(raw))
+	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(keyOfWord(raw)), payload: payloadOfWord(raw), depth: depth)
 end 'renderUnionTagged'
 
 // keyOfWord is the key a tagged word holds: its bits below the alignment of a box.
@@ -729,12 +766,6 @@ end 'keyOfWord'
 function payloadOfWord(raw Count) returns Source
 	return Source.words(minus(raw, by: keyOfWord(raw)), second: 0)
 end 'payloadOfWord'
-
-function renderCarried(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeName String, kind String, field Count, raw Count) uses M returns Count where M implements ProgramMemory
-	var children = project.CountList.create(0)
-	children.push(renderTyped(tree, host: host, reader: reader, name: reader.nameOf(reader.fields, i: field), typeId: fieldType(reader, field: field), source: Source.words(raw, second: 0)))
-	return withChildren(tree, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: field), children: children)
-end 'renderCarried'
 
 // WordCase is the case a union held as a word holds: a case with no payload, the case whose payload the word is, or none the
 // debug info names, each by its field.
@@ -778,7 +809,7 @@ function caseWord(reader mxdbg.MxdbgReader, field Count) returns Count
 end 'caseWord'
 
 // renderArray is an array's length and its first elements as children.
-function renderArray(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, box Count) uses M returns Count where M implements ProgramMemory
+function renderArray(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, box Count, depth Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	if box == 0 then return rendered(tree, name: name, typeName: typeName, kind: kind, display: nullDisplay)
 	let read = arrayBuffer(host, reader: reader, box: box)
@@ -788,11 +819,11 @@ function renderArray(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, n
 	let e = element.unwrap()
 	let buffer = read.unwrap()
 	let stride = strideOf(reader, typeId: typeId)
-	var children = project.CountList.create(0)
+	var parts = Array.create(0) as Array with Part
 	for i in 0 upto buffer.shown() 'elements'
-		children.push(renderTyped(tree, host: host, reader: reader, name: elementName(i), typeId: e, source: buffer.element(i, stride: stride)))
+		parts.push(Part.make(elementName(i), typeId: e, source: buffer.element(i, stride: stride)))
 	end 'elements'
-	return withChildren(tree, name: name, typeName: typeName, kind: kind, display: "[{buffer.count}]", children: children)
+	return renderHolder(tree, host: host, reader: reader, name: name, typeName: typeName, kind: kind, display: "[{buffer.count}]", parts: parts, depth: depth)
 end 'renderArray'
 
 // strideOf is the bytes between an array's elements: its type's size, from the layout table.
@@ -991,7 +1022,7 @@ function namedStep(reader mxdbg.MxdbgReader, typeId Count, part String, kind Ste
 	let fields = reader.windowOf(reader.types, i: typeId, firstField: mxdbg.MxdbgTypeFieldFirst, countField: mxdbg.MxdbgTypeFieldCount)
 	for k in fields.first upto fields.stop 'fields'
 		if reader.nameOf(reader.fields, i: k) != part then continue 'fields'
-		if kind == StepKind.unionCase and not carriesPayload(reader, field: k) then return Option.none
+		if kind == StepKind.unionCase and isVoidCase(reader, field: k) then return Option.none
 		return Option.some(PathStep.make(kind, index: k, typeId: fieldType(reader, field: k)))
 	end 'fields'
 	return Option.none

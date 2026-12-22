@@ -276,7 +276,7 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		l.b.terminate(l.cur, t: newJump(refusal))
 	end 'busy' else 'dropped'
 		let past = l.pending.count()
-		dropPending(l, first: mark, past: past)
+		dropPending(l, p: p, ms: ms, first: mark, past: past)
 		l.b.terminate(l.cur, t: newJump(done))
 	end 'dropped'
 	l.cur = queued
@@ -322,7 +322,7 @@ function arrivalCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let arrival = builtinRecord(l, p: p, ms: ms, t: arrivalTy, values: fields)
 	emitCall(l, p: p, ms: ms, dst: answer, target: admit, args: argsOf2(arrival, b: message), err: noReg)
 	let drop = dropType(l, p: p, ms: ms, t: arrivalTy)
-	emitDropReg(l, src: arrival, ty: drop)
+	emitDropReg(l, p: p, ms: ms, src: arrival, ty: drop)
 end 'arrivalCall'
 
 // placedCall calls admit with what it sees held in place, in a frame area, which nothing drops.
@@ -462,7 +462,7 @@ function replacePending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let noneLeft = compareWith(l, op: CmpOp.cmpEq, a: left, value: 0 as Word, unsigned: false)
 	branch(l, cond: noneLeft, ifTrue: first, ifFalse: replaced, next: replaced)
 	let drop = dropType(l, p: p, ms: ms, t: boxTy)
-	emitDropReg(l, src: left, ty: drop)
+	emitDropReg(l, p: p, ms: ms, src: left, ty: drop)
 	l.b.terminate(l.cur, t: newBranch(refused, ifTrue: stopped, ifFalse: done))
 	l.cur = first
 	var marked = RegList.create(0)
@@ -575,7 +575,7 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	end 'reply' else 'dropped'
 		dropReply(inner, p: p, ms: ms, l: l, dst: dst, resultTy: resultTy, err: err, errTy: fn.errTy)
 	end 'dropped'
-	if pending then emitDropReg(inner, src: box, ty: dropType(l, p: p, ms: ms, t: boxTy))
+	if pending then dropOuter(inner, l: l, p: p, ms: ms, v: box, t: boxTy)
 	dropStateIfLast(inner, l: l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), state: state, stateTy: ends)
 	if shot != ast.noFunc 'shot'
 		stopOwn(inner, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: shot, handleTy: handleTy, symbol: Rt.rtServiceStopSelf)
@@ -641,28 +641,42 @@ end 'heldInPlace'
 // dropReply drops the reply of a handler that no one keeps: its error where it failed, and else its value. The types are
 // the outer lowerer's, whose type arguments the body's are.
 function dropReply(mutates inner Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates l Lowerer, dst Reg, resultTy ast.TypeID, err Reg, errTy ast.TypeID)
-	var valueDrop = ast.noType
-	if dst != noReg and owning(kindOf(l, p: p, ms: ms, t: resultTy)) 'managed'
-		valueDrop = dropType(l, p: p, ms: ms, t: resultTy)
-	end 'managed'
-	var errDrop = ast.noType
-	if err != noReg then errDrop = errorDropType(l, p: p, ms: ms, t: errTy)
-	dropOutcome(inner, dst: dst, valueDrop: valueDrop, err: err, errDrop: errDrop)
+	let owned = dst != noReg and owning(kindOf(l, p: p, ms: ms, t: resultTy))
+	let drops = outcomeDrops(l, p: p, ms: ms, owned: owned, resultTy: resultTy, err: err, errTy: errTy)
+	dropOutcome(inner, p: p, ms: ms, dst: dst, err: err, drops: drops)
 end 'dropReply'
 
-// dropOutcome drops what a function gave that no one keeps: where err says it failed, the error, of the type errDrop where
-// that is a managed one, and else the value in dst, of the type valueDrop where that is one. err is noReg for a function
-// that cannot fail.
-function dropOutcome(mutates l Lowerer, dst Reg, valueDrop ast.TypeID, err Reg, errDrop ast.TypeID)
+// OutcomeDrops are the types of the drops of what a function gave, its value and its error, each noType where nothing is to
+// drop.
+type OutcomeDrops
+	var value as ast.TypeID
+	var error as ast.TypeID
+
+	static function none() returns Self
+		return Self{value: ast.noType, error: ast.noType}
+	end 'none'
+end 'OutcomeDrops'
+
+// outcomeDrops are the drops of an outcome whose value, of the type resultTy, is to drop where owned says so, and whose error,
+// of the type errTy, is in err, noReg for a function that cannot fail.
+function outcomeDrops(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owned bool, resultTy ast.TypeID, err Reg, errTy ast.TypeID) returns OutcomeDrops
+	var drops = OutcomeDrops.none()
+	if owned then drops.value = dropType(l, p: p, ms: ms, t: resultTy)
+	if err != noReg then drops.error = errorDropType(l, p: p, ms: ms, t: errTy)
+	return drops
+end 'outcomeDrops'
+
+// dropOutcome drops what a function gave that no one keeps: the error where err says it failed, and else the value in dst.
+function dropOutcome(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, dst Reg, err Reg, drops OutcomeDrops)
 	if err == noReg 'plain'
-		if valueDrop != ast.noType then emitDropReg(l, src: dst, ty: valueDrop)
+		if drops.value != ast.noType then emitDropReg(l, p: p, ms: ms, src: dst, ty: drops.value)
 		return
 	end 'plain'
-	if valueDrop == ast.noType and errDrop == ast.noType then return
+	if drops.value == ast.noType and drops.error == ast.noType then return
 	let paths = FailurePaths.split(l, err: err)
-	if errDrop != ast.noType then emitDropReg(l, src: err, ty: errDrop)
+	if drops.error != ast.noType then emitDropReg(l, p: p, ms: ms, src: err, ty: drops.error)
 	paths.toReturned(l)
-	if valueDrop != ast.noType then emitDropReg(l, src: dst, ty: valueDrop)
+	if drops.value != ast.noType then emitDropReg(l, p: p, ms: ms, src: dst, ty: drops.value)
 	paths.toJoin(l)
 end 'dropOutcome'
 
@@ -692,11 +706,11 @@ function lowerReplyAnswer(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	l.cur = unanswered
 	if holderOwns(l, p: p, ms: ms, t: valueTy) 'owned'
 		let drop = dropType(l, p: p, ms: ms, t: valueTy)
-		emitDropReg(l, src: argAt(args, index: 0), ty: drop)
+		emitDropReg(l, p: p, ms: ms, src: argAt(args, index: 0), ty: drop)
 	end 'owned'
 	// The Reply holds no cell, so its drop does nothing but end it.
 	let replyDrop = dropType(l, p: p, ms: ms, t: t)
-	emitDropReg(l, src: recv, ty: replyDrop)
+	emitDropReg(l, p: p, ms: ms, src: recv, ty: replyDrop)
 	l.b.terminate(l.cur, t: newJump(done))
 	l.cur = done
 	return konst(l, value: 0 as Word)
@@ -856,7 +870,7 @@ function dropStateIfLast(mutates inner Lowerer, mutates l Lowerer, p ast.Project
 		// finish is given the state, which it ends: what it leaves, a Reply among it, is dropped where it returns.
 		emitCall(inner, p: p, ms: ms, dst: noReg, target: finish, args: argsOf1(value), err: noReg)
 	end 'finish' else 'drop'
-		emitDropReg(inner, src: value, ty: dropType(l, p: p, ms: ms, t: stateTy))
+		dropOuter(inner, l: l, p: p, ms: ms, v: value, t: stateTy)
 	end 'drop'
 	inner.b.terminate(inner.cur, t: newJump(done))
 	inner.cur = done
@@ -1092,8 +1106,8 @@ function runShed(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutate
 	emitCall(inner, p: p, ms: ms, dst: noReg, target: shed, args: args, err: noReg)
 	// The view's messages are lent, so it gives them up before it is dropped with the array that held them.
 	entryVoid(inner, p: p, site: site, symbol: Rt.rtServiceViewClose, args: argsOf1(view))
-	emitDropReg(inner, src: pending, ty: dropType(l, p: p, ms: ms, t: viewTy))
-	if policyDrop != ast.noType then emitDropReg(inner, src: made, ty: policyDrop)
+	dropOuter(inner, l: l, p: p, ms: ms, v: pending, t: viewTy)
+	if policyDrop != ast.noType then emitDropReg(inner, p: p, ms: ms, src: made, ty: policyDrop)
 end 'runShed'
 
 // fieldReceiver is the field at index of the record owner, of the type t, whose address is addr, as a method's receiver is
@@ -1120,7 +1134,7 @@ function dropUnhandled(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 		let box = pendingBox(inner, p: p, site: site, state: state, slot: pendingSlot)
 		let boxTy = pendingType(l, p: p, ms: ms, handler: handler)
 		let drop = dropType(l, p: p, ms: ms, t: boxTy)
-		emitDropReg(inner, src: box, ty: drop)
+		emitDropReg(inner, p: p, ms: ms, src: box, ty: drop)
 	end 'pending' else 'args'
 		let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
 		for i in 0 upto fn.paramTypes.count() 'params'
@@ -1128,7 +1142,7 @@ function dropUnhandled(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 			let kind = holderKind(l, p: p, ms: ms, t: ty)
 			if owning(kind) 'owned'
 				let v = paramReg(inner, index: try i + first otherwise panic("ir: more parameters than a word"), kind: kind)
-				emitDropReg(inner, src: v, ty: dropType(l, p: p, ms: ms, t: ty))
+				dropOuter(inner, l: l, p: p, ms: ms, v: v, t: ty)
 			end 'owned'
 		end 'params'
 	end 'args'
@@ -1200,7 +1214,7 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let zero = konst(inner, value: 0 as Word)
 	let isDropped = compare(inner, op: CmpOp.cmpNe, a: status, b: zero, unsigned: false)
 	branch(inner, cond: isDropped, ifTrue: dropped, ifFalse: run, next: dropped)
-	emitDropReg(inner, src: box, ty: dropType(l, p: p, ms: ms, t: messages))
+	dropOuter(inner, l: l, p: p, ms: ms, v: box, t: messages)
 	inner.b.terminate(inner.cur, t: newRet(zero))
 	inner.cur = run
 	let tag = tagReg(inner, p: p, ms: ms, t: messages, v: box)
@@ -1219,7 +1233,7 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		inner.cur = next
 	end 'cases'
 	// A tag past the cases is no value of the union.
-	emitDropReg(inner, src: box, ty: dropType(l, p: p, ms: ms, t: messages))
+	dropOuter(inner, l: l, p: p, ms: ms, v: box, t: messages)
 	let applied = applyType(l, p: p, ms: ms, t: watcherTy)
 	let owned = table.withArg(table.noArgs, place: unionIndex, places: table.successor(unionIndex), wide: inner.b.f.wideArgs)
 	return closeBehaviour(l, inner: inner, serviceType: applied, strings: table.noArgs, owned: owned, start: GreenStart.posted(applied), endsState: false)
@@ -1248,7 +1262,7 @@ function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 		let kindOfParam = holderKind(l, p: p, ms: ms, t: ty)
 		args.push(takeField(inner, box: box, offset: payloadOffset(ms.types, reads: p.types, owner: messages, caseIndex: caseIndex, index: j), kind: kindOfParam))
 	end 'params'
-	emitDropReg(inner, src: box, ty: dropType(l, p: p, ms: ms, t: messages))
+	dropOuter(inner, l: l, p: p, ms: ms, v: box, t: messages)
 	let recv = lentWordAt(inner, addr: state, kind: IrKind.kindManaged)
 	var callArgs = args.clone()
 	callArgs.insert(0, value: recv)
@@ -1256,12 +1270,18 @@ function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	dropLent(inner, l: l, p: p, ms: ms, fn: fn, values: args)
 end 'postedHandler'
 
+// dropOuter drops v in the body that inner lowers, where l, the lowerer around it, names its type t.
+function dropOuter(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID)
+	let ty = dropType(l, p: p, ms: ms, t: t)
+	emitDropReg(inner, p: p, ms: ms, src: v, ty: ty)
+end 'dropOuter'
+
 // dropLent drops, after a behaviour called the handler fn with values, each of them that a let parameter only borrowed.
 function dropLent(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncEntry, values RegList)
 	for i in 0 upto fn.params.count() 'borrowed'
 		let ty = applyType(l, p: p, ms: ms, t: fn.paramTypeAt(i))
 		if fn.params.get(i).conv == ast.Convention.convLet and holderOwns(l, p: p, ms: ms, t: ty) 'lent'
-			emitDropReg(inner, src: try values.get(i) otherwise panic("values: index out of range"), ty: dropType(l, p: p, ms: ms, t: ty))
+			dropOuter(inner, l: l, p: p, ms: ms, v: try values.get(i) otherwise panic("values: index out of range"), t: ty)
 		end 'lent'
 	end 'borrowed'
 end 'dropLent'
@@ -1281,7 +1301,7 @@ function lowerServiceNotifyStopped(mutates l Lowerer, p ast.Project, mutates ms 
 	let offset = recordFieldOffset(ms.types, reads: p.types, owner: postedTy, index: 0 as Count)
 	let record = readField(l, obj: argAt(args, index: 0), offset: offset, kind: IrKind.kindScalar)
 	let drop = dropType(l, p: p, ms: ms, t: postedTy)
-	emitDropReg(l, src: argAt(args, index: 0), ty: drop)
+	emitDropReg(l, p: p, ms: ms, src: argAt(args, index: 0), ty: drop)
 	let site = siteOf(l, p: p, node: c.node)
 	let handle = handleOf(l, p: p, ms: ms, c: c, recv: recv)
 	entryVoid(l, p: p, site: site, symbol: Rt.rtServiceNotifyStopped, args: argsOf2(handle, b: record))

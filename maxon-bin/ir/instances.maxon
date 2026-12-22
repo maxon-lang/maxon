@@ -390,13 +390,19 @@ end 'requireOneConformance'
 
 // sharesInterface is whether the interfaces a and b are, or extend, one interface.
 function sharesInterface(tt ast.TypeSlot, reads ast.TypeTable, a ast.TypeID, b ast.TypeID) returns bool
+	var walked = ast.TypesWalked.new()
+	return sharesWithin(tt, reads: reads, a: a, b: b, walked: walked)
+end 'sharesInterface'
+
+function sharesWithin(tt ast.TypeSlot, reads ast.TypeTable, a ast.TypeID, b ast.TypeID, mutates walked ast.TypesWalked) returns bool
 	let origin = ast.typeEntry(tt, reads: reads, t: a).effectiveOrigin()
+	if not walked.enters(origin) then return false
 	if ast.reachesInterface(tt, reads: reads, have: b, want: origin) then return true
 	for conform in ast.typeEntry(tt, reads: reads, t: origin).conforms 'parents'
-		if sharesInterface(tt, reads: reads, a: conform, b: b) then return true
+		if sharesWithin(tt, reads: reads, a: conform, b: b, walked: walked) then return true
 	end 'parents'
 	return false
-end 'sharesInterface'
+end 'sharesWithin'
 
 function pushInstanceError(p ast.Project, module diag.ModuleID, site ast.NodeID, consumes code String, consumes message String, mutates errs diag.ErrorList)
 	diag.pushSiteError(errs, code: code, message: message, module: module, offset: p.moduleAt(ast.modIndex(module)).tree.reportStartOf(site))
@@ -430,6 +436,11 @@ function visitSites(p ast.Project, mutates ms ast.ModuleState, module diag.Modul
 	for i in 0 upto recorded.count() 'each'
 		let site = recorded.get(i)
 		if not visitStored(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) then return false
+		if p.typingAt(ast.modIndex(module)).parallelCrossings.has(site as Count) 'parallel'
+			// A parallel loop walks no iteration protocol.
+			requireParallelCrossings(p, ms: ms, module: module, loop: site, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
+			continue 'each'
+		end 'parallel'
 		if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.forStmt 'loop'
 			let calls = iterationInfoAt(p, module: module, node: site).calls()
 			for j in 0 upto calls.count() 'calls'
@@ -465,6 +476,7 @@ function visitSites(p ast.Project, mutates ms ast.ModuleState, module diag.Modul
 			end 'deepTable'
 		end 'box'
 		if not noteCastTables(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) then return false
+		if p.typingAt(ast.modIndex(module)).closures.has(site as Count) then requireNoPromiseOwned(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
 		if not p.typingAt(ast.modIndex(module)).calls.has(site as Count) then continue 'each'
 		let info = callInfoAt(p, module: module, node: site)
 		if info.intrinsic == ast.Intrinsic.intrFreeze 'shared'
@@ -562,6 +574,34 @@ function requireShareable(p ast.Project, mutates ms ast.ModuleState, module diag
 		pushInstanceError(p, module: module, site: arg, code: diag.errValueNotShareable, message: ast.sharedCrossingText(name, why: why), errs: errs)
 	end 'refused'
 end 'requireShareable'
+
+// requireNoPromiseOwned refuses, in an instance of generic code, each value that the closure at site moves in and that may own a
+// promise at the instance's type arguments: the check judged every other capture where it was written
+// (check.requireNoPromiseCaptured).
+function requireNoPromiseOwned(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates errs diag.ErrorList)
+	let captures = p.typingAt(ast.modIndex(module)).closures.expect(site as Count, what: "closure").captures.clone()
+	for capture in captures 'captures'
+		let written = exprType(p, module: module, node: capture.refNode)
+		if capture.conv != ast.Convention.convConsumes or not ast.mentionsTypeParam(ms.types, reads: p.types, t: written) then continue 'captures'
+		let t = ast.substituteType(ms.types, reads: p.types, t: written, params: bindParams, args: bindArgs)
+		match consumes ast.promiseCaptureRefusal(ms.types, reads: p.types, name: capture.name, t: t) 'refusal'
+			some(message) then pushInstanceError(p, module: module, site: capture.refNode, code: diag.errPromiseBorrowed, message: message, errs: errs)
+			none then break
+		end 'refusal'
+	end 'captures'
+end 'requireNoPromiseOwned'
+
+// requireParallelCrossings refuses, in an instance of generic code, each value that crosses at the parallel loop at loop and may
+// not at the instance's type arguments: the check judged every other where it was written (check.requireParallelCrossing).
+function requireParallelCrossings(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, loop ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates errs diag.ErrorList)
+	for crossing in p.typingAt(ast.modIndex(module)).parallelCrossings.expect(loop as Count, what: "parallel loop").clone() 'crossings'
+		let t = ast.substituteType(ms.types, reads: p.types, t: crossing.ty, params: bindParams, args: bindArgs)
+		match consumes ast.parallelRefusal(ms.types, reads: p.types, part: crossing.part, t: t) 'refusal'
+			some(message) then pushInstanceError(p, module: module, site: crossing.at, code: diag.errParallelCapture, message: message, errs: errs)
+			none then break
+		end 'refusal'
+	end 'crossings'
+end 'requireParallelCrossings'
 
 // requireBoxCrossing refuses, in an instance of generic code, a value put in an interface value at site that cannot cross
 // between threads at the instance's type arguments, which an interface value does whole: the check judged every other box

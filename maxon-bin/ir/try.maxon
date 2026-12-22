@@ -49,12 +49,12 @@ end 'callRaises'
 // when that is not noReg: a word plus its bias (errorBias), as a function that throws an enum or a union held as a word
 // gives it, or the box of an error union, whose drop type is then errDrop (noType for a word, see errorDropType). bias is
 // the bias of the error the handler binds. The box is the failure's own, which a handler that names no error drops.
-function failure(mutates l Lowerer, p ast.Project, ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, raised Raised) returns BlockID
+function failure(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, raised Raised) returns BlockID
 	return failureBiased(l, p: p, ms: ms, errorCase: errorCase, err: err, errDrop: errDrop, bias: 1 as Word, raised: raised)
 end 'failure'
 
 // failureBiased is failure of an error whose word is counted from bias.
-function failureBiased(mutates l Lowerer, p ast.Project, ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, bias Word, raised Raised) returns BlockID
+function failureBiased(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, bias Word, raised Raised) returns BlockID
 	if l.handlers.count() == 0 'unhandled'
 		panic("lower: an operation of {funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: l.fn)} that can fail is outside every try; the range analysis should have refused it")
 	end 'unhandled'
@@ -73,7 +73,7 @@ function failureBiased(mutates l Lowerer, p ast.Project, ms ast.ModuleState, err
 		return stub
 	end 'test'
 	if l.handlerAt(top).propagates 'propagates'
-		dropPending(l, first: 0 as Count, past: l.pending.count())
+		dropPending(l, p: p, ms: ms, first: 0 as Count, past: l.pending.count())
 		let error = errorWord(l, errorCase: errorCase, err: err)
 		if target != noBlock 'chunk'
 			// The chunk of a parallel loop gives a word of its error back to the runtime, which keeps the lowest index's.
@@ -87,13 +87,13 @@ function failureBiased(mutates l Lowerer, p ast.Project, ms ast.ModuleState, err
 		let depth = l.handlerAt(top).depth
 		let mark = l.handlerAt(top).mark
 		let binding = l.handlerAt(top).binding
-		dropPending(l, first: pending, past: l.pending.count())
+		dropPending(l, p: p, ms: ms, first: pending, past: l.pending.count())
 		if errDrop != ast.noType 'union'
 			if binding != noSlot 'unionBinding'
 				let bound = unwrappedError(l, p: p, ms: ms, err: err, errDrop: errDrop)
 				emit(l, i: newStoreSlot(slotIndex(binding), src: bound, borrow: false))
 			end 'unionBinding' else 'unionDropped'
-				emitDrop(l, d: PendingDrop.ofReg(err, ty: errDrop))
+				emitDrop(l, p: p, ms: ms, d: PendingDrop.ofReg(err, ty: errDrop))
 			end 'unionDropped'
 		end 'union' else if binding != noSlot 'binding'
 			var v = noReg
@@ -119,8 +119,8 @@ end 'errorWord'
 
 // leaveTest ends a test whose body failed at the node at with an error of the type thrown, its case errorCase or the word
 // err as failure takes them, which errDrop drops, as maxon's test does: with the report of its case (testReports).
-function leaveTest(mutates l Lowerer, p ast.Project, ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, bias Word, thrown ast.TypeID, at ast.NodeID)
-	dropPending(l, first: 0 as Count, past: l.pending.count())
+function leaveTest(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, errorCase Count, err Reg, errDrop ast.TypeID, bias Word, thrown ast.TypeID, at ast.NodeID)
+	dropPending(l, p: p, ms: ms, first: 0 as Count, past: l.pending.count())
 	let word = errorWord(l, errorCase: errorCase, err: err)
 	let (reports, report) = thrownReport(l, p: p, ms: ms, err: word, errDrop: errDrop, bias: bias, thrown: thrown, at: at)
 	failTest(l, p: p, ms: ms, reports: reports, report: report)
@@ -128,7 +128,7 @@ end 'leaveTest'
 
 // thrownReport is, of a failure at the node at with the error err of the type thrown, as thrownCase takes it: the report of
 // each case of that type there, and the index of the case it failed with.
-function thrownReport(mutates l Lowerer, p ast.Project, ms ast.ModuleState, err Reg, errDrop ast.TypeID, bias Word, thrown ast.TypeID, at ast.NodeID) returns (ast.StringList, Reg)
+function thrownReport(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, err Reg, errDrop ast.TypeID, bias Word, thrown ast.TypeID, at ast.NodeID) returns (ast.StringList, Reg)
 	let reports = testReports(l, p: p, ms: ms, thrown: thrown, at: at)
 	let report = thrownCase(l, p: p, ms: ms, err: err, errDrop: errDrop, bias: bias, thrown: thrown)
 	return (reports, report)
@@ -136,7 +136,7 @@ end 'thrownReport'
 
 // failTest writes on standard error the one of reports that report is the index of, and leaves the test with
 // TestFailure.assertion, all that a test throws.
-function failTest(mutates l Lowerer, p ast.Project, ms ast.ModuleState, reports ast.StringList, report Reg)
+function failTest(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, reports ast.StringList, report Reg)
 	let text = strReg(l, value: reports.get(0)) if reports.count() == 1 else names(l, index: report, names: reports)
 	emitWrite(l, stream: standardErrorStream, text: text)
 	let failureTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).errTy
@@ -176,11 +176,11 @@ let testProtocolFailedAtTag = "!"
 
 // thrownCase is the index of the case of the error err of the type thrown, a word counted from bias or, where errDrop is
 // not noType, a value that errDrop drops, which is dropped.
-function thrownCase(mutates l Lowerer, p ast.Project, ms ast.ModuleState, err Reg, errDrop ast.TypeID, bias Word, thrown ast.TypeID) returns Reg
+function thrownCase(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, err Reg, errDrop ast.TypeID, bias Word, thrown ast.TypeID) returns Reg
 	if errDrop != ast.noType 'owned'
 		let value = unwrappedError(l, p: p, ms: ms, err: err, errDrop: errDrop)
 		let tag = unionTag(l, p: p, ms: ms, t: thrown, v: value)
-		emitDropReg(l, src: value, ty: thrown)
+		emitDropReg(l, p: p, ms: ms, src: value, ty: thrown)
 		return tag
 	end 'owned'
 	let value = binConst(l, op: BinOp.binSub, a: err, value: bias, unsigned: true)
@@ -226,11 +226,11 @@ function markerTag(mutates l Lowerer, p ast.Project, ms ast.ModuleState, t ast.T
 end 'markerTag'
 
 // dropPending drops the values in flight from index from to index to, newest first.
-function dropPending(mutates l Lowerer, first Count, past Count)
+function dropPending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, first Count, past Count)
 	var i = past
 	while i > first 'back'
 		i = i - 1
-		emitDrop(l, d: l.pendingAt(i).clone())
+		emitDrop(l, p: p, ms: ms, d: l.pendingAt(i).clone())
 	end 'back'
 end 'dropPending'
 
@@ -346,9 +346,11 @@ end 'isEmptyCase'
 
 // wrappedError is the error that a throw of value, of the union t, hands on: the value, or, where it is no box of its own
 // (errorWrapped), the box that holds it: the one of the data where it is its case without a payload, a constant
-// (staticErrorBox), and a new one where it is not.
+// (staticErrorBox), and a new one where it is not, or where t cannot be copied, as a union that may hold a promise cannot: the
+// constant is owned by a copy of it, and such a union has no routine for one.
 function wrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID) returns Reg
 	if not errorWrapped(ms.types, reads: p.types, t: t) then return value
+	if not ast.isCopyable(ms.types, reads: p.types, copyable: p.builtins.copyableTy, t: t) then return errorBox(l, p: p, ms: ms, value: value, t: t)
 	let boxes = l.b.f.newSlot(IrKind.kindManaged)
 	let paths = branchOnEmpty(l, p: p, ms: ms, t: t, v: value)
 	let constant = newReg(l, kind: IrKind.kindManaged)
@@ -357,12 +359,18 @@ function wrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	emit(l, i: newStoreSlot(boxes, src: constant, borrow: false))
 	goTo(l, target: paths.join)
 	l.cur = paths.other
-	let box = untaggedBox(l, words: valueWords(ms.types, reads: p.types, t: t), ty: t)
-	emit(l, i: newStoreField(box, offset: fieldOffset(0, tagged: false), src: value, borrow: false))
+	let box = errorBox(l, p: p, ms: ms, value: value, t: t)
 	emit(l, i: newStoreSlot(boxes, src: box, borrow: false))
 	goTo(l, target: paths.join)
 	return fetch(l, slot: boxes)
 end 'wrappedError'
+
+// errorBox is a new box that holds value, of the union t.
+function errorBox(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value Reg, t ast.TypeID) returns Reg
+	let box = untaggedBox(l, words: valueWords(ms.types, reads: p.types, t: t), ty: t)
+	emit(l, i: newStoreField(box, offset: fieldOffset(0, tagged: false), src: value, borrow: false))
+	return box
+end 'errorBox'
 
 // EmptyBranch is where branchOnEmpty goes on: other where the value is not its union's case without a payload, and join after
 // both.
@@ -389,7 +397,7 @@ end 'branchOnEmpty'
 // unwrappedError is the value of the error err, whose box is of the type errDrop, that a handler binds: the union held in the
 // box that wrappedError made, which is dropped, or err itself. The box of the data is never written: its case without a
 // payload is made anew, and the box's drop frees nothing of it.
-function unwrappedError(mutates l Lowerer, p ast.Project, ms ast.ModuleState, err Reg, errDrop ast.TypeID) returns Reg
+function unwrappedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, err Reg, errDrop ast.TypeID) returns Reg
 	if not ast.isTupleType(ms.types, reads: p.types, t: errDrop) then return err
 	let t = ast.typeEntry(ms.types, reads: p.types, t: errDrop).typeArgAt(0)
 	let kind = kindOfType(p, ms: ms, t: t)
@@ -406,7 +414,7 @@ function unwrappedError(mutates l Lowerer, p ast.Project, ms ast.ModuleState, er
 	emit(l, i: newMoveAt(moved, addr: addr))
 	emit(l, i: newStoreSlot(values, src: moved, borrow: false))
 	goTo(l, target: paths.join)
-	emitDropReg(l, src: err, ty: errDrop)
+	emitDropReg(l, p: p, ms: ms, src: err, ty: errDrop)
 	return fetch(l, slot: values)
 end 'unwrappedError'
 
@@ -568,7 +576,7 @@ function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 	pushScope(l, block: false)
 	let lent = lowerExpr(l, p: p, ms: ms, e: ast.tryExprE(p.moduleAt(l.mi).tree, id: e))
 	emit(l, i: newStoreSlot(result, src: lent, borrow: true))
-	promoteTempsToParent(l)
+	promoteTempsToParent(l, p: p, ms: ms)
 	popScope(l, p: p, ms: ms)
 	leaveTry(l)
 	goTo(l, target: join)
@@ -582,7 +590,7 @@ function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 	end 'own' else 'borrowed'
 		let lentFallback = lowerExpr(l, p: p, ms: ms, e: fallback)
 		emit(l, i: newStoreSlot(result, src: lentFallback, borrow: true))
-		promoteTempsToParent(l)
+		promoteTempsToParent(l, p: p, ms: ms)
 	end 'borrowed'
 	endArm(l, p: p, ms: ms, join: join)
 	l.cur = join
@@ -711,7 +719,7 @@ end 'appendFused'
 function lowerTryExit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, failure ast.TryFailure, h TryHandler, exit BlockID)
 	let resume = l.cur
 	l.cur = exit
-	let saved = atTryStartBegin(l, p: p, h: h)
+	let saved = atTryStartBegin(l, p: p, ms: ms, h: h)
 	match failure 'failure'
 		handler(block) then lowerLeavingHandler(l, p: p, ms: ms, handler: block, t: t)
 		panics(call) then _ = lowerExpr(l, p: p, ms: ms, e: call)
@@ -765,9 +773,9 @@ end 'trimScopeDrops'
 // atTryStartBegin starts lowering code that runs after a failure has left what the try covered: it leaves the statement
 // too, so the values in flight where the try began are dropped, and what the try's code made, which the failure dropped
 // already, is not dropped again.
-function atTryStartBegin(mutates l Lowerer, p ast.Project, h TryHandler) returns TrySaved
+function atTryStartBegin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, h TryHandler) returns TrySaved
 	let inFlight = l.pending.clone()
-	dropPending(l, first: 0 as Count, past: h.pending)
+	dropPending(l, p: p, ms: ms, first: 0 as Count, past: h.pending)
 	l.pending = PendingList.create(0)
 	let below = table.predecessor(h.depth)
 	var made = PendingList.create(0)

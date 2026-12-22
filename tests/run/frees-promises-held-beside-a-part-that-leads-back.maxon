@@ -1,0 +1,53 @@
+//> dropped
+// A record that holds promises beside a part that leads back to its type cancels them all before the drop of any part
+// waits, so neither of the outer job's coroutines starts, and drops the part that leads back last, its own box given
+// back first.
+// unsupported-targets: wasm32-wasi
+typealias Small = int(0 to 100)
+
+// announce says that its coroutine ran, which one cancelled before it started never does.
+function announce(label Small) returns Small
+	print("ran {label}\n")
+	return label
+end 'announce'
+
+function quiet(label Small) returns Small
+	return label
+end 'quiet'
+
+type Job uses T
+	export var next as Option with (Job with Small)
+	export var first as Promise with Small
+	export var name as String
+	export var second as Promise with T
+
+	static function make(consumes next Option with (Job with Small), consumes first Promise with Small, consumes name String, consumes second Promise with T) returns Self
+		return Self{next: next, first: first, name: name, second: second}
+	end 'make'
+end 'Job'
+
+typealias SmallJob = Job with Small
+
+typealias Jobs = Array with SmallJob
+
+function drops()
+	let inner = SmallJob.make(Option.none, first: async announce(1), name: "inner-job-{1}-held-on-the-heap", second: async announce(2))
+	let middle = SmallJob.make(Option.some(inner), first: async announce(3), name: "middle-job-{2}-held-on-the-heap", second: async announce(4))
+	var kept = Jobs.create(0)
+	kept.push(SmallJob.make(Option.some(middle), first: async announce(5), name: "outer-job-{3}-held-on-the-heap", second: async announce(6)))
+end 'drops'
+
+function main() returns ExitCode
+	drops()
+	print("dropped\n")
+	return 0
+end 'main'
+
+// expect-free: String "outer-job-3-held-on-the-heap"
+// expect-free: Job with Small
+// expect-free: String "middle-job-2-held-on-the-heap"
+// expect-free: Job with Small
+// expect-free: String "inner-job-1-held-on-the-heap"
+// expect-free: Job with Small
+// expect-free: array buffer
+// expect-free: array

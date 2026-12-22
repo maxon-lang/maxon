@@ -30,6 +30,7 @@ last stage.
 ## Rulings
 
 - Open question 1: #30 ruling 25 is enforced at the instance door. A generic with no bound is not instantiated at a promise; a unique argument needs `where T is isolated`. The programs of #190 and #63 are correct refusals.
+- What a body that is checked once cannot judge of its type parameter is judged at the instance door (`visitSites`), at each instance that is lowered, by one row each: a value boxed in an interface value (`ir.requireBoxCrossing`), a value frozen (`ir.requireShareable`), a spawn (`ir.requireSpawnCrossing`), and a value that a closure moves in, which may hold no promise (`ir.requireNoPromiseOwned`, E3141).
 
 ## Problem
 

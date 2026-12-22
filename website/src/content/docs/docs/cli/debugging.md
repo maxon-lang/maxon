@@ -12,6 +12,7 @@ sidebar:
 - **The debugger on x64 Windows, x64 and arm64 Linux and arm64 macOS.** `maxon debug [--stop-timeout=<seconds>] <exe> [-- <args>...]` is a conversation at a prompt, and
   `maxon debug --batch --commands=<cmd;cmd;...|@file|-> <exe>` runs commands without one (`-` reads them from standard input).
   Both take `--env=<NAME=VALUE>` (repeatable) to set a variable for the program and `--cwd=<dir>` to start it in another directory.
+  `print` and `locals` show a value's parts to a bounded depth and mark a deeper one `too-deep`; `print` of its path shows it.
 - **The debug adapter.** `maxon dap` serves the Debug Adapter Protocol over standard input and output, launching an executable,
   a `.maxon` source, a project directory or a selected test (`test: {path, select}`) on the same session as `maxon debug`.
 - **The debug stream in a session.** `maxon debug --trace <exe>` runs a program built with `--debugstream` with its debug stream on,

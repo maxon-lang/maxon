@@ -1079,7 +1079,7 @@ A message replies with what cannot cross back to the sender.
 
 ### E3141 — `semanticPromiseCannotBeBorrowed`
 
-A promise is lent where it would have to be taken: an async call or an await that only borrows it.
+A promise is lent where it would have to be taken: an async call or an await that only borrows it. Or a closure would own a promise, or a value that holds one, which only the green thread that started the coroutine may end: copy the fields the closure reads into locals before it, or pass the value to its call as an argument.
 
 ### E3142 — `semanticPromiseAlreadyConsumed`
 
@@ -1519,7 +1519,7 @@ A parallel loop's body changes or moves what it did not declare, or names the ar
 
 ### E3963 — `parallelCapture`
 
-A parallel loop's body reads a variable, or the loop walks an array of elements, whose value cannot be read from another thread: a promise, an OS handle (a pin, a trace, an open file), or a value that holds one.
+A value crosses between the code around a parallel loop and an iteration, which runs on another thread, and its type may not: a variable the body reads, an element of the array the loop walks, or the error of a failure that leaves the body and that a handler naming it or the function's caller takes, that is or may hold a promise or an OS handle (a pin, a trace, an open file). In generic code each instance is checked. Read what crosses into a value before the loop, or handle the failure in the body. An error that a 'try' block whose handler names none drops, or a test, may hold a promise.
 
 ### E3964 — `ambiguousQualifier`
 

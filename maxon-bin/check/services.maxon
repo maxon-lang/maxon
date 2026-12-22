@@ -30,7 +30,7 @@ function checkSpawn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'notOwn'
 	if not requireService(c, p: p, ms: ms, e: e, state: result, info: info, errs: errs) then return ast.noType
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).errTy != ast.noType 'throws'
-		recordCallFailure(c, p: p, ms: ms, call: call)
+		recordCallFailure(c, p: p, ms: ms, call: call, errs: errs)
 		recordTypedCall(c, p: p, ms: ms, call: call)
 		c.partyWaitNow = true
 	end 'throws' else 'onService'
@@ -73,13 +73,6 @@ function serviceBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	c.bodiesMade = table.successor(c.bodiesMade)
 	return fid
 end 'serviceBody'
-
-function holdsType(ts ast.TypeIDList, t ast.TypeID) returns bool
-	for i in 0 upto ts.count() 'each'
-		if ts.get(i) == t then return true
-	end 'each'
-	return false
-end 'holdsType'
 
 // callSend types a call through a handle: `shutdown`, a method of every handle, or a message, an export or public instance
 // method of the service's type. A message's arguments move into the service, its send fails with what a send of the message
@@ -501,7 +494,7 @@ end 'requireInstanceState'
 
 // refusesHeldPromise is E3216 at node for the state of a service that holds a promise, and is true where it refused.
 function refusesHeldPromise(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, state ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if not holdsPromise(p, ms: ms, t: state) then return false
+	if not ast.holdsPromise(ms.types, reads: p.types, t: state) then return false
 	failAt(c, p: p, ms: ms, node: node, code: diag.errServiceStatePromise, msg: "the state of the service '{nameOfType(p, ms: ms, t: state)}' holds a promise, and each message may run on another green thread while a coroutine belongs to the strand that started it: await the coroutine in the message that starts it, and keep its result", errs: errs)
 	return true
 end 'refusesHeldPromise'
@@ -946,42 +939,6 @@ function unsendable(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) ret
 	end 'untyped'
 	return ast.unsendableToService(ms.types, reads: p.types, t: t)
 end 'unsendable'
-
-// holdsPromise is whether a value of type t is or holds a promise, at any depth but through a service or a handle, whose
-// value is another service's or another behaviour's.
-function holdsPromise(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
-	var visiting = ast.TypeIDList.create(0)
-	return holdsPromiseVisiting(p, ms: ms, t: t, visiting: visiting)
-end 'holdsPromise'
-
-// visiting keeps every type walked, never only those on the path: a type walked once held no promise, or the walk ended.
-function holdsPromiseVisiting(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, mutates visiting ast.TypeIDList) returns bool
-	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
-	if kind == ast.TypeKind.builtinPromise then return true
-	if holdsType(visiting, t: t) or kind == ast.TypeKind.builtinService or kind == ast.TypeKind.builtinOwner 'elsewhere'
-		return false
-	end 'elsewhere'
-	visiting.push(t)
-	let orig = ast.originOf(ms.types, reads: p.types, t: t)
-	var held = ast.TypeIDList.create(0)
-	if kind == ast.TypeKind.record 'record'
-		for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).fields.count() 'fields'
-			held.push(ast.fieldType(ms.types, reads: p.types, owner: t, index: i))
-		end 'fields'
-	end 'record' else if kind == ast.TypeKind.unionTy 'union'
-		for ci in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).cases.count() 'cases'
-			for pi in 0 upto ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(ci).payload.count() 'payload'
-				held.push(ast.payloadType(ms.types, reads: p.types, owner: t, caseIndex: ci, index: pi))
-			end 'payload'
-		end 'cases'
-	end 'union' else if kind.isBuiltin() 'builtin'
-		held = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.clone()
-	end 'builtin'
-	for i in 0 upto held.count() 'each'
-		if holdsPromiseVisiting(p, ms: ms, t: held.get(i), visiting: visiting) then return true
-	end 'each'
-	return false
-end 'holdsPromiseVisiting'
 
 // verifyHolders is E3221 for each message, and each factory, of a service the module declares, that may wait on another party:
 // it holds its service while it waits, so two services that wait on each other would wait for ever. What a function of another

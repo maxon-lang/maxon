@@ -5,34 +5,6 @@
 // that holds a borrow (docs/SUBSET.md, "Borrowing values") does not cross, since the borrow ends with a frame of the sender, and a
 // promise does not, since its coroutine belongs to the strand that started it.
 
-// TypesWalked are the types a walk of a type's graph reached, which it does not walk again. It is a set and not a list: a walk
-// asks it at every edge, so a list would make the walk quadratic in the types the graph reaches.
-type TypesWalked
-	var types as table.IntMap with bool
-	// nesting are the generic types that nest without end (TypeEntry.nestsByPromise) that the walk followed the parts of an
-	// instance of.
-	var nesting as table.IntMap with bool
-
-	static function new() returns Self
-		return Self{types: table.IntMap.new(), nesting: table.IntMap.new()}
-	end 'new'
-
-	function has(t TypeID) returns bool
-		return types.has(t as Count)
-	end 'has'
-
-	function add(mutates self, t TypeID)
-		types.insert(t as Count, value: true)
-	end 'add'
-
-	// follows notes that the walk follows the parts of an instance of origin, and is whether it is the first one.
-	function follows(mutates self, origin TypeID) returns bool
-		if nesting.has(origin as Count) then return false
-		nesting.insert(origin as Count, value: true)
-		return true
-	end 'follows'
-end 'TypesWalked'
-
 // holdsBorrow is whether a value of the type t holds a borrow: a cursor of a raw buffer points into the buffer it was made
 // from, and so does every value of a type that holds one, a record with a field of such a type, a union with such a payload,
 // a tuple or a collection of such elements. A type parameter holds one only where its code is checked as code over one.
@@ -96,8 +68,7 @@ end 'argsHoldBorrow'
 // nominalHoldsBorrow is whether a field of a record, a tuple's element among them, or a payload of a union holds a borrow,
 // at the instance's type arguments. A type that contains itself is looked at once.
 function nominalHoldsBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked) returns bool
-	if visiting.has(t) then return false
-	visiting.add(t)
+	if not visiting.enters(t) then return false
 	for part in partTypes(tt, reads: reads, t: t) 'parts'
 		if holdsBorrowWithin(tt, reads: reads, t: part, borrowing: borrowing, visiting: visiting) then return true
 	end 'parts'
@@ -139,23 +110,70 @@ end 'followedParts'
 // and a frozen value own their elements, a type parameter may be anything, and a record, a tuple or a union does where a
 // part of it does.
 export function ownsLendable(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	var visiting = TypesWalked.new()
-	return ownsLendableWithin(tt, reads: reads, t: t, visiting: visiting)
-end 'ownsLendable'
-
-function ownsLendableWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns bool
 	if t == noType then return false
-	if not holdsBorrow(tt, reads: reads, t: t) then return isManagedType(tt, reads: reads, t: t)
 	let k = typeKind(tt, reads: reads, t: t)
 	if k == TypeKind.builtinCursor or k == TypeKind.builtinView then return false
-	if k != TypeKind.record and k != TypeKind.unionTy then return true
-	if visiting.has(t) then return false
-	visiting.add(t)
-	for part in partTypes(tt, reads: reads, t: t) 'parts'
-		if ownsLendableWithin(tt, reads: reads, t: part, visiting: visiting) then return true
-	end 'parts'
-	return false
-end 'ownsLendableWithin'
+	if k != TypeKind.record and k != TypeKind.unionTy then return isManagedType(tt, reads: reads, t: t) or holdsBorrow(tt, reads: reads, t: t)
+	var walk = LendingWalk.new()
+	_ = walk.entered.enters(t)
+	if walk.meetsLending(tt, reads: reads, t: t) then return true
+	return walk.metBorrowless()
+end 'ownsLendable'
+
+// LendingWalk is ownsLendable's walk of the records and unions that a value holds: for each it met, those that hold it, and
+// which of them hold a borrow. A record or a union that holds none is managed, so it owns storage, and which hold none is
+// known once all are met: a part may lead back to the record it is met in.
+type LendingWalk
+	var entered as TypesWalked
+	var met as TypeIDList
+	// holders are where in met those that hold each are.
+	var holders as table.IntMap with table.Places
+	var borrowing as TypesWalked
+	var spreading as TypeIDList
+
+	static function new() returns Self
+		return Self{entered: TypesWalked.new(), met: TypeIDList.create(0), holders: table.IntMap.new(), borrowing: TypesWalked.new(), spreading: TypeIDList.create(0)}
+	end 'new'
+
+	// meetsLending walks the record or union t, and is whether it met a part that owns storage whatever it holds.
+	function meetsLending(mutates self, mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
+		let at = met.count()
+		met.push(t)
+		for part in partTypes(tt, reads: reads, t: t) 'parts'
+			if part == noType then continue 'parts'
+			let k = typeKind(tt, reads: reads, t: part)
+			if k == TypeKind.record or k == TypeKind.unionTy 'nominal'
+				table.pushPlace(holders, key: part as Count, place: at)
+				if entered.enters(part) and self.meetsLending(tt, reads: reads, t: part) then return true
+			end 'nominal' else if k == TypeKind.builtinCursor or k == TypeKind.builtinView 'lent'
+				self.borrows(t)
+			end 'lent' else if isManagedType(tt, reads: reads, t: part) or holdsBorrow(tt, reads: reads, t: part) 'owned'
+				return true
+			end 'owned'
+		end 'parts'
+		return false
+	end 'meetsLending'
+
+	function borrows(mutates self, t TypeID)
+		if borrowing.enters(t) then spreading.push(t)
+	end 'borrows'
+
+	// metBorrowless spreads each borrow to what holds it, and is whether a record or a union met holds none.
+	function metBorrowless(mutates self) returns bool
+		while spreading.count() > 0 'spread'
+			let held = spreading.pop()
+			var slot as Count
+			if not holders.find(held as Count, slot: slot) then continue 'spread'
+			for at in holders.valueAt(slot).clone() 'holders'
+				self.borrows(try met.get(at) otherwise panic("ast: a holder past the types a walk met"))
+			end 'holders'
+		end 'spread'
+		for t in met 'met'
+			if not borrowing.has(t) then return true
+		end 'met'
+		return false
+	end 'metBorrowless'
+end 'LendingWalk'
 
 // holdsReply is whether a value of the type t is or holds a Reply, the deferred reply of a message: a record with a field of
 // such a type, a union with such a payload, a tuple, a collection, a frozen value or a promise of such elements. A handle
@@ -188,20 +206,36 @@ export function copiesThroughTable(mutates tt TypeSlot, reads TypeTable, t TypeI
 	return holdsKind(tt, reads: reads, t: t, held: Held.witness)
 end 'copiesThroughTable'
 
+// holdsPromise is whether a value of the type t is or holds a promise, by the parts holdsReply looks through, or borrows what
+// holds one, as a cursor and a view do.
+export function holdsPromise(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return holdsKind(tt, reads: reads, t: t, held: Held.promise)
+end 'holdsPromise'
+
+// dropSettles is whether the drop of a value of the type t may cancel a promise, by the parts holdsReply looks through, so that
+// the code that drops it settles the promises its drop queued (rt.async.settleDrops) once the drop is done. A function value, an
+// interface value, a frozen value and a service hold none: a closure owns nothing that holds a promise (E3141), and nothing
+// that holds one crosses between threads.
+export function dropSettles(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return holdsKind(tt, reads: reads, t: t, held: Held.settles)
+end 'dropSettles'
+
 // holdsNesting is whether a value of the type t, by the parts holdsReply looks through, is or holds one of a type that nests
 // without end by promises (TypeEntry.nestsByPromise), which no program drops: the check refuses each drop of one.
 export function holdsNesting(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	return holdsKind(tt, reads: reads, t: t, held: Held.nesting)
 end 'holdsNesting'
 
-// Held is what holdsKindWithin looks for: a Reply, the owner of a service, a view, what releasesOnDrop does, what
-// copiesThroughTable does or what holdsNesting does.
+// Held is what holdsKindWithin looks for: a Reply, the owner of a service, a view, a promise, what releasesOnDrop does, what
+// copiesThroughTable does, what dropSettles does or what holdsNesting does.
 enum Held
 	reply
 	owner
 	view
+	promise
 	release
 	witness
+	settles
 	nesting
 end 'Held'
 
@@ -211,6 +245,8 @@ function isHeld(tt TypeSlot, reads TypeTable, t TypeID, kind TypeKind, held Held
 		reply gives kind == TypeKind.builtinReply
 		owner gives kind == TypeKind.builtinOwner
 		view gives kind == TypeKind.builtinView
+		promise or
+		settles gives kind == TypeKind.builtinPromise
 		witness gives kind == TypeKind.interfaceTy
 		nesting gives typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).nestsByPromise
 		release gives kind == TypeKind.builtinPromise or kind == TypeKind.builtinOwner or kind == TypeKind.interfaceTy or (kind == TypeKind.record and (hasDestructor(tt, reads: reads, t: t) or hasNativeDrop(tt, reads: reads, t: t)))
@@ -219,27 +255,28 @@ end 'isHeld'
 
 function holdsKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held) returns bool
 	var visiting = TypesWalked.new()
-	return holdsKindWithin(tt, reads: reads, t: t, held: held, visiting: visiting)
+	var way = TypeIDList.create(0)
+	return holdsKindWithin(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
 end 'holdsKind'
 
-// holdsKindWithin is whether a value of the type t is or holds what held looks for.
-function holdsKindWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypesWalked) returns bool
-	if t == noType or visiting.has(t) then return false
-	visiting.add(t)
+// holdsKindWithin is whether a value of the type t is or holds what held looks for, and adds to way the types of the parts that
+// lead to what it found, the last part first.
+function holdsKindWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypesWalked, mutates way TypeIDList) returns bool
+	if t == noType or not visiting.enters(t) then return false
 	let k = typeKind(tt, reads: reads, t: t)
 	if isHeld(tt, reads: reads, t: t, kind: k, held: held) then return true
 	return match k 'k'
 		builtinReply gives false
 		builtinOwner gives false
-		record gives partsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting)
-		unionTy gives partsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting)
-		builtinArray gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting)
-		builtinGroups gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting)
-		builtinFrozen gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting)
-		builtinPromise gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting)
+		record gives partsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
+		unionTy gives partsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
+		builtinArray gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
+		builtinGroups gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
+		builtinFrozen gives held != Held.settles and argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
+		builtinPromise gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
 		builtinService gives false
-		builtinCursor gives false
-		builtinView gives false
+		builtinCursor gives held == Held.promise and argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
+		builtinView gives held == Held.promise and argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
 		builtinSlotKey gives false
 		builtinLogSink gives false
 		builtinVector128 gives false
@@ -262,17 +299,23 @@ function holdsKindWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, held He
 	end 'k'
 end 'holdsKindWithin'
 
-function argsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypesWalked) returns bool
+function argsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypesWalked, mutates way TypeIDList) returns bool
 	let args = typeArgsOf(tt, reads: reads, t: t)
 	for i in 0 upto args.count() 'each'
-		if holdsKindWithin(tt, reads: reads, t: args.get(i), held: held, visiting: visiting) then return true
+		if holdsKindWithin(tt, reads: reads, t: args.get(i), held: held, visiting: visiting, way: way) 'found'
+			way.push(args.get(i))
+			return true
+		end 'found'
 	end 'each'
 	return false
 end 'argsHoldKind'
 
-function partsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypesWalked) returns bool
+function partsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypesWalked, mutates way TypeIDList) returns bool
 	for part in followedParts(tt, reads: reads, t: t, visiting: visiting) 'parts'
-		if holdsKindWithin(tt, reads: reads, t: part, held: held, visiting: visiting) then return true
+		if holdsKindWithin(tt, reads: reads, t: part, held: held, visiting: visiting, way: way) 'found'
+			way.push(part)
+			return true
+		end 'found'
 	end 'parts'
 	return false
 end 'partsHoldKind'
@@ -288,8 +331,7 @@ export function threadBound(mutates tt TypeSlot, reads TypeTable, t TypeID) retu
 end 'threadBound'
 
 function threadBoundWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns Option with String
-	if t == noType or visiting.has(t) then return Option.none
-	visiting.add(t)
+	if t == noType or not visiting.enters(t) then return Option.none
 	return match typeKind(tt, reads: reads, t: t) 'k'
 		record gives recordThreadBound(tt, reads: reads, t: t, visiting: visiting)
 		unionTy gives partsThreadBound(tt, reads: reads, t: t, visiting: visiting)
@@ -356,8 +398,8 @@ end 'argsThreadBound'
 // unsendable is why a value of type t cannot cross to another green thread, or none when it can. A scalar, a String, an enum,
 // a value that owns its parts and holds only parts that cross, a frozen value of one, a handle and a function value cross.
 // A function value crosses as a frozen value does: its closure owns what it captured and only reads it, or has one
-// owner where it changes it, its count is stepped atomically, and a closure that borrows never escapes (E3925) nor captures
-// a promise (E3141). A borrow ends with a frame of the sender; a promise belongs to the strand that started its coroutine.
+// owner where it changes it, its count is stepped atomically, and a closure that borrows never escapes (E3925) nor owns what
+// holds a promise (E3141). A borrow ends with a frame of the sender; a promise belongs to the strand that started its coroutine.
 // A value at an interface type crosses, since what goes into its box is judged where it is put there (boxCrossingText), by
 // this same rule. A value at a type parameter is judged at each instance of the code that sends it: t mentions none there.
 export function unsendable(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
@@ -367,9 +409,67 @@ end 'unsendable'
 // unsharable is why a value of type t cannot be read from several threads at once, as the iterations of a parallel loop
 // read what is around it, or none when it can: what crosses (unsendable), and borrows too, since the loop ends before what
 // they borrow from does, and the owner of a service, which the loop only sends through, as through a handle.
-export function unsharable(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
+function unsharable(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
 	return unsendableFrom(tt, reads: reads, t: t, functions: true, borrows: true)
 end 'unsharable'
+
+// LoopFailure is what becomes of the failure of a parallel loop, which decides what a failure in its body leaves for it
+// (ir.chunkError): the error is taken, by a handler that names it or by the caller of the function, either of which takes one
+// error type; dropped, by the handler of a try block that names none, which every error type may reach; or reported, by the
+// test around the loop, which any error type fails. An error leaves the iteration that failed only where it is taken: it is
+// dropped there otherwise.
+export enum LoopFailure
+	failureTaken
+	failureDropped
+	failureReported
+end 'LoopFailure'
+
+// loopFailureOf is what becomes of the failure of a parallel loop, and of each loop around it with no try between them. handled is
+// whether a try with a handler is around the loop, whose innermost names its error or not; inTest whether the function is a
+// test. The check reads them of the tries it is in (check.errorLeaves) and the lowering of its handlers (ir.loopFailure).
+export function loopFailureOf(handled bool, names bool, inTest bool) returns LoopFailure
+	if handled then return LoopFailure.failureTaken if names else LoopFailure.failureDropped
+	return LoopFailure.failureReported if inTest else LoopFailure.failureTaken
+end 'loopFailureOf'
+
+// ParallelPart is what crosses between the code around a parallel loop and an iteration, which runs on a green thread of its own:
+// a variable from around the loop that the body reads, an element of the array the loop walks, or the error that the loop fails
+// with, where it is taken (LoopFailure).
+export union ParallelPart
+	read(name String)
+	element
+	error
+end 'ParallelPart'
+
+// ParallelCrossing is a value that crosses so at the node at, of the type ty.
+export type ParallelCrossing
+	export var part as ParallelPart
+	export var at as NodeID
+	export var ty as TypeID
+
+	export static function make(consumes part ParallelPart, at NodeID, ty TypeID) returns Self
+		return Self{part: part, at: at, ty: ty}
+	end 'make'
+end 'ParallelCrossing'
+
+export typealias ParallelCrossingList = Array with ParallelCrossing
+
+// parallelRefusal is the refusal of a value of the type t, which crosses at a parallel loop as part, or none when it can. An
+// iteration only borrows what it reads and the element it is lent (unsharable), and gives its error away (unsendable).
+export function parallelRefusal(mutates tt TypeSlot, reads TypeTable, part ParallelPart, t TypeID) returns Option with String
+	match part 'part'
+		read(name) then return parallelRefused(unsharable(tt, reads: reads, t: t), lead: "the body of a parallel loop reads '{name}' on several threads at once, and", advice: "read what it needs into a value that crosses before the loop")
+		element then return parallelRefused(unsharable(tt, reads: reads, t: t), lead: "a parallel loop lends each element of the array it walks to an iteration on another thread, and an element, a {typeName(tt, reads: reads, t: t)}, cannot be read there:", advice: "walk an Array of what crosses, or use a plain 'for'")
+		error then return parallelRefused(unsendable(tt, reads: reads, t: t), lead: "the loop fails with the error of this failure, of an iteration that runs on another thread, and the error, a {typeName(tt, reads: reads, t: t)}, cannot leave it:", advice: "handle the failure in the loop's body, throw an error of what crosses, or, where the error can be dropped, put the loop in a 'try' block whose handler names no error")
+	end 'part'
+end 'parallelRefusal'
+
+function parallelRefused(consumes why Option with String, lead String, advice String) returns Option with String
+	match consumes why 'why'
+		some(reason) then return Option.some("{lead} {reason}; {advice}")
+		none then return Option.none
+	end 'why'
+end 'parallelRefused'
 
 // unsendableToService is why a value of type t cannot cross into or out of a service, or none when it can: what crosses
 // (unsendable), but for a function value, which maxon refuses there (E3217), and which a message could not call anyway,
@@ -468,10 +568,7 @@ function unsendableFrom(mutates tt TypeSlot, reads TypeTable, t TypeID, function
 	return unsendableWithin(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
 end 'unsendableFrom'
 
-// unsendableWithin keeps every record and union it walked in visiting, never only those on the path: a part walked once
-// gave none or ended the walk, so a second walk of it gives none too.
 function unsendableWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypesWalked) returns Option with String
-	if visiting.has(t) then return Option.none
 	return match typeKind(tt, reads: reads, t: t) 'k'
 		invalid gives Option.none
 		primBool gives Option.none
@@ -519,6 +616,38 @@ end 'recordUnsendable'
 
 let osHandleReach = "its graph reaches the OS handle"
 
+// promiseCaptureRefusal is the refusal of a capture that moves name, a value of the type t, into a closure where the value may own
+// a promise, and none where it owns none (dropSettles): a closure's type says nothing of what it owns, so nothing would stop
+// the promise at another green thread. A view or a cursor of such values owns none, and its borrow is refused as any is.
+export function promiseCaptureRefusal(mutates tt TypeSlot, reads TypeTable, name String, t TypeID) returns Option with String
+	var visiting = TypesWalked.new()
+	var way = TypeIDList.create(0)
+	if not holdsKindWithin(tt, reads: reads, t: t, held: Held.settles, visiting: visiting, way: way) then return Option.none
+	if way.isEmpty() 'promise'
+		return Option.some("the closure captures the promise '{name}', and its body may run any number of times, so no run of it may give the promise away: await it in the function that started it, or hand the closure what it needs as a parameter")
+	end 'promise'
+	var steps = StringList.create(0)
+	var holder = t
+	while way.count() > 0 'way'
+		let part = way.pop()
+		steps.push("'{typeName(tt, reads: reads, t: holder)}' holds '{typeName(tt, reads: reads, t: part)}' {heldPlace(tt, reads: reads, holder: holder, part: part)}")
+		holder = part
+	end 'way'
+	return Option.some("the closure would own '{name}', and {steps.joined(separator: ", and ")}: a promise's coroutine belongs to the green thread that started it, and a closure may be stored or sent anywhere while its type says nothing of what it owns. Await or cancel the promise before the closure, capture only the fields the closure reads, or pass the value to the closure's call as an argument")
+end 'promiseCaptureRefusal'
+
+// heldPlace is where a value of the type holder has the part that a walk followed to the type part: the first of its parts of
+// that type, which the walk enters first, or, for what holds its values by its type arguments alone, inside it.
+function heldPlace(mutates tt TypeSlot, reads TypeTable, holder TypeID, part TypeID) returns String
+	let kind = typeKind(tt, reads: reads, t: holder)
+	if kind == TypeKind.record or kind == TypeKind.unionTy or kind == TypeKind.builtinArray or kind == TypeKind.builtinGroups 'parts'
+		for i in 0 upto capPartCount(tt, reads: reads, t: holder) 'each'
+			if capPartType(tt, reads: reads, t: holder, index: i) == part then return capPartPlace(tt, reads: reads, t: holder, index: i)
+		end 'each'
+	end 'parts'
+	return "inside it"
+end 'heldPlace'
+
 // boxRefusalCode is the code of the refusal to put a value in an interface value for why, a refusal of unsendable: an OS handle
 // is E3217, the code of maxon's refusal at the send, which the box answers where the value would cross, and any other cause
 // stays E3919.
@@ -528,7 +657,7 @@ end 'boxRefusalCode'
 
 // partsUnsendable is why a record or a union cannot cross: the first of its fields or payloads that cannot, or none.
 function partsUnsendable(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypesWalked) returns Option with String
-	visiting.add(t)
+	if not visiting.enters(t) then return Option.none
 	let orig = originOf(tt, reads: reads, t: t)
 	if typeKind(tt, reads: reads, t: t) == TypeKind.record 'record'
 		for i in 0 upto typeEntry(tt, reads: reads, t: orig).fields.count() 'fields'

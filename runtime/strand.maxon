@@ -112,8 +112,8 @@ function asyncWait(promise Count)
 	_ = awaitPromises(onePromise, promise: promise, reason: awaitsWaitReason)
 end 'asyncWait'
 
-// asyncDropWait is the wait of the drop of a promise, which cancels it and waits for its coroutine to end: asyncWait
-// with the reason dropsWaitReason, which the report of a deadlock words as a drop.
+// asyncDropWait is the wait of a promise that was dropped (asyncDrop), which its settle routine makes: asyncWait with the
+// reason dropsWaitReason, which the report of a deadlock words as a drop.
 function asyncDropWait(promise Count)
 	_ = awaitPromises(onePromise, promise: promise, reason: dropsWaitReason)
 end 'asyncDropWait'
@@ -194,6 +194,33 @@ function asyncCancel(promise Count)
 	endCoroutineWaits(promise)
 	if isWatch(promise) then unwatch(promise)
 end 'asyncCancel'
+
+// asyncDrop is the drop of a promise, given the settle routine of its type: a cancel, and a place at the end of the running green
+// thread's queue of dropped promises, which asyncSettleDrops ends the wait of. It never waits, so a drop of a value cancels every
+// promise the value holds before it waits for any, as Go's cancelCtx.cancel (context.go) cancels every child before anyone waits:
+// a coroutine that has not started and that a wait would let run then never starts. The queue is intrusive, as Go's list of the
+// sudogs of a g is (runtime2.go, g.waiting and sudog.waitlink), so a drop allocates nothing. Only the green thread that drops
+// touches it: a finish reaches a queued record by its waiter word alone, and only the settle routine frees the record.
+function asyncDrop(promise Count, settle Count)
+	asyncCancel(promise)
+	__Raw.storeWord(promise, offset: greenDropSettleOffset, value: settle)
+	__Raw.storeWord(promise, offset: greenDropLinkOffset, value: noGreen)
+	fifoAppend(greenCurrent(), head: greenDropHeadOffset, tail: greenDropTailOffset, first: promise, last: promise, link: greenDropLinkOffset)
+end 'asyncDrop'
+
+// asyncSettleDrops waits for each promise that the running green thread's drops queued, and drops what its coroutine gave,
+// which may queue more: the loop takes those too, so a chain of promises whose results hold promises takes one frame. Code off
+// a green thread drops no promise.
+function asyncSettleDrops()
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	if g == noGreen then return
+	while true 'settle'
+		let promise = fifoTake(g, head: greenDropHeadOffset, tail: greenDropTailOffset, link: greenDropLinkOffset)
+		if promise == noGreen then return
+		_ = __Raw.callCode1(__Raw.loadWord(promise, offset: greenDropSettleOffset), arg1: promise)
+	end 'settle'
+	panic("asyncSettleDrops's loop left without a return")
+end 'asyncSettleDrops'
 
 // asyncRequestCancel asks the coroutine of a promise that is still awaited to end early, as Go's cancelCtx.cancel (context.go)
 // marks a context done and leaves its goroutine to be waited for: one that has not started still runs its function, as a

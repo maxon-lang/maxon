@@ -1,0 +1,88 @@
+// The code that drops a value waits for the promises it held only where its type may hold one, at any depth. A function value, an
+// interface value and a frozen value hold none, since a closure owns no promise and none crosses between threads. A record of promises that is made and dropped in one
+// function has no box, and its two drops are waited for together.
+// expect-ir: texts does not call rt.async.settleDrops
+// expect-ir: functions does not call rt.async.settleDrops
+// expect-ir: interfaces does not call rt.async.settleDrops
+// expect-ir: frozens does not call rt.async.settleDrops
+// expect-ir: promises calls rt.async.settleDrops
+// expect-ir: promises has no alloc
+// expect-ir: promises has 2 drop
+//> 4 7 7 7
+// unsupported-targets: wasm32-wasi
+typealias Small = int(0 to 100)
+
+typealias Poke = function() returns Count
+
+interface Shape
+	function area() returns Count
+end 'Shape'
+
+type Text
+	export var text as String
+	export var parts as StringArray
+
+	static function make(consumes text String) returns Self
+		return Self{text: text, parts: StringArray.create(0)}
+	end 'make'
+end 'Text'
+
+type Held implements Shape
+	export var f as Poke
+
+	static function make(consumes f Poke) returns Self
+		return Self{f: f}
+	end 'make'
+
+	function area() returns Count
+		return self.f()
+	end 'area'
+end 'Held'
+
+type Pair
+	export var a as Promise with Small
+	export var b as Promise with Small
+
+	static function make() returns Self
+		return Self{a: async give(1), b: async give(2)}
+	end 'make'
+end 'Pair'
+
+function give(n Small) returns Small
+	return n
+end 'give'
+
+function seven() returns Count
+	return 7
+end 'seven'
+
+function texts(text String) returns Count
+	let t = Text.make("{text}!")
+	return t.text.byteLength()
+end 'texts'
+
+function functions(n Count) returns Count
+	let fs = [function() gives n] as Array with Poke
+	return (try fs.get(0) otherwise panic("the function"))()
+end 'functions'
+
+function interfaces() returns Count
+	let shape = Held.make(seven) as Shape
+	return shape.area()
+end 'interfaces'
+
+function frozens() returns Count
+	let held = freeze(Held.make(seven))
+	return held.area()
+end 'frozens'
+
+function promises()
+	let pair = Pair.make()
+	if pair.a.isComplete() then panic("a coroutine ran before its caller waited")
+end 'promises'
+
+function main() returns ExitCode
+	promises()
+	print("{texts("abc")} {functions(7)} {interfaces()} {frozens()}\n")
+	return 0
+end 'main'

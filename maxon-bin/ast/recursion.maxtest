@@ -1,0 +1,180 @@
+// declared is a type of the kind named name, which has no member yet, added to ms.
+function declared(mutates ms ModuleState, kind TypeKind, consumes name String) returns TypeID
+	return allocType(ms.types, module: diag.stdlibID, e: TypeEntry.make(kind, name: name))
+end 'declared'
+
+// parameterOf is a type parameter named name that it gives the type owner.
+function parameterOf(mutates ms ModuleState, owner TypeID, consumes name String) returns TypeID
+	let param = allocType(ms.types, module: diag.stdlibID, e: TypeEntry.make(TypeKind.typeParam, name: name))
+	addTypeParam(ms.types, owner: owner, param: param)
+	return param
+end 'parameterOf'
+
+// genericUnion is a union named name with a type parameter, which it gives too.
+function genericUnion(mutates ms ModuleState, consumes name String) returns (TypeID, TypeID)
+	let owner = declared(ms, kind: TypeKind.unionTy, name: name)
+	return (owner, parameterOf(ms, owner: owner, name: "T"))
+end 'genericUnion'
+
+function addFieldsOf(mutates ms ModuleState, record TypeID, fields TypeIDList)
+	for ty in fields 'fields'
+		let count = ms.types.openEntry(record).fields.count()
+		ms.types.openEntry(record).addField("f{count}", ty: ty, isVar: true, exported: true)
+	end 'fields'
+end 'addFieldsOf'
+
+function addCaseOf(mutates ms ModuleState, owner TypeID, payloads TypeIDList)
+	var fields = CaseFieldList.create(0)
+	for (i, payload) in payloads.enumerated() 'payloads'
+		fields.push(CaseFieldInfo.make("v{i}", ty: payload))
+	end 'payloads'
+	let count = ms.types.openEntry(owner).cases.count()
+	ms.types.openEntry(owner).addPlacedCase("c{count}", payload: fields)
+end 'addCaseOf'
+
+// selfHolder is a record named name whose one field is the instance of origin for the record itself, which it gives too.
+function selfHolder(mutates ms ModuleState, p Project, consumes name String, origin TypeID) returns (TypeID, TypeID)
+	let record = declared(ms, kind: TypeKind.record, name: name)
+	let held = instantiateType(ms.types, reads: p.types, origin: origin, args: oneType(record))
+	addFieldsOf(ms, record: record, fields: oneType(held))
+	return (record, held)
+end 'selfHolder'
+
+// Expectation is a holder, the parts of a box of it, what `ordered` says of them, and what the case is.
+typealias Expectation = (TypeID, TypeIDList, String, String)
+
+typealias Expectations = Array with Expectation
+
+// ordered is what partOrder says of parts in a box of holder: the places in their order, and `back` where the last of
+// them leads back.
+function ordered(ms ModuleState, p Project, holder TypeID, parts TypeIDList, walk PartWalk) returns String
+	let order = partOrder(ms.types, reads: p.types, holder: holder, parts: parts, walk: walk)
+	var text = ""
+	for place in order.places 'places'
+		text = "{text}{place} "
+	end 'places'
+	return "{text}back" if order.endsBack else "{text}none"
+end 'ordered'
+
+function expectOrder(ms ModuleState, p Project, holder TypeID, parts TypeIDList, want String, label String)
+	table.assertEqStr(ordered(ms, p: p, holder: holder, parts: parts, walk: PartWalk.dropping), expected: want, label: label)
+end 'expectOrder'
+
+test 'a part leads back directly, through a tuple, through a union and through another type, and the last that does goes last'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let text = p.builtins.stringTy
+	let count = p.builtins.countTy
+	var ms = lendProject(p)
+	let direct = declared(ms, kind: TypeKind.record, name: "Direct")
+	let paired = declared(ms, kind: TypeKind.record, name: "Paired")
+	let pair = tupleType(ms.types, reads: p.types, elems: TypeIDList from [count, paired])
+	let tree = declared(ms, kind: TypeKind.record, name: "Tree")
+	let branch = declared(ms, kind: TypeKind.unionTy, name: "Branch")
+	let ping = declared(ms, kind: TypeKind.record, name: "Ping")
+	let pong = declared(ms, kind: TypeKind.record, name: "Pong")
+	let outer = declared(ms, kind: TypeKind.record, name: "Outer")
+	for (record, fields) in [(direct, TypeIDList from [direct, text]), (paired, oneType(pair)), (tree, oneType(branch)), (ping, oneType(pong)), (pong, TypeIDList from [text, ping]), (outer, oneType(ping))] 'records'
+		addFieldsOf(ms, record: record, fields: fields)
+	end 'records'
+	for payloads in [TypeIDList.create(0), TypeIDList from [count, tree]] 'cases'
+		addCaseOf(ms, owner: branch, payloads: payloads)
+	end 'cases'
+	var expected = Expectations.create(0)
+	expected.push((direct, oneType(direct), "0 back", "a record that holds itself"))
+	expected.push((direct, TypeIDList from [direct, text, direct, text], "0 1 3 2 back", "the last part that leads back goes last"))
+	expected.push((direct, TypeIDList from [text, text], "0 1 none", "parts that hold nothing of the type"))
+	expected.push((paired, oneType(pair), "0 back", "through a tuple"))
+	expected.push((pair, oneType(paired), "0 back", "from the tuple itself"))
+	expected.push((tree, oneType(branch), "0 back", "through a union's payload"))
+	expected.push((branch, TypeIDList from [tree, text], "1 0 back", "a payload of a union"))
+	expected.push((ping, oneType(pong), "0 back", "two types through each other"))
+	expected.push((pong, TypeIDList from [ping, text], "1 0 back", "two types through each other, from the other"))
+	expected.push((outer, oneType(ping), "0 none", "a type that holds a cycle it is not on"))
+	for (holder, parts, want, label) in expected 'orders'
+		expectOrder(ms, p: p, holder: holder, parts: parts, want: want, label: label)
+	end 'orders'
+	giveBack(p, ms: ms)
+end 'a part leads back directly, through a tuple, through a union and through another type, and the last that does goes last'
+
+test 'what a frozen value holds leads back for a drop and not for a copy'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	var ms = lendProject(p)
+	let (node, frozenNode) = selfHolder(ms, p: p, name: "Node", origin: p.builtins.frozenOrigin)
+	for (holder, part, label) in [(node, frozenNode, "from the record"), (frozenNode, node, "from the frozen value")] 'ways'
+		table.assertEqStr(ordered(ms, p: p, holder: holder, parts: oneType(part), walk: PartWalk.dropping), expected: "0 back", label: "a drop {label}")
+		table.assertEqStr(ordered(ms, p: p, holder: holder, parts: oneType(part), walk: PartWalk.copying), expected: "0 none", label: "a copy {label}")
+	end 'ways'
+	giveBack(p, ms: ms)
+end 'what a frozen value holds leads back for a drop and not for a copy'
+
+test 'a generic type leads back at the instance that holds itself and at no other'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let small = p.builtins.countTy
+	let big = p.builtins.byteTy
+	var ms = lendProject(p)
+	let (chain, element) = genericUnion(ms, name: "Chain")
+	let smallChain = instantiateType(ms.types, reads: p.types, origin: chain, args: oneType(small))
+	addCaseOf(ms, owner: chain, payloads: TypeIDList.create(0))
+	addCaseOf(ms, owner: chain, payloads: TypeIDList from [element, smallChain])
+	let bigChain = instantiateType(ms.types, reads: p.types, origin: chain, args: oneType(big))
+	expectOrder(ms, p: p, holder: smallChain, parts: oneType(smallChain), want: "0 back", label: "Chain with Small holding Chain with Small")
+	expectOrder(ms, p: p, holder: bigChain, parts: oneType(smallChain), want: "0 none", label: "Chain with Big holding Chain with Small")
+	// The parameter bound to the type that holds the instance.
+	let (cell, cellChain) = selfHolder(ms, p: p, name: "Cell", origin: chain)
+	expectOrder(ms, p: p, holder: cell, parts: oneType(cellChain), want: "0 back", label: "a type as the argument of what it holds")
+	giveBack(p, ms: ms)
+end 'a generic type leads back at the instance that holds itself and at no other'
+
+test 'what a collection, an interface value or a function holds leads back to nothing'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	var ms = lendProject(p)
+	let node = declared(ms, kind: TypeKind.record, name: "Node")
+	let nodes = arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: node)
+	let shape = declared(ms, kind: TypeKind.interfaceTy, name: "Shape")
+	let closure = internFuncType(ms.types, reads: p.types, params: oneType(node), shape: FuncShape.make(ConventionList from [Convention.convLet], mutatesCaptures: false), result: node)
+	for part in [nodes, shape, closure] 'parts'
+		addFieldsOf(ms, record: node, fields: oneType(part))
+		expectOrder(ms, p: p, holder: node, parts: oneType(part), want: "0 none", label: typeName(ms.types, reads: p.types, t: part))
+	end 'parts'
+	giveBack(p, ms: ms)
+end 'what a collection, an interface value or a function holds leads back to nothing'
+
+// rangeAlias is a typealias named name of the range from 0 to most, as a module declares one: a type of its own.
+function rangeAlias(mutates ms ModuleState, consumes name String, most I128) returns TypeID
+	var e = TypeEntry.make(TypeKind.intRange, name: name)
+	e.setRange(TargetRange.single(I128.zero(), hi: most.clone()))
+	return allocType(ms.types, module: diag.stdlibID, e: e)
+end 'rangeAlias'
+
+// brandOf is a function type that a typealias named name, keyed key, makes a brand of its own.
+function brandOf(mutates ms ModuleState, p Project, consumes key String, consumes name String, result TypeID) returns TypeID
+	var shape = FuncShape.make(ConventionList.create(0), mutatesCaptures: false)
+	shape.brand = FuncBrand.make(key, name: name)
+	return internFuncType(ms.types, reads: p.types, params: TypeIDList.create(0), shape: shape, result: result)
+end 'brandOf'
+
+test 'two types of one link name are one to the walk'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let count = p.builtins.countTy
+	var ms = lendProject(p)
+	let small = rangeAlias(ms, name: "Small", most: I128.fromCount(100))
+	let again = rangeAlias(ms, name: "Small", most: I128.fromCount(100))
+	let wider = rangeAlias(ms, name: "Small", most: I128.fromCount(1000))
+	let first = brandOf(ms, p: p, key: "first", name: "First", result: count)
+	let second = brandOf(ms, p: p, key: "second", name: "Second", result: count)
+	let shape = declared(ms, kind: TypeKind.interfaceTy, name: "Shape")
+	let otherShape = declared(ms, kind: TypeKind.interfaceTy, name: "Shape")
+	// A Node over one spelling of an argument is the holder of a part that is a Node over the other.
+	let node = declared(ms, kind: TypeKind.record, name: "Node")
+	let element = allocType(ms.types, module: diag.stdlibID, e: TypeEntry.make(TypeKind.typeParam, name: "T"))
+	addTypeParam(ms.types, owner: node, param: element)
+	for (held, holding, want, label) in [(small, again, "0 back", "two int aliases of one name and range"), (first, second, "0 back", "two function brands of one signature"), (shape, otherShape, "0 back", "two interfaces of one name"), (small, wider, "0 none", "two int aliases of two ranges")] 'pairs'
+		let under = instantiateType(ms.types, reads: p.types, origin: node, args: oneType(held))
+		let over = instantiateType(ms.types, reads: p.types, origin: node, args: oneType(holding))
+		if under == over then panic("{label}: the two are one type, which pins nothing")
+		let same = typeLinkNameIn(p, tt: ms.types, reads: p.types, t: held) == typeLinkNameIn(p, tt: ms.types, reads: p.types, t: holding)
+		if same != (want == "0 back") then panic("{label}: the link names do not say what the case does")
+		expectOrder(ms, p: p, holder: over, parts: oneType(under), want: want, label: label)
+	end 'pairs'
+	giveBack(p, ms: ms)
+end 'two types of one link name are one to the walk'

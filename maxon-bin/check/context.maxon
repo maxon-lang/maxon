@@ -4,7 +4,7 @@ export typealias ScopeList = Array with LocalScope
 
 export typealias LackMap = table.StringMap with LackInfo
 
-export typealias VisitMap = table.StringMap with bool
+typealias VisitMap = table.StringMap with bool
 
 export typealias BoolIntMap = table.IntMap with bool
 
@@ -133,15 +133,16 @@ export type BlockFrame
 	export var isLoop as bool
 	export var node as ast.NodeID
 	// isParallel is whether the block is a parallel loop's body, whose own variables are firstInner and those after it; walked
-	// is the variable whose elements it lends to be changed, which the body may not name, or none; refused are the variables
-	// from around it that the body was refused to read, each reported once.
+	// is the variable whose elements it lends to be changed, which the body may not name, or none; judged are the variables
+	// from around it whose reads were judged, once for each; and tries is how many tries are around the loop.
 	export var isParallel as bool
 	export var firstInner as ast.LocalID
 	export var walked as ast.LocalID
-	export var refused as ast.LocalIDList
+	export var judged as ast.LocalIDList
+	export var tries as Count
 
 	export static function make(consumes label String, isLoop bool, node ast.NodeID) returns BlockFrame
-		return BlockFrame{label: label, isLoop: isLoop, node: node, isParallel: false, firstInner: ast.noLocal, walked: ast.noLocal, refused: ast.LocalIDList.create(0)}
+		return BlockFrame{label: label, isLoop: isLoop, node: node, isParallel: false, firstInner: ast.noLocal, walked: ast.noLocal, judged: ast.LocalIDList.create(0), tries: 0}
 	end 'make'
 end 'BlockFrame'
 
@@ -213,13 +214,15 @@ end 'Caught'
 
 // A TryFrame is a try whose covered code is being checked, which collects the errors of what can fail in it: the handler
 // of a try block names that error. certain are the errors of what fails whatever the range analysis later proves: an access
-// whose precondition it may prove (a get at an index) adds its error to errors alone.
+// whose precondition it may prove (a get at an index) adds its error to errors alone. names is whether the handler names the
+// error it catches.
 export type TryFrame
 	export var errors as Caught
 	export var certain as Caught
+	export var names as bool
 
-	export static function make() returns TryFrame
-		return TryFrame{errors: Caught.make(), certain: Caught.make()}
+	export static function make(names bool) returns TryFrame
+		return TryFrame{errors: Caught.make(), certain: Caught.make(), names: names}
 	end 'make'
 end 'TryFrame'
 
@@ -491,7 +494,7 @@ export type Checker
 	// the refusal of the call (chainNamesNothing).
 	export var chainCall as ast.NodeID
 	export var capKnown as LackMap
-	export var capVisiting as VisitMap
+	var capWalk as CapWalk
 	// tries are the tries around the code being checked that catch its failures, innermost last; bindings are the errors
 	// that the handlers being checked name, innermost last.
 	export var tries as TryFrameList
@@ -622,7 +625,7 @@ export type Checker
 	export static function make(modID diag.ModuleID, consumes typing ast.Typing) returns Checker
 		let mIdx = ast.modIndex(modID)
 		let csMap = BoolIntMap.new()
-		return Checker{modID: modID, reads: ast.TargetReads.none(), modIdx: mIdx, failedBefore: false, halted: false, reportsAll: false, reportsOwners: false, lints: false, bodyMarks: PendingMarks.new(), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.noFunc, rootFn: ast.noFunc, boundedFn: ast.noFunc, boundCallee: ast.noFunc, owner: ast.noType, allowCalls: false, constName: "", constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), inRawValue: false, rawCase: 0 as ast.NodeID, rawOwner: ast.noType, dead: false, expect: ast.noType, expectBrand: ast.noBrand, literalWide: false, wideLets: WideLetList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), nextSlot: 0 as Count, firstStmtLocal: 0 as Count, bodiesMade: 0 as Count, valueSite: Option.none, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: ast.noType, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, chainCall: 0 as ast.NodeID, capKnown: LackMap.new(), capVisiting: VisitMap.new(), tries: Array.create(0), bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameIds: ast.NameIds.none(), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNow: false, waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramsCalled: ast.FuncParamsMap.new(), tooDeep: Option.none, waits: WaitFacts.new(), storedNow: Option.none, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: UnpolicedSends.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, partyWaitNow: false, blindNow: false, blindViaNow: ast.noType, partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), services: ast.TypeIDList.create(0), heldRun: Option.none, discardedSend: 0 as ast.NodeID, acts: 0 as Count, functionBody: 0 as diag.U32, soleStatement: false, armAction: 0 as ast.NodeID, hasLevels: false, guardFn: ast.noFunc, cycled: BoolIntMap.new(), constructibles: BoolIntMap.new(), divergeCandidates: DivergeCandidates.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: BoolIntMap.new(), refusedCasts: BoolIntMap.new(), madeInstances: BoolIntMap.new(), declMembers: ast.DeclMembersByDecl.new(), extensionMethods: ExtensionMethods.none()}
+		return Checker{modID: modID, reads: ast.TargetReads.none(), modIdx: mIdx, failedBefore: false, halted: false, reportsAll: false, reportsOwners: false, lints: false, bodyMarks: PendingMarks.new(), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.noFunc, rootFn: ast.noFunc, boundedFn: ast.noFunc, boundCallee: ast.noFunc, owner: ast.noType, allowCalls: false, constName: "", constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), inRawValue: false, rawCase: 0 as ast.NodeID, rawOwner: ast.noType, dead: false, expect: ast.noType, expectBrand: ast.noBrand, literalWide: false, wideLets: WideLetList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), nextSlot: 0 as Count, firstStmtLocal: 0 as Count, bodiesMade: 0 as Count, valueSite: Option.none, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: ast.noType, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, chainCall: 0 as ast.NodeID, capKnown: LackMap.new(), capWalk: CapWalk.new(), tries: Array.create(0), bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameIds: ast.NameIds.none(), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNow: false, waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramsCalled: ast.FuncParamsMap.new(), tooDeep: Option.none, waits: WaitFacts.new(), storedNow: Option.none, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: UnpolicedSends.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, partyWaitNow: false, blindNow: false, blindViaNow: ast.noType, partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), services: ast.TypeIDList.create(0), heldRun: Option.none, discardedSend: 0 as ast.NodeID, acts: 0 as Count, functionBody: 0 as diag.U32, soleStatement: false, armAction: 0 as ast.NodeID, hasLevels: false, guardFn: ast.noFunc, cycled: BoolIntMap.new(), constructibles: BoolIntMap.new(), divergeCandidates: DivergeCandidates.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: BoolIntMap.new(), refusedCasts: BoolIntMap.new(), madeInstances: BoolIntMap.new(), declMembers: ast.DeclMembersByDecl.new(), extensionMethods: ExtensionMethods.none()}
 	end 'make'
 
 	function blockAt(at Count) returns borrowed BlockFrame
@@ -1595,7 +1598,9 @@ end 'undroppableCode'
 
 // lacksCap is why a value of the type t lacks need, or that it does not. Every drop that a body or a declaration makes is
 // allowed by it, or refused, so it is the one walk that meets a type which nests without end by promises: it refuses such a
-// type where it comes to a second instance of it, unless a part it asked before lacks need itself.
+// type where it comes to a second instance of it, unless a part it asked before lacks need itself. It keeps what it found of
+// each type until the outermost call returns (CapWalk), and caches what it found of a part only where that is a lack: a part
+// found to lack nothing may have assumed that of a type still being walked, which a later part refutes.
 function lacksCap(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, need ast.CapNeed, t ast.TypeID) returns LackInfo
 	if t == ast.noType then return LackInfo.ok()
 	match ast.ownCap(ms.types, reads: p.types, copyable: p.builtins.copyableTy, need: need, t: t) 'own'
@@ -1610,19 +1615,27 @@ function lacksCap(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		droppableButOwners gives "O"
 		oneOwner gives "M"
 	end 'tag'
+	if c.capWalk.has(t) then return LackInfo.ok()
 	let key = "{capTag}|{t}|{c.boundedFn}"
 	var hitSlot as Count
 	if c.capKnown.find(key, slot: hitSlot) 'foundHit'
 		let l = c.capKnown.valueAt(hitSlot)
 		return l.clone()
 	end 'foundHit'
-	if c.capVisiting.has(key) then return LackInfo.ok()
 	let origin = ast.originOf(ms.types, reads: p.types, t: t)
 	let nests = need.asksDrop() and ast.typeEntry(ms.types, reads: p.types, t: origin).nestsByPromise
-	let nestKey = "{capTag}|{origin}|nests"
-	if nests and c.capVisiting.has(nestKey) then return LackInfo.fail(LackStep.root(t, reason: ast.LackReason.lackNesting))
-	c.capVisiting.insert(key.clone(), value: true)
-	if nests then c.capVisiting.insert(nestKey.clone(), value: true)
+	let outermost = c.capWalk.isEmpty()
+	if nests 'nesting'
+		if not c.capWalk.everyPath 'kept'
+			if not outermost 'within'
+				c.capWalk.restarts = true
+				return LackInfo.fail(LackStep.root(t, reason: ast.LackReason.lackNesting))
+			end 'within'
+			c.capWalk = CapWalk.overEveryPath()
+		end 'kept'
+		if c.capWalk.isOnWay(origin) then return LackInfo.fail(LackStep.root(t, reason: ast.LackReason.lackNesting))
+	end 'nesting'
+	c.capWalk.enter(t, origin: origin, nests: nests)
 	var res = LackInfo.ok()
 	for i in 0 upto ast.capPartCount(ms.types, reads: p.types, t: t) 'parts'
 		let partTy = ast.capPartType(ms.types, reads: p.types, t: t, index: i)
@@ -1632,9 +1645,15 @@ function lacksCap(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 			break 'parts'
 		end 'miss'
 	end 'parts'
-	_ = c.capVisiting.remove(key)
-	if nests then _ = c.capVisiting.remove(nestKey)
-	if res.missing or c.capVisiting.isEmpty() then c.capKnown.insert(key, value: res.clone())
+	let forgets = c.capWalk.everyPath and ast.holdsNesting(ms.types, reads: p.types, t: t)
+	c.capWalk.leave(t, origin: origin, nests: nests, forgets: forgets)
+	if c.capWalk.restarts 'again'
+		if not outermost then return res
+		c.capWalk = CapWalk.overEveryPath()
+		return lacksCap(c, p: p, ms: ms, need: need, t: t)
+	end 'again'
+	if res.missing or outermost then c.capKnown.insert(key, value: res.clone())
+	if outermost then c.capWalk = CapWalk.new()
 	return res
 end 'lacksCap'
 

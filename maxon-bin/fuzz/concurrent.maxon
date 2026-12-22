@@ -2,7 +2,8 @@
 // of the three forms, whose bodies read what is around them, write their own element, call a mutates helper with it, throw
 // at some index, nest, await a coroutine of their own and send to a service; async calls that lend a local to be changed
 // or read until their await; a frozen value that the iterations of a loop read and share, and that is sent to a service as
-// the messages it makes; and a service whose handler runs a loop of its own, mixed with records, strings and arrays.
+// the messages it makes; a drop of a value that holds promises below another holder; and a service whose handler runs a loop
+// of its own, mixed with records, strings and arrays.
 // Unlike the main generator's, every program is written to be accepted, after the compiler's own fix pass takes out the
 // tries the analysis proves needless, so a refusal is the generator's fault or the checker's, and every program's output is
 // the same under every schedule and every count of workers: a loop's results land in its own elements and are read in
@@ -50,7 +51,9 @@ let pieceHelper = 8 as Count
 
 let pieceFrozen = 9 as Count
 
-let pieceKinds = 10 as Count
+let pieceHeld = 10 as Count
+
+let pieceKinds = 11 as Count
 
 type ConcGen
 	var rng as Rand
@@ -229,7 +232,9 @@ type ConcGen
 			self.helperPiece()
 		end 'helper' else if kind == pieceFrozen 'frozen'
 			self.frozenPiece()
-		end 'frozen' else 'unknown'
+		end 'frozen' else if kind == pieceHeld 'held'
+			self.heldPiece()
+		end 'held' else 'unknown'
 			panic("fuzz: {kind} is no kind of piece")
 		end 'unknown'
 	end 'piece'
@@ -383,6 +388,40 @@ type ConcGen
 		self.close("{kwEnd} '{sends}'")
 		self.line("h = mix(h, v: mix(sumOf({results}), v: tableSum({table})))")
 	end 'frozenPiece'
+
+	// heldPiece writes a function that drops a value whose promises lie below another holder, before any of their coroutines has
+	// started: a record in a record, the payloads of a union, the records of an array, the arrays of an array or the elements
+	// of a tuple. The drop cancels every one before it waits for any, so none of the coroutines leaves its trace.
+	function heldPiece(mutates self)
+		let fn = self.fresh("held")
+		let a = self.literal()
+		let b = self.literal()
+		let kind = rng.pick(5)
+		var made = ""
+		var read = ""
+		if kind == 0 'nest'
+			made = "Nest.create({a})"
+			read = "v.told.salt"
+		end 'nest' else if kind == 1 'union'
+			made = "[Kept.two(Told.create({a}), b: Told.create({b}))] {kwAs} KeptList"
+			read = "numOf(v.count())"
+		end 'union' else if kind == 2 'records'
+			made = "[Told.create({a}), Told.create({b})] {kwAs} ToldList"
+			read = "numOf(v.count())"
+		end 'records' else if kind == 3 'lists'
+			made = "[[Told.create({a})] {kwAs} ToldList, [Told.create({b})] {kwAs} ToldList] {kwAs} ToldLists"
+			read = "numOf(v.count())"
+		end 'lists' else 'tuple'
+			made = "(Told.create({a}), Told.create({b}))"
+			read = "v.1.salt"
+		end 'tuple'
+		helpers.push("{kwFunction} {fn}() {kwReturns} Num")
+		helpers.push("\t{kwLet} v = {made}")
+		helpers.push("\t{kwReturn} {read}")
+		helpers.push("{kwEnd} '{fn}'")
+		helpers.push("")
+		self.line("h = mix(h, v: {fn}())")
+	end 'heldPiece'
 
 	function scenario(mutates self, k Count)
 		self.open("{kwFunction} scenario{k}() {kwReturns} Num")

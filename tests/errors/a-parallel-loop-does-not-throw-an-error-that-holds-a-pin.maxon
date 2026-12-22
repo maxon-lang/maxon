@@ -1,0 +1,37 @@
+// A pin belongs to the green thread that acquired it, so an error that holds one leaves no iteration of a parallel loop. A pin
+// must be released, so a `try` block whose handler names no error, for which each iteration would drop its own, takes none.
+typealias Num = int(0 to 1000)
+
+union Bad implements Error
+	pinned(pin MachinePin)
+end 'Bad'
+
+function all() throws Bad
+	parallel i in 0 upto 50 'each'
+		if i == 7 then throw Bad.pinned(MachinePin.acquire())
+	end 'each'
+end 'all'
+
+function dropped() returns Num
+	try 'loop'
+		parallel i in 0 upto 50 'each'
+			if i == 7 then throw Bad.pinned(MachinePin.acquire())
+		end 'each'
+	end 'loop' otherwise 'failed'
+		return 1
+	end 'failed'
+	return 0
+end 'dropped'
+
+function main() returns ExitCode
+	try all() otherwise (e) 'failed'
+		match consumes e 'e'
+			pinned(pin) then pin.release()
+		end 'e'
+	end 'failed'
+	print("{dropped()}\n")
+	return 0
+end 'main'
+
+// expect-error: E3963 at 11:18
+// expect-error: E3919 at 16:2

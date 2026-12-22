@@ -1,0 +1,95 @@
+// What the innermost `try` block around a parallel loop does with the loop's error decides whether an iteration's error leaves it:
+// a handler that names the error takes it, through the loops between the two, and one that names none has each iteration drop its
+// own. A `try` with no handler takes nothing, and the code of a handler is no longer in its `try`.
+typealias Num = int(0 to 1000)
+
+function give(n Num) returns Num
+	return n
+end 'give'
+
+union Bad implements Error
+	held(p Promise with Num)
+end 'Bad'
+
+function fails(n Num) throws Bad
+	throw Bad.held(async give(n))
+end 'fails'
+
+function named() returns Num
+	try 'loop'
+		parallel i in 0 upto 9 'each'
+			parallel k in 0 upto 9 'inner'
+				if i == k then try fails(3)
+			end 'inner'
+		end 'each'
+	end 'loop' otherwise (e) 'failed'
+		match consumes e 'e'
+			held(p) then return await p
+		end 'e'
+	end 'failed'
+	return 0
+end 'named'
+
+function namedInside()
+	parallel _ in 0 upto 9 'each'
+		try 'loop'
+			parallel k in 0 upto 9 'inner'
+				if k == 3 then try fails(3)
+			end 'inner'
+		end 'loop' otherwise (e) 'failed'
+			match consumes e 'e'
+				held(p) then _ = await p
+			end 'e'
+		end 'failed'
+	end 'each'
+end 'namedInside'
+
+function unnamedAroundNamed() returns Num
+	try 'outer'
+		try 'loop'
+			parallel k in 0 upto 9 'each'
+				if k == 3 then try fails(3)
+			end 'each'
+		end 'loop' otherwise (e) 'failed'
+			match consumes e 'e'
+				held(p) then return await p
+			end 'e'
+		end 'failed'
+	end 'outer' otherwise 'never'
+		return 1
+	end 'never'
+	return 0
+end 'unnamedAroundNamed'
+
+function inHandler() throws Bad
+	try 'first'
+		try fails(1)
+	end 'first' otherwise 'failed'
+		parallel k in 0 upto 9 'each'
+			if k == 3 then try fails(3)
+		end 'each'
+	end 'failed'
+end 'inHandler'
+
+function noHandler() throws Bad
+	try 'first'
+		parallel k in 0 upto 9 'each'
+			if k == 3 then try fails(3)
+		end 'each'
+	end 'first'
+end 'noHandler'
+
+function main() returns ExitCode
+	print("{named()}\n")
+	namedInside()
+	print("{unnamedAroundNamed()}\n")
+	try inHandler() otherwise ignore
+	try noHandler() otherwise ignore
+	return 0
+end 'main'
+
+// expect-error: E3963 at 22:24
+// expect-error: E3963 at 37:24
+// expect-error: E3963 at 51:24
+// expect-error: E3963 at 69:23
+// expect-error: E3963 at 77:23

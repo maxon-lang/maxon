@@ -1,0 +1,312 @@
+//> boxed 5000050000 4999950000
+//> record 5000050000 4999950000
+//> tagged 5000050000 4999950000 wrong 0 0
+//> two types 10000100000 9999900000
+// Clones of chains of types that lead back to themselves, each 100,000 values deep: a boxed union, a record that holds
+// itself through a one-word union, a record and a tagged union through each other, and two records through each other.
+// Each clone loops on the part that leads back, in one frame, which on wasm32-wasi a frame for each level would not fit
+// in. Each clone is changed, and then it and the original are walked, which shows the original as it was. The tagged
+// chain's cases are checked at every level of both.
+// runs: manual
+// schedules: 1
+typealias Small = int(0 to 100000000000)
+
+union Chain uses T
+	empty
+	link(value T, rest Chain with Small)
+end 'Chain'
+
+typealias SmallChain = Chain with Small
+
+type Node uses T
+	export var value as T
+	export var next as Option with (Node with Small)
+
+	static function make(consumes value T, consumes next Option with (Node with Small)) returns Self
+		return Self{value: value, next: next}
+	end 'make'
+end 'Node'
+
+typealias SmallNode = Node with Small
+
+typealias NodeList = Option with SmallNode
+
+union Step uses T
+	stop
+	one(next Cell with Small)
+	other(next Cell with Small)
+end 'Step'
+
+typealias SmallStep = Step with Small
+
+type Cell uses T
+	export var value as T
+	export var next as Step with Small
+
+	static function make(consumes value T, consumes next Step with Small) returns Self
+		return Self{value: value, next: next}
+	end 'make'
+end 'Cell'
+
+typealias SmallCell = Cell with Small
+
+typealias CellList = Option with SmallCell
+
+enum Taken
+	first
+	second
+end 'Taken'
+
+type Ping uses T
+	export var value as T
+	export var other as Option with (Pong with Small)
+
+	static function make(consumes value T, consumes other Option with (Pong with Small)) returns Self
+		return Self{value: value, other: other}
+	end 'make'
+end 'Ping'
+
+type Pong uses T
+	export var value as T
+	export var other as Option with (Ping with Small)
+
+	static function make(consumes value T, consumes other Option with (Ping with Small)) returns Self
+		return Self{value: value, other: other}
+	end 'make'
+end 'Pong'
+
+typealias SmallPing = Ping with Small
+
+typealias SmallPong = Pong with Small
+
+typealias PingList = Option with SmallPing
+
+typealias PongList = Option with SmallPong
+
+function sumOf(a Small, b Small) returns Small
+	return try a + b otherwise panic("a sum past the range")
+end 'sumOf'
+
+// linkOf gives the rest of a chain, adds its head to sum, and says by more whether there was one.
+function linkOf(consumes chain SmallChain, mutates sum Small, mutates more bool) returns SmallChain
+	return match consumes chain 'chain'
+		empty gives ended(more)
+		link(value, rest) gives added(value, rest: rest, sum: sum)
+	end 'chain'
+end 'linkOf'
+
+function ended(mutates more bool) returns SmallChain
+	more = false
+	return SmallChain.empty
+end 'ended'
+
+function added(value Small, consumes rest SmallChain, mutates sum Small) returns SmallChain
+	sum = sumOf(sum, b: value)
+	return rest
+end 'added'
+
+function chainTotal(consumes chain SmallChain) returns Small
+	var at = chain
+	var sum = 0 as Small
+	var more = true
+	while more 'walk'
+		at = linkOf(at, sum: sum, more: more)
+	end 'walk'
+	return sum
+end 'chainTotal'
+
+// chainRaised is the chain with every value one more, in the opposite order.
+function chainRaised(consumes chain SmallChain) returns SmallChain
+	var at = chain
+	var out = SmallChain.empty
+	var more = true
+	while more 'walk'
+		var value = 0 as Small
+		at = linkOf(at, sum: value, more: more)
+		if more then out = SmallChain.link(sumOf(value, b: 1), rest: out)
+	end 'walk'
+	return out
+end 'chainRaised'
+
+function boxed(links Small)
+	var chain = SmallChain.empty
+	for i in 0 upto links 'links'
+		chain = SmallChain.link(i, rest: chain)
+	end 'links'
+	let copy = chain.clone()
+	print("boxed {chainTotal(chainRaised(copy))} {chainTotal(chain)}\n")
+end 'boxed'
+
+// nodeTotal walks a list, giving back its nodes as it goes, and gives the sum of its values.
+function nodeTotal(consumes list NodeList) returns Small
+	var at = list
+	var sum = 0 as Small
+	while at.isSome() 'walk'
+		var node = at.unwrap()
+		at = exchange(node.next, value: NodeList.none)
+		sum = sumOf(sum, b: node.value)
+	end 'walk'
+	return sum
+end 'nodeTotal'
+
+// nodesRaised changes every node of a list in place: one more in its value, and linked the other way round.
+function nodesRaised(consumes list NodeList) returns NodeList
+	var at = list
+	var out = NodeList.none
+	while at.isSome() 'walk'
+		var node = at.unwrap()
+		at = exchange(node.next, value: out)
+		node.value = sumOf(node.value, b: 1)
+		out = Option.some(node)
+	end 'walk'
+	return out
+end 'nodesRaised'
+
+function record(links Small)
+	var list = NodeList.none
+	for i in 0 upto links 'links'
+		list = Option.some(SmallNode.make(i, next: list))
+	end 'links'
+	let copy = list.clone()
+	print("record {nodeTotal(nodesRaised(copy))} {nodeTotal(list)}\n")
+end 'record'
+
+function caseFor(i Small) returns Taken
+	return Taken.first if i mod 3 == 0 else Taken.second
+end 'caseFor'
+
+function stepOf(taken Taken, consumes cell SmallCell) returns SmallStep
+	return match taken 'taken'
+		first gives SmallStep.one(cell)
+		second gives SmallStep.other(cell)
+	end 'taken'
+end 'stepOf'
+
+// cellOf is the cell a chain's head holds, none at its end, and says by taken which case held it.
+function cellOf(consumes chain SmallStep, mutates taken Taken) returns CellList
+	return match consumes chain 'chain'
+		stop gives CellList.none
+		one(cell) gives held(cell, under: Taken.first, taken: taken)
+		other(cell) gives held(cell, under: Taken.second, taken: taken)
+	end 'chain'
+end 'cellOf'
+
+function held(consumes cell SmallCell, under Taken, mutates taken Taken) returns CellList
+	taken = under
+	return Option.some(cell)
+end 'held'
+
+// stepsTotal walks a chain built for links values and gives the sum of its values and how many of its levels are not of
+// the case that was built there.
+function stepsTotal(consumes chain SmallStep, links Small) returns (Small, Small)
+	var sum = 0 as Small
+	var wrong = 0 as Small
+	var level = links
+	var taken = Taken.first
+	var at = cellOf(chain, taken: taken)
+	while at.isSome() 'walk'
+		var cell = at.unwrap()
+		level = try level - 1 otherwise panic("a chain deeper than it was built")
+		if taken != caseFor(level) then wrong = sumOf(wrong, b: 1)
+		sum = sumOf(sum, b: cell.value)
+		at = cellOf(exchange(cell.next, value: SmallStep.stop), taken: taken)
+	end 'walk'
+	if level != 0 then panic("a chain shallower than it was built")
+	return (sum, wrong)
+end 'stepsTotal'
+
+// stepsRaised changes every cell of a chain in place: one more in its value, and linked the other way round under the
+// case that held it.
+function stepsRaised(consumes chain SmallStep) returns SmallStep
+	var out = SmallStep.stop
+	var taken = Taken.first
+	var at = cellOf(chain, taken: taken)
+	while at.isSome() 'walk'
+		var cell = at.unwrap()
+		let was = taken
+		at = cellOf(exchange(cell.next, value: out), taken: taken)
+		cell.value = sumOf(cell.value, b: 1)
+		out = stepOf(was, cell: cell)
+	end 'walk'
+	return out
+end 'stepsRaised'
+
+// raisedTotal is stepsTotal of a chain that stepsRaised gave, whose levels run the other way.
+function raisedTotal(consumes chain SmallStep, links Small) returns (Small, Small)
+	var sum = 0 as Small
+	var wrong = 0 as Small
+	var level = 0 as Small
+	var taken = Taken.first
+	var at = cellOf(chain, taken: taken)
+	while at.isSome() 'walk'
+		var cell = at.unwrap()
+		if taken != caseFor(level) then wrong = sumOf(wrong, b: 1)
+		level = sumOf(level, b: 1)
+		sum = sumOf(sum, b: cell.value)
+		at = cellOf(exchange(cell.next, value: SmallStep.stop), taken: taken)
+	end 'walk'
+	if level != links then panic("a chain of another depth than it was built")
+	return (sum, wrong)
+end 'raisedTotal'
+
+function tagged(links Small)
+	var chain = SmallStep.stop
+	for i in 0 upto links 'links'
+		chain = stepOf(caseFor(i), cell: SmallCell.make(i, next: chain))
+	end 'links'
+	let copy = chain.clone()
+	let (copySum, copyWrong) = raisedTotal(stepsRaised(copy), links: links)
+	let (sum, wrong) = stepsTotal(chain, links: links)
+	print("tagged {copySum} {sum} wrong {copyWrong} {wrong}\n")
+end 'tagged'
+
+function pingOf(value Small, consumes next PingList) returns PingList
+	let pong = SmallPong.make(value, other: next)
+	return Option.some(SmallPing.make(value, other: Option.some(pong)))
+end 'pingOf'
+
+function pingTotal(consumes list PingList) returns Small
+	var at = list
+	var sum = 0 as Small
+	while at.isSome() 'walk'
+		var ping = at.unwrap()
+		var pong = exchange(ping.other, value: PongList.none).unwrap()
+		at = exchange(pong.other, value: PingList.none)
+		sum = sumOf(sum, b: sumOf(ping.value, b: pong.value))
+	end 'walk'
+	return sum
+end 'pingTotal'
+
+// pingsRaised changes every ping of a list and its pong in place: one more in their values, and linked the other way
+// round.
+function pingsRaised(consumes list PingList) returns PingList
+	var at = list
+	var out = PingList.none
+	while at.isSome() 'walk'
+		var ping = at.unwrap()
+		var pong = exchange(ping.other, value: PongList.none).unwrap()
+		at = exchange(pong.other, value: out)
+		ping.value = sumOf(ping.value, b: 1)
+		pong.value = sumOf(pong.value, b: 1)
+		ping.other = Option.some(pong)
+		out = Option.some(ping)
+	end 'walk'
+	return out
+end 'pingsRaised'
+
+function twoTypes(links Small)
+	var list = PingList.none
+	for i in 0 upto links 'links'
+		list = pingOf(i, next: list)
+	end 'links'
+	let copy = list.clone()
+	print("two types {pingTotal(pingsRaised(copy))} {pingTotal(list)}\n")
+end 'twoTypes'
+
+function main() returns ExitCode
+	boxed(100000)
+	record(100000)
+	tagged(100000)
+	twoTypes(100000)
+	return 0
+end 'main'

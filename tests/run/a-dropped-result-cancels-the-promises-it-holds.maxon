@@ -1,0 +1,46 @@
+//> dropped
+// Two coroutines have finished and nothing took their results, which hold promises whose coroutines have not started. The drop of
+// the promises drops both results before it waits for a promise of either, so none of those coroutines starts.
+// unsupported-targets: wasm32-wasi
+typealias Small = int(0 to 100)
+
+typealias Poke = function() returns Count
+
+// announce says that its coroutine ran, which one cancelled before it started never does.
+function announce(label Small) returns Small
+	print("ran {label}\n")
+	return label
+end 'announce'
+
+type Pair
+	export var a as Promise with Small
+	export var b as Promise with Small
+	export var n as Count
+
+	static function make(consumes a Promise with Small, consumes b Promise with Small) returns Self
+		return Self{a: a, b: b, n: 1}
+	end 'make'
+end 'Pair'
+
+function pair(at Small) returns Pair
+	return Pair.make(async announce(at), b: async announce(at))
+end 'pair'
+
+typealias Results = Array with Promise with Pair
+
+function drops()
+	var results = Results.create(0)
+	results.push(async pair(1))
+	results.push(async pair(2))
+	// Both run and finish before the coroutines they start, which wait behind this function in the strand.
+	Scheduler.yield()
+	for r in results 'finished'
+		if not r.isComplete() then panic("a coroutine that has not finished")
+	end 'finished'
+end 'drops'
+
+function main() returns ExitCode
+	drops()
+	print("dropped\n")
+	return 0
+end 'main'

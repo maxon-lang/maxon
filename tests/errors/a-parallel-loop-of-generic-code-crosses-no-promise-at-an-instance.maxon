@@ -1,0 +1,113 @@
+// A value at a type parameter that crosses at a parallel loop is judged at each instance: the error an iteration throws, an element
+// it may replace with a value of its own, and what its body reads from around the loop.
+typealias Small = int(0 to 1000)
+
+function later(label Small) returns Small
+	sleep(1)
+	return label
+end 'later'
+
+interface Making
+	function again() returns Self
+end 'Making'
+
+type Holder implements Making
+	export var a as Promise with Small
+
+	static function make(at Small) returns Self
+		return Self{a: async later(at)}
+	end 'make'
+
+	function again() returns Self
+		return Self.make(2)
+	end 'again'
+end 'Holder'
+
+type Plain implements Making
+	export var a as Small
+
+	static function make(at Small) returns Self
+		return Self{a: at}
+	end 'make'
+
+	function again() returns Self
+		return Self.make(2)
+	end 'again'
+end 'Plain'
+
+union Held uses T implements Error
+	held(item T)
+	plain
+end 'Held'
+
+function give(i Count, from T) uses T returns Count throws Held with T where T implements Making
+	if i > 3 then throw Held.held(from.again())
+	return i
+end 'give'
+
+function run(seed T) uses T returns Count throws Held with T where T implements Making
+	parallel i in 0 upto 8 'l'
+		_ = try give(i, from: seed)
+	end 'l'
+	return 1
+end 'run'
+
+type Keeper uses T where T implements Making and Droppable
+	var seed as T
+
+	static function create(consumes seed T) returns Self
+		return Self{seed: seed}
+	end 'create'
+
+	function whole() returns Count
+		parallel _ in 0 upto 8 'l'
+			touch(self.seed)
+		end 'l'
+		return 1
+	end 'whole'
+
+	function field() returns Count
+		parallel _ in 0 upto 8 'l'
+			touch(seed)
+		end 'l'
+		return 1
+	end 'field'
+end 'Keeper'
+
+function touch(x T) uses T where T implements Making and Droppable
+	let y = x.again()
+	if holds(y) == 0 then print("none\n")
+end 'touch'
+
+function holds(x T) uses T returns Count
+	return 1
+end 'holds'
+
+function replace(mutates xs Array with T) uses T where T implements Making and Droppable
+	parallel x in xs 'l'
+		x = x.again()
+	end 'l'
+end 'replace'
+
+function main() returns ExitCode
+	print("{try run(Plain.make(1)) otherwise 0}\n")
+	let plain = Keeper.create(Plain.make(1))
+	print("{plain.whole()} {plain.field()}\n")
+	var plains = [Plain.make(1)]
+	replace(plains)
+	let holder = Holder.make(1)
+	print("{try run(holder) otherwise 0}\n")
+	let kept = Keeper.create(holder)
+	print("{kept.whole()} {kept.field()}\n")
+	var holders = [Holder.make(1)]
+	replace(holders)
+	return 0
+end 'main'
+
+// expect-error: E3963 at 50:11
+// expect-error: E3963 at 50:25
+// expect-error: E3963 at 64:10
+// expect-error: E3963 at 71:10
+// expect-error: E3963 at 87:2
+
+// unsupported-targets: wasm32-wasi

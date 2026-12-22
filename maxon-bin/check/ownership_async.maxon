@@ -455,17 +455,20 @@ function promiseUsedAgain(mutates o Ownership, p ast.Project, site diag.U32, fac
 	return true
 end 'promiseUsedAgain'
 
-// requireNoPromiseCaptured refuses a promise that a closure captures, as maxon does: a closure's body may run any number of
-// times and give it away each time. The owner of a service is refused by the same rule: it ends its service once, and a
+// requireNoPromiseCaptured refuses a promise, or a value that holds one, that a closure would own (ast.promiseCaptureRefusal); one
+// it only borrows it may read. A value of a type parameter is judged at each instance (ir.requireNoPromiseOwned). The owner of a service is refused by the same rule: it ends its service once, and a
 // closure that sends through it captures one of its handles instead. A behaviour's captures cross by the rule of a message's
 // arguments (requireCrossing). It is false when it refused one.
-function requireNoPromiseCaptured(mutates o Ownership, p ast.Project, ms ast.ModuleState, ref ast.NodeID, name String) returns bool
+function requireNoPromiseCaptured(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ref ast.NodeID, name String) returns bool
 	let site = offsetOfOwn(o, p: p, ms: ms, node: ref)
 	if ast.hasTypeKind(ms.types, reads: p.types, t: ownType(o, node: ref), kind: ast.TypeKind.builtinOwner) 'owner'
 		fail(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: "the closure captures '{name}', the owner of a service, which ends its service once and stays with the scope that holds it: capture a handle of it, 'let h = {name}.{ast.serviceHandleMember}', and send through that")
 		return false
 	end 'owner'
-	if not ast.hasTypeKind(ms.types, reads: p.types, t: ownType(o, node: ref), kind: ast.TypeKind.builtinPromise) then return true
-	fail(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: "the closure captures the promise '{name}', and its body may run any number of times, so no run of it may give the promise away: await it in the function that started it, or hand the closure what it needs as a parameter")
+	let t = ownType(o, node: ref)
+	match consumes ast.promiseCaptureRefusal(ms.types, reads: p.types, name: name, t: t) 'refusal'
+		some(msg) then fail(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: msg)
+		none then return true
+	end 'refusal'
 	return false
 end 'requireNoPromiseCaptured'

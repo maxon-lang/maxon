@@ -309,6 +309,14 @@ release's version as its heading when the release is cut.
   throws what an iteration throws, as any loop does.
   Fix: run a loop whose iterations must wait whatever happens outside the coroutine that may be cancelled, where nothing cancels
   it: a coroutine that the cancelled one awaits, or one that an iteration awaits, is cancelled with it.
+- A failure that leaves an iteration of a `parallel` loop with an error of a type that may hold a promise or an OS handle is
+  `E3963` where a handler that names the error, or the function's caller, takes it: the iteration's green thread, which such a
+  promise's coroutine belongs to, ends before the loop throws the error, and 0.6.0 ended such a program with a panic. The body of a loop in a method may read no field of the receiver that is or holds
+  one by its bare name, as it may not by `self`; and in generic code what the body reads, the elements that the loop walks
+  and the errors it throws are held to the rule at each instance, where 0.6.0 checked none of them.
+  Fix: handle the failure in the loop's body, or throw an error that holds only what crosses between threads; `await` in the
+  iteration what it started; name no error in the handler of the `try` block around the loop, for which each iteration drops its
+  own; walk values that hold a promise with a plain `for`.
 - A cancel of a coroutine that waits in a run of a child process (`MxSubprocess.run`, `Configuration.run`, `Subprocess.run`,
   `Subprocess.runInDirectory`), and the drop of its promise, ends the wait, where 0.6.0 waited until the child had exited
   or the deadline had ended it. The run fails with `ioFailed`, the output it had read is dropped, and the cancel ends no process: the
@@ -1180,6 +1188,12 @@ release's version as its heading when the release is cut.
   internal name of its own (`__proc_pid`).
   Fix: guard the call with `#if not os(Wasi)`; a script that matched `E3074` matches `E3104` and the words `which has no
   wasm32-wasi implementation`, and one that matched an internal name matches the symbol the message now gives.
+- A closure that would own a value that holds a promise, at any depth, is `E3141`, as one that captures the promise itself is,
+  and so is a closure of generic code at an instance whose type argument is or holds one. 0.6.0 compiled these programs, and one
+  that carried the closure to a service or put it in an interface value could end the coroutine on another green thread, which
+  crashed or hung.
+  Fix: copy the fields the closure reads into locals before it (`let n = holder.n`), or pass the holder to the closure's call
+  as an argument.
 
 ### Added
 
@@ -1308,6 +1322,12 @@ release's version as its heading when the release is cut.
   after `otherwise` or `otherwise (e)` does: a character literal that ends a line anywhere else, as in `[try g() otherwise 'a',`
   with `'b'` on the next line, is still a value, and so is the handler's.
   Fix: put what follows the character literal on its line, or write the literal in parentheses: `otherwise ('a')`.
+- Dropping a value that held promises below another holder let coroutines run that had not started: 0.6.0 cancelled only the
+  promises an array or a record held itself, and waited for each of the others, those of a record in a record, of a union's
+  payload, or of the elements a `clear()` or a `truncate(n)` gave up, before it cancelled the next.
+  The drop now cancels every promise the value holds, at any depth, before it waits for any, so none of their coroutines that
+  has not started starts.
+  Fix: `await` a promise whose coroutine must run before what holds it is dropped.
 
 ### Removed
 

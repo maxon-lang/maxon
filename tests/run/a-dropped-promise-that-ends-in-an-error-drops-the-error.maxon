@@ -1,0 +1,72 @@
+//> yielded
+//> dropped
+//> thrown 9
+//> ended
+// A promise that was dropped after its coroutine failed has an error to drop, whose payload owns text and a record of
+// promises: they are cancelled with the others before any is waited for. A scope that an error leaves drops what it holds the
+// same way.
+// unsupported-targets: wasm32-wasi
+typealias Small = int(0 to 100)
+
+// announce says that its coroutine ran, which one cancelled before it started never does.
+function announce(label Small) returns Small
+	print("ran {label}\n")
+	return label
+end 'announce'
+
+type Pair
+	export var a as Promise with Small
+	export var b as Promise with Small
+	export var n as Count
+
+	static function make(consumes a Promise with Small, consumes b Promise with Small) returns Self
+		return Self{a: a, b: b, n: 1}
+	end 'make'
+end 'Pair'
+
+function pair(at Small) returns Pair
+	return Pair.make(async announce(at), b: async announce(at))
+end 'pair'
+
+union Bad implements Error
+	bad(why String, held Option with Pair)
+end 'Bad'
+
+typealias Failing = Promise with (Small, Bad)
+
+type Below
+	export var p as Failing
+	export var pair as Pair
+
+	static function make(at Small) returns Self
+		return Self{p: async fails(at), pair: pair(at)}
+	end 'make'
+end 'Below'
+
+typealias Belows = Array with Below
+
+function fails(at Small) returns Small throws Bad
+	throw Bad.bad("failed-at-{at}-with-text-held-on-the-heap", held: Option.some(pair(at)))
+end 'fails'
+
+function drops()
+	let failed = [async fails(1), async fails(2)] as Array with Failing
+	Scheduler.yield()
+	print("yielded\n")
+	_ = failed.count()
+end 'drops'
+
+function leaves(at Small) returns Small throws Bad
+	let below = [Below.make(at), Below.make(at)] as Belows
+	if below.count() == 2 then throw Bad.bad("left", held: Option.none)
+	return at
+end 'leaves'
+
+function main() returns ExitCode
+	drops()
+	print("dropped\n")
+	let n = try leaves(3) otherwise 9
+	print("thrown {n}\n")
+	print("ended\n")
+	return 0
+end 'main'

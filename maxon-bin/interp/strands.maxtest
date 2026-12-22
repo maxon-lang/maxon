@@ -20,6 +20,12 @@ function awaitPromise(mutates b Fn, promise ir.Reg)
 	_ = b.runtime(ir.Rt.rtAsyncAwait, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
 end 'awaitPromise'
 
+// dropSettled drops a promise as the lowering does, which settles it after the drop.
+function dropSettled(mutates b Fn, promise ir.Reg)
+	b.drop(promise)
+	_ = b.runtime(ir.Rt.rtAsyncSettleDrops, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+end 'dropSettled'
+
 // childAwaiter is the body so far of a coroutine that starts the child as a coroutine and awaits it, sleeping for some milliseconds before
 // the start and between the two, where they are not 0.
 function childAwaiter(mutates p ast.Project, name String, child ast.FuncID, before ir.Word, between ir.Word) returns Fn
@@ -222,6 +228,45 @@ test 'a cancel reaches the coroutine its coroutine awaits'
 		end 'wrong'
 	end 'orders'
 end 'a cancel reaches the coroutine its coroutine awaits'
+
+// The drop of a promise only cancels it, so a function that goes on from the drop to other code, by a return or a call, without
+// the call that waits for the coroutine leaves the coroutine to outlive the drop.
+test 'a drop of a promise that nothing settles is a violation'
+	for calls in [false, true] 'ways'
+		var p = ir.irProject()
+		var co = Fn.new(p, name: "co", convs: ir.convs0())
+		let coFn = co.idle()
+		var b = Fn.main(p)
+		let promise = startAsync(b, target: coFn.decl, args: ir.RegList.create(0))
+		b.drop(promise)
+		if calls then b.call(coFn.decl, args: ir.RegList.create(0))
+		let out = runWith(p, main: b.idle(), others: others1(coFn), seed: 0, wantFrees: false)
+		let way = "the function makes a call" if calls else "the function returns"
+		if out.violations.count() == 0 or out.violations.get(0).kind != leak or not out.violations.get(0).text.contains("{way} with 1 dropped promise(s) that nothing waited for") 'wrong'
+			panic("calls {calls}: {out.violations.count()} violations, {violationReportsText(out.violations, separator: "; ")}")
+		end 'wrong'
+	end 'ways'
+end 'a drop of a promise that nothing settles is a violation'
+
+// The coroutine that the iteration of a parallel loop starts and does not wait for runs in the strand of the iteration's thread,
+// which ends with the loop.
+test 'a coroutine that outlives the thread that started it is a violation'
+	for waits in [false, true] 'ways'
+		var p = ir.irProject()
+		let co = sleeper(p, name: "co", convs: ir.convs0(), before: "", ms: 5, after: "")
+		var chunk = Fn.new(p, name: "chunk", convs: ir.convs0())
+		let promise = startAsync(chunk, target: co.decl, args: ir.RegList.create(0))
+		if waits then awaitPromise(chunk, promise: promise)
+		let body = chunk.idle()
+		var b = Fn.main(p)
+		_ = runLoop(b, body: body, count: 1)
+		let out = runWith(p, main: b.idle(), others: others1(co), seed: 0, wantFrees: false)
+		if waits and out.violations.count() == 0 then continue 'ways'
+		if waits or out.violations.count() == 0 or out.violations.get(0).kind != race or not out.violations.get(0).text.contains("a thread ends while the coroutine of co that it started has still to run") 'wrong'
+			panic("waits {waits}: {out.violations.count()} violations, {violationReportsText(out.violations, separator: "; ")}")
+		end 'wrong'
+	end 'ways'
+end 'a coroutine that outlives the thread that started it is a violation'
 
 // serviceMessage is the body of a message of a service that captures a number of services: it starts, then sends to the
 // first sends of them, a place taken in each mailbox.

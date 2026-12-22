@@ -1,0 +1,144 @@
+// Where a handler that names no error takes the failure of a parallel loop, each iteration drops its error itself, so an error may
+// hold a promise that the iteration started: its coroutine is cancelled, and waited for, on the green thread it belongs to. So it
+// is for a loop in the body of another, in generic code, and for a body that fails with several errors.
+// unsupported-targets: wasm32-wasi
+typealias Num = int(0 to 1000)
+
+function give(n Num) returns Num
+	sleep(1)
+	return n
+end 'give'
+
+type Pair
+	export var a as Promise with Num
+	export var b as Promise with Num
+
+	static function make(n Num) returns Self
+		return Self{a: async give(n), b: async give(n)}
+	end 'make'
+end 'Pair'
+
+union Bad implements Error
+	held(p Promise with Num)
+	pair(p Pair, text String)
+	plain
+end 'Bad'
+
+enum Few implements Error
+	few
+end 'Few'
+
+function fails(n Num) throws Bad
+	if n mod 3 == 0 then throw Bad.held(async give(n))
+	if n mod 3 == 1 then throw Bad.pair(Pair.make(n), text: "text of {n} on the heap")
+	throw Bad.plain
+end 'fails'
+
+// started lets the coroutine begin before the error that holds its promise is thrown.
+function started(n Num) throws Bad
+	let p = async give(n)
+	Scheduler.yield()
+	throw Bad.held(p)
+end 'started'
+
+function few() throws Few
+	throw Few.few
+end 'few'
+
+function several() returns Num
+	try 'loop'
+		parallel i in 0 upto 50 'each'
+			if i mod 5 == 1 then try fails(i as Num)
+			if i mod 5 == 2 then try few()
+			if i mod 5 == 3 then try started(i as Num)
+		end 'each'
+	end 'loop' otherwise 'failed'
+		return 1
+	end 'failed'
+	return 0
+end 'several'
+
+function nested() returns Num
+	try 'loop'
+		parallel i in 0 upto 9 'each'
+			parallel k in 0 upto 9 'inner'
+				if i == k then try fails(k as Num)
+			end 'inner'
+		end 'each'
+	end 'loop' otherwise 'failed'
+		return 2
+	end 'failed'
+	return 0
+end 'nested'
+
+// insideNamed has the innermost `try` name no error, and one around it name its own.
+function insideNamed() returns Num
+	try 'outer'
+		try 'loop'
+			parallel k in 0 upto 9 'each'
+				if k > 3 then try fails(k as Num)
+			end 'each'
+		end 'loop' otherwise 'failed'
+			try few()
+		end 'failed'
+	end 'outer' otherwise (e) 'named'
+		match e 'e'
+			few then return 3
+		end 'e'
+	end 'named'
+	return 0
+end 'insideNamed'
+
+interface Making
+	function again() returns Self
+end 'Making'
+
+type Plain implements Making
+	export var n as Num
+
+	static function make(n Num) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function again() returns Self
+		return Self.make(n)
+	end 'again'
+end 'Plain'
+
+union Kept uses T implements Error
+	kept(p Promise with T)
+	none
+end 'Kept'
+
+function same(consumes x T) uses T returns T where T implements Droppable
+	return x
+end 'same'
+
+function keeps(i Count, from T) uses T throws Kept with T where T implements Making and Droppable
+	if i > 3 then throw Kept.kept(async same(from.again()))
+end 'keeps'
+
+function generic(from T) uses T returns Num where T implements Making and Droppable
+	try 'loop'
+		parallel i in 0 upto 9 'each'
+			try keeps(i, from: from)
+		end 'each'
+	end 'loop' otherwise 'failed'
+		return 4
+	end 'failed'
+	return 0
+end 'generic'
+
+function main() returns ExitCode
+	let plain = Plain.make(1)
+	for _ in 0 upto 5 'rounds'
+		print("{several()} {nested()} {insideNamed()} {generic(plain)}\n")
+	end 'rounds'
+	return 0
+end 'main'
+
+//> 1 2 3 4
+//> 1 2 3 4
+//> 1 2 3 4
+//> 1 2 3 4
+//> 1 2 3 4

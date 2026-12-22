@@ -1,0 +1,107 @@
+// The words of a value held in place are counted once for each record it holds, however many fields lead to it.
+
+function heldWords(mutates ms ast.ModuleState, p ast.Project, t ast.TypeID) returns Count
+	return match holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: Holder.inVariable) 'holding'
+		heldAddress(words) gives words
+		heldWord or
+		heldString or
+		heldBox or
+		heldTagged gives panic("walked: a record that is not held in place")
+		heldInline(_) gives panic("walked: a record that is not held in place")
+		heldPacked gives panic("walked: a record that is not held in place")
+	end 'holding'
+end 'heldWords'
+
+// recordHolding is a record with a field of each of the types held.
+function recordHolding(mutates ms ast.ModuleState, consumes name String, held ast.TypeIDList) returns ast.TypeID
+	let record = ast.allocType(ms.types, module: diag.stdlibID, e: ast.TypeEntry.make(ast.TypeKind.record, name: name))
+	for (f, ty) in held.enumerated() 'fields'
+		ms.types.openEntry(record).addField("f{f}", ty: ty, isVar: true, exported: true)
+	end 'fields'
+	return record
+end 'recordHolding'
+
+test 'the words of a record of records that any walk of every path would not finish counting'
+	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+	var ms = ast.lendProject(p)
+	var next = p.builtins.countTy
+	var words = 1 as Count
+	for i in 0 upto 16 'levels'
+		var held = ast.TypeIDList.create(0)
+		for _ in 0 upto 8 'fields'
+			held.push(next)
+		end 'fields'
+		next = recordHolding(ms, name: "Wide{i}", held: held)
+		words = try words * 8 otherwise panic("walked: a record past a Count")
+	end 'levels'
+	let got = heldWords(ms, p: p, t: next)
+	if got != words then panic("{got} words, not {words}")
+	ast.giveBack(p, ms: ms)
+end 'the words of a record of records that any walk of every path would not finish counting'
+
+test 'the words of random records are those of their parts'
+	var seed = 1 as Count
+	for at in 0 upto 200 'graphs'
+		var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+		var ms = ast.lendProject(p)
+		var records = ast.TypeIDList.create(0)
+		var sizes = ast.PartPlaces.create(0)
+		// Each record holds only earlier ones, so its words are known from theirs.
+		for i in 0 upto 7 'records'
+			var held = ast.TypeIDList.create(0)
+			var total = 0 as Count
+			let product = try seed * 1103515245 otherwise panic("walked: a draw past a Count")
+			seed = (try product + 12345 otherwise panic("walked: a draw past a Count")) mod 2147483648
+			var draw = seed / 65536
+			for _ in 0 upto draw mod 4 'fields'
+				draw = draw / 4 + 1
+				let pick = draw mod 8
+				if pick < i and pick < records.count() 'record'
+					held.push(records.get(pick))
+					total = try total + (try sizes.get(pick) otherwise panic("walked: no earlier size")) otherwise panic("walked: a record past a Count")
+				end 'record' else 'count'
+					held.push(p.builtins.countTy)
+					total = try total + 1 otherwise panic("walked: a record past a Count")
+				end 'count'
+			end 'fields'
+			let record = recordHolding(ms, name: "Random{at}x{i}", held: held)
+			records.push(record)
+			sizes.push(total if total > 0 else 1 as Count)
+			let got = heldWords(ms, p: p, t: record)
+			let want = try sizes.get(i) otherwise panic("walked: no size")
+			if got != want then panic("graph {at}, record {i}: {got} words, not {want}")
+		end 'records'
+		ast.giveBack(p, ms: ms)
+	end 'graphs'
+end 'the words of random records are those of their parts'
+
+// interfaceLadder is the top of a ladder of levels of two interfaces, each extending both of the level below, over below.
+function interfaceLadder(mutates ms ast.ModuleState, consumes name String, levels Count, below ast.TypeID) returns ast.TypeID
+	var lows = ast.oneType(below)
+	var top = below
+	for i in 0 upto levels 'levels'
+		var next = ast.TypeIDList.create(0)
+		for side in 0 upto 2 'sides'
+			top = ast.allocType(ms.types, module: diag.stdlibID, e: ast.TypeEntry.make(ast.TypeKind.interfaceTy, name: "{name}{i}x{side}"))
+			for parent in lows 'parents'
+				ms.types.openEntry(top).conforms.push(parent)
+			end 'parents'
+			next.push(top)
+		end 'sides'
+		lows = next
+	end 'levels'
+	return top
+end 'interfaceLadder'
+
+test 'whether two interfaces extend one is asked once of each interface'
+	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+	var ms = ast.lendProject(p)
+	let base = ast.allocType(ms.types, module: diag.stdlibID, e: ast.TypeEntry.make(ast.TypeKind.interfaceTy, name: "Base"))
+	let other = ast.allocType(ms.types, module: diag.stdlibID, e: ast.TypeEntry.make(ast.TypeKind.interfaceTy, name: "Other"))
+	let first = interfaceLadder(ms, name: "First", levels: 40, below: base)
+	let second = interfaceLadder(ms, name: "Second", levels: 40, below: base)
+	let apart = interfaceLadder(ms, name: "Apart", levels: 40, below: other)
+	if not sharesInterface(ms.types, reads: p.types, a: first, b: second) then panic("walked: two ladders over one interface share none")
+	if sharesInterface(ms.types, reads: p.types, a: first, b: apart) then panic("walked: two ladders over two interfaces share one")
+	ast.giveBack(p, ms: ms)
+end 'whether two interfaces extend one is asked once of each interface'

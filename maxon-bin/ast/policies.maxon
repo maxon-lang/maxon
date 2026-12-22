@@ -51,9 +51,10 @@ export function policyMessage(p Project, mutates tt TypeSlot, reads TypeTable, t
 	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
 	let params = cloneTypeArgs(typeEntry(tt, reads: reads, t: origin).typeParams)
 	let args = typeArgsOf(tt, reads: reads, t: t)
+	var walked = BindingsWalked.new()
 	for i in 0 upto typeEntry(tt, reads: reads, t: origin).conforms.count() 'conforms'
 		let c = typeEntry(tt, reads: reads, t: origin).conformAt(i)
-		let bound = interfaceMessage(p, tt: tt, reads: reads, iface: c, bindings: typeArgsOf(tt, reads: reads, t: c))
+		let bound = interfaceMessage(p, tt: tt, reads: reads, iface: c, bindings: typeArgsOf(tt, reads: reads, t: c), walked: walked)
 		if bound != noType then return substituteType(tt, reads: reads, t: bound, params: params, args: args)
 	end 'conforms'
 	return noType
@@ -78,16 +79,17 @@ end 'policyHookKey'
 
 // interfaceMessage is what the interface iface, at the bindings of its associated types, binds OverloadPolicy's Message to:
 // its own where it is OverloadPolicy, or that of an interface it extends.
-function interfaceMessage(p Project, mutates tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList) returns TypeID
+function interfaceMessage(p Project, mutates tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList, mutates walked BindingsWalked) returns TypeID
 	if isLibraryServiceType(p, tt: tt, reads: reads, t: iface, name: overloadPolicyName) 'policy'
 		if bindings.count() == 0 then return noType
 		return bindings.get(0)
 	end 'policy'
 	let orig = typeEntry(tt, reads: reads, t: iface).effectiveOrigin()
+	if not walked.enters(orig, bindings: bindings) then return noType
 	for i in 0 upto typeEntry(tt, reads: reads, t: orig).conforms.count() 'parents'
 		let parent = typeEntry(tt, reads: reads, t: orig).conformAt(i)
 		let parentBindings = inheritedBindings(tt, reads: reads, child: orig, bindings: bindings, parent: parent)
-		let bound = interfaceMessage(p, tt: tt, reads: reads, iface: parent, bindings: parentBindings)
+		let bound = interfaceMessage(p, tt: tt, reads: reads, iface: parent, bindings: parentBindings, walked: walked)
 		if bound != noType then return bound
 	end 'parents'
 	return noType
@@ -173,19 +175,25 @@ end 'LibraryInterface'
 // names, directly or through the interfaces it extends. It reads the conformances of the declarations alone: an extension
 // gives none of them (E3994).
 export function reachesLibraryInterface(p Project, tt TypeSlot, reads TypeTable, have TypeID, want LibraryInterface) returns bool
+	var walked = TypesWalked.new()
+	return reachesLibraryWithin(p, tt: tt, reads: reads, have: have, want: want, walked: walked)
+end 'reachesLibraryInterface'
+
+function reachesLibraryWithin(p Project, tt TypeSlot, reads TypeTable, have TypeID, want LibraryInterface, mutates walked TypesWalked) returns bool
 	let orig = typeEntry(tt, reads: reads, t: have).effectiveOrigin()
 	let hit = match want 'want'
 		named(name) gives isLibraryServiceType(p, tt: tt, reads: reads, t: have, name: name)
 		anyInterface gives typeKind(tt, reads: reads, t: orig) == TypeKind.interfaceTy and inLibraryServices(p, tt: tt, reads: reads, origin: orig)
 	end 'want'
 	if hit then return true
+	if not walked.enters(orig) then return false
 	for i in 0 upto typeEntry(tt, reads: reads, t: orig).conforms.count() 'parents'
-		if reachesLibraryInterface(p, tt: tt, reads: reads, have: typeEntry(tt, reads: reads, t: orig).conformAt(i), want: want) 'hit'
+		if reachesLibraryWithin(p, tt: tt, reads: reads, have: typeEntry(tt, reads: reads, t: orig).conformAt(i), want: want, walked: walked) 'hit'
 			return true
 		end 'hit'
 	end 'parents'
 	return false
-end 'reachesLibraryInterface'
+end 'reachesLibraryWithin'
 
 // libraryRequirementNamed is the declaration of the interface that declares the requirement of the name a method of the type t
 // meets, where an interface that has the requirement reaches one of the library's service module (reachesLibraryInterface) and

@@ -1,0 +1,486 @@
+// A walk of a type's parts, or of what an interface extends, enters each type once, so it costs what a type reaches and not
+// the paths to it. The graphs here have more paths than any walk could take in a test's time.
+
+// GraphShape is how the records of a graph hold each other: a ladder, each with two fields of the next, the last with two
+// of the leaf; or a mesh, each with a field of every other, the last with one of the leaf too.
+enum GraphShape
+	ladder
+	mesh
+end 'GraphShape'
+
+let ladderLevels = 40 as Count
+
+let meshRecords = 20 as Count
+
+// RootList is the first record of a graph of each shape.
+typealias RootList = Array with TypeID
+
+// addHeld adds to the record a field of each of the types held, each a `var` one where changes says so.
+function addHeld(mutates ms ModuleState, record TypeID, held TypeIDList, changes bool)
+	for ty in held 'held'
+		let count = ms.types.openEntry(record).fields.count()
+		ms.types.openEntry(record).addField("f{count}", ty: ty, isVar: changes, exported: true)
+	end 'held'
+end 'addHeld'
+
+function graphOf(mutates ms ModuleState, shape GraphShape, leaf TypeID, changes bool) returns TypeID
+	let count = ladderLevels if shape == GraphShape.ladder else meshRecords
+	var records = TypeIDList.create(0)
+	for i in 0 upto count 'declare'
+		records.push(declared(ms, kind: TypeKind.record, name: "{shape.name}{i}"))
+	end 'declare'
+	for (i, record) in records.enumerated() 'fill'
+		let after = try i + 1 otherwise panic("walked: a graph past memory")
+		let last = after == records.count()
+		var held = TypeIDList.create(0)
+		if shape == GraphShape.ladder 'rungs'
+			var next = leaf
+			if not last then next = try records.get(after) otherwise panic("walked: a ladder with no next rung")
+			held.push(next)
+			held.push(next)
+		end 'rungs' else 'others'
+			for (j, other) in records.enumerated() 'other'
+				if j != i then held.push(other)
+			end 'other'
+			if last then held.push(leaf)
+		end 'others'
+		addHeld(ms, record: record, held: held, changes: changes)
+	end 'fill'
+	return try records.first() otherwise panic("walked: a graph of no records")
+end 'graphOf'
+
+function graphsOf(mutates ms ModuleState, leaf TypeID, changes bool) returns RootList
+	var roots = RootList.create(0)
+	for shape in GraphShape.allCases 'shapes'
+		roots.push(graphOf(ms, shape: shape, leaf: leaf, changes: changes))
+	end 'shapes'
+	return roots
+end 'graphsOf'
+
+function expectAnswer(got bool, want bool, what String)
+	if got != want then panic("{what} is {got}, not {want}")
+end 'expectAnswer'
+
+test 'a capability is asked once of each type that others hold, and a part that lacks it is found'
+	var p = moduleProject("walked")
+	var ms = lendProject(p)
+	let copyable = p.builtins.copyableTy
+	let lone = declared(ms, kind: TypeKind.record, name: "Lone")
+	ms.types.openEntry(lone).isNoncopyable = true
+	for (leaf, copies) in [(p.builtins.countTy, true), (lone, false)] 'leaves'
+		for root in graphsOf(ms, leaf: leaf, changes: true) 'graphs'
+			expectAnswer(isCopyable(ms.types, reads: p.types, copyable: copyable, t: root), want: copies, what: "isCopyable")
+		end 'graphs'
+	end 'leaves'
+	giveBack(p, ms: ms)
+end 'a capability is asked once of each type that others hold, and a part that lacks it is found'
+
+// Question is one thing a walk of a type's parts answers.
+enum Question
+	borrow
+	reply
+	owner
+	view
+	release
+	witness
+	bound
+	sent
+	shared
+	toService
+	lendable
+	changes
+end 'Question'
+
+function answer(mutates ms ModuleState, p Project, q Question, t TypeID) returns bool
+	return match q 'q'
+		borrow gives holdsBorrow(ms.types, reads: p.types, t: t)
+		reply gives holdsReply(ms.types, reads: p.types, t: t)
+		owner gives holdsOwner(ms.types, reads: p.types, t: t)
+		view gives holdsView(ms.types, reads: p.types, t: t)
+		release gives releasesOnDrop(ms.types, reads: p.types, t: t)
+		witness gives copiesThroughTable(ms.types, reads: p.types, t: t)
+		bound gives threadBound(ms.types, reads: p.types, t: t).isSome()
+		sent gives unsendable(ms.types, reads: p.types, t: t).isSome()
+		shared gives unsharable(ms.types, reads: p.types, t: t).isSome()
+		toService gives unsendableToService(ms.types, reads: p.types, t: t).isSome()
+		lendable gives ownsLendable(ms.types, reads: p.types, t: t)
+		changes gives changesInPlace(ms.types, reads: p.types, t: t)
+	end 'q'
+end 'answer'
+
+// expectOfGraphs holds the answer to q of a graph of each shape over leaf to want.
+function expectOfGraphs(mutates ms ModuleState, p Project, leaf TypeID, q Question, want bool)
+	for root in graphsOf(ms, leaf: leaf, changes: false) 'graphs'
+		let got = answer(ms, p: p, q: q, t: root)
+		if got != want then panic("{q.name} of a graph over {typeName(ms.types, reads: p.types, t: leaf)} is {got}")
+	end 'graphs'
+end 'expectOfGraphs'
+
+test 'what a type holds is found through any number of paths'
+	var p = moduleProject("walked")
+	var ms = lendProject(p)
+	let count = p.builtins.countTy
+	let counts = TypeIDList from [count]
+	let cursor = p.builtins.stringCursorTy
+	let view = instantiateType(ms.types, reads: p.types, origin: p.builtins.arrayViewOrigin, args: counts)
+	let reply = instantiateType(ms.types, reads: p.types, origin: p.builtins.replyOrigin, args: counts)
+	let state = declared(ms, kind: TypeKind.record, name: "State")
+	let owner = instantiateType(ms.types, reads: p.types, origin: p.builtins.serviceOwnerOrigin, args: oneType(state))
+	let promise = promiseOf(ms, p: p, result: count, error: count)
+	let shown = declared(ms, kind: TypeKind.interfaceTy, name: "Shown")
+	let closure = internFuncType(ms.types, reads: p.types, params: TypeIDList.create(0), shape: FuncShape.make(ConventionList.create(0), mutatesCaptures: false), result: count)
+	let pin = declared(ms, kind: TypeKind.record, name: "__ManagedPin")
+	ms.types.openEntry(pin).threadBound = true
+	for q in Question.allCases 'plain'
+		expectOfGraphs(ms, p: p, leaf: count, q: q, want: q == Question.lendable)
+	end 'plain'
+	let found = [(cursor, Question.borrow, true), (cursor, Question.lendable, false), (cursor, Question.sent, true), (cursor, Question.shared, false), (reply, Question.reply, true), (owner, Question.owner, true), (owner, Question.sent, true), (view, Question.view, true), (promise, Question.release, true), (promise, Question.sent, true), (promise, Question.shared, true), (promise, Question.changes, true), (shown, Question.witness, true), (closure, Question.sent, false), (closure, Question.toService, true), (pin, Question.bound, true)]
+	for (leaf, q, want) in found 'found'
+		expectOfGraphs(ms, p: p, leaf: leaf, q: q, want: want)
+	end 'found'
+	for root in graphsOf(ms, leaf: count, changes: true) 'variables'
+		expectAnswer(changesInPlace(ms.types, reads: p.types, t: root), want: true, what: "changesInPlace of var fields")
+	end 'variables'
+	giveBack(p, ms: ms)
+end 'what a type holds is found through any number of paths'
+
+// wideFields is how many fields of the next each record of a wide ladder holds: as many as the records a place nests make
+// more paths than a walk could take.
+let wideFields = 10 as Count
+
+// wideLadder is the first of levels records, each with wideFields fields of the next, the last of the leaf.
+function wideLadder(mutates ms ModuleState, levels Count, leaf TypeID) returns TypeID
+	var next = leaf
+	for i in 0 upto levels 'levels'
+		let record = declared(ms, kind: TypeKind.record, name: "Wide{i}")
+		var held = TypeIDList.create(0)
+		for _ in 0 upto wideFields 'fields'
+			held.push(next)
+		end 'fields'
+		addHeld(ms, record: record, held: held, changes: true)
+		next = record
+	end 'levels'
+	return next
+end 'wideLadder'
+
+test 'a record of records is held in place to the same depth, however many fields lead to each'
+	var p = moduleProject("walked")
+	var ms = lendProject(p)
+	let count = p.builtins.countTy
+	let deepest = wideLadder(ms, levels: deepestInline + 1, leaf: count)
+	let deeper = wideLadder(ms, levels: deepestInline + 2, leaf: count)
+	let text = wideLadder(ms, levels: deepestInline, leaf: p.builtins.stringTy)
+	expectAnswer(heldInPlace(ms.types, reads: p.types, t: deepest), want: true, what: "the deepest ladder held in place")
+	expectAnswer(heldInPlace(ms.types, reads: p.types, t: deeper), want: false, what: "a ladder one record deeper")
+	expectAnswer(heldInPlace(ms.types, reads: p.types, t: text), want: false, what: "a ladder over a String")
+	// A record found held in place under one holder is walked again where it is met deeper, and fails there.
+	let shared = wideLadder(ms, levels: deepestInline, leaf: count)
+	var chain = shared
+	for i in 0 upto 2 'chain'
+		let link = declared(ms, kind: TypeKind.record, name: "Link{i}")
+		addHeld(ms, record: link, held: oneType(chain), changes: true)
+		chain = link
+	end 'chain'
+	let holder = declared(ms, kind: TypeKind.record, name: "Holder")
+	addHeld(ms, record: holder, held: TypeIDList from [shared, chain], changes: true)
+	expectAnswer(heldInPlace(ms.types, reads: p.types, t: holder), want: false, what: "a record met too deep after it was met in reach")
+	giveBack(p, ms: ms)
+end 'a record of records is held in place to the same depth, however many fields lead to each'
+
+typealias DrawBound = int(1 to 1000000)
+
+// TypeDraws are the numbers that make the random graphs, the same on every run.
+type TypeDraws
+	var state as Count
+
+	static function new() returns Self
+		return Self{state: 1}
+	end 'new'
+
+	// below is a number below bound.
+	function below(mutates self, bound DrawBound) returns Count
+		let product = try state * 1103515245 otherwise panic("walked: a draw past a Count")
+		state = (try product + 12345 otherwise panic("walked: a draw past a Count")) mod 2147483648
+		return (state / 65536) mod bound
+	end 'below'
+end 'TypeDraws'
+
+let randomGraphs = 300 as Count
+
+let mostRandomRecords = 7 as DrawBound
+
+// RandomGraph is records whose fields hold each other and the leaves at random: a Count, a noncopyable record, a String and
+// a cursor.
+type RandomGraph
+	export var records as TypeIDList
+	export var lone as TypeID
+
+	static function make(mutates ms ModuleState, p Project, mutates draws TypeDraws, at Count) returns Self
+		let lone = declared(ms, kind: TypeKind.record, name: "Lone{at}")
+		ms.types.openEntry(lone).isNoncopyable = true
+		let size = try (1 + draws.below(mostRandomRecords)) as DrawBound otherwise panic("walked: a graph of no records")
+		let count = size as Count
+		var records = TypeIDList.create(0)
+		for i in 0 upto count 'declare'
+			records.push(declared(ms, kind: TypeKind.record, name: "Random{at}x{i}"))
+		end 'declare'
+		for (i, record) in records.enumerated() 'fill'
+			let after = try (i as Count) + 1 otherwise panic("walked: a graph past memory")
+			// Two fields at most, and mostly of later records, so that the walks over every path below end.
+			for f in 0 upto draws.below(3) 'fields'
+				var held = p.builtins.countTy
+				let choice = draws.below(20)
+				if choice == 0 'lone'
+					held = lone
+				end 'lone' else if choice == 1 'text'
+					held = p.builtins.stringTy
+				end 'text' else if choice == 3 or choice == 4 'cursor'
+					held = p.builtins.stringCursorTy
+				end 'cursor' else if choice == 2 'back'
+					held = try records.get(draws.below(size)) otherwise panic("walked: a draw past the records")
+				end 'back' else if choice > 6 and after < count 'later'
+					let rest = (count - after) as DrawBound
+					let later = try after + draws.below(rest) otherwise panic("walked: a record past a Count")
+					held = try records.get(later) otherwise panic("walked: a draw past the records")
+				end 'later'
+				ms.types.openEntry(record).addField("f{f}", ty: held, isVar: draws.below(8) == 0, exported: true)
+			end 'fields'
+		end 'fill'
+		return Self{records: records, lone: lone}
+	end 'make'
+end 'RandomGraph'
+
+// Reaching are the records that hold, at any depth, something a test asks of: it grows until a turn over the records adds
+// none.
+function reaching(mutates ms ModuleState, records TypeIDList, mutates found TypesWalked)
+	var grew = true
+	while grew 'turns'
+		grew = false
+		for record in records 'records'
+			for i in 0 upto ms.types.openEntry(record).fields.count() 'fields'
+				if found.has(ms.types.openEntry(record).fieldAt(i).ty) and found.enters(record) then grew = true
+			end 'fields'
+		end 'records'
+	end 'turns'
+end 'reaching'
+
+// lendingSet are the records that own storage a borrow could point into: those that hold no cursor, those with a field of a
+// managed value that is no record and no cursor, and those with a field of one of the set.
+function lendingSet(mutates ms ModuleState, p Project, records TypeIDList) returns TypesWalked
+	var borrowing = TypesWalked.new()
+	_ = borrowing.enters(p.builtins.stringCursorTy)
+	reaching(ms, records: records, found: borrowing)
+	var lending = TypesWalked.new()
+	for record in records 'own'
+		if not borrowing.has(record) then _ = lending.enters(record)
+		for i in 0 upto ms.types.openEntry(record).fields.count() 'fields'
+			let field = ms.types.openEntry(record).fieldAt(i).ty
+			if field == p.builtins.stringTy then _ = lending.enters(record)
+		end 'fields'
+	end 'own'
+	reaching(ms, records: records, found: lending)
+	return lending
+end 'lendingSet'
+
+// inPlaceRounds are the records held in place, round by round: after n rounds, those that hold at most n-1 records inside
+// one another.
+function inPlaceRounds(mutates ms ModuleState, p Project, records TypeIDList) returns TypesWalked
+	var within = TypesWalked.new()
+	for _ in 0 upto deepestInline + 1 'rounds'
+		var added = TypeIDList.create(0)
+		for record in records 'records'
+			var held = true
+			for i in 0 upto ms.types.openEntry(record).fields.count() 'fields'
+				let field = ms.types.openEntry(record).fieldAt(i).ty
+				if holdsManaged(ms.types, reads: p.types, t: field) and not within.has(field) then held = false
+			end 'fields'
+			if held then added.push(record)
+		end 'records'
+		for record in added 'added'
+			_ = within.enters(record)
+		end 'added'
+	end 'rounds'
+	return within
+end 'inPlaceRounds'
+
+test 'random graphs answer as their least sets do'
+	var draws = TypeDraws.new()
+	for at in 0 upto randomGraphs 'graphs'
+		var p = moduleProject("walked")
+		var ms = lendProject(p)
+		let graph = RandomGraph.make(ms, p: p, draws: draws, at: at)
+		var noncopying = TypesWalked.new()
+		_ = noncopying.enters(graph.lone)
+		reaching(ms, records: graph.records, found: noncopying)
+		var changing = TypesWalked.new()
+		for record in graph.records 'variables'
+			for i in 0 upto ms.types.openEntry(record).fields.count() 'fields'
+				if ms.types.openEntry(record).fieldAt(i).isVar then _ = changing.enters(record)
+			end 'fields'
+			for i in 0 upto ms.types.openEntry(record).fields.count() 'held'
+				let field = ms.types.openEntry(record).fieldAt(i).ty
+				if field == p.builtins.stringCursorTy or typeEntry(ms.types, reads: p.types, t: field).isNoncopyable then _ = changing.enters(record)
+			end 'held'
+		end 'variables'
+		let lone = graph.lone
+		ms.types.openEntry(lone).addField("n", ty: p.builtins.countTy, isVar: true, exported: true)
+		_ = changing.enters(lone)
+		reaching(ms, records: graph.records, found: changing)
+		var all = graph.records.clone()
+		all.push(lone)
+		let placed = inPlaceRounds(ms, p: p, records: all)
+		let lending = lendingSet(ms, p: p, records: all)
+		for record in graph.records 'records'
+			expectAnswer(isCopyable(ms.types, reads: p.types, copyable: p.builtins.copyableTy, t: record), want: not noncopying.has(record), what: "isCopyable in graph {at}")
+			expectAnswer(changesInPlace(ms.types, reads: p.types, t: record), want: changing.has(record), what: "changesInPlace in graph {at}")
+			expectAnswer(heldInPlace(ms.types, reads: p.types, t: record), want: placed.has(record), what: "heldInPlace in graph {at}")
+			expectAnswer(ownsLendable(ms.types, reads: p.types, t: record), want: lending.has(record), what: "ownsLendable in graph {at}")
+		end 'records'
+		giveBack(p, ms: ms)
+	end 'graphs'
+end 'random graphs answer as their least sets do'
+
+let interfaceLevels = 40 as Count
+
+// interfaceNamed is an interface of one associated type, which gives its instance over element.
+function interfaceNamed(mutates ms ModuleState, consumes name String) returns TypeID
+	let iface = declared(ms, kind: TypeKind.interfaceTy, name: name)
+	_ = parameterOf(ms, owner: iface, name: "Element")
+	return iface
+end 'interfaceNamed'
+
+// extends makes the interface child extend the interface parent at bound for parent's associated type.
+function extends(mutates ms ModuleState, p Project, child TypeID, parent TypeID, bound TypeID)
+	let written = instantiateType(ms.types, reads: p.types, origin: parent, args: oneType(bound))
+	ms.types.openEntry(child).conforms.push(written)
+end 'extends'
+
+// InterfaceLadder is the two interfaces at the top of a ladder of interfaceLevels levels of two, each extending both of the
+// level below at its own associated type, and the two at the bottom extending below.
+type InterfaceLadder
+	export var left as TypeID
+	export var right as TypeID
+
+	static function make(mutates ms ModuleState, p Project, consumes name String, below TypeID) returns Self
+		var lows = oneType(below)
+		var left = below
+		var right = below
+		for i in 0 upto interfaceLevels 'levels'
+			left = interfaceNamed(ms, name: "{name}Left{i}")
+			right = interfaceNamed(ms, name: "{name}Right{i}")
+			for child in [left, right] 'children'
+				let element = ms.types.openEntry(child).typeParamAt(0)
+				for parent in lows 'parents'
+					extends(ms, p: p, child: child, parent: parent, bound: element)
+				end 'parents'
+			end 'children'
+			lows = TypeIDList from [left, right]
+		end 'levels'
+		return Self{left: left, right: right}
+	end 'make'
+end 'InterfaceLadder'
+
+function instanceAt(mutates ms ModuleState, p Project, origin TypeID, element TypeID) returns TypeID
+	return instantiateType(ms.types, reads: p.types, origin: origin, args: oneType(element))
+end 'instanceAt'
+
+test 'what an interface extends is asked once of each interface it extends'
+	var p = moduleProject("walked")
+	var ms = lendProject(p)
+	let count = p.builtins.countTy
+	let byte = p.builtins.byteTy
+	let base = interfaceNamed(ms, name: "Base")
+	let other = interfaceNamed(ms, name: "Other")
+	let ladder = InterfaceLadder.make(ms, p: p, name: "Plain", below: base)
+	let top = instanceAt(ms, p: p, origin: ladder.left, element: count)
+	expectAnswer(reachesInterface(ms.types, reads: p.types, have: top, want: base), want: true, what: "reachesInterface of the bottom")
+	expectAnswer(reachesInterface(ms.types, reads: p.types, have: top, want: other), want: false, what: "reachesInterface of another")
+	let atCount = instanceAt(ms, p: p, origin: base, element: count)
+	let atByte = instanceAt(ms, p: p, origin: base, element: byte)
+	let another = instanceAt(ms, p: p, origin: other, element: count)
+	expectAnswer(extendsInterface(ms.types, reads: p.types, have: top, want: atCount), want: true, what: "extendsInterface of the bottom")
+	expectAnswer(extendsInterface(ms.types, reads: p.types, have: top, want: atByte), want: false, what: "extendsInterface at another binding")
+	expectAnswer(extendsInterface(ms.types, reads: p.types, have: top, want: another), want: false, what: "extendsInterface of another")
+	expectAnswer(namesHashable(ms.types, reads: p.types, iface: top), want: false, what: "namesHashable")
+	let hashable = interfaceNamed(ms, name: hashableName)
+	let hashed = InterfaceLadder.make(ms, p: p, name: "Hashed", below: hashable)
+	expectAnswer(namesHashable(ms.types, reads: p.types, iface: hashed.left), want: true, what: "namesHashable through a ladder")
+	expectAnswer(reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: top, want: LibraryInterface.anyInterface), want: false, what: "reachesLibraryInterface")
+	let policy = declared(ms, kind: TypeKind.record, name: "Policy")
+	ms.types.openEntry(policy).conforms.push(top)
+	expectAnswer(policyMessage(p, tt: ms.types, reads: p.types, t: policy) == noType, want: true, what: "a type of no policy")
+	let links = interfaceLinks(ms.types, reads: p.types, iface: top, bindings: oneType(count))
+	// The top, two interfaces of each level below it, and the bottom.
+	if links.count() != interfaceLevels * 2 then panic("{links.count()} links")
+	giveBack(p, ms: ms)
+end 'what an interface extends is asked once of each interface it extends'
+
+test 'two ladders that bind the interface under them otherwise are found to'
+	var p = moduleProject("walked")
+	var ms = lendProject(p)
+	let count = p.builtins.countTy
+	let byte = p.builtins.byteTy
+	let base = interfaceNamed(ms, name: "Base")
+	let counted = interfaceNamed(ms, name: "Counted")
+	let bytes = interfaceNamed(ms, name: "Bytes")
+	extends(ms, p: p, child: counted, parent: base, bound: count)
+	extends(ms, p: p, child: bytes, parent: base, bound: byte)
+	let first = InterfaceLadder.make(ms, p: p, name: "First", below: counted)
+	let second = InterfaceLadder.make(ms, p: p, name: "Second", below: bytes)
+	let third = InterfaceLadder.make(ms, p: p, name: "Third", below: counted)
+	let have = instanceAt(ms, p: p, origin: first.left, element: count)
+	let alike = instanceAt(ms, p: p, origin: third.left, element: count)
+	let differing = instanceAt(ms, p: p, origin: second.left, element: count)
+	expectAnswer(reachConflict(ms.types, reads: p.types, have: oneType(have), adding: alike).isSome(), want: false, what: "a conflict of ladders that bind alike")
+	let found = reachConflict(ms.types, reads: p.types, have: oneType(have), adding: differing)
+	if not found.isSome() then panic("two bindings of one interface and no conflict")
+	let conflict = found.unwrap()
+	if conflict.origin != base or conflict.first != instanceAt(ms, p: p, origin: base, element: count) or conflict.second != instanceAt(ms, p: p, origin: base, element: byte) then panic("a conflict of another interface or other bindings")
+	if conflict.firstRoot != have or conflict.secondRoot != differing then panic("a conflict through other roots")
+	giveBack(p, ms: ms)
+end 'two ladders that bind the interface under them otherwise are found to'
+
+function promiseOf(mutates ms ModuleState, p Project, result TypeID, error TypeID) returns TypeID
+	let outcomes = TypeIDList from [result, error]
+	return instantiateType(ms.types, reads: p.types, origin: p.builtins.promiseOrigin, args: outcomes)
+end 'promiseOf'
+
+// nestingOf is the instance at leaf of a union `leaf(item T)` or `node(next Promise with (Nest with (Array with T)))`,
+// marked as the check marks one that nests without end by promises.
+function nestingOf(mutates ms ModuleState, p Project, leaf TypeID) returns TypeID
+	let (nest, param) = genericUnion(ms, name: "Nest")
+	let array = arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: param)
+	let bigger = instantiateType(ms.types, reads: p.types, origin: nest, args: oneType(array))
+	let promise = promiseOf(ms, p: p, result: bigger, error: p.builtins.voidTy)
+	addCaseOf(ms, owner: nest, payloads: oneType(param))
+	addCaseOf(ms, owner: nest, payloads: oneType(promise))
+	ms.types.openEntry(nest).nestsByPromise = true
+	ms.types.openEntry(nest).nestingGives.push(param)
+	return instantiateType(ms.types, reads: p.types, origin: nest, args: oneType(leaf))
+end 'nestingOf'
+
+test 'every walk of a type that nests without end by promises ends'
+	var p = moduleProject("walked")
+	var ms = lendProject(p)
+	let count = p.builtins.countTy
+	let counts = TypeIDList from [count]
+	let plain = nestingOf(ms, p: p, leaf: count)
+	for q in Question.allCases 'questions'
+		let want = q == Question.release or q == Question.sent or q == Question.shared or q == Question.toService or q == Question.lendable or q == Question.changes
+		expectAnswer(answer(ms, p: p, q: q, t: plain), want: want, what: "{q.name} of a nesting type")
+	end 'questions'
+	expectAnswer(holdsNesting(ms.types, reads: p.types, t: plain), want: true, what: "holdsNesting")
+	expectAnswer(holdsPromise(ms.types, reads: p.types, t: plain), want: true, what: "holdsPromise")
+	expectAnswer(isCopyable(ms.types, reads: p.types, copyable: p.builtins.copyableTy, t: plain), want: false, what: "isCopyable of a nesting type")
+	expectAnswer(heldInPlace(ms.types, reads: p.types, t: plain), want: false, what: "heldInPlace of a nesting type")
+	let reply = instantiateType(ms.types, reads: p.types, origin: p.builtins.replyOrigin, args: counts)
+	let pin = declared(ms, kind: TypeKind.record, name: "__ManagedPin")
+	ms.types.openEntry(pin).threadBound = true
+	let replies = nestingOf(ms, p: p, leaf: reply)
+	let pinned = nestingOf(ms, p: p, leaf: pin)
+	let borrows = nestingOf(ms, p: p, leaf: p.builtins.stringCursorTy)
+	expectAnswer(holdsReply(ms.types, reads: p.types, t: replies), want: true, what: "holdsReply of a nesting type")
+	expectAnswer(threadBound(ms.types, reads: p.types, t: pinned).isSome(), want: true, what: "threadBound of a nesting type")
+	expectAnswer(holdsBorrow(ms.types, reads: p.types, t: borrows), want: true, what: "holdsBorrow of a nesting type")
+	giveBack(p, ms: ms)
+end 'every walk of a type that nests without end by promises ends'

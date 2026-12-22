@@ -148,7 +148,22 @@ error E3213: this drops 'later', which was never awaited, cancelled, stored or r
 Where the promise's result or error cannot be dropped, as a value with a destructor cannot, the message names the await
 alone, since the cancel is refused.
 
-A closure that captures a promise is **E3141**: the coroutine belongs to the green thread that started it.
+A closure does not own a promise: one that captures a promise, or a local that holds one at any depth, is **E3141**, and so is
+one in generic code, at each instance whose type argument makes what it captures hold one. A coroutine belongs to the green
+thread that started it, and a closure may be stored or sent anywhere while its type says nothing of what it owns. Copy the
+fields the closure reads into locals before it, or pass the value to its call as an argument. A closure that only borrows the
+value, as it does a parameter of the function it is written in, may read it:
+
+```maxon error
+type Job
+	export var result as Promise with Count
+	export var name as String
+end 'Job'
+
+function namer(consumes job Job) returns function() returns String
+	return function() gives job.name.clone() // E3141: the closure would own job, and job.result with it
+end 'namer'
+```
 
 **A promise whose call lent anything is tied** to what it borrows. It is bound by the declaration of a local, and it
 is awaited or cancelled there, on every way out of the function, an early `return`, a `throw` and a propagating `try`
@@ -210,8 +225,10 @@ holds a promise is not put in an interface value (**E3919**) and never crosses t
 ## Cancellation and Dropped Promises
 
 `promise.cancel()` consumes a promise as `await` does, and waits for the coroutine if it has started. Dropping a
-promise held in a container or a field cancels it the same way; a container cancels all of its promises before it
-waits for any, so none that has not started starts.
+promise held in a container or a field cancels it the same way. Dropping a value cancels every promise it holds, at any
+depth, before it waits for any, so no coroutine that has not started starts: the promises of a record in a record, of a
+union's payload and of the elements of a collection. The drop ends once every one of those coroutines has ended, and what each gave is dropped. Promises that such a result
+holds are cancelled once that result is dropped, after its coroutine has ended.
 
 A cancel takes nothing from the coroutine, so it is only for a promise whose result and error can be dropped. Where one has
 a destructor, holds a value that has one, or is the owner of a service, the cancel is **E3017**, since `cancel()` bounds
@@ -299,7 +316,10 @@ Output: `35`. The checker proves the body safe from the borrow rules, with no ru
   to write each iteration's result into its element and combine them after the loop). It does not name the array
   whose elements it lends.
 - What it reads from around it must be able to cross between threads: a promise or an OS handle is **E3963**, and so
-  is an array of them walked by the loop.
+  is an array of them walked by the loop. The error of a failure that leaves the body crosses back where a handler
+  that names it or the function's caller takes it, so one whose type may hold either is **E3963** too: handle it in the
+  body. Under a `try` block whose handler names no error, or in a test, each iteration drops its own error, which may hold
+  a promise. Generic code is checked at each instance.
 - `continue` of the loop ends one iteration; `break`, a jump to a loop around it, and `return` are **E3961**. To stop
   the loop, throw: a body that throws makes the loop throw the error of the lowest index that failed. Every iteration
   below that index runs, and one past it may run too. The processors take the indices in chunks of consecutive ones: a

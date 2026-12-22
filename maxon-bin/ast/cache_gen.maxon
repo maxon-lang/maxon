@@ -590,6 +590,24 @@ function loadArrayOfNodeID(mutates r table.CacheReader) returns Array with NodeI
 	return a
 end 'loadArrayOfNodeID'
 
+function storeArrayOfParallelCrossing(mutates w table.CacheWriter, v Array with ParallelCrossing)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeParallelCrossing(w, v: item)
+	end 'items'
+end 'storeArrayOfParallelCrossing'
+
+function loadArrayOfParallelCrossing(mutates r table.CacheReader) returns Array with ParallelCrossing
+	let n = r.items()
+	var a as Array with ParallelCrossing
+	a = Array.create(0)
+	a.reserve(n)
+	for _ in 0 upto n 'items'
+		a.push(ParallelCrossing.cacheLoad(r))
+	end 'items'
+	return a
+end 'loadArrayOfParallelCrossing'
+
 function storeArrayOfParamBound(mutates w table.CacheWriter, v Array with ParamBound)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -1931,6 +1949,7 @@ function storeKeptTyping(mutates w table.CacheWriter, v Typing, keep KeptParts)
 	storeKeptTypingCastLiterals(w, v: v.castLiterals, keep: keep)
 	storeKeptTypingBoxes(w, v: v.boxes, keep: keep)
 	storeKeptTypingStaticInstances(w, v: v.staticInstances, keep: keep)
+	storeKeptTypingParallelCrossings(w, v: v.parallelCrossings, keep: keep)
 	storeKeptTypingOwnerHandles(w, v: v.ownerHandles, keep: keep)
 	storeKeptTypingRawReads(w, v: v.rawReads, keep: keep)
 	storeKeptTypingMergedStops(w, v: v.mergedStops, keep: keep)
@@ -1974,6 +1993,7 @@ extension Typing
 		let theCastLiterals = loadKeptTypingCastLiterals(r)
 		let theBoxes = loadKeptTypingBoxes(r)
 		let theStaticInstances = loadKeptTypingStaticInstances(r)
+		let theParallelCrossings = loadKeptTypingParallelCrossings(r)
 		let theOwnerHandles = loadKeptTypingOwnerHandles(r)
 		let theRawReads = loadKeptTypingRawReads(r)
 		let theMergedStops = loadKeptTypingMergedStops(r)
@@ -1988,7 +2008,7 @@ extension Typing
 		let theUnsoundValues = NodeBoolMap.new()
 		let theRefusedTypes = TypeFlagMap.new()
 		let theDeclared = r.flag()
-		return Typing{module: theModule, types: theTypes, arith: theArith, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, asyncOwned: theAsyncOwned, asyncWide: theAsyncWide, lentTries: theLentTries, fallbackHolds: theFallbackHolds, keptValues: theKeptValues, rebrands: theRebrands, castLiterals: theCastLiterals, boxes: theBoxes, staticInstances: theStaticInstances, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, partyCauses: thePartyCauses, counts: theCounts, operands: theOperands, discards: theDiscards, flowNotes: theFlowNotes, unsoundBodies: theUnsoundBodies, unsoundValues: theUnsoundValues, refusedTypes: theRefusedTypes, declared: theDeclared}
+		return Typing{module: theModule, types: theTypes, arith: theArith, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, asyncOwned: theAsyncOwned, asyncWide: theAsyncWide, lentTries: theLentTries, fallbackHolds: theFallbackHolds, keptValues: theKeptValues, rebrands: theRebrands, castLiterals: theCastLiterals, boxes: theBoxes, staticInstances: theStaticInstances, parallelCrossings: theParallelCrossings, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, partyCauses: thePartyCauses, counts: theCounts, operands: theOperands, discards: theDiscards, flowNotes: theFlowNotes, unsoundBodies: theUnsoundBodies, unsoundValues: theUnsoundValues, refusedTypes: theRefusedTypes, declared: theDeclared}
 	end 'cacheLoadKept'
 end 'Typing'
 
@@ -2730,6 +2750,32 @@ function loadKeptTypingStaticInstances(mutates r table.CacheReader) returns tabl
 	return m
 end 'loadKeptTypingStaticInstances'
 
+function storeKeptTypingParallelCrossings(mutates w table.CacheWriter, v table.IntMap with (Array with ParallelCrossing), keep KeptParts)
+	var kept = 0 as Count
+	let order = v.inKeyOrder()
+	for i in order 'count'
+		if keep.keeps(KeptBy.node, at: v.keyAt(i)) then kept = try kept + 1 otherwise panic("cache: more kept entries than memory")
+	end 'count'
+	w.word64(kept as Word64)
+	for i in order 'entries'
+		if keep.keeps(KeptBy.node, at: v.keyAt(i)) 'kept'
+			w.word64(v.keyAt(i) as Word64)
+			storeArrayOfParallelCrossing(w, v: v.valueAt(i))
+		end 'kept'
+	end 'entries'
+end 'storeKeptTypingParallelCrossings'
+
+function loadKeptTypingParallelCrossings(mutates r table.CacheReader) returns table.IntMap with (Array with ParallelCrossing)
+	let n = r.items()
+	var m as table.IntMap with (Array with ParallelCrossing)
+	m = table.IntMap.sized(n)
+	for _ in 0 upto n 'entries'
+		let key = r.word64() as Count
+		m.insert(key, value: loadArrayOfParallelCrossing(r))
+	end 'entries'
+	return m
+end 'loadKeptTypingParallelCrossings'
+
 function storeKeptTypingOwnerHandles(mutates w table.CacheWriter, v table.IntMap with TypeID, keep KeptParts)
 	var kept = 0 as Count
 	let order = v.inKeyOrder()
@@ -3045,6 +3091,45 @@ extension NameInfo
 		return NameInfo{kind: theKind, local: theLocal, hasDecl: theHasDecl, decl: theDecl, fieldName: theFieldName, fieldIndex: theFieldIndex, func: theFunc, refit: theRefit}
 	end 'cacheLoad'
 end 'NameInfo'
+
+function storeParallelCrossing(mutates w table.CacheWriter, v ParallelCrossing)
+	storeParallelPart(w, v: v.part)
+	w.word32(v.at as Word64)
+	w.word64(v.ty as Word64)
+end 'storeParallelCrossing'
+
+extension ParallelCrossing
+	static function cacheLoad(mutates r table.CacheReader) returns ParallelCrossing
+		let thePart = loadParallelPart(r)
+		let theAt = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
+		let theTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return ParallelCrossing{part: thePart, at: theAt, ty: theTy}
+	end 'cacheLoad'
+end 'ParallelCrossing'
+
+function storeParallelPart(mutates w table.CacheWriter, v ParallelPart)
+	match v 'v'
+		read(p0) then storeParallelPartRead(w, p0: p0)
+		element then w.word8(1 as Word64)
+		error then w.word8(2 as Word64)
+	end 'v'
+end 'storeParallelPart'
+
+function storeParallelPartRead(mutates w table.CacheWriter, p0 String)
+	w.word8(0 as Word64)
+	w.text(p0)
+end 'storeParallelPartRead'
+
+function loadParallelPart(mutates r table.CacheReader) returns ParallelPart
+	let tag = r.word8()
+	if tag == 0 'read'
+		let theName = r.text()
+		return ParallelPart.read(theName)
+	end 'read'
+	if tag == 1 then return ParallelPart.element
+	if tag == 2 then return ParallelPart.error
+	panic("cache: a stored ParallelPart has no case {tag}")
+end 'loadParallelPart'
 
 function storeParamBound(mutates w table.CacheWriter, v ParamBound)
 	w.word64(v.paramTy as Word64)

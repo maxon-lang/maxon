@@ -264,7 +264,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfField, lead: "'{text}' is part of a frozen value, which keeps its contents and shares them with its other owners, so it cannot be moved out of it into {dest.text()}", e: e, t: t, ifCopyable: "use '{text}.clone()'", fallback: "")
 		return out
 	end 'frozen'
-	if isBorrowed(o.c.typing.localAt(path.root as Count)) and holdsPromise(p, ms: ms, t: t) 'borrowedPromise'
+	if isBorrowed(o.c.typing.localAt(path.root as Count)) and ast.holdsPromise(ms.types, reads: p.types, t: t) 'borrowedPromise'
 		let root = o.c.typing.localAt(path.root as Count).clone()
 		var fix = diag.Fix.none()
 		if root.isParam and not root.isSelf and root.conv == ast.Convention.convLet and path.steps.count() == 0 'whole'
@@ -1844,7 +1844,7 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		let conv = info.captures.get(i).conv
 		let bound = refusesThreadBoundCapture(o, p: p, ms: ms, ref: ref, name: info.captures.get(i).name)
 		if conv == ast.Convention.convConsumes 'moved'
-			// A promise the closure may not capture is refused once: it is taken as an await takes it, which ends what it
+			// What the closure may not own is refused once: it is taken as an await takes it, which ends what it
 			// borrows, so neither its tie (E3212) nor its drop (E3213) is refused again.
 			var dest = OwnDest.of(OwnDestKind.destClosure)
 			if not requireNoPromiseCaptured(o, p: p, ms: ms, ref: ref, name: info.captures.get(i).name) 'refused'
@@ -1852,7 +1852,7 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 			end 'refused'
 			out = consume(o, p: p, ms: ms, e: ref, dest: dest, s: out)
 			let t = ownType(o, node: ref)
-			if not bound and ast.isManagedType(ms.types, reads: p.types, t: t) and not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) 'owned'
+			if not bound and ast.isManagedType(ms.types, reads: p.types, t: t) and not ast.dropSettles(ms.types, reads: p.types, t: t) 'owned'
 				failUndroppable(o, p: p, ms: ms, e: ref, what: "a closure drops what it owns, '{info.captures.get(i).name}' among it", advice: "end it before the closure, or pass it to the closure's call as an argument")
 			end 'owned'
 		end 'moved' else if conv == ast.Convention.convMutates 'changed'

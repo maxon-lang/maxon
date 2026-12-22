@@ -1,0 +1,86 @@
+//> 3 4 1
+// The part of a box that leads back to the box's type is dropped last, wherever it is declared, so that the drop loops on
+// it: by a record's drop routine, by a record made slots, which has no box to give back, and by a union's routine, whose
+// box is given back before the part is dropped.
+typealias Small = int(0 to 100)
+
+type Named uses T
+	export var first as String
+	export var next as T
+	export var second as String
+	export var mark as Small
+
+	static function make(consumes first String, consumes next T, consumes second String, mark Small) returns Self
+		return Self{first: first, next: next, second: second, mark: mark}
+	end 'make'
+end 'Named'
+
+union Rest uses T
+	done
+	more(node Named with (Rest with Small), count T)
+end 'Rest'
+
+typealias SmallRest = Rest with Small
+
+typealias SmallNamed = Named with SmallRest
+
+typealias Nameds = Array with SmallNamed
+
+union Trail uses T
+	done
+	step(rest Trail with Small, label String, count T)
+end 'Trail'
+
+typealias SmallTrail = Trail with Small
+
+typealias Trails = Array with SmallTrail
+
+function tail() returns SmallNamed
+	return SmallNamed.make("tail-first-{1}-held-on-the-heap", next: SmallRest.done, second: "tail-second-{2}-held-on-the-heap", mark: 1)
+end 'tail'
+
+function boxed() returns Small
+	let head = SmallNamed.make("boxed-first-{3}-held-on-the-heap", next: SmallRest.more(tail(), count: 1), second: "boxed-second-{4}-held-on-the-heap", mark: 3)
+	var kept = Nameds.create(0)
+	kept.push(head)
+	return 3
+end 'boxed'
+
+function slots() returns Small
+	let head = SmallNamed.make("slots-first-{5}-held-on-the-heap", next: SmallRest.more(tail(), count: 1), second: "slots-second-{6}-held-on-the-heap", mark: 4)
+	return head.mark
+end 'slots'
+
+function trail() returns Small
+	let inner = SmallTrail.step(SmallTrail.done, label: "inner-label-{7}-held-on-the-heap", count: 1)
+	var kept = Trails.create(0)
+	kept.push(SmallTrail.step(inner, label: "outer-label-{8}-held-on-the-heap", count: 2))
+	return 1
+end 'trail'
+
+function main() returns ExitCode
+	print("{boxed()} {slots()} {trail()}\n")
+	return 0
+end 'main'
+
+// expect-free: String "boxed-first-3-held-on-the-heap"
+// expect-free: String "boxed-second-4-held-on-the-heap"
+// expect-free: Named with (Rest with Small)
+// expect-free: Rest with Small
+// expect-free: String "tail-first-1-held-on-the-heap"
+// expect-free: String "tail-second-2-held-on-the-heap"
+// expect-free: Named with (Rest with Small)
+// expect-free: array buffer
+// expect-free: array
+// expect-free: String "slots-first-5-held-on-the-heap"
+// expect-free: String "slots-second-6-held-on-the-heap"
+// expect-free: Rest with Small
+// expect-free: String "tail-first-1-held-on-the-heap"
+// expect-free: String "tail-second-2-held-on-the-heap"
+// expect-free: Named with (Rest with Small)
+// expect-free: String "outer-label-8-held-on-the-heap"
+// expect-free: Trail with Small
+// expect-free: String "inner-label-7-held-on-the-heap"
+// expect-free: Trail with Small
+// expect-free: array buffer
+// expect-free: array

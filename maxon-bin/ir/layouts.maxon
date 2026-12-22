@@ -14,8 +14,41 @@
 // inPlaceWords is how many words a value held in place takes: its fields', and one for a record of none, as its box.
 function inPlaceWords(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Count
 	if ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.builtinView then return viewWords
-	return boxBytes(recordWords(tt, reads: reads, owner: t), tagged: false) / wordBytes
+	var counted = CountedWords.new()
+	return recordInPlaceWords(tt, reads: reads, record: t, counted: counted)
 end 'inPlaceWords'
+
+// CountedWords are the words of the records held in place that one count has met: each is counted once, however many
+// fields lead to it.
+typealias CountedWords = table.IntMap with Count
+
+// recordInPlaceWords is inPlaceWords of a record.
+function recordInPlaceWords(tt ast.TypeSlot, reads ast.TypeTable, record ast.TypeID, mutates counted CountedWords) returns Count
+	var slot as Count
+	if counted.find(record as Count, slot: slot) then return counted.valueAt(slot)
+	var words = 0 as Count
+	for i in 0 upto fieldsOf(tt, reads: reads, owner: record) 'each'
+		let taken = match consumes inlinedRecord(tt, reads: reads, owner: record, index: i) 'inlined'
+			some(inner) gives recordInPlaceWords(tt, reads: reads, record: inner, counted: counted)
+			none gives fieldWords(tt, reads: reads, owner: record, index: i)
+		end 'inlined'
+		words = try words + taken otherwise panic("ir: a box past memory")
+	end 'each'
+	let boxed = boxBytes(words, tagged: false) / wordBytes
+	counted.insert(record as Count, value: boxed)
+	return boxed
+end 'recordInPlaceWords'
+
+// inlinedRecord is the record that the field at index of the record owner keeps among the owner's own words: one held in
+// place, which a record of any kind other than a tuple keeps that way. The field's bound type decides it, so a field
+// declared as an instance over the owner's type parameters (Pair with T) is a box in every instance, as the layout of such a
+// field cannot depend on what each instance binds.
+function inlinedRecord(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, index Count) returns Option with ast.TypeID
+	if ast.isTupleType(tt, reads: reads, t: owner) then return Option.none
+	let field = boundFieldType(tt, reads: reads, owner: owner, index: index)
+	if ast.typeKind(tt, reads: reads, t: field) != ast.TypeKind.record or not ast.heldInPlace(tt, reads: reads, t: field) then return Option.none
+	return Option.some(field)
+end 'inlinedRecord'
 
 // A view of an array (ast.TypeKind.builtinView) is held in place as viewWords words: the array it borrows, lent, the index
 // of its first element in the array, and its count.
@@ -99,19 +132,15 @@ function addressOrForm(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) retur
 end 'addressOrForm'
 
 // fieldHolding is how the record owner keeps its field at index, of the type t: among the record's own words where the
-// field is a record held in place, which a record of any kind other than a tuple keeps that way, and otherwise in its form.
-// The field's bound type decides it, so a field declared as an instance over the owner's type parameters (Pair with T) is a
-// box in every instance, as the layout of such a field cannot depend on what each instance binds.
+// field is one it keeps that way (inlinedRecord), and otherwise in its form.
 function fieldHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, owner ast.TypeID, index Count) returns Holding
 	// A view of an array keeps its words among the record's or the tuple's own, which then borrows what the view does, as a
 	// box of its words would be a box that the record's drop routine, which drops nothing of a view, never frees.
 	if ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.builtinView then return Holding.heldInline(viewWords)
-	if ast.isTupleType(tt, reads: reads, t: owner) then return formHolding(tt, reads: reads, t: t)
-	let field = boundFieldType(tt, reads: reads, owner: owner, index: index)
-	if ast.typeKind(tt, reads: reads, t: field) == ast.TypeKind.record and ast.heldInPlace(tt, reads: reads, t: field) 'inline'
-		return Holding.heldInline(inPlaceWords(tt, reads: reads, t: field))
-	end 'inline'
-	return memberHolding(tt, reads: reads, t: t, owner: owner, declared: declaredFieldType(tt, reads: reads, owner: owner, index: index))
+	return match consumes inlinedRecord(tt, reads: reads, owner: owner, index: index) 'inlined'
+		some(field) gives Holding.heldInline(inPlaceWords(tt, reads: reads, t: field))
+		none gives formHolding(tt, reads: reads, t: t) if ast.isTupleType(tt, reads: reads, t: owner) else memberHolding(tt, reads: reads, t: t, owner: owner, declared: declaredFieldType(tt, reads: reads, owner: owner, index: index))
+	end 'inlined'
 end 'fieldHolding'
 
 // memberHolding is how a member of the record or the union owner, declared as declared, keeps its value of the type t: in its
@@ -342,15 +371,6 @@ function declaredFieldType(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeI
 	return ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: owner)).fieldAt(index).ty
 end 'declaredFieldType'
 
-// recordWords is how many words the fields of the record owner take.
-function recordWords(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns Count
-	var words = 0 as Count
-	for i in 0 upto fieldsOf(tt, reads: reads, owner: owner) 'each'
-		words = try words + fieldWords(tt, reads: reads, owner: owner, index: i) otherwise panic("ir: a box past memory")
-	end 'each'
-	return words
-end 'recordWords'
-
 // recordWordsBefore is how many words the fields of the record owner before index take, past the last field those of them
 // all.
 function recordWordsBefore(mutates tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, index Count) returns Count
@@ -412,14 +432,16 @@ function caseWordsEach(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) r
 end 'caseWordsEach'
 
 // recordDrops is whether the drop of a box of the type t is what the backend's drop routine of a record does and nothing
-// more: the drop of each field that holds something to drop, then the box given back, with no destructor to run and no
-// promise to cancel first. It adds to offsets and types where each such field sits and its type.
+// more: the drop of each field that holds something to drop, then the box given back, with no destructor to run. It adds to
+// offsets and types where each such field sits and its type, in the order the routine drops them (ast.partOrder).
 export function recordDrops(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, t ast.TypeID, mutates offsets Array with Count, mutates types ast.TypeIDList) returns bool
 	if ast.typeKind(tt, reads: reads, t: t) != ast.TypeKind.record then return false
 	if ast.hasDestructor(tt, reads: reads, t: t) then return false
 	if ast.hasNativeDrop(tt, reads: reads, t: t) then return false
 	let origin = ast.originOf(tt, reads: reads, t: t)
 	let generic = ast.typeEntry(tt, reads: reads, t: origin).typeParams.count() > 0
+	var partOffsets = ast.PartPlaces.create(0)
+	var partTypes = ast.TypeIDList.create(0)
 	var words = 0 as Count
 	for i in 0 upto fieldsOf(tt, reads: reads, owner: t) 'fields'
 		let declared = ast.typeEntry(tt, reads: reads, t: origin).fieldAt(i).ty
@@ -429,7 +451,6 @@ export function recordDrops(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins
 			return false
 		end 'instance'
 		let fieldTy = ast.boundType(tt, reads: reads, owner: t, declared: declared)
-		if ast.hasTypeKind(tt, reads: reads, t: fieldTy, kind: ast.TypeKind.builtinPromise) then return false
 		let held = holding(tt, reads: reads, b: b, t: fieldTy, holder: Holder.inField(t, index: i))
 		let managed = match held 'holding'
 			heldInline(_) gives false
@@ -441,11 +462,23 @@ export function recordDrops(tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins
 			heldPacked gives panic("ir: a field held as the address of words elsewhere or a byte of a buffer")
 		end 'holding'
 		if managed 'managed'
-			offsets.push(fieldOffset(words, tagged: false))
-			types.push(fieldTy)
+			partOffsets.push(fieldOffset(words, tagged: false))
+			partTypes.push(fieldTy)
 		end 'managed'
 		words = try words + holdingWords(held) otherwise panic("ir: a box past memory")
 	end 'fields'
+	// One part has one order, and the walk that finds what leads back is skipped.
+	if partTypes.count() < 2 'one'
+		for i in 0 upto partTypes.count() 'only'
+			offsets.push(table.itemAt(partOffsets, at: i))
+			types.push(partTypes.get(i))
+		end 'only'
+		return true
+	end 'one'
+	for at in ast.partOrder(tt, reads: reads, holder: t, parts: partTypes, walk: ast.PartWalk.dropping).places 'ordered'
+		offsets.push(table.itemAt(partOffsets, at: at))
+		types.push(table.itemAt(partTypes, at: at))
+	end 'ordered'
 	return true
 end 'recordDrops'
 

@@ -356,7 +356,7 @@ function checkNameExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let rt = selfRecord(p, ms: ms, fn: c.fn)
 	if rt != ast.noType 'inMethod'
 		match consumes checkedReadMember(c, p: p, ms: ms, e: e, t: rt, member: name, errs: errs) 'field'
-			field(index) then return selfFieldType(c, p: p, ms: ms, e: e, rt: rt, name: name, index: index)
+			field(index) then return selfFieldType(c, p: p, ms: ms, e: e, rt: rt, name: name, index: index, errs: errs)
 			refused then return ast.noType
 			view(_) then panic("check: the record '{nameOfType(p, ms: ms, t: rt)}' has a view of built-in type")
 			nothing then break
@@ -416,10 +416,17 @@ function receiverView(c Checker, p ast.Project, ms ast.ModuleState, name String)
 	end 'read'
 end 'receiverView'
 
-// selfFieldType records that a name stands for a field of the receiver, and gives the type the field has in the receiver.
-function selfFieldType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, rt ast.TypeID, consumes name String, index Count) returns ast.TypeID
+// selfFieldType records that a name stands for a field of the receiver, and gives the type the field has in the receiver. The
+// body of a parallel loop reads the field alone from around it, so only the field must cross.
+function selfFieldType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, rt ast.TypeID, consumes name String, index Count, mutates errs diag.ErrorList) returns ast.TypeID
+	let t = ast.fieldType(ms.types, reads: p.types, owner: rt, index: index)
+	let innermost = innermostParallel(c)
+	if t != ast.noType and innermost.isSome() 'parallel'
+		let read = ast.ParallelCrossing.make(ast.ParallelPart.read(name.clone()), at: e, ty: t)
+		_ = requireParallelCrossing(c, p: p, ms: ms, loop: c.blockAt(innermost.unwrap()).node, crossing: read, errs: errs)
+	end 'parallel'
 	c.typing.names.insert(e as Count, value: ast.NameInfo.selfFieldName(name, fieldIndex: index, holder: ast.noLocal))
-	return ast.fieldType(ms.types, reads: p.types, owner: rt, index: index)
+	return t
 end 'selfFieldType'
 
 // closureSelfField types a bare name in a closure inside a method that names a field of the method's receiver, as maxon reads
@@ -1283,7 +1290,7 @@ function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if toFunction then return target
 		return ast.noType
 	end 'refused'
-	if ast.castForm(ms.types, reads: p.types, src: src, target: target).recovers() then recordFailure(c, e: p.builtins.castErrorTy, source: cast if cast != noCast else operand)
+	if ast.castForm(ms.types, reads: p.types, src: src, target: target).recovers() then recordFailure(c, p: p, ms: ms, e: p.builtins.castErrorTy, source: cast if cast != noCast else operand, errs: errs)
 	let placed = not toInt and not toFloat and not ofFamily and not toFunction and not typeHasKind(p, ms: ms, t: target, kind: ast.TypeKind.interfaceTy) and not ast.isInterfaceHandle(ms.types, reads: p.types, t: target)
 	// A rebrand of a value that has a place keeps the operand's place.
 	if placed and cast != noCast and ast.retags(ms.types, reads: p.types, a: src, b: target) then c.typing.rebrands.insert(cast as Count, value: true)
@@ -1589,7 +1596,7 @@ function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		return ast.noType
 	end 'deferred'
 	var caught = Caught.make()
-	if not propagates then beginCatching(c)
+	if not propagates then beginCatching(c, names: ast.tryBinding(ms.tree(), e: e).isSome())
 	let result = checkExpecting(c, p: p, ms: ms, e: guarded, want: want, errs: errs)
 	if not propagates then caught = endCatching(c)
 	if result == ast.noType then return ast.noType

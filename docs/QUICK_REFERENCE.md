@@ -388,7 +388,7 @@ record, `String`, array) is **moved** into the closure, so reading it afterwards
 need it); a borrow (a `let`, `mutates` or `sets` parameter, `self`, a match binding, a loop variable) is borrowed by the
 closure. A closure that holds a borrow does not escape: storing it in a field, element or payload, returning it, passing
 it to `consumes` or to a parameter that stands for a type parameter is E3925; capture an owned `clone()` instead. A
-closure does not capture a promise (E3141). A closure whose function type says `mutates captures` changes what it
+closure does not capture a promise, or a local that holds one (E3141). A closure whose function type says `mutates captures` changes what it
 captured (a counter it owns, or a `var` it borrows); every other closure reads its captures, and writing one is E3210.
 
 Closure parameters that the body does not read are written `_`: `function(_ Count) gives 42`.
@@ -1427,7 +1427,7 @@ end 'main'
 - Every wait PARKS: the waiter gives its machine back to the scheduler and whoever completes the wait readies it. A coroutine hands over at `await` points, `sleep` calls, `Scheduler.yield()` and I/O. A green thread that has held its processor for 10 ms is also preempted, and may resume on another OS thread.
 - Throwing async functions require `try await` (not plain `await`: E3057), except inside a `try` block or a `test` body. `await` of what is not a promise is E3005.
 - A coroutine is lent what it is passed instead of sharing it: a scalar is copied and a `consumes` argument moves in; a place passed to a `let` parameter is the coroutine's to read until the promise is awaited, so the caller may read it but changing it, moving it or passing it `mutates` meanwhile is E3943; a `var` handed to a `mutates` parameter is lent to be written, and any use of it before the await is E3102. A temporary at a `let` parameter is E2015.
-- Every promise held in a local is linear: awaited, cancelled (`p.cancel()`, which waits for a started coroutine and drops what it gave, so it is E3017 where the result or the error cannot be dropped: await it and end the value), returned or passed to a `consumes` parameter along every path out of its scope. Dropping it, overwriting it or an early exit before the `await` is E3213; awaiting it twice is E3142. An `async` call that was lent a place makes a TIED promise: it is bound by a local and awaited in the scope of what it borrows, and never returned, stored or passed on (E3212). A closure does not capture a promise (E3141).
+- Every promise held in a local is linear: awaited, cancelled (`p.cancel()`, which waits for a started coroutine and drops what it gave, so it is E3017 where the result or the error cannot be dropped: await it and end the value), returned or passed to a `consumes` parameter along every path out of its scope. Dropping it, overwriting it or an early exit before the `await` is E3213; awaiting it twice is E3142. An `async` call that was lent a place makes a TIED promise: it is bound by a local and awaited in the scope of what it borrows, and never returned, stored or passed on (E3212). A closure does not capture a promise, or a local that holds one (E3141).
 - A promise leaves an array only by a door that removes it (`pop`, `remove`, `swapRemove`, `drain`): an await of `get(i)` or of a `for` variable is E3901. `promises.awaitAny()` gives the index of the first finished promise.
 - `async` passes any number of arguments; a function that returns a float is refused (E2015). A type bound to its green thread (a `MachinePin`) is refused as an argument (E3217).
 
@@ -1448,7 +1448,7 @@ its owners and waits for them.
 
 ### Parallel loops
 
-`parallel` is a `for` whose iterations run at once on the processors: `parallel i in a upto b`, `parallel x in xs` and `parallel (i, x) in xs.enumerated()` over an `Array`. The body may write only its own element and what it declares (E3962); `break`, `return` and a jump out are E3961; it reads what is around it, which must cross between threads (E3963). A body that throws makes the loop throw the error of the lowest failing index. `@workers n` on the line above caps how many chunks run at once.
+`parallel` is a `for` whose iterations run at once on the processors: `parallel i in a upto b`, `parallel x in xs` and `parallel (i, x) in xs.enumerated()` over an `Array`. The body may write only its own element and what it declares (E3962); `break`, `return` and a jump out are E3961; it reads what is around it, which must cross between threads (E3963). A body that throws makes the loop throw the error of the lowest failing index, whose type may hold no promise and no OS handle (E3963) where a handler names it or the caller takes it. `@workers n` on the line above caps how many chunks run at once.
 
 ```maxon
 typealias Nums = Array with Count

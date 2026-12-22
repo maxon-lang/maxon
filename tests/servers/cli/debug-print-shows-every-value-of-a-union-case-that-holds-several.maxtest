@@ -1,0 +1,89 @@
+let SeveralCaseDirName = "cli-debug-print-shows-every-value-of-a-union-case"
+
+let SeveralProgramSource = "typealias Small = int(i64.min to i64.max)\n\ntypealias Numbers = Array with Small\n\ntypealias SmallChain = Chain with Small\n\ninterface Shape\n\tfunction area() returns Small\nend 'Shape'\n\ntype Spot implements Shape\n\texport var x as Small\n\texport var y as Small\n\n\tstatic function make(x Small, y Small) returns Self\n\t\treturn Self\{x: x, y: y\}\n\tend 'make'\n\n\tfunction area() returns Small\n\t\treturn x\n\tend 'area'\nend 'Spot'\n\nunion Named\n\tunnamed\n\tcalled(text String)\nend 'Named'\n\nunion Pair\n\tnone_\n\ttwo(a Small, b Small)\n\tmixed(label String, spot Spot, tag Named, items Numbers)\nend 'Pair'\n\nunion Held\n\tnone_\n\tother\n\tone(shape Shape)\nend 'Held'\n\nunion Chain uses T\n\tstop\n\tlink(value T, rest Chain with Small)\nend 'Chain'\n\nfunction makePair(a Small) returns Pair\n\treturn Pair.two(a, b: 4)\nend 'makePair'\n\nfunction makeMixed() returns Pair\n\tvar items = Numbers.create(0)\n\titems.push(7)\n\treturn Pair.mixed(\"hello\", spot: Spot.make(8, y: 9), tag: Named.called(\"tagged\"), items: items)\nend 'makeMixed'\n\nfunction makeHeld() returns Held\n\treturn Held.one(Spot.make(1, y: 2))\nend 'makeHeld'\n\nfunction chainOf(length Small) returns SmallChain\n\tvar chain = SmallChain.stop\n\tfor i in 0 upto length 'links'\n\t\tchain = SmallChain.link(i, rest: chain)\n\tend 'links'\n\treturn chain\nend 'chainOf'\n\nfunction main() returns ExitCode\n\tlet pair = makePair(3)\n\tlet mixed = makeMixed()\n\tlet far = other.makePair()\n\tlet held = makeHeld()\n\tlet chain = chainOf(100000)\n\tprint(\"built\\n\")\n\tmatch pair 'pair'\n\t\ttwo(a, b) then print(\"\{a\} \{b\}\\n\")\n\t\tmixed(_, spot, _, _) then print(\"\{spot.y\}\\n\")\n\t\tnone_ then print(\"none\\n\")\n\tend 'pair'\n\tmatch mixed 'mixed'\n\t\ttwo(a, b) then print(\"\{a\} \{b\}\\n\")\n\t\tmixed(label, _, _, _) then print(\"\{label\}\\n\")\n\t\tnone_ then print(\"none\\n\")\n\tend 'mixed'\n\tmatch far 'far'\n\t\ttwo(a, b) then print(\"\{a\} \{b\}\\n\")\n\t\tnone_ then print(\"none\\n\")\n\tend 'far'\n\tmatch held 'held'\n\t\tone(shape) then print(\"\{shape.area()\}\\n\")\n\t\tother then print(\"other\\n\")\n\t\tnone_ then print(\"none\\n\")\n\tend 'held'\n\tmatch chain 'chain'\n\t\tlink(value, _) then print(\"\{value\}\\n\")\n\t\tstop then print(\"stop\\n\")\n\tend 'chain'\n\treturn 0\nend 'main'\n"
+
+let SeveralOtherModule = "other"
+
+let SeveralOtherSource = "export union Pair\n\tnone_\n\ttwo(a String, b String)\nend 'Pair'\n\nexport function makePair() returns Pair\n\treturn Pair.two(\"left\", b: \"right\")\nend 'makePair'\n"
+
+let SeveralStopLine = "print(\"built"
+
+let SeveralCondition = "pair.two.a == 3"
+
+let SeveralChainLength = 100000 as Count
+
+// SeveralLinks is the links of the chain a print opens: each is two values below the one before it, its union and the
+// struct of its values, so the union after them is at the depth limit.
+let SeveralLinks = 4 as Count
+
+let SeveralCutPath = "chain.link.rest.link.rest.link.rest.link.rest"
+
+let SeveralEventStart = "\{\"event\":\"value\""
+
+let ChainType = "Chain with Small"
+
+function shownValue(name String, typeName String, kind String, display String) returns String
+	return "\{\"name\":{Json.quote(name)},\"type\":{Json.quote(typeName)},\"kind\":{Json.quote(kind)},\"display\":{Json.quote(display)}\}"
+end 'shownValue'
+
+function shownHolder(name String, typeName String, kind String, display String, children String) returns String
+	return "\{\"name\":{Json.quote(name)},\"type\":{Json.quote(typeName)},\"kind\":{Json.quote(kind)},\"display\":{Json.quote(display)},\"children\":[{children}]\}"
+end 'shownHolder'
+
+function shownNumber(name String, value Count) returns String
+	return shownValue(name, typeName: "Small", kind: "IntRanged", display: "{value}")
+end 'shownNumber'
+
+function shownText(name String, text String) returns String
+	return shownValue(name, typeName: "String", kind: "String", display: "\"{text}\" (len={text.byteLength()})")
+end 'shownText'
+
+// shownCase is a union in the case that holds the values, which are the children of the struct under the case's name.
+function shownCase(name String, typeName String, caseName String, values String) returns String
+	return shownHolder(name, typeName: typeName, kind: "Union", display: caseName, children: shownHolder(caseName, typeName: "<values>", kind: "Struct", display: "\{…\}", children: values))
+end 'shownCase'
+
+// shownChain is the chain from the link that holds value: links of it opened and the union after them cut.
+function shownChain(name String, value Count, links Count) returns String
+	if links == 0 then return "\{\"name\":{Json.quote(name)},\"type\":{Json.quote(ChainType)},\"kind\":\"Union\",\"display\":\"\",\"unavailable\":\"too-deep\"\}"
+	let rest = shownChain("rest", value: try value - 1 otherwise panic("a value below the chain"), links: links - 1)
+	return shownCase(name, typeName: ChainType, caseName: "link", values: "{shownNumber("value", value: value)},{rest}")
+end 'shownChain'
+
+function shownEvent(value String) returns String
+	return "{SeveralEventStart},\"value\":{value}\}"
+end 'shownEvent'
+
+test 'a union case of several values shows each of them, in print and by a path, and a condition refuses its path as any case'
+	if not (try harness.sessionsRun()) then return
+	let program = harness.stagedProgram(SeveralCaseDirName, source: SeveralProgramSource)
+	let caseDir = try program.parent() otherwise panic("a staged program sits in a directory: {program.path}")
+	let otherDir = caseDir.join(SeveralOtherModule)
+	try Directory.createAll(otherDir) otherwise panic("the gate could not run — could not make {otherDir.path}")
+	harness.writeStagedFile(otherDir.join("{SeveralOtherModule}.maxon"), content: SeveralOtherSource)
+	let executable = harness.buildStagedSource(caseDir, staged: caseDir, what: "the debuggee of {SeveralCaseDirName}")
+	let line = sourceLineStarting(SeveralProgramSource, text: SeveralStopLine)
+	let commands = "--commands=break main.maxon:{line} if {SeveralCondition};break main.maxon:{line};run;print pair;print pair.two.a;print mixed;print far;print held;print chain;print {SeveralCutPath};quit"
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", commands, executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.equal(session.exitCode(), expected: 0, message: "the session ended with {session.exitCode()}. {said}")
+	try Expect.contains(session.stdout, needle: "\"reason\":\"steps-into-a-union-case\",\"condition\":\"{SeveralCondition}\"", message: "a condition takes no step into a union's case. {said}")
+	let shown = eventLines(session.stdout, start: SeveralEventStart)
+	try Expect.equal(shown.count(), expected: 7, message: "the session did not print every value. {said}")
+	let pair = shownCase("pair", typeName: "Pair", caseName: "two", values: "{shownNumber("a", value: 3)},{shownNumber("b", value: 4)}")
+	try Expect.equal(try shown.get(0) otherwise panic("seven values"), expected: shownEvent(pair), message: "two numbers. {said}")
+	try Expect.equal(try shown.get(1) otherwise panic("seven values"), expected: shownEvent(shownNumber("pair.two.a", value: 3)), message: "the path to one of them. {said}")
+	let spot = shownHolder("spot", typeName: "Spot", kind: "Struct", display: "\{…\}", children: "{shownNumber("x", value: 8)},{shownNumber("y", value: 9)}")
+	let tag = shownHolder("tag", typeName: "Named", kind: "Union", display: "called", children: shownText("called", text: "tagged"))
+	let items = shownHolder("items", typeName: "Array with Small", kind: "Array", display: "[1]", children: shownNumber("[0]", value: 7))
+	let mixed = shownCase("mixed", typeName: "Pair", caseName: "mixed", values: "{shownText("label", text: "hello")},{spot},{tag},{items}")
+	try Expect.equal(try shown.get(2) otherwise panic("seven values"), expected: shownEvent(mixed), message: "a String, a record, a union held as words and an array. {said}")
+	let far = shownCase("far", typeName: "Pair", caseName: "two", values: "{shownText("a", text: "left")},{shownText("b", text: "right")}")
+	try Expect.equal(try shown.get(3) otherwise panic("seven values"), expected: shownEvent(far), message: "another module's Pair, whose case two holds Strings. {said}")
+	try Expect.contains(try shown.get(4) otherwise panic("seven values"), needle: "\"display\":\"one\",\"children\":[\{\"name\":\"one\",\"type\":\"Shape\",\"kind\":\"ManagedRecord\",\"display\":\"<record 0x", message: "a case of one interface value. {said}")
+	let top = SeveralChainLength - 1
+	try Expect.equal(try shown.get(5) otherwise panic("seven values"), expected: shownEvent(shownChain("chain", value: top, links: SeveralLinks)), message: "a generic chain to the depth limit. {said}")
+	let past = top - SeveralLinks
+	try Expect.equal(try shown.get(6) otherwise panic("seven values"), expected: shownEvent(shownChain(SeveralCutPath, value: past, links: SeveralLinks)), message: "the chain from the union that was cut. {said}")
+end 'a union case of several values shows each of them, in print and by a path, and a condition refuses its path as any case'

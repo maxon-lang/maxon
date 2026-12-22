@@ -1,0 +1,48 @@
+let SeveralCaseLabel = "dap-evaluate-a-value-of-a-union-case-that-holds-several"
+
+// The program writes a byte that is no UTF-8 before it stops at the anchored line.
+let SeveralValuesSource = "typealias Small = int(0 to 1000)\n\nunion Pair\n\tnone_\n\ttwo(a Small, b Small)\nend 'Pair'\n\nfunction makePair() returns Pair\n\treturn Pair.two(3, b: 4)\nend 'makePair'\n\nfunction main() returns ExitCode\n\tlet pair = makePair()\n\tlet broken = String.from(ByteArray from [0x61, 0xFF, 0x62])\n\tprint(\"\{broken\}\\n\")\n\tprint(\"built\\n\") // anchor: stop\n\tmatch pair 'pair'\n\t\ttwo(a, b) then print(\"\{a\} \{b\}\\n\")\n\t\tnone_ then print(\"none\\n\")\n\tend 'pair'\n\treturn 0\nend 'main'\n"
+
+let SeveralStopAnchor = "stop"
+
+let SeveralPath = "pair.two.a"
+
+let SeveralPathValue = "3"
+
+let SeveralOutput = "a�b"
+
+type SeveralValueSession implements DapSession
+	let executable as FilePath
+	let source as FilePath
+	let anchored as SourceLine
+	export var hovered as String
+
+	static function create(executable FilePath, source FilePath, anchored SourceLine) returns SeveralValueSession
+		return Self{executable: executable.clone(), source: source.clone(), anchored: anchored, hovered: ""}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(self.source, line: self.anchored))
+		_ = try client.request(ConfigurationDoneCommand)
+		let threadId = dapBodyNumber(try client.awaitEvent(StoppedEvent), key: ThreadIdKey)
+		let frames = try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(threadId))
+		let frameId = dapFrameIdAt(frames, frame: 0)
+		self.hovered = dapBodyString(try client.request(EvaluateCommand, argumentsJson: dapEvaluateArguments(SeveralPath, context: HoverContext, frameId: frameId)), key: "result")
+		_ = try client.awaitOutputContaining(SeveralOutput)
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'SeveralValueSession'
+
+test 'evaluate reads a value of a union case that holds several, and an output event holds bytes that are no UTF-8 as replaced'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(SeveralCaseLabel, source: SeveralValuesSource)
+	let caseDir = harness.testScratchDir().join(SeveralCaseLabel)
+	let source = caseDir.join(harness.StagedProgramFileName)
+	var session = SeveralValueSession.create(executable, source: source, anchored: anchorLine(source, anchor: SeveralStopAnchor))
+	try dapRunSession(session, completing: "complete")
+	try Expect.equal(session.hovered, expected: SeveralPathValue, message: "hovering `{SeveralPath}` must show the first of the case's values")
+	harness.discardStagedDir(caseDir)
+end 'evaluate reads a value of a union case that holds several, and an output event holds bytes that are no UTF-8 as replaced'

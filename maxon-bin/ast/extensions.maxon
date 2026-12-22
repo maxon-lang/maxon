@@ -1067,13 +1067,19 @@ end 'boundSlots'
 
 // reachesInterface is whether the interface have is an instance of the interface declaration want, or extends one.
 export function reachesInterface(tt TypeSlot, reads TypeTable, have TypeID, want TypeID) returns bool
+	var walked = TypesWalked.new()
+	return reachesInterfaceWithin(tt, reads: reads, have: have, want: want, walked: walked)
+end 'reachesInterface'
+
+function reachesInterfaceWithin(tt TypeSlot, reads TypeTable, have TypeID, want TypeID, mutates walked TypesWalked) returns bool
 	let orig = typeEntry(tt, reads: reads, t: have).effectiveOrigin()
 	if orig == want then return true
+	if not walked.enters(orig) then return false
 	for conform in typeEntry(tt, reads: reads, t: orig).conforms 'parents'
-		if reachesInterface(tt, reads: reads, have: conform, want: want) then return true
+		if reachesInterfaceWithin(tt, reads: reads, have: conform, want: want, walked: walked) then return true
 	end 'parents'
 	return false
-end 'reachesInterface'
+end 'reachesInterfaceWithin'
 
 // witnessLinkWord starts the modules of the conformances in the link name of an instance.
 let witnessLinkWord = "using"
@@ -1260,10 +1266,14 @@ export typealias InterfaceLinks = Array with InterfaceLink
 // generic interface reads them from its declaration.
 export function interfaceLinks(tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList) returns InterfaceLinks
 	var out = InterfaceLinks.create(0)
+	var places = LinkPlaces.new()
 	var unwatched = Option.none as Option with BindingClash
-	chainFrom(tt, reads: reads, iface: iface, bindings: bindings, out: out, clash: unwatched)
+	chainFrom(tt, reads: reads, iface: iface, bindings: bindings, out: out, places: places, clash: unwatched)
 	return out
 end 'interfaceLinks'
+
+// LinkPlaces are where in a chain's links each declaration it holds is, by its origin.
+typealias LinkPlaces = table.IntMap with Count
 
 // interfaceOrigins are the declarations of iface and of the interfaces it extends, each once, in the order of interfaceLinks.
 export function interfaceOrigins(tt TypeSlot, reads TypeTable, iface TypeID) returns TypeIDList
@@ -1317,23 +1327,24 @@ function writingRequirement(ft FuncSlot, funcReads FuncTable, tt TypeSlot, reads
 	return noFunc
 end 'writingRequirement'
 
-// chainFrom adds iface and the interfaces it extends to out, past those out holds. An interface, a type's conformances and a type
+// chainFrom adds iface and the interfaces it extends to out, past those out holds, which places finds. An interface, a type's conformances and a type
 // parameter's bounds each reach a declaration at one binding (reachConflict is what refuses a clause that does not), so a
 // declaration reached again adds nothing, since its first reach added it and every interface it extends. A reach that binds
 // the associated types otherwise than the first is what clash is given, once, for the clause that made it to refuse.
-function chainFrom(tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList, mutates out InterfaceLinks, mutates clash Option with BindingClash)
+function chainFrom(tt TypeSlot, reads TypeTable, iface TypeID, bindings TypeIDList, mutates out InterfaceLinks, mutates places LinkPlaces, mutates clash Option with BindingClash)
 	let orig = originOf(tt, reads: reads, t: iface)
-	for at in 0 upto out.count() 'seen'
-		if out.get(at).origin == orig 'again'
-			if not clash.isSome() and bindsOtherwise(tt, reads: reads, origin: orig, first: out.get(at).bindings, second: bindings) 'differs'
-				clash = Option.some(BindingClash.make(at, bindings: cloneTypeArgs(bindings)))
-			end 'differs'
-			return
-		end 'again'
-	end 'seen'
+	var slot as Count
+	if places.find(orig as Count, slot: slot) 'again'
+		let at = places.valueAt(slot)
+		if not clash.isSome() and bindsOtherwise(tt, reads: reads, origin: orig, first: (try out.get(at) otherwise panic("ast: a place past the links of a chain")).bindings, second: bindings) 'differs'
+			clash = Option.some(BindingClash.make(at, bindings: cloneTypeArgs(bindings)))
+		end 'differs'
+		return
+	end 'again'
+	places.insert(orig as Count, value: out.count())
 	out.push(InterfaceLink.make(iface, origin: orig, bindings: cloneTypeArgs(bindings)))
 	for parent in typeEntry(tt, reads: reads, t: orig).conforms 'parents'
-		chainFrom(tt, reads: reads, iface: originOf(tt, reads: reads, t: parent), bindings: inheritedBindings(tt, reads: reads, child: orig, bindings: bindings, parent: parent), out: out, clash: clash)
+		chainFrom(tt, reads: reads, iface: originOf(tt, reads: reads, t: parent), bindings: inheritedBindings(tt, reads: reads, child: orig, bindings: bindings, parent: parent), out: out, places: places, clash: clash)
 	end 'parents'
 end 'chainFrom'
 
@@ -1386,14 +1397,15 @@ end 'ReachConflict'
 // adding. The entries of have are not compared with one another.
 export function reachConflict(mutates tt TypeSlot, reads TypeTable, have TypeIDList, adding TypeID) returns Option with ReachConflict
 	var out = InterfaceLinks.create(0)
+	var places = LinkPlaces.new()
 	var ends = LinkCounts.create(0)
 	var ignored = Option.none as Option with BindingClash
 	for each in have 'have'
-		chainFrom(tt, reads: reads, iface: each, bindings: cloneTypeArgs(typeEntry(tt, reads: reads, t: each).typeArgs), out: out, clash: ignored)
+		chainFrom(tt, reads: reads, iface: each, bindings: cloneTypeArgs(typeEntry(tt, reads: reads, t: each).typeArgs), out: out, places: places, clash: ignored)
 		ends.push(out.count())
 	end 'have'
 	var found = Option.none as Option with BindingClash
-	chainFrom(tt, reads: reads, iface: adding, bindings: cloneTypeArgs(typeEntry(tt, reads: reads, t: adding).typeArgs), out: out, clash: found)
+	chainFrom(tt, reads: reads, iface: adding, bindings: cloneTypeArgs(typeEntry(tt, reads: reads, t: adding).typeArgs), out: out, places: places, clash: found)
 	if not found.isSome() then return Option.none
 	let clash = found.unwrap()
 	let link = try out.get(clash.at) otherwise panic("ast: a reach of no link")

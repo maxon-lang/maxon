@@ -1124,7 +1124,7 @@ never copies what it captures on its own:
 | Captured | Effect |
 |---|---|
 | a scalar | copied into the closure, as any scalar is |
-| a local that owns its value (or a `consumes` parameter) | **moved** into the closure, which owns it from then on: using the local afterwards is `E3102` (`its ownership moved to the closure that captures it`), and so is capturing it in a loop; a value with destructors cannot be captured (`E3919`) |
+| a local that owns its value (or a `consumes` parameter) | **moved** into the closure, which owns it from then on: using the local afterwards is `E3102` (`its ownership moved to the closure that captures it`), and so is capturing it in a loop; a value with destructors cannot be captured (`E3919`), nor one that is or holds a promise (`E3141`) |
 | a borrow: a `let`, `mutates` or `sets` parameter, `self` in a method, a match binding, the variable of a loop over a collection, or what an enclosing closure captured | **borrowed** by the closure, which holds the borrowed reference and neither copies nor drops it, so the closure sees every later change to the value's parts |
 | in a mutating closure (one written for a type that `mutates captures`), a variable that can be changed: a `var`, a `mutates` parameter, `mutates self` | **borrowed to be changed**: the closure holds the variable's address and its writes are the variable's |
 
@@ -3063,8 +3063,12 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   inside a loop one started outside it `E3100` (the loop's paths meeting refuse it no second time). Where paths meet and an await, a cancel, a store or a move spent it on only some of them, it is spent for what comes after, as maxon's is: a use of it then is `E3142` after an await or a cancel and `E3102` after a store or a move, said once, and an exit of its scope that the other paths would take holding it is `E3213` (`E3212` for a tied one), reported at the exit itself, a `return` for one, and at the `let` that bound it where the path falls off the end of the function or its block ends. A promise whose call lent anything is **tied** to what it borrows: it is bound by the declaration
   of a local, which ends inside the scope of everything it borrows, and awaited there; returning it, storing it, passing
   it on or assigning it to a variable declared before it is `E3212`, and so is any drop of it unawaited (an exit, an assignment over it), as maxon's. A
-  closure that captures a promise is `E3141` (once: neither its tie nor its drop is refused again): the coroutine belongs
-  to its strand.
+  closure that captures a promise, or that moves in a value that holds one at any depth, is `E3141` (once: neither its tie nor
+  its drop is refused again), naming the way to the promise (`ast.promiseCaptureRefusal`): the coroutine belongs to its strand, and
+  the closure's type says nothing of what it owns. A frozen value holds none whatever its type, since `freeze` refuses one that
+  does (`E3171`), and a view or a cursor owns none: it is `E3927`, as any borrow. A capture that borrows such a value (a `let` parameter, a `var` that a
+  mutating closure changes) is legal, since `E3925` keeps the closure inside the borrow. A capture whose type mentions a type
+  parameter is judged at each instance that is lowered (`ir.requireNoPromiseOwned`), as `freeze` and a box are.
 - **`p.cancel()`** consumes the promise as an await does, so it ends what a tied one borrows, and it takes nothing: the
   promise's result and its error must be `Droppable`, the bounds of its row, else it is `E3017`, and the program awaits
   the promise and ends the value instead. The drop of a promise that a value holds, an assignment over one and a
@@ -3103,8 +3107,11 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   that starts `f`, the link keeping one), writes the words into it and queues it in the strand. An await is the
   runtime's: `rt.async.await` for a function that throws nothing, and `rt.async.wait`, `rt.async.error` and
   `rt.async.take` with the failure branch of a call for one that throws. A promise's drop routine cancels it as
-  `p.cancel()` does, and waits for it through `rt.async.dropWait`; it meets the empty place an await leaves, and a promise that a coroutine cancelled before it started
-  was given to own.
+  `p.cancel()` does and queues it on the running green thread (`rt.async.drop`), and never waits; it meets the empty place an await
+  leaves too. The code that drops a value of a type that may hold a promise (`ast.dropSettles`; a function value, an interface value, a
+  frozen value and a service hold none) calls
+  `rt.async.settleDrops` after the drop, which waits for each promise queued (`rt.async.dropWait`) and drops what it gave
+  (COMPILER.md, "Drops of promises").
 - **The interpreter** runs coroutines, sleeps and yields as the runtime does ("The interpreter", `maxon-bin/interp/strands.maxon`):
   a coroutine is a thread that runs only while it holds its strand, and a sleep parks its thread on a timer of the
   interpreter's clock.
@@ -3118,8 +3125,9 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   it, `pop`, `remove(at)`, `swapRemove(at)` or `drain()`, or is kept in a `Slots` and taken with `take(at)`: an await of
   `ps.get(i)` or of the variable of a `for` over the array moves out of an element, which is refused (`E3901`, `E3900` for a
   borrowed array) with that advice, and no slot of an array of promises is ever empty. A
-  drop cancels every promise of an array or a record before it waits for any, so none of them that has not started
-  starts. A value that holds a promise is not
+  drop cancels every promise the value holds, at any depth, before it waits for any, so none of them that has not started
+  starts, and it ends once every one of their coroutines has; a promise in the result of one is cancelled once that result is
+  dropped, after its coroutine ended. A value that holds a promise is not
   put in an interface value (`E3919`), which crosses with what its box holds, and does not cross (`E3171`, `E3216`,
   `E3217`).
 - **`promises.awaitAny()`** on an `Array with Promise with ...` gives the `ElementIndex` of the first promise that has
@@ -3166,10 +3174,19 @@ What the body may do is proved by the checker from the borrow rules, with no run
   write each iteration's result into its element): an assignment, a `mutates`, `sets` or `consumes` argument, a
   `mutates self` call, an await of a promise from around it.
 - It does not name the array whose elements it lends to be changed (`E3962`): another iteration is changing it.
-- What it reads from around it is read from several threads at once, so it is what crosses (`ast.unsharable`: as
+- What it reads from around it is read from several threads at once, so it is what crosses (`ast.parallelRefusal`: as
   `ast.unsendable`, borrows allowed, since the loop ends before what they borrow from does): no promise and no OS handle
   (`E3963`: a pin, a trace, an open file); an interface value is read freely, since what its box holds crossed when it was put there.
   The elements of an array it walks are read on those threads too, so an array of what does not cross is `E3963` at the loop.
+  A bare field of the receiver is judged by the field's type, `self` by the receiver's.
+- The error of a failure that leaves the body is given to the code around the loop where it is taken, by a handler that names it or
+  by the function's caller (`ast.loopFailureOf`, which the lowering asks too). It is then what a message may carry
+  (`ast.unsendable`), and one whose type may hold a promise or an OS handle is `E3963` at the failure: the coroutine of a promise that
+  the iteration started runs in the strand of the iteration's green thread, which has ended by then. The type decides, whatever
+  case is thrown. Under a `try` block whose handler names no error, and in a `test`, the iteration drops the error, on the green
+  thread that made it, and waits there for the promises it held, so it may hold one; an error that cannot be dropped, as one that
+  holds a pin, is `E3919` at such a `try`. All three are judged at each instance where the type
+  mentions a type parameter (`ast.parallelRefusal`, `ir.requireParallelCrossings`).
 - `continue` of the loop ends one iteration; `break` of it, a jump to a loop around it, and `return` are `E3961`,
   which says to throw an error to stop the loop or to record what was found in the element. A `break` or `continue`
   of a loop inside the body is a plain one.
@@ -3195,7 +3212,7 @@ slots and parameters it reads and never stores are copied into an environment, a
 there into the chunk's slots as it starts, each a borrow, since the checker holds the body to reading them. The walked
 array is such a slot, from which each element is lent to its iteration. A failure in the body ends the chunk with one
 word and stores its index in the part; the runtime keeps the lowest index's word, which the loop then fails with where it
-stands. What the word is depends on who takes the loop's error (`LoopFailure`), since a body may fail with several error
+stands. What the word is depends on who takes the loop's error (`ast.LoopFailure`), since a body may fail with several error
 types and the runtime drops every word but the lowest index's by one routine. Where a handler that names the error, or the
 function's caller, takes it, the body fails with one type (`E3991`, `E3059`): the word is the error's, and a second body of the
 function drops the others. Under a `try` block whose handler names no error, each error is dropped in the iteration that fails,
@@ -3861,7 +3878,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   handle, an interface value and a function value cross; a borrow, a promise, and anything that holds one do
   not (`E3217`, for a reply's value too, as maxon's, and `E3140` for an error a message throws that cannot cross back). A function value crosses as a frozen value does: its closure owns what it
   captured and only reads it, or has one owner where it changes it, its count is atomic, and a closure that borrows never
-  escapes (`E3925`) nor captures a promise (`E3141`). A service still refuses one, as maxon does (`E3217`,
+  escapes (`E3925`) nor owns what holds a promise (`E3141`). A service still refuses one, as maxon does (`E3217`,
   `ast.unsendableToService`): a message could call it only by waiting on what the check cannot see (`E3221`). A
   parameter is `let` or `consumes`, never `mutates` or `sets` (`E3217`); either way its argument moves into the service,
   so the sender's variable is spent (`E3102`), and the contents of a frozen value, which are lent, are not sent (`E3217`).

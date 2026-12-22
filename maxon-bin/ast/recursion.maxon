@@ -1,0 +1,287 @@
+// Which parts of a box lead back to the box's type. The drop of a type on such a cycle loops on the last part that leads
+// back rather than calling for it, so that a value of any depth takes one frame along that part.
+//
+// A part leads back where the holder is the part's type, or is reached from it through the fields of records and tuples, the
+// payloads of unions and what a frozen value holds. What a collection, an interface value, a closure, a promise or a
+// service holds is reached by code of its own, which takes a frame for each level.
+//
+// The walk makes no type and asks for none: the backend asks it where the types are read only, and an instance that nothing
+// has made yet is one a member declares all the same. So it binds a member's declared type to its holder's arguments itself,
+// as ast.memberType does.
+
+// PartWalk is what is done with the parts: a drop goes on into what a frozen value holds, and a copy does not, since the
+// copy of a frozen value counts an owner.
+export enum PartWalk
+	dropping
+	copying
+end 'PartWalk'
+
+export typealias PartPlaces = Array with Count
+
+// PartOrder is the order the parts of a box are let go in, as their places among the parts asked about, and whether the
+// last of them leads back to the box's type.
+export type PartOrder
+	export var places as PartPlaces
+	export var endsBack as bool
+
+	static function make(consumes places PartPlaces, endsBack bool) returns PartOrder
+		return PartOrder{places: places, endsBack: endsBack}
+	end 'make'
+end 'PartOrder'
+
+// partOrder is the order of parts, the types of the parts of a box of the type holder: as they are given, but that the last
+// that leads back to holder goes to the end.
+export function partOrder(tt TypeSlot, reads TypeTable, holder TypeID, parts TypeIDList, walk PartWalk) returns PartOrder
+	var cycles = TypeCycles.new(walk)
+	return cycles.partOrder(tt, reads: reads, holder: holder, parts: parts)
+end 'partOrder'
+
+// TypeCycles are the cycles that types form as one walk follows their parts, found as they are asked of. A part leads back
+// to the type that holds it where the two are of one cycle. A walk from a type finds the cycle of every type it reaches
+// (Tarjan's strongly connected components), so each is walked once however often it is asked of, and the answers are those
+// of the types alone, whatever the order they were asked in.
+export type TypeCycles
+	var walk as PartWalk
+	var terms as TypeTerms
+	// byType are the terms of the types asked of.
+	var byType as table.IntMap with Count
+
+	export static function new(walk PartWalk) returns TypeCycles
+		return TypeCycles{walk: walk, terms: TypeTerms.new(), byType: table.IntMap.new()}
+	end 'new'
+
+	// partOrder is partOrder of the walk these cycles are of.
+	export function partOrder(mutates self, tt TypeSlot, reads TypeTable, holder TypeID, parts TypeIDList) returns PartOrder
+		var back = parts.count()
+		var at = parts.count()
+		// The walk goes into no part of a holder it does not follow: a frozen value's copy counts an owner and copies nothing.
+		if not followsParts(typeKind(tt, reads: reads, t: holder), walk: walk) then at = 0
+		while at > 0 and back == parts.count() 'parts'
+			at = table.predecessor(at)
+			let part = table.itemAt(parts, at: at)
+			if not followsParts(typeKind(tt, reads: reads, t: part), walk: walk) then continue 'parts'
+			let from = self.cycleOf(tt, reads: reads, t: part)
+			if from == self.cycleOf(tt, reads: reads, t: holder) then back = at
+		end 'parts'
+		var places = PartPlaces.create(0)
+		for i in 0 upto parts.count() 'kept'
+			if i != back then places.push(i)
+		end 'kept'
+		if back == parts.count() then return PartOrder.make(places, endsBack: false)
+		places.push(back)
+		return PartOrder.make(places, endsBack: true)
+	end 'partOrder'
+
+	// isOnCycle is whether a part of the type t leads back to it.
+	export function isOnCycle(mutates self, tt TypeSlot, reads TypeTable, t TypeID) returns bool
+		if not followsParts(typeKind(tt, reads: reads, t: t), walk: walk) then return false
+		let cycle = self.cycleOf(tt, reads: reads, t: t)
+		return terms.isLoop(cycle)
+	end 'isOnCycle'
+
+	function cycleOf(mutates self, tt TypeSlot, reads TypeTable, t TypeID) returns Count
+		var slot as Count
+		if not byType.find(t as Count, slot: slot) 'new'
+			let none = TypeIDList.create(0)
+			let unbound = PartPlaces.create(0)
+			let made = terms.termOf(tt, reads: reads, declared: t, params: none, bound: unbound)
+			terms.walkFrom(tt, reads: reads, from: made, walk: walk)
+			byType.insert(t as Count, value: made)
+			return terms.cycleAt(made)
+		end 'new'
+		return terms.cycleAt(byType.valueAt(slot))
+	end 'cycleOf'
+end 'TypeCycles'
+
+// followsParts is whether the walk goes into the parts of a type of the kind.
+function followsParts(kind TypeKind, walk PartWalk) returns bool
+	return match kind 'kind'
+		record or
+		unionTy gives true
+		builtinFrozen gives walk == PartWalk.dropping
+		invalid or
+		primBool or
+		primString or
+		primCharacter or
+		primCString or
+		primVoid or
+		primNever or
+		intRange or
+		constInt or
+		floatRange or
+		constFloat or
+		enumTy or
+		builtinArray or
+		builtinSlotKey or
+		builtinLogSink or
+		builtinVector128 or
+		builtinVector256 or
+		builtinCursor or
+		builtinView or
+		builtinGroups or
+		builtinPromise or
+		builtinReply or
+		builtinService or
+		builtinOwner or
+		typeParam or
+		interfaceTy or
+		funcTy gives false
+	end 'kind'
+end 'followsParts'
+
+// TypeTerms are the types one walk has met, each a head and the terms of the parts of its name, held once for each link
+// name: two types are one term where they have one link name (nameShape), since the code made for a type is named and linked
+// by that name, so what the walk answers must be a function of it.
+type TypeTerms
+	// heads are the types a walk goes into the members of, one of those the term stands for.
+	var heads as TypeIDList
+	// argStarts is where the arguments of each term start in args, and one past the last term's end.
+	var argStarts as PartPlaces
+	var args as PartPlaces
+	// byName are the terms by what tells their names apart: the shape of the name and the terms of its parts.
+	var byName as table.StringMap with Count
+	// met is, by term, the number a walk met it under, from 1, and 0 for a term no walk has met; least the lowest number it
+	// reaches among those still open; and cycle the cycle it is of, once it is not open.
+	var met as PartPlaces
+	var least as PartPlaces
+	var cycle as PartPlaces
+	var isOpen as Array with bool
+	var open as PartPlaces
+	var meetings as Count
+	// loops is whether the terms of each cycle lead back to each other: more than one, or one that holds itself.
+	var loops as Array with bool
+
+	static function new() returns TypeTerms
+		var starts = PartPlaces.create(0)
+		starts.push(0)
+		return TypeTerms{heads: TypeIDList.create(0), argStarts: starts, args: PartPlaces.create(0), byName: table.StringMap.new(), met: PartPlaces.create(0), least: PartPlaces.create(0), cycle: PartPlaces.create(0), isOpen: Array.create(0), open: PartPlaces.create(0), meetings: 0, loops: Array.create(0)}
+	end 'new'
+
+	// termOf is the term of the type declared, in a declaration whose type parameters params stand for the terms bound.
+	function termOf(mutates self, tt TypeSlot, reads TypeTable, declared TypeID, params TypeIDList, bound PartPlaces) returns Count
+		if typeKind(tt, reads: reads, t: declared) == TypeKind.typeParam 'param'
+			for i in 0 upto params.count() 'params'
+				if params.get(i) == declared and i < bound.count() then return bound.get(i)
+			end 'params'
+		end 'param'
+		let shape = nameShape(tt, reads: reads, t: declared)
+		var own = PartPlaces.create(0)
+		for part in shape.parts 'parts'
+			own.push(self.termOf(tt, reads: reads, declared: part, params: params, bound: bound))
+		end 'parts'
+		var name = shape.identity()
+		for term in own 'own'
+			name = "{name}\n{term}"
+		end 'own'
+		return self.intern(originOf(tt, reads: reads, t: declared), name: name, own: own)
+	end 'termOf'
+
+	function intern(mutates self, head TypeID, consumes name String, own PartPlaces) returns Count
+		var slot as Count
+		if byName.find(name, slot: slot) then return byName.valueAt(slot)
+		let term = heads.count()
+		heads.push(head)
+		for arg in own 'args'
+			args.push(arg)
+		end 'args'
+		argStarts.push(args.count())
+		met.push(0)
+		least.push(0)
+		cycle.push(0)
+		isOpen.push(false)
+		byName.insert(name, value: term)
+		return term
+	end 'intern'
+
+	function argCount(term Count) returns Count
+		return try table.itemAt(argStarts, at: table.successor(term)) - table.itemAt(argStarts, at: term) otherwise panic("ast: a type term whose arguments end before they start")
+	end 'argCount'
+
+	function argAt(term Count, i Count) returns Count
+		let at = try table.itemAt(argStarts, at: term) + i otherwise panic("ast: a type term's argument past memory")
+		return table.itemAt(args, at: at)
+	end 'argAt'
+
+	// walkFrom gives the term from, and every term it reaches, its cycle. A term met before has its own.
+	function walkFrom(mutates self, tt TypeSlot, reads TypeTable, from Count, walk PartWalk)
+		if table.itemAt(met, at: from) != 0 then return
+		meetings = table.successor(meetings)
+		table.setItemAt(met, at: from, value: meetings)
+		table.setItemAt(least, at: from, value: meetings)
+		table.setItemAt(isOpen, at: from, value: true)
+		open.push(from)
+		var holdsItself = false
+		for held in self.heldBy(tt, reads: reads, term: from, walk: walk) 'held'
+			if held == from then holdsItself = true
+			if table.itemAt(met, at: held) == 0 'unmet'
+				self.walkFrom(tt, reads: reads, from: held, walk: walk)
+				self.lower(from, to: table.itemAt(least, at: held))
+			end 'unmet' else if table.itemAt(isOpen, at: held) 'above'
+				self.lower(from, to: table.itemAt(met, at: held))
+			end 'above'
+		end 'held'
+		if table.itemAt(least, at: from) == table.itemAt(met, at: from) then self.closeCycle(from, holdsItself: holdsItself)
+	end 'walkFrom'
+
+	function lower(mutates self, term Count, to Count)
+		if to < table.itemAt(least, at: term) then table.setItemAt(least, at: term, value: to)
+	end 'lower'
+
+	// closeCycle makes one cycle of root and the open terms above it.
+	function closeCycle(mutates self, root Count, holdsItself bool)
+		let made = loops.count()
+		var size = 0 as Count
+		var last = false
+		while not last 'members'
+			let member = try open.pop() otherwise panic("ast: a cycle of types closed past its root")
+			table.setItemAt(isOpen, at: member, value: false)
+			table.setItemAt(cycle, at: member, value: made)
+			size = table.successor(size)
+			last = member == root
+		end 'members'
+		loops.push(size > 1 or holdsItself)
+	end 'closeCycle'
+
+	function cycleAt(term Count) returns Count
+		return table.itemAt(cycle, at: term)
+	end 'cycleAt'
+
+	function isLoop(at Count) returns bool
+		return table.itemAt(loops, at: at)
+	end 'isLoop'
+
+	// heldBy are the terms of the parts that the walk follows of the type of term.
+	function heldBy(mutates self, tt TypeSlot, reads TypeTable, term Count, walk PartWalk) returns PartPlaces
+		var out = PartPlaces.create(0)
+		let head = try heads.get(term) otherwise panic("ast: a type term past the terms of its walk")
+		let kind = typeKind(tt, reads: reads, t: head)
+		if not followsParts(kind, walk: walk) then return out
+		if kind == TypeKind.builtinFrozen 'frozen'
+			out.push(self.argAt(term, i: 0))
+			return out
+		end 'frozen'
+		var bound = PartPlaces.create(0)
+		for i in 0 upto self.argCount(term) 'bound'
+			bound.push(self.argAt(term, i: i))
+		end 'bound'
+		let params = cloneTypeArgs(typeEntry(tt, reads: reads, t: head).typeParams)
+		for member in memberTypes(tt, reads: reads, head: head) 'members'
+			out.push(self.termOf(tt, reads: reads, declared: member, params: params, bound: bound))
+		end 'members'
+		return out
+	end 'heldBy'
+end 'TypeTerms'
+
+// memberTypes are the declared types of the fields of the record head, or of the payloads of the union head.
+function memberTypes(tt TypeSlot, reads TypeTable, head TypeID) returns TypeIDList
+	var out = TypeIDList.create(0)
+	for field in typeEntry(tt, reads: reads, t: head).fields 'fields'
+		out.push(field.ty)
+	end 'fields'
+	for case in typeEntry(tt, reads: reads, t: head).cases 'cases'
+		for payload in case.payload 'payload'
+			out.push(payload.ty)
+		end 'payload'
+	end 'cases'
+	return out
+end 'memberTypes'

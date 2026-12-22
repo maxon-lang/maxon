@@ -1,0 +1,47 @@
+//> made
+//> dropped
+// A chain of 100,000 records, of which every tenth holds a promise beside the next record, is dropped in constant stack: every
+// promise is cancelled and queued on the way down the chain, and none of the coroutines, which have not started, starts.
+// schedules: 1
+// unsupported-targets: wasm32-wasi
+typealias Small = int(0 to 100)
+
+typealias Length = int(0 to 1000000)
+
+let links = 100000 as Length
+
+let promiseEvery = 10 as Length
+
+function work(at Small) returns Small
+	panic("coroutine {at} started")
+end 'work'
+
+type Link uses T
+	export var p as Option with Promise with T
+	export var next as Option with (Link with Small)
+
+	static function make(consumes p Option with Promise with T, consumes next Option with (Link with Small)) returns Self
+		return Self{p: p, next: next}
+	end 'make'
+end 'Link'
+
+typealias SmallLink = Link with Small
+
+typealias Held = Option with Promise with Small
+
+typealias Chain = Option with SmallLink
+
+function drops()
+	var chain = Chain.none
+	for i in 0 upto links 'links'
+		let p = Held.some(async work(1)) if i mod promiseEvery == 0 else Held.none
+		chain = Chain.some(SmallLink.make(p, next: exchange(chain, value: Chain.none)))
+	end 'links'
+	print("made\n")
+end 'drops'
+
+function main() returns ExitCode
+	drops()
+	print("dropped\n")
+	return 0
+end 'main'

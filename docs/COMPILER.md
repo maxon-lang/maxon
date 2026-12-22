@@ -2597,7 +2597,7 @@ other:
 | a member of an extension of a primitive family (every member of one of `int`, a static of one of `float` or `bool`) | `stdlib.text.parsable::extension Self of <family>.fromString`, its `Self` followed by the link name of the type that names the family |
 | a lookup of an enum by raw value | `export::Op.fromRawValue(Count=int(0 to 18446744073709551615))`, with the type of its argument, as a module makes one for each |
 | a type | `export::Counter`, `export::Box with (geometry::Shape, Count=int(0 to 18446744073709551615))`, `stdlib::FixedArray with 3 Int=int(...)`; a type argument at a position the generic never reads is `erased` (`export::Probe with erased`) |
-| a drop or copy routine | `drop export::Counter`, `copy stdlib::Array with export::Tree` |
+| a drop or copy routine | `drop export::Counter`, `copy stdlib::Array with export::Tree`, and `copy into export::Tree`, which copies a value of a type on a cycle into a place |
 | the table of an interface value | `table export::Square as shapes::Shape by export`, with the module of the conformance after `by`, and after `using` the module of each conformance it carries where one is outside its type argument's module (`table stdlib::Array with shapes::Meter as Stringable by export using export`) |
 | the word that names a type at run time | `type export::Square` |
 | a constant of the data section | `const export::Table`, `const export::Pt.ORIGIN`, `raw export::Op.add` |
@@ -3361,7 +3361,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   merges the units' records by those keys (`DebugTypeMerge`), and two that differ under one key stop the build with an
   internal error. A value is a word and a String two in place (`stringValueBytes`,
   kind `string`, no fields: a reader takes its words by the layout's constants), a record, a union held in a box and an array the address of a box (`struct` with its fields at their
-  offsets, `union` with a field per case at its case index typed by its payload, `array` with its element type), a union held as a word
+  offsets, `union` with a field per case at its case index typed by its payload, `array` with its element type; a case that
+  holds several values is typed by an `inPlaceStruct` named `<values>`, of that union and case alone, its fields the values
+  under their names at their offsets from the first), a union held as a word
   that word (`unionWord`, its cases without a payload at the word that stands for each: the case index, or the niche), a union
   held as its payload's String words those words (`unionString`, minimaxon's, its cases at their case indexes, which a reader
   tells apart by the String niche), a union held as a tagged word that word (`unionTagged`, minimaxon's, each case at its key, the
@@ -3623,9 +3625,16 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     lines either side, read from the sidecar's root) and its backtrace.
   - **Values** are read by the sidecar's locals and types (`maxon-bin/debugger/values.maxon`): a local in a register of the stopped thread (an xmm register for a
     double), a frame slot or a constant of the sidecar (what a constant address names from the constant data), one of a name with no record at the stop `not-live-here` and an optimized-out one
-    `optimized-out`; a String from its two words, as `"text" (len=N)`; a record's box, or its words held in place, with its
-    fields as children, an enum's case, a union's case with its payload, an array's count with its first 32 elements each
-    at the array's stride, a double from its bits; a `byRef` parameter from the address its location holds. When a local has
+    `optimized-out`; a String from its two words, as `"text" (len=N)`, the text the whole characters of its first 256
+    bytes; a record's box, or its words held in place, with its fields as children, an enum's case, a union's case with its
+    payload (the values of a case that holds several as the fields of one child, each under its name), an array's count
+    with its first 32 elements each at the array's stride, a double from its bits; a `byRef` parameter from the address its
+    location holds. A program's bytes need not be UTF-8: in a String's text, a line of its output and a line of its debug
+    stream, a byte that starts no well-formed sequence is U+FFFD. Values are opened 8
+    deep (`mostDepth`, as Delve's `MaxVariableRecurse` bounds a load): a value 8 values below the one asked for that has
+    parts (a record with fields, a union's case with a payload, an array with elements) is `unavailable` (`too-deep`) and
+    its parts are not read, so a chain of any length gives a bounded tree, and `print` of the path to it shows it from
+    depth 0. When a local has
     live piece records instead of a whole-local record, the debugger assembles a `SplitBox` (`Source.split`) from the live
     word pieces and reconstructs split records, nested in-place structs, two-word Strings, boxed unions, dotted paths and
     breakpoint conditions, reporting per-field unavailability (`optimized-out` for a dead or missing piece, `in-register` for
@@ -4001,7 +4010,7 @@ what a later pass such as reference counting or an optimization changes.
   live, by SSA liveness over `ir.Flow`, where another of its boxes is made, so the two arms of a select share one set; a loop
   whose old box is read or dropped after its next one is made keeps its box
   (`tests/ir/a-record-chosen-between-two-fresh-records-has-no-box.maxon`, `tests/ir/a-record-chosen-between-two-records-both-live-keeps-their-boxes.maxon`). Each drop becomes the drop of each field that holds something to drop,
-  as the record's drop routine does (`ir.recordDrops`: no destructor, no promise, no field that is an instance over the
+  as the record's drop routine does (`ir.recordDrops`: no destructor, no field that is an instance over the
   record's parameters); SSA construction runs again and makes the slots registers. A caller of a factory that throws
   (`Label.checked("abc")`, `tests/ir/a-record-a-caller-only-reads-has-no-box.maxon`) that reads the record allocates
   nothing, and a `for` over `text.bytes()` walks the String in place: the view and the iterator are such boxes, and so is
@@ -4945,6 +4954,29 @@ nothing.
   of a record or a union with nothing managed in it is `runtime::free` itself, with no routine; a scalar, an enum and a `SlotKey`
   have none and are never dropped. The routines are named by their type's link name and ordered by where the modules first ask
   for them, never by a map.
+- **A type on a cycle loops on its last part.** A part leads back when its type reaches the type that holds it through the fields
+  of records and tuples, the payloads of unions and what a `frozen` holds; an array, an interface value and a closure are not
+  followed. It is a question about concrete types, and types with one link name, which share a routine, are one type to it.
+  `ast.partOrder` answers it and gives the order in which parts are dropped: the order they are declared in, but that the last part
+  that leads back goes to the end. The drop routine and `ir.recordDrops` both ask it, so a box made slots drops its fields in the
+  order the routine does. The routine of such a type reads its last part's word, frees the box, gives back its frame and jumps to
+  the drop of the part, so a chain of any length is dropped in one frame. Its copy is made by a second routine, `copy into`,
+  which is given the address to write the copy to and the key to add to it: it allocates the box, stores its address there,
+  copies the other parts, and jumps to the `copy into` of the last part that leads back, with that part's place in the new box. The
+  `copy` routine of the type allocates the first box itself and calls the `copy into` of each part that leads back. A `frozen` is not followed for a copy, which only
+  counts an owner. On WebAssembly these jumps are `return_call`, so a module whose program drops or copies such a type needs an
+  engine with tail calls, as wasmtime is; no other module has the instruction.
+- **Drops of promises.** The drop of a value cancels every promise it holds before it waits for any, so no drop routine waits.
+  The drop routine of a promise calls `rt.async.drop` with the promise and the address of the type's settle routine
+  (`backend.settlePromise`), which cancels it and puts it at the end of a queue in the running green thread's record
+  (`greenDropHeadOffset`, `greenDropTailOffset`), linked through the promises' own records, which allocates nothing. The settle
+  routine waits for the coroutine and drops what it gave. The code that drops calls `rt.async.settleDrops` after the drop, which
+  takes each promise off the queue and calls its settle routine, whose drop of a result may queue more, so a chain of them
+  takes one frame. Lowering emits the call at its one door of a drop (`ir.emitDropReg`, `emitDropSlot`, `emitDropAt`) where the
+  dropped type may hold a promise (`ast.dropSettles`), and once after a loop that drops the elements a shrink gives up
+  (`ir.shrinkForms`). A coroutine's thunk, whose drops the backend writes, calls it after the arguments it drops. A green thread that finishes with a promise queued stops the program, and
+  the interpreter reports a function that returns, throws or calls with one queued. The link puts nothing in the call's place in a
+  program without the scheduler (`ir.schedulerSwaps`), and on wasm32, which has no promises, lowering emits none.
 - **A String is two words**: the address of its bytes, and a word of its length shifted left by three, whether each byte
   is below 0x80, whether the String owns its bytes, and whether it is a view of another String's (`stringLengthShift`,
   `stringAsciiBit`, `stringOwnedBit`, `stringViewBit`). The IR
@@ -5078,7 +5110,10 @@ nothing.
   still held; a run test that traps still shows no double free or crash, but not that it freed everything.
 - **Depth.** A routine calls itself, or the routine of a part, once for each level of nesting, so dropping or copying a value
   nested a few million levels deep (a chain of that many nodes, each holding the next in an array) overflows the 256 MB stack,
-  with a `panic: stack overflow` line. A routine keeps only the words it uses in its frame, to push that out.
+  with a `panic: stack overflow` line. A routine keeps only the words it uses in its frame, to push that out. A type on a cycle
+  takes no stack along its last part that leads back to it (see "A type on a cycle loops on its last part"), so a list of any
+  length is dropped and copied. It takes a frame for each level along its other parts, so a tree that is millions of levels deep
+  on another side still overflows. On WebAssembly the engine's own stack is far smaller, and a few thousand levels fill it.
 
 ### The interpreter
 
@@ -5185,7 +5220,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   its service that no send queued, queued by its timer's fire, a cancel or a watched service's end (`posted.maxon`): its start
   takes no place in the gate, a mark counts it while it is queued, and a cancel, a reset or a rearm drops a fire that is queued
   and has not started. Timers due at once fire in the order they are due, then in the order they were armed. Members of one
-  strand reach each other's data, and a coroutine reaches the state its root's message holds.
+  strand reach each other's data, and a coroutine reaches the state its root's message holds. A root that ends while a coroutine of
+  its strand has still to run is a **data race**: the native runtime keeps the strand in the root's record, and gives the record to
+  another green thread, so a promise that leaves the thread that started it (in the error of an iteration of a parallel loop) breaks
+  the strand.
   When no thread can run and no timer is set while main has not returned and a thread waits or a behaviour is queued, the run
   is a **deadlock**: it ends as the runtime's does (`runtime/deadlock.maxon`), with `fatal error: all green threads are
   asleep - deadlock!` on standard error, a blank line, the wait-for chain (one line for each parked thread, depth first from
@@ -5520,7 +5558,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   await a coroutine of their own, lend a copy of their element to one, or hold a loop of their own; loops over a grid of
   rows; a helper whose loop throws at an index or where an element passes a limit, whose lowest index's error is folded in;
   async calls that lend a local cell and a number to be changed, or the cell to be read, with something done before the
-  awaits; a frozen table that the iterations of a loop read and share and that messages to the service carry; and a service whose handler runs a loop of its own over its state. Every program is written to be accepted once
+  awaits; a frozen table that the iterations of a loop read and share and that messages to the service carry; a drop of a value that holds promises below another holder, whose coroutines would print had they started; and a service whose handler runs a loop of its own over its state. Every program is written to be accepted once
   `fix` takes out the tries the analysis proves needless, so any other refusal is a failure, and to give one output under
   every schedule and worker count: a loop's results land in its own elements, read in index order; a loop's error is its
   lowest index's; and the service's state does not depend on the order of its messages. Each runs under six schedules of the
@@ -6545,7 +6583,7 @@ none else. The subject is the awaited record for `awaits` and `drops`, the selec
 send, and the strand's root, and `noParkSubject` where the reason names nothing. A reply's cell (`rt.reply.new`) holds the
 record of the service its message goes to and the code address of its behaviour (`bodyaddr` of the behaviour's body, which
 for a behaviour body is its thunk, the code its record runs), in `greenReplyServiceOffset` and `greenReplyBodyOffset`.
-The drop of a promise waits through `rt.async.dropWait`, which parks for `drops` where an await parks for `awaits`.
+The settle routine of a dropped promise waits through `rt.async.dropWait`, which parks for `drops` where an await parks for `awaits`.
 
 The wait-for chain of a deadlock (`runtime/waitchain.maxon`, written by `deadlockFatal` between the fatal error and the stack
 listing, as Go's `checkdead` ends the program through its fatal door and `tracebackothers` gives each goroutine's `waitreason`) has a

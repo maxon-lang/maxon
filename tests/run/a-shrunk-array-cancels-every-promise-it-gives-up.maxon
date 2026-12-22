@@ -1,0 +1,61 @@
+//> cleared 0
+//> pairs cleared 0
+//> ran 7
+//> ran 7
+//> truncated 1
+//> done
+// A clear or a truncate of an array is one drop of the elements it gives up: it cancels every promise they hold before it
+// waits for any. The coroutines of the element that a truncate keeps run while it waits.
+// unsupported-targets: wasm32-wasi
+typealias Small = int(0 to 100)
+
+typealias Poke = function() returns Count
+
+// announce says that its coroutine ran, which one cancelled before it started never does.
+function announce(label Small) returns Small
+	print("ran {label}\n")
+	return label
+end 'announce'
+
+type Pair
+	export var a as Promise with Small
+	export var b as Promise with Small
+	export var n as Count
+
+	static function make(consumes a Promise with Small, consumes b Promise with Small) returns Self
+		return Self{a: a, b: b, n: 1}
+	end 'make'
+end 'Pair'
+
+function pair(at Small) returns Pair
+	return Pair.make(async announce(at), b: async announce(at))
+end 'pair'
+
+typealias Tolds = Array with Promise with Small
+
+typealias Pairs = Array with Pair
+
+function main() returns ExitCode
+	var ps = Tolds.create(0)
+	for i in 1 to 3 'each'
+		ps.push(async announce(i))
+	end 'each'
+	ps.clear()
+	print("cleared {ps.count()}\n")
+	var qs = Pairs.create(0)
+	for i in 4 to 6 'more'
+		qs.push(pair(i))
+	end 'more'
+	qs.clear()
+	print("pairs cleared {qs.count()}\n")
+	for i in 7 to 9 'again'
+		qs.push(pair(i))
+	end 'again'
+	qs.truncate(1)
+	print("truncated {qs.count()}\n")
+	let kept = try qs.pop() otherwise panic("the pair it keeps")
+	_ = await kept.a
+	_ = await kept.b
+	print("done\n")
+	return 0
+end 'main'

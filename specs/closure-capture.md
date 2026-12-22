@@ -17,7 +17,8 @@ Closures can capture variables from their enclosing scope. When a closure refere
 - **A parameter, `self`, a match binding or a field named bare is BORROWED.** The closure holds the borrowed
   reference and the function keeps reading it, so the closure may not outlive it: returning, storing or
   cloning a closure that borrows is E3925.
-- **A promise is not captured**: a closure's body may run any number of times and a promise is awaited once (E3141).
+- **A promise is not captured**: a closure's body may run any number of times and a promise is awaited once (E3141). Nor does a
+  closure own a value that holds one: the coroutine belongs to the green thread that started it.
 
 ```text
 let offset = 10

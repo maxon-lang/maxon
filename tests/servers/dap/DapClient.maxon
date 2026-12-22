@@ -377,6 +377,10 @@ let PathKey = "path"
 
 let LabelKey = "label"
 
+let StartKey = "start"
+
+let LengthKey = "length"
+
 let LineKey = "line"
 
 let ColumnKey = "column"
@@ -502,6 +506,14 @@ public function dapCompletionLabels(doc JsonDoc) returns StringArray
 	return dapStringsOf(doc, key: TargetsKey, field: LabelKey)
 end 'dapCompletionLabels'
 
+public function dapCompletionStarts(doc JsonDoc) returns DapNumberArray
+	return dapNumbersOf(doc, key: TargetsKey, field: StartKey)
+end 'dapCompletionStarts'
+
+public function dapCompletionLengths(doc JsonDoc) returns DapNumberArray
+	return dapNumbersOf(doc, key: TargetsKey, field: LengthKey)
+end 'dapCompletionLengths'
+
 public function dapFrameNumberAt(values DapNumberArray, frame FramePosition) returns DapNumber
 	return try values.get(frame as ElementIndex) otherwise panic("dap tests: a stack of {values.count()} frames holds no frame {frame}")
 end 'dapFrameNumberAt'
@@ -591,8 +603,10 @@ public function dapEvaluateArguments(expression String, context String, frameId 
 	return "\{\"expression\":{Json.quote(expression)},\"context\":{Json.quote(context)},\"frameId\":{frameId}\}"
 end 'dapEvaluateArguments'
 
-public function dapCompletionsArguments(text String) returns String
-	return "\{\"text\":{Json.quote(text)},\"column\":{text.byteLength() + 1}\}"
+// dapCompletionsArguments asks for the completions at the end of text, whose column the protocol counts in UTF-16 code units.
+public function dapCompletionsArguments(text String, countsFromOne bool = true) returns String
+	let first = 1 if countsFromOne else 0
+	return "\{\"text\":{Json.quote(text)},\"column\":{text.utf16().count() + first}\}"
 end 'dapCompletionsArguments'
 
 public let InitializeCommand = "initialize"
@@ -811,13 +825,14 @@ public function declarationLine(staged FilePath, needle String) returns SourceLi
 	panic("the gate could not run — the staged source under {staged.path} has no line beginning `{needle}`.")
 end 'declarationLine'
 
-// sourceColumnOf is the one-based column at which spelling first starts on a line of the staged program.
+// sourceColumnOf is the one-based column at which spelling first starts on a line of the staged program, as the protocol
+// counts it, in UTF-16 code units.
 public function sourceColumnOf(staged FilePath, line SourceLine, spelling String) returns SourceColumn
 	let program = staged.join(harness.StagedProgramFileName)
 	let text = (try stagedLines(program).get(line - FirstSourceLine) otherwise panic("the gate could not run — {program.path} has no line {line}.")).clone()
 	let before = (try text.split(spelling).get(0) otherwise panic("splitting a line always answers its first piece")).clone()
 	if before == text then panic("the gate could not run — line {line} of {program.path} does not spell '{spelling}'.")
-	return try (before.count() + 1) as SourceColumn otherwise panic("a column is positive")
+	return try (before.utf16().count() + 1) as SourceColumn otherwise panic("a column is positive")
 end 'sourceColumnOf'
 
 let RenderPrintAnchor = "render-print"
