@@ -330,6 +330,7 @@ function splitStructSidecar() returns mxdbg.MxdbgReader
 	w.addField("hit", offset: 0, typeId: 2)
 	w.addField("miss", offset: 1, typeId: 5)
 	let hiLen = addWideConstant(w, value: inlineE)
+	addOverMain(w, name: "gone", kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, typeId: 3, flags: 0, pieceOffset: mxdbg.MxdbgWholeLocal)
 	addOverMain(w, name: "rec", kind: mxdbg.MxdbgLocKind.register, value: 0, typeId: 3, flags: 0, pieceOffset: 0)
 	addOverMain(w, name: "rec", kind: mxdbg.MxdbgLocKind.constant, value: 22, typeId: 3, flags: 0, pieceOffset: 8)
 	addOverMain(w, name: "rec", kind: mxdbg.MxdbgLocKind.constant, value: 0x6968, typeId: 3, flags: 0, pieceOffset: 16)
@@ -448,6 +449,12 @@ function expectSplitPaths(host WordMemory, reader mxdbg.MxdbgReader, reading Rea
 	end 'paths'
 end 'expectSplitPaths'
 
+function expectOptimizedOutRecord(host WordMemory, reader mxdbg.MxdbgReader, reading Reading)
+	expectSplitPaths(host, reader: reader, reading: reading, paths: ["gone", "gone.pt", "gone.pt.x"], wanted: ["|{optimizedOutReason}", "|{optimizedOutReason}", "|{optimizedOutReason}"])
+	if splitPathSummary(host, reader: reader, reading: reading, path: "gone.pt.unknown").isSome() then panic("an unknown field resolved")
+	if splitVerdict(host, reader: reader, reading: reading, spelled: "gone.pt.x == 0") != ConditionVerdict.unreadable then panic("a field of an optimized-out record is readable")
+end 'expectOptimizedOutRecord'
+
 test 'a split struct reads register, constant, string, nested in-place and dead fields'
 	expectSplitRecord(splitStructSidecar(), host: splitMemory(), reading: readingOf(Option.some(splitRegisters(11))), regDisplay: "11", regUnavailable: "")
 end 'a split struct reads register, constant, string, nested in-place and dead fields'
@@ -484,6 +491,7 @@ test 'paths and breakpoint conditions read split fields and treat dead or regist
 	let host = splitMemory()
 	let top = readingOf(Option.some(splitRegisters(11)))
 	let outer = Reading.framed(splitFramePointer)
+	expectOptimizedOutRecord(host, reader: reader, reading: top)
 	expectSplitPaths(host, reader: reader, reading: top, paths: ["rec.regField", "rec.label", "rec.pt.x", "rec.pt.y", "rec.dead"], wanted: ["11|", "\"hi\" (len=2)|", "44|", "55|", "|{optimizedOutReason}"])
 	if splitVerdict(host, reader: reader, reading: top, spelled: "rec.regField == 11") != ConditionVerdict.holds then panic("rec.regField == 11 did not hold")
 	if splitVerdict(host, reader: reader, reading: top, spelled: "rec.constField == 21") != ConditionVerdict.fails then panic("rec.constField == 21 did not fail")

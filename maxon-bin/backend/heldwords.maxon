@@ -65,7 +65,7 @@ type HeldHarvest
 	// findStretches finds, for each element f's list holds, the stretches of fn's blocks where its memory is not current:
 	// forward from each of its entries that is no release to the next release, along every successor. events lists each
 	// binding's anchored entries in the order they take effect, a block's together.
-	function findStretches(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, events table.Csr)
+	function findStretches(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, events table.Csr, exits BlockExits)
 		stretchBinding.clear()
 		stretchBlock.clear()
 		stretchLo.clear()
@@ -82,11 +82,11 @@ type HeldHarvest
 			ownPast.push(0)
 		end 'grow'
 		for h in 0 upto f.debug.count() 'elements'
-			if isHeldElement(f, i: h) then self.walkElement(f, fn: fn, s: s, events: events, h: h)
+			if isHeldElement(f, i: h) then self.walkElement(f, fn: fn, s: s, events: events, exits: exits, h: h)
 		end 'elements'
 	end 'findStretches'
 
-	function walkElement(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, events table.Csr, h Count)
+	function walkElement(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, events table.Csr, exits BlockExits, h Count)
 		mark = table.successor(mark)
 		entered.clear()
 		work.clear()
@@ -94,12 +94,11 @@ type HeldHarvest
 		let past = events.rowEnd(h)
 		markOwnBlocks(fn, events: events, row: h, mark: mark, stamp: ownStamp, first: ownFirst, past: ownPast)
 		for e in first upto past 'seeds'
-			let i = events.entryAt(e)
-			let b = table.itemAt(fn.anchorBlock, at: i)
-			if table.successor(e) == table.itemAt(ownPast, at: b) and not f.debugAt(i).released then self.enterAfter(s, b: b)
+			let b = table.itemAt(fn.anchorBlock, at: events.entryAt(e))
+			if table.itemAt(ownFirst, at: b) == e then self.enterAfter(f, fn: fn, s: s, events: events, exits: exits, b: b)
 		end 'seeds'
 		while work.count() > 0 'walk'
-			self.enterAfter(s, b: work.pop())
+			self.enterAfter(f, fn: fn, s: s, events: events, exits: exits, b: work.pop())
 		end 'walk'
 		for e in first upto past 'walked'
 			let b = table.itemAt(fn.anchorBlock, at: events.entryAt(e))
@@ -111,14 +110,26 @@ type HeldHarvest
 		end 'through'
 	end 'walkElement'
 
-	// enterAfter marks the start of each successor of b as reached, and queues one that has no entry of its own.
-	function enterAfter(mutates self, s Spiller, b Count)
+	// A release takes effect only on paths that reach it. Both the entries and the exits are in execution order.
+	function enterAfter(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, events table.Csr, exits BlockExits, b Count)
+		var held = table.itemAt(inStamp, at: b) == mark
+		let own = table.itemAt(ownStamp, at: b) == mark
+		var e = table.itemAt(ownFirst, at: b) if own else 0
+		let past = table.itemAt(ownPast, at: b) if own else 0
 		for x in s.graph.graph.succ.rowStart(b) upto s.graph.graph.succ.rowEnd(b) 'succs'
+			while e < past 'entries'
+				let i = events.entryAt(e)
+				let at = try fn.blockAt(b).first + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+				if at > table.itemAt(exits.at, at: x) then break 'entries'
+				held = not f.debugAt(i).released
+				e = table.successor(e)
+			end 'entries'
+			if not held then continue 'succs'
 			let u = s.graph.graph.succ.entryAt(x)
 			if table.itemAt(inStamp, at: u) == mark then continue 'succs'
 			table.setItemAt(inStamp, at: u, value: mark)
 			entered.push(u)
-			if table.itemAt(ownStamp, at: u) != mark then work.push(u)
+			work.push(u)
 		end 'succs'
 	end 'enterAfter'
 

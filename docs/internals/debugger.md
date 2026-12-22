@@ -93,4 +93,6 @@ the buffer hides every word at its offset in every array, since the debugger can
 The rendering is eager and bounded: an array shows its first 32 elements, a
 String the whole characters of its first 256 bytes, and a value 8 values below the one asked for that has parts of its own is marked `too-deep` and not
 opened, so a chain in the program's memory costs neither a deep recursion nor a large tree. A path (`print a.b.c`) is rendered
-from the value it ends at, so its depth starts there.
+from the value it ends at, so its depth starts there. The debugger checks the names against the sidecar's types before
+reading the path. An unreadable record gives its field the same unavailability reason. An unknown field, an inactive
+union case or an index past the elements shown leaves the path unresolved.

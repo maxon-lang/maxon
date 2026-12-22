@@ -3461,7 +3461,10 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   meet, if-conversion) ends, where they meet, each local that the paths leave unalike (`ir.PastAnchors.joinPaths`), and the
   fold ends every definition that names a parameter the paths passed unalike values, or a value computed from one. An edge
   that a pass threads past a block takes what the block and the edge it left by define and end, and nothing of the block's
-  other edges. A definition elsewhere that names a parameter of that block, or what it computes, and that not every path
+  other edges. Even on a jump with just one edge, these entries take effect after the jump's code, so a stop on
+  the jump sees the local before the assignment in the block it passes. When a check always fails, the fold keeps
+  entries up to the check and drops those of the instructions and edges it removes.
+  A definition elsewhere that names a parameter of that block, or what it computes, and that not every path
   still defines, takes the one value that the edges which lead to it pass for the parameter, where they pass one (a
   register an edge's branches say equals a constant being that constant), and otherwise ends the value
   (`opt.PassedValues`). `--verify-ir` holds every definition to a register that each path to it defines, after each pass of
@@ -3475,7 +3478,10 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   the argument of a lazy parameter, ends none of the copy's; and in a parallel loop's chunk no scope of the chunk ends a
   local of the function around it). Entries that share a place in the machine code take effect in the order of the IR they
   were at, so the end of a scope ends no local declared after it, though that local takes the depth a local of the closed
-  scope had. Where definitions that give different values meet, or a path on which the local ended meets one that holds it,
+  scope had. Each machine edge carries the definitions, scope ends and holds or releases of array elements that
+  took effect by the point it leaves its block (`backend.BlockExits`). A check that branches to a handler in the
+  middle of a block therefore gives the handler no assignment that follows the check.
+  Where definitions that give different values meet, or a path on which the local ended meets one that holds it,
   the local is optimized out rather than shown with an older value, and a value live before its local's definition, or after
   its scope ends, names no local there. Within that reach a
   value is in the register colouring gave it (or a window's) wherever it is live, from its definition to its last use or

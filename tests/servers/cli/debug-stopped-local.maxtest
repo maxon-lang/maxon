@@ -1,0 +1,26 @@
+let StoppedLocalCase = "cli-debug-stopped-local"
+
+test 'a stopped local never takes its value from a later assignment'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText("tests/check/debug-info-stopped-local.maxon")
+	let executable = harness.debuggeeIn(StoppedLocalCase, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(StoppedLocalCase)
+	let jump = sourceLineStarting(source, text: "'inner'")
+	let folded = sourceLineStarting(source, text: "\{k\} \{w\}")
+	let refused = sourceLineStarting(source, text: "\{m\} \{n\}")
+	let passed = sourceLineStarting(source, text: "print(\"\{s\} \{v\}")
+	let stops = "break main.maxon:{jump};break main.maxon:{folded};break main.maxon:{refused};break main.maxon:{passed}"
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={stops};run;print v1;continue;print v;continue;print v;continue;print v;continue", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.equal(session.exitCode(), expected: 0, message: "the session ended with {session.exitCode()}. {said}")
+	let shown = eventLines(session.stdout, start: ThreadedJoinEventStart)
+	let expected = ["1", "7", "7", "5"]
+	try Expect.equal(shown.count(), expected: expected.count(), message: "the session did not answer at each stop. {said}")
+	for at in 0 upto expected.count() 'events'
+		let event = shown.get(at)
+		if event.contains("\"display\":\"{expected.get(at)}\"") then continue 'events'
+		if event.contains("\"unavailable\":\"optimized-out\"") or event.contains("\"unavailable\":\"not-live-here\"") then continue 'events'
+		panic("expected {expected.get(at)} or unavailable at stop {at}. {said}")
+	end 'events'
+end 'a stopped local never takes its value from a later assignment'

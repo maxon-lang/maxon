@@ -1,0 +1,46 @@
+// Both harvests use the same departure point. A final branch carries even events past its code, while an
+// earlier branch carries only the events up to its instruction. Edge occurrences matter even for equal targets.
+type BlockExits
+	export var at as project.CountList
+	export var byPred as project.CountList
+	var placed as project.CountList
+
+	static function new() returns BlockExits
+		return BlockExits{at: project.CountList.create(0), byPred: project.CountList.create(0), placed: project.CountList.create(0)}
+	end 'new'
+
+	function find(mutates self, fn MirFunction, graph ir.Graph)
+		let blocks = fn.blocks.count()
+		at.clear()
+		table.resetCounts(placed, n: blocks)
+		table.resetCounts(byPred, n: graph.succ.rowEnd(table.predecessor(blocks)))
+		for b in 0 upto blocks 'blocks'
+			let endAt = fn.blockAt(b).endAt
+			for k in fn.blockAt(b).first upto endAt 'instrs'
+				if fn.instrAt(k).ref != MRef.edge then continue 'instrs'
+				let x = at.count()
+				let target = graph.succ.entryAt(x)
+				let p = try graph.pred.rowStart(target) + table.itemAt(placed, at: target) otherwise panic("backend: edges past memory")
+				table.setItemAt(byPred, at: p, value: x)
+				table.countUp(placed, at: target)
+				at.push(endAt if table.successor(k) == endAt else k)
+			end 'instrs'
+			if at.count() != graph.succ.rowEnd(b) then panic("backend: branches of block {b} of {fn.symbol} disagree with its graph")
+		end 'blocks'
+	end 'find'
+
+	// The successor entries of one block are in instruction order.
+	function before(first Count, past Count, point Count) returns Count
+		var lo = first
+		var hi = past
+		while lo < hi 'search'
+			let mid = try (lo + hi) / 2 otherwise panic("backend: an edge past memory")
+			if table.itemAt(at, at: mid) < point 'earlier'
+				lo = table.successor(mid)
+			end 'earlier' else 'later'
+				hi = mid
+			end 'later'
+		end 'search'
+		return lo
+	end 'before'
+end 'BlockExits'

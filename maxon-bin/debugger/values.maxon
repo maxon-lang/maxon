@@ -1097,9 +1097,11 @@ function renderResolved(host M, reader mxdbg.MxdbgReader, scope LocalScope, read
 	if path.steps.count() == 0 'local'
 		root = renderLocal(tree, host: host, reader: reader, scope: scope, reading: reading, name: spelled)
 	end 'local' else 'steps'
-		let place = pathPlace(host, reader: reader, scope: scope, reading: reading, path: path)
-		if not place.isSome() then return Option.none
-		root = renderPlace(tree, host: host, reader: reader, held: reading.held, name: spelled, typeId: path.leaf, place: place.unwrap())
+		match consumes pathPlace(host, reader: reader, scope: scope, reading: reading, path: path) 'place'
+			placed(place) then root = renderPlace(tree, host: host, reader: reader, held: reading.held, name: spelled, typeId: path.leaf, place: place)
+			unread(reason, typed) then root = missing(tree, name: spelled, typeName: reader.nameOf(reader.types, i: path.leaf) if typed else "", kind: "", reason: reason)
+			nowhere then return Option.none
+		end 'place'
 	end 'steps'
 	tree.roots.push(root)
 	return Option.some(tree)
@@ -1208,26 +1210,35 @@ function elementStep(reader mxdbg.MxdbgReader, typeId Count, part String) return
 	return Option.some(PathStep.make(StepKind.element, index: index, typeId: element.unwrap()))
 end 'elementStep'
 
-// pathPlace is the place of the value a resolved path ends at in the stopped frame, none where its local has none there or a
-// step cannot be taken: a null box, a union holding another case, an element past those shown, memory that cannot be read.
-function pathPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, path ResolvedPath) uses M returns Option with Place where M implements ProgramMemory
-	var at as Option with Place
+// A valid path inherits the first unreadable value's reason. Only an absent step (such as an inactive case)
+// goes nowhere. A local with no type at the stop cannot supply a field type there either.
+union PathPlace
+	placed(place Place)
+	unread(reason String, typed bool)
+	nowhere
+end 'PathPlace'
+
+function pathPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, path ResolvedPath) uses M returns PathPlace where M implements ProgramMemory
+	var at as PathPlace
 	at = match consumes localPlace(host, reader: reader, scope: scope, reading: reading, name: path.local) 'local'
-		placed(_, place) gives Option.some(place)
-		missing(_, _) gives Option.none
+		placed(_, place) gives PathPlace.placed(place)
+		missing(typeName, reason) gives PathPlace.unread(reason, typed: typeName != "")
 	end 'local'
 	var typeId = path.localType
 	for step in path.steps 'steps'
-		if not at.isSome() then return Option.none
-		let next = stepPlace(host, reader: reader, held: reading.held, typeId: typeId, place: at.unwrap(), step: step)
-		at = next
+		var from as Place
+		match consumes at 'at'
+			placed(place) then from = place
+			unread(reason, typed) then return PathPlace.unread(reason, typed: typed)
+			nowhere then return PathPlace.nowhere
+		end 'at'
+		at = stepPlace(host, reader: reader, held: reading.held, typeId: typeId, place: from, step: step)
 		typeId = step.typeId
 	end 'steps'
 	return at
 end 'pathPlace'
 
-// stepPlace is the place a step goes to from the place of a value of a type.
-function stepPlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, step PathStep) uses M returns Option with Place where M implements ProgramMemory
+function stepPlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, step PathStep) uses M returns PathPlace where M implements ProgramMemory
 	return match step.kind 'kind'
 		field gives fieldPlace(host, reader: reader, held: held, typeId: typeId, place: place, field: step.index)
 		unionCase gives casePlace(host, reader: reader, held: held, typeId: typeId, place: place, field: step.index)
@@ -1235,106 +1246,98 @@ function stepPlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId C
 	end 'kind'
 end 'stepPlace'
 
-function fieldPlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, field Count) uses M returns Option with Place where M implements ProgramMemory
-	let at = fieldsAt(host, reader: reader, held: held, typeId: typeId, place: place)
-	if not at.isSome() then return Option.none
-	return Option.some(Place.value(shifted(at.unwrap(), by: reader.word(reader.fields, i: field, field: mxdbg.MxdbgFieldOffset) as Count)))
+function fieldPlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, field Count) uses M returns PathPlace where M implements ProgramMemory
+	return match consumes fieldsAt(host, reader: reader, held: held, typeId: typeId, place: place) 'fields'
+		at(source) gives PathPlace.placed(Place.value(shifted(source, by: reader.word(reader.fields, i: field, field: mxdbg.MxdbgFieldOffset) as Count)))
+		unread(reason) gives PathPlace.unread(reason, typed: true)
+		nowhere gives PathPlace.nowhere
+	end 'fields'
 end 'fieldPlace'
 
-// fieldsAt is where the fields of a record, or the case word and payload of a union held in a box, are: its box, which a
-// boxed value's word points at, or the place of a record held in place; none for a null box or one that cannot be read.
-function fieldsAt(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place) uses M returns Option with Source where M implements ProgramMemory
+union FieldsAt
+	at(source Source)
+	unread(reason String)
+	nowhere
+end 'FieldsAt'
+
+function fieldsAt(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place) uses M returns FieldsAt where M implements ProgramMemory
 	let kind = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
 	return match place 'place'
-		box(source) gives Option.some(source.clone()) if kind == mxdbg.MxdbgTypeKindStruct or mxdbg.mxdbgTypeKindIsInPlace(kind) or kind == mxdbg.MxdbgTypeKindUnion else Option.none
+		box(source) gives FieldsAt.at(source.clone()) if kind == mxdbg.MxdbgTypeKindStruct or mxdbg.mxdbgTypeKindIsInPlace(kind) or kind == mxdbg.MxdbgTypeKindUnion else FieldsAt.nowhere
 		value(source) gives (inPlaceAt(source) if mxdbg.mxdbgTypeKindIsInPlace(kind) else boxAt(host, reader: reader, held: held, source: source))
 	end 'place'
 end 'fieldsAt'
 
-// inPlaceAt is where a record held in place has its fields: the place it is at, none for words already read.
-function inPlaceAt(source Source) returns Option with Source
+// inPlaceAt is where a record held in place has its fields: the place it is at. Words already read are no such place.
+function inPlaceAt(source Source) returns FieldsAt
 	return match source 'source'
 		memory or
-		split gives Option.some(source.clone())
+		split gives FieldsAt.at(source.clone())
 		words or
-		byte or
-		unavailable gives Option.none
+		byte gives FieldsAt.unread(layoutNotDescribedReason.clone())
+		unavailable(reason) gives FieldsAt.unread(reason.clone())
 	end 'source'
 end 'inPlaceAt'
 
-// boxAt is the box a boxed value's word points at, none for a null word or one that cannot be read.
-function boxAt(host M, reader mxdbg.MxdbgReader, held HeldElements, source Source) uses M returns Option with Source where M implements ProgramMemory
-	let box = boxWord(host, reader: reader, held: held, source: source)
-	if not box.isSome() then return Option.none
-	return Option.some(Source.memory(box.unwrap()))
+// boxAt is the box a boxed value's word points at, nowhere for a null word.
+function boxAt(host M, reader mxdbg.MxdbgReader, held HeldElements, source Source) uses M returns FieldsAt where M implements ProgramMemory
+	return match firstWord(host, reader: reader, held: held, source: source) 'read'
+		known(box) gives FieldsAt.at(Source.memory(box)) if box != 0 else FieldsAt.nowhere
+		unread(reason) gives FieldsAt.unread(reason.clone())
+	end 'read'
 end 'boxAt'
 
-function boxWord(host M, reader mxdbg.MxdbgReader, held HeldElements, source Source) uses M returns Option with Count where M implements ProgramMemory
-	return match consumes knownFirstWord(host, reader: reader, held: held, source: source) 'word'
-		some(box) gives Option.some(box) if box != 0 else Option.none
-		none gives Option.none
-	end 'word'
-end 'boxWord'
-
-// knownFirstWord is the word a value is, none where it cannot be read: a step of a path cannot be taken past it.
-function knownFirstWord(host M, reader mxdbg.MxdbgReader, held HeldElements, source Source) uses M returns Option with Count where M implements ProgramMemory
-	return match firstWord(host, reader: reader, held: held, source: source) 'read'
-		known(w) gives Option.some(w)
-		unread(_) gives Option.none
-	end 'read'
-end 'knownFirstWord'
-
-// casePlace is the place of the payload of the union's case at a field, none where the union holds another case.
-function casePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, field Count) uses M returns Option with Place where M implements ProgramMemory
+function casePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, field Count) uses M returns PathPlace where M implements ProgramMemory
 	let kind = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
 	if kind == mxdbg.MxdbgTypeKindUnion then return boxedCasePlace(host, reader: reader, held: held, typeId: typeId, place: place, field: field)
 	return match place 'place'
 		value(source) gives heldCasePlace(host, reader: reader, held: held, typeId: typeId, kind: kind, source: source, field: field)
-		box(_) gives Option.none
+		box(_) gives PathPlace.nowhere
 	end 'place'
 end 'casePlace'
 
-function boxedCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, field Count) uses M returns Option with Place where M implements ProgramMemory
-	let found = fieldsAt(host, reader: reader, held: held, typeId: typeId, place: place)
-	if not found.isSome() then return Option.none
-	let box = found.unwrap()
-	let word = knownFirstWord(host, reader: reader, held: held, source: box)
-	if not word.isSome() then return Option.none
-	if not isChosenCase(reader, typeId: typeId, chosen: CaseChoice.atOffset(word.unwrap()), field: field) then return Option.none
-	return Option.some(Place.value(shifted(box, by: unionPayloadAt)))
+function boxedCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, field Count) uses M returns PathPlace where M implements ProgramMemory
+	var box as Source
+	match consumes fieldsAt(host, reader: reader, held: held, typeId: typeId, place: place) 'fields'
+		at(source) then box = source
+		unread(reason) then return PathPlace.unread(reason, typed: true)
+		nowhere then return PathPlace.nowhere
+	end 'fields'
+	return match firstWord(host, reader: reader, held: held, source: box) 'word'
+		known(w) gives (PathPlace.placed(Place.value(shifted(box, by: unionPayloadAt))) if isChosenCase(reader, typeId: typeId, chosen: CaseChoice.atOffset(w), field: field) else PathPlace.nowhere)
+		unread(reason) gives PathPlace.unread(reason.clone(), typed: true)
+	end 'word'
 end 'boxedCasePlace'
 
 // heldCasePlace is the payload of a union held as its payload's String words, as a tagged word or as a word, at the place
 // source, which the words or the word are.
-function heldCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, kind mxdbg.MxdbgIndex, source Source, field Count) uses M returns Option with Place where M implements ProgramMemory
+function heldCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, kind mxdbg.MxdbgIndex, source Source, field Count) uses M returns PathPlace where M implements ProgramMemory
 	if kind == mxdbg.MxdbgTypeKindUnionString then return stringCasePlace(host, reader: reader, held: held, typeId: typeId, source: source, field: field)
 	if kind == mxdbg.MxdbgTypeKindUnionTagged then return taggedCasePlace(host, reader: reader, held: held, typeId: typeId, source: source, field: field)
 	if kind != mxdbg.MxdbgTypeKindUnionWord then panic("debugger: a step into a case of a type that is no union")
-	let read = knownFirstWord(host, reader: reader, held: held, source: source)
-	if not read.isSome() then return Option.none
-	let raw = read.unwrap()
-	if not isCarriedCase(wordCase(reader, typeId: typeId, raw: raw), field: field) then return Option.none
-	return Option.some(Place.value(Source.words(raw, second: 0)))
+	return match firstWord(host, reader: reader, held: held, source: source) 'word'
+		known(raw) gives (PathPlace.placed(Place.value(Source.words(raw, second: 0))) if isCarriedCase(wordCase(reader, typeId: typeId, raw: raw), field: field) else PathPlace.nowhere)
+		unread(reason) gives PathPlace.unread(reason.clone(), typed: true)
+	end 'word'
 end 'heldCasePlace'
 
-function taggedCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, source Source, field Count) uses M returns Option with Place where M implements ProgramMemory
-	let read = knownFirstWord(host, reader: reader, held: held, source: source)
-	if not read.isSome() then return Option.none
-	let raw = read.unwrap()
-	if raw == 0 or not isChosenCase(reader, typeId: typeId, chosen: CaseChoice.atOffset(keyOfWord(raw)), field: field) then return Option.none
-	return Option.some(Place.value(payloadOfWord(raw)))
+function taggedCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, source Source, field Count) uses M returns PathPlace where M implements ProgramMemory
+	return match firstWord(host, reader: reader, held: held, source: source) 'word'
+		known(raw) gives (PathPlace.placed(Place.value(payloadOfWord(raw))) if raw != 0 and isChosenCase(reader, typeId: typeId, chosen: CaseChoice.atOffset(keyOfWord(raw)), field: field) else PathPlace.nowhere)
+		unread(reason) gives PathPlace.unread(reason.clone(), typed: true)
+	end 'word'
 end 'taggedCasePlace'
 
-function stringCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, source Source, field Count) uses M returns Option with Place where M implements ProgramMemory
+function stringCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, source Source, field Count) uses M returns PathPlace where M implements ProgramMemory
 	return match consumes stringWords(host, reader: reader, held: held, source: source) 'read'
 		words(words) gives casePlaceOfWords(reader, typeId: typeId, words: words, field: field)
-		unread(_) gives Option.none
+		unread(reason) gives PathPlace.unread(reason, typed: true)
 	end 'read'
 end 'stringCasePlace'
 
-function casePlaceOfWords(reader mxdbg.MxdbgReader, typeId Count, words StringWords, field Count) returns Option with Place
-	if not isChosenCase(reader, typeId: typeId, chosen: stringCaseChoice(words), field: field) then return Option.none
-	return Option.some(Place.value(Source.words(words.bytesAt, second: words.lengthWord)))
+function casePlaceOfWords(reader mxdbg.MxdbgReader, typeId Count, words StringWords, field Count) returns PathPlace
+	if not isChosenCase(reader, typeId: typeId, chosen: stringCaseChoice(words), field: field) then return PathPlace.nowhere
+	return PathPlace.placed(Place.value(Source.words(words.bytesAt, second: words.lengthWord)))
 end 'casePlaceOfWords'
 
 function isCarriedCase(held WordCase, field Count) returns bool
@@ -1345,24 +1348,28 @@ function isCarriedCase(held WordCase, field Count) returns bool
 	end 'case'
 end 'isCarriedCase'
 
-function elementPlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, index Count) uses M returns Option with Place where M implements ProgramMemory
+function elementPlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, index Count) uses M returns PathPlace where M implements ProgramMemory
 	return match place 'place'
 		value(source) gives elementAt(host, reader: reader, held: held, typeId: typeId, source: source, index: index)
-		box(_) gives Option.none
+		box(_) gives PathPlace.nowhere
 	end 'place'
 end 'elementPlace'
 
-// elementAt is the place of an array's element by its index, none past the elements the array's value shows.
-function elementAt(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, source Source, index Count) uses M returns Option with Place where M implements ProgramMemory
-	let box = boxWord(host, reader: reader, held: held, source: source)
-	if not box.isSome() then return Option.none
+// elementAt is the place of an array's element by its index, nowhere past the elements the array's value shows.
+function elementAt(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, source Source, index Count) uses M returns PathPlace where M implements ProgramMemory
+	var box as Count
+	match firstWord(host, reader: reader, held: held, source: source) 'word'
+		known(w) then box = w
+		unread(reason) then return PathPlace.unread(reason.clone(), typed: true)
+	end 'word'
+	if box == 0 then return PathPlace.nowhere
 	var buffer as ArrayBuffer
-	match consumes arrayBuffer(host, reader: reader, held: held, box: box.unwrap()) 'read'
+	match consumes arrayBuffer(host, reader: reader, held: held, box: box) 'read'
 		buffer(found) then buffer = found
-		unread(_) then return Option.none
+		unread(reason) then return PathPlace.unread(reason, typed: true)
 	end 'read'
-	if index >= buffer.shown() then return Option.none
-	return Option.some(Place.value(buffer.element(index, stride: strideOf(reader, typeId: typeId), held: held)))
+	if index >= buffer.shown() then return PathPlace.nowhere
+	return PathPlace.placed(Place.value(buffer.element(index, stride: strideOf(reader, typeId: typeId), held: held)))
 end 'elementAt'
 
 let dotByte = 46 as Byte

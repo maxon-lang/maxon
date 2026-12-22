@@ -2,8 +2,7 @@
 // defined once, by an instruction or as a block parameter; every definition dominates its uses; an edge passes as many
 // arguments, of the kinds, as its target has parameters, and the entry has none; and an edge that leaves its block before
 // its end (an instruction's `else`) passes none and is the only edge into the block it goes to. A debug entry that happens
-// on one edge alone names a slot of its block's terminator, which has two or more: a pass that writes a terminator
-// without replaceTerm or remapEdges and leaves an entry naming the old one's slots fails here. In IR that the fold ran on,
+// on one edge names a slot of its block's terminator and is indexed for the next rewrite. In IR that the fold ran on,
 // no block but the entry has, as its one edge in, another block's jump. A debug definition names no register that some
 // path to its block does not define (strays).
 //
@@ -429,6 +428,7 @@ type Verifier
 		var slots = SuccessorVisitor.new()
 		self.checkPlaces(f)
 		self.checkHeldBases(f)
+		var indexed = 0 as Count
 		for i in 0 upto f.debug.count() 'anchors'
 			let entry = f.debugAt(i)
 			if entry.kind == DebugKind.debugLocal and entry.piece != noPiece 'piece'
@@ -443,6 +443,13 @@ type Verifier
 			if entry.released and (entry.kind != DebugKind.debugEnd or entry.binding >= f.debug.count() or f.debugAt(entry.binding).kind != DebugKind.debugHeld) 'release'
 				self.problem("debug entry {i} releases no held word")
 			end 'release'
+			if entry.edge != noAnchor 'indexed'
+				if not entry.anchored() or entry.block == noAnchor then self.problem("debug entry {i} names an edge without a block")
+				while indexed < f.edgeEntries.count() and f.edgeEntries.get(indexed) < i 'past'
+					indexed = table.successor(indexed)
+				end 'past'
+				if indexed >= f.edgeEntries.count() or f.edgeEntries.get(indexed) != i then self.problem("debug entry {i} names an edge but is missing from the edge index")
+			end 'indexed'
 			if not entry.anchored() or entry.block == noAnchor then continue 'anchors'
 			let b = f.debugAt(i).block
 			let length = (try f.blockAt(b).endAt - f.blockAt(b).first otherwise panic("ir: a block that ends before it starts")) if b < f.blocks.count() else 0
@@ -454,7 +461,7 @@ type Verifier
 				slots.clear()
 				visitTerm(slots, f: f, t: f.blockAt(b).term)
 				let edges = slots.out.count()
-				if edges < 2 or f.debugAt(i).edge >= edges 'slot'
+				if f.debugAt(i).edge >= edges 'slot'
 					self.problem("debug entry {i} happens on the edge in slot {f.debugAt(i).edge} of b{b}, whose terminator has {edges} edges")
 				end 'slot'
 			end 'edge'

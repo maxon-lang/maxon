@@ -119,7 +119,7 @@ export type Fold
 	// landings is where the edges of a branch or a switch land (joinEdges), past no block but while joinMeetingEdges marks
 	// the blocks that run nothing.
 	var landings as ir.Landings
-	// anchors is the function's anchored debug entries by block, indexed once a join needs them.
+	// A failed check and a join share the index so each sees entries the other carried or dropped.
 	var anchors as ir.PastAnchors
 	var indexed as bool
 	// By register: whether a join took away what it holds, a parameter the paths bound to unalike values or what is computed
@@ -776,6 +776,11 @@ export type Fold
 			panic("opt: an instruction a rule put before another fails on its constants")
 		end 'appended'
 		let fail = ir.failTarget(f.instrAt(k))
+		if f.keepsSpans 'debug'
+			self.indexAnchors(f)
+			let ran = try k - f.blockAt(b).first otherwise panic("opt: an instruction before its block")
+			anchors.dropUnrun(f, b: b, ran: ran, kept: ir.noAnchor)
+		end 'debug'
 		self.replaceTerm(f, b: b, t: ir.newJump(fail))
 		checksDecided = table.successor(checksDecided)
 		try dead.set(k, value: true) otherwise panic("dead: index out of range")
@@ -940,17 +945,20 @@ export type Fold
 			if other != lands or not self.passesSame(f, b: ir.blockIndex(lands), a: landsAt, other: landings.landedAt, marked: marked) then return false
 		end 'edges'
 		if f.keepsSpans then self.joinDebugPaths(f, b: b, lands: ir.blockIndex(lands))
-		self.replaceTerm(f, b: b, t: ir.withSpan(ir.newJumpWith(target, argsStart: ir.indexOf(start), argsCount: ir.indexOf(count)), span: f.blockAt(b).term.span))
+		self.replaceTerm(f, b: b, t: ir.withSpan(ir.newJumpWith(target, argsStart: ir.indexOf(start), argsCount: ir.indexOf(count)), span: f.blockAt(b).term.span), edges: ir.TermEdges.joinedSlots)
 		return true
 	end 'joinEdges'
+
+	function indexAnchors(mutates self, f ir.IrFunction)
+		if indexed then return
+		anchors.begin(f)
+		indexed = true
+	end 'indexAnchors'
 
 	// joinDebugPaths keeps the debug list true where joinEdges makes block b jump along its first edge, whose edges meet at
 	// lands: the paths the edges took are now that one, and a parameter they bound to unalike values holds none.
 	function joinDebugPaths(mutates self, mutates f ir.IrFunction, b Count, lands Count)
-		if not indexed 'index'
-			anchors.begin(f)
-			indexed = true
-		end 'index'
+		self.indexAnchors(f)
 		anchors.joinPaths(f, b: b, kept: 0 as Count, lands: lands, names: repl, defs: defs, differing: differing)
 		for i in 0 upto differing.count() 'differing'
 			let r = table.itemAt(differing, at: i)
@@ -1424,6 +1432,7 @@ export type Fold
 			var last = b
 			var next as Count
 			while self.joinsNext(f, b: last, next: next) 'run'
+				if f.keepsSpans then moves.dropJump(last)
 				self.layInstrs(f, b: next, block: blockList.count(), first: first)
 				absorbedLaid = table.successor(absorbedLaid)
 				last = next
