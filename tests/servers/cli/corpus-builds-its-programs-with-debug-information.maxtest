@@ -4,8 +4,8 @@ let DebugInfoFlag = "--debug-info"
 
 // sidecarSeeker is a program that runs the scheduler and prints whether the debug-info sidecar of its executable is beside it. A
 // run of the behaviours runs it natively alone, whose executable is the one the run built.
-function sidecarSeeker() returns String
-	return harness.sourceText(["//> true", "function main() returns ExitCode", "\tsleep(1)", "\tlet args = CommandLine.args()", "\tlet own = try args.get(0) otherwise panic(\"a program with no name\")", "\tlet sidecar = try FilePath.from(\"\{own\}.mxdbg\") otherwise panic(\"no path\")", "\tprint(\"\{File.exists(sidecar)\}\\n\")", "\treturn 0", "end 'main'", ""])
+function sidecarSeeker(expected bool) returns String
+	return harness.sourceText(["//> {expected}", "function main() returns ExitCode", "\tsleep(1)", "\tlet args = CommandLine.args()", "\tlet own = try args.get(0) otherwise panic(\"a program with no name\")", "\tlet sidecar = try FilePath.from(\"\{own\}.mxdbg\") otherwise panic(\"no path\")", "\tprint(\"\{File.exists(sidecar)\}\\n\")", "\treturn 0", "end 'main'", ""])
 end 'sidecarSeeker'
 
 function plainProgram() returns String
@@ -13,8 +13,7 @@ function plainProgram() returns String
 end 'plainProgram'
 
 // sidecarLister is a program that runs once every other has been judged, and prints the name of each debug-info sidecar
-// beside its executable but its own, without which it exits 1. It reads its executable first: the interpreter has none and halts
-// there, wherever the case is staged, where a file beside the path in args is not found under /tmp and halts elsewhere.
+// beside its executable but its own, without which it exits 1. Only a native run has an image and a sidecar to inspect.
 function sidecarLister() returns String
 	return harness.sourceText(["// runs: alone", "// native-only: executable", "function main() returns ExitCode", "\tlet executable = try Process.executablePath() otherwise panic(\"no executable\")", "\tlet image = try File.readBinary(executable) otherwise return 1", "\tif image.count() == 0 then return 1", "\tlet sidecar = try FilePath.from(\"\{executable.path\}.mxdbg\") otherwise panic(\"no path\")", "\tif not File.exists(sidecar) then return 1", "\tlet directory = try executable.parent() otherwise panic(\"no directory\")", "\tlet entries = try Directory.list(directory) otherwise panic(\"unlisted\")", "\tfor entry in entries 'each'", "\t\tif entry.filename().endsWith(\".mxdbg\") and entry.filename() != sidecar.filename() then print(\"\{entry.filename()\}\\n\")", "\tend 'each'", "\treturn 0", "end 'main'", ""])
 end 'sidecarLister'
@@ -44,14 +43,19 @@ function debugInfoSaid(ran MxCollectedOutput) returns String
 end 'debugInfoSaid'
 
 test 'corpus builds its programs with debug information where it is asked to'
-	let ran = debugInfoRun("asked", files: soleProgram(sidecarSeeker()), words: ["--target={harness.hostTarget()}", "--behaviours", DebugInfoFlag])
+	let ran = debugInfoRun("asked", files: soleProgram(sidecarSeeker(true)), words: ["--target={harness.hostTarget()}", "--behaviours", DebugInfoFlag])
 	if not ran.succeeded() then panic("the run with {DebugInfoFlag} did not pass: {debugInfoSaid(ran)}")
 end 'corpus builds its programs with debug information where it is asked to'
 
 test 'corpus builds its programs with no debug information where it is not asked to'
-	let ran = debugInfoRun("unasked", files: soleProgram(sidecarSeeker()), words: ["--target={harness.hostTarget()}", "--behaviours"])
+	let ran = debugInfoRun("unasked", files: soleProgram(sidecarSeeker(true)), words: ["--target={harness.hostTarget()}", "--behaviours"])
 	if ran.succeeded() or not ran.stdout.contains("false") then panic("the run did not find a program with no sidecar: {debugInfoSaid(ran)}")
 end 'corpus builds its programs with no debug information where it is not asked to'
+
+test 'both native and interpreted runs find no sidecar beside the program named by the first argument'
+	let ran = debugInfoRun("absent", files: soleProgram(sidecarSeeker(false)), words: ["--target={harness.hostTarget()}"])
+	if not ran.succeeded() then panic("a missing sidecar failed the run: {debugInfoSaid(ran)}")
+end 'both native and interpreted runs find no sidecar beside the program named by the first argument'
 
 test 'corpus builds a WebAssembly program, which has no debug information, when it is asked for it'
 	let ran = debugInfoRun("wasm", files: soleProgram(plainProgram()), words: ["--target=wasm32-wasi", "--compile-only", DebugInfoFlag])
