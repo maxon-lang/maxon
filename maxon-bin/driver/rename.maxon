@@ -593,6 +593,17 @@ function missAt(s Scan, file Count, at Count, consumes name String) returns Rena
 	return sites
 end 'missAt'
 
+// refusedSites is the place of the name written at id, a type's or the last step of a chain, which a rule names, where the resolve
+// refused it: what it names is not known.
+function refusedSites(p ast.Project, s Scan, id ast.NodeID, consumes name String) returns RenameSites
+	let head = chainLeaf(p.moduleAt(s.module).tree, start: id).node
+	if not p.resolutionAt(s.module).refusedNames.has(head as Count) then return RenameSites.create(0)
+	let isStep = p.moduleAt(s.module).tree.kindOf(id) == ast.NodeKind.memberExpr
+	let at = p.moduleAt(s.module).tree.memberNameStart(id) if isStep else p.moduleAt(s.module).tree.startOf(id)
+	let place = s.text.at(at as Count)
+	return missAt(s, file: place.file, at: place.local, name: name)
+end 'refusedSites'
+
 // nodeName is the name a type reference, a name or a member step writes, or none.
 function nodeName(t ast.Tree, id ast.NodeID) returns Option with String
 	let kind = t.kindOf(id)
@@ -607,7 +618,7 @@ function typeName(p ast.Project, s Scan, id ast.NodeID, name String, qualifiers 
 	for r in 0 upto s.rules.count() 'rules'
 		if not s.rules.get(r).isType or s.rules.get(r).old != name then continue 'rules'
 		let decl = p.resolutionAt(s.module).decls.copied(id as Count)
-		if not decl.isSome() then return RenameSites.create(0)
+		if not decl.isSome() then return refusedSites(p, s: s, id: id, name: name.clone())
 		if decl.unwrap().module != diag.stdlibID then return RenameSites.create(0)
 		let place = s.text.at(p.moduleAt(s.module).tree.startOf(id) as Count)
 		var at = place.local
@@ -704,6 +715,9 @@ function callSites(p ast.Project, s Scan, id ast.NodeID) returns RenameSites
 	if calleeKind == ast.NodeKind.nameExpr then return freeCallSites(p, s: s, id: id, info: info, callee: callee)
 	if calleeKind != ast.NodeKind.memberExpr then return RenameSites.create(0)
 	let name = ast.memberExprName(p.moduleAt(s.module).tree, id: callee)
+	for rule in s.rules 'free'
+		if rule.free and rule.old == name then return refusedSites(p, s: s, id: callee, name: "{name}{freeCallMark}")
+	end 'free'
 	let candidates = rulesFor(p, s: s, info: info, name: name)
 	if candidates.count() == 0 'unruled'
 		if info.kind == ast.CallKind.callUnresolved 'unresolved'
@@ -874,7 +888,12 @@ function moduleSites(p ast.Project, s Scan) returns RenameSites
 			sites.append(typeName(p, s: s, id: id, name: ast.typeRefName(p.moduleAt(s.module).tree, id: id), qualifiers: qualifiers))
 		end 'typeRef' else if kind == ast.NodeKind.nameExpr 'nameExpr'
 			sites.append(typeName(p, s: s, id: id, name: ast.nameExprName(p.moduleAt(s.module).tree, id: id), qualifiers: 0))
-		end 'nameExpr' else if kind == ast.NodeKind.callExpr 'callExpr'
+		end 'nameExpr' else if kind == ast.NodeKind.memberExpr 'memberExpr'
+			let name = ast.memberExprName(p.moduleAt(s.module).tree, id: id)
+			for rule in s.rules 'types'
+				if rule.isType and rule.old == name then sites.append(refusedSites(p, s: s, id: id, name: name.clone()))
+			end 'types'
+		end 'memberExpr' else if kind == ast.NodeKind.callExpr 'callExpr'
 			sites.append(callSites(p, s: s, id: id))
 		end 'callExpr'
 	end 'nodes'

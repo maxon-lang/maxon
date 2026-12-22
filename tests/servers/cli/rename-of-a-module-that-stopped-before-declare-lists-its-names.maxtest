@@ -1,23 +1,45 @@
 let RenameBeforeDeclareCaseDirName = "cli-rename-before-declare"
 
-let RenameBeforeDeclareMainSource = "function main(x String) returns ExitCode\n\tlet y = sub.v\n\treturn 0\nend 'main'\n"
-
-let RenameBeforeDeclareBrokenSource = "let bad =\n"
+let RenameBesideBrokenMainSource = "function main(x String) returns ExitCode\n\tlet y = sub.v\n\treturn 0\nend 'main'\n"
 
 let RenameDeadlineMs = 60000
 
-test 'rename on a module that stopped before declare lists its matching names and leaves the file unchanged'
+// renamedBeside is what `maxon rename` of rule prints on a program of the root file main and the module `sub`, whose file holds
+// sub. It fails where the command does, or changes main.
+function renamedBeside(main String, sub String, rule String) returns String
 	let root = harness.freshOutsideCheckoutDir(RenameBeforeDeclareCaseDirName)
 	let projectDir = harness.stagingDir("{root.join("prog").path}")
 	let subDir = harness.stagingDir("{projectDir.join("sub").path}")
 	let mainFile = projectDir.join(harness.StagedProgramFileName)
-	harness.writeStagedFile(mainFile, content: RenameBeforeDeclareMainSource)
-	harness.writeStagedFile(subDir.join(harness.BrokenFileName), content: RenameBeforeDeclareBrokenSource)
-	let ran = harness.spawnCompiler(["rename", "String=Text", "{projectDir.path}"], staged: root, deadline: RenameDeadlineMs as WaitDeadlineMs)
+	harness.writeStagedFile(mainFile, content: main)
+	harness.writeStagedFile(subDir.join(harness.BrokenFileName), content: sub)
+	let ran = harness.spawnCompiler(["rename", rule.clone(), "{projectDir.path}"], staged: root, deadline: RenameDeadlineMs as WaitDeadlineMs)
 	let after = try File.readText(mainFile) otherwise panic("could not read {mainFile.path} back")
 	harness.discardStagedDir(root)
 	if not ran.succeeded() then panic("maxon rename failed: {ran.stdout}{ran.stderr}")
-	if not ran.stdout.contains("unplaced ") or not ran.stdout.contains("'String'") then panic("expected rename output to list the unchecked String site, got: {ran.stdout}")
-	if not ran.stdout.contains("renamed in 0 files; 1 place was not checked and is listed above") then panic("expected rename summary of 1 unchecked place, got: {ran.stdout}")
-	if after != RenameBeforeDeclareMainSource then panic("rename modified a file that stopped before declare")
+	if after != main then panic("rename modified a file it could not check")
+	return ran.stdout.clone()
+end 'renamedBeside'
+
+// Modules that name each other in a cycle have no order to be checked in, so nothing of them is declared.
+test 'rename on a module that stopped before declare lists its matching names and leaves the file unchanged'
+	let main = "{RenameBesideBrokenMainSource}\nexport let limit = 1\n"
+	let printed = renamedBeside(main, sub: "export let v = export.limit\n", rule: "String=Text")
+	if not printed.contains("unplaced ") or not printed.contains("'String'") then panic("expected rename output to list the unchecked String site, got: {printed}")
+	if not printed.contains("renamed in 0 files; 1 place was not checked and is listed above") then panic("expected rename summary of 1 unchecked place, got: {printed}")
 end 'rename on a module that stopped before declare lists its matching names and leaves the file unchanged'
+
+// The name that `sub` lost stops nothing else of the module, so its `String` is resolved, to a type of the library that the rule
+// renames in no program.
+test 'rename beside a broken module judges every name that the module resolved'
+	let printed = renamedBeside(RenameBesideBrokenMainSource, sub: "let bad =\n", rule: "String=Text")
+	if not printed.contains("renamed in 0 files; 0 places were not checked and are listed above") then panic("expected no unchecked place, got: {printed}")
+end 'rename beside a broken module judges every name that the module resolved'
+
+test 'rename lists a name that the resolve refused as not checked'
+	let main = "function take(a sub.Gone)\n\tprint(\"x\")\nend 'take'\n\nfunction main() returns ExitCode\n\tlet n = sub.Gone.make()\n\tsub.gone(1)\n\treturn 0\nend 'main'\n"
+	let types = renamedBeside(main, sub: "let bad =\n", rule: "Gone=Kept")
+	if not types.contains(":1:17: 'Gone'") or not types.contains(":6:14: 'Gone'") or not types.contains("; 2 places were not checked") then panic("expected both uses of the refused type, got: {types}")
+	let calls = renamedBeside(main, sub: "let bad =\n", rule: "gone()=kept(\{0\})")
+	if not calls.contains(":7:6: 'gone()'") or not calls.contains("; 1 place was not checked") then panic("expected the call of the refused function, got: {calls}")
+end 'rename lists a name that the resolve refused as not checked'
