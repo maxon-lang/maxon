@@ -1,0 +1,33 @@
+let RerunCaseDirName = "cli-test-says-that-a-file-at-its-deadline-is-run-again-test-by-test"
+
+let RerunMarkerDirName = "cli-test-says-that-a-file-at-its-deadline-is-run-again-marker"
+
+let RerunTestFile = "once.maxtest"
+
+let HangingTestName = "a test that never ends the first time"
+
+let LaterTestName = "a test after it"
+
+let RerunDeadlineMs = 5000
+
+// rerunSource is a file of tests whose first test leaves the file at marker and never ends, unless the file is there already.
+function rerunSource(marker FilePath) returns String
+	let spelled = marker.path.split("\\").joined(separator: "/")
+	let hangs = "test '{HangingTestName}'\n\tlet marker = try FilePath.from(\"{spelled}\") otherwise panic(\"the marker has no path\")\n\tif File.exists(marker) then return\n\ttry File.writeText(marker, content: \"\") otherwise panic(\"the marker cannot be written\")\n\twhile true 'forever'\n\t\tsleep(1000)\n\tend 'forever'\nend '{HangingTestName}'\n"
+	return "{hangs}\ntest '{LaterTestName}'\n\tExpect.isTrue(true)\nend '{LaterTestName}'\n"
+end 'rerunSource'
+
+test 'maxon test says that a file whose process hit its deadline is run again test by test'
+	let markerDir = harness.freshOutsideCheckoutDir(RerunMarkerDirName)
+	let files = [harness.TreeFile.make(RerunTestFile, content: rerunSource(markerDir.join("ran-once")))]
+	let staged = harness.CommandCase.stagedIn(RerunCaseDirName, files: files)
+	let ran = staged.run(testRunArguments([RerunTestFile, "--timeout={RerunDeadlineMs}"]))
+	let names = [HangingTestName, LaterTestName]
+	let report = passingRunOutput(RerunTestFile, names: names)
+	let said = "test: {RerunTestFile}: the process of {names.count()} tests hit its deadline of {RerunDeadlineMs} ms, so each is run again in a process of its own\n"
+	let what = "`maxon test {RerunTestFile} --timeout={RerunDeadlineMs}`"
+	harness.expectRun(ran, staged: staged.tree, exitCode: 0, stdout: report, stderr: said, tree: treeAfterTestRun(files, root: ""), what: what)
+	try staged.expectTemporaryAreaEmpty(what)
+	staged.discard()
+	harness.discardStagedDir(markerDir)
+end 'maxon test says that a file whose process hit its deadline is run again test by test'
