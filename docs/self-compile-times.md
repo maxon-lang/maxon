@@ -1187,6 +1187,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 07:38:54 | 2f2693ad | The store's test of staged cases reads no tests of the checkout, and two cases of where-clauses.md expect their error | 325201 | 5500 | 6149 | 6130 | 14329380 | 1316.9 | 1375.2 | eric-pc x64-windows | C2 +4.5% since dfee80f1, Cached +14.9% since 42bc844c | 3915 | 88957 | 1.7 | 1.4 | 1.0 | 14113 | — |
 | 2026-12-22 07:38:54 | 922358cd | --verify-ir follows each owned value through every pass of the optimizer (#583) | 328287 | 5506 | 6217 | 6133 | 14451556 | 1325.0 | 1382.9 | eric-pc x64-windows | Cached +13.6% since 42bc844c | 3900 | 88957 | 0.6 | 1.0 | 0.2 | 14285 | — |
 | 2026-12-22 07:57:20 | 313895cd | The watch's base moves only by an acceptance or a control, and a rise stays marked until then | 328287 | 5476 | 6213 | 6172 | 14451556 | 1326.0 | 1384.7 | eric-pc x64-windows | C2 +4.4%, Cached +13.2% since 42bc844c | 3885 | 88957 | 0.5 | 2.1 | 0.8 | 14313 | — |
+| 2026-12-22 07:59:02 | 46e14e33 | Distinguish pending and failed Windows connects and list empty drive roots | 328288 | 5526 | 6237 | 6134 | 14451876 | 1314.3 | 1368.3 | eric-pc x64-windows | Cached +12.9% since 42bc844c | 3876 | 88959 | 0.3 | 2.0 | 1.5 | 14143 | — |
 
 ## Accepted rises
 
@@ -1546,6 +1547,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 07:38:54 | 2f2693ad | eric-pc x64-windows | 6 | 77459089 | 10742.4 | 12531 | 1134.3 | 2.023 | 2.15 | 1.89 | — | 58041966 | 2.028 |
 | 2026-12-22 07:38:54 | 922358cd | eric-pc x64-windows | 6 | 77542799 | 10746.0 | 12171 | 1137.6 | 2.023 | 2.03 | 1.84 | — | 58041997 | 2.028 |
 | 2026-12-22 07:57:20 | 313895cd | eric-pc x64-windows | 6 | 77542799 | 10746.0 | 12140 | 1137.5 | 2.023 | 2.08 | 1.85 | — | 58041997 | 2.028 |
+| 2026-12-22 07:59:02 | 46e14e33 | eric-pc x64-windows | 6 | 77545055 | 10746.1 | 12515 | 1136.7 | 2.023 | 2.24 | 1.88 | — | 58041997 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
