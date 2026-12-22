@@ -33,6 +33,11 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
    `await`, `awaitAny`, an iterator's factory, `current` and `advance`, interpolation, operators, interface, generic,
    closure and extension calls, across modules) for a program the compiler accepts and the interpreter's oracles fail.
    Each program it writes lands as a spec case; a hole it finds is fixed in the change.
+   **A change to what compiles** (a soundness rule, any other rule that accepts or refuses a program, or an analysis such a
+   rule reads: ranges, ownership, borrows, waits, inference) **runs every program before it lands**, once, on the finished
+   change: `corpus` and `spec-test specs --require-passed` with the compiler built from it, through `gate locked --` on a
+   shared machine. The focused gate runs the cases the diff names, which are never the right programs a new refusal hits.
+   A case that fails is the change's own to answer, never edited to pass.
 2. **Look at CI first:** main's last decided verdict, the commit status `ci/main-verdict` of its newest commit that has a
    green or red one (`gh api repos/{owner}/{repo}/commits/<sha>/status`; the focused gate prints it). A run's own conclusion
    is not the verdict: a lane GitHub never gave a runner makes it failed, and the verdict undecided, which is neither green
