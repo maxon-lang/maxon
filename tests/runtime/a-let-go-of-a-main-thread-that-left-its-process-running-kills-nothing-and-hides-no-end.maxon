@@ -1,0 +1,40 @@
+// A main thread that has exited while other threads of its process run is still traced, and the kernel neither detaches it nor gives
+// it to a wait before the last of them ends. A let-go hands it on to the event queue (heldLeaderHandedOn): the process runs on, and
+// its end reaches its parent though the OS thread that traced it lives, whether that parent is a run's reaper or this program.
+// with: runtime/leavers
+// with: runtime/members
+// with: runtime/looks
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> a run's child runs on: true, its end reached its parent: true
+//> a detached child runs on: true, its end reached its parent: true
+
+function main() returns ExitCode
+	if servedAsLeaver() then return 0
+	let pin = schedPinToken()
+	let rendezvous = rendezvousOpen()
+	let run = leaverStarted(portOfRendezvous(rendezvous), flags: 0)
+	let child = letGoOfLeaver(rendezvous, what: "a run's child")
+	_ = signalProcess(child, signal: linuxSigkill)
+	let result = subprocessWaitCollect(run, ms: memberEndsWithinMs)
+	print("{subprocessResultStatusKind(result) != resultTimedOut}\n")
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(run)
+	let open = leaverStarted(portOfRendezvous(rendezvous), flags: spawnFlagDetach)
+	let detachedChild = letGoOfLeaver(rendezvous, what: "a detached child")
+	_ = signalProcess(detachedChild, signal: linuxSigkill)
+	print("{lookUntil(UnsignalledState.reapedByAnother(detachedChild), withinNanos: leaverLooksNanos)}\n")
+	osProcessClose(open)
+	rendezvousClose(rendezvous)
+	schedUnpinToken(pin)
+	return 0
+end 'main'
+
+function letGoOfLeaver(rendezvous Count, what String) returns Count
+	let base = leaverHeld(rendezvous, what: what)
+	let child = heldProcessOf(base)
+	profileHeldRelease(base)
+	print("{what} runs on: {leaverRunsOn(child)}, its end reached its parent: ")
+	return child
+end 'letGoOfLeaver'

@@ -1,0 +1,63 @@
+// The let-go of a main thread that has exited while other threads of its process run has the event queue collect the process at its
+// end (heldLeaderHandedOn), for which it needs a pidfd and a wait by it. Where the system gives none, for want of a descriptor, which
+// keeps every file of /proc from being read too, or on a kernel without the call or the wait, the thread is let go all the same: the
+// process runs on, and one line on standard error says that its parent learns of its end only once this program ends. The refusals of
+// a kernel are filters of the test's OS thread, which a child would inherit, so every process is started before the first.
+// with: runtime/leavers
+// with: runtime/members
+// with: runtime/looks
+// with: runtime/denials
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> no descriptor: said so: true, runs on: true, its end reached its parent once it was collected: true
+//> no wait by a pidfd: said so: true, runs on: true, its end reached its parent once it was collected: true
+//> no pidfd: said so: true, runs on: true, its end reached its parent once it was collected: true
+
+enum Refusal
+	descriptors
+	waitByPidfd
+	pidfd
+end 'Refusal'
+
+function main() returns ExitCode
+	if servedAsLeaver() then return 0
+	let pin = schedPinToken()
+	let rendezvous = rendezvousOpen()
+	let firstRun = leaverStarted(portOfRendezvous(rendezvous), flags: 0)
+	let first = leaverHeld(rendezvous, what: "the first run's child")
+	let secondRun = leaverStarted(portOfRendezvous(rendezvous), flags: 0)
+	let second = leaverHeld(rendezvous, what: "the second run's child")
+	let thirdRun = leaverStarted(portOfRendezvous(rendezvous), flags: 0)
+	let third = leaverHeld(rendezvous, what: "the third run's child")
+	rendezvousClose(rendezvous)
+	letGoRefused(first, run: firstRun, refusal: Refusal.descriptors, what: "no descriptor")
+	letGoRefused(second, run: secondRun, refusal: Refusal.waitByPidfd, what: "no wait by a pidfd")
+	letGoRefused(third, run: thirdRun, refusal: Refusal.pidfd, what: "no pidfd")
+	schedUnpinToken(pin)
+	return 0
+end 'main'
+
+function letGoRefused(base Count, run Count, refusal Refusal, what String)
+	let child = heldProcessOf(base)
+	let saying = sayingKept()
+	var limit = 0 as Count
+	match refusal 'refusal'
+		descriptors then limit = descriptorsRefused()
+		waitByPidfd then callRefusedOf(linuxSysWaitid, firstArgument: linuxIdPidfd, errno: linuxEinval)
+		pidfd then callRefused(linuxSysPidfdOpen, errno: linuxEnosys)
+	end 'refusal'
+	profileHeldRelease(base)
+	if refusal == Refusal.descriptors then descriptorsGiven(limit)
+	let said = sayingRead(saying)
+	let expected = "sampler: thread {child} of process {child} could not be detached, since it has exited, and the system refused a watch for the end of its process, which its parent learns of only once this program ends\n"
+	print("{what}: said so: {said == expected}, runs on: {leaverRunsOn(child)}, its end reached its parent once it was collected: ")
+	_ = signalProcess(child, signal: linuxSigkill)
+	enterBlocking()
+	let collected = reaped(child, options: linuxWaitAll)
+	exitBlocking()
+	let result = subprocessWaitCollect(run, ms: memberEndsWithinMs)
+	print("{collected and subprocessResultStatusKind(result) != resultTimedOut}\n")
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(run)
+end 'letGoRefused'

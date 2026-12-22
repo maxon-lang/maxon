@@ -2655,6 +2655,12 @@ end 'endHold'
 			return length
 		end 'readSmallFile'
 
+		// namesNoProcess is whether an errno of a read below /proc says that the process or the thread is not there: its files are gone, or
+		// it ended with one of them open.
+		function namesNoProcess(errno Count) returns bool
+			return errno == linuxEnoent or errno == linuxEsrch
+		end 'namesNoProcess'
+
 		// hostMachineCpu reads the processors' times since the machine started from the first line of /proc/stat: the idle time is
 		// its idle and iowait, and the busy time the rest of its first eight fields.
 		function hostMachineCpu(times Count) returns bool
@@ -2828,26 +2834,51 @@ end 'endHold'
 			return group
 		end 'groupLook'
 
-		// threadUninterruptible is whether the thread of an id waits uninterruptibly: the stat at a thread's id is that thread's own.
-		function threadUninterruptible(thread Count) returns bool
-			let scratch = allocUncounted(statScratchBytes)
-			let read = statRead(thread, scratch: scratch)
-			let state = statState(fieldAt(scratch, offset: detailsStatBytes), read: read)
-			freeUncounted(scratch)
-			return state == stateUninterruptible
-		end 'threadUninterruptible'
+		// ThreadStanding is what a thread that this process traces does, as far as a let-go of it goes: it runs or will; it waits
+		// uninterruptibly; it has left, and runs none of its code again; or the system told nothing of it, which says none of the others.
+		enum ThreadStanding
+			runs
+			uninterruptible
+			left
+			unread
+		end 'ThreadStanding'
 
-		// startedProcessLeft is whether this process is the real parent of the process of an id, and stores at an address whether that
-		// process has ended (set) or not (0).
-		function startedProcessLeft(pid Count, leftAddress Count) returns bool
+		// unmappedAddress is an address that no process has memory at.
+		let unmappedAddress = 0 as Count
+
+		// threadStanding is what the thread of an id does. The stat at a thread's id is that thread's own. A file of /proc needs a
+		// descriptor and may be hidden, so that the thread has left is asked of the kernel too: a copy of its memory finds no such process
+		// (ESRCH) once the thread has given its memory up on its way out, whether or not other threads of its process still have it.
+		function threadStanding(thread Count) returns ThreadStanding
 			let scratch = allocUncounted(statScratchBytes)
-			let numbers = fieldAt(scratch, offset: detailsStatBytes)
-			let read = statRead(pid, scratch: scratch)
-			let started = statHas(read, wanted: statBitParent) and __Raw.loadWord(numbers, offset: statParentOffset) == osProcessId()
-			__Raw.storeWord(leftAddress, offset: 0, value: set if statShowsEnded(numbers, read: read) else 0)
+			let state = statState(fieldAt(scratch, offset: detailsStatBytes), read: statRead(thread, scratch: scratch))
+			let copied = memoryCopied(thread, from: unmappedAddress, to: scratch, bytes: 1)
 			freeUncounted(scratch)
-			return started
-		end 'startedProcessLeft'
+			if state == stateUninterruptible then return ThreadStanding.uninterruptible
+			if endedState(state) or (failed(copied) and errnoOf(copied) == linuxEsrch) then return ThreadStanding.left
+			return ThreadStanding.unread if state == unreadState else ThreadStanding.runs
+		end 'threadStanding'
+
+		// memoryCopied copies bytes of the memory of a process, or of a thread's, to an address here, and gives how many, or -errno.
+		function memoryCopied(process Count, from Count, to Count, bytes Count) returns Count
+			let vectors = __Raw.frameBuffer(4 * wordBytes)
+			let remote = fieldAt(vectors, offset: 2 * wordBytes)
+			__Raw.storeWord(vectors, offset: 0, value: to)
+			__Raw.storeWord(vectors, offset: wordBytes, value: bytes)
+			__Raw.storeWord(remote, offset: 0, value: from)
+			__Raw.storeWord(remote, offset: wordBytes, value: bytes)
+			return __Raw.syscall6(linuxSysProcessVmReadv, arg1: process, arg2: vectors, arg3: 1, arg4: remote, arg5: 1, arg6: 0)
+		end 'memoryCopied'
+
+		// noGroup is past every process id (the kernel's PID_MAX_LIMIT), so no process group has it.
+		let noGroup = 0x7FFFFFFF as Count
+
+		// isOwnChild is whether the process of an id, which is there, is a child of this one, asked with no file: setpgid finds no such
+		// child (ESRCH) where it is another's, whoever traces it, and refuses a group that is not there for one that is its own.
+		function isOwnChild(pid Count) returns bool
+			let answered = __Raw.syscall2(linuxSysSetpgid, arg1: pid, arg2: noGroup)
+			return not failed(answered) or errnoOf(answered) != linuxEsrch
+		end 'isOwnChild'
 
 		let startedFirstCapacity = 64 as Count
 
@@ -2979,7 +3010,7 @@ end 'endHold'
 		// errno says that the process or the thread the file is of has ended and been waited for.
 		function unlistedUnlessGone(result Count, unlistedAddress Count)
 			let error = errnoOf(result)
-			if error != linuxEnoent and error != linuxEsrch then __Raw.storeWord(unlistedAddress, offset: 0, value: set)
+			if not namesNoProcess(error) then __Raw.storeWord(unlistedAddress, offset: 0, value: set)
 		end 'unlistedUnlessGone'
 
 		// procOpen opens the path of a directory or a file of /proc with flags, close on exec, and gives its fd or the failed result, which
@@ -3082,7 +3113,7 @@ end 'endHold'
 			endHold(greenThread, hold: testHoldChildListed)
 			let read = statRead(pid, scratch: stat)
 			let numbers = fieldAt(stat, offset: detailsStatBytes)
-			if failed(read) and (errnoOf(read) == linuxEnoent or errnoOf(read) == linuxEsrch) then return candidatesPut(candidates, pid: pid, parent: parent, group: 0, ended: true, leader: false, name: stat, nameLength: 0)
+			if failed(read) and namesNoProcess(errnoOf(read)) then return candidatesPut(candidates, pid: pid, parent: parent, group: 0, ended: true, leader: false, name: stat, nameLength: 0)
 			if not statHas(read, wanted: statBitParent or statBitGroup or statBitSession or statBitState) then return candidates
 			let close = __Raw.loadWord(numbers, offset: statCloseOffset)
 			let nameStart = statNameStart(stat, close: close)
@@ -3504,7 +3535,7 @@ end 'endHold'
 
 		// openFailureOf is what an open answers for the errno of a file of /proc that it could not read.
 		function openFailureOf(error Count) returns Count
-			if error == linuxEnoent or error == linuxEsrch then return processOpenNotFound
+			if namesNoProcess(error) then return processOpenNotFound
 			if error == linuxEacces or error == linuxEperm then return processOpenNotPermitted
 			return processOpenFailed
 		end 'openFailureOf'

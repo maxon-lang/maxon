@@ -1,0 +1,62 @@
+// A program of a test whose main thread leaves it alone while other threads of it run, seized and held by a table meanwhile. It is the
+// test's own program again: its main green thread, pinned to the main thread, ends that thread alone once the test lets it, and the
+// monitor's thread runs on. The main of a test that has one begins with `if servedAsLeaver() then return 0`.
+// with: runtime/members
+// with: runtime/looks
+
+#if os(Linux)
+	export let ptraceSeize = 0x4206 as Count
+
+	let leaverMode = "leaver"
+
+	let leaverLine = "here"
+
+	let leaverPortArgument = 2 as Count
+
+	// leaverLooksNanos is longer than a runner lets a test run, whose deadline ends a wait for what never comes.
+	export let leaverLooksNanos = 600000 * nanosPerMilli
+
+	export function servedAsLeaver() returns bool
+		if not streq(ownArgument(1), right: leaverMode) then return false
+		_ = schedPinToken()
+		if __Raw.syscall0(linuxSysGettid) != osProcessId() then panic("main's green thread left the main thread before it was pinned")
+		heldByTest(ownArgument(leaverPortArgument), line: leaverLine)
+		_ = __Raw.syscall1(linuxSysExit, arg1: 0)
+		panic("the main thread outlived its exit")
+	end 'servedAsLeaver'
+
+	// leaverStarted starts such a program, which comes to the test at a port, by the flags of its detach: with none its parent is the
+	// run's reaper, detached this program.
+	export function leaverStarted(port String, flags Count) returns Count
+		return selfStarted(leaverMode, second: port, third: "", flags: flags)
+	end 'leaverStarted'
+
+	// leaverHeld seizes the main thread of the leaver that comes to the rendezvous, has a table hold it, has it leave, and gives the table
+	// once it has.
+	export function leaverHeld(rendezvous Count, what String) returns Count
+		let member = heldMember(rendezvous, line: leaverLine, step: what)
+		let child = memberPid(member)
+		let base = heldSeized(child)
+		memberLetGo(member)
+		if not leaverRunsOn(child) then panic("the main thread of {what} did not leave")
+		return base
+	end 'leaverHeld'
+
+	// heldSeized seizes the main thread of a process and gives a table that holds it.
+	export function heldSeized(child Count) returns Count
+		if traceRequest(ptraceSeize, a1: child, a2: 0, a3: 0) == 0 then panic("the main thread of {child} was not seized")
+		let base = profileHeldOpen(child, a1: 0)
+		if profileHeldAdd(base, a1: child, a2: heldKindThread) == 0 then panic("the held table takes every thread on Linux")
+		return base
+	end 'heldSeized'
+
+	export function heldProcessOf(base Count) returns Count
+		return __Raw.loadWord(base, offset: heldProcessOffset)
+	end 'heldProcessOf'
+
+	// leaverRunsOn is whether the process of a leaver whose main thread has left, or is about to, runs without it. One that was killed is
+	// never seen so, and ends the wait for it with its deadline.
+	export function leaverRunsOn(child Count) returns bool
+		return lookUntil(UnsignalledState.leaderThreadLeft(child), withinNanos: leaverLooksNanos)
+	end 'leaverRunsOn'
+#endif

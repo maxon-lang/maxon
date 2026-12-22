@@ -292,13 +292,7 @@ end 'profileWriteWord'
 	// to the word at a4: 1 where it copied them all, else 0 with 0 written.
 	function traceeRead(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count) returns Count
 		#if os(Linux)
-			let iovecs = allocUncounted(32)
-			__Raw.storeWord(iovecs, offset: 0, value: a2)
-			__Raw.storeWord(iovecs, offset: 8, value: a3)
-			__Raw.storeWord(iovecs, offset: 16, value: a1)
-			__Raw.storeWord(iovecs, offset: 24, value: a3)
-			let moved = __Raw.syscall6(linuxSysProcessVmReadv, arg1: a0, arg2: iovecs, arg3: 1, arg4: __Raw.wrappingAdd(iovecs, right: 16), arg5: 1, arg6: 0)
-			freeUncounted(iovecs)
+			let moved = memoryCopied(a0, from: a1, to: a2, bytes: a3)
 			if moved != a3 'short'
 				__Raw.storeWord(a4, offset: 0, value: 0)
 				return 0
@@ -829,13 +823,13 @@ end 'profileWriteWord'
 
 	// profileHeldLetAllGo is __Builtins.profileHeldLetAllGo(table): every thread the table holds is let go, the last first
 	// (heldLetGo), and the table stays open, holding none. On Linux those that go at once go first, so that none stands stopped
-	// while the let-go of another waits out its wait of the kernel.
+	// while the let-go of another waits out its wait of the kernel. A program that reaches no profileHeldAdd links it as nothing.
 	function profileHeldLetAllGo(a0 Count)
 		#if os(Linux)
 			var index = heldCount(a0)
 			while index != 0 'atOnce'
 				index = __Raw.wrappingSub(index, right: 1)
-				if heldDetachedOrCollected(a0, entry: heldEntryAt(a0, index: index)) then heldRemoveAt(a0, index: index)
+				if heldDetachedOrGone(a0, entry: heldEntryAt(a0, index: index)) then heldRemoveAt(a0, index: index)
 			end 'atOnce'
 		#endif
 		while heldCount(a0) != 0 'eachHeld'
@@ -987,31 +981,64 @@ end 'profileWriteWord'
 		function heldKill(base Count, thread Count)
 			if __Raw.loadWord(base, offset: heldKilledOffset) == 0 'first'
 				__Raw.storeWord(base, offset: heldKilledOffset, value: 1)
-				heldSays(base, thread: thread, outcome: "so the process was killed rather than left stopped")
+				let bound = ", which only the OS thread that seized it can do" if heldTraceOf(thread) == HeldTrace.elsewhere else heldBudgetSpent()
+				heldSays(base, thread: thread, bound: bound, outcome: "so the process was killed rather than left stopped")
 				_ = osProcessSignal(__Raw.loadWord(base, offset: heldProcessOffset), signal: heldKillSignal)
 			end 'first'
 			heldCollectAll(base)
 		end 'heldKill'
 
-		// heldSays writes on standard error that a thread the table holds could not be detached within heldStopBudgetMillis, and what
+		function heldBudgetSpent() returns String
+			return concat(" within ", right: concat(itoa(heldStopBudgetMillis, unsigned: true), right: " ms"))
+		end 'heldBudgetSpent'
+
+		// heldSays writes on standard error that a thread the table holds could not be detached, what kept it from that, and what
 		// came of it.
-		function heldSays(base Count, thread Count, outcome String)
+		function heldSays(base Count, thread Count, bound String, outcome String)
 			let pid = __Raw.loadWord(base, offset: heldProcessOffset)
 			let named = concat("sampler: thread ", right: itoa(thread, unsigned: true))
 			let process = concat(named, right: concat(" of process ", right: itoa(pid, unsigned: true)))
-			let budget = concat(" could not be detached within ", right: itoa(heldStopBudgetMillis, unsigned: true))
-			writeText(standardError(), text: concat(process, right: concat(budget, right: concat(" ms, ", right: concat(outcome, right: "\n")))))
+			let refused = concat(" could not be detached", right: bound)
+			writeText(standardError(), text: concat(process, right: concat(refused, right: concat(", ", right: concat(outcome, right: "\n")))))
 		end 'heldSays'
 
-		// heldDetached detaches a thread the table holds, handing back the signal its stop held, or collects it where it has left
-		// (heldCollected). A detach is refused while the thread runs, so a refused one is interrupted and asked again until it
-		// stops, within heldStopBudgetMillis; it says whether the thread was let go. The time a thread spends in an uninterruptible
-		// wait is not counted, however long: the kernel detaches no thread in one but at the end of the thread that traces it, which
-		// a machine of the scheduler does not reach, and the thread stops once the wait is over. A let-go that began, by
-		// monotonicNanos, longer ago than the budget and still meets the wait says once what it waits for.
+		// HeldTrace is who traces a thread of the table: this OS thread, another of this process, whose trace no call of this one
+		// ends, or neither, and then the table holds nothing there.
+		enum HeldTrace
+			here
+			elsewhere
+			untraced
+		end 'HeldTrace'
+
+		// heldTraceOf asks the kernel who traces a thread of the table, by a wait that takes nothing (WNOWAIT) and finds no child
+		// (ECHILD) unless a thread it may ask for traces it: __WCLONE leaves this process's own untraced children out, as it leaves out
+		// every process that ends with SIGCHLD, but no tracee. No refusal of ptrace says it, which refuses a running tracee as it does a
+		// stranger, and the TracerPid of a status cannot be read of a thread that /proc hides. The id of an untraced thread may be another
+		// thread's since the hold: one that got it from a collected thread, or that took its leader's by an execve.
+		function heldTraceOf(thread Count) returns HeldTrace
+			if heldWaitFinds(thread, options: linuxWaitOwnThread) then return HeldTrace.here
+			return HeldTrace.elsewhere if heldWaitFinds(thread, options: 0) else HeldTrace.untraced
+		end 'heldTraceOf'
+
+		// heldWaitFinds is whether an OS thread of this process, or with linuxWaitOwnThread this one, traces the thread. Any other failure
+		// counts as a trace, since nothing lets a thread go that the table forgot.
+		function heldWaitFinds(thread Count, options Count) returns bool
+			let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdPid, arg2: thread, arg3: 0, arg4: linuxWaitExited or linuxWaitNoHang or linuxWaitNoWait or linuxWaitClones or options, arg5: noUsage)
+			return not failed(answered) or errnoOf(answered) != linuxEchild
+		end 'heldWaitFinds'
+
+		// heldDetached detaches a thread the table holds, handing back the signal its stop held, or finds it gone (heldGone) or a leader
+		// that the event queue collects (heldLeaderHandedOn). A detach is refused while the thread runs, so a refused one is interrupted
+		// and asked again until it stops, within heldStopBudgetMillis, but at once given up where another OS thread traces it, since
+		// ptrace refuses this one every request; it says whether the thread was let go. The time a thread spends in an uninterruptible
+		// wait, on its way out or in a state that cannot be read is not counted, however long, since a kill is for a thread that is known
+		// to run and does not stop: the kernel detaches no thread in such a wait but at the end of the thread that traces it, which a
+		// machine of the scheduler does not reach, and the thread stops once the wait is over. A let-go that began, by monotonicNanos,
+		// longer ago than the budget and still waits so says once what for.
 		function heldDetached(base Count, entry Count, began Count) returns bool
-			if heldDetachedOrCollected(base, entry: entry) then return true
+			if heldDetachedOrGone(base, entry: entry) then return true
 			let thread = __Raw.loadWord(entry, offset: heldOwnOffset)
+			if heldTraceOf(thread) == HeldTrace.elsewhere then return false
 			_ = traceRequest(heldPtraceInterrupt, a1: thread, a2: 0, a3: 0)
 			var deadline = heldStopDeadline()
 			let pause = tracePauseNew()
@@ -1019,11 +1046,12 @@ end 'profileWriteWord'
 			var said = false
 			while not gone and monotonicNanos() < deadline 'untilStopped'
 				tracePause(pause)
-				gone = heldDetachedOrCollected(base, entry: entry)
-				if gone or not threadUninterruptible(thread) then continue 'untilStopped'
+				gone = heldDetachedOrGone(base, entry: entry)
+				let standing = threadStanding(thread)
+				if gone or standing == ThreadStanding.runs then continue 'untilStopped'
 				deadline = heldStopDeadline()
 				if not said and __Raw.wrappingSub(monotonicNanos(), right: began) > heldStopBudgetMillis * nanosPerMilli 'long'
-					heldSays(base, thread: thread, outcome: "since it is in an uninterruptible wait, whose end the sampler waits for")
+					heldSays(base, thread: thread, bound: heldBudgetSpent(), outcome: heldWaitsFor(standing))
 					said = true
 				end 'long'
 			end 'untilStopped'
@@ -1031,14 +1059,44 @@ end 'profileWriteWord'
 			return gone
 		end 'heldDetached'
 
+		// heldWaitsFor is why a let-go goes on past its budget, as its line says it.
+		function heldWaitsFor(standing ThreadStanding) returns String
+			return match standing 'standing'
+				uninterruptible gives "since it is in an uninterruptible wait, whose end the sampler waits for"
+				left gives "since it is exiting, whose end the sampler waits for"
+				unread gives "since its state cannot be read, so the sampler waits until it stops"
+				runs gives panic("a let-go goes on for a thread that runs")
+			end 'standing'
+		end 'heldWaitsFor'
+
 		function heldStopDeadline() returns Count
 			return __Raw.wrappingAdd(monotonicNanos(), right: heldStopBudgetMillis * nanosPerMilli)
 		end 'heldStopDeadline'
 
-		function heldDetachedOrCollected(base Count, entry Count) returns bool
+		function heldDetachedOrGone(base Count, entry Count) returns bool
 			let thread = __Raw.loadWord(entry, offset: heldOwnOffset)
-			return heldDetachedAtStop(thread, owed: __Raw.loadWord(entry, offset: heldOwedOffset)) or heldCollected(base, thread: thread)
-		end 'heldDetachedOrCollected'
+			return heldDetachedAtStop(thread, owed: __Raw.loadWord(entry, offset: heldOwedOffset)) or heldGone(base, thread: thread) or heldLeaderHandedOn(base, thread: thread)
+		end 'heldDetachedOrGone'
+
+		// heldLeaderHandedOn hands the main thread of a process of another parent, which has exited while other threads of the process
+		// run, on to the event queue, and says whether it did. The kernel neither detaches such a thread nor lets it be collected before the
+		// last of the others has ended, and forgetting it would hide the process's end from its parent while the tracing OS thread lives,
+		// which a machine of the scheduler does as long as the program. Only a let-go hands on: after a kill the wait is short
+		// (heldCollectAll).
+		function heldLeaderHandedOn(base Count, thread Count) returns bool
+			if thread != __Raw.loadWord(base, offset: heldProcessOffset) then return false
+			if threadStanding(thread) != ThreadStanding.left then return false
+			if isOwnChild(thread) then return true
+			let pidfd = __Raw.syscall2(linuxSysPidfdOpen, arg1: thread, arg2: 0)
+			// Asked after the open: the id of a thread that is still traced was no other's when the pidfd was opened by it.
+			if heldTraceOf(thread) == HeldTrace.untraced 'gone'
+				if not failed(pidfd) then closeFd(pidfd)
+				return true
+			end 'gone'
+			if not failed(pidfd) and eventTraceeOrphan(pidfd) then return true
+			if not heldGone(base, thread: thread) then heldSays(base, thread: thread, bound: "", outcome: "since it has exited, and the system refused a watch for the end of its process, which its parent learns of only once this program ends")
+			return true
+		end 'heldLeaderHandedOn'
 
 		// heldDetachedAtStop detaches a thread that stands stopped, and says whether it did. A thread whose signal is unread is not
 		// detached where the read finds no stop: it could stop for a signal between the two, and a detach that names none cancels it.
@@ -1063,35 +1121,34 @@ end 'profileWriteWord'
 			return 0 if code / heldSignalCodeScale == heldEventStop else signal
 		end 'heldSignalAtStop'
 
-		// heldCollected is whether a thread the table holds has left and is collected. A traced thread that has left, its process
-		// with it, is hidden from its real parent's wait until its tracer waits for it, so this process collects it with that wait,
-		// which also takes a stop the thread reports meanwhile and keeps the thread. The leader of a process this one started is
-		// the exception: this process's own wait collects it, and a wait here would take the status that wait is owed, so it counts
-		// as collected once it has left.
-		function heldCollected(base Count, thread Count) returns bool
-			if thread == __Raw.loadWord(base, offset: heldProcessOffset) 'leader'
-				var left = 0 as Count
-				if startedProcessLeft(thread, leftAddress: __Raw.addressOf(left)) then return left != 0
-			end 'leader'
+		// heldGone is whether the table holds a thread no longer: no OS thread of this process traces it (heldTraceOf), or it has left
+		// and is collected. A traced thread that has left, its process with it, is hidden from its real parent's wait until its
+		// tracer waits for it, so this process collects it with that wait, which also takes a stop the thread reports meanwhile and
+		// keeps the thread. The trace is looked at first, since the wait would take the status of a child of this process that got
+		// the id. The leader of a process this one started is the exception: this process's own wait collects it, and a wait here
+		// would take the status that wait is owed, so it counts as collected once it has left, whether or not other threads run on.
+		function heldGone(base Count, thread Count) returns bool
+			if heldTraceOf(thread) == HeldTrace.untraced then return true
+			if thread == __Raw.loadWord(base, offset: heldProcessOffset) and isOwnChild(thread) then return threadStanding(thread) == ThreadStanding.left
 			let status = allocUncounted(wordBytes)
 			__Raw.storeWord(status, offset: 0, value: 0)
 			let reporter = __Raw.syscall4(linuxSysWait4, arg1: thread, arg2: status, arg3: traceWaitOptions, arg4: 0)
 			let word = __Raw.loadWord(status, offset: 0)
 			freeUncounted(status)
-			// A wait that does not block fails only where no thread of the id is this process's to wait for: it was collected.
+			// A wait that does not block fails only for a thread that this process neither traces nor started: it went since the look.
 			if failed(reporter) then return true
 			return reporter != 0 and (word and waitStatusLowMask) != waitStoppedLow
-		end 'heldCollected'
+		end 'heldGone'
 
-		// heldCollectAll waits until every thread the table holds is collected (heldCollected), which each thread of a killed
-		// process is once it has ended, and leaves the table holding none. A leader is collected only after its other threads, so a
-		// pass keeps it for the next.
+		// heldCollectAll waits until every thread the table holds is gone (heldGone), which each thread of a killed process is once
+		// it has ended, and leaves the table holding none. A leader is collected only after its other threads, so a pass keeps it
+		// for the next.
 		function heldCollectAll(base Count)
 			let pause = tracePauseNew()
 			while heldCount(base) != 0 'passes'
 				var kept = 0 as Count
 				for i in 0 upto heldCount(base) 'threads'
-					if heldCollected(base, thread: __Raw.loadWord(heldEntryAt(base, index: i), offset: heldOwnOffset)) then continue 'threads'
+					if heldGone(base, thread: __Raw.loadWord(heldEntryAt(base, index: i), offset: heldOwnOffset)) then continue 'threads'
 					heldMoveEntry(base, from: i, to: kept)
 					kept = __Raw.wrappingAdd(kept, right: 1)
 				end 'threads'

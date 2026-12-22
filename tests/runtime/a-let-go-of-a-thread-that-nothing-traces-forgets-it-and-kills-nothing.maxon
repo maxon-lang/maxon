@@ -1,0 +1,23 @@
+// The kernel refuses the detach of a thread that nothing traces as it refuses a running tracee's, and answers a wait for it, where
+// it is this program's child, as it does for a tracee that runs. The held table asks who traces the thread (heldTraceOf), so its
+// release forgets one that nothing does: it says nothing on standard error and the child runs on.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> the child runs on: true
+
+function main() returns ExitCode
+	let child = __Raw.syscall5(linuxSysClone, arg1: linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+	if failed(child) then panic("the system refused a child: {errnoOf(child)}")
+	if child == 0 'child'
+		while true 'untilKilled'
+			_ = __Raw.syscall4(linuxSysPpoll, arg1: 0, arg2: 0, arg3: 0, arg4: 0)
+		end 'untilKilled'
+	end 'child'
+	let base = profileHeldOpen(child, a1: 0)
+	if profileHeldAdd(base, a1: child, a2: heldKindThread) == 0 then panic("the held table takes every thread on Linux")
+	profileHeldRelease(base)
+	print("the child runs on: {not reaped(child, options: waitNoHang)}\n")
+	_ = osProcessSignal(child, signal: heldKillSignal)
+	_ = reaped(child, options: 0)
+	return 0
+end 'main'

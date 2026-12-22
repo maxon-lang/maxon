@@ -1,0 +1,22 @@
+// The take of a child's exit that comes before the child is given up to the event queue finds no orphan and keeps the event, and no
+// other follows it. The party that then makes the child an orphan (orphanWatched) finds the event, reaps the child and gives the
+// entry back, and does it once, so the entry is free after.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> the child is reaped: true
+//> its entry is free: true
+
+function main() returns ExitCode
+	let child = __Raw.syscall5(linuxSysClone, arg1: linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+	if failed(child) then panic("the system refused a child: {errnoOf(child)}")
+	if child == 0 then __Raw.exitProcess(0)
+	let entry = eventProcessNew(child)
+	if entry == noEntry then panic("the system refused a watch for the child")
+	// The wait returns once the take has delivered the event, which the kick then puts back as the take left it.
+	if eventWait(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then panic("the wait for the child's exit ended without it")
+	eventKick(entry)
+	orphanWatched(entry, orphan: child)
+	print("the child is reaped: {not reaped(child, options: waitNoHang)}\n")
+	print("its entry is free: {__Raw.loadAcquire(entry, offset: entryKindOffset) == entryKindFree}\n")
+	return 0
+end 'main'

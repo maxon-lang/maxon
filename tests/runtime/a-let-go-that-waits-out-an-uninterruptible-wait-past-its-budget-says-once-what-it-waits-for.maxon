@@ -2,11 +2,15 @@
 // what it waits for once it has lasted longer than heldStopBudgetMillis. The program asks for a let-go that began when the host
 // did, so the budget is spent without a wait for it. The thread is a child's in the wait of its clone, and the process the child
 // cloned ends that wait only once it has read the line, from the pipe that is this program's standard error meanwhile, so a let-go
-// that says nothing never returns. A let-go that began just now says nothing.
+// that says nothing never returns. A let-go that began just now says nothing. Where the thread's state cannot be read, as of a thread
+// that /proc hides, the let-go waits just as long, since it may be such a wait, and says that; the last case has every open of a file
+// fail on this program's OS thread.
+// with: runtime/denials
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // model-gap: files
 //> a let-go past its budget: let go, the line it said is as expected: true
 //> a let-go within its budget: let go
+//> a let-go past its budget of a thread whose state is hidden: let go, the line it said is as expected: true
 //> said besides: 0 bytes
 
 let ptraceSeize = 0x4206 as Count
@@ -26,22 +30,26 @@ function main() returns ExitCode
 	pipe(__Raw.addressOf(said))
 	pipe(__Raw.addressOf(read))
 	let buffer = alloc(readRoom)
-	let base = profileHeldOpen(osProcessId(), a1: 0)
 	_ = made(__Raw.syscall3(linuxSysDup3, arg1: writeEnd(said), arg2: stderrFd, arg3: 0), what: "a standard error of its own")
 	closeFd(writeEnd(said))
 	let long = startedWaiter(said, read: read, buffer: buffer, untilSaid: true)
-	let longGone = letGoSince(base, thread: long, began: bootInstant)
+	let longGone = letGoSince(long, began: bootInstant)
 	let line = textRead(readEnd(read), buffer: buffer)
-	let expected = "sampler: thread {long} of process {osProcessId()} could not be detached within 10000 ms, since it is in an uninterruptible wait, whose end the sampler waits for\n"
+	let expected = "sampler: thread {long} of process {long} could not be detached within 10000 ms, since it is in an uninterruptible wait, whose end the sampler waits for\n"
 	let short = startedWaiter(said, read: read, buffer: buffer, untilSaid: false)
-	let shortGone = letGoSince(base, thread: short, began: monotonicNanos())
+	let shortGone = letGoSince(short, began: monotonicNanos())
+	let hidden = startedWaiter(said, read: read, buffer: buffer, untilSaid: true)
+	callRefused(linuxSysOpenat, errno: linuxEnoent)
+	let hiddenGone = letGoSince(hidden, began: bootInstant)
+	let hiddenLine = textRead(readEnd(read), buffer: buffer)
+	let hiddenExpected = "sampler: thread {hidden} of process {hidden} could not be detached within 10000 ms, since its state cannot be read, so the sampler waits until it stops\n"
 	_ = made(__Raw.syscall3(linuxSysDup3, arg1: kept, arg2: stderrFd, arg3: 0), what: "the standard error it was given")
 	// The writers of the pipe are gone, so the read answers what is left in it, or its end.
 	let more = made(sysRead(readEnd(said), buffer: buffer, length: readRoom), what: "a read of what else was said")
 	print("a let-go past its budget: {"let go" if longGone else "not let go"}, the line it said is as expected: {line == expected}\n")
 	print("a let-go within its budget: {"let go" if shortGone else "not let go"}\n")
+	print("a let-go past its budget of a thread whose state is hidden: {"let go" if hiddenGone else "not let go"}, the line it said is as expected: {hiddenLine == hiddenExpected}\n")
 	print("said besides: {more} bytes\n")
-	profileHeldRelease(base)
 	free(buffer)
 	schedUnpinToken(pin)
 	return 0
@@ -70,13 +78,16 @@ function startedWaiter(said Count, read Count, buffer Count, untilSaid bool) ret
 	return child
 end 'startedWaiter'
 
-// letGoSince seizes the thread, has the table hold it and lets it go by a let-go that began at an instant, then collects its process.
-function letGoSince(base Count, thread Count, began Count) returns bool
+// letGoSince seizes the thread, has a table of its process hold it and lets it go by a let-go that began at an instant, then
+// collects its process.
+function letGoSince(thread Count, began Count) returns bool
+	let base = profileHeldOpen(thread, a1: 0)
 	// A child that has exited is seized no more, and is let go of as it is collected.
 	_ = traceRequest(ptraceSeize, a1: thread, a2: 0, a3: 0)
 	if profileHeldAdd(base, a1: thread, a2: heldKindThread) == 0 then panic("the held table takes every thread on Linux")
 	let gone = heldDetached(base, entry: heldEntryAt(base, index: 0), began: began)
 	heldRemoveAt(base, index: 0)
+	profileHeldRelease(base)
 	_ = reaped(thread, options: 0)
 	return gone
 end 'letGoSince'

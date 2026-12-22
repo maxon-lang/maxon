@@ -1008,6 +1008,7 @@ end 'TraceReport'
 
 public union TraceThreadState
 	absent
+	// The code is empty for a thread that is there and that /proc tells nothing of, which is in none of the states asked for below.
 	present(code String)
 
 	public function hasLeft() returns bool
@@ -1044,6 +1045,7 @@ function hasLeftIn(code String) returns bool
 end 'hasLeftIn'
 
 function isExitingIn(code String) returns bool
+	if code.isEmpty() then return false
 	let fields = code.split(TraceProcFieldSeparator)
 	let field = try fields.get(TraceProcFlagsField) otherwise panic("a /proc stat record carries the thread's flags word")
 	let flags = try int.fromString(field) otherwise panic("a /proc stat record's flags word is a number")
@@ -1146,7 +1148,9 @@ public type ProcessTrace
 
 	public function threadState(process DebuggeeProcessId, thread DebuggeeThreadId) returns TraceThreadState
 		let path = try filepath.FilePath.from("{TraceProcRoot}/{process}/{TraceProcTaskDirectory}/{thread}/{TraceProcStatFile}") otherwise return TraceThreadState.absent
-		let text = try File.readText(path) otherwise return TraceThreadState.absent
+		// A read that fails says no more of the thread than that this program may not read it now, for want of a descriptor or a /proc
+		// that hides it, so the kernel is asked whether the thread is there.
+		let text = try File.readText(path) otherwise return TraceThreadState.present("") if self.signalThread(process, thread: thread, signal: 0) else TraceThreadState.absent
 		let parts = text.split(TraceProcCommandEnd)
 		let afterCommand = try parts.get(parts.count() - 1) otherwise return TraceThreadState.absent
 		return TraceThreadState.present(afterCommand.trim().clone())

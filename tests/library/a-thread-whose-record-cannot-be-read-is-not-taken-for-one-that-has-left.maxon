@@ -1,0 +1,50 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+// native-only: foreignProgram
+// What a tracer reads of a thread needs a descriptor, so a program that has none left cannot tell its state, which is no word that the
+// thread has left: the system is asked whether it is there. The program asks of its own main thread, and of a thread that is not
+// there, once it holds as many files open as a shell's limit gives it.
+//> with descriptors: left false, no such thread left true
+//> with none: left false, no such thread left true
+
+let descriptorsScript = "ulimit -n 32; exec \"$0\" asked"
+
+// noSuchThread is past every id that Linux gives.
+let noSuchThread = 0x7FFFFFFE as DebuggeeThreadId
+
+let runDeadlineMs = 60000
+
+let nullDevice = "/dev/null"
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'asked'
+		print("with descriptors: {told()}\n")
+		withNoDescriptor()
+		return 0
+	end 'asked'
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	let shell = try FilePath.from("/bin/sh") otherwise panic("the shell's path is a path")
+	let result = try Subprocess.run(Executable.path(shell), arguments: ["-c", descriptorsScript, own.path.clone()], deadline: runDeadlineMs) otherwise panic("the shell did not run")
+	print("{result.stdout}{result.stderr}")
+	return 0
+end 'main'
+
+// withNoDescriptor opens files until the system gives no more, and asks then.
+function withNoDescriptor()
+	let file = try __ManagedFile.openRead(nullDevice.addressableBytes()) otherwise 'none'
+		print("with none: {told()}\n")
+		return
+	end 'none'
+	withNoDescriptor()
+	try file.close() otherwise panic("the null device closes")
+end 'withNoDescriptor'
+
+function told() returns String
+	var trace = ProcessTrace.create()
+	let own = Process.id() as DebuggeeProcessId
+	let main = trace.threadState(own, thread: own as DebuggeeThreadId)
+	let missing = trace.threadState(own, thread: noSuchThread)
+	trace.close()
+	return "left {main.hasLeft()}, no such thread left {missing.hasLeft()}"
+end 'told'

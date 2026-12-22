@@ -1,0 +1,51 @@
+// A /proc mounted with hidepid hides a process that this program may not look into, as one that made itself undumpable after its
+// seize, and where none is mounted every process is hidden, while the kernel goes on tracing: a file that is not there says nothing of
+// the trace. The held table asks the kernel (heldTraceOf), so its release detaches a hidden thread that it holds, whatever runs it,
+// and forgets a hidden one that nothing traces. Every open of a file fails with ENOENT on the test's OS thread meanwhile.
+// with: runtime/leavers
+// with: runtime/members
+// with: runtime/looks
+// with: runtime/denials
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> a hidden thread the table holds: let go: true, its process runs on: true
+//> a hidden thread that nothing traces: its process runs on: true
+
+let ptraceInterrupt = 0x4207 as Count
+
+function main() returns ExitCode
+	let pin = schedPinToken()
+	let held = waitingChild()
+	let untraced = waitingChild()
+	let base = heldSeized(held)
+	let other = profileHeldOpen(untraced, a1: 0)
+	if profileHeldAdd(other, a1: untraced, a2: heldKindThread) == 0 then panic("the held table takes every thread on Linux")
+	callRefused(linuxSysOpenat, errno: linuxEnoent)
+	profileHeldRelease(base)
+	// ptrace takes an interrupt of a thread that this one still traces, and of no other.
+	let letGo = traceRequest(ptraceInterrupt, a1: held, a2: 0, a3: 0) == 0
+	print("a hidden thread the table holds: let go: {letGo}, its process runs on: {endedRunning(held)}\n")
+	profileHeldRelease(other)
+	print("a hidden thread that nothing traces: its process runs on: {endedRunning(untraced)}\n")
+	schedUnpinToken(pin)
+	return 0
+end 'main'
+
+function waitingChild() returns Count
+	let child = __Raw.syscall5(linuxSysClone, arg1: linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+	if failed(child) then panic("the system refused a child: {errnoOf(child)}")
+	if child == 0 'child'
+		while true 'untilKilled'
+			_ = __Raw.syscall4(linuxSysPpoll, arg1: 0, arg2: 0, arg3: 0, arg4: 0)
+		end 'untilKilled'
+	end 'child'
+	return child
+end 'waitingChild'
+
+// endedRunning is whether the child had not ended, which it is killed for.
+function endedRunning(child Count) returns bool
+	let ran = not reaped(child, options: waitNoHang)
+	_ = osProcessSignal(child, signal: heldKillSignal)
+	_ = reaped(child, options: 0)
+	return ran
+end 'endedRunning'

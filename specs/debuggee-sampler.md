@@ -855,12 +855,12 @@ ownProcess
 ```
 
 <!-- test: a-dropped-seized-set-detaches-the-threads-it-holds -->
-<!-- tier: stdlib -->
+<!-- tier: stdlib/system/sampler -->
 <!-- unsupported-targets: x64-windows, arm64-macos -->
 <!-- process: own -->
 The program runs itself as a child that waits, seizes the child's thread under a pin, records it in a
-`SeizedThreads` that takes the pin over, and drops the set without releasing it. The drop detaches the thread and
-then unpins: the child has a tracer while the set holds it and none after, and the caller is left unpinned.
+`__ManagedHeldThreads` table that takes the pin over, and drops the table without releasing it. The drop detaches the
+thread and then unpins: the child has a tracer while the table holds it and none after, and the caller is left unpinned.
 
 ```maxon
 function main() returns ExitCode
@@ -871,10 +871,10 @@ function main() returns ExitCode
 		return 0
 	end 'asTheChild'
 	let me = try Process.executablePath() otherwise return 1
-	let childArguments = StringArray.create(0)
+	var childArguments = StringArray.create(0)
 	childArguments.push("child")
-	let child = try StreamingSubprocess.spawn(Executable.path(me), arguments: childArguments) otherwise return 2
-	let readiness = try child.takeStdout() otherwise return 7
+	var child = try StreamingSubprocess.spawn(Executable.path(me), arguments: childArguments) otherwise return 2
+	var readiness = try child.takeStdout() otherwise return 7
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try child.processId() otherwise return 3
 	let status = seizeAndDrop(pid)
@@ -888,12 +888,14 @@ end 'main'
 function seizeAndDrop(pid Pid) returns ExitCode
 	let pin = MachinePin.acquire()
 	let trace = ProcessTrace.create()
-	let seized = SeizedThreads.open(pid, pin: pin)
+	let seized = __ManagedHeldThreads.open(try pid as RegisterWord otherwise panic("a process id is a register word"), pin: try pin.surrender() as RegisterWord otherwise panic("a pin token is a register word"))
 	let thread = pid as DebuggeeThreadId
 	if not trace.seize(thread) 'refused'
 		return 5
 	end 'refused'
-	seized.add(thread)
+	if not seized.add(try thread as RegisterWord otherwise panic("a thread id is a register word")) 'full'
+		return 6
+	end 'full'
 	print("traced while held {isTraced(pid)}\n")
 	return 0
 end 'seizeAndDrop'
@@ -903,7 +905,8 @@ function isTraced(pid Pid) returns bool
 	let text = try File.readText(path) otherwise panic("the child's status file is readable while the child lives")
 	for line in text.split("\n") 'eachLine'
 		if line.startsWith("TracerPid:") 'thisOne'
-			let value = try line.split("\t").get(1) otherwise panic("a tracer line carries a value")
+			let fields = line.split("\t")
+			let value = try fields.get(1) otherwise panic("a tracer line carries a value")
 			return value.trim() != "0"
 		end 'thisOne'
 	end 'eachLine'
@@ -920,56 +923,107 @@ pin depth after the drop 0
 ```
 
 <!-- test: a-dropped-seized-set-kills-the-process-whose-thread-it-cannot-detach -->
-<!-- tier: stdlib -->
+<!-- tier: stdlib/system/sampler -->
 <!-- unsupported-targets: x64-windows, arm64-macos -->
 <!-- process: own -->
-A thread the set holds that was never seized cannot be detached when the set is dropped, and a thread must not be
-left held: the drop kills the process it belongs to, which ends with the kill signal's status, and says on stderr
-which thread of which process it could not detach, once. The program runs the sampler as a child of its own so the
-line can be pinned exactly.
+`ptrace` lets go of a thread only for the OS thread that seized it, so a thread that a green thread on another machine
+seized cannot be detached when the table that holds it is dropped, and a thread must not be left held: the drop kills the
+process it belongs to, which ends with the kill signal's status, and says on stderr which thread of which process it could
+not detach, once. The program runs the sampler as a child of its own so the line can be pinned exactly.
 
 ```maxon
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 function main() returns ExitCode
 	let arguments = CommandLine.args()
-	if arguments.count() > 2 'asTheSampler'
-		let target = try int.fromString(try arguments.get(2) otherwise return 1) otherwise return 2
-		holdAndDrop(target as Pid)
-		return 0
-	end 'asTheSampler'
-	if arguments.count() > 1 'asTheTarget'
+	if arguments.count() > 2 'asTheTarget'
 		print("ready\n")
 		sleep(60000)
 		return 0
 	end 'asTheTarget'
+	if arguments.count() > 1 then return asTheSampler()
 	let me = try Process.executablePath() otherwise return 1
-	let targetArguments = StringArray.create(0)
-	targetArguments.push("target")
-	let target = try StreamingSubprocess.spawn(Executable.path(me), arguments: targetArguments) otherwise return 2
-	let readiness = try target.takeStdout() otherwise return 7
+	let sampler = try MxSubprocess.run(Executable.path(me), arguments: ["sampler"], deadline: childRunDeadlineMs) otherwise return 4
+	let said = sampler.stdout.split("\n")
+	let pid = try said.get(0) otherwise return 5
+	print("stderr is the one line {sampler.stderr == "sampler: thread {pid} of process {pid} could not be detached, which only the OS thread that seized it can do, so the process was killed rather than left stopped\n"}\n")
+	print("{try said.get(1) otherwise return 6}\n")
+	return 0
+end 'main'
+
+function asTheSampler() returns ExitCode
+	let me = try Process.executablePath() otherwise return 1
+	var target = try StreamingSubprocess.spawn(Executable.path(me), arguments: ["target", "target"]) otherwise return 2
+	var readiness = try target.takeStdout() otherwise return 7
 	_ = try readiness.readLine() otherwise return 7
 	let pid = try target.processId() otherwise return 3
-	let samplerArguments = StringArray.create(0)
-	samplerArguments.push("sampler")
-	samplerArguments.push("{pid}")
-	let sampler = try MxSubprocess.run(Executable.path(me), arguments: samplerArguments, deadline: childRunDeadlineMs) otherwise return 4
-	print("stderr is the one line {sampler.stderr == "sampler: thread {pid} of process {pid} could not be detached within 10000 ms, so the process was killed rather than left stopped\n"}\n")
+	print("{pid}\n")
+	holdAndDrop(pid)
 	let code = try target.wait() otherwise return 8
 	print("ended {code}\n")
 	target.release()
+	return 0
+end 'asTheSampler'
+
+// The pin is taken first, so the green thread that seizes runs on another machine.
+function holdAndDrop(pid Pid)
+	let pin = MachinePin.acquire()
+	let seizing = async seizedElsewhere(pid)
+	if not (await seizing) then panic("the target was not seized")
+	let seized = __ManagedHeldThreads.open(try pid as RegisterWord otherwise panic("a process id is a register word"), pin: try pin.surrender() as RegisterWord otherwise panic("a pin token is a register word"))
+	_ = seized.add(try pid as RegisterWord otherwise panic("a thread id is a register word"))
+end 'holdAndDrop'
+
+function seizedElsewhere(pid Pid) returns bool
+	var trace = ProcessTrace.create()
+	let seized = trace.seize(pid as DebuggeeThreadId)
+	trace.close()
+	return seized
+end 'seizedElsewhere'
+```
+```stdout
+stderr is the one line true
+ended 137
+```
+```exitcode
+0
+```
+
+<!-- test: a-dropped-seized-set-forgets-a-thread-that-nothing-traces -->
+<!-- tier: stdlib/system/sampler -->
+<!-- unsupported-targets: x64-windows, arm64-macos -->
+<!-- process: own -->
+A thread that nothing traces is not held, whatever the table was given: the drop forgets it, says nothing, and its process
+runs on to its own end.
+
+```maxon
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'asTheChild'
+		print("ready\n")
+		var input = Console.stdin()
+		_ = try input.readToEnd() otherwise return 9
+		return 3
+	end 'asTheChild'
+	let me = try Process.executablePath() otherwise return 1
+	var child = try StreamingSubprocess.spawn(Executable.path(me), arguments: ["child"]) otherwise return 2
+	var readiness = try child.takeStdout() otherwise return 7
+	_ = try readiness.readLine() otherwise return 7
+	holdAndDrop(try child.processId() otherwise return 4)
+	child.closeStdin()
+	let code = try child.wait() otherwise return 8
+	print("ended {code}\n")
+	child.release()
 	return 0
 end 'main'
 
 function holdAndDrop(pid Pid)
 	let pin = MachinePin.acquire()
-	let seized = SeizedThreads.open(pid, pin: pin)
-	seized.add(pid as DebuggeeThreadId)
+	let seized = __ManagedHeldThreads.open(try pid as RegisterWord otherwise panic("a process id is a register word"), pin: try pin.surrender() as RegisterWord otherwise panic("a pin token is a register word"))
+	_ = seized.add(try pid as RegisterWord otherwise panic("a thread id is a register word"))
 end 'holdAndDrop'
 ```
 ```stdout
-stderr is the one line true
-ended 137
+ended 3
 ```
 ```exitcode
 0

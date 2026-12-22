@@ -21,8 +21,9 @@
 //   the completion gives the entry back, so no poll is left to write into an entry that has another owner.
 // - A user event's (eventUserNew), which eventSignal signals from any thread, as a completion of the system's reaches a green
 //   thread: a packet posted to the port, an eventfd of its own, a user event of the kqueue. Its mode is eventRead.
-// - A process's (eventProcessNew), which an exit of a process the caller started readies in the mode eventRead, the kernel
-//   telling the event queue, with no thread of the runtime's to wait on the process: on Linux the process's pidfd
+// - A process's (eventProcessNew), which an exit of a process the caller started, or on Linux of one that this process traces
+//   (eventTraceeOrphan), readies in the mode eventRead, the kernel telling the event queue, with no thread of the runtime's to wait
+//   on the process: on Linux the process's pidfd
 //   (pidfd_open, the kernel's from 5.3), which an entry of a handle holds and epoll reports readable once the process has
 //   ended; on macOS a kqueue's EVFILT_PROC with NOTE_EXIT; on Windows a wait completion packet that ties the process's handle to the
 //   port, keyed by the entry, beside a job object that holds the process and the tree it starts, whose messages are never the exit.
@@ -283,23 +284,28 @@ end 'eventExitFree'
 // eventProcessOrphan gives up the wait for a process that the caller started and that may still run, and has the event queue reap
 // it when it ends, which no green thread waits for (a thread of the runtime that waited would be live, and keep the program from
 // ending while the child runs): a POSIX child that nothing waits for stays a zombie of this process until something does. The
-// entry's event is taken as any is, and reaps the child (takeOrphan); a child that has ended already is reaped here. On macOS the
-// reap of a child whose zombie holds its group's id waits for the group (orphanReap, heldZombieDeferred). Whoever
-// exchanges the entry's orphan word to 0 first gives the entry back. Windows has no zombie: the entry is given back, and the
-// process goes on.
+// entry's event is taken as any is, and reaps the child (takeOrphan); a child that has ended already is reaped here, before a take
+// can know of it, since its id may be another child's once a take has reaped it. On macOS the reap of a child whose zombie holds
+// its group's id waits for the group (orphanReap, heldZombieDeferred). Windows has no zombie: the entry is given back, and the
+// process goes on. A program none of whose green threads waits for an event or a timer, main in a
+// blocking call, has no thread in the event queue, so the monitor's round takes the event, which with every processor idle is at most
+// scavengePeriodNanos away (monitorRest).
 function eventProcessOrphan(entry Count, pid Count)
 	#if os(Windows) or os(Linux) or os(macOS)
 		#if os(Windows)
 			eventProcessFree(entry)
 		#else
-			__Raw.storeRelease(entry, offset: entryOrphanOffset, value: pid)
 			var ended = orphanEnded(pid)
 			if not ended and not orphanArmed(entry) 'unwatched'
 				// The process has started to exit, which no event is reported for from now on: it is waited for as it ends.
 				orphanReap(pid)
 				ended = true
 			end 'unwatched'
-			if ended and __Raw.atomicExchange(entry, offset: entryOrphanOffset, value: 0) != 0 then eventProcessFree(entry)
+			if ended 'ended'
+				eventProcessFree(entry)
+				return
+			end 'ended'
+			orphanWatched(entry, orphan: pid)
 		#endif
 	#endif
 	#if os(Wasi)
@@ -307,14 +313,76 @@ function eventProcessOrphan(entry Count, pid Count)
 	#endif
 end 'eventProcessOrphan'
 
+#if os(Linux)
+	// orphanTracee is the orphan word of the entry of a process that this one traces, past every pid: the entry's pidfd names it.
+	let orphanTracee = 0x100000000 as Count
+
+	// eventTraceeOrphan has the event queue collect the process of a pidfd, which an OS thread of this process traces, when it ends, as
+	// eventProcessOrphan has it reap a child, and says whether the system let it: until its tracer waits for it, the kernel hides the
+	// end of a traced process from its parent. The pidfd is its own from then on. Go has no counterpart, since its runtime traces
+	// nothing: the watch is what its os package makes of a child's pidfd (pidfd_linux.go pidfdWait) over netpoll_epoll.go. The first
+	// wait is made here, so that a kernel that has no wait by a pidfd refuses before anything is owed to the event queue.
+	function eventTraceeOrphan(pidfd Count) returns bool
+		let waited = traceeWaited(pidfd)
+		if waited != TraceeWait.runs 'answered'
+			closeFd(pidfd)
+			return waited == TraceeWait.settled
+		end 'answered'
+		let entry = pidfdWatched(pidfd)
+		if entry == noEntry then return false
+		orphanWatched(entry, orphan: orphanTracee)
+		return true
+	end 'eventTraceeOrphan'
+
+	// TraceeWait is what a wait that does not block says of a process that this one traces: another thread of it runs; nothing is left
+	// to collect, since it ended and the wait collected it, which tells its parent, or no OS thread of this process traces it any more;
+	// or the kernel answers no such wait (P_PIDFD is Linux 5.4's).
+	enum TraceeWait
+		runs
+		settled
+		unanswered
+	end 'TraceeWait'
+
+	// traceeWaited names the process by its pidfd, since its id may be a child's by then.
+	function traceeWaited(pidfd Count) returns TraceeWait
+		let info = allocUncounted(linuxSiginfoBytes)
+		__Raw.storeWord32(info, offset: linuxSiginfoPidOffset, value: 0)
+		let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdPidfd, arg2: pidfd, arg3: info, arg4: linuxWaitExited or linuxWaitNoHang or linuxWaitAll, arg5: noUsage)
+		let ended = __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) != 0
+		freeUncounted(info)
+		if failed(answered) then return TraceeWait.settled if errnoOf(answered) == linuxEchild else TraceeWait.unanswered
+		return TraceeWait.settled if ended else TraceeWait.runs
+	end 'traceeWaited'
+#endif
+
 #if os(Linux) or os(macOS)
+	// orphanWatched has the event queue wait for the process of an entry, by its orphan word. The party that made the entry counts itself
+	// in as a take does (deliveryEntered) while it still owns it, so a take that ends the orphan meanwhile gives the entry back only
+	// after, and it touches nothing that the entry names but as the orphan's one claimant (takeOrphan).
+	function orphanWatched(entry Count, orphan Count)
+		let scheduler = schedulerOf(__Raw.threadContext())
+		if deliveryEntered(entryKey(entry)) == noEntry then panic("an event entry was given back by another than the owner that made its process an orphan")
+		let left = orphanLeft(scheduler, entry: entry, orphan: orphan)
+		deliveryDone(scheduler, entry: entry, giving: left == orphanReaped)
+	end 'orphanWatched'
+
+	// orphanLeft stores the orphan word of an entry, for a party that is counted in, and does what the take of an event does where one
+	// came before the word was there: such a take kept the event in the state word and looks at the orphan word after it (entryEventTaken),
+	// and this looks in the other order, so one of the two finds both.
+	function orphanLeft(scheduler Count, entry Count, orphan Count) returns Count
+		_ = __Raw.atomicExchange(entry, offset: entryOrphanOffset, value: orphan)
+		if __Raw.compareExchange(entry, offset: eventRead, expected: eventQueued, desired: eventNobody) != eventQueued then return orphanClaimed
+		return takeOrphan(scheduler, entry: entry)
+	end 'orphanLeft'
+
 	// takenReadDelivered ends the mark of a held take once it has delivered its event.
 	function takenReadDelivered(scheduler Count, held bool)
 		if held then testHoldsChange(scheduler, clear: testTakenReadHeld, add: 0)
 	end 'takenReadDelivered'
 
-	// What the take of an event of an entry finds of an orphan (takeOrphan): no orphan's entry; one whose process another party
-	// claimed, which that party gives back; one whose process the take reaped, which it gives back once it is counted out.
+	// What the take of an event of an entry finds of an orphan (takeOrphan): no orphan's entry; one that is another party's to give
+	// back, which claimed its process or takes its next event; one whose process the take reaped, which it gives back once it is
+	// counted out.
 	let notOrphaned = 0 as Count
 
 	let orphanClaimed = 1 as Count
@@ -332,14 +400,17 @@ end 'eventProcessOrphan'
 		var readied = list
 		if entry != noEntry 'current'
 			let delivering = readable and holdAt(scheduler, hold: testHoldDeliveringRead, mark: testTakenReadHeld, bits: testReleaseDraining, value: testReleaseDraining, blocking: false)
-			let orphan = takeOrphan(scheduler, entry: entry)
+			var orphan = takeOrphan(scheduler, entry: entry)
 			if __Raw.loadAcquire(entry, offset: entryKindOffset) == entryKindUser 'user'
 				if userEventDrained(context, entry: entry) then readied = eventQueuedInto(entry, mode: eventRead, list: readied)
 			end 'user' else if orphan == notOrphaned 'handle'
 				if __Raw.loadAcquire(entry, offset: entryKindOffset) == entryKindHandle 'noted'
 					__Raw.storeRelease(entry, offset: entryEventErrOffset, value: set if errored else unset)
 				end 'noted'
-				if readable then readied = eventQueuedInto(entry, mode: eventRead, list: readied)
+				if readable 'read'
+					readied = eventQueuedInto(entry, mode: eventRead, list: readied)
+					orphan = takeOrphan(scheduler, entry: entry)
+				end 'read'
 				if writable then readied = eventQueuedInto(entry, mode: eventWrite, list: readied)
 			end 'handle'
 			deliveryDone(scheduler, entry: entry, giving: orphan == orphanReaped)
@@ -350,11 +421,24 @@ end 'eventProcessOrphan'
 	end 'entryEventTaken'
 
 	// takeOrphan is what the take of an event of an entry does where the entry's process was given up (eventProcessOrphan), and says
-	// what it found: it waits for the process, which the event says has ended or is ending, and closes what watched it.
+	// what it found: it waits for the process, which the event says has ended or is ending, and closes what watched it. The party whose
+	// exchange takes the orphan word is the one that reads what the entry names and gives the entry back.
 	function takeOrphan(scheduler Count, entry Count) returns Count
 		if __Raw.loadAcquire(entry, offset: entryOrphanOffset) == 0 then return notOrphaned
 		let pid = __Raw.atomicExchange(entry, offset: entryOrphanOffset, value: 0)
 		if pid == 0 then return orphanClaimed
+		#if os(Linux)
+			if pid == orphanTracee 'tracee'
+				match traceeWaited(__Raw.loadWord(entry, offset: entryHandleOffset)) 'waited'
+					runs then return orphanLeft(scheduler, entry: entry, orphan: orphanTracee)
+					settled then break
+					// The wait was answered before the entry was made (eventTraceeOrphan).
+					unanswered then panic("a kernel that waited for a process by its pidfd does so no more")
+				end 'waited'
+				orphanClose(scheduler, entry: entry)
+				return orphanReaped
+			end 'tracee'
+		#endif
 		orphanReap(pid)
 		orphanClose(scheduler, entry: entry)
 		return orphanReaped

@@ -1,0 +1,135 @@
+// What a test has Linux refuse to its own OS thread, and what this program says on standard error meanwhile. A refusal is a filter of
+// seccomp, which a program may put on itself with no privilege once it gave up gaining any (PR_SET_NO_NEW_PRIVS), so a test sees the
+// answers of a kernel that lacks a call, or of a /proc that hides a process, wherever it runs and as whoever. A filter stays for the
+// life of the OS thread and binds no other one that is there, so the test is pinned to its thread, and does first what the call is
+// needed for. Limits are the whole process's.
+
+#if os(Linux)
+	let prSetNoNewPrivileges = 38 as Count
+
+	let prSetSeccomp = 22 as Count
+
+	let seccompFilter = 2 as Count
+
+	// The instructions of a filter, struct sock_filter: a 16-bit code, how many instructions a jump passes over where it holds and
+	// where not, 8 bits each, and a 32-bit constant.
+	let filterLoad = 0x20 as Count
+
+	let filterReturn = 0x06 as Count
+
+	let filterJumpEqual = 0x15 as Count
+
+	let filterJumpElseOffset = 3 as Count
+
+	let filterConstantOffset = 4 as Count
+
+	let filterInstructionBytes = 8 as Count
+
+	let filterMostInstructions = 6 as Count
+
+	// What a filter reads, struct seccomp_data: the call's number and the low half of its first argument.
+	let seccompNumberOffset = 0 as Count
+
+	let seccompFirstArgumentOffset = 16 as Count
+
+	let seccompAllow = 0x7FFF0000 as Count
+
+	let seccompErrno = 0x50000 as Count
+
+	// callRefused has every later call of a number fail with an errno on this OS thread.
+	export function callRefused(number Count, errno Count)
+		let program = alloc(filterInstructionBytes * filterMostInstructions)
+		filterInstruction(program, index: 0, code: filterLoad, constant: seccompNumberOffset)
+		filterInstruction(program, index: 1, code: filterJumpEqual, constant: number, passesOver: 1)
+		filterInstruction(program, index: 2, code: filterReturn, constant: seccompErrno or errno)
+		filterInstruction(program, index: 3, code: filterReturn, constant: seccompAllow)
+		filtered(program, length: 4)
+	end 'callRefused'
+
+	// callRefusedOf is callRefused of the calls whose first argument is one value.
+	export function callRefusedOf(number Count, firstArgument Count, errno Count)
+		let program = alloc(filterInstructionBytes * filterMostInstructions)
+		filterInstruction(program, index: 0, code: filterLoad, constant: seccompNumberOffset)
+		filterInstruction(program, index: 1, code: filterJumpEqual, constant: number, passesOver: 3)
+		filterInstruction(program, index: 2, code: filterLoad, constant: seccompFirstArgumentOffset)
+		filterInstruction(program, index: 3, code: filterJumpEqual, constant: firstArgument, passesOver: 1)
+		filterInstruction(program, index: 4, code: filterReturn, constant: seccompErrno or errno)
+		filterInstruction(program, index: 5, code: filterReturn, constant: seccompAllow)
+		filtered(program, length: 6)
+	end 'callRefusedOf'
+
+	// filterInstruction writes an instruction of a filter: a jump goes on where what was loaded is the constant, and else passes over
+	// some.
+	function filterInstruction(program Count, index Count, code Count, constant Count, passesOver Count = 0)
+		let instruction = fieldAt(program, offset: entriesBytes(index, each: filterInstructionBytes))
+		__Raw.storeWord(instruction, offset: 0, value: code)
+		__Raw.storeByte(instruction, offset: filterJumpElseOffset, value: try passesOver as Byte otherwise panic("a jump past a filter's end"))
+		__Raw.storeWord32(instruction, offset: filterConstantOffset, value: constant)
+	end 'filterInstruction'
+
+	// filtered puts a filter, which it frees, on this OS thread.
+	function filtered(program Count, length Count)
+		let header = __Raw.frameBuffer(2 * wordBytes)
+		__Raw.storeWord(header, offset: 0, value: length)
+		__Raw.storeWord(header, offset: wordBytes, value: program)
+		if failed(__Raw.syscall5(linuxSysPrctl, arg1: prSetNoNewPrivileges, arg2: 1, arg3: 0, arg4: 0, arg5: 0)) then panic("the system refused to take the privileges to come from this thread")
+		let answered = __Raw.syscall5(linuxSysPrctl, arg1: prSetSeccomp, arg2: seccompFilter, arg3: header, arg4: 0, arg5: 0)
+		free(program)
+		if failed(answered) then panic("the system refused a filter of this thread's calls: {errnoOf(answered)}")
+	end 'filtered'
+
+	// descriptorsRefused has the system give this process no new descriptor, whatever it opens, until descriptorsGiven is handed the
+	// limit that it gives.
+	export function descriptorsRefused() returns Count
+		let limit = __Raw.frameBuffer(2 * wordBytes)
+		if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitNofile, arg3: 0, arg4: limit)) then panic("the limit of descriptors was not told")
+		let before = __Raw.loadWord(limit, offset: 0)
+		__Raw.storeWord(limit, offset: 0, value: 0)
+		if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitNofile, arg3: limit, arg4: 0)) then panic("the limit of descriptors was not set")
+		return before
+	end 'descriptorsRefused'
+
+	export function descriptorsGiven(before Count)
+		let limit = __Raw.frameBuffer(2 * wordBytes)
+		if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitNofile, arg3: 0, arg4: limit)) then panic("the limit of descriptors was not told")
+		__Raw.storeWord(limit, offset: 0, value: before)
+		if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitNofile, arg3: limit, arg4: 0)) then panic("the limit of descriptors was not set back")
+	end 'descriptorsGiven'
+
+	// What this program says on its standard error while a pipe is in its place: the descriptor it had, and the pipe's read end.
+	let sayingKeptOffset = 0 as Count
+
+	let sayingReadOffset = 8 as Count
+
+	let sayingRoom = 4096 as Count
+
+	// sayingKept puts a pipe in the place of this program's standard error, until sayingRead. No process may start meanwhile: it would
+	// hold the pipe's write end, whose end the read waits for.
+	export function sayingKept() returns Count
+		let saying = alloc(2 * wordBytes)
+		var ends = 0 as Count
+		let kept = __Raw.syscall3(linuxSysFcntl, arg1: stderrFd, arg2: linuxFcntlDupCloseOnExec, arg3: 0)
+		if failed(kept) or failed(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressOf(ends), arg2: linuxOpenCloseOnExec)) then panic("the system refused a pipe for standard error")
+		let writes = ends shr 32
+		if failed(__Raw.syscall3(linuxSysDup3, arg1: writes, arg2: stderrFd, arg3: 0)) then panic("the system refused a standard error of the test's own")
+		closeFd(writes)
+		__Raw.storeWord(saying, offset: sayingKeptOffset, value: kept)
+		__Raw.storeWord(saying, offset: sayingReadOffset, value: ends and lowHalfMask)
+		return saying
+	end 'sayingKept'
+
+	// sayingRead gives standard error back its place and is what was said meanwhile.
+	export function sayingRead(saying Count) returns String
+		let kept = __Raw.loadWord(saying, offset: sayingKeptOffset)
+		if failed(__Raw.syscall3(linuxSysDup3, arg1: kept, arg2: stderrFd, arg3: 0)) then panic("standard error was not given back")
+		let buffer = alloc(sayingRoom)
+		let length = sysRead(__Raw.loadWord(saying, offset: sayingReadOffset), buffer: buffer, length: sayingRoom)
+		if failed(length) then panic("what standard error said was not read")
+		let said = stringOfBytes(buffer, length: length)
+		closeFd(kept)
+		closeFd(__Raw.loadWord(saying, offset: sayingReadOffset))
+		free(buffer)
+		free(saying)
+		return said
+	end 'sayingRead'
+#endif

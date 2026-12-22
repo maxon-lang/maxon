@@ -4671,8 +4671,9 @@ union TraceThreadState
 end 'TraceThreadState'
 ```
 
-What `/proc` says of one thread: `absent` when it holds no record of the thread, `present(code)` with the thread's record, whose
-`code` starts with its state letter.
+What `/proc` says of one thread: `absent` when the thread is not there, `present(code)` with the thread's record, whose
+`code` starts with its state letter. The `code` is empty, and the thread neither has left nor is in any state, where the thread is there and its
+record cannot be read, for want of a descriptor or since `/proc` hides the process.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
@@ -4880,6 +4881,17 @@ kills its process rather than leave it stopped; the time the thread spends in an
 `sampler: thread <tid> of process <pid> could not be detached within 10000 ms, so the process was killed rather than left stopped`.
 A `release` or `close` that still waits for such a wait to end after 10 seconds says so on stderr, once for each thread it waits for, and goes on waiting:
 `sampler: thread <tid> of process <pid> could not be detached within 10000 ms, since it is in an uninterruptible wait, whose end the sampler waits for`.
+A thread that is exiting, or whose state the sampler cannot read, for want of a descriptor or since `/proc` hides the process, is waited for in the same way, and no
+process is killed for it. The line then ends in `since it is exiting, whose end the sampler waits for` or in
+`since its state cannot be read, so the sampler waits until it stops`.
+Only the OS thread that stopped a thread can let it go. Where another one of the sampler's program did, the process is killed at once:
+`sampler: thread <tid> of process <pid> could not be detached, which only the OS thread that seized it can do, so the process was killed rather than left stopped`.
+A thread that is no longer traced, as when its process executed another program from another thread, which takes the main thread's id, is not held by
+the sampler: letting it go only forgets it, and the process runs on.
+A main thread that has exited while other threads of its process run goes at once as well: the process runs on, and its parent learns of its end when it ends,
+up to about a second later where the sampler's program waits for nothing but a blocking call. Where the system refuses to watch the process, for want of a
+descriptor or on a Linux before 5.4, its parent learns of the end only when the sampler's program ends, and stderr says so:
+`sampler: thread <tid> of process <pid> could not be detached, since it has exited, and the system refused a watch for the end of its process, which its parent learns of only once this program ends`.
 
 ### SampleHold
 

@@ -957,6 +957,8 @@ its own), the reply of a service. These support files bring the rest to one:
 | `runtime/polls` | A socket and its peer on the loopback, registered once main holds the event queue's claim (`claimedPair`, `pairEntry`, `pairPeerEnd`, `pairClose`), with a green thread that waits to read what never comes (`pairReader`) and one that waits to write (`pairWriter`); on Windows `awaitPollStartHeld` returns once a thread is held before it makes a socket's poll, and `awaitOwedAwaited` once a take waits for the completion of a cancelled one. Named with `runtime/drains` and `runtime/members`. |
 | `runtime/threads` | `startTestThread`, a thread beside the scheduler's own that holds no processor and runs the test's code with one argument (`testThreadArgument`) until `endTestThread`; `readyFromTestThread` has it queue a green thread that waits in a park. |
 | `runtime/lots` | `lotStarted` and `lotAwaited`: the green threads that a test starts with one code and one argument, as many as it needs, and the end of all of them. |
+| `runtime/leavers` | A program whose main thread leaves it while other threads of it run, on Linux, which is this program again (`servedAsLeaver`, `leaverStarted`): `leaverHeld` gives a held table with its main thread once that has left, `heldSeized` a table with the main thread of any process, and `leaverRunsOn` says that such a process runs. Named with `runtime/members` and `runtime/looks`. |
+| `runtime/denials` | What the test has Linux refuse to its own OS thread, with no privilege: a system call, or the calls of it with one first argument, by an errno (`callRefused`, `callRefusedOf`), and every new descriptor (`descriptorsRefused` until `descriptorsGiven`); and what this program writes on standard error meanwhile (`sayingKept`, `sayingRead`). |
 | `runtime/pipes` | `pipelessWait` and `heldPipe`: the wait of a run with no child, and the pipe of one of its streams, whose write end the test holds. |
 | `looks`, `runtime/looks` | `lookUntil(<state>, ...)`, for a state that nothing reports. `runtime/looks` also has `isStopped` and `isReaped`, one look each, for a test that asks where a process stands after an event. |
 
@@ -6727,7 +6729,9 @@ bracket costs a call to a `ret` around a write, and the scheduler's code is not 
 image and ends its program's tree there by the walk of a tree's end, which waits on its own thread and keeps no record in the handle table:
 the walk's parked forms (`rt.descendantGreenPause`, `rt.rootParked`, the waiters' wake `rt.kickWaiters`, and the handle table's `rt.setLastError`
 and `rt.processRecordsOfSame`) stand in their single-thread forms until live code reaches `rt.greenWalk`, `rt.waiterAdd` or `rt.handleTable`
-(`ir.linkOptions`), so that the launcher does not give a program that has no other need of the scheduler one. The entry calls
+(`ir.linkOptions`), so that the launcher does not give a program that has no other need of the scheduler one. By the same list the let-go
+of what a sampler's or a debugger's held table holds (`rt.profile.heldLetAllGo`) does nothing until live code reaches `rt.profile.heldAdd`,
+which alone fills a table: on Linux it may leave a process to the event queue, which only the scheduler has. The entry calls
 `rt.runMain` either way:
 
 - **Without the scheduler** it is `rt.mainAlone`, which calls `main` (or each test of an executable of tests) by

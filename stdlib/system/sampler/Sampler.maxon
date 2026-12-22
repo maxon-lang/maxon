@@ -672,19 +672,17 @@
 		end 'letGo'
 
 		// letGoOrPend lets a thread the held table has go, as letGo does, or leaves it pending where it would go only after a wait
-		// that no budget bounds: a thread that a kill took out of its stop may wait uninterruptibly on its way out, and a leader that
-		// has left is collected only after the other threads of its process. Only the last release and the close wait for those.
+		// that no budget bounds: a thread that a kill took out of its stop may wait uninterruptibly on its way out. Only the last
+		// release and the close wait for that.
 		function letGoOrPend(mutates self, raw debuggee.RegisterWord) returns bool
 			#if os(Linux)
 				let started = Clock.nowNanos()
 				while not self.goesAtOnce(raw) 'untilItGoes'
-					let state = self.threadState(raw)
-					let spent = Clock.elapsedNanos(started) > TraceStopBudgetNanos
-					if (raw == self.pid and state.hasLeft()) or (spent and state.isIn(debuggee.TraceProcessState.uninterruptible)) 'waitsOn'
+					if Clock.elapsedNanos(started) > TraceStopBudgetNanos 'spent'
+						if not self.threadState(raw).isIn(debuggee.TraceProcessState.uninterruptible) then break 'untilItGoes'
 						self.pending.push(raw)
 						return true
-					end 'waitsOn'
-					if spent then break 'untilItGoes'
+					end 'spent'
 					self.pauseAfterSpinning(started)
 				end 'untilItGoes'
 			#endif
@@ -885,7 +883,7 @@
 			try self.requireHold(held)
 			#if os(Linux)
 				// Only a SIGKILL takes a held thread out of its stop, and the thread leaves it before the system shows it exiting.
-				return not self.threadState(held.thread.rawHandle()).isIn(debuggee.TraceProcessState.traceStopped)
+				return not self.trace.readGeneralRegisters(try held.thread.rawHandle() as debuggee.DebuggeeThreadId otherwise panic("out of range"))
 			#else
 				return self.exiting(held.thread.rawHandle())
 			#endif
@@ -1103,12 +1101,10 @@
 				return SampleHold.threadGone
 			end 'leavingHold'
 
-			// goesAtOnce is whether the let-go of a seized thread has nothing to wait for: the thread stands stopped, or has left
-			// and can be collected, which a leader can be only once no other thread of its process is left.
+			// goesAtOnce is whether the let-go of a seized thread has nothing to wait for: the thread stands stopped, or has left.
 			function goesAtOnce(raw debuggee.RegisterWord) returns bool
 				if self.trace.readGeneralRegisters(try raw as debuggee.DebuggeeThreadId otherwise panic("out of range")) then return true
-				if not self.threadState(raw).hasLeft() then return false
-				return raw != self.pid or SampledProcess.noProcessRuns(try self.pid as Pid otherwise panic("out of range"))
+				return self.threadState(raw).hasLeft()
 			end 'goesAtOnce'
 
 			// The leader is let go whatever its probe found, but for one that waits past the budget or does not stop within it, which

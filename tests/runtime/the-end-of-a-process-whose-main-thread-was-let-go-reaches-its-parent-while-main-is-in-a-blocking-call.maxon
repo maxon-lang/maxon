@@ -1,0 +1,53 @@
+// The event queue collects the process of an exited main thread that was let go with no green thread waiting for it
+// (eventTraceeOrphan), so where main is in a blocking call no thread waits in the event queue either, and the monitor's round takes the
+// event. The parent is this program again, a process of its own that runs the leaver and ends once that has ended, which main waits
+// for in a system call: only the collection ends it.
+// with: runtime/leavers
+// with: runtime/members
+// with: runtime/looks
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+// deadline-ms: 60000
+//> the parent of the let-go process heard of its end: true
+
+let parentMode = "parent"
+
+let pollForever = 0 as Count
+
+function main() returns ExitCode
+	if servedAsLeaver() then return 0
+	if streq(ownArgument(1), right: parentMode) then return ranLeaver(ownArgument(2))
+	let pin = schedPinToken()
+	let rendezvous = rendezvousOpen()
+	let parent = selfStarted(parentMode, second: portOfRendezvous(rendezvous), third: "", flags: spawnFlagDetach)
+	let pidfd = __Raw.syscall2(linuxSysPidfdOpen, arg1: osProcessIdentityPid(parent), arg2: 0)
+	if failed(pidfd) then panic("the parent was not opened: {errnoOf(pidfd)}")
+	let base = leaverHeld(rendezvous, what: "the parent's child")
+	let child = heldProcessOf(base)
+	profileHeldRelease(base)
+	rendezvousClose(rendezvous)
+	osProcessClose(parent)
+	let polled = __Raw.frameBuffer(linuxPollFdBytes)
+	__Raw.storeWord32(polled, offset: 0, value: pidfd)
+	__Raw.storeWord16(polled, offset: linuxPollFdEventsOffset, value: linuxPollIn)
+	_ = signalProcess(child, signal: linuxSigkill)
+	enterBlocking()
+	var ready = __Raw.syscall5(linuxSysPpoll, arg1: polled, arg2: 1, arg3: pollForever, arg4: 0, arg5: linuxSignalMaskBytes)
+	while interrupted(ready) 'again'
+		ready = __Raw.syscall5(linuxSysPpoll, arg1: polled, arg2: 1, arg3: pollForever, arg4: 0, arg5: linuxSignalMaskBytes)
+	end 'again'
+	exitBlocking()
+	print("the parent of the let-go process heard of its end: {ready == 1}\n")
+	closeFd(pidfd)
+	schedUnpinToken(pin)
+	return 0
+end 'main'
+
+// ranLeaver runs a leaver that comes to the test at a port, until it ends.
+function ranLeaver(port String) returns ExitCode
+	let run = leaverStarted(port, flags: 0)
+	let result = subprocessWaitCollect(run, ms: noDeadline)
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(run)
+	return 0
+end 'ranLeaver'

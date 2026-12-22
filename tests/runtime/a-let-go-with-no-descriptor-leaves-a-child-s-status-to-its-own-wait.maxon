@@ -1,0 +1,43 @@
+// The status of a traced child of this program that has ended is owed to the wait of the one that started it, so the held table asks
+// whether the process is this program's own (isOwnChild) before it collects it, and asks it with no file, since a program that has no
+// descriptor left cannot read whose child it is.
+// with: runtime/leavers
+// with: runtime/members
+// with: runtime/looks
+// with: runtime/denials
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> the child's status is left to its wait: true
+
+let childStatus = 7 as Count
+
+function main() returns ExitCode
+	let pin = schedPinToken()
+	var ends = 0 as Count
+	if failed(__Raw.syscall2(linuxSysPipe2, arg1: __Raw.addressOf(ends), arg2: linuxOpenCloseOnExec)) then panic("the system refused a pipe")
+	let reads = ends and lowHalfMask
+	let writes = ends shr 32
+	var room = 0 as Count
+	let child = __Raw.syscall5(linuxSysClone, arg1: linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+	if failed(child) then panic("the system refused a child: {errnoOf(child)}")
+	if child == 0 'child'
+		_ = sysRead(reads, buffer: __Raw.addressOf(room), length: 1)
+		__Raw.exitProcess(childStatus)
+	end 'child'
+	let base = heldSeized(child)
+	_ = sysWrite(writes, data: __Raw.addressOf(room), length: 1)
+	enterBlocking()
+	let ended = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdPid, arg2: child, arg3: 0, arg4: linuxWaitExited or linuxWaitNoWait, arg5: noUsage)
+	exitBlocking()
+	if failed(ended) then panic("the wait for the child's end failed: {errnoOf(ended)}")
+	let before = descriptorsRefused()
+	profileHeldRelease(base)
+	descriptorsGiven(before)
+	var status = 0 as Count
+	let waited = waitChild(child, status: __Raw.addressOf(status), options: waitNoHang)
+	print("the child's status is left to its wait: {waited == child and status == childStatus * 256}\n")
+	closeFd(reads)
+	closeFd(writes)
+	schedUnpinToken(pin)
+	return 0
+end 'main'
