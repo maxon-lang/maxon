@@ -567,8 +567,9 @@ type Outcome
 	var failed as bool
 	var failedPhase as Count
 	var skipped as bool
-	// recovered is whether a task it waited on, directly or not, went on past an error that refused nothing the check reads
-	// (TaskState.recovered): the check runs, and nothing after it.
+	// recovered is whether a task it waited on, directly or not, went on past an error (TaskState.recovered). Every task after
+	// the order waits on every parse and resolve, so it says that some module has one, never which: a stage of one module asks
+	// its own task (Task.refused), and only the stages that read the whole program or make code read this one (coversProgram).
 	var recovered as bool
 
 	// start is what the start of a compile gives the tasks that wait on nothing: what the modules held, and the errors found
@@ -594,10 +595,12 @@ type Outcome
 	end 'copy'
 
 	// ended notes what a task of stage that ran found, and gives the task's state: a task whose every error refused nothing the
-	// check reads fails nothing (TaskState.recovered).
+	// check reads fails nothing (TaskState.recovered). Only a parse or a resolve goes on past an error: the order, which every one
+	// of them ends before, decides what such an error reaches (brokenModules), and a later stage's would reach nothing.
 	function ended(mutates self, found diag.ErrorList, stage Stage) returns TaskState
 		if found.count() == 0 then return TaskState.done
 		if allRecovered(found) 'recovered'
+			if stage != Stage.parse and stage != Stage.resolve then panic("driver: the {stage} went on past an error, whose reach the order did not decide: {found.get(0).message}")
 			recovered = true
 			return TaskState.recovered
 		end 'recovered'
@@ -617,12 +620,13 @@ type Outcome
 	// whose errors would not be reported. A stage of the check runs past a failure of the check, of its module or of one it
 	// names, and in a compile that judges discarded results (judges) so do the stages up to the program (runsPastFailure), in a
 	// compile for the fixes (Options.reportsAll) too, which so reaches what the verify's passes that follow values find in
-	// sound bodies beside the earliest error, as the compile reports it. A syntax error the parse recovered from stops what
-	// follows the check.
-	function opens(mutates self, stage Stage, stopped bool, judges bool) returns bool
-		let skips = stopped or skipped or (recovered and stage.ordinal >= Stage.endCheck.ordinal) or (failedEarlier(stage) and not runsPastFailure(stage, failedPhase: failedPhase, judges: judges))
+	// sound bodies beside the earliest error, as the compile reports it. An error that a parse or a resolve went on past stops
+	// the stages that cover the program, but for those verdicts. The lower of a module that such an error reaches (refused,
+	// Task.refused) has no sound body to lower: it runs nothing, which is no skip, so the tasks after it judge the other modules.
+	function opens(mutates self, stage Stage, refused bool, stopped bool, judges bool) returns bool
+		let skips = stopped or skipped or (recovered and coversProgram(stage) and not (judges and judgesProgram(stage))) or (failedEarlier(stage) and not runsPastFailure(stage, failedPhase: failedPhase, judges: judges))
 		if skips then skipped = true
-		return not skips
+		return not skips and not (refused and (stage == Stage.lower or stage == Stage.inline))
 	end 'opens'
 
 	// failedEarlier is whether a task of stage follows a failure in an earlier phase than stage's. A failure of the same stage
@@ -633,10 +637,10 @@ type Outcome
 	end 'failedEarlier'
 
 	// refusedEarlier is whether what a task of stage reads may lack what an error refused: a failure in an earlier phase, or an
-	// error a task went on past (recovered), after which the passes that follow values are not run, as maxon runs them only on
-	// a program it read whole.
-	function refusedEarlier(stage Stage) returns bool
-		return recovered or failedEarlier(stage)
+	// error that a parse or a resolve went on past, of a module that the task's reaches (refused, Task.refused) or, for a stage
+	// that covers the program, of any. The passes that follow values are then not run on a whole module.
+	function refusedEarlier(stage Stage, refused bool) returns bool
+		return refused or (recovered and coversProgram(stage)) or failedEarlier(stage)
 	end 'refusedEarlier'
 end 'Outcome'
 
@@ -1581,6 +1585,67 @@ type Relowering implements backend.SourceForms
 	end 'sourceOf'
 end 'Relowering'
 
+// breaksModule is whether an error that a parse or a resolve found leaves its module broken: the stages after them run on the
+// module, but the passes that follow values may not read it, nor any module that reaches it. It is the one answer to that
+// question, and it holds for every error they go on past (diag.CompileError.recovered).
+function breaksModule(error diag.CompileError) returns bool
+	return error.recovered
+end 'breaksModule'
+
+// brokenModules are the modules that an error breaks (breaksModule): those whose tasks before the order found one, by task of
+// graph (found), a kept module's among them, whose tasks give theirs again; and those that an error found before the compile
+// began (earlier) stands in, which a load's parse made.
+function brokenModules(graph TaskGraph, found ErrorLists, earlier diag.ErrorList) returns project.CountList
+	var broken = project.CountList.create(0)
+	for error in earlier 'earlier'
+		if breaksModule(error) then noteBroken(broken, m: ast.modIndex(error.site.module))
+	end 'earlier'
+	for (t, errors) in found.enumerated() 'tasks'
+		for error in errors 'errors'
+			if breaksModule(error) then noteBroken(broken, m: graph.taskAt(t as Count).module)
+		end 'errors'
+	end 'tasks'
+	return broken
+end 'brokenModules'
+
+function noteBroken(mutates broken project.CountList, m Count)
+	if not broken.contains(m) then broken.push(m)
+end 'noteBroken'
+
+// refusedModules are, by module of p, whose graph is graph, the modules that broken ones are or that reach one. What a broken
+// module lost of the modules it names is not needed: on any path to one, every module before the first broken one was read
+// whole, so its names are recorded.
+function refusedModules(broken project.CountList, p ast.Project, graph project.Graph) returns Placed
+	if broken.isEmpty() then return Placed.filled(p.moduleCount(), value: false)
+	return reachersOf(broken, among: Graphs from [graph.clone()], count: p.moduleCount())
+end 'refusedModules'
+
+typealias Graphs = Array with project.Graph
+
+// reachersOf is, by module of a project of the count modules, whether it is one of modules or reaches one through the names that
+// any of the graphs holds: one search back through what names each, so the work is that of the project once, never once per
+// module.
+function reachersOf(modules project.CountList, among Graphs, count Count) returns Placed
+	var reaching = Placed.filled(count, value: false)
+	var pending = modules.clone()
+	for m in modules 'modules'
+		try reaching.set(m, value: true) otherwise panic("reaching: index out of range")
+	end 'modules'
+	while pending.count() > 0 'reachers'
+		let at = pending.pop()
+		for graph in among 'graphs'
+			for dependent in (try graph.dependents.get(at) otherwise panic("dependents: index out of range")) 'dependents'
+				let d = ast.modIndex(dependent)
+				if not (try reaching.get(d) otherwise panic("reaching: index out of range")) 'new'
+					try reaching.set(d, value: true) otherwise panic("reaching: index out of range")
+					pending.push(d)
+				end 'new'
+			end 'dependents'
+		end 'graphs'
+	end 'reachers'
+	return reaching
+end 'reachersOf'
+
 // Ordered is what the order decides: the order the stages that read the modules a module names visit them in, the modules
 // each names, by module, whose aliases stages its aliases stage waits on, and those whose stages its later stages wait on
 // (ast.stageReads), what the declarations of every module decide about the program's entry function, and how each
@@ -1599,9 +1664,11 @@ type Ordered
 	var endsHere as bool
 	// reached is, by module, whether the compile reaches it (reachedModules).
 	var reached as Placed
+	// refused is, by module, whether it is broken or reaches a broken one (refusedModules), which marks its tasks (Task.refused).
+	var refused as Placed
 
-	static function make(consumes order check.ModuleOrder, consumes deps ModuleDeps, consumes reads ModuleDeps, consumes plan check.EntryPlan, consumes starts Array with CheckStart, consumes orderParts OrderParts, consumes stale project.CountList, consumes reached Placed) returns Ordered
-		return Ordered{order: order, deps: deps, reads: reads, plan: plan, starts: starts, orderParts: orderParts, stale: stale, endsHere: false, reached: reached}
+	static function make(consumes order check.ModuleOrder, consumes deps ModuleDeps, consumes reads ModuleDeps, consumes plan check.EntryPlan, consumes starts Array with CheckStart, consumes orderParts OrderParts, consumes stale project.CountList, consumes reached Placed, consumes refused Placed) returns Ordered
+		return Ordered{order: order, deps: deps, reads: reads, plan: plan, starts: starts, orderParts: orderParts, stale: stale, endsHere: false, reached: reached, refused: refused}
 	end 'make'
 
 	function startAt(at Count) returns borrowed CheckStart
@@ -1618,13 +1685,13 @@ end 'Ordered'
 typealias OrderParts = Array with table.Digest
 
 // orderTask sorts the modules by what they name, each after the modules it names, from what their resolve recorded, which
-// it knows, and whether a task before it went on past an error (refused). A cycle stops the compile here, with nothing ordered.
-function orderTask(c Compile, known Known, refused bool, mutates errs diag.ErrorList) returns Option with Ordered
+// it knows, and decides which of them the broken ones reach (brokenModules). A cycle stops the compile here, with nothing ordered.
+function orderTask(c Compile, known Known, broken project.CountList, mutates errs diag.ErrorList) returns Option with Ordered
 	let view = taskView(c, known: known, reader: "the order", held: ast.noneSlot, rule: readRule(c.options, stage: Stage.order))
 	let graph = project.newGraph(view)
 	match project.checkAcyclic(graph, p: view) 'cycle'
 		some(cycleError) then errs.push(cycleError.clone())
-		none then return Option.some(orderedOf(c, view: view, graph: graph, known: known, refused: refused))
+		none then return Option.some(orderedOf(c, view: view, graph: graph, known: known, broken: broken))
 	end 'cycle'
 	return Option.none
 end 'orderTask'
@@ -1632,7 +1699,8 @@ end 'orderTask'
 // orderedOf is what the order decides of the modules of view, whose graph has no cycle, over every module the compile has
 // tasks of, kept or compiled, as a compile of them all decides it: each module's check inputs (CheckInputs), and the order part
 // of each, which a kept module is held to.
-function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known, refused bool) returns Ordered
+function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known, broken project.CountList) returns Ordered
+	let refused = refusedModules(broken, p: view, graph: graph)
 	let order = scheduled(c, p: view, order: modulesMarked(project.topoOrder(graph) as check.ModuleOrder, marks: c.tasked, marked: true))
 	let plan = check.planEntry(view, order: order, makesProgram: c.makesProgram, holdsTests: programHoldsTests(c, p: view))
 	var starts as Array with CheckStart
@@ -1645,7 +1713,7 @@ function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known
 			orders.push(OrderInputs.none())
 			continue 'orders'
 		end 'untasked'
-		orders.push(orderInputsOf(c, p: view, m: m, plan: plan, nameIds: exchange(try nameIds.get(m) otherwise panic("nameIds: index out of range"), value: ast.NameIds.none()), refused: refused))
+		orders.push(orderInputsOf(c, p: view, m: m, plan: plan, nameIds: exchange(try nameIds.get(m) otherwise panic("nameIds: index out of range"), value: ast.NameIds.none()), refused: try refused.get(m) otherwise panic("refused: index out of range")))
 	end 'orders'
 	let reached = reachedModules(c, p: view)
 	var plans = planModules(c, p: view, order: order, known: known, reached: reached, orders: orders)
@@ -1669,7 +1737,7 @@ function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known
 		end 'compiled'
 		if reach == Reach.whole then try parts.set(m, value: part) otherwise panic("parts: index out of range")
 	end 'modules'
-	var ordered = Ordered.make(order, deps: moduleDeps(view), reads: moduleStageReads(c, known: known), plan: plan, starts: starts, orderParts: parts, stale: stale, reached: reached)
+	var ordered = Ordered.make(order, deps: moduleDeps(view), reads: moduleStageReads(c, known: known), plan: plan, starts: starts, orderParts: parts, stale: stale, reached: reached, refused: refused)
 	match c.keeping.first 'first'
 		some(first) then settleLater(ordered, c: c, first: first, view: view, known: known)
 		none then break
@@ -1816,6 +1884,7 @@ end 'moduleStageReads'
 
 // addCheckTasks adds the tasks of the check and of what the goal makes after it, in that order, to graph.
 function addCheckTasks(mutates graph TaskGraph, c Compile, ordered Ordered)
+	graph.refused = ordered.refused.clone()
 	if c.keeping.first.isSome() 'later'
 		if not endsAtProgram(c.goal) then panic("driver: a later target's check goes on past the program")
 		graph.addSettledTasks(ordered.order, deps: ordered.deps, tasked: c.tasked)
@@ -2042,7 +2111,9 @@ typealias TaskStates = Array with TaskState
 
 // keepEarliestErrors keeps the errors that the list held at the start (earlier of them) and, in task order, those of the
 // tasks of the earliest phase that has any, by the state and the errors of each task; of a phase that reports the first
-// module only, those of the first module in module order that has any. A loop that the register allocator refuses in a
+// module only, those of the first module in module order that has any. A task that found only consequences of an error already
+// reported fails in no phase while another found one that is shown: it would hold back the findings of modules it has nothing
+// to do with, and show nothing in their place. A loop that the register allocator refuses in a
 // generic is refused once, however many modules' instances meet it. The syntax errors that a parse recovered from are kept
 // beside them. Every error is first held to the tiers that options check (requireCheckedTiers). judges is whether the compile
 // judges discarded results (runsPastFailure).
@@ -2059,12 +2130,15 @@ function keepEarliestErrors(graph TaskGraph, states TaskStates, errors ErrorList
 		failed = failed or not e.recovered
 	end 'earlierErrors'
 	var failedPhase = phaseOf(Stage.parse)
+	var hasShown = failed
 	for t in 0 upto states.count() 'phases'
 		recovered = recovered or states.get(t) == TaskState.recovered
 		if states.get(t) == TaskState.failed 'failed'
 			let phase = phaseOf(graph.taskAt(t).stage)
-			if not failed or phase < failedPhase 'earliest'
+			let shown = diag.shownSince(try errors.get(t) otherwise panic("errors: index out of range"), mark: 0)
+			if not failed or (shown and not hasShown) or (shown == hasShown and phase < failedPhase) 'earliest'
 				failed = true
+				hasShown = shown
 				failedPhase = phase
 			end 'earliest'
 		end 'failed'

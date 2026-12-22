@@ -1,18 +1,61 @@
 let DiagnosticsCaseDirName = "cli-build-at-one-worker-and-at-every-worker-reports"
 
+let RefusalReachCaseDirName = "cli-build-at-one-worker-and-at-every-worker-reaches"
+
 // The diagnostics the program's errors owe: in each of its three modules, of the parse, of names, of declarations and of the check.
 let OwedDiagnostics = ["error E2010: ", "main.maxon:2:", "error E2004: ", "alpha.maxon:2:", "error E3004: ", "alpha.maxon:6:", "error E3006: ", "beta.maxon:", "error E3005: ", "beta.maxon:10:"]
 
-test 'a program with errors in three modules and four phases reports the same diagnostics at one worker, at two, at every processor and with --reverse-modules'
-	let staged = harness.TreeCase.staged(DiagnosticsCaseDirName, files: errorsProgramFiles())
+let NeedlessTrySource = "public function easy() returns Count\n\treturn try 1 + 1 otherwise 0\nend 'easy'\n"
+
+let DroppedPromiseSource = "function nap(tag Count) returns Count\n\tsleep(1)\n\treturn tag\nend 'nap'\n\npublic function drops() returns Count\n\tlet p = async nap(3)\n\treturn 1\nend 'drops'\n"
+
+let BrokenModuleSource = "public function size(n Count) returns Count\n\treturn n +\nend 'size'\n"
+
+let MiddleModuleSource = "public function through(n Count) returns Count\n\treturn broken.size(n)\nend 'through'\n"
+
+let ReacherCallSource = "public function over(n Count) returns Count\n\treturn middle.through(n)\nend 'over'\n"
+
+let ReachMainSource = "function main() returns ExitCode\n\tprint(\"\{needless.easy()\} \{dropping.drops()\} \{reacher.over(1)\} \{reacher.easy()\} \{reacher.drops()\}\")\n\treturn 0\nend 'main'\n"
+
+// reachProgramFiles are a program with a syntax error in one module, and a needless 'try' and a dropped promise in two that do not
+// reach it and again in one that reaches it through another.
+function reachProgramFiles() returns harness.TreeFileArray
+	return [harness.TreeFile.make(harness.StagedProgramFileName, content: ReachMainSource), harness.TreeFile.make("broken/broken.maxon", content: BrokenModuleSource), harness.TreeFile.make("middle/middle.maxon", content: MiddleModuleSource), harness.TreeFile.make("needless/needless.maxon", content: NeedlessTrySource), harness.TreeFile.make("dropping/dropping.maxon", content: DroppedPromiseSource), harness.TreeFile.make("reacher/reacher.maxon", content: "{ReacherCallSource}\n{NeedlessTrySource}\n{DroppedPromiseSource}")].clone()
+end 'reachProgramFiles'
+
+// The errors of that program, and all of them.
+let ReachDiagnostics = ["broken.maxon:2:12: ", "dropping.maxon:8:2: ", "needless.maxon:2:9: "]
+
+let ErrorLineStart = "error E"
+
+// sameRefusal is what a build of the staged program, which has errors, reports, held to be the same at one worker, at two, at every
+// processor and with --reverse-modules.
+function sameRefusal(staged harness.TreeCase) returns String throws TestFailure
 	let builds = harness.SameOutputBuilds.cachedAt(staged.root, cacheRoot: staged.root.join(harness.CaseCacheDirName))
 	let first = try builds.refusal(workersRun(staged, count: harness.OneWorker))
-	for owed in OwedDiagnostics 'owed'
-		try Expect.contains(first, needle: owed, message: "the build at one worker did not report `{owed}`, so the program no longer has errors in every module and phase. It wrote: {first}")
-	end 'owed'
 	for run in [workersRun(staged, count: TwoWorkers), workersRun(staged, count: MachineWorkers), workersRun(staged, count: MachineWorkers, extra: [harness.ReverseModulesFlag])] 'runs'
 		let other = try builds.refusal(run)
 		try Expect.equal(other, expected: first, message: "the '{run.label}' build reported other diagnostics than the build at one worker")
 	end 'runs'
+	return first
+end 'sameRefusal'
+
+test 'a program with errors in three modules and four phases reports the same diagnostics at one worker, at two, at every processor and with --reverse-modules'
+	let staged = harness.TreeCase.staged(DiagnosticsCaseDirName, files: errorsProgramFiles())
+	let first = try sameRefusal(staged)
+	for owed in OwedDiagnostics 'owed'
+		try Expect.contains(first, needle: owed, message: "the build at one worker did not report `{owed}`, so the program no longer has errors in every module and phase. It wrote: {first}")
+	end 'owed'
 	staged.discard()
 end 'a program with errors in three modules and four phases reports the same diagnostics at one worker, at two, at every processor and with --reverse-modules'
+
+test 'a syntax error is reported with what the modules that do not reach it hold, and without what one that reaches it through another holds, at every worker count'
+	let staged = harness.TreeCase.staged(RefusalReachCaseDirName, files: reachProgramFiles())
+	let first = try sameRefusal(staged)
+	for owed in ReachDiagnostics 'owed'
+		try Expect.contains(first, needle: owed, message: "the build did not report the error at `{owed}`. It wrote: {first}")
+	end 'owed'
+	let reported = first.split("\n").filter(function(line String) gives line.startsWith(ErrorLineStart)).count()
+	try Expect.equal(reported, expected: ReachDiagnostics.count(), message: "the build reported other errors than those of the modules that do not reach the syntax error. It wrote: {first}")
+	staged.discard()
+end 'a syntax error is reported with what the modules that do not reach it hold, and without what one that reaches it through another holds, at every worker count'

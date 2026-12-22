@@ -1865,10 +1865,21 @@ function createShellType(mutates ms ast.ModuleState, p ast.Project, modID diag.M
 	end 'k'
 end 'createShellType'
 
-// declareRangeAliasOrRefuse gives a typealias of a range its type, or marks it refused where its range was refused.
+// declareRangeAliasOrRefuse gives a typealias of a range its type, or marks it refused where its range was refused: a use of it
+// is then a consequence of the error, which the check goes on past (diag.CompileError.recovered).
 function declareRangeAliasOrRefuse(mutates ms ast.ModuleState, p ast.Project, ref ast.DeclRef, ad ast.AliasDecl, mutates errs diag.ErrorList)
+	// One that a syntax error abandoned has no range to read, and stands by its name alone.
+	if ms.parsed.tree.isAbandoned(ad.id) 'abandoned'
+		ast.refuseDecl(ms, ref: ref)
+		return
+	end 'abandoned'
+	let mark = errs.count()
 	ast.declareRangeAlias(ms, p: p, ref: ref, ad: ad, errs: errs)
-	if not ast.aliasNamesInstance(ad) and not ast.declType(p, ms: ms, ref: ref).isSome() then ast.refuseDecl(ms, ref: ref)
+	if ast.aliasNamesInstance(ad) or ast.declType(p, ms: ms, ref: ref).isSome() then return
+	ast.refuseDecl(ms, ref: ref)
+	for i in mark upto errs.count() 'refusals'
+		errs.get(i).recovered = true
+	end 'refusals'
 end 'declareRangeAliasOrRefuse'
 
 function allocDeclShell(mutates ms ast.ModuleState, ref ast.DeclRef, consumes e ast.TypeEntry, tps ast.TypeParamList, mutates errs diag.ErrorList)
@@ -2167,11 +2178,13 @@ function parseSingleModule(mutates ms ast.ModuleState, p ast.Project, memory Sou
 end 'parseSingleModule'
 
 // keepFound keeps what a parse that found the syntax errors made of the module, its text and files at least, so that a reader
-// of the check places them in the text it read, and adds them, marked recovered where the parse went on past them.
+// of the check places them in the text it read, and adds them, sited in the module, and marked recovered where the parse went on
+// past them.
 function keepFound(mutates ms ast.ModuleState, p ast.Project, consumes parsedMod ast.ParsedModule, consumes digest table.Digest, found diag.ErrorList, recovered bool, mutates errs diag.ErrorList)
 	copyParsedIntoModule(ms, p: p, parsedMod: parsedMod, digest: digest)
 	for e in found 'each'
 		var kept = e.clone()
+		kept.site.module = ms.source.id
 		if recovered then kept.recovered = true
 		errs.push(kept)
 	end 'each'

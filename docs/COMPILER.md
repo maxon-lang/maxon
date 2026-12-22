@@ -1979,7 +1979,7 @@ runs the stages that can report an error.
 |---|---|---|
 | runtime | `driver`, `project` | for a `build`, `execute` or test, the runtime (`runtime/`, see "The runtime") is loaded as module 0, run through the steps below on one thread and emitted once (`prepareRuntime`); a test run keeps it frozen and adds each program to a copy of the project (`SharedRuntime`) |
 | discover | `project` | `discoverProjectInto` scans the directory tree (names in sorted order; `E3182` for a directory that is no module name) and makes a `Module` for each directory; a single file is one root module. Then the standard library's modules follow (see "Modules"). Its errors count as the parse's |
-| parse | `syntax`, `project` | `parseModule` reads a module's files into one buffer, lexes it and parses it into the module's `Tree` and `decls`; a lexical error ends the module's lexing, and a syntax error abandons only what it is in, as maxon's parser does: an error in a function's body refuses that body (`Tree.refusedBodies`), which the check reads nothing of, and the function keeps its signature; an error in a member of a type, an enum, a union, an interface or an extension refuses that member up to the next line at its depth that starts another, or the end of the members, and the declaration keeps its other members (`Tree.refusedMembers`, whose types `buildModuleTable` marks refused, so that a use of a member one lacks is a consequence), the member itself kept by its name, its visibility and its `static` alone (`syntax.StubWords`) where it is a method or a static let; an error anywhere else abandons its declaration, which is kept the same way (`Tree.abandoned`) so that a use of it is a consequence of the error, and the parse goes on at the next line that starts a declaration (`syntax.recoverDeclaration`). A parse that recovered (`TaskState.recovered`) lets the check run and stops what follows it: its errors are reported beside those of the check, and the passes of the verify that follow values do not run. A resolve whose only errors are signatures that name a less visible type (`E3167`) is recovered too, since the signature still names its type, so the modules that read it are checked beside it, as maxon reports both. A compile for `fix` stops at the first syntax error, as before. Then `buildModuleTable` gives the module's declarations their names (a duplicate is `E3006`, recovered from, with both declarations abandoned) and a shell type (a `TypeID` with no members yet) for each type declaration |
+| parse | `syntax`, `project` | `parseModule` reads a module's files into one buffer, lexes it and parses it into the module's `Tree` and `decls`; a lexical error ends the module's lexing, and a syntax error abandons only what it is in, as maxon's parser does: an error in a function's body refuses that body (`Tree.refusedBodies`), which the check reads nothing of, and the function keeps its signature; an error in a member of a type, an enum, a union, an interface or an extension refuses that member up to the next line at its depth that starts another, or the end of the members, and the declaration keeps its other members (`Tree.refusedMembers`, whose types `buildModuleTable` marks refused, so that a use of a member one lacks is a consequence), the member itself kept by its name, its visibility and its `static` alone (`syntax.StubWords`) where it is a method or a static let; an error anywhere else abandons its declaration, which is kept the same way (`Tree.abandoned`) so that a use of it is a consequence of the error, and the parse goes on at the next line that starts a declaration (`syntax.recoverDeclaration`). The parse and the resolve go on past some errors (`diag.CompileError.recovered`, `TaskState.recovered`): a syntax error, a duplicate declaration, a reused block label, a name the module may not see before a `.` (`E3008`), a signature that names a less visible type (`E3167`), and a refused range or bit width of a typealias. Such an error breaks its module (`breaksModule`), and the order alone decides how far it reaches: the broken modules and every module that names one, directly or through others (`refusedModules`). Those are checked, their errors reported beside the parse's and the resolve's, and are not lowered; every other module's check runs to its end, with its instances and, in a lint, its verdicts on discarded results. A compile with such an error makes no code (see "Errors"). Then `buildModuleTable` gives the module's declarations their names (a duplicate is `E3006`, recovered from, with both declarations abandoned) and a shell type (a `TypeID` with no members yet) for each type declaration |
 | resolve | `resolve` | `resolveModule` binds every name, struct literal and type reference to its declaration, and each `where` constraint to the type parameter it names (`E3916`), into the module's `Resolution`; it records the modules the module depends on, checks visibility (`E3008`, also for a name that a module of the library declares short of public, which the program cannot see, as maxon refuses it) and that no signature of a program names a less visible type (`E3167`; the library's are exempt, `declaredByTheCorpus`), and rewrites a qualified name in place (see "The AST"). It reads only the module's own declarations, the standard library and the declarations of the modules the module names |
 | module graph | `project` | `newGraph` turns each module's recorded dependencies into edges; `checkAcyclic` sorts the graph (Kahn's algorithm, linear in the edges) and reports `E2012` where the last module of a cycle names the first; `topoOrder` is the order every later stage visits the modules in, and the driver adds the tasks of the stages below |
 | aliases | `check` | `moduleAliases`: the bounds of each type's type parameters, the typealiases that the module's extensions declare under the types they extend, each type written `Type.name` bound to the typealias that the type's body or an extension the module sees declares, then each typealias of an instance, after the typealiases it names (a cycle is `E2012`) |
@@ -1996,9 +1996,14 @@ runs the stages that can report an error.
 every module; a task one of whose inputs failed in an earlier stage, directly or through the tasks it waited on, or was
 skipped, is not started (`Outcome.opens`), since its errors would not be reported. The one exception is the check: a
 stage of the check (aliases to verify) runs past a failure of an earlier stage of the check, of its own module or of a module
-it names, and its errors are reported beside the earliest. The verify's passes that follow values, the range analysis and the
-ownership pass, run on every function of a module with no error, and on a module with one (in an earlier stage, of its own or
-of a module it waited on, or in the verify's own checks before them) only on each function whose body is sound
+it names, and its errors are reported beside the earliest. An error that a parse or a resolve went on past fails no stage:
+it is reported beside the others, the check runs in every module, the lower of a broken module and of each that reaches one
+(`Task.refused`) runs nothing, and the stages from the end of the check to the link that cover the program do not run, but for a lint's
+verdicts on discarded results. A task whose errors are all consequences (below), which are never shown, does not count as
+the earliest failure while another task found an error that is shown. The verify's passes that follow values, the range analysis and the
+ownership pass, run on every function of a module with no error that reaches no broken one, and on any other (an error in an
+earlier stage, of its own or of a module it waited on, or in the verify's own checks before them, or a broken module that it
+is or reaches) only on each function whose body is sound
 (`check.soundBodies`): no error of any stage of the module's check stands in it (`ast.Typing.unsoundBodies`, from the sites
 of the stages' errors, `Checker.errorSites`: an error in the function's text, consequences included, or in the declaration of
 its type or extension outside every method, a conformance, a field or a where clause, which refuses what the methods read),
@@ -2006,14 +2011,15 @@ nor did the range analysis before the ownership pass find one, it has no express
 a function whose result an error refused) nor an argument the check left untyped for a refused parameter, its signature was not
 refused, and each of its locals has a type whose declaration no error refused. A module with a syntax error, a body or a
 declaration its parse abandoned, runs neither, as maxon runs no semantic pass on a program its parser refused. The values of
-declarations and the tries the analysis finds needless are judged only in a module with no error, and the provisional findings
-of a module with one are dropped, as maxon prints a dropped promise only while no other error stands. The range analysis reports
+declarations and the tries the analysis finds needless are judged only in a module with no error that reaches no broken one,
+and the provisional findings of any other are dropped, since what an error refused may be what they rest on; an error in a
+module that it does not reach changes nothing in it. The range analysis reports
 each operation or cast whose known value its type does not hold and goes on past it, with the value as any of its type's, where
 another failure ends the walk of its function. A failed declaration is marked, not fatal: a parameter whose type an error refused
 is a refused spec (`ast.ParamSpec.refused`), so a call of its function is still checked for its arity and its other
 arguments (`ast.FuncEntry.paramsKnown`); a declaration whose name another took first is refused with it, each standing by
 its name alone, and a typealias declared twice refuses the type that owns it; and an error that refuses nothing the check
-reads (a duplicate, a reused block label, an illegal bit width) is recovered from, so the check runs past it. Within a
+reads (a duplicate, a reused block label, a refused range or bit width of a typealias) is recovered from, so the check runs past it. Within a
 body the check goes on past an error, statement by statement, until an error halts the body: a code whose column `halts`
 in `maxon-bin/diag/codes.tsv` says so (`diag.codeHalts`, the default for a code not judged otherwise) leaves the check no sound
 state to go on from, as maxon abandons a body at a refusal it throws, and ends the check of the function body it is in
@@ -2036,15 +2042,15 @@ there too (`E3186`) is of a value that is gone, and a value that must be ended (
 such a use, so the end of its scope does not refuse to drop it (`E3919`). Some errors are provisional (`CompileError.provisional`): maxon raises them only in its semantic check, which a refusal of its
 parser keeps from running. A call of a function nothing declares (`E3004`) is dropped from a body that halted, and the ownership
 pass's dropped promise (`E3213`, `E3212`) and value that cannot be dropped (`E3919`, an owner of a service included) are dropped from a module whose pass found
-an error that halts, as a borrowed promise moved (`E3141`), and from a module the pass runs on past an error, as maxon
-prints its dropped promise only while no other error stands. A function or type that an end of another label closes
+an error that halts, as a borrowed promise moved (`E3141`), and from a module the pass runs on past an error, of its own
+or of a module it reaches, since what that error refused may be what they rest on. A function or type that an end of another label closes
 before its body does is refused by the parser (`E2008`), the indented lines after it being the rest of its body. A clean body pays one compare of the error count per statement. A compile for `fix`
 (`Options.reportsAll`) halts nothing, recovers from a syntax error and runs the stages of the check past a failure as a compile
 does, the errors found before its stages (a load's parse) counting as the parse's, failed or recovered (`Outcome.start`), so
 the fixes mend what the passes that follow values find in sound bodies beside the earliest error. Fixing a spec test that
 minimaxon refuses with the code it expects beside other errors mends those (every fix but of an expected place or code, and the
 missing tries and ends of owners but of an expected place) and keeps the result only when the runner's own compile of it gives
-what the test expects (`fixAroundExpected`, `passesAsRun`). Lower and emit still run only on a program with no error. Which tasks run is decided by their
+what the test expects (`fixAroundExpected`, `passesAsRun`). No code is made of a program with an error. Which tasks run is decided by their
 inputs alone, never by what else has run, so it is the same for every executor and number of workers. Within a stage every
 module is visited, so one run reports the errors of all modules. Of the lower, only the first module in module
 order that failed is reported, since an instance whose type arguments nest without end fails every module that reaches it. An error raised at a node is a `diag.Site` (module handle, offset); when the compile ends
@@ -2381,7 +2387,8 @@ which ends its verdict: the first target's check found nothing a build refuses, 
 (`driver.errorsOfTargetsThatRun`). The check ends at the module whose task found the refusal, by the predicate that drops its findings
 (`driver.refusesForTarget`, `driver.endsAtRefusal`): the tasks after it of that module, and those of each module that names it, are
 skipped, as those of a module whose settle ends the compile are, and the check's `FixCheck` entry holds the modules that ran. Such a check answers no
-other target's diagnostics (`driver.answersAlike`); where resolving a module once more gives a name another meaning; where the modules of the two targets name one another; where the program
+other target's diagnostics (`driver.answersAlike`); where resolving a module once more gives a name another meaning; where the modules of the two targets name one another; where the target's text
+breaks a module (`refusedModules`), whose lower runs nothing and so tells no module that names it whether it moved; where the program
 is not made of the same modules for it; and where a module of the library that the run prepared for each target (`driver.FixLibraries`)
 differs between the two. A check on its caller's own lane (`driver.CheckLanes.ownLane`) compiles the program whole for each target it checks.
 
@@ -2409,9 +2416,9 @@ One lexer pass covers the whole buffer, file by file: at each file boundary it r
 so no token spans two files, and emits a `fileEnd` token. It reads a file line by line: it checks each line's indentation and
 emits `indent` and `dedent` where it changes, passes over blank lines and comment lines, and runs the DFA over each code line,
 stepping over the space between two tokens without a round of the DFA. Comments are `-> skip` token rules, so the lexer
-drops them. One parser reads the module's stream, naming each file in its diagnostics. A syntax error abandons the rest of its
-file (`E2007` for a declaration left open at the end of a file), and parsing resumes at the next file, so each file reports its
-own first syntax error. The same parser, in a mode that writes the layout, is the formatter
+drops them. One parser reads the module's stream, naming each file in its diagnostics. A syntax error abandons only what it is
+in (the parse step of the table above), so one run reports each of a file's syntax errors (`E2007` for a declaration left open at
+the end of a file); a lexical error ends the lexing of the module. The same parser, in a mode that writes the layout, is the formatter
 (`syntax.formatSource`): the compiler checks no layout, so the formatter's normal form is the one place that decides it.
 
 ### The AST
@@ -3074,7 +3081,9 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
   source digest of the module and of every module it reaches) is the one it was checked under, and its check ran whole. The
   next check compiles a `ast.CompiledSet` of the fresh modules, whose tasks give what each found when it last ran
   (`KeptChecks`) instead of running again, and it holds each kept module's order part (`CheckInputs.orderPart`: what the
-  modules before it in the order made of it) to the one it was checked under. A kept module must also write none of the names that a
+  modules before it in the order made of it) to the one it was checked under. Whether a module is broken or reaches a broken one
+  is part of that (`refusedModules`, see "Errors"), so a syntax error, or its mend, changes the order part of only the modules
+  that reach the module it is in, and every other module is kept. A kept module must also write none of the names that a
   compiled one gives otherwise than when the module was checked (`ast.RenamedNames`): a declaration may take a name from another
   module that its writer never came to name, so reach does not tell. Where either fails, the compile ends at that
   order and the store checks once more with those modules, and every module that reaches them, compiled too: a re-check is

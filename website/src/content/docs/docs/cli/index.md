@@ -376,7 +376,9 @@ are each the only change, one more action, `Fix every problem of this file that 
 edits that overlap, the first is taken. No `source.fixAll` kind is advertised.
 
 **A buffer that does not parse.** A syntax error in a body refuses that body, and the check reads nothing of it; a declaration it
-abandons is read as far as its name. Hover, definition and rename at a position inside either answer the protocol's empty answer
+abandons is read as far as its name. A module that neither has the error nor reaches the module that has it, directly or through
+others, keeps every finding of its own, and breaking or mending the buffer does not check it again; the audits of unused
+declarations (`E3092`, `E3219`), which judge the whole program, report nothing while any error stands. Hover, definition and rename at a position inside either answer the protocol's empty answer
 (`null`), never a guess from tokens, and everywhere else in the buffer they answer. The outline, the folds and the linked names are
 read from a parse of the text that recovers, so they answer meanwhile, and a block whose `end '…'` label is not typed yet is left
 out of the outline.

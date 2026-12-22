@@ -92,9 +92,12 @@ type Task
 	// placeTask decides both at once, so a station is never given a task seated at another.
 	var onStation as bool
 	var seat as Count
+	// refused is, of a stage of one module after the order, whether the order decided that the module is broken or reaches a
+	// broken one (refusedModules). It stands here and not in the module's work, which a kept module has none of.
+	var refused as bool
 
-	static function make(stage Stage, module Count, firstInput Count, inputCount Count, onStation bool, seat Count) returns Task
-		return Task{stage: stage, module: module, firstInput: firstInput, inputCount: inputCount, onStation: onStation, seat: seat}
+	static function make(stage Stage, module Count, firstInput Count, inputCount Count, onStation bool, seat Count, refused bool) returns Task
+		return Task{stage: stage, module: module, firstInput: firstInput, inputCount: inputCount, onStation: onStation, seat: seat, refused: refused}
 	end 'make'
 end 'Task'
 
@@ -118,6 +121,8 @@ type TaskGraph
 	// stationed is, by module, whether the module has a station: whether the compile compiles it. A task of a kept module runs
 	// on the project's station.
 	var stationed as Placed
+	// refused is, by module, the mark that the tasks added next take (Task.refused): none before the order decides it.
+	var refused as Placed
 	// seated is how many tasks each module's station runs, by module, and projectSeated the project station's.
 	var seated as TaskIDs
 	var projectSeated as Count
@@ -130,7 +135,7 @@ type TaskGraph
 			stationed.push(compiled.compiles(m))
 		end 'each'
 		let seated = moduleTask.clone()
-		return TaskGraph{tasks: Tasks.create(0), inputs: TaskIDs.create(0), group: TaskIDs.create(0), groupOfModules: false, moduleTask: moduleTask, stationed: stationed, seated: seated, projectSeated: 0}
+		return TaskGraph{tasks: Tasks.create(0), inputs: TaskIDs.create(0), group: TaskIDs.create(0), groupOfModules: false, moduleTask: moduleTask, stationed: stationed, refused: Placed.filled(compiled.moduleCount(), value: false), seated: seated, projectSeated: 0}
 	end 'new'
 
 	// addProjectTask adds a stage of the project that waits for every task of the stage added before it, and for the tasks
@@ -169,7 +174,8 @@ type TaskGraph
 			seat = projectSeated
 			projectSeated = table.successor(seat)
 		end 'project'
-		tasks.push(Task.make(stage, module: module, firstInput: firstInput, inputCount: inputCount, onStation: onStation, seat: seat))
+		let marked = isModuleStage(stage) and (try refused.get(module) otherwise panic("refused: index out of range"))
+		tasks.push(Task.make(stage, module: module, firstInput: firstInput, inputCount: inputCount, onStation: onStation, seat: seat, refused: marked))
 		return id
 	end 'placeTask'
 
@@ -358,8 +364,43 @@ end 'phaseOf'
 function runsPastFailure(stage Stage, failedPhase Count, judges bool) returns bool
 	if failedPhase < phaseOf(Stage.aliases) or failedPhase > phaseOf(Stage.verify) then return false
 	if stage.ordinal >= Stage.aliases.ordinal and stage.ordinal <= Stage.verify.ordinal then return true
-	return judges and stage.ordinal >= Stage.endCheck.ordinal and stage.ordinal <= Stage.program.ordinal
+	return judges and judgesProgram(stage)
 end 'runsPastFailure'
+
+// judgesProgram is whether stage is one of those from the end of the check to the program, which a compile that judges
+// discarded results runs past an error for its verdicts.
+function judgesProgram(stage Stage) returns bool
+	return stage.ordinal >= Stage.endCheck.ordinal and stage.ordinal <= Stage.program.ordinal
+end 'judgesProgram'
+
+// coversProgram is whether a stage is no module's own: it reads every module, or makes code, which no program with an error
+// has. An error that a parse or a resolve went on past refuses it whichever module holds the error (Outcome.recovered); every
+// stage of one module up to its lower is refused by the modules it reaches alone (Task.refused).
+function coversProgram(stage Stage) returns bool
+	return match stage 's'
+		scan or
+		parse or
+		parsed or
+		resolve or
+		order or
+		settle or
+		aliases or
+		declare or
+		entry or
+		constantOrder or
+		constants or
+		bodies or
+		verify or
+		lower gives false
+		endCheck or
+		inline or
+		program or
+		emit or
+		link or
+		keep or
+		kept gives true
+	end 's'
+end 'coversProgram'
 
 // judgesDiscards is whether a compile gives the verdicts on discarded results (opt.judgeDiscards): one that checks the tier of
 // their codes and lowers bodies, whose facts they read, but one whose goal is the units, which has no program: the runtime's
@@ -726,7 +767,7 @@ function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles
 	run.earlierErrors = errs.count()
 	if options.measuresCompile() then run.timings = Timings.start(Stage.allCaseNames, modules: p.moduleCount(), checkedKeptBefore: options.checkedKeptBefore)
 	startGraph(run.graph, c: run.compile, from: from)
-	execute(run, p: p, memory: memory, ready: ready, errs: errs)
+	execute(run, p: p, memory: memory, ready: ready, earlier: errs)
 	putHomes(run, p: p)
 	if run.timings.enabled then run.timed.push(timingReportOf(exchange(run.timings, value: Timings.off()), options: options, p: p, goal: goal, compiled: compiled))
 	keepEarliestErrors(run.graph, states: run.states, errors: run.errors, earlier: run.earlierErrors, options: options, judges: judgesDiscards(run.compile.goal, options: run.compile.options), errs: errs)
@@ -789,8 +830,8 @@ function chargeTask(mutates timings Timings, stage Stage, module Count, timing T
 end 'chargeTask'
 
 // execute runs the tasks in order, the ones that a task adds as well, each when every task it waits on has run: a task is
-// skipped when its inputs say it must be (Outcome.opens).
-function execute(mutates run Run, mutates p ast.Project, memory project.SourceFiles, ready frozen with Ready, mutates errs diag.ErrorList)
+// skipped when its inputs say it must be (Outcome.opens). earlier are the errors found before the compile began.
+function execute(mutates run Run, mutates p ast.Project, memory project.SourceFiles, ready frozen with Ready, earlier diag.ErrorList)
 	var t = 0 as Count
 	while t < run.graph.tasks.count() 'tasks'
 		var stamps = KnownStamps.of(t)
@@ -798,10 +839,10 @@ function execute(mutates run Run, mutates p ast.Project, memory project.SourceFi
 		let stage = run.graph.tasks.get(t).stage
 		var taskErrors = diag.ErrorList.create(0)
 		var state = TaskState.skipped
-		if outcome.opens(stage, stopped: false, judges: judgesDiscards(run.compile.goal, options: run.compile.options)) 'run'
+		if outcome.opens(stage, refused: run.graph.taskAt(t).refused, stopped: false, judges: judgesDiscards(run.compile.goal, options: run.compile.options)) 'run'
 			var timing = TaskTiming.of(run.compile.options)
 			timing.startClock()
-			runTask(run, p: p, task: t, outcome: outcome, stamps: stamps, memory: memory, timing: timing, ready: ready, errs: taskErrors)
+			runTask(run, p: p, task: t, outcome: outcome, stamps: stamps, memory: memory, timing: timing, ready: ready, earlier: earlier, errs: taskErrors)
 			timing.stopClock(t)
 			if run.timings.enabled then chargeTask(run.timings, stage: stage, module: run.graph.taskAt(t).module, timing: timing)
 			state = outcome.ended(taskErrors, stage: stage)
@@ -827,22 +868,23 @@ function outcomeBefore(run Run, task Count, mutates stamps KnownStamps) returns 
 end 'outcomeBefore'
 
 // runTask runs one task, whose inputs gave it outcome, which a task of a module adds its product to.
-function runTask(mutates run Run, mutates p ast.Project, task Count, mutates outcome Outcome, mutates stamps KnownStamps, memory project.SourceFiles, mutates timing TaskTiming, ready frozen with Ready, mutates errs diag.ErrorList)
+function runTask(mutates run Run, mutates p ast.Project, task Count, mutates outcome Outcome, mutates stamps KnownStamps, memory project.SourceFiles, mutates timing TaskTiming, ready frozen with Ready, earlier diag.ErrorList, mutates errs diag.ErrorList)
 	let stage = run.graph.taskAt(task).stage
 	let m = run.graph.taskAt(task).module
+	let failedBefore = outcome.refusedEarlier(stage, refused: run.graph.taskAt(task).refused)
 	if isModuleStage(stage) and not run.graph.taskAt(task).onStation then panic("driver: a run asks no recheck, so it has no task of a module it keeps")
 	if isModuleStage(stage) 'ofModule'
 		let slot = run.compile.compiled.slotOf(m)
-		let given = moduleTask(run.compile, work: try run.work.get(slot) otherwise panic("Run.work: an index past the end"), stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage), memory: memory, timing: timing, errs: errs)
+		let given = moduleTask(run.compile, work: try run.work.get(slot) otherwise panic("Run.work: an index past the end"), stage: stage, m: m, known: outcome.known, failedBefore: failedBefore, memory: memory, timing: timing, errs: errs)
 		outcome.known.put(slot, given: given, stamps: stamps)
 		return
 	end 'ofModule'
 	match projectStageOf(stage) 's'
 		parsed then parsedTask(run.compile, known: outcome.known, errs: errs)
-		order then orderModules(run, known: outcome.known, refused: outcome.recovered, errs: errs)
+		order then orderModules(run, known: outcome.known, earlier: earlier, errs: errs)
 		entry then check.projectEntry(run.entryPlan, errs: errs)
-		endCheck then run.generates = not outcome.refusedEarlier(stage)
-		program then programTask(run, p: p, known: outcome.known, ready: ready, failedBefore: outcome.refusedEarlier(stage), errs: errs)
+		endCheck then run.generates = not failedBefore
+		program then programTask(run, p: p, known: outcome.known, ready: ready, failedBefore: failedBefore, errs: errs)
 		link then linkTask(run, p: p, known: outcome.known, ready: ready, errs: errs)
 		kept then return
 	end 's'
@@ -888,8 +930,8 @@ end 'projectStageOf'
 // orderModules orders the modules (orderTask) and, unless a cycle stopped the compile, starts each module's check as the
 // order decided and adds the tasks of the check and of what the goal makes after it. A run asks no recheck, so no module is
 // kept with its tasks and none has an order part to change.
-function orderModules(mutates run Run, known Known, refused bool, mutates errs diag.ErrorList)
-	match consumes orderTask(run.compile, known: known, refused: refused, errs: errs) 'ordered'
+function orderModules(mutates run Run, known Known, earlier diag.ErrorList, mutates errs diag.ErrorList)
+	match consumes orderTask(run.compile, known: known, broken: brokenModules(run.graph, found: run.errors, earlier: earlier), errs: errs) 'ordered'
 		some(ordered) then startChecks(run, ordered: ordered)
 		none then return
 	end 'ordered'

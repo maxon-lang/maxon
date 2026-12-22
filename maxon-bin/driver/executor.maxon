@@ -133,13 +133,14 @@ service Station
 		var outcome = opened(gates, graph: ctx.graph, task: task, stamps: stamps)
 		let stage = ctx.graph.taskAt(task).stage
 		let m = ctx.graph.taskAt(task).module
+		let refused = ctx.graph.taskAt(task).refused
 		var found = diag.ErrorList.create(0)
 		var timing = TaskTiming.of(ctx.compile.options)
 		var state = TaskState.skipped
-		if outcome.opens(stage, stopped: stopped, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options)) 'run'
+		if outcome.opens(stage, refused: refused, stopped: stopped, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options)) 'run'
 			timing.startClock()
 			let slot = ctx.compile.compiled.slotOf(m)
-			let given = moduleTask(ctx.compile, work: work, stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage), memory: ctx.memory, timing: timing, errs: found)
+			let given = moduleTask(ctx.compile, work: work, stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage, refused: refused), memory: ctx.memory, timing: timing, errs: found)
 			outcome.known.put(slot, given: given, stamps: stamps)
 			timing.stopClock(task)
 			if work.cutsShort or endsAtRefusal(ctx.compile, found: found) then outcome.skipped = true
@@ -285,18 +286,19 @@ service ProjectStation
 		var stamps = KnownStamps.of(task)
 		var outcome = opened(gates, graph: ctx.graph, task: task, stamps: stamps)
 		let stage = ctx.graph.taskAt(task).stage
+		let refused = ctx.graph.taskAt(task).refused
 		var found = diag.ErrorList.create(0)
 		var timing = TaskTiming.of(ctx.compile.options)
 		var state = TaskState.skipped
-		if outcome.opens(stage, stopped: stopped, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options)) 'run'
+		if outcome.opens(stage, refused: refused, stopped: stopped, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options)) 'run'
 			timing.startClock()
 			if isModuleStage(stage) 'kept'
 				appendErrors(found, found: ctx.compile.keeping.checks.errorsOf(ctx.graph.taskAt(task).module, stage: stage))
 			end 'kept' else if stage == Stage.order 'order'
-				next = orderProject(ctx, known: outcome.known, refused: outcome.recovered, starts: starts, found: found)
+				next = orderProject(ctx, known: outcome.known, starts: starts, found: found)
 				if ctx.compile.options.trace != "" then traceOrdered(ctx.compile.options, graph: next.graph, from: ctx.graph.tasks.count())
 			end 'order' else 'other'
-				projectTask(ctx, stage: stage, known: outcome.known, failedBefore: outcome.refusedEarlier(stage), found: found)
+				projectTask(ctx, stage: stage, known: outcome.known, failedBefore: outcome.refusedEarlier(stage, refused: refused), found: found)
 			end 'other'
 			timing.stopClock(task)
 			state = outcome.ended(found, stage: stage)
@@ -322,9 +324,10 @@ service ProjectStation
 
 	// orderProject runs the order on what the resolves made, and, unless a cycle stopped the compile, keeps the order part of
 	// each module and the modules that end the compile there (Ordered.stale), and, where it goes on (Ordered.checks), gives the context
-	// of the graph that the tasks of the check and after it extend, and sets starts to how each module's check starts.
-	function orderProject(mutates self, ctx frozen with Context, known Known, refused bool, mutates starts Array with CheckStart, mutates found diag.ErrorList) returns frozen with Context
-		match consumes orderTask(ctx.compile, known: known, refused: refused, errs: found) 'ordered'
+	// of the graph that the tasks of the check and after it extend, and sets starts to how each module's check starts. Every parse
+	// and resolve reported to the project before the order's last input arrived, so the project holds the errors of them all.
+	function orderProject(mutates self, ctx frozen with Context, known Known, mutates starts Array with CheckStart, mutates found diag.ErrorList) returns frozen with Context
+		match consumes orderTask(ctx.compile, known: known, broken: brokenModules(ctx.graph, found: errors, earlier: errs), errs: found) 'ordered'
 			some(ordered) then return extendedBy(ctx, ordered: ordered, starts: starts)
 			none then return share(ctx)
 		end 'ordered'
