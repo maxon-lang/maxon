@@ -216,8 +216,9 @@ end 'main'
 - A binding shares its directory's one namespace with every other top-level name (see
   [Bare Names and Ambiguity](/docs/language/namespaces/#bare-names-and-ambiguity)), and another directory's binding is read through
   its directory: `alpha.LIMIT`.
-- An initializer is a value the compiler knows before the program runs, and it **calls nothing**: literals,
-  arithmetic, casts, enum and union cases, array, map and tuple literals, `Type from "literal"`,
+- An initializer is a value the compiler knows before the program runs, and it **calls nothing** but what
+  [Constant Data](/docs/language/ownership-and-borrowing/#constant-data) lists: literals, arithmetic, casts, enum and union cases, array, map and tuple
+  literals, `Type from "literal"`,
   `ArrayAlias from [...]`, a function name (`let step = countdown`), and another top-level `let`, declared
   before or after it, in this file or one it can see (`let B = A`). A call is **E3220** (`the initializer of
   'shared' calls 'Cache.create': a module-level or static `let` initializer calls nothing, so write a literal,

@@ -1036,14 +1036,23 @@ function refuseUninferrableDefault(c Checker, p ast.Project, ms ast.ModuleState,
 	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: e), code: diag.errExpressionError, msg: diag.uninferrableFieldDefault(), errs: errs)
 end 'refuseUninferrableDefault'
 
-// headTypeQuietly is the type that the name heading `Type.member` names, or noType.
-function headTypeQuietly(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+// headTypeQuietly is the type that the head of `Type.member` names, or noType.
+function headTypeQuietly(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
 	let head = defaultHead(ms.tree(), e: e)
-	if head == 0 or ms.tree().kindOf(head) != ast.NodeKind.nameExpr then return ast.noType
+	if head == 0 then return ast.noType
+	var dropped = diag.ErrorList.create(0)
 	var nt as ast.TypeID
-	_ = typeNamedQuietly(c, p: p, ms: ms, name: head, named: nt)
+	_ = defaultHeadType(c, p: p, ms: ms, head: head, named: nt, errs: dropped)
 	return nt
 end 'headTypeQuietly'
+
+// defaultHeadType is headType for the head of a default value: `Owner.member` gives it a nominal type alone, as a name
+// does (typeNamed).
+function defaultHeadType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, sets named ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if not headType(c, p: p, ms: ms, obj: head, named: named, errs: errs) then return false
+	if ms.tree().kindOf(head) == ast.NodeKind.memberExpr then named = nominalOrNone(p, ms: ms, t: named)
+	return true
+end 'defaultHeadType'
 
 // staticNamed is the static let that the expression e reads as `Type.member`, or none.
 function staticNamed(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, selfTy ast.TypeID) returns Option with ast.DeclRef
@@ -1117,13 +1126,13 @@ function shapeType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	end 'string'
 	if k == ast.NodeKind.charLit then return p.builtins.characterTy
 	let head = defaultHead(ms.tree(), e: e)
-	if head != 0 and ms.tree().kindOf(head) == ast.NodeKind.nameExpr 'named'
+	if head != 0 'headed'
 		var nt as ast.TypeID
-		if not typeNamed(c, p: p, ms: ms, name: head, named: nt, errs: errs) then return ast.noType
+		if not defaultHeadType(c, p: p, ms: ms, head: head, named: nt, errs: errs) then return ast.noType
 		if nt != ast.noType 'type'
 			return requireInstance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: head), nt: nt, errs: errs)
 		end 'type'
-	end 'named'
+	end 'headed'
 	refuseUninferrableDefault(c, p: p, ms: ms, e: e, errs: errs)
 	return ast.noType
 end 'shapeType'
@@ -1139,6 +1148,20 @@ function fieldNameOffset(c Checker, p ast.Project, ms ast.ModuleState, defaultEx
 	let equalsOff = defaultEqualsOffset(c, p: p, ms: ms, defaultExpr: defaultExpr) as Count
 	return try (equalsOff - 1 - name.byteLength()) as diag.U32 otherwise panic("a field's default starts before its name")
 end 'fieldNameOffset'
+
+// declareDefaults gives each field of the module's types that has a default its type (declareFieldDefaults), once every header
+// and every request union of the module is declared: a default may name any type the module declares or the compiler makes for a
+// service of it, whichever stands first. It runs before anything that asks what a type holds, which a policy, a send error and
+// an await error are decided by, so a default that names such an error gets the type its pass completes (PendingMember).
+function declareDefaults(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+		if p.moduleAt(c.modIdx).declAt(i as Count).kind() != ast.DeclKind.typeDecl then continue 'decls'
+		let ref = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
+		declareFieldDefaults(c, p: p, ms: ms, tid: declTypeOf(p, ms: ms, ref: ref), errs: errs)
+	end 'decls'
+	// What was learnt of a type before one of its fields had a type is forgotten.
+	c.caps.forget()
+end 'declareDefaults'
 
 // declareFieldDefaults gives each field that has a default the type its default has.
 function declareFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, mutates errs diag.ErrorList)
@@ -1237,7 +1260,6 @@ function declareTypeDecl(mutates c Checker, p ast.Project, mutates ms ast.Module
 		if not ast.typeEntry(ms.types, reads: p.types, t: tid).findField(field.name).isSome() then ms.types.openEntry(tid).refusedParts.addName(field.name)
 	end 'fields'
 	finishDeclMembers(c, p: p, ms: ms, tid: tid, paramsOk: paramsOk, methods: td.methods, mark: mark, declared: declared, errs: errs)
-	declareFieldDefaults(c, p: p, ms: ms, tid: tid, errs: errs)
 end 'declareTypeDecl'
 
 function declareEnumDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ed ast.EnumDecl, tid ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
@@ -1326,6 +1348,7 @@ function declareModule(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		declareDecl(c, p: p, ms: ms, ord: ord, paramsOk: (try paramsOk.get(i) otherwise panic("paramsOk: index out of range")) == 1, declared: declared, errs: errs)
 	end 'decls'
 	declareRequestUnions(c, p: p, ms: ms)
+	declareDefaults(c, p: p, ms: ms, errs: errs)
 	// Every walk of a type's instances after this one relies on it: they run out only where no type grows.
 	refuseGrowingTypes(c, p: p, ms: ms, declared: declared, errs: errs)
 	requireResultsHoldNoReply(c, p: p, ms: ms, declared: declared, errs: errs)

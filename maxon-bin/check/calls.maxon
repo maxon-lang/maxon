@@ -161,7 +161,7 @@ function refuseConstantCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		checkFail(c.modID, off: ms.tree().reportStartOf(call), code: diag.errNonConstantInitializer, msg: diag.constantCallNotConstant(name), errs: errs)
 		return
 	end 'scalar'
-	if refusesCallee(scratch) or leavesReceiverUntyped(c, ms: ms, callee: callee, found: scratch) 'callee'
+	if refusesCallee(scratch) or leavesReceiverUntyped(c, p: p, ms: ms, callee: callee, found: scratch) 'callee'
 		errs.push((try scratch.get(0) otherwise panic("scratch: index out of range")).clone())
 		return
 	end 'callee'
@@ -204,11 +204,15 @@ function refusesCallee(found diag.ErrorList) returns bool
 end 'refusesCallee'
 
 // leavesReceiverUntyped is whether typing a call written `receiver.method(...)` failed for the receiver, a value that is no name:
-// its own error is the one to report, since the call cannot be worded by a type it does not have.
-function leavesReceiverUntyped(c Checker, ms ast.ModuleState, callee ast.NodeID, found diag.ErrorList) returns bool
+// its own error is the one to report, since the call cannot be worded by a type it does not have. A head that names a type,
+// `Owner.member`, is no value.
+function leavesReceiverUntyped(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee ast.NodeID, found diag.ErrorList) returns bool
 	if found.count() == 0 or ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
-	return ms.tree().kindOf(obj) != ast.NodeKind.nameExpr and ast.nodeType(c.typing, node: obj) == ast.noType
+	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr or ast.nodeType(c.typing, node: obj) != ast.noType then return false
+	var named as ast.TypeID
+	// A head that is refused has its error to report; one that names a type is a name of it, as a plain one is.
+	return not headNamedQuietly(c, p: p, ms: ms, obj: obj, named: named) or named == ast.noType
 end 'leavesReceiverUntyped'
 
 // isConstantResult is whether a value of type t is a number, an enum or a bool, which a constant may hold.
@@ -437,7 +441,8 @@ function writtenCallee(c Checker, p ast.Project, ms ast.ModuleState, callee ast.
 	if ms.tree().kindOf(callee) == ast.NodeKind.nameExpr then return ast.nameExprName(ms.tree(), id: callee).clone()
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
 	let method = ast.memberExprName(ms.tree(), id: callee).clone()
-	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr then return "{ast.nameExprName(ms.tree(), id: obj)}.{method}"
+	// A literal is bound to the declaration of its type too, and writes no name of it.
+	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr or (ms.tree().kindOf(obj) == ast.NodeKind.memberExpr and ast.nodeDecl(p, ms: ms, node: obj as Count).isSome()) then return "{writtenName(ms.tree(), e: obj)}.{method}"
 	let t = ast.nodeType(c.typing, node: obj)
 	if t == ast.noType then return method
 	return "{declaredNameOfType(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: t))}.{method}"
@@ -794,7 +799,15 @@ function callMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'parameter'
 	var named as ast.TypeID
 	if not headType(c, p: p, ms: ms, obj: obj, named: named, errs: errs) then return ast.noType
-	if named != ast.noType then return callOnType(c, p: p, ms: ms, call: call, nt: named, name: name, errs: errs)
+	if named != ast.noType 'type'
+		// A name of an interface or of a function type heads no member (typeNamed), so neither does `Owner.member` of one.
+		if ms.tree().kindOf(obj) == ast.NodeKind.memberExpr and (typeHasKind(p, ms: ms, t: named, kind: ast.TypeKind.interfaceTy) or typeHasKind(p, ms: ms, t: named, kind: ast.TypeKind.funcTy)) 'value'
+			refuseMemberTypeAsValue(c, p: p, ms: ms, obj: obj, errs: errs)
+			checkArgsAlone(c, p: p, ms: ms, call: call, errs: errs)
+			return ast.noType
+		end 'value'
+		return callOnType(c, p: p, ms: ms, call: call, nt: named, name: name, errs: errs)
+	end 'type'
 	let outerChain = c.chainCall
 	c.chainCall = call if chainHead(ms.tree(), e: obj) != 0 as ast.NodeID else 0 as ast.NodeID
 	let checked = checkExpr(c, p: p, ms: ms, e: obj, errs: errs)
@@ -937,6 +950,17 @@ function headType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	return not failedSince(errs, mark: mark)
 end 'headType'
 
+// headNamedQuietly is headType for a caller that only reads the answer, as typeNamedQuietly is typeNamed.
+function headNamedQuietly(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID, sets named ast.TypeID) returns bool
+	var dropped = diag.ErrorList.create(0)
+	return headType(c, p: p, ms: ms, obj: obj, named: named, errs: dropped)
+end 'headNamedQuietly'
+
+// refuseMemberTypeAsValue refuses the typealias written Owner.member at obj where a value is needed.
+function refuseMemberTypeAsValue(c Checker, p ast.Project, ms ast.ModuleState, obj ast.NodeID, mutates errs diag.ErrorList)
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: obj), code: diag.errExpressionError, msg: "'{writtenName(ms.tree(), e: obj)}' is a type, not a value", errs: errs)
+end 'refuseMemberTypeAsValue'
+
 // nestedTypeNamed is the type named after a type that the expression e names: the message union of a type, `Api.Message`,
 // which the parser declares and a program writes before one of its cases to make a message, as a test of a policy's admit
 // does, a member the compiler makes for a service (serviceMemberValue), `Calc.request` or `Worker.work.awaitError`, the
@@ -965,7 +989,7 @@ function nestedTypeNamed(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if ast.typeKind(ms.types, reads: p.types, t: owner) != kind then return ast.noType
 	let declared = ast.nestedTypeOf(p, ms: ms, nt: owner, member: member)
 	if declared != ast.noType then return declared
-	if member == ast.unionCasesMember and requestServiceOf(p, ms: ms, t: owner) != ast.noType then return requestCasesOf(ms, p: p, u: owner)
+	if member == ast.unionCasesMember and requestServiceOf(p, ms: ms, t: owner) != ast.noType then return requestCasesOf(c, ms: ms, p: p, u: owner)
 	return ast.noType
 end 'nestedTypeNamed'
 
@@ -1153,7 +1177,9 @@ function unknownTypeFunction(c Checker, p ast.Project, ms ast.ModuleState, call 
 	if ms.tree().kindOf(callee) == ast.NodeKind.memberExpr 'member'
 		let head = ast.memberExprObj(ms.tree(), id: callee)
 		builtIn = ms.tree().kindOf(head) == ast.NodeKind.nameExpr and not isQualifiedName(c, p: p, ms: ms, e: head) and not p.moduleAt(c.modIdx).names.has(ast.nameExprName(ms.tree(), id: head))
-		qualified = not builtIn and (ms.tree().kindOf(head) == ast.NodeKind.memberExpr or isQualifiedName(c, p: p, ms: ms, e: head))
+		// `Owner.member` is written through a module where its first name is.
+		let root = chainHead(ms.tree(), e: head)
+		qualified = not builtIn and root != 0 as ast.NodeID and isQualifiedName(c, p: p, ms: ms, e: root)
 	end 'member'
 	// A type written through its module is resolved before the call, so maxon refuses a static it lacks as a member miss of
 	// that type (E4006), where a bare name is one undefined function.

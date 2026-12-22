@@ -891,27 +891,40 @@ function admittedMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleStat
 	return MemberAlias.found(decl)
 end 'admittedMemberAlias'
 
-function declaredMemberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+// declaredAlias is the typealias member that the body of the type ownerTy declares, or one that an extension seen from the
+// module adds to it: what Owner.member names short of a conformance (conformerAliases).
+function declaredAlias(p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID, member String) returns ast.AliasLookup
 	match consumes ast.bodyAlias(p, ms: ms, t: ownerTy, member: member) 'body'
-		some(found) then return MemberAlias.found(found)
-		none then return extendedMemberAlias(c, p: p, ms: ms, owner: owner, ownerTy: ownerTy, member: member, off: off, errs: errs)
+		some(found) then return ast.AliasLookup.found(found)
+		none then break
 	end 'body'
-end 'declaredMemberAlias'
+	let key = ast.extensionKey(p, ms: ms, t: ownerTy)
+	if not key.isSome() then return ast.AliasLookup.absent
+	return ast.extensionAlias(p, ms: ms, from: ms.module, owner: key.unwrap(), name: member)
+end 'declaredAlias'
 
-function extendedMemberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
-	match consumes ast.extensionKey(p, ms: ms, t: ownerTy) 'key'
-		some(key) then return extensionMemberAlias(c, p: p, ms: ms, owner: owner, key: key, ownerTy: ownerTy, member: member, off: off, errs: errs)
-		none then return conformerMemberAlias(c, p: p, ms: ms, owner: owner, member: member, off: off, errs: errs)
-	end 'key'
-end 'extendedMemberAlias'
-
-function extensionMemberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, key ast.TypeID, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
-	match consumes ast.extensionAlias(p, ms: ms, from: c.modID, owner: key, name: member) 'lookup'
-		found(declared) then return MemberAlias.found(declared)
+function declaredMemberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+	match consumes declaredAlias(p, ms: ms, ownerTy: ownerTy, member: member) 'declared'
+		found(decl) then return MemberAlias.found(decl)
 		ambiguous(first, second) then return refuseAmbiguousMember(c, p: p, ms: ms, ownerTy: ownerTy, member: member, first: first.module, second: second.module, off: off, errs: errs)
 		absent then return conformerMemberAlias(c, p: p, ms: ms, owner: owner, member: member, off: off, errs: errs)
-	end 'lookup'
-end 'extensionMemberAlias'
+	end 'declared'
+end 'declaredMemberAlias'
+
+// quietMemberAlias is memberAlias for a walk that reads the typealias and refuses nothing, which the typing of the expression
+// does.
+function quietMemberAlias(p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID, member String) returns Option with ast.DeclRef
+	match consumes declaredAlias(p, ms: ms, ownerTy: ownerTy, member: member) 'declared'
+		found(decl) then return Option.some(decl)
+		ambiguous(_, _) then return Option.none
+		absent then break
+	end 'declared'
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: ownerTy)
+	if not entry.hasDecl then return Option.none
+	let conformers = conformerAliases(p, ms: ms, owner: entry.decl, member: member)
+	if conformers.count() == 0 then return Option.none
+	return Option.some(conformers.get(0).alias.clone())
+end 'quietMemberAlias'
 
 function refuseAmbiguousMember(mutates c Checker, p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID, member String, first diag.ModuleID, second diag.ModuleID, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
 	let ownerName = nameOfExtended(p, ms: ms, t: ownerTy)

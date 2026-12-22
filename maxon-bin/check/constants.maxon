@@ -136,9 +136,17 @@ function callsTypeFunction(p ast.Project, ms ast.ModuleState, tree ast.Tree, res
 	return found != ast.noFunc and ast.funcVisibleFrom(p, ms: ms, f: found, from: ms.module)
 end 'callsTypeFunction'
 
-// namedHeadType is the type that the name at head stands for before a member read: selfTy for 'Self', a primitive family's, or
-// the one the declaration it names declares, or noType where head is no name of a type.
+// namedHeadType is the type that head, the object of a member, stands for: selfTy for 'Self', a primitive family's, the one
+// the declaration a name names declares, or the one that a typealias written Owner.member names, or noType where head names
+// no type.
 function namedHeadType(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, head ast.NodeID, selfTy ast.TypeID) returns ast.TypeID
+	if tree.kindOf(head) == ast.NodeKind.memberExpr 'member'
+		let owner = namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: head), selfTy: selfTy)
+		if owner == ast.noType then return ast.noType
+		let alias = quietMemberAlias(p, ms: ms, ownerTy: owner, member: ast.memberExprName(tree, id: head))
+		if not alias.isSome() then return ast.noType
+		return declTypeOrNone(p, ms: ms, ref: alias.unwrap())
+	end 'member'
 	if tree.kindOf(head) != ast.NodeKind.nameExpr then return ast.noType
 	let name = ast.nameExprName(tree, id: head)
 	if name == selfWord then return selfTy
@@ -625,7 +633,7 @@ end 'refusesStaticLet'
 
 // refuseHiddenConstantType refuses an exported or public constant whose type, written or inferred from its value, names a
 // declaration less visible than the constant: a reader of the constant would hold a value of a type it cannot name.
-function refuseHiddenConstantType(mutates c Checker, p ast.Project, ms ast.ModuleState, cd ast.ConstDecl, t ast.TypeID, mutates errs diag.ErrorList)
+function refuseHiddenConstantType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cd ast.ConstDecl, t ast.TypeID, mutates errs diag.ErrorList)
 	let tier = ast.visibilityOf(cd.visibility)
 	if tier == ast.Visibility.unexported then return
 	var hidden = hiddenDeclIn(p, ms: ms, t: t, tier: tier)
@@ -665,25 +673,34 @@ function hiddenDeclOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, tier ast.
 	return Option.none
 end 'hiddenDeclOf'
 
-// hiddenSpelling is the typealias less visible than tier that a constant's value is built through, `Tallies.create(0)`, where
-// the value is of the alias's type: the alias is the constant's spelling of its type, as maxon reads it. It is none otherwise.
-function hiddenSpelling(mutates c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID, t ast.TypeID, tier ast.Visibility) returns Option with ast.DeclRef
+// hiddenSpelling is the declaration less visible than tier that a constant's value is built through, `Tallies.create(0)` or
+// `Owner.member.create(0)`, where the value is of the type the head names: the head is the constant's spelling of its type,
+// as maxon reads it. It is none otherwise.
+function hiddenSpelling(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, t ast.TypeID, tier ast.Visibility) returns Option with ast.DeclRef
 	let callee = ast.memberCallee(ms.tree(), call: value)
 	if not callee.isSome() then return Option.none
-	let head = ast.namedObject(ms.tree(), member: callee.unwrap())
-	if not head.isSome() then return Option.none
-	let obj = head.unwrap()
-	let ref = ast.nodeDecl(p, ms: ms, node: obj as Count)
-	if not ref.isSome() then return Option.none
-	let alias = ref.unwrap()
-	if alias.module == diag.stdlibID or ast.declLevel(p, ref: alias).ordinal >= tier.ordinal or declNoun(p, ref: alias) != "typealias" 'visible'
-		return Option.none
-	end 'visible'
+	let head = ast.memberExprObj(ms.tree(), id: callee.unwrap())
 	var named as ast.TypeID
-	_ = typeNamedQuietly(c, p: p, ms: ms, name: obj, named: named)
+	_ = headNamedQuietly(c, p: p, ms: ms, obj: head, named: named)
 	if named != t then return Option.none
-	return Option.some(alias)
+	return hiddenName(p, ms: ms, head: head, tier: tier)
 end 'hiddenSpelling'
+
+// hiddenName is the first declaration less visible than tier that the head of a member writes, a name or each name of
+// Owner.member from the owner on, or none. 'Self' writes no name.
+function hiddenName(p ast.Project, ms ast.ModuleState, head ast.NodeID, tier ast.Visibility) returns Option with ast.DeclRef
+	let kind = ms.tree().kindOf(head)
+	if kind == ast.NodeKind.memberExpr 'member'
+		let owner = hiddenName(p, ms: ms, head: ast.memberExprObj(ms.tree(), id: head), tier: tier)
+		if owner.isSome() then return owner
+	end 'member'
+	if kind == ast.NodeKind.nameExpr and ast.nameExprName(ms.tree(), id: head) == selfWord then return Option.none
+	let bound = ast.nodeDecl(p, ms: ms, node: head as Count)
+	if not bound.isSome() then return Option.none
+	let ref = bound.unwrap()
+	if ref.module == diag.stdlibID or ast.declLevel(p, ref: ref).ordinal >= tier.ordinal then return Option.none
+	return Option.some(ref)
+end 'hiddenName'
 
 // declNoun names the kind of the type declaration ref in a message.
 function declNoun(p ast.Project, ref ast.DeclRef) returns String
@@ -725,7 +742,7 @@ end 'checkConstants'
 // isLiteralFactoryCall is whether the callee of a call in the value of a constant is a literal factory of a record
 // (`Meta.create(4, isMemory: true)`): the call is known before the program runs, as the literal it returns is, so a constant
 // may make it where it makes no other.
-function isLiteralFactoryCall(mutates c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID) returns bool
+function isLiteralFactoryCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee ast.NodeID) returns bool
 	if ms.tree().kindOf(callee) == ast.NodeKind.nameExpr 'bare'
 		let sibling = staticSibling(c, p: p, ms: ms, callee: callee)
 		return sibling != ast.noFunc and isLiteralFactory(p, ms: ms, fn: sibling, members: c.declMembers)
@@ -733,7 +750,7 @@ function isLiteralFactoryCall(mutates c Checker, p ast.Project, ms ast.ModuleSta
 	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
 	var t as ast.TypeID
-	_ = typeNamedQuietly(c, p: p, ms: ms, name: obj, named: t)
+	_ = headNamedQuietly(c, p: p, ms: ms, obj: obj, named: t)
 	if t == ast.noType or not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.record) then return false
 	let fn = probedMethod(c, p: p, ms: ms, t: t, name: ast.memberExprName(ms.tree(), id: callee), node: callee)
 	return fn != ast.noFunc and isLiteralFactory(p, ms: ms, fn: fn, members: c.declMembers)
@@ -744,15 +761,14 @@ end 'isLiteralFactoryCall'
 // declares: `create` of an Array or a FixedArray (`Names.create(0)`), or a case of a union that carries a payload
 // (`Op.add(1)`). Its value is laid out as data where its arguments are known (datumOf). A raw value makes neither, as
 // maxon's constant evaluator makes neither.
-function isBuildingCall(mutates c Checker, p ast.Project, ms ast.ModuleState, callee ast.NodeID) returns bool
+function isBuildingCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee ast.NodeID) returns bool
 	if c.inRawValue or ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return false
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
-	if ms.tree().kindOf(obj) != ast.NodeKind.nameExpr then return false
 	var t as ast.TypeID
-	if not typeNamedQuietly(c, p: p, ms: ms, name: obj, named: t) then return false
+	if not headNamedQuietly(c, p: p, ms: ms, obj: obj, named: t) then return false
 	if t == ast.noType 'unnamed'
 		// A name that names nothing here runs nothing: typing the call says what it names (E2004, E3008).
-		return isUnboundHead(c, p: p, ms: ms, obj: obj)
+		return ms.tree().kindOf(obj) == ast.NodeKind.nameExpr and isUnboundHead(c, p: p, ms: ms, obj: obj)
 	end 'unnamed'
 	let name = ast.memberExprName(ms.tree(), id: callee)
 	let origin = ast.originOf(ms.types, reads: p.types, t: t)

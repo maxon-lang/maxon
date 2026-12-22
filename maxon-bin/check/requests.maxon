@@ -13,6 +13,7 @@ function declareRequestUnions(mutates c Checker, p ast.Project, mutates ms ast.M
 		declareRequestUnion(p, ms: ms, service: t)
 		c.caps.forget()
 	end 'types'
+	c.requestsMade = true
 end 'declareRequestUnions'
 
 // declareRequestUnion gives the request union of the service a case for each of its message kinds, with the parameters that the
@@ -61,9 +62,12 @@ end 'requestServiceOf'
 
 // requestCasesOf is the companion of the request union u, `Calc.request.unionCases`: an enum with a case for each of the
 // union's, in its order, whose raw value is its place, made the first time a module names it, one for every instance of a
-// generic service's union.
-function requestCasesOf(mutates ms ast.ModuleState, p ast.Project, u ast.TypeID) returns ast.TypeID
+// generic service's union. The copy is kept, so it is made only of a union that has its cases: the module's own once
+// declareRequestUnions ran, and another module's once this one's declare stage runs, which waits for that module's.
+function requestCasesOf(c Checker, mutates ms ast.ModuleState, p ast.Project, u ast.TypeID) returns ast.TypeID
 	let origin = ast.originOf(ms.types, reads: p.types, t: u)
+	let filled = c.requestsMade if ast.declaringModuleIn(ms.types, reads: p.types, t: origin) == c.modID else c.typing.declared
+	if not filled then panic("check: the companion of '{ast.typeName(ms.types, reads: p.types, t: origin)}' is named before the union has its cases")
 	let name = ast.nestedAliasName(ast.typeName(ms.types, reads: p.types, t: origin), name: ast.unionCasesMember)
 	let made = ast.nestedShape(ms.types, reads: p.types, kind: ast.TypeKind.enumTy, owner: origin, member: ast.unionCasesMember, name: name)
 	if made.isSome() then return made.unwrap()

@@ -1306,7 +1306,9 @@ end 'main'
   array is **E2013** too (see [`let` Is a Read-Only Place](#let-is-a-read-only-place)); declare it `var`.
 - A field without a default names its type after `as` (`var x as Coord`); a field with a default takes its
   type from the default (see [Required Field Initialization](#required-field-initialization)). The type is an
-  alias, `bool`, a type, or another named type — a bare `int` or `float` is refused.
+  alias, `bool`, a type, or another named type — a bare `int` or `float` is refused. A default may name any type of
+  the module, whichever is declared first, and the ones the compiler makes for a service
+  (`var kind = Calc.request.unionCases.add`, `var error = Calc.add.awaitError.serviceStopped`).
 - **An unmarked field is visible to its type's declaring directory**:
   a method of another type, a free function and an `extension` written there all read and write it. Reading
   or writing it from any other directory, a subdirectory included, is **E3014** (`field 'Box.v' is not exported`).
@@ -1328,7 +1330,8 @@ Every field must have a value when a record is constructed. A field is initializ
    comes from the default, which takes one of three shapes:
    - a `true`/`false` literal (`bool`) or a string literal (`String`): `var enabled = true`;
    - `Type.member` or `Type.member(...)` — an enum case or a static factory — typed `Type` and checked
-     against it: `var level = Priority.low`, `var items = IntArray.create(0)`. Where the member is a `static let`
+     against it: `var level = Priority.low`, `var items = IntArray.create(0)`. `Type` is a name or
+     `Owner.member` that names a type (`var items = Catalog.Items.create(0)`). Where the member is a `static let`
      (`var width = Self.width`), the field's type is the one the static's value is written with: these shapes, or a
      record literal. A static of another module, or one whose value has none of them (`Self.width + 1`), takes a
      cast, `Self.wider as Tally`;
@@ -3409,8 +3412,9 @@ end 'main'
 - A binding shares its directory's one namespace with every other top-level name (see
   [Bare Names and Ambiguity](#bare-names-and-ambiguity)), and another directory's binding is read through
   its directory: `alpha.LIMIT`.
-- An initializer is a value the compiler knows before the program runs, and it **calls nothing**: literals,
-  arithmetic, casts, enum and union cases, array, map and tuple literals, `Type from "literal"`,
+- An initializer is a value the compiler knows before the program runs, and it **calls nothing** but what
+  [Constant Data](#constant-data) lists: literals, arithmetic, casts, enum and union cases, array, map and tuple
+  literals, `Type from "literal"`,
   `ArrayAlias from [...]`, a function name (`let step = countdown`), and another top-level `let`, declared
   before or after it, in this file or one it can see (`let B = A`). A call is **E3220** (`the initializer of
   'shared' calls 'Cache.create': a module-level or static `let` initializer calls nothing, so write a literal,
@@ -5359,8 +5363,9 @@ interface's members — its requirements' types included — are held to the int
 [service](#services--spawn)'s message is held to the narrower of its own modifier and its service type's. An
 `export` or `public` binding — a top-level `let` or a `static let` member — is held to the same rule for its
 type, which is the type its initializer gives it, written or inferred, together with any alias the initializer
-was spelled through (`50 as Small`, `Tallies.create()`). Every other surface a declaration exposes is held to
-the same rule: an instance field at the narrower of its own modifier and its type's (an unmarked field is asked
+was spelled through (`50 as Small`, `Tallies.create()`), each name of it where the call is made on `Owner.member`
+(`Owner.Items.create(0)` is spelled through `Owner` and its `Items`). Every other surface a declaration exposes
+is held to the same rule: an instance field at the narrower of its own modifier and its type's (an unmarked field is asked
 nothing), a union case's payloads at the union's tier, a typealias's target, an `implements` clause and its
 `with` arguments, a type's, generic function's or extension's `where` clause, an interface's `extends` clause,
 and a [struct-backed](#struct-backed-enums) enum's backing record. A service's `handle` is its service's tier.
@@ -7184,8 +7189,9 @@ conformances of `T` for requirements that only read their receiver, so a `Map` t
 
 A top-level `let` and a `static let` are constants: their initializer calls nothing but a literal factory (a static
 `create`-style function whose body is one `return Self{...}`, `create` of an `Array` or a `FixedArray`, or a union
-case), and anything else is **E3220**. A constant that is a box known before the program runs lies in the executable's
-read-only data; `let x = CONST` lends it, so the local owns nothing, and a `var`, a `consumes` argument or `.clone()`
+case), and anything else is **E3220**. The type such a call is made on is judged as the type, however it is written:
+by its name, by a typealias or as `Owner.member` (`Catalog.Items.create(0)`). A constant that is a box known before
+the program runs lies in the executable's read-only data; `let x = CONST` lends it, so the local owns nothing, and a `var`, a `consumes` argument or `.clone()`
 takes a copy. String literals with nothing interpolated are likewise bytes of the executable and borrow nothing.
 
 ```maxon

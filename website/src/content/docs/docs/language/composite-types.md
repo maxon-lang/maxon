@@ -37,7 +37,9 @@ end 'main'
   array is **E2013** too (see [`let` Is a Read-Only Place](/docs/language/ownership-and-borrowing/#let-is-a-read-only-place)); declare it `var`.
 - A field without a default names its type after `as` (`var x as Coord`); a field with a default takes its
   type from the default (see [Required Field Initialization](#required-field-initialization)). The type is an
-  alias, `bool`, a type, or another named type — a bare `int` or `float` is refused.
+  alias, `bool`, a type, or another named type — a bare `int` or `float` is refused. A default may name any type of
+  the module, whichever is declared first, and the ones the compiler makes for a service
+  (`var kind = Calc.request.unionCases.add`, `var error = Calc.add.awaitError.serviceStopped`).
 - **An unmarked field is visible to its type's declaring directory**:
   a method of another type, a free function and an `extension` written there all read and write it. Reading
   or writing it from any other directory, a subdirectory included, is **E3014** (`field 'Box.v' is not exported`).
@@ -59,7 +61,8 @@ Every field must have a value when a record is constructed. A field is initializ
    comes from the default, which takes one of three shapes:
    - a `true`/`false` literal (`bool`) or a string literal (`String`): `var enabled = true`;
    - `Type.member` or `Type.member(...)` — an enum case or a static factory — typed `Type` and checked
-     against it: `var level = Priority.low`, `var items = IntArray.create(0)`. Where the member is a `static let`
+     against it: `var level = Priority.low`, `var items = IntArray.create(0)`. `Type` is a name or
+     `Owner.member` that names a type (`var items = Catalog.Items.create(0)`). Where the member is a `static let`
      (`var width = Self.width`), the field's type is the one the static's value is written with: these shapes, or a
      record literal. A static of another module, or one whose value has none of them (`Self.width + 1`), takes a
      cast, `Self.wider as Tally`;

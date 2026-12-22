@@ -104,8 +104,9 @@ interface's members — its requirements' types included — are held to the int
 [service](/docs/language/async/#services--spawn)'s message is held to the narrower of its own modifier and its service type's. An
 `export` or `public` binding — a top-level `let` or a `static let` member — is held to the same rule for its
 type, which is the type its initializer gives it, written or inferred, together with any alias the initializer
-was spelled through (`50 as Small`, `Tallies.create()`). Every other surface a declaration exposes is held to
-the same rule: an instance field at the narrower of its own modifier and its type's (an unmarked field is asked
+was spelled through (`50 as Small`, `Tallies.create()`), each name of it where the call is made on `Owner.member`
+(`Owner.Items.create(0)` is spelled through `Owner` and its `Items`). Every other surface a declaration exposes
+is held to the same rule: an instance field at the narrower of its own modifier and its type's (an unmarked field is asked
 nothing), a union case's payloads at the union's tier, a typealias's target, an `implements` clause and its
 `with` arguments, a type's, generic function's or extension's `where` clause, an interface's `extends` clause,
 and a [struct-backed](/docs/language/enums-unions/#struct-backed-enums) enum's backing record. A service's `handle` is its service's tier.

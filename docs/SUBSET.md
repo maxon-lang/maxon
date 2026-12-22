@@ -3735,7 +3735,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   names a policy has no union. maxon's companion `T.request`, a union of the same cases with the first message at 0, and its
   `T.request.unionCases` are declared by nothing: the compiler makes them. The union is a type of the service's own module, made with the
   service's before any type is resolved (`project.allocRequestShell`, `TypeEntry.requestTy`) and given its cases once the module's
-  messages are declared (`check.declareRequestUnions`), so every module that names it has the one type; its `unionCases` is a
+  messages are declared (`check.declareRequestUnions`), so every module that names it has the one type; the defaults of the module's fields are typed after
+  that (`check.declareDefaults`), so one may name the union, its `unionCases` or an error of a message whichever is declared first; its `unionCases` is a
   structure keyed by the union (`ast.nestedShape`), the text of a string makes none, and a service whose body
   declares a member `request` has neither. A message may take the request union of its own service, or of one whose messages take
   its own, in a container (`consumes earlier Array with Store.request`), behind the error of another kind's send, or directly
@@ -4265,8 +4266,10 @@ parser makes it a constant of the module named `Type.name`, as it does a `typeal
 its value is read from the data section when it is a box known before the program runs and inlined at each use otherwise
 (see "Constants in the data section" in COMPILER.md), and a call in its initializer is `E3220` unless it is a literal factory (see "Raw
 values"), which the initializer may call by its bare name as one of the type's methods may, `create` of an `Array` or a
-`FixedArray`, or a case of a union (see "Constants in the data section" in COMPILER.md). A `match` whose value is a number, an enum or a
-bool is `E2045` in the initializer of a static let or of a module-level `let`, as in maxon: such a constant is folded before
+`FixedArray`, or a case of a union (see "Constants in the data section" in COMPILER.md). The type such a call is made on
+is judged as the type, however it is written: by its name, by a typealias, or as `Owner.member`, a typealias of a type,
+of an instance's alias or one an extension adds, and a message union (`Api.Message.put(3)`). A `match` whose value is a
+number, an enum or a bool is `E2045` in the initializer of a static let or of a module-level `let`, as in maxon: such a constant is folded before
 the program runs, and a match is not. One that an extension adds is filed, as its typealiases are, under the type it extends in the module that writes the
 extension (`ast.ExtAlias`), and found as its methods are, where the module sees the extension: the check makes `Type.name` a
 name bound to it (`readTypeStatic`), as it does one of the type's body written after a typealias of the type. In the

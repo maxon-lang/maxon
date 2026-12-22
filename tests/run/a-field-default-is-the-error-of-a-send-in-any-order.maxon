@@ -1,0 +1,68 @@
+// A field default is the error of a send, which gives back the arguments, whether its type is declared before the service or
+// after it. That the message takes a value that cannot be dropped is known by a field whose type its default gives.
+//> ended 1
+//> ended 1
+typealias Amount = int(0 to 1000)
+
+type Token
+	var id as Amount
+
+	static function make(id Amount) returns Token
+		return Token{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+type Before
+	export var error = Sink.take.sendError.cancelled(Held.create())
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Before'
+
+service Sink
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes held Held)
+		let t = held.token
+		t.end()
+	end 'take'
+end 'Sink'
+
+type Held
+	export var token = Token.make(1)
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Held'
+
+type After
+	export var error = Sink.take.sendError.cancelled(Held.create())
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'After'
+
+function main() returns ExitCode
+	let before = Before.create()
+	match consumes before.error 'beforeWhy'
+		serviceStopped(back) then back.token.end()
+		cancelled(back) then back.token.end()
+	end 'beforeWhy'
+	let after = After.create()
+	match consumes after.error 'afterWhy'
+		serviceStopped(back) then back.token.end()
+		cancelled(back) then back.token.end()
+	end 'afterWhy'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
