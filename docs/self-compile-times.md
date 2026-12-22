@@ -1170,6 +1170,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 | 13396480 | The store's tests spell an expected place as the host does | 323370 | 5563 | 6359 | 6245 | 14270500 | 1306.8 | 1364.5 | eric-pc x64-windows | C2 +6.9% since bc9d26bd, Cached +13.3% since 42bc844c, Lint +11.1% | 3841 | 88919 | 2.1 | 1.1 | 1.1 | 14456 | — |
 | 2026-12-22 | ebf3c737 | A change through what a call lends ends what the range analysis knows of its receiver | 323748 | 5863 | 6172 | 6215 | 14285476 | 1310.8 | 1369.6 | eric-pc x64-windows | C2 +6.3% since bc9d26bd, Cached +16.4% since 42bc844c, Lint +9.4% since 13396480 | 3952 | 88919 | 3.2 | 2.3 | 0.7 | 14248 | — |
 | 2026-12-22 | fbdac04f | A rename in a program with a refused typealias writes the name the check read | 323748 | 5562 | 6463 | 6531 | 14285476 | 1302.7 | 1357.4 | eric-pc x64-windows | busy machine | 3881 | 88919 | 4.2 | 1.0 | 1.6 | 14493 | — |
+| 2026-12-22 | a673c73c | Both spellings of a conformance lend alike, whatever the order, and the variable of a `for mutates` is an element of its array | 323892 | 5768 | 6217 | 6309 | 14290084 | 1302.3 | 1358.3 | eric-pc x64-windows | C2 +7.9% since bc9d26bd, Cached +18.9% since 42bc844c, Lint +9.0% since 13396480 | 4036 | 88919 | 4.4 | 0.8 | 1.4 | 14206 | — |
 
 ## Accepted rises
 
@@ -1508,6 +1509,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 | 13396480 | eric-pc x64-windows | 6 | 74916990 | 10580.5 | 13250 | 1137.8 | 2.023 | 2.29 | 1.89 | — | 55585069 | 2.029 |
 | 2026-12-22 | ebf3c737 | eric-pc x64-windows | 6 | 77181392 | 10735.9 | 12453 | 1143.2 | 2.023 | 2.12 | 1.84 | — | 57782698 | 2.028 |
 | 2026-12-22 | fbdac04f | eric-pc x64-windows | 6 | 77181392 | 10735.9 | 13531 | 1143.1 | 2.023 | 1.44 | 1.71 | — | 57782698 | 2.028 |
+| 2026-12-22 | a673c73c | eric-pc x64-windows | 6 | 77449717 | 10741.1 | 13406 | 1142.4 | 2.023 | 2.39 | 1.90 | — | 58040877 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
