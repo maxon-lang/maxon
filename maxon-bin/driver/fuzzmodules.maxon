@@ -1,0 +1,98 @@
+// The modules lane judges a program of several modules against its one-module twin, the same program whose clashing names
+// carry their side. Both are compiled as a user's project is, not staged in the library tier. The generator aims at no refusal,
+// so each must be accepted, with no code fixed or excused, and each must run clean under the interpreter, where the two give one
+// output and exit code; with --native each form's executable runs as the interpreter ran that form.
+
+let splitForm = "split program"
+
+let twinForm = "one-module twin"
+
+// modulesGenerated is what the modules generator writes for a seed.
+function modulesGenerated(seed Count) returns SeedPrograms
+	var written = fuzz.generateModules(seed)
+	let split = fuzz.GeneratedProgram.make(exchange(written.split, value: fuzz.GeneratedFileList.create(0)))
+	return SeedPrograms.twinned(split, twin: fuzz.GeneratedProgram.oneFile(exchange(written.joined, value: "")))
+end 'modulesGenerated'
+
+// modulesSummary is what a run of the modules lane came to, after the line every lane prints.
+function modulesSummary(tally FuzzTally, options FuzzOptions) returns String
+	var text = "{tally.accepted} programs split into modules and as one module were accepted and gave one output and exit code, {tally.concurrent} of them scheduling behaviours, each under {options.schedules} schedules\n"
+	if tally.failures > 0 then text = "{text}a failed seed N runs alone with {commandline.fuzzModulesFlag} {commandline.fuzzSeedFlag}N {commandline.fuzzCountFlag}1, and {commandline.fuzzDumpFlag} prints its program and its twin\n"
+	return text
+end 'modulesSummary'
+
+// refusedFormFault is why the checker's verdicts on the two forms fail the run, or none where it accepts both.
+function refusedFormFault(split GeneratedRun, twin GeneratedRun, options FuzzOptions) returns Option with String
+	let splitFault = refusalFault(split, options: options)
+	let twinFault = refusalFault(twin, options: options)
+	if splitFault.isSome() and twinFault.isSome() then return Option.some("the {splitForm} and the {twinForm} are both refused.\nThe {splitForm}: {splitFault.clone().unwrap()}\nThe {twinForm}: {twinFault.clone().unwrap()}")
+	if splitFault.isSome() then return Option.some("the {splitForm} is refused where the {twinForm} is accepted: {splitFault.clone().unwrap()}")
+	if twinFault.isSome() then return Option.some("the {twinForm} is refused where the {splitForm} is accepted: {twinFault.clone().unwrap()}")
+	return Option.none
+end 'refusedFormFault'
+
+// endingText is how a run of a form ended.
+function endingText(run GeneratedRun) returns String
+	if run.timedOut then return "runs out of steps"
+	return "ends with exit code {run.exitCode} and the output:\n{run.stdout}"
+end 'endingText'
+
+// differingFormsFault is how the runs of the two forms differ, or none. Two forms that both run out of steps have no ending to
+// compare.
+function differingFormsFault(split GeneratedRun, twin GeneratedRun) returns Option with String
+	if split.timedOut and twin.timedOut then return Option.none
+	if split.timedOut == twin.timedOut and split.exitCode == twin.exitCode and split.stdout == twin.stdout then return Option.none
+	return Option.some("the {splitForm} and the {twinForm} differ: the {splitForm} {endingText(split)}\nwhere the {twinForm} {endingText(twin)}")
+end 'differingFormsFault'
+
+// pushFormRunFault adds why the run of one form fails the seed.
+function pushFormRunFault(run GeneratedRun, form String, mutates faults ast.StringList)
+	let fault = runFault(run, judged: run.oracleFailures)
+	if fault.isSome() then faults.push("the {form}: {fault.unwrap()}")
+end 'pushFormRunFault'
+
+// formsFault is why the check and the interpreter's runs of the two forms fail the seed, or none.
+function formsFault(split GeneratedRun, twin GeneratedRun, options FuzzOptions) returns Option with String
+	let refused = refusedFormFault(split, twin: twin, options: options)
+	if refused.isSome() then return refused
+	var faults = ast.StringList.create(0)
+	pushFormRunFault(split, form: splitForm, faults: faults)
+	pushFormRunFault(twin, form: twinForm, faults: faults)
+	let differ = differingFormsFault(split, twin: twin)
+	if differ.isSome() then faults.push(differ.unwrap())
+	return joinedFaults(faults)
+end 'formsFault'
+
+// pushExecutableFault adds how the executable of one form differs from the interpreter's run of it, and is whether it ran.
+function pushExecutableFault(options FuzzOptions, judged JudgedProgram, form String, shared SharedRuntime, mutates faults ast.StringList) returns bool throws ast.OutputRefusal
+	let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: judged.outcome, pins: options.pins)
+	if check.mismatch != "" then faults.push("the executable of the {form} and the interpreter differ: {check.mismatch}")
+	return check.ran
+end 'pushExecutableFault'
+
+// judgeModules judges the program of a seed of the modules generator and its twin and adds what they came to to the tally.
+function judgeModules(options FuzzOptions, seed Count, library String, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
+	let programs = seedPrograms(options, seed: seed, library: library)
+	let split = judgedProgram(options, program: programs.program.clone(), libraries: libraries, runs: true)
+	let twin = judgedProgram(options, program: programs.twin.clone().unwrap(), libraries: libraries, runs: true)
+	let fault = formsFault(split.outcome, twin: twin.outcome, options: options)
+	if fault.isSome() 'failed'
+		fail(tally, options: options, seed: seed, programs: programs, message: fault.unwrap())
+		return
+	end 'failed'
+	if split.outcome.timedOut 'timedOut'
+		ranOutOfSteps(tally, options: options, seed: seed, programs: programs)
+		return
+	end 'timedOut'
+	tally.countClean(split.outcome)
+	if not options.native then return
+	var faults = ast.StringList.create(0)
+	let splitRan = try pushExecutableFault(options, judged: split, form: splitForm, shared: shared, faults: faults)
+	let twinRan = try pushExecutableFault(options, judged: twin, form: twinForm, shared: shared, faults: faults)
+	let differ = joinedFaults(faults)
+	if differ.isSome() 'differ'
+		fail(tally, options: options, seed: seed, programs: programs, message: differ.unwrap())
+	end 'differ' else if splitRan and twinRan 'ran'
+		tally.countCompared(split.outcome)
+	end 'ran'
+end 'judgeModules'

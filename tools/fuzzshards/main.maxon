@@ -65,6 +65,13 @@ typealias EndsArray = Array with Ends
 
 typealias Seeds = Array with Count
 
+// Kept is what an entry of a shard's --keep directory is, as its name says.
+union Kept
+	failed(seed Count)
+	timedOut
+	unknown
+end 'Kept'
+
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() < 4 'usage'
@@ -168,7 +175,7 @@ function run(compiler String, flags StringArray, first Count, count Count, shard
 		try appendSummary(summary, text: "Every shard passed.\n")
 		return exitPassed
 	end 'passed'
-	try reportFailures(compiler, flagText: flagText, failed: failed, out: out, summary: summary)
+	try reportFailures(compiler, lane: lane, failed: failed, out: out, summary: summary)
 	return exitFailed
 end 'run'
 
@@ -187,7 +194,7 @@ function runShard(consumes compiler String, consumes flags StringArray, consumes
 	end 'flags'
 	arguments.push("--seed={shard.first}")
 	arguments.push("--count={shard.count}")
-	arguments.push("--keep={FilePath.joinedSpelling(out, name: "keep{shard.number}")}")
+	arguments.push("--keep={keepPath(out, shard: shard.number)}")
 	let logFile = try FilePath.from(log) otherwise return notStarted
 	let shardDeadlineMs = try (shard.count * shardSeedDeadlineMs) as WaitDeadlineMs otherwise panic("fuzzshards: a shard of {shard.count} seeds has no deadline")
 	var config = Configuration.create(Executable.name(compiler.clone()), deadline: shardDeadlineMs)
@@ -207,19 +214,14 @@ end 'runShard'
 
 // reportFailures names the failing seeds, the lowest and the command that reproduces it, and copies the failing programs and
 // the logs of the failed shards to failures/.
-function reportFailures(compiler String, flagText String, failed Shards, out String, summary String) throws Failure
+function reportFailures(compiler String, lane String, failed Shards, out String, summary String) throws Failure
 	let failures = FilePath.joinedSpelling(out, name: "failures")
 	try makeDirectories(failures)
 	var seeds = Seeds.create(0)
 	for shard in failed 'seeds'
-		let keep = FilePath.joinedSpelling(out, name: "keep{shard.number}")
-		for name in namesIn(keep) 'kept'
-			let seed = seedOfProgram(name)
-			if seed.isSome() 'program'
-				seeds.push(seed.unwrap())
-				copyOrNot(FilePath.joinedSpelling(keep, name: name), to: FilePath.joinedSpelling(failures, name: name))
-			end 'program'
-		end 'kept'
+		for name in collectKept(out, shard: shard.number, failures: failures, seeds: seeds) 'strangers'
+			print("fuzzshards: shard {shard.number} kept a name this runner does not know, copied to failures/{name}\n")
+		end 'strangers'
 		let log = readOrEmpty(logPath(out, shard: shard.number))
 		for line in log.split("\n") 'lines'
 			let seed = seedOfLine(line)
@@ -232,8 +234,6 @@ function reportFailures(compiler String, flagText String, failed Shards, out Str
 	for seed in seeds 'unique'
 		if named.count() == 0 or named.last() != seed then named.push(seed)
 	end 'unique'
-	var repro = "{compiler} fuzz"
-	if flagText != "" then repro = "{repro} {flagText}"
 	if named.count() > 0 'named'
 		let lowest = named.get(0)
 		var list = StringArray.create(0)
@@ -241,10 +241,10 @@ function reportFailures(compiler String, flagText String, failed Shards, out Str
 			list.push("{seed}")
 		end 'list'
 		let seedText = list.joined(separator: " ")
-		let command = "{repro} --seed={lowest} --count=1 --keep=kept"
+		let command = "{compiler} {lane} --seed={lowest} --count=1 --keep=kept"
 		print("fuzzshards: FAILED, failing seeds: {seedText}\n")
 		print("fuzzshards: first failing seed {lowest}; reproduce with: {command}\n")
-		try appendSummary(summary, text: "**FAILED.** First failing seed: **{lowest}** (failing seeds: {seedText}).\n\nReproduce from the root of a checkout of this commit, with the compiler built from it:\n\n```\n{command}\n```\n\n`fuzz --dump --seed={lowest}` prints the program; the failing programs are in the run's artifact.\n")
+		try appendSummary(summary, text: "**FAILED.** First failing seed: **{lowest}** (failing seeds: {seedText}).\n\nReproduce from the root of a checkout of this commit, with the compiler built from it:\n\n```\n{command}\n```\n\n`{lane} --dump --seed={lowest}` prints the program; the failing programs are in the run's artifact.\n")
 		return
 	end 'named'
 	// No seed is named when a shard failed as a whole: it could not start, or its checker accepted too few programs.
@@ -260,13 +260,42 @@ function reportFailures(compiler String, flagText String, failed Shards, out Str
 	try appendSummary(summary, text: "**FAILED** with no failing seed named, in shards:{numbers}; their logs are in the job log and the run's artifact.\n")
 end 'reportFailures'
 
-// seedOfProgram is the seed of a kept program's file name, seed<N>.maxon.
-function seedOfProgram(name String) returns Option with Count
-	let afterPrefix = try name.cutPrefix("seed") otherwise return Option.none
-	let digits = try afterPrefix.cutSuffix(".maxon") otherwise return Option.none
-	let seed = try Count.fromDigits(digits) otherwise return Option.none
-	return Option.some(seed)
-end 'seedOfProgram'
+// collectKept copies the failing programs a shard kept into failures and adds their seeds. It gives the names in failures of
+// the entries it does not know, which it copies under the shard's number since two shards may keep one name.
+function collectKept(out String, shard Count, failures String, mutates seeds Seeds) returns StringArray
+	let keep = keepPath(out, shard: shard)
+	var unknowns = StringArray.create(0)
+	for name in namesIn(keep) 'kept'
+		var copied = name.clone()
+		match keptOf(name) 'what'
+			failed(seed) then seeds.push(seed)
+			timedOut then continue 'kept'
+			unknown then copied = "shard{shard}-{name}"
+		end 'what'
+		if copied != name then unknowns.push(copied.clone())
+		copyOrNot(FilePath.joinedSpelling(keep, name: name), to: FilePath.joinedSpelling(failures, name: copied))
+	end 'kept'
+	return unknowns
+end 'collectKept'
+
+// keptOf reads the name fuzz keeps a program under: how its seed ended, the seed, and the form the program is kept in.
+function keptOf(name String) returns Kept
+	let failed = seedNamed(name, prefix: "seed")
+	if failed.isSome() then return Kept.failed(failed.unwrap())
+	if seedNamed(name, prefix: "timeout").isSome() then return Kept.timedOut
+	return Kept.unknown
+end 'keptOf'
+
+// The forms are the one file, the directory of a program of several files, its one-module twin and its edited program.
+function seedNamed(name String, prefix String) returns Option with Count
+	let afterPrefix = try name.cutPrefix(prefix) otherwise return Option.none
+	for form in [".maxon", "", "-joined.maxon", "-edited"] 'forms'
+		let digits = try afterPrefix.cutSuffix(form) otherwise continue 'forms'
+		let seed = try Count.fromDigits(digits) otherwise continue 'forms'
+		return Option.some(seed)
+	end 'forms'
+	return Option.none
+end 'seedNamed'
 
 // seedOfLine is the seed of a line of a shard's log that names a failing one, `seed <N>: ...`.
 function seedOfLine(line String) returns Option with Count
@@ -347,10 +376,17 @@ function appendOrNot(path String, text String)
 	try writer.writeAllText(text) otherwise return
 end 'appendOrNot'
 
-// copyOrNot copies the file, as far as it can.
+// copyOrNot copies the file, or the directory whole, as far as it can.
 function copyOrNot(from String, to String)
 	let source = try FilePath.from(from) otherwise return
 	let target = try FilePath.from(to) otherwise return
+	if Directory.isDirectory(source) 'directory'
+		try Directory.createAll(target) otherwise return
+		for name in namesIn(from) 'names'
+			copyOrNot(FilePath.joinedSpelling(from, name: name), to: FilePath.joinedSpelling(to, name: name))
+		end 'names'
+		return
+	end 'directory'
 	let data = try File.readBinary(source) otherwise return
 	try File.writeBinary(target, content: data) otherwise return
 end 'copyOrNot'
@@ -370,6 +406,10 @@ end 'isFile'
 function logPath(out String, shard Count) returns String
 	return FilePath.joinedSpelling(out, name: "shard{shard}.log")
 end 'logPath'
+
+function keepPath(out String, shard Count) returns String
+	return FilePath.joinedSpelling(out, name: "keep{shard}")
+end 'keepPath'
 
 function pathOf(path String) returns FilePath throws Failure
 	return try FilePath.from(path) otherwise throw fail("{path} is not a path")
