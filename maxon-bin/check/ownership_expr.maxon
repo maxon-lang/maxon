@@ -288,6 +288,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfField, lead: "'{text}' is, or lies inside, an element of a collection, which owns it, so it cannot be moved out of it into {dest.text()}", e: e, t: t, ifCopyable: "use '{text}.clone()'", fallback: diag.takeOutOfCollection())
 		return out
 	end 'element'
+	if letLiteral(o.c, p: p, ms: ms, local: path.root) != 0 then o.constantTakes.push(OwnTake.make(path.root, e: e))
 	if path.steps.count() > 0 then return movePart(o, p: p, ms: ms, e: e, path: path, dest: dest, s: out)
 	if o.c.typing.localAt(path.root as Count).isSelf and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).isDestructor and dest.kind != OwnDestKind.destDestructor and dest.kind != OwnDestKind.destMatch 'destructor'
 		fail(o, p: p, site: site, code: diag.errDestructorMisuse, msg: "'self' is moved into {dest.text()}, but inside a destructor it may only be passed whole to another destructor of its type, which ends it there; move its fields out instead, or call a destructor")
@@ -1843,7 +1844,9 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		let ref = info.captures.get(i).refNode
 		let conv = info.captures.get(i).conv
 		let bound = refusesThreadBoundCapture(o, p: p, ms: ms, ref: ref, name: info.captures.get(i).name)
-		if conv == ast.Convention.convConsumes 'moved'
+		if o.c.typing.copiedConstants.has(ref as Count) 'constant'
+			out = copiedCapture(o, p: p, ms: ms, ref: ref, s: out)
+		end 'constant' else if conv == ast.Convention.convConsumes 'moved'
 			// What the closure may not own is refused once: it is taken as an await takes it, which ends what it
 			// borrows, so neither its tie (E3212) nor its drop (E3213) is refused again.
 			var dest = OwnDest.of(OwnDestKind.destClosure)
@@ -1864,6 +1867,18 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	runNested(o, p: p, ms: ms, fid: info.fn, body: ast.closureExprBodyRef(ms.tree(), id: e), site: e, closureTy: info.ty)
 	return out
 end 'closureCaptures'
+
+// copiedCapture is a closure's capture at ref of a constant let, which reads the let and gives the closure a copy. A let
+// that a take moved earlier, whole or a part of it, keeps its value for the capture: each take of it copies instead.
+function copiedCapture(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ref ast.NodeID, consumes s OwnState) returns OwnState
+	o.c.typing.consumed.insert(ref as Count, value: true)
+	let local = ownName(o, node: ref).local
+	if not s.has(local) then return expr(o, p: p, ms: ms, e: ref, s: s)
+	for take in o.constantTakes 'takes'
+		if take.local == local then o.c.typing.copiedConstants.insert(take.e as Count, value: true)
+	end 'takes'
+	return s
+end 'copiedCapture'
 
 // refusesThreadBoundCapture refuses a capture of a value bound to the green thread that made it (ast.threadBound): a closure
 // may be called by a coroutine or by the iterations of a parallel loop, each on a green thread or a processor of its own, and

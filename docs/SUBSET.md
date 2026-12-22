@@ -2217,8 +2217,10 @@ nothing else names the type, the sides of `==` or `!=`, a method that reads its 
 or the elements of an array literal (`[p, q]` of two tuples), fit their joined range. A literal nested in the constant
 is fitted to the inner type the use needs (`let t = ((1, 2), 3)` passes as a `((Count, Count), Count)`, and a number
 there that the inner type does not hold is refused the same way). A closure's capture of such a `let` carries the
-constant: the closure gets the literal built again, the `let` stays where it is, and a use inside the closure fits as
-any other. A function given to a method of the constant is a use too: the type written for its first parameter, a
+constant: the closure gets a copy of the `let`'s value, the literal not built again, and a closure inside it borrows
+that copy, as it does any capture of a capture. The `let` stays where it is: one that was moved, whole or a part of it,
+before the capture is copied at that move instead. A use inside the closure fits as any other. A function given to a
+method of the constant is a use too: the type written for its first parameter, a
 closure's (`arr.map(function(x Integer) gives x)`) or a named function's (`arr.map(double)` over `double(x Integer)`),
 fits the constant as an array of that alias, checked at compile time. A closure that leaves its first parameter's type
 out fits the constant, or an array literal of bare numbers it is given to (`[1, 2, 3].map(function(x) gives ...)`), as an

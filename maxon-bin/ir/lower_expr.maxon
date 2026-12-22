@@ -74,13 +74,14 @@ function exprValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 end 'exprValue'
 
 // settle gives the managed value v of e its owner, as far as the expression decides: a fresh value that is not consumed is
-// a temporary of the statement, and a consumed place that shares on copy is copied.
+// a temporary of the statement, and a consumed place that shares on copy, or a constant let that keeps its value, is copied.
 function settle(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, ty ast.TypeID, consumed bool) returns Reg
 	if readsDatum(l, p: p, ms: ms, e: e) 'constant'
 		// The executable's data is never written or dropped, so whatever takes the value takes a copy of it.
 		if consumed then return copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), v: v, t: ty)
 		return v
 	end 'constant'
+	if consumed and p.typingAt(l.mi).copiedConstants.has(e as Count) then return copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), v: v, t: ty)
 	if not ast.isStorage(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), node: e) 'fresh'
 		if consumed or isImmortal(l, p: p, e: e) then return v
 		if ast.keptValue(p.typingAt(l.mi), e: e).isSome() 'kept'
@@ -721,7 +722,7 @@ function receiverCount(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 end 'receiverCount'
 
 // refitLiteral is the use e of a let bound to a literal of bare numbers, a constant, that needs a collection or a tuple of
-// other integer types, or that a closure captures: the literal built again as the type of e, a new value
+// other integer types: the literal built again as the type of e, a new value
 // (check/refits.maxon). A map of another type is built by the call of the init that the check recorded at e.
 function refitLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, literal ast.NodeID) returns Reg
 	if p.moduleAt(l.mi).tree.kindOf(literal) == ast.NodeKind.condExpr then return refitMerge(l, p: p, ms: ms, e: e, merge: literal)

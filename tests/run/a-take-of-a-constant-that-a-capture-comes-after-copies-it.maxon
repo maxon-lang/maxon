@@ -1,0 +1,146 @@
+// A constant let that was taken, whole or a part of it, and is captured afterwards keeps its value for the capture: the
+// take copies it instead of moving it.
+
+//> called 1
+//> consumed 1 1,9
+//> called 2
+//> bound 2,9 2,9
+//> called 3
+//> part 1 3,9
+//> called 4
+//> branched 1 4,9
+//> called 4
+//> branched 2 4,9
+//> called 5
+//> method 2 5,9
+//> called 6
+//> apart 6,9 8 6,9
+//> loop 1008 7
+//> called 7
+//> one call 1 7,9
+//> called 8
+//> parallel 8,9 8,9 8,9 8,9
+typealias Num = int(0 to 100000)
+
+typealias Shown = function() returns String
+
+typealias Showns = Array with String
+
+function noisy(n Num) returns Num
+	print("called {n}\n")
+	return n
+end 'noisy'
+
+function ended(consumes x T) uses T returns Num where T implements Droppable
+	return 1
+end 'ended'
+
+extension Array where Element implements Droppable
+	function counted(consumes self) returns Num
+		return try self.count() as Num otherwise 0
+	end 'counted'
+end 'Array'
+
+function run(f Shown) returns String
+	return f()
+end 'run'
+
+function both(consumes x T, f Shown) uses T returns String where T implements Droppable
+	return "{ended(x)} {f()}"
+end 'both'
+
+function consumed() returns String
+	let a = [noisy(1) mod 10, 9]
+	let k = ended((a))
+	let f = function() gives "{try a.get(0) otherwise 99},{try a.get(1) otherwise 99}"
+	return "{k} {f()}"
+end 'consumed'
+
+function bound() returns String
+	let a = [noisy(2) mod 10, 9]
+	let b = a
+	let f = function() gives "{try a.get(0) otherwise 99},{try a.get(1) otherwise 99}"
+	return "{try b.get(0) otherwise 99},{try b.get(1) otherwise 99} {f()}"
+end 'bound'
+
+function part() returns String
+	let t = ([noisy(3) mod 10, 9], 2)
+	let k = ended(t.0)
+	let f = function() gives "{try t.0.get(0) otherwise 99},{try t.0.get(1) otherwise 99}"
+	return "{k} {f()}"
+end 'part'
+
+function branched(first bool) returns String
+	let a = [noisy(4) mod 10, 9]
+	var n = 0 as Num
+	if first 'consumes'
+		n = ended(a)
+	end 'consumes' else 'literal'
+		let held = [a, [2]]
+		n = try held.count() as Num otherwise 0
+	end 'literal'
+	let f = function() gives "{try a.get(0) otherwise 99},{try a.get(1) otherwise 99}"
+	return "{n} {f()}"
+end 'branched'
+
+function method() returns String
+	let a = [noisy(5) mod 10, 9]
+	let k = a.counted()
+	let f = function() gives "{try a.get(0) otherwise 99},{try a.get(1) otherwise 99}"
+	return "{k} {f()}"
+end 'method'
+
+function apart() returns String
+	let t = ([noisy(6) mod 10, 9], [8])
+	let (x, y) = t
+	let f = function() gives "{try t.0.get(0) otherwise 99},{try t.0.get(1) otherwise 99}"
+	return "{try x.get(0) otherwise 99},{try x.get(1) otherwise 99} {try y.get(0) otherwise 99} {f()}"
+end 'apart'
+
+// The take in the branch that leaves the loop reaches the capture after it.
+function looped() returns String
+	let a = [7, 2]
+	var i = 0 as Num
+	var n = 0 as Num
+	while i < 4 'each'
+		i = i + 1
+		if i == 2 'take'
+			n = try (n + ended(a) * 1000) as Num otherwise 0
+			break 'each'
+		end 'take'
+		let f = function() gives "{try a.get(0) otherwise 99}"
+		n = try (n + (f().byteLength() as Num)) as Num otherwise 0
+		n = try (n + (try a.get(0) otherwise 99)) as Num otherwise 0
+	end 'each'
+	let g = function() gives "{try a.get(0) otherwise 99}"
+	return "{n} {g()}"
+end 'looped'
+
+function oneCall() returns String
+	let a = [noisy(7) mod 10, 9]
+	return both(a, f: function() gives "{try a.get(0) otherwise 99},{try a.get(1) otherwise 99}")
+end 'oneCall'
+
+function parallelled() returns String
+	let a = [noisy(8) mod 10, 9]
+	var seen = ["", "", "", ""]
+	parallel m in seen 'each'
+		let f = function() gives "{try a.get(0) otherwise 99},{try a.get(1) otherwise 99}"
+		m = run(f)
+	end 'each'
+	return "{try seen.get(0) otherwise ""} {try seen.get(1) otherwise ""} {try seen.get(2) otherwise ""} {try seen.get(3) otherwise ""}"
+end 'parallelled'
+
+function main() returns ExitCode
+	print("consumed {consumed()}\n")
+	print("bound {bound()}\n")
+	print("part {part()}\n")
+	print("branched {branched(true)}\n")
+	print("branched {branched(false)}\n")
+	print("method {method()}\n")
+	print("apart {apart()}\n")
+	print("loop {looped()}\n")
+	print("one call {oneCall()}\n")
+	print("parallel {parallelled()}\n")
+	return 0
+end 'main'
