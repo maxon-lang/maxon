@@ -1,0 +1,53 @@
+let IsolatedCaseDirName = "cli-test-runs-the-tests-of-an-isolated-file-run-by-hand-at-once"
+
+let IsolatedTestNames = ["the first held test", "the second held test"]
+
+let IsolatedHeldBoundMs = 60000 as SocketDeadlineMs
+
+let IsolatedRunExitBoundMs = 120000 as WaitDeadlineMs
+
+// isolatedHeldSource is an isolated file of tests each of which holds at the rendezvous on port until it is let go. The file
+// holds harness.cameToSource().
+function isolatedHeldSource(port NetworkPort) returns String
+	var source = "// runs: isolated\n"
+	for name in IsolatedTestNames 'tests'
+		source = "{source}test '{name}'\n\tif not cameTo(\"{port}\", said: \"held\", held: true) then panic(\"nobody came for the held program\")\nend '{name}'\n\n"
+	end 'tests'
+	return "{source}{harness.cameToSource()}"
+end 'isolatedHeldSource'
+
+test 'the tests of an isolated file that is run by hand are processes of their own that run at once'
+	let project = harness.freshOutsideCheckoutDir(IsolatedCaseDirName)
+	var meeting = harness.Rendezvous.open()
+	harness.writeStagedFile(project.join("held.manual.maxtest"), content: isolatedHeldSource(meeting.port()))
+	let what = "`maxon test --manual` of {project.path}"
+	// Two processors, so that two processes run at once on any machine.
+	let environment = Environment.inheritUpdating([harness.MaxProcsVariable: "{IsolatedTestNames.count()}"])
+	var run = try StreamingSubprocess.spawnWithEnvironment(Executable.path(harness.testedCompilerPath()), arguments: [TestCommandName, "--manual", "{project.path}"], workingDirectory: WorkingDirectory.at(project.clone()), environment: environment) otherwise (e) 'unspawned'
+		panic("{harness.spawnFailureMessage(what, failure: e)}")
+	end 'unspawned'
+	var stdout = harness.serverOutput(run, what: what)
+	var stderr = try run.takeStderr() otherwise panic("the gate could not run — the standard error of {what} could not be taken.")
+	let pid = try run.processId() otherwise panic("{what} has no process id")
+	// Each is held until both have come, so the second comes only while the first still runs.
+	for name in IsolatedTestNames 'heldTogether'
+		_ = try meeting.heardUnlessEnded(pid, boundMs: IsolatedHeldBoundMs) otherwise (e) 'neverHeld'
+			_ = run.endTree()
+			let outBytes = try stdout.readToEnd() otherwise panic("the gate could not run — could not read the standard output of {what}.")
+			let errBytes = try stderr.readToEnd() otherwise panic("the gate could not run — could not read the standard error of {what}.")
+			run.release()
+			panic("{what} did not run its tests at once, waiting for {name}: {e.explained()}. It wrote to stdout: {String.from(outBytes)} and to stderr: {String.from(errBytes)}")
+		end 'neverHeld'
+	end 'heldTogether'
+	meeting.close()
+	let code = try run.wait(WaitDeadline.within(IsolatedRunExitBoundMs)) otherwise (failure) 'notExited'
+		_ = run.endTree()
+		run.release()
+		panic("{what} did not end within {IsolatedRunExitBoundMs} ms of its tests being let go ({failure.displayReason()}).")
+	end 'notExited'
+	let outBytes = try stdout.readToEnd() otherwise panic("the gate could not run — could not read the standard output of {what}.")
+	let errBytes = try stderr.readToEnd() otherwise panic("the gate could not run — could not read the standard error of {what}.")
+	run.release()
+	harness.discardStagedDir(project)
+	try Expect.equal(code, expected: 0, message: "{what} exited {code}. It wrote to stdout: {String.from(outBytes)} and to stderr: {String.from(errBytes)}")
+end 'the tests of an isolated file that is run by hand are processes of their own that run at once'

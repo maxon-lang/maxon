@@ -1079,6 +1079,8 @@ a manual test, which the default runs and the gate leave out, and which is run b
 Where a manual test runs, it runs with the machine to itself, as a test that says `runs: alone` does: a program of the corpus and a spec test
 after every other test has ended, a file of tests after the other files, one process at a time. Its time is a quiet machine's, so beside a
 run's other tests it would outlive the deadline that each run has.
+A manual file of tests whose tests need no machine to themselves, being run by hand for the file's length alone, says `// runs: isolated` on a
+line of its own: each of its tests is then a process of its own, as under `--isolate`, and runs at once with the other processes of the run.
 One mechanism marks them for every kind of test. A program of the corpus says `// runs: manual` (table above). A file of a module's tests
 (`.maxtest`) is named `<name>.manual.maxtest`, and `selftest` and `test <module dir>` leave it out unless they are given `--manual`; the
 report ends with a line of minimaxon's own under maxon's summary, ` 1 manual files, left out: <file>` (maxon has no manual files of tests). A spec test is named by

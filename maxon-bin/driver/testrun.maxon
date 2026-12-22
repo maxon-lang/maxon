@@ -4,9 +4,9 @@
 // appended to the copy of each file of tests and a generated entry, `__maxon_test_main`. That tree is compiled into one
 // executable. The executable runs the tests that `--select=` names, writing a
 // marker on standard error before each test and after it; the runner starts it once for each file of tests (once for each
-// test under --isolate), attributes a process that died to the test that began and never ended, runs the rest again, and
-// prints the report. A project's entry sits with the directory so a scoped run can reach just its modules. The library's
-// entry needs its own module because it names modules that can depend on one another.
+// test under --isolate or of an isolated file), attributes a process that died to the test that began and never ended, runs
+// the rest again, and prints the report. A project's entry sits with the directory so a scoped run can reach just its
+// modules. The library's entry needs its own module because it names modules that can depend on one another.
 
 let testBuildDirName = "test"
 
@@ -27,6 +27,10 @@ let everyTestPassedLocal = "maxonTestEverySelectedTestPassed"
 // runsAloneLine is the line by which a file of tests says that its processes run with the machine to themselves, as a program
 // of the corpus says it (`// runs: alone`) and a spec test (`runs: alone`).
 let runsAloneLine = "// runs: alone"
+
+// runsIsolatedLine is the line by which a file of tests says that each of its tests is a process of its own, as under
+// --isolate, and needs no machine to itself: a file run by hand for its length alone then runs them at once with the rest.
+let runsIsolatedLine = "// runs: isolated"
 
 let testSelectOption = "select"
 
@@ -277,14 +281,16 @@ type TestGroup
 	var directory as String
 	var runner as String
 	var tests as DiscoveredTests
-	// alone is whether the file says `// runs: alone` on a line of its own, or is run by hand (project.isManualTestFile): its
-	// processes run with the machine to themselves, one at a time, after every other file's.
+	// alone is whether the file says `// runs: alone` on a line of its own, or is run by hand (project.isManualTestFile) and
+	// does not say runsIsolatedLine: its processes run with the machine to themselves, one at a time, after every other file's.
 	var alone as bool
+	// isolated is whether the file says runsIsolatedLine.
+	var isolated as bool
 
 	static function make(consumes file String, consumes runner String) returns TestGroup
 		let display = reportPathDisplay(file)
 		let directory = project.parentDir(file)
-		return TestGroup{file: file, display: display, directory: directory, runner: runner, tests: DiscoveredTests.create(0), alone: false}
+		return TestGroup{file: file, display: display, directory: directory, runner: runner, tests: DiscoveredTests.create(0), alone: false, isolated: false}
 	end 'make'
 end 'TestGroup'
 
@@ -385,7 +391,8 @@ function discoverTests(files ast.StringList, conditions syntax.BuildConditions) 
 		if discovery.unparsed.count() > parsedBefore then continue 'files'
 		let every = writtenTests(syntax.parseFile(discoveredModule, path: file, text: text.clone(), everyBranch: true))
 		var group = TestGroup.make(file.clone(), runner: "{maxonTestFileRunnerPrefix}{discovery.groups.count()}")
-		group.alone = saysRunsAlone(text) or project.isManualTestFile(file)
+		group.isolated = saysLine(text, line: runsIsolatedLine)
+		group.alone = saysLine(text, line: runsAloneLine) or (project.isManualTestFile(file) and not group.isolated)
 		for test in built 'built'
 			group.tests.push(DiscoveredTest.make(test.name.clone(), line: test.line, index: index))
 			index = table.successor(index)
@@ -483,13 +490,13 @@ function addDeclaredTests(m ast.ParsedModule, mutates into DeclaredTests)
 	end 'decls'
 end 'addDeclaredTests'
 
-// saysRunsAlone is whether the text of a file of tests says runsAloneLine on a line of its own.
-function saysRunsAlone(text String) returns bool
+// saysLine is whether the text of a file of tests says line on a line of its own.
+function saysLine(text String, line String) returns bool
 	for raw in text.split("\n") 'lines'
-		if raw.trimEnd() == runsAloneLine then return true
+		if raw.trimEnd() == line then return true
 	end 'lines'
 	return false
-end 'saysRunsAlone'
+end 'saysLine'
 
 function testCount(groups TestGroups) returns Count
 	var n = 0 as Count
@@ -1992,10 +1999,10 @@ function runShard(run frozen with ShardRun, shard Count)
 	try board.settle(shard, results: results) otherwise panic("test: the board ended before the run")
 end 'runShard'
 
-// runBuiltTests runs the selected tests of each file, a process for each file (for each test under --isolate), at once on the
-// processors the runtime has (Scheduler.processorCount), where maxon runs them one after another; a file that runs alone
-// (TestGroup.alone) runs after the others, one process at a time. Each file's block is printed once every file before it
-// in report order has run, and then the summary, maxon's runBuiltTests.
+// runBuiltTests runs the selected tests of each file, a process for each file (for each test under --isolate or of an
+// isolated file), at once on the processors the runtime has (Scheduler.processorCount), where maxon runs them one after
+// another; a file that runs alone (TestGroup.alone) runs after the others, one process at a time. Each file's block is
+// printed once every file before it in report order has run, and then the summary, maxon's runBuiltTests.
 function runBuiltTests(exe String, root String, groups TestGroups, selected Selection, leftOut Count, flags TestFlags, color bool, compileMs Count, manual String, pins HashPins, scratch RunScratch) returns ExitCode
 	let runStarted = Clock.nowMs()
 	var shards = ShardList.create(0)
@@ -2008,7 +2015,7 @@ function runBuiltTests(exe String, root String, groups TestGroups, selected Sele
 		var made = Indices.create(0)
 		for test in group.tests 'tests'
 			if not isSelected(selected, index: test.index) then continue 'tests'
-			if flags.isolate 'apart'
+			if flags.isolate or group.isolated 'apart'
 				var one = Indices.create(0)
 				one.push(test.index)
 				made.push(shards.count())

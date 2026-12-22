@@ -1,5 +1,7 @@
 // The landing run on repositories of its own: a bare repository as origin, the checkout that lands and another that pushes to main
 // meanwhile, with the checks scripted, so that git is real and no compiler runs. The gate's step `real git tests` runs this file.
+// Each test has repositories of its own, so the tests run at once:
+// runs: isolated
 
 // firstRow is the one row that the table of builds starts with.
 let firstRow = "| 2026-11-01 | aaaaaaaa | first | 190000 | 1000 | 1000 | 2000 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 |\n"
@@ -28,10 +30,7 @@ type Repos
 		let work = FilePath.joinedSpelling(dir, name: "work")
 		let other = FilePath.joinedSpelling(dir, name: "other")
 		git(Repo.at(dir), args: ["init", "--quiet", "--bare", "-b", "main", origin.clone()])
-		// Origin refuses what the cloud session's proxy refuses: a ref deleted, or one moved by more than a fast-forward.
-		let bare = Repo.at(origin)
-		git(bare, args: ["config", "receive.denyDeletes", "true"])
-		git(bare, args: ["config", "receive.denyNonFastForwards", "true"])
+		appendConfig(origin, sections: originConfig)
 		try sys.makeDirectories(work) otherwise panic("no work")
 		let w = Repo.at(work)
 		git(w, args: ["init", "--quiet", "-b", "main"])
@@ -135,12 +134,22 @@ function git(repo Repo, args StringArray)
 	end 'failed'
 end 'git'
 
+// The cloud session's git negotiates every push, under which a push that only deletes fails before it reaches origin.
+let checkoutConfig = "[user]\n\temail = land@test.invalid\n\tname = land test\n[core]\n\tautocrlf = false\n[push]\n\tnegotiate = true\n"
+
+// Origin refuses what the cloud session's proxy refuses: a ref deleted, or one moved by more than a fast-forward.
+let originConfig = "[receive]\n\tdenyDeletes = true\n\tdenyNonFastForwards = true\n"
+
+// appendConfig adds the sections to the configuration file of a repository's git directory, which starts no git for each
+// setting.
+function appendConfig(gitDir String, sections String)
+	let path = FilePath.joinedSpelling(gitDir, name: "config")
+	let was = try sys.readText(path) otherwise panic("cannot read {path}")
+	try sys.writeText(path, text: "{was}{sections}") otherwise panic("cannot write {path}")
+end 'appendConfig'
+
 function configure(repo Repo)
-	git(repo, args: ["config", "user.email", "land@test.invalid"])
-	git(repo, args: ["config", "user.name", "land test"])
-	git(repo, args: ["config", "core.autocrlf", "false"])
-	// The cloud session's git negotiates every push, under which a push that only deletes fails before it reaches origin.
-	git(repo, args: ["config", "push.negotiate", "true"])
+	appendConfig(FilePath.joinedSpelling(repo.dir, name: ".git"), sections: checkoutConfig)
 end 'configure'
 
 function commitFile(repo Repo, path String, text String, message String)
@@ -394,8 +403,9 @@ end 'a failing step pushes nothing'
 // than starting a sleep: on Windows a sleep that Git's shell started outlived the end of the hook's tree at the deadline.
 let hungPushHook = "#!/bin/sh\nwhile read localRef localSha remoteRef remoteSha; do\n\tif [ \"$remoteRef\" = refs/heads/main ]; then while :; do :; done; fi\ndone\nexit 0\n"
 
-// hungGitMs is how long a git command of the test of a git that hangs may run: long enough for the test's other commands.
-let hungGitMs = 3000
+// hungGitMs is how long a git command of the test of a git that hangs may run: long enough for the test's other commands, which
+// run beside every other test.
+let hungGitMs = 10000
 
 // makeRunnable gives the file the mode that git on Linux and macOS runs a hook with; Windows's git runs a hook by its first line, and
 // a Windows without a chmod leaves the file as it is.
