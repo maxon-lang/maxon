@@ -463,13 +463,15 @@ type SplitDebug
 		self.enqueue(blk)
 	end 'seedDefBlock'
 
-	function eventCursor(blk Count, depth Count) returns SplitEventCursor
+	function eventCursor(f ir.IrFunction, blk Count, bnd Count) returns SplitEventCursor
+		let depth = f.debugAt(bnd).depth
 		let hasAff = table.itemAt(affBlkStamp, at: blk) == gen
 		let hasScopes = depth != ir.noBinding and table.itemAt(blockMinScopeDepth, at: blk) <= depth
 		return SplitEventCursor.make(table.itemAt(affBlkStart, at: blk) if hasAff else 0, affEnd: table.itemAt(affBlkEnd, at: blk) if hasAff else 0, scEv: scopesByBlock.rowStart(blk) if hasScopes else 0, scEnd: scopesByBlock.rowEnd(blk) if hasScopes else 0)
 	end 'eventCursor'
 
-	function hasEdgeEvents(blk Count, depth Count) returns bool
+	function hasEdgeEvents(f ir.IrFunction, blk Count, bnd Count) returns bool
+		let depth = f.debugAt(bnd).depth
 		return table.itemAt(affEdgeStamp, at: blk) == gen or (depth != ir.noBinding and table.itemAt(blockMinEdgeScopeDepth, at: blk) <= depth)
 	end 'hasEdgeEvents'
 
@@ -478,7 +480,6 @@ type SplitDebug
 	// exact watches and slot-transition entries without propagating dead inlined bindings across the rest of the function.
 	function analyzeAndEmit(mutates self, mutates f ir.IrFunction, mutates ssa Ssa, a Count)
 		let bnd = table.itemAt(affected, at: a)
-		let depth = f.debugAt(bnd).depth
 		self.nextGen()
 		self.markActiveForBinding(a, flow: ssa.analysis.flow)
 		touched.clear()
@@ -492,13 +493,13 @@ type SplitDebug
 		while work.count() > 0 'flow'
 			let blk = work.pop()
 			table.setItemAt(inWork, at: blk, value: false)
-			self.visitOutgoing(f, flow: ssa.analysis.flow, blk: blk, depth: depth, mode: SplitEdgeMode.propagate)
+			self.visitOutgoing(f, flow: ssa.analysis.flow, blk: blk, bnd: bnd, mode: SplitEdgeMode.propagate)
 		end 'flow'
 		for ti in 0 upto touched.count() 'zeroGood'
 			table.setItemAt(goodPreds, at: table.itemAt(touched, at: ti), value: 0)
 		end 'zeroGood'
 		for ti in 0 upto touched.count() 'countGood'
-			self.visitOutgoing(f, flow: ssa.analysis.flow, blk: table.itemAt(touched, at: ti), depth: depth, mode: SplitEdgeMode.countGood)
+			self.visitOutgoing(f, flow: ssa.analysis.flow, blk: table.itemAt(touched, at: ti), bnd: bnd, mode: SplitEdgeMode.countGood)
 		end 'countGood'
 		work.clear()
 		for ti in 0 upto touched.count() 'seedKill'
@@ -514,13 +515,13 @@ type SplitDebug
 		end 'seedKill'
 		while work.count() > 0 'killLoop'
 			let blk = work.pop()
-			self.killOutgoing(f, flow: ssa.analysis.flow, blk: blk, depth: depth, oldClass: table.itemAt(lastClass, at: blk))
+			self.killOutgoing(f, flow: ssa.analysis.flow, blk: blk, bnd: bnd, oldClass: table.itemAt(lastClass, at: blk))
 		end 'killLoop'
 		touched.sort()
 		for ti in 0 upto touched.count() 'emit'
 			let blk = table.itemAt(touched, at: ti)
 			var cur = table.itemAt(inClass, at: blk)
-			if cur != noSplitClass and reachablePredCount(ssa.analysis.flow, blk: blk) >= 2 and self.firstRelevantOffset(f, blk: blk, depth: depth) != 0 'watch'
+			if cur != noSplitClass and reachablePredCount(ssa.analysis.flow, blk: blk) >= 2 and self.firstRelevantOffset(f, blk: blk, bnd: bnd) != 0 'watch'
 				for pe in partsByClass.rowStart(cur) upto partsByClass.rowEnd(cur) 'parts'
 					let pb = self.pieceFor(a, offset: table.itemAt(sortedPartOff, at: pe))
 					ssa.watchSplit(blk, slot: table.itemAt(sortedPartSlot, at: pe), binding: pb)
@@ -529,13 +530,13 @@ type SplitDebug
 			let slotStart = table.itemAt(blockSlotStart, at: blk)
 			let slotEnd = table.itemAt(blockSlotStart, at: table.successor(blk))
 			if slotStart == slotEnd then continue 'emit'
-			var cursor = self.eventCursor(blk, depth: depth)
+			var cursor = self.eventCursor(f, blk: blk, bnd: bnd)
 			if cur == noSplitClass and cursor.affEv == cursor.affEnd then continue 'emit'
 			let first = f.blockAt(blk).first
 			for si in slotStart upto slotEnd 'slotOps'
 				let k = table.itemAt(slotOpInstr, at: si)
 				let off = try k - first otherwise panic("opt: an instruction before its block")
-				self.advanceEventsUpTo(f, cursor: cursor, upToOff: off, depth: depth, cur: cur)
+				self.advanceEventsUpTo(f, cursor: cursor, upToOff: off, bnd: bnd, cur: cur)
 				if cur == noSplitClass then continue 'slotOps'
 				let op = f.instrAt(k).op
 				let s = ir.instrSlot(f.instrAt(k))
@@ -552,25 +553,25 @@ type SplitDebug
 		end 'emit'
 	end 'analyzeAndEmit'
 
-	function visitOutgoing(mutates self, f ir.IrFunction, flow ir.Flow, blk Count, depth Count, mode SplitEdgeMode)
+	function visitOutgoing(mutates self, f ir.IrFunction, flow ir.Flow, blk Count, bnd Count, mode SplitEdgeMode)
 		let raw = table.itemAt(inClass, at: blk)
 		var cur = noSplitClass if raw == unvisitedSplitClass else raw
 		let first = f.blockAt(blk).first
 		let length = try f.blockAt(blk).endAt - first otherwise panic("opt: a block that ends before it starts")
-		var cursor = self.eventCursor(blk, depth: depth)
+		var cursor = self.eventCursor(f, blk: blk, bnd: bnd)
 		let lastSeg = blockLastSeg(flow, blk: blk)
 		for s in flow.segBaseAt(blk) upto lastSeg 'fails'
 			let fOff = try table.predecessor(flow.segEndAt(s)) - first otherwise panic("opt: an instruction before its block")
-			self.advanceEventsUpTo(f, cursor: cursor, upToOff: fOff, depth: depth, cur: cur)
+			self.advanceEventsUpTo(f, cursor: cursor, upToOff: fOff, bnd: bnd, cur: cur)
 			if cur != noSplitClass then self.deliverEdge(failTargetBlock(flow, seg: s), incoming: cur, mode: mode)
 		end 'fails'
-		self.advanceEventsUpTo(f, cursor: cursor, upToOff: length, depth: depth, cur: cur)
-		let hasEdgeEv = self.hasEdgeEvents(blk, depth: depth)
+		self.advanceEventsUpTo(f, cursor: cursor, upToOff: length, bnd: bnd, cur: cur)
+		let hasEdgeEv = self.hasEdgeEvents(f, blk: blk, bnd: bnd)
 		if cur == noSplitClass and not hasEdgeEv then return
 		let termStart = flow.graph.succ.rowStart(lastSeg)
 		for ei in termStart upto flow.graph.succ.rowEnd(lastSeg) 'edges'
 			let e = ei - termStart
-			let edgeCur = self.applyEdgeEvents(f, blk: blk, e: e, depth: depth, cur: cur) if hasEdgeEv else cur
+			let edgeCur = self.applyEdgeEvents(f, blk: blk, e: e, bnd: bnd, cur: cur) if hasEdgeEv else cur
 			if edgeCur != noSplitClass then self.deliverEdge(flow.segBlockAt(flow.graph.succ.entryAt(ei)), incoming: edgeCur, mode: mode)
 		end 'edges'
 	end 'visitOutgoing'
@@ -605,7 +606,8 @@ type SplitDebug
 		end 'good'
 	end 'countGoodEdge'
 
-	function firstRelevantOffset(f ir.IrFunction, blk Count, depth Count) returns Count
+	function firstRelevantOffset(f ir.IrFunction, blk Count, bnd Count) returns Count
+		let depth = f.debugAt(bnd).depth
 		var first = ir.noAnchor
 		if table.itemAt(affBlkStamp, at: blk) == gen 'hasAff'
 			first = f.debugAt(nonEdgeByAff.entryAt(table.itemAt(affBlkStart, at: blk))).offset
@@ -615,7 +617,7 @@ type SplitDebug
 				let entry = scopesByBlock.entryAt(se)
 				let off = f.debugAt(entry).offset
 				if off >= first then break 'scopes'
-				if f.debugAt(entry).depth <= depth 'hits'
+				if f.debugAt(entry).endsScopeOf(f.debugAt(bnd)) 'hits'
 					first = off
 					break 'scopes'
 				end 'hits'
@@ -624,8 +626,8 @@ type SplitDebug
 		return first
 	end 'firstRelevantOffset'
 
-	function killOutgoing(mutates self, f ir.IrFunction, flow ir.Flow, blk Count, depth Count, oldClass Count)
-		let firstKillOff = self.firstRelevantOffset(f, blk: blk, depth: depth)
+	function killOutgoing(mutates self, f ir.IrFunction, flow ir.Flow, blk Count, bnd Count, oldClass Count)
+		let firstKillOff = self.firstRelevantOffset(f, blk: blk, bnd: bnd)
 		let first = f.blockAt(blk).first
 		let lastSeg = blockLastSeg(flow, blk: blk)
 		for s in flow.segBaseAt(blk) upto lastSeg 'fails'
@@ -635,11 +637,11 @@ type SplitDebug
 		end 'fails'
 		let length = try f.blockAt(blk).endAt - first otherwise panic("opt: a block that ends before it starts")
 		if firstKillOff <= length then return
-		let hasEdgeEv = self.hasEdgeEvents(blk, depth: depth)
+		let hasEdgeEv = self.hasEdgeEvents(f, blk: blk, bnd: bnd)
 		let termStart = flow.graph.succ.rowStart(lastSeg)
 		for ei in termStart upto flow.graph.succ.rowEnd(lastSeg) 'edges'
 			let e = ei - termStart
-			if hasEdgeEv and self.edgeHasRelevantEvent(f, blk: blk, e: e, depth: depth) then continue 'edges'
+			if hasEdgeEv and self.edgeHasRelevantEvent(f, blk: blk, e: e, bnd: bnd) then continue 'edges'
 			self.killEdgeTarget(flow, target: flow.segBlockAt(flow.graph.succ.entryAt(ei)), oldClass: oldClass)
 		end 'edges'
 	end 'killOutgoing'
@@ -655,7 +657,7 @@ type SplitDebug
 		end 'kill'
 	end 'killEdgeTarget'
 
-	function advanceEventsUpTo(f ir.IrFunction, mutates cursor SplitEventCursor, upToOff Count, depth Count, mutates cur Count)
+	function advanceEventsUpTo(f ir.IrFunction, mutates cursor SplitEventCursor, upToOff Count, bnd Count, mutates cur Count)
 		while true 'merge'
 			let hasAff = cursor.affEv < cursor.affEnd and f.debugAt(nonEdgeByAff.entryAt(cursor.affEv)).offset <= upToOff
 			let hasSc = cursor.scEv < cursor.scEnd and f.debugAt(scopesByBlock.entryAt(cursor.scEv)).offset <= upToOff
@@ -672,13 +674,14 @@ type SplitDebug
 				cur = self.promotedClassAt(f, i: nonEdgeByAff.entryAt(cursor.affEv))
 				cursor.affEv = table.successor(cursor.affEv)
 			end 'aff' else 'scope'
-				if f.debugAt(scopesByBlock.entryAt(cursor.scEv)).depth <= depth then cur = noSplitClass
+				if f.debugAt(scopesByBlock.entryAt(cursor.scEv)).endsScopeOf(f.debugAt(bnd)) then cur = noSplitClass
 				cursor.scEv = table.successor(cursor.scEv)
 			end 'scope'
 		end 'merge'
 	end 'advanceEventsUpTo'
 
-	function applyEdgeEvents(f ir.IrFunction, blk Count, e Count, depth Count, cur Count) returns Count
+	function applyEdgeEvents(f ir.IrFunction, blk Count, e Count, bnd Count, cur Count) returns Count
+		let depth = f.debugAt(bnd).depth
 		let hasAff = table.itemAt(affEdgeStamp, at: blk) == gen
 		let hasSc = depth != ir.noBinding and table.itemAt(blockMinEdgeScopeDepth, at: blk) <= depth
 		var out = cur
@@ -695,14 +698,15 @@ type SplitDebug
 				ae = table.successor(ae)
 			end 'aff' else 'scope'
 				let entry = edgeScopesByBlock.entryAt(se)
-				if f.debugAt(entry).edge == e and f.debugAt(entry).depth <= depth then out = noSplitClass
+				if f.debugAt(entry).edge == e and f.debugAt(entry).endsScopeOf(f.debugAt(bnd)) then out = noSplitClass
 				se = table.successor(se)
 			end 'scope'
 		end 'merge'
 		return out
 	end 'applyEdgeEvents'
 
-	function edgeHasRelevantEvent(f ir.IrFunction, blk Count, e Count, depth Count) returns bool
+	function edgeHasRelevantEvent(f ir.IrFunction, blk Count, e Count, bnd Count) returns bool
+		let depth = f.debugAt(bnd).depth
 		if table.itemAt(affEdgeStamp, at: blk) == gen 'aff'
 			for ae in table.itemAt(affEdgeStart, at: blk) upto table.itemAt(affEdgeEnd, at: blk) 'entries'
 				if f.debugAt(edgeByAff.entryAt(ae)).edge == e then return true
@@ -711,7 +715,7 @@ type SplitDebug
 		if depth != ir.noBinding and table.itemAt(blockMinEdgeScopeDepth, at: blk) <= depth 'sc'
 			for se in edgeScopesByBlock.rowStart(blk) upto edgeScopesByBlock.rowEnd(blk) 'entries'
 				let entry = edgeScopesByBlock.entryAt(se)
-				if f.debugAt(entry).edge == e and f.debugAt(entry).depth <= depth then return true
+				if f.debugAt(entry).edge == e and f.debugAt(entry).endsScopeOf(f.debugAt(bnd)) then return true
 			end 'entries'
 		end 'sc'
 		return false

@@ -1,0 +1,162 @@
+// A function with a lazy parameter declares locals of its own before, between and after its reads of the parameter, and
+// the callee's copy holds them around the caller's code that computes the argument: a `let`, a `var` written after a read
+// and a `match` first, in a function, a method, a generic function and a service's message, reading in a branch, in a loop
+// of the caller and by passing the parameter on.
+
+// unsupported-targets: wasm32-wasi
+
+export typealias Count = int(0 to 1000)
+
+union Shape
+	some(q Count)
+	empty
+end 'Shape'
+
+function shape() returns Shape
+	return Shape.some(7)
+end 'shape'
+
+function described(label String) returns String
+	print("evaluated {label}; ")
+	return "value of {label}"
+end 'described'
+
+function forward(lazy message String)
+	print("{message}\n")
+end 'forward'
+
+function never(lazy message String)
+	let l = "never"
+	print("{l}\n")
+end 'never'
+
+function written(lazy first String, lazy second String)
+	let l = "written"
+	var v = 1 as Count
+	print("{l} {first}\n")
+	v = v + 1
+	print("{second} {v}\n")
+end 'written'
+
+function branched(flag bool, lazy message String)
+	var k = 10 as Count
+	if flag 'taken'
+		let a = "a"
+		k = k + 1
+		forward(message)
+		print("{a}{k}\n")
+	end 'taken' else 'passed'
+		let b = "b"
+		print("{b}{k}\n")
+	end 'passed'
+end 'branched'
+
+function matched(lazy message String)
+	var l = "matched"
+	match shape() 'sh'
+		some(q) then l = "{l}{q}"
+		empty then l = "{l}empty"
+	end 'sh'
+	print("{l} {message}\n")
+end 'matched'
+
+function required(lazy message String, n Count)
+	requires n > 0
+
+	let l = "required"
+	print("{l}{n} {message}\n")
+end 'required'
+
+function changed(lazy message String, mutates total Count, consumes kept String)
+	let l = "changed"
+	print("{l} {message}\n")
+	total = try total + 1 otherwise panic("a count past the range")
+	print("{kept}\n")
+end 'changed'
+
+type Gate
+	var floor as Count
+
+	static function make(floor Count) returns Gate
+		return Gate{floor: floor}
+	end 'make'
+
+	function log(lazy message String)
+		let l = "gate"
+		print("{l}{self.floor} {message}\n")
+	end 'log'
+end 'Gate'
+
+type Box uses T
+	var item as T
+
+	static function make(item T) returns Self where T implements Copyable
+		return Self{item: item.clone()}
+	end 'make'
+
+	function log(lazy message String)
+		let l = "box"
+		print("{l} {message}\n")
+	end 'log'
+end 'Box'
+
+typealias CountBox = Box with Count
+
+service Worker
+	var runs as Count
+
+	static function create() returns Self
+		return Self{runs: 0}
+	end 'create'
+
+	export function go(mutates self, k Count)
+		let inner = "message{k}"
+		matched(described(inner))
+		self.runs = k
+	end 'go'
+
+	export function count() returns Count
+		return self.runs
+	end 'count'
+end 'Worker'
+
+function main() returns ExitCode
+	never(described("never"))
+	written(described("first"), second: match shape() 'sh'
+		some(q) gives described("second{q}")
+		empty gives "empty"
+	end 'sh')
+	for i in 0 upto 2 'twice'
+		branched(i == 0, message: described("branch{i}"))
+	end 'twice'
+	matched(described("matched"))
+	required(described("required"), n: 2)
+	var total = 5 as Count
+	changed(described("changed"), total: total, kept: "kept".clone())
+	print("{total}\n")
+	Gate.make(3).log(described("method"))
+	CountBox.make(1).log(described("generic"))
+	let w = spawn Worker.create()
+	try w.go(1) otherwise panic("the worker is running")
+	let runs = try await w.count() otherwise 0
+	print("ran {runs}\n")
+	w.handle.shutdown()
+	w.wait()
+	return 0
+end 'main'
+
+//> never
+//> evaluated first; written value of first
+//> evaluated second7; value of second7 2
+//> evaluated branch0; value of branch0
+//> a11
+//> b10
+//> evaluated matched; matched7 value of matched
+//> evaluated required; required2 value of required
+//> evaluated changed; changed value of changed
+//> kept
+//> 6
+//> evaluated method; gate3 value of method
+//> evaluated generic; box value of generic
+//> evaluated message1; matched7 value of message1
+//> ran 1

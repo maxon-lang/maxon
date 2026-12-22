@@ -24,6 +24,10 @@ type Splicer
 	var copying as bool
 	var ownBlock as Count
 	var ownOffset as Count
+	// copied carries the anchors of the callee being copied, from relocate to startResume, and copiedBlock is the block of
+	// the callee being copied.
+	var copied as ir.AnchorMoves
+	var copiedBlock as Count
 	var edge as ir.RegList
 	// The copy being made (open, enterCopy): where its origins start among the function's and its inline site, the call's
 	// result and error registers, the zeros its throws and returns pass for the one of them that is not there, and the block
@@ -38,7 +42,7 @@ type Splicer
 	var resume as Count
 
 	static function new() returns Splicer
-		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), owning: false, copying: false, ownBlock: 0, ownOffset: 0, edge: ir.RegList.create(0), copy: ir.InlineCopy.make(0, site: ir.ownBody), arguments: ir.RegList.create(0), dst: ir.noReg, err: ir.noReg, noValue: ir.noReg, noError: ir.noReg, resume: 0}
+		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), owning: false, copying: false, ownBlock: 0, ownOffset: 0, copied: ir.AnchorMoves.new(), copiedBlock: 0, edge: ir.RegList.create(0), copy: ir.InlineCopy.make(0, site: ir.ownBody), arguments: ir.RegList.create(0), dst: ir.noReg, err: ir.noReg, noValue: ir.noReg, noError: ir.noReg, resume: 0}
 	end 'new'
 
 	// begin starts laying out f, which finish ends.
@@ -177,12 +181,10 @@ type Splicer
 	end 'zeroFor'
 
 	// relocate appends callee's pools to f's for the copy, whose registers names and blocks blocks name in f, and gives the
-	// relocation that moves callee's operations into it. Where f keeps spans, callee's locals go with it, declared by the
-	// copy's inline site.
+	// relocation that moves callee's operations into it.
 	function relocate(mutates self, mutates f ir.IrFunction, callee ir.IrFunction, consumes names ir.RegList, consumes blocks ir.BlockIDList) returns ir.Relocation
-		let at = ir.relocationInto(f, from: callee, names: names, blocks: blocks)
-		if keepsSpans then ir.carryLocals(f, callee: callee, at: at, copy: copy, arguments: arguments)
-		return at
+		if keepsSpans then copied.begin(callee)
+		return ir.relocationInto(f, from: callee, names: names, blocks: blocks)
 	end 'relocate'
 
 	// startCopied makes the added block at index, the copy of callee's block j by the relocation at, the block being written,
@@ -193,12 +195,20 @@ type Splicer
 			f.blockParams.push(ir.renamedReg(at.names, r: callee.blockParam(j, i: i)))
 		end 'blockParams'
 		self.startAdded(index, params: params, count: callee.blockAt(j).paramCount)
+		copiedBlock = j
 	end 'startCopied'
+
+	// reachCopied says that what stands for the instruction k of the callee's block being copied starts where the writing
+	// stands: what an anchor before it is before.
+	function reachCopied(mutates self, k Count)
+		if keepsSpans then copied.reachAt(copiedBlock, k: k, block: self.writingBlock(), to: self.writingOffset())
+	end 'reachCopied'
 
 	// copyInstr puts a copy of callee's instruction k, relocated by at, at the end of the block being written.
 	function copyInstr(mutates self, callee ir.IrFunction, k Count, at ir.Relocation)
 		var x = callee.instrAt(k).clone()
 		ir.relocateInstr(x, at: at)
+		self.reachCopied(k)
 		self.push(x, span: ir.movedSpan(ir.spanAt(callee, k: k), base: copy.origins))
 	end 'copyInstr'
 
@@ -220,6 +230,7 @@ type Splicer
 		end 'ret' else if t.kind == ir.TermKind.termThrow 'throw'
 			t = self.resumeEdge(f, value: noValue, error: ir.throwErr(t))
 		end 'throw'
+		if keepsSpans then copied.close(j, block: self.writingBlock(), to: self.writingOffset())
 		self.endBlock(f, t: ir.withSpan(t, span: ir.movedSpan(ir.termSpanAt(callee, b: j), base: copy.origins)))
 	end 'endCopied'
 
@@ -234,8 +245,10 @@ type Splicer
 		return ir.newJumpWith(ir.blockOf(resume), argsStart: ir.indexOf(start), argsCount: ir.indexOf(edge.count()))
 	end 'resumeEdge'
 
-	// startResume makes the block after the copy, which takes the call's result and error, the block being written.
-	function startResume(mutates self, mutates f ir.IrFunction)
+	// startResume ends the copy of callee, relocated by at: it makes the block after the copy, which takes the call's result
+	// and error, the block being written. Where f keeps spans, callee's locals go with the copy, declared by its inline site.
+	function startResume(mutates self, mutates f ir.IrFunction, callee ir.IrFunction, at ir.Relocation)
+		if keepsSpans then ir.carryLocals(f, callee: callee, at: at, copy: copy, arguments: arguments, places: copied)
 		copying = false
 		let params = f.blockParams.count()
 		if dst != ir.noReg then f.blockParams.push(dst)

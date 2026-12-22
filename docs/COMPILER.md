@@ -3198,7 +3198,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   edge the terminator has. A lowered switch puts what its chain of tests defined on each lowered edge, exactly where only
   the paths that ran it take that edge and as an end of the value where some others do; a jump table's block takes it on
   every path. A definition holds up to the next one, an end of the value, or the end of its scope (`debugEnd`: where its
-  block closes and where a `break`, `continue` or `return` leaves it). Where definitions that give different values meet,
+  block closes and where a `break`, `continue` or `return` leaves it; it ends the locals of its own body alone, the function
+  or the inlined callee, so the code of a caller that runs inside a copy, the argument of a lazy parameter, ends none of the
+  copy's). Where definitions that give different values meet,
   the local is optimized out rather than shown with an older value, and a value live before its local's definition, or
   after its scope ends, names no local there. Within that reach a
   value is in the register colouring gave it (or a window's) wherever it is live, from its definition to its last use or

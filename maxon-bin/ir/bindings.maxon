@@ -38,11 +38,13 @@ end 'DebugKind'
 // binding, the register and the anchor (block, and offset: how many of the block's instructions come before it, and edge: the
 // slot among the edges of block's terminator, in the order visitTerm gives them, of the one edge it happens on alone, or
 // noAnchor where it happens on every path; replaceTerm renumbers it); for
-// debugEnd, the binding and the anchor, or, for the end of scopes (noBinding), the anchor and depth: every local whose depth
-// is at least that is out of scope past it. A debugLocal's depth is how many locals the scopes around it and its own declared
-// before it (declareLocal), or noBinding for a local no scope declares, which no end of scopes ends. debugHeldElsewhere is a
-// debugLocal another function holds: a parallel loop's variables and body locals, which the loop's chunk holds and names, and in
-// the chunk, the locals of the function around it that the chunk neither reads nor stores.
+// debugEnd, the binding and the anchor, or, for the end of scopes (noBinding), the anchor, depth and body: every local of
+// that body whose depth is at least that is out of scope past it, and no local of another body, whose code may hold this
+// end (the argument of a lazy parameter runs inside the callee's copy). A debugLocal's depth is how many locals the scopes
+// around it and its own declared before it (declareLocal), or noBinding for a local no scope declares, which no end of
+// scopes ends. debugHeldElsewhere is a debugLocal another function holds: a parallel loop's variables and body locals,
+// which the loop's chunk holds and names, and in the chunk, the locals of the function around it that the chunk neither
+// reads nor stores.
 export type DebugEntry
 	export var kind as DebugKind
 	export var callee as ast.FuncID
@@ -118,10 +120,15 @@ export type DebugEntry
 		return entry
 	end 'scopesEnd'
 
-	// endsScopes is whether the entry is an end of scopes, which ends every local of its depth or deeper.
+	// endsScopes is whether the entry is an end of scopes.
 	export function endsScopes() returns bool
 		return kind == DebugKind.debugEnd and binding == noBinding
 	end 'endsScopes'
+
+	// endsScopeOf is whether this end of scopes ends local: a local of its body that a scope declares at its depth or deeper.
+	export function endsScopeOf(local DebugEntry) returns bool
+		return local.depth != noBinding and body == local.body and depth <= local.depth
+	end 'endsScopeOf'
 end 'DebugEntry'
 
 export typealias DebugList = Array with DebugEntry
@@ -287,7 +294,8 @@ end 'placeIn'
 // offset of the instructions it writes. An anchor at an old instruction the pass never reached is at the next one of its
 // block it reached, or at the block's end, so that a pass removing a definition's instruction (CSE, the fold) never moves the
 // definition; one in a block the pass never closed is in no block (noAnchor). A block the pass added is laid whole (lay):
-// what it holds was appended to it in the order the pass writes, so an anchor in it keeps its offset.
+// what it holds was appended to it in the order the pass writes, so an anchor in it keeps its offset. A pass that copies a
+// function says the same of the callee's instructions and blocks, and carryLocals moves each anchor it copies (move).
 export type AnchorMoves
 	var oldFirst as Array with Count
 	var laidAs as Array with Count
@@ -356,19 +364,20 @@ export type AnchorMoves
 			end 'unclosed'
 		end 'blocks'
 		for i in 0 upto entries 'entries'
-			self.move(f, i: i)
+			if i >= f.debug.count() then panic("ir: an anchor past the debug list")
+			if f.debugAt(i).anchored() then self.move(f.debug.get(i))
 		end 'entries'
 	end 'apply'
 
-	function move(mutates self, mutates f IrFunction, i Count)
-		if not f.debugAt(i).anchored() or f.debugAt(i).block == noAnchor then return
-		let b = f.debugAt(i).block
-		if i >= f.debug.count() then panic("ir: an anchor past the debug list")
+	// move gives entry, anchored at a place of the function begin saw, the place the pass laid that one at.
+	export function move(mutates self, mutates entry DebugEntry)
+		if entry.block == noAnchor then return
+		let b = entry.block
 		if table.itemAt(laidAs, at: b) != noAnchor 'whole'
-			f.debug.get(i).block = table.itemAt(laidAs, at: b)
+			entry.block = table.itemAt(laidAs, at: b)
 			return
 		end 'whole'
-		let place = try table.itemAt(firstPlace, at: b) + f.debugAt(i).offset otherwise panic("ir: an anchor past memory")
+		let place = try table.itemAt(firstPlace, at: b) + entry.offset otherwise panic("ir: an anchor past memory")
 		let last = self.endPlace(b)
 		if place > last then panic("ir: an anchor past the end of b{b}")
 		var reached = place if table.itemAt(toBlock, at: last) != noAnchor else last
@@ -382,8 +391,8 @@ export type AnchorMoves
 			table.setItemAt(toBlock, at: skipped, value: block)
 			table.setItemAt(toOffset, at: skipped, value: to)
 		end 'skipped'
-		f.debug.get(i).block = block
-		f.debug.get(i).offset = to
+		entry.block = block
+		entry.offset = to
 	end 'move'
 
 	// endPlace is the place of the end of the old block b, after its instructions.
@@ -466,7 +475,10 @@ export type PastAnchors
 	export function carry(mutates self, mutates f IrFunction, i Count, block Count, offset Count, edge Count, exact bool, reg Reg)
 		let binding = f.debugAt(i).binding
 		var carried = DebugEntry.scopeEnd(binding, block: block, offset: offset)
-		if f.debugAt(i).endsScopes() then carried = DebugEntry.scopesEnd(f.debugAt(i).depth, block: block, offset: offset)
+		if f.debugAt(i).endsScopes() 'scopes'
+			carried = DebugEntry.scopesEnd(f.debugAt(i).depth, block: block, offset: offset)
+			carried.body = f.debugAt(i).body
+		end 'scopes'
 		if f.debugAt(i).kind == DebugKind.debugValue and (exact or f.debugAt(i).reg == noReg) then carried = DebugEntry.value(binding, reg: reg, block: block, offset: offset)
 		carried.edge = edge
 		pushDebug(f, entry: carried)
@@ -622,11 +634,10 @@ typealias CarriedBindings = Array with Count
 // carryLocals appends to f's debug list the locals of callee, whose copy at relocates into f as the inline site of copy: each
 // is declared by the body that its own body or inline site became in f, stays in the slot that the copy's slot of it is, and
 // holds its values in the registers that stand for them. A parameter of callee is no parameter of f: its value at the copy's
-// entry is the argument the call passes for it (arguments, by parameter), whether the callee reads it or not.
-export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocation, copy InlineCopy, arguments RegList)
+// entry is the argument the call passes for it (arguments, by parameter), whether the callee reads it or not. places is where
+// the copy laid each instruction and block of callee, which its anchors move to.
+export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocation, copy InlineCopy, arguments RegList, mutates places AnchorMoves)
 	var carried = CarriedBindings.create(0)
-	// Past every depth of f's own locals, so that no end of the callee's scopes ends one of them.
-	let depthBase = f.debug.count()
 	for i in 0 upto callee.debug.count() 'locals'
 		if callee.debugAt(i).kind != DebugKind.debugLocal 'other'
 			carried.push(noBinding)
@@ -637,7 +648,7 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		if callee.debugAt(i).slot != noBinding then slot = try at.slots + callee.debugAt(i).slot otherwise panic("ir: a slot past memory")
 		let body = movedSite(callee.debugAt(i).body, siteBase: copy.site, copySite: copy.site)
 		var local = DebugEntry.local(callee.debugAt(i).name.clone(), ty: callee.debugAt(i).ty, param: noBinding, slot: slot, byRef: callee.debugAt(i).byRef, body: body)
-		local.depth = carriedDepth(callee.debugAt(i).depth, base: depthBase)
+		local.depth = callee.debugAt(i).depth
 		local.piece = callee.debugAt(i).piece
 		f.debug.push(local)
 	end 'locals'
@@ -645,7 +656,7 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		if not callee.debugAt(i).anchored() then continue 'anchored'
 		var entry = callee.debugAt(i).clone()
 		if entry.endsScopes() 'scopes'
-			entry.depth = carriedDepth(entry.depth, base: depthBase)
+			entry.body = movedSite(entry.body, siteBase: copy.site, copySite: copy.site)
 		end 'scopes' else 'binding'
 			entry.binding = carriedBinding(carried, binding: entry.binding)
 		end 'binding'
@@ -653,8 +664,7 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		if entry.slot != noBinding then entry.slot = try at.slots + entry.slot otherwise panic("ir: a slot past memory")
 		if entry.block != noAnchor 'copied'
 			if entry.block >= callee.blocks.count() then panic("ir: a callee's anchor in block b{entry.block} of {callee.blocks.count()}")
-			entry.offset = copiedOffset(callee, b: entry.block, offset: entry.offset)
-			entry.block = blockIndex(try at.blocks.get(entry.block) otherwise panic("ir: an anchor in a block the copy has not"))
+			places.move(entry)
 		end 'copied'
 		pushDebug(f, entry: entry)
 	end 'anchored'
@@ -673,22 +683,6 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		holdIn(f, binding: carriedBinding(carried, binding: i), r: argument, block: entryBlock, offset: 0)
 	end 'params'
 end 'carryLocals'
-
-// copiedOffset is where the anchor at offset of callee's block b lands in that block's copy, which leaves out its reads of
-// parameters.
-function copiedOffset(callee IrFunction, b Count, offset Count) returns Count
-	let first = callee.blockAt(b).first
-	var copied = 0 as Count
-	for k in first upto try first + offset otherwise panic("ir: an anchor past memory") 'before'
-		if callee.instrAt(k).op != Opcode.opLoadParam then copied = table.successor(copied)
-	end 'before'
-	return copied
-end 'copiedOffset'
-
-function carriedDepth(depth Count, base Count) returns Count
-	if depth == noBinding then return noBinding
-	return try base + depth otherwise panic("ir: a depth past memory")
-end 'carriedDepth'
 
 function carriedBinding(carried CarriedBindings, binding Count) returns Count
 	let moved = try carried.get(binding) otherwise panic("ir: a debug value of a binding past the callee's list")
