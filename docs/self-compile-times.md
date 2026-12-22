@@ -1282,6 +1282,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 20:28:03 | 4e75c44e | The race oracle orders what a message, a reply, a service's turn or end, a timer or a log sink's lock hands over | 350423 | 6039 | 7373 | 6887 | 15791076 | 1422.0 | 1480.6 | eric-pc x64-windows | busy machine | 4387 | 90207 | 7.1 | 1.3 | 0.8 | 16956 | — |
 | 2026-12-22 20:37:44 | edd683c3 | rename lists a name that the resolve refused among the places it did not check | 350441 | 6081 | 6939 | 6817 | 15792292 | 1423.4 | 1480.3 | eric-pc x64-windows | C2 +9.2% since a255eb91, Cached +22.8% since a255eb91, Lint +6.8% since a255eb91 | 4451 | 90207 | 0.5 | 1.3 | 2.0 | 16402 | — |
 | 2026-12-22 20:42:50 | f0c54f39 | Four passes took time quadratic or worse in a function's fields, live values or variables | 350958 | 6169 | 7200 | 6952 | 15809828 | 1423.4 | 1486.3 | eric-pc x64-windows | C2 +11.2% since a255eb91, Cached +21.1% since a255eb91, Lint +9.7% since a255eb91 | 4393 | 90207 | 7.2 | 1.4 | 0.5 | 16858 | — |
+| 2026-12-22 20:45:57 | 6e3dd5a9 | Require a corpus case to account for each error and let it pin the message | 351111 | 6439 | 7208 | 7041 | 15817508 | 1438.8 | 1501.1 | eric-pc x64-windows | C2 +12.6% since a255eb91, Cached +24.6% since a255eb91, Lint +10.0% since a255eb91 | 4524 | 90207 | 3.2 | 1.3 | 0.5 | 16918 | — |
 
 ## Accepted rises
 
@@ -1736,6 +1737,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 20:28:03 | 4e75c44e | eric-pc x64-windows | 6 | 78473744 | 10914.0 | 13703 | 1159.1 | 2.022 | 2.59 | 1.95 | — | 57904192 | 2.028 |
 | 2026-12-22 20:37:44 | edd683c3 | eric-pc x64-windows | 6 | 78473744 | 10914.0 | 13390 | 1159.2 | 2.022 | 2.27 | 1.88 | — | 57904192 | 2.028 |
 | 2026-12-22 20:42:50 | f0c54f39 | eric-pc x64-windows | 6 | 78516620 | 10926.5 | 14046 | 1161.9 | 2.022 | 1.94 | 1.84 | — | 57904192 | 2.028 |
+| 2026-12-22 20:45:57 | 6e3dd5a9 | eric-pc x64-windows | 6 | 79177717 | 10945.3 | 13734 | 1161.8 | 2.022 | 2.05 | 1.85 | — | 58543528 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
