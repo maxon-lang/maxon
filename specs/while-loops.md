@@ -29,7 +29,8 @@ On-the-fly SSA carries each mutable variable through the header as a **phi**
 (block-arg); a loop-carried var whose update feeds only the back-edge coalesces to a
 single register (no move), while a var also read inside the loop (an induction
 variable) keeps a distinct register and an explicit phi-elimination move. A bare
-boolean condition (`while true`) is accepted too.
+boolean condition is accepted too. `while true` has no test: its header is the
+first block of the body, and only a `break` branches to the EXIT.
 
 ## Tests
 

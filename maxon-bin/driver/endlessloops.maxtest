@@ -1,0 +1,29 @@
+// endlessLoopsSource has loops that ask the literal true, whose top no path leaves, and two that ask what only folds to true,
+// whose top one may: the checker takes them as it takes any other condition (ast.leftByBreakAlone), and so must the lowering.
+let endlessLoopsSource = "typealias N = int(0 to 1000)\n\nlet always = true\n\nfunction spin(n N)\n\twhile true 'l'\n\t\tprint(\"\{n\}\")\n\tend 'l'\n\tprint(\"after\")\nend 'spin'\n\nfunction grouped(n N)\n\twhile (true) 'l'\n\t\tprint(\"\{n\}\")\n\tend 'l'\nend 'grouped'\n\nfunction nested(n N)\n\twhile true 'outer'\n\t\twhile true 'inner'\n\t\t\tif n > 5 then continue 'outer'\n\t\tend 'inner'\n\t\tbreak\n\tend 'outer'\nend 'nested'\n\nfunction broken(n N)\n\twhile true 'l'\n\t\tif n > 5 then break\n\tend 'l'\nend 'broken'\n\nfunction named(n N)\n\twhile always 'l'\n\t\tprint(\"\{n\}\")\n\tend 'l'\nend 'named'\n\nfunction negated(n N)\n\twhile not false 'l'\n\t\tprint(\"\{n\}\")\n\tend 'l'\nend 'negated'\n\nfunction main() returns ExitCode\n\tspin(1)\n\tgrouped(1)\n\tnested(1)\n\tbroken(9)\n\tnamed(1)\n\tnegated(1)\n\treturn 0\nend 'main'\n"
+
+// returnsLowered is how many returns the function named name has as it is lowered, before any pass of the optimizer folds a
+// branch: the code that no path reaches is in none of its blocks.
+function returnsLowered(p ast.Project, generated Generated, name String) returns Count
+	var found = 0 as Count
+	for functions in generated.modules 'modules'
+		for f in functions 'functions'
+			if f.decl == ast.noFunc or ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl).name != name then continue 'functions'
+			for block in f.blocks 'blocks'
+				if block.term.kind == ir.TermKind.termRet then found = table.successor(found)
+			end 'blocks'
+		end 'functions'
+	end 'modules'
+	return found
+end 'returnsLowered'
+
+test 'a loop that asks the literal true is lowered with no way out but its breaks'
+	var p = ast.Project.new("", home: checkoutHome(), target: ast.Target.host())
+	let generated = loweredProgram(p, path: "endlessloops.maxon", text: endlessLoopsSource)
+	for name in ["spin", "grouped", "nested"] 'endless'
+		table.assertEqStr("{returnsLowered(p, generated: generated, name: name)}", expected: "0", label: "the returns of {name}")
+	end 'endless'
+	for name in ["broken", "named", "negated"] 'left'
+		table.assertEqStr("{returnsLowered(p, generated: generated, name: name)}", expected: "1", label: "the returns of {name}")
+	end 'left'
+end 'a loop that asks the literal true is lowered with no way out but its breaks'

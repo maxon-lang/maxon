@@ -17,16 +17,12 @@ function failOutOfRangeAt(mutates c Checker, p ast.Project, ms ast.ModuleState, 
 	checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: valueOutOfRange(p, ms: ms, value: value, target: target, site: site, targetReads: c.reads), errs: errs)
 end 'failOutOfRangeAt'
 
-// endsInEndlessLoop is whether the last statement of a body is a `while true` loop that no break leaves, as maxon has it: its
-// only ways out are a return, a throw or a panic inside it, so the end of the body is never reached. The jumps of the body
-// are resolved by the time it is asked.
+// endsInEndlessLoop is whether the last statement of a body is a loop that only a break leaves (ast.leftByBreakAlone) and that
+// none does, as maxon has it: its only ways out are a return, a throw or a panic inside it, so the end of the body is never
+// reached. The jumps of the body are resolved by the time it is asked.
 function endsInEndlessLoop(c Checker, tree ast.Tree, body diag.U32) returns bool
-	let n = tree.listLen(body)
-	if n == 0 then return false
-	let loop = tree.listAt(body, index: n - 1) as ast.NodeID
-	if tree.kindOf(loop) != ast.NodeKind.whileStmt then return false
-	let cond = ast.whileStmtCond(tree, id: loop)
-	if tree.kindOf(cond) != ast.NodeKind.boolLit or not ast.boolLitValue(tree, id: cond) then return false
+	let loop = ast.lastStatement(tree, body: body)
+	if loop == 0 or not ast.leftByBreakAlone(tree, loop: loop) then return false
 	// Whether any jump leaves the loop does not depend on the order the jumps are read in.
 	for i in c.typing.jumps.inTableOrder() 'jumps'
 		if c.typing.jumps.valueAt(i) == loop and tree.kindOf(ast.nodeOf(c.typing.jumps.keyAt(i))) == ast.NodeKind.breakStmt 'leaves'

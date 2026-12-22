@@ -2540,6 +2540,11 @@ into the module that declares it, and a field's default into the record's, and r
 `callInfoAt`, ...), which take the module handle. Every module a module reaches has finished its check before the module is
 lowered. `consumed` is written by the ownership pass while it verifies the module, and lowering only reads it.
 
+Whether a loop has a way out at its top is one predicate, `ast.leftByBreakAlone` (`maxon-bin/ast/flow.maxon`), which the missing
+return, the ownership pass, the range analysis and the lowering all ask: a `while` whose condition is the literal `true` has none, so
+it is lowered with no test and only its `break`s go to the block after it. Where it has none, the statements after it are in blocks
+that no path reaches, which `Builder.finish` drops.
+
 **Types and functions.** A type is a `TypeEntry` in the `TypeTable`: its kind (`record`, `enumTy`, `unionTy`, `intRange`, the
 built-in collections, `typeParam`, ...), name, declaration, fields, cases, methods, bounds and type arguments. An instance such
 as `Box with Count` is one type wherever it is written: its handle is the hash of its origin and arguments
@@ -4047,7 +4052,7 @@ what a later pass such as reference counting or an optimization changes.
     fold removes one that nothing reads. A store of an element changes no array's box, length or buffer (`opt.storesElement`), so
     the passes below keep those reads across the stores of elements: in nbody's inner loop, which writes only elements,
     each array's box, length and buffer are read once an iteration for its two elements' reads and stores.
-  - **Loop rotation** (`maxon-bin/opt/rotate.maxon`) turns a loop whose header tests whether to leave, as a `while` is lowered,
+  - **Loop rotation** (`maxon-bin/opt/rotate.maxon`) turns a loop whose header tests whether to leave, as a `while` with a test is lowered,
     into the test once before the loop and a copy of it at the end of each iteration, so an iteration ends in one
     conditional branch instead of a jump back to the test. It copies only a header of one segment and at most
     `maxRotatedTest` (8) operations that can be computed again, entered from the loop only by jumps, so a loop grows by at

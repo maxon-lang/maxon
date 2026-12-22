@@ -1,0 +1,192 @@
+// A function whose last statement is a `while true` that no break leaves has no end to fall off, whatever it returns: a
+// number, a float, a bool, a text, a text it makes of a lazy one, a record, an array, a union, a tuple, a borrow, nothing,
+// or an error. The texts are longer than a String holds in its own words, so each is a box that a missed drop would leave.
+//> number 7
+//> float 2.5
+//> bool true
+//> text a text that is held on the heap 3
+//> lazy b a lazy text that is held on the heap
+//> lazy a3
+//> record a name that is held on the heap 4
+//> array 5
+//> union a payload that is held on the heap
+//> tuple a first that is held on the heap 6
+//> borrow a second name that is held on the heap
+//> nothing 3
+//> thrown odd
+//> nested 12
+typealias N = int(0 to 100000)
+
+typealias Real = float(f64.min to f64.max)
+
+typealias Names = Array with String
+
+enum Failure implements Error
+	odd
+end 'Failure'
+
+type Item
+	var name as String
+	var at as N
+
+	static function make(name String, at N) returns Self
+		return Self{name: name.clone(), at: at}
+	end 'make'
+end 'Item'
+
+union Found
+	nothing
+	text(value String)
+end 'Found'
+
+function number(limit N) returns N
+	var n = 0 as N
+	while true 'search'
+		if n > limit then return n
+		n = try n + 7 otherwise 0
+	end 'search'
+end 'number'
+
+function half(limit N) returns Real
+	var x = 0.5 as Real
+	var i = 0 as N
+	while true 'search'
+		if i == limit then return x
+		x = x + 1.0
+		i = try i + 1 otherwise 0
+	end 'search'
+end 'half'
+
+function even(start N) returns bool
+	var n = start
+	while true 'search'
+		if n == 0 then return true
+		if n == 1 then return false
+		n = n - 2
+	end 'search'
+end 'even'
+
+function text(limit N) returns String
+	var n = 0 as N
+	while true 'search'
+		let made = "a text that is held on the heap {n}"
+		if n == limit then return made
+		n = try n + 1 otherwise 0
+	end 'search'
+end 'text'
+
+function lazyText(lazy m String, n N) returns String
+	while true 'search'
+		if n == 3 then return "a{n}"
+		return "b {m}"
+	end 'search'
+end 'lazyText'
+
+function record(limit N) returns Item
+	var n = 0 as N
+	while true 'search'
+		var made = Item.make("a name that is held on the heap", at: n)
+		if n == limit then return made
+		made.name = "dropped by the turn that made it, {n}"
+		n = try n + 1 otherwise 0
+	end 'search'
+end 'record'
+
+function list(limit Count) returns Names
+	var made = Names.create(0)
+	while true 'search'
+		if made.count() == limit then return made
+		made.push("an element that is held on the heap")
+	end 'search'
+end 'list'
+
+function choice(limit N) returns Found
+	var n = 0 as N
+	while true 'search'
+		if n == limit then return Found.text("a payload that is held on the heap")
+		if n > 100 then return Found.nothing
+		n = n + 1
+	end 'search'
+end 'choice'
+
+function pair(limit N) returns (String, N)
+	var n = 0 as N
+	while true 'search'
+		if n == limit then return ("a first that is held on the heap", n)
+		n = try n + 1 otherwise 0
+	end 'search'
+end 'pair'
+
+function longest(names Names) returns borrowed String
+	requires names.count() > 0
+
+	var i = 0 as Count
+	while true 'search'
+		if i >= names.count() then return names.get(0)
+		if names.get(i).byteLength() > 30 then return names.get(i)
+		i = i + 1
+	end 'search'
+end 'longest'
+
+function shown(limit N)
+	var n = 0 as N
+	while true 'search'
+		if n == limit 'found'
+			print("nothing {n}\n")
+			return
+		end 'found'
+		n = try n + 1 otherwise 0
+	end 'search'
+end 'shown'
+
+function firstOdd(start N) returns N throws Failure
+	var n = start
+	while true 'search'
+		let kept = "a text that the throw drops, {n}"
+		if kept.byteLength() > 1000 then return n
+		if n mod 2 == 1 then throw Failure.odd
+		n = n / 2
+	end 'search'
+end 'firstOdd'
+
+function nested(limit N) returns N
+	var total = 0 as N
+	while true 'outer'
+		var i = 0 as N
+		while true 'inner'
+			i = try i + 1 otherwise 0
+			total = try total + i otherwise 0
+			if total > limit then return total
+			if i == 3 then continue 'outer'
+		end 'inner'
+	end 'outer'
+end 'nested'
+
+function main() returns ExitCode
+	print("number {number(5)}\n")
+	print("float {half(2)}\n")
+	print("bool {even(6)}\n")
+	print("text {text(3)}\n")
+	print("lazy {lazyText("a lazy text that is held on the heap", n: 2)}\n")
+	print("lazy {lazyText("a lazy text that is never made", n: 3)}\n")
+	let item = record(4)
+	print("record {item.name} {item.at}\n")
+	print("array {list(5).count()}\n")
+	match choice(2) 'found'
+		nothing then print("union nothing\n")
+		text(value) then print("union {value}\n")
+	end 'found'
+	let (first, at) = pair(6)
+	print("tuple {first} {at}\n")
+	var names = Names.create(0)
+	names.push("short")
+	names.push("a second name that is held on the heap")
+	print("borrow {longest(names)}\n")
+	shown(3)
+	let odd = try firstOdd(12) otherwise (e) 'thrown'
+		print("thrown {e.name}\n")
+		print("nested {nested(10)}\n")
+		return 0
+	end 'thrown'
+	return 1 if odd == 0 else 2
+end 'main'

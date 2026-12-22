@@ -4209,6 +4209,10 @@ function main() returns ExitCode
 end 'main'
 ```
 
+A `while` whose condition is the literal `true` is left only by a `break`, or by a `return`, a `throw` or a panic in it. Any other
+condition is one that may fail, though it is always true: after `while always` or `while not false` the end of the loop counts as
+reached.
+
 ### For Loop
 
 `for … in` iterates anything that implements `Iterable`: arrays, strings, maps, sets, lists, ranges and
