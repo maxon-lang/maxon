@@ -427,12 +427,13 @@ type Verifier
 			self.problem("the function keeps {f.spans.count()} spans for {f.instrs.count()} instructions")
 		end 'spans'
 		var slots = SuccessorVisitor.new()
+		self.checkPlaces(f)
 		for i in 0 upto f.debug.count() 'anchors'
 			let entry = f.debugAt(i)
 			if entry.kind == DebugKind.debugLocal and entry.piece != noPiece 'piece'
 				if entry.piece mod wordBytes != 0 then self.problem("debug local {i} has piece offset {entry.piece}, not a multiple of {wordBytes}")
 				if entry.param != noBinding then self.problem("debug local {i} is a piece and a parameter")
-				if entry.byRef then self.problem("debug local {i} is a piece and byRef")
+				if entry.byRef and entry.binding == noBinding then self.problem("debug local {i} is a piece and byRef, and names no local's place")
 			end 'piece'
 			if entry.kind == DebugKind.debugValue and entry.slot != noBinding 'transientSlot'
 				self.problem("debug value {i} still names slot {entry.slot}")
@@ -475,6 +476,19 @@ type Verifier
 		self.frameBoxesInFrame(f)
 		self.provenRequired(f)
 	end 'run'
+
+	// checkPlaces checks that a debug list gives a parameter by reference no constant for the address of its place, where the
+	// debugger would read the value: a pass that takes the place out of memory names what it made of it, or ends the
+	// definition (nameSlots).
+	function checkPlaces(mutates self, f IrFunction)
+		var constant = Array.create(0) as Array with Count
+		for i in 0 upto f.debug.count() 'definitions'
+			if not f.definesByReference(i) then continue 'definitions'
+			if constant.count() == 0 then constantDefinitions(f, defAt: constant)
+			let r = f.debugAt(i).reg
+			if table.itemAt(constant, at: regIndex(r)) != notConstant then self.problem("debug value {i} has the constant %{r} for the address of its place")
+		end 'definitions'
+	end 'checkPlaces'
 
 	// checkTagged checks that each tagged word an operation reads is at a place taggedReadsFrom gives it.
 	function checkTagged(mutates self, f IrFunction)

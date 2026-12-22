@@ -274,13 +274,19 @@ test 'BoxSlots split debug handles aliasing, field mutation, conditional join, m
 	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: al16, reg: ir.noReg, block: 2, label: "alias+16 end")
 end 'BoxSlots split debug handles aliasing, field mutation, conditional join, move, drop, and reassignment'
 
+// frameAreaIn is the address of an area of two words from the first of the function's boxes frame boxes.
+function frameAreaIn(mutates b ir.BpFn, blk ir.BlockID, boxes Count) returns ir.Reg
+	b.b.f.frameBoxes = boxes
+	let area = b.b.f.newReg(ir.IrKind.kindScalar)
+	b.b.emit(blk, i: ir.newFrameArea(area, words: 2, box: 0))
+	return area
+end 'frameAreaIn'
+
 test 'FrameAreas split debug splits frame area words into pieces and joins them'
 	var p = ir.irProject()
 	var b = keptBp(p)
-	b.b.f.frameBoxes = 2
 	let entry = b.block()
-	let fa = b.b.f.newReg(ir.IrKind.kindScalar)
-	b.b.emit(entry, i: ir.newFrameArea(fa, words: 2, box: 0))
+	let fa = frameAreaIn(b, blk: entry, boxes: 2)
 	let c0 = b.konst(entry, value: 100)
 	let c1 = b.konst(entry, value: 200)
 	var c2 as ir.Reg
@@ -560,9 +566,7 @@ function verifyMixedKindKept(mutates p ast.Project, ty ast.TypeID, isBox bool, c
 		b.b.f.types.push(ty)
 		obj = allocBox(b, blk: entry, bytes: 16, tyIdx: tyIdx)
 	end 'box' else 'area'
-		b.b.f.frameBoxes = 1
-		obj = b.b.f.newReg(ir.IrKind.kindScalar)
-		b.b.emit(entry, i: ir.newFrameArea(obj, words: 2, box: 0))
+		obj = frameAreaIn(b, blk: entry, boxes: 1)
 	end 'area'
 	let val = storeFieldWord(b, blk: entry, obj: obj, offset: 0, value: 7)
 	let mLoad = b.b.f.newReg(ir.IrKind.kindManaged)

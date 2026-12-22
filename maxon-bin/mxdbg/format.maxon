@@ -429,7 +429,7 @@ end 'mxdbgLocKindName'
 // or of the words of a record held in place); secondWord, minimaxon's, that the record is of the second word of a String, the
 // word of its length and bits, which is in a place of its own, while the record without it is of the first, the address of
 // its bytes; byRef, minimaxon's, that its location holds the address of the caller's place that holds the value, as a
-// parameter taken by `mutates` or `sets` does.
+// parameter taken by `mutates` or `sets` does, or one that the place is a piece offset past.
 export let MxdbgLocalFlagIndirect = 1 as MxdbgIndex
 
 export let MxdbgLocalFlagSecondWord = 2 as MxdbgIndex
@@ -440,22 +440,24 @@ export let MxdbgLocalFlagByRef = 4 as MxdbgIndex
 // words that hold it.
 export let MxdbgLocalFlagConstantWords = 8 as MxdbgIndex
 
-let MxdbgLocalFlagPieceForbidden = MxdbgLocalFlagIndirect or MxdbgLocalFlagSecondWord or MxdbgLocalFlagByRef
-
 let machineWordBytes = 8 as Count
 
 // mxdbgPieceLocalRefusal is why a local record at index i with pieceOffset, kindWord and flags is invalid, or none.
-// A split piece describes one machine word at a word-aligned byte offset, never Indirect, SecondWord or ByRef; it is not
+// A split piece describes one machine word at a word-aligned byte offset, never Indirect or SecondWord; it is not
 // bounded by the local's type size because a FrameArea of a builtinView holds three words
-// while its debug type is an 8-byte ManagedRecord.
+// while its debug type is an 8-byte ManagedRecord. Beside ByRef the offset is how far the place is past the address that the
+// record's register or slot holds.
 function mxdbgPieceLocalRefusal(i Count, pieceOffset MxdbgIndex, kindWord MxdbgIndex, flags MxdbgIndex) returns Option with String
 	if pieceOffset == MxdbgWholeLocal then return Option.none
 	if (pieceOffset as Count) mod machineWordBytes != 0 'unaligned'
 		return Option.some("local {i} has piece offset {pieceOffset}, which is not a multiple of {machineWordBytes}")
 	end 'unaligned'
-	if (flags and MxdbgLocalFlagPieceForbidden) != 0 'flags'
+	if (flags and MxdbgLocalFlagSecondWord) != 0 or (flags and (MxdbgLocalFlagIndirect or MxdbgLocalFlagByRef)) == MxdbgLocalFlagIndirect 'flags'
 		return Option.some("local {i} has piece offset {pieceOffset} with flags {flags} that a split piece cannot carry")
 	end 'flags'
+	if (flags and MxdbgLocalFlagByRef) != 0 and kindWord != mxdbgLocKindWord(MxdbgLocKind.register) and kindWord != mxdbgLocKindWord(MxdbgLocKind.stackSlot) 'address'
+		return Option.some("local {i} has piece offset {pieceOffset} past an address that no register or slot holds")
+	end 'address'
 	return Option.none
 end 'mxdbgPieceLocalRefusal'
 

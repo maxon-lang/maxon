@@ -35,12 +35,15 @@ end 'DebugKind'
 // DebugEntry is an entry of the list: for debugSite, the callee and the span of the call, whose origin's site is the site the
 // call itself is in; for debugLocal, the name, the type, the place of the parameter it is (or noBinding) and the slot
 // that holds it (or noBinding once its values are registers), whether the caller's place holds it (a parameter taken by
-// mutates or sets, byRef) and the body that declares it (ownBody, or s + 1 for the inline site s); for debugValue, the
+// mutates or sets, byRef) and the body that declares it (ownBody, or s + 1 for the inline site s), and, for the second name
+// that a byRef one has by the box its place is in (nameHolders), that local (binding) and how far past the address its
+// definitions give the place is (piece); for debugValue, the
 // binding, the register and the anchor (block, and offset: how many of the block's instructions come before it, and edge: the
 // slot among the edges of block's terminator, in the order visitTerm gives them, of the one edge it happens on alone, or
 // noAnchor where it happens on every path; replaceTerm renumbers it), and whether it only names the parameter of block that
 // takes, on every edge into it, what the binding holds there already (joined), rather than giving the binding a value; for
-// debugEnd, the binding and the anchor, where the binding's value is one that nothing names from there on, or, for the end of scopes (noBinding), the anchor, depth and body: every local of
+// debugEnd, the binding and the anchor, where the binding's value is one that nothing names from there on, and whether it holds
+// none yet, being declared with no value or taken by sets (awaiting), or, for the end of scopes (noBinding), the anchor, depth and body: every local of
 // that body whose depth is at least that is out of scope past it, and no local of another body, whose code may hold this
 // end (the argument of a lazy parameter runs inside the callee's copy). A debugLocal's depth is how many locals the scopes
 // around it and its own declared before it (declareLocal), or noBinding for a local no scope declares, which no end of
@@ -65,10 +68,11 @@ export type DebugEntry
 	export var depth as Count
 	export var piece as Count
 	export var joined as bool
+	export var awaiting as bool
 
 	// unset is an entry of the kind whose fields say nothing, which each kind's constructor sets its own of.
 	static function unset(kind DebugKind) returns DebugEntry
-		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, joined: false}
+		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, joined: false, awaiting: false}
 	end 'unset'
 
 	export function anchored() returns bool
@@ -86,6 +90,11 @@ export type DebugEntry
 		if kind != DebugKind.debugValue or edge != noAnchor then panic("ir: only a definition on every path joins a block's parameter")
 		joined = true
 	end 'join'
+
+	// placeOffset is how far past the address its definitions give the place of a parameter by reference is.
+	export function placeOffset() returns Count
+		return 0 if piece == noPiece else piece
+	end 'placeOffset'
 
 	export static function site(callee ast.FuncID, call Word) returns DebugEntry
 		var entry = DebugEntry.unset(DebugKind.debugSite)
@@ -121,6 +130,14 @@ export type DebugEntry
 		entry.offset = offset
 		return entry
 	end 'valueEnd'
+
+	// awaited is the place that binding holds no value from until something gives it one: its declaration with none, and the
+	// entry of a function that takes it by sets, whose caller's place holds what was there before.
+	export static function awaited(binding Count, block Count, offset Count) returns DebugEntry
+		var entry = DebugEntry.valueEnd(binding, block: block, offset: offset)
+		entry.awaiting = true
+		return entry
+	end 'awaited'
 
 	export static function scopesEnd(depth Count, block Count, offset Count) returns DebugEntry
 		var entry = DebugEntry.unset(DebugKind.debugEnd)
@@ -159,7 +176,8 @@ end 'sitesOf'
 // SlotNames are, by each slot lowering numbered, the binding it holds or noBinding, which SSA construction reads.
 export typealias SlotNames = Array with Count
 
-// slotNames fills names with the binding of each of f's slots.
+// slotNames fills names with the binding of each of f's slots: the first that names it, whose every store defines it. The
+// others are parameters by reference of the copies that were passed its address (bindPlaces).
 export function slotNames(f IrFunction, mutates names SlotNames)
 	names.clear()
 	for _ in 0 upto f.slots.count() 'slots'
@@ -167,7 +185,7 @@ export function slotNames(f IrFunction, mutates names SlotNames)
 	end 'slots'
 	for i in 0 upto f.debug.count() 'entries'
 		let slot = f.debug.get(i).slot
-		if f.debug.get(i).kind == DebugKind.debugLocal and slot != noBinding and slot < names.count() then names.set(slot, value: i)
+		if f.debug.get(i).kind == DebugKind.debugLocal and slot != noBinding and slot < names.count() and table.itemAt(names, at: slot) == noBinding then names.set(slot, value: i)
 	end 'entries'
 end 'slotNames'
 
@@ -301,7 +319,8 @@ export let noDefinition = 4294967295 as Count
 // Definitions is the definitions of a function's bindings by their place, so that SSA construction, which runs again after
 // passes that copy loops, gives a store it named in an earlier run no second definition: a definition is anchored before
 // its store, which every pass keeps it before, and a store that stays in its slot and is promoted by a later run gives
-// the one definition its register.
+// the one definition its register. It holds the places where a binding awaits its value (DebugEntry.awaiting) and
+// the ends of scopes with them.
 export type Definitions
 	var firstPlace as Array with Count
 	var head as Array with Count
@@ -323,7 +342,7 @@ export type Definitions
 		next.reserve(f.debug.count())
 		for i in 0 upto f.debug.count() 'entries'
 			next.push(noDefinition)
-			if f.debugAt(i).kind != DebugKind.debugValue or f.debugAt(i).block == noAnchor then continue 'entries'
+			if (f.debugAt(i).kind != DebugKind.debugValue and not f.debugAt(i).awaiting and not f.debugAt(i).endsScopes()) or f.debugAt(i).block == noAnchor then continue 'entries'
 			let place = placeIn(firstPlace, block: f.debugAt(i).block, offset: f.debugAt(i).offset)
 			table.setItemAt(next, at: i, value: table.itemAt(head, at: place))
 			table.setItemAt(head, at: place, value: i)
@@ -348,7 +367,7 @@ export type Definitions
 		f.debug.push(held)
 	end 'hold'
 
-	// firstAt is the last definition begin indexed before instruction offset of block, which nextAt chains to the others there.
+	// firstAt is the last entry begin indexed before instruction offset of block, which nextAt chains to the others there.
 	export function firstAt(block Count, offset Count) returns Count
 		return table.itemAt(head, at: placeIn(firstPlace, block: block, offset: offset))
 	end 'firstAt'
@@ -924,6 +943,7 @@ export type PastAnchors
 		if f.debugAt(i).kind == DebugKind.debugValue and (exact or f.debugAt(i).reg == noReg) then carried = DebugEntry.value(binding, reg: reg, block: block, offset: offset)
 		carried.edge = edge
 		if joined then carried.join()
+		carried.awaiting = f.debugAt(i).awaiting
 		pushDebug(f, entry: carried)
 		self.index(f, i: table.predecessor(f.debug.count()))
 	end 'carry'
@@ -1204,6 +1224,145 @@ export function renameBound(mutates f IrFunction, repl RegList)
 	end 'entries'
 end 'renameBound'
 
+extension IrFunction
+	// definesByReference is whether entry i of the debug list gives a parameter by reference the address of its place.
+	function definesByReference(i Count) returns bool
+		return self.debugAt(i).holdsRegister() and self.debugAt(self.debugAt(i).binding).byRef
+	end 'definesByReference'
+end 'IrFunction'
+
+// notInSlot is what a SlotOfPlace gives for a place that it knows no slot of.
+export let notInSlot = 4294967294 as Count
+
+// SlotOfPlace is the slot that is the place so many bytes past the address in a register, noBinding for one that a pass
+// takes out of memory and leaves in no slot, or notInSlot.
+export typealias SlotOfPlace = function(Reg, Count) returns Count
+
+// nameSlots makes each parameter by reference whose every definition has its place in one slot another name of that slot,
+// by value: it holds what the slot does wherever that goes, into registers too, where the address is no value any more.
+// A parameter with a definition elsewhere, or with an end, where a pass lost one, is no slot's name: its definitions in
+// slots stay as they are, or end where the slots take their addresses away (ends).
+export function nameSlots(mutates f IrFunction, ends bool, slotOf SlotOfPlace)
+	var slots = Array.create(0) as Array with Count
+	for i in 0 upto f.debug.count() 'definitions'
+		if not f.definesByReference(i) then continue 'definitions'
+		let slot = slotOf(f.debugAt(i).reg, f.debugAt(f.debugAt(i).binding).placeOffset())
+		if slot == notInSlot then continue 'definitions'
+		if slots.count() == 0 then slots = Array.filled(f.debug.count(), value: notInSlot)
+		table.setItemAt(slots, at: i, value: slot)
+	end 'definitions'
+	if slots.count() == 0 then return
+	let home = soleSlots(f, slots: slots)
+	for i in 0 upto slots.count() 'places'
+		if table.itemAt(slots, at: i) == notInSlot then continue 'places'
+		let binding = f.debugAt(i).binding
+		let slot = table.itemAt(home, at: binding)
+		if slot == notInSlot 'unnamed'
+			if ends then endValue(f, i: i)
+			continue 'places'
+		end 'unnamed'
+		var named = f.debugAt(binding).clone()
+		named.slot = slot
+		named.byRef = false
+		named.binding = noBinding
+		named.piece = noPiece
+		try f.debug.set(binding, value: named) otherwise panic("ir: a parameter past the debug list")
+		var defined = f.debugAt(i).clone()
+		defined.reg = noReg
+		try f.debug.set(i, value: defined) otherwise panic("ir: a definition past the debug list")
+	end 'places'
+end 'nameSlots'
+
+// soleSlots is, by entry of f's debug list, the slot that every definition of the binding it is has its place in, slots
+// being that of each definition, or notInSlot.
+function soleSlots(f IrFunction, slots Array with Count) returns Array with Count
+	var home = Array.filled(f.debug.count(), value: notInSlot)
+	var apart = Array.create(f.debug.count()) as Array with bool
+	for i in 0 upto slots.count() 'definitions'
+		let entry = f.debugAt(i)
+		if not entry.anchored() or entry.endsScopes() or entry.awaiting or entry.block == noAnchor then continue 'definitions'
+		let slot = table.itemAt(slots, at: i)
+		let before = table.itemAt(home, at: entry.binding)
+		if slot == notInSlot or slot == noBinding or (before != notInSlot and before != slot) then table.setItemAt(apart, at: entry.binding, value: true)
+		table.setItemAt(home, at: entry.binding, value: slot)
+	end 'definitions'
+	for binding in 0 upto apart.count() 'bindings'
+		if table.itemAt(apart, at: binding) then table.setItemAt(home, at: binding, value: notInSlot)
+	end 'bindings'
+	return home
+end 'soleSlots'
+
+// bindPlaces makes each parameter by reference that a call passed a slot's address a name of the slot (nameSlots), and
+// gives each that one passed a field's address a second name by the box (nameHolders).
+export function bindPlaces(mutates f IrFunction)
+	var any = false
+	for i in 0 upto f.debug.count() 'definitions'
+		any = any or f.definesByReference(i)
+	end 'definitions'
+	if not any then return
+	var slots = Array.filled(f.regs.count(), value: notInSlot)
+	var fields = Array.filled(f.regs.count(), value: noDefinition)
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrAt(k).op == Opcode.opSlotAddr then table.setItemAt(slots, at: regIndex(f.instrAt(k).dst), value: slotAddrSlot(f.instrAt(k)))
+		if f.instrAt(k).op == Opcode.opFieldAddr then table.setItemAt(fields, at: regIndex(f.instrAt(k).dst), value: k)
+	end 'instrs'
+	nameSlots(f, ends: false, slotOf: function(r Reg, offset Count) gives table.itemAt(slots, at: regIndex(r)) if offset == 0 else notInSlot)
+	nameHolders(f, fields: fields)
+end 'bindPlaces'
+
+// nameHolders gives each parameter by reference whose place is a field another local of its name, by reference too, which is
+// as far past the box's address as the field is: the box outlives the field's address, which nothing reads past the copy's
+// last access, or at all once the accesses name the box. fields is, by register of f, the instruction that makes it a
+// field's address, or noDefinition.
+function nameHolders(mutates f IrFunction, fields Array with Count)
+	let listed = f.debug.count()
+	var second = Array.filled(listed, value: noBinding)
+	for i in 0 upto listed 'locals'
+		let first = f.debugAt(i).binding
+		if f.debugAt(i).kind == DebugKind.debugLocal and first != noBinding then table.setItemAt(second, at: first, value: i)
+	end 'locals'
+	for i in 0 upto listed 'definitions'
+		if not f.debugAt(i).anchored() or f.debugAt(i).endsScopes() or f.debugAt(i).block == noAnchor then continue 'definitions'
+		let first = f.debugAt(i).binding
+		if not f.debugAt(first).byRef or f.debugAt(first).binding != noBinding then continue 'definitions'
+		// A second name from before was given every definition of the first.
+		if table.itemAt(second, at: first) != noBinding and table.itemAt(second, at: first) < listed then continue 'definitions'
+		var holder = f.debugAt(i).reg
+		var offset = 0 as Count
+		var k = table.itemAt(fields, at: regIndex(holder)) if f.debugAt(i).holdsRegister() else noDefinition
+		let inField = k != noDefinition
+		while k != noDefinition 'fields'
+			holder = fieldAddrObj(f.instrAt(k))
+			offset = try offset + fieldAddrOffset(f.instrAt(k)) otherwise panic("ir: a field past memory")
+			k = table.itemAt(fields, at: regIndex(holder))
+		end 'fields'
+		if inField and table.itemAt(second, at: first) == noBinding 'names'
+			var local = f.debugAt(first).clone()
+			local.binding = first
+			local.piece = offset
+			table.setItemAt(second, at: first, value: f.debug.count())
+			f.debug.push(local)
+		end 'names'
+		let name = table.itemAt(second, at: first)
+		if name == noBinding then continue 'definitions'
+		var said = DebugEntry.valueEnd(name, block: f.debugAt(i).block, offset: f.debugAt(i).offset)
+		if inField and f.debugAt(name).piece == offset then said = DebugEntry.value(name, reg: holder, block: f.debugAt(i).block, offset: f.debugAt(i).offset)
+		said.edge = f.debugAt(i).edge
+		said.awaiting = f.debugAt(i).awaiting
+		pushDebug(f, entry: said)
+	end 'definitions'
+end 'nameHolders'
+
+// bodiesAround is, by body of f (ownBody, or s + 1 for its inline site s), the body the call it is a copy for is in.
+export function bodiesAround(f IrFunction) returns Array with Count
+	var around = Array.create(1) as Array with Count
+	for i in 0 upto f.debug.count() 'sites'
+		if f.debugAt(i).kind != DebugKind.debugSite then continue 'sites'
+		around.push(ownBody if f.debugAt(i).call == noSpan else spanSite(f.origins, s: f.debugAt(i).call))
+	end 'sites'
+	return around
+end 'bodiesAround'
+
 // CarriedBindings are, by each entry of a callee's debug list, the binding of f its local became when a copy of the callee
 // carried it into f, or noBinding for an entry that is no local.
 typealias CarriedBindings = Array with Count
@@ -1211,10 +1370,12 @@ typealias CarriedBindings = Array with Count
 // carryLocals appends to f's debug list the locals of callee, whose copy at relocates into f as the inline site of copy: each
 // is declared by the body that its own body or inline site became in f, stays in the slot that the copy's slot of it is, and
 // holds its values in the registers that stand for them. A parameter of callee is no parameter of f: its value at the copy's
-// entry is the argument the call passes for it (arguments, by parameter), whether the callee reads it or not. places is where
+// entry is the argument the call passes for it (arguments, by parameter), whether the callee reads it or not, but for one that
+// callee takes by sets, which has none there (DebugEntry.awaited). places is where
 // the copy laid each instruction and block of callee, which its anchors move to.
 export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocation, copy InlineCopy, arguments RegList, mutates places AnchorMoves)
 	var carried = CarriedBindings.create(0)
+	var awaits = Array.create(callee.debug.count()) as Array with bool
 	for i in 0 upto callee.debug.count() 'locals'
 		if callee.debugAt(i).kind != DebugKind.debugLocal 'other'
 			carried.push(noBinding)
@@ -1227,6 +1388,7 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		var local = DebugEntry.local(callee.debugAt(i).name.clone(), ty: callee.debugAt(i).ty, param: noBinding, slot: slot, byRef: callee.debugAt(i).byRef, body: body)
 		local.depth = callee.debugAt(i).depth
 		local.piece = callee.debugAt(i).piece
+		if callee.debugAt(i).binding != noBinding then local.binding = carriedBinding(carried, binding: callee.debugAt(i).binding)
 		f.debug.push(local)
 	end 'locals'
 	for i in 0 upto callee.debug.count() 'anchored'
@@ -1235,6 +1397,7 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		if entry.endsScopes() 'scopes'
 			entry.body = movedSite(entry.body, siteBase: copy.site, copySite: copy.site)
 		end 'scopes' else 'binding'
+			if entry.awaiting then table.setItemAt(awaits, at: entry.binding, value: true)
 			entry.binding = carriedBinding(carried, binding: entry.binding)
 		end 'binding'
 		entry.reg = renamedHeld(at.names, r: entry.reg)
@@ -1255,7 +1418,7 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 	let entryBlock = blockIndex(try at.blocks.get(0) otherwise panic("ir: a copy with no entry"))
 	for i in 0 upto callee.debug.count() 'params'
 		let local = callee.debugAt(i)
-		if local.kind != DebugKind.debugLocal or local.param == noBinding then continue 'params'
+		if local.kind != DebugKind.debugLocal or local.param == noBinding or table.itemAt(awaits, at: i) then continue 'params'
 		let argument = try arguments.get(local.param) otherwise panic("ir: a call that passes no argument for a parameter")
 		holdIn(f, binding: carriedBinding(carried, binding: i), r: argument, block: entryBlock, offset: 0)
 	end 'params'

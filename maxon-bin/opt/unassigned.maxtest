@@ -1,0 +1,153 @@
+// awaitsAt says that binding holds no value of the source from instruction offset of block on.
+function awaitsAt(mutates f ir.IrFunction, binding Count, block Count, offset Count)
+	f.debug.push(ir.DebugEntry.awaited(binding, block: block, offset: offset))
+end 'awaitsAt'
+
+function givenAt(mutates f ir.IrFunction, binding Count, block Count, offset Count, edge Count = ir.noAnchor)
+	var given = ir.DebugEntry.value(binding, reg: ir.noReg, block: block, offset: offset)
+	given.edge = edge
+	ir.pushDebug(f, entry: given)
+end 'givenAt'
+
+// awaitingNames are the names of the slot of made, in f, whose value both await past what the entry block stores there: code is
+// the block and offset where a copy's code runs.
+function awaitingNames(mutates f ir.IrFunction, made SlotCase, code CodePlaces) returns CopyNames
+	let names = CopyNames.make(f, slot: made.slot, code: code, block: ir.noAnchor, offset: 0)
+	awaitsAt(f, binding: names.variable, block: 0, offset: 2)
+	awaitsAt(f, binding: names.passed, block: 0, offset: 2)
+	return names
+end 'awaitingNames'
+
+// The slot of a value held in place is given the address of its words before a callee writes them, so what it holds says
+// nothing of whether it has a value: the call that wrote them does, for the variable and for the parameter of the copy.
+test 'a slot has no value of the source where it awaits one, whatever it holds'
+	var made = SlotCase.new()
+	_ = made.b.konst(made.entry, value: 2)
+	let result = made.b.konst(made.entry, value: 3)
+	var f = finishReturning(made.b, block: made.entry, value: result)
+	let names = awaitingNames(f, made: made, code: [(0, 2), (0, 3)])
+	givenAt(f, binding: names.passed, block: 0, offset: 3)
+	givenAt(f, binding: names.variable, block: 0, offset: 4)
+	inSsa(made.p, f: f, label: "in place")
+	expectEntries(f, binding: names.variable, block: 0, want: "%{made.first}@1;end@1;%{made.first}@3;", label: "the variable")
+	expectEntries(f, binding: names.passed, block: 0, want: "end@1;end@1;%{made.first}@2;", label: "the parameter")
+end 'a slot has no value of the source where it awaits one, whatever it holds'
+
+// readPast ends the blocks left and right in a jump to a new one, which reads the slot of made and returns it.
+function readPast(mutates made SlotCase, left ir.BlockID, right ir.BlockID) returns ir.IrFunction
+	let join = made.b.block()
+	made.b.b.terminate(left, t: ir.newJump(join))
+	made.b.b.terminate(right, t: ir.newJump(join))
+	let read = made.read(join)
+	return finishReturning(made.b, block: join, value: read)
+end 'readPast'
+
+// scopesEndFrom has a scope at depth declare variable and the scopes from ended inwards end before instruction offset of
+// block.
+function scopesEndFrom(mutates f ir.IrFunction, variable Count, depth Count, ended Count, block Count, offset Count)
+	(try f.debug.get(variable) otherwise panic("no variable")).depth = depth
+	f.debug.push(ir.DebugEntry.scopesEnd(ended, block: block, offset: offset))
+end 'scopesEndFrom'
+
+// joinedSides stores to a slot that awaits a value on one side of a branch, or on both, reads it where they meet, as the drop
+// of an owned value does whether or not it has one, and holds what the variable and a copy's parameter say there.
+function joinedSides(both bool)
+	var made = SlotCase.new()
+	let (left, right) = made.split()
+	_ = made.store(left, value: 2)
+	if both then _ = made.store(right, value: 2)
+	var f = readPast(made, left: left, right: right)
+	let names = awaitingNames(f, made: made, code: [(3, 0)])
+	inSsa(made.p, f: f, label: "sides")
+	let param = f.blockParam(3, i: 0)
+	expectEntries(f, binding: names.variable, block: 3, want: "joined %{param}@0;" if both else "end@0;", label: "the variable, both sides: {both}")
+	expectEntries(f, binding: names.passed, block: 3, want: "%{param}@0;" if both else "end@0;", label: "the parameter, both sides: {both}")
+end 'joinedSides'
+
+test 'a slot that one way to a join gives no value has none there, though the join takes a parameter for it'
+	joinedSides(true)
+	joinedSides(false)
+end 'a slot that one way to a join gives no value has none there, though the join takes a parameter for it'
+
+test 'a value that a slot is given on one edge of a branch is none on the other'
+	var made = SlotCase.new()
+	let (left, right) = made.split()
+	made.b.b.terminate(left, t: ir.newRet(made.first))
+	made.b.b.terminate(right, t: ir.newRet(made.first))
+	var f = finishKept(made.b)
+	let names = awaitingNames(f, made: made, code: CodePlaces.create(0))
+	f.blockAt(2).term = ir.withSpan(f.blockAt(2).term.clone(), span: ir.spanAtOrigin(table.predecessor(f.origins.count()), offset: 0))
+	givenAt(f, binding: names.passed, block: 0, offset: 2, edge: ir.trueSlot)
+	inSsa(made.p, f: f, label: "edges")
+	expectEntries(f, binding: names.passed, block: 2, want: "end@0;", label: "the edge that gives none")
+end 'a value that a slot is given on one edge of a branch is none on the other'
+
+// The body of a loop declares the variable, whose slot the back edge passes the loop's head.
+test 'the slot of a variable whose scope ended has no value where the loop comes round to it'
+	var made = SlotCase.new()
+	let head = made.b.block()
+	let body = made.b.block()
+	let exit = made.b.block()
+	made.b.b.terminate(made.entry, t: ir.newJump(head))
+	made.b.b.terminate(head, t: ir.newBranch(made.first, ifTrue: body, ifFalse: exit))
+	_ = made.read(body)
+	_ = made.store(body, value: 2)
+	made.b.b.terminate(body, t: ir.newJump(head))
+	var f = finishReturning(made.b, block: exit, value: made.first)
+	let variable = ir.declaredLocal(f, name: "variable", slot: made.slot)
+	awaitsAt(f, binding: variable, block: 2, offset: 0)
+	scopesEndFrom(f, variable: variable, depth: 0, ended: 0, block: 2, offset: 3)
+	inSsa(made.p, f: f, label: "loop")
+	if f.blockAt(1).paramCount != 1 then panic("the loop's head takes {f.blockAt(1).paramCount} parameters, not the slot's one")
+	expectEntries(f, binding: variable, block: 1, want: "end@0;", label: "the loop's head")
+end 'the slot of a variable whose scope ended has no value where the loop comes round to it'
+
+// pastSide stores to a slot that awaits a value on both sides of a branch, the left side jumping to where they meet through a
+// block that runs a copy's code and ends the scopes from depth inwards; the variable's is 2 deep.
+function pastSide(depth Count)
+	let ends = depth <= 2
+	var made = SlotCase.new()
+	let (left, right) = made.split()
+	let through = made.b.block()
+	let stored = made.store(left, value: 2)
+	made.b.b.terminate(left, t: ir.newJump(through))
+	_ = made.b.konst(through, value: 3)
+	_ = made.b.konst(through, value: 4)
+	_ = made.store(right, value: 5)
+	var f = readPast(made, left: through, right: right)
+	let names = awaitingNames(f, made: made, code: [(3, 0), (3, 1)])
+	scopesEndFrom(f, variable: names.variable, depth: 2, ended: depth, block: 3, offset: 1)
+	inSsa(made.p, f: f, label: "past a side")
+	expectEntries(f, binding: names.passed, block: 3, want: "%{stored}@0;end@1;" if ends else "%{stored}@0;", label: "the parameter, the scopes ended from: {depth}")
+	expectEntries(f, binding: names.variable, block: 4, want: "end@0;" if ends else "joined %{f.blockParam(4, i: 0)}@0;", label: "the variable, the scopes ended from: {depth}")
+end 'pastSide'
+
+test 'a slot has the value it was given past code that says nothing of it, until a scope around its variable ends'
+	pastSide(3)
+	pastSide(1)
+end 'a slot has the value it was given past code that says nothing of it, until a scope around its variable ends'
+
+// The field had a value before the copy that is to give it one, so the record's variable has one where the sides meet.
+test 'the field that a parameter with no value yet names is still the record s'
+	var p = ir.irProject()
+	let ty = splitRecordType(p, name: "Pair", hasString: false)
+	var b = keptBp(p)
+	let entry = b.block()
+	let first = b.konst(entry, value: 1)
+	let second = b.konst(entry, value: 2)
+	b.b.f.types.push(ty)
+	let box = allocBox(b, blk: entry, bytes: 16, tyIdx: ir.indexOf(b.b.f.types.count() - 1))
+	let place = emitFieldAddr(b, blk: entry, obj: box, offset: 8)
+	var given as ir.Reg
+	var read as ir.Reg
+	let join = buildConditionalMutFn(b, obj: box, off0: 0, v0: first, off1: 8, v1: second, mutVal: 3, v2: given, joinRead: read)
+	var f = finishReturning(b, block: join, value: read)
+	let before = blockLen(f, blk: 0)
+	_ = addLocal(f, name: "pair", ty: ty, body: ir.ownBody, reg: box, block: 0, offset: before)
+	let passed = ir.passedAddress(f, name: "passed", r: place, offset: before)
+	awaitsAt(f, binding: passed, block: 0, offset: before)
+	runSplitAndVerify(f, p: p, isBox: true, label: "field")
+	let met = expectSoleJoinParam(f, block: 2)
+	expectEntries(f, binding: passed, block: 2, want: "end@0;", label: "the parameter")
+	expectEntries(f, binding: expectPiece(f, name: "pair", piece: 8, body: ir.ownBody, label: "field"), block: 2, want: "joined %{met}@0;", label: "the record's field")
+end 'the field that a parameter with no value yet names is still the record s'

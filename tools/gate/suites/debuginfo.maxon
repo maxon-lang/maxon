@@ -1035,7 +1035,8 @@ type DebugInfoCheck implements sys.DirectoryWork
 		let functionsDump = FilePath.joinedSpelling(root, name: "self-functions.txt")
 		let functions = try sys.ranInto(suite.root, env: suite.env, name: compiler, args: debugArgs(["--dump-info", selfExe.clone(), "functions"]), path: functionsDump)
 		if not functions.succeeded then throw sys.fail("debug info: the functions of the sidecar of self cannot be walked: {functions.ending}\n{firstBytes(functions.output, count: 400)}")
-		try describedParameters(try sys.readText(functionsDump), what: "self", held: false)
+		try describedParameters(try sys.readText(functionsDump), what: "self")
+		try noConstantPlaces(try sys.readText(functionsDump), what: "self")
 		let walked = try dumpedPart(suite, exe: selfExe, parts: ["types"])
 		if not walkedTypes(walked) then throw sys.fail("debug info: the types of the sidecar of self cannot be walked: {firstBytes(walked, count: 400)}")
 		for t in suite.host.table.all 'targets'
@@ -1061,7 +1062,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "holdings"), steps: holdingsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "holdings.maxon"))))
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "constants"), steps: constantsSteps(try sys.readText(FilePath.joinedSpelling(root, name: constantsFile))))
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "split"), steps: splitSteps(try sys.readText(FilePath.joinedSpelling(root, name: "split.maxon"))))
-			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "params"), steps: paramsSteps())
+			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "params"), steps: paramsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "params.maxon"))))
 			try outputSessions(suite, root: root)
 			try launchSessions(suite, root: root)
 			try steppedSession(suite, root: root)
@@ -1133,17 +1134,19 @@ function walkedTypes(dump String) returns bool
 end 'walkedTypes'
 
 // DumpedWord is a record of a word of a local in a dump of the functions: its name, whether it is a String's second word, the
-// code from lo up to hi that it holds over, whether it is optimized out there, and the local's type.
+// code from lo up to hi that it holds over, whether it is optimized out there, whether it is a parameter by reference, and the
+// local's type.
 type DumpedWord
 	var name as String
 	var second as bool
 	var lo as Count
 	var hi as Count
 	var out as bool
+	var byRef as bool
 	var ty as String
 
-	static function make(consumes name String, second bool, lo Count, hi Count, out bool, consumes ty String) returns DumpedWord
-		return DumpedWord{name: name, second: second, lo: lo, hi: hi, out: out, ty: ty}
+	static function make(consumes name String, second bool, lo Count, hi Count, out bool, byRef bool, consumes ty String) returns DumpedWord
+		return DumpedWord{name: name, second: second, lo: lo, hi: hi, out: out, byRef: byRef, ty: ty}
 	end 'make'
 end 'DumpedWord'
 
@@ -1158,10 +1161,13 @@ type ParamCheck
 	var hasParams as bool
 	var words as DumpedWords
 	var unreadable as StringArray
+	// Where held: the words by reference that say at the breakpoint that nothing holds them, as a sets parameter does that its
+	// function has yet to give a value. A dump does not tell one from a mutates parameter.
+	var unset as StringArray
 	var held as bool
 
 	static function new(held bool) returns ParamCheck
-		return ParamCheck{owner: "", breakpoint: 0, hasParams: false, words: DumpedWords.create(0), unreadable: StringArray.create(0), held: held}
+		return ParamCheck{owner: "", breakpoint: 0, hasParams: false, words: DumpedWords.create(0), unreadable: StringArray.create(0), unset: StringArray.create(0), held: held}
 	end 'new'
 
 	// line takes a line of the dump: a function's, `    <name>  [0x<start>, 0x<end>)  prologue=+0x<hex>  …  params=<n>  …`, or
@@ -1171,7 +1177,7 @@ type ParamCheck
 			if text.contains(inlinedBodyMark) then return
 			let range = lineRange(text, indent: localIndent, what: "local")
 			let typeAt = pastMark(text, mark: typeSeparator, from: range.nameEnd, what: "local")
-			words.push(DumpedWord.make(text.sliceBytes(localIndent.byteLength(), endPos: range.nameEnd).clone(), second: text.contains(secondWordMark), lo: range.lo, hi: range.hi, out: text.contains(optimizedOutMark), ty: text.sliceBytes(typeAt, endPos: text.byteLength()).clone()))
+			words.push(DumpedWord.make(text.sliceBytes(localIndent.byteLength(), endPos: range.nameEnd).clone(), second: text.contains(secondWordMark), lo: range.lo, hi: range.hi, out: text.contains(optimizedOutMark), byRef: text.contains(byReferenceMark), ty: text.sliceBytes(typeAt, endPos: text.byteLength()).clone()))
 			return
 		end 'local'
 		if not text.startsWith(functionIndent) then return
@@ -1246,7 +1252,14 @@ type ParamCheck
 
 	function checkWord(mutates self, name String, second bool)
 		if self.heldAs(name, second: second, ty: Option.none) then return
-		unreadable.push("{owner} at {hexText(breakpoint)}: {name} ({"second" if second else "first"} word)")
+		let word = "{owner} at {hexText(breakpoint)}: {name} ({"second" if second else "first"} word)"
+		for w in words 'words'
+			if held and w.byRef and w.out and w.name == name and w.lo <= breakpoint and breakpoint < w.hi 'unset'
+				unset.push(word)
+				return
+			end 'unset'
+		end 'words'
+		unreadable.push(word)
 	end 'checkWord'
 end 'ParamCheck'
 
@@ -1281,10 +1294,10 @@ let lineFeed = 10 as Byte
 
 let carriageReturn = 13 as Byte
 
-// unreadableParameters are the parameter words of the functions of a dump of the functions that are not described at their
-// function's breakpoint, or, where held, not in a register or a slot there, each as `<function> at 0x<breakpoint>: <name>
+// checkedParameters is the check of the parameter words of the functions of a dump of the functions, which are to be described at
+// their function's breakpoint, or, where held, in a register or a slot there. It lists each as `<function> at 0x<breakpoint>: <name>
 // (<first|second> word)`.
-function unreadableParameters(dump String, held bool) returns StringArray
+function checkedParameters(dump String, held bool) returns ParamCheck
 	var check = ParamCheck.new(held)
 	var start = 0 as Count
 	while start < dump.byteLength() 'lines'
@@ -1298,26 +1311,45 @@ function unreadableParameters(dump String, held bool) returns StringArray
 		start = stop + 1
 	end 'lines'
 	check.flush()
-	return check.unreadable.clone()
-end 'unreadableParameters'
+	return check
+end 'checkedParameters'
 
 // describedParameters fails where a parameter word of a function of the dump of the functions of what is not described at its
-// function's breakpoint, or, where held, is not in a register or a slot there.
-function describedParameters(dump String, what String, held bool) throws sys.Failure
-	let unreadable = unreadableParameters(dump, held: held)
-	let how = "held in a register or a slot" if held else "described"
-	if unreadable.count() > 0 then throw sys.fail("debug info: {unreadable.count()} parameter words of {what} are not {how} where a breakpoint on their function stops (its prologue's end), so its locals cannot be read there; the first: {firstNamed(unreadable)}")
+// function's breakpoint.
+function describedParameters(dump String, what String) throws sys.Failure
+	let unreadable = checkedParameters(dump, held: false).unreadable.clone()
+	if unreadable.count() > 0 then throw sys.fail("debug info: {unreadable.count()} parameter words of {what} are not described where a breakpoint on their function stops (its prologue's end), so its locals cannot be read there; the first: {firstNamed(unreadable)}")
 end 'describedParameters'
+
+// paramsGiven is the function of the params program that gives its sets parameter its value and is no copy: the one parameter
+// of the program's own functions that nothing holds a value of at its function's breakpoint.
+let paramsGiven = "filled"
+
+// heldParameters fails where a parameter word of the params program, whose functions dump has, is in no register or slot at its
+// function's breakpoint, but for one by sets, which of the program's own functions is that of paramsGiven alone.
+function heldParameters(dump String, what String) throws sys.Failure
+	let check = checkedParameters(dump, held: true)
+	if check.unreadable.count() > 0 then throw sys.fail("debug info: {check.unreadable.count()} parameter words of {what} are not held in a register or a slot where a breakpoint on their function stops (its prologue's end), so its locals cannot be read there; the first: {firstNamed(check.unreadable)}")
+	var own = StringArray.create(0)
+	for word in check.unset 'own'
+		if word.startsWith("export::") then own.push(word.clone())
+	end 'own'
+	if own.count() != 1 or not own.joined(separator: ", ").startsWith("export::{paramsGiven} at ") 'others'
+		throw sys.fail("debug info: the parameter of {paramsGiven} of {what} is the one that nothing holds a value of at its function's breakpoint, and not: {firstNamed(own)}")
+	end 'others'
+end 'heldParameters'
 
 // paramsLoop is the function of the params program whose entry falls into the head of its loop.
 let paramsLoop = "runEnd"
 
 // paramsHeld holds the params program built for t to its parameters: every word of each is in a register or a slot where a
-// breakpoint on its function stops, and on arm64, whose branches the step decodes, no branch of paramsLoop goes there, so
-// that its breakpoint stops once per call; on x64 Windows a session holds it to that (paramsSteps).
+// breakpoint on its function stops, but for what the function has yet to store, and on arm64, whose branches the step decodes, no branch of paramsLoop goes there, so
+// that its breakpoint stops once per call; on a host the debugger serves a session holds it to that (paramsSteps). No parameter
+// by reference is at a constant.
 function paramsHeld(suite Suite, exe String, t String) throws sys.Failure
 	let dump = try dumpedPart(suite, exe: exe, parts: ["functions"])
-	try describedParameters(dump, what: "the params program built for {t}", held: true)
+	try heldParameters(dump, what: "the params program built for {t}")
+	try noConstantPlaces(dump, what: "the params program built for {t}")
 	if not t.startsWith("arm64-") then return
 	let layout = try dumpedPart(suite, exe: exe, parts: ["layout"])
 	let rva = textRva(layout)
@@ -1328,11 +1360,103 @@ function paramsHeld(suite Suite, exe String, t String) throws sys.Failure
 	try arm64EntryOnly(try sys.readBytes(exe), rva: rva.unwrap(), range: range, breakpoint: functionBreakpoint(line, range: range), what: "{name} of {exe}")
 end 'paramsHeld'
 
-// paramsSteps break on paramsLoop, run and go on: the session stops there once, and the program then exits.
-function paramsSteps() returns SessionSteps
+// noConstantPlaces fails where the dump of the functions of what has a parameter by reference at a constant, whose place the
+// debugger would read at that address: one passed the address of a value that is in registers names the value.
+function noConstantPlaces(dump String, what String) throws sys.Failure
+	for line in dump.lines() 'lines'
+		if line.contains(constantMark) and line.contains(byReferenceMark) then throw sys.fail("debug info: a parameter by reference of {what} is at a constant address, where the debugger reads no value of it: {line.trim()}")
+	end 'lines'
+end 'noConstantPlaces'
+
+let constantMark = ")  constant "
+
+let byReferenceMark = "(by reference)"
+
+let paramsFile = "params.maxon"
+
+// PlaceStop is a stop in a function of the params program that takes a parameter by reference: at the line that starts with
+// marker, where the steps read.
+type PlaceStop
+	var marker as String
+	var owner as String
+	var reads as SessionSteps
+
+	static function make(marker String, owner String, consumes reads SessionSteps) returns PlaceStop
+		return PlaceStop{marker: marker.clone(), owner: owner.clone(), reads: reads}
+	end 'make'
+end 'PlaceStop'
+
+typealias PlaceStops = Array with PlaceStop
+
+// placeStops are the stops, in the order the program reaches them and each as often, that read each parameter by reference of the functions
+// copied into changedInPlace before and after the stores through it: a scalar, one passed on to a copy in a copy, one that
+// two values meet in past a branch, two taken by sets, a box, an enum and a bool, a String, one whose value nothing
+// reads before its store, one that a loop carries, on two passes, a field of a box, on two calls, and the variable and the parameter of a call by sets that is no copy,
+// before the store and after it.
+function placeStops() returns PlaceStops
+	var stops = PlaceStops.create(0)
+	stops.push(PlaceStop.make("level = level", owner: "raised", reads: [countOf("level", display: "45")]))
+	stops.push(PlaceStop.make("print(\"raised", owner: "raised", reads: [countOf("level", display: "50")]))
+	stops.push(PlaceStop.make("print(\"stepped", owner: "stepped", reads: [countOf("total", display: "50")]))
+	stops.push(PlaceStop.make("pick = pick", owner: "chosen", reads: [countOf("pick", display: "50")]))
+	stops.push(PlaceStop.make("print(\"chosen", owner: "chosen", reads: [countOf("pick", display: "90")]))
+	stops.push(PlaceStop.make("print(\"parting", owner: "parted", reads: [notYet("tens"), notYet("units")]))
+	stops.push(PlaceStop.make("units = whole", owner: "parted", reads: [countOf("tens", display: "4")]))
+	stops.push(PlaceStop.make("print(\"parted", owner: "parted", reads: [countOf("tens", display: "4"), countOf("units", display: "5")]))
+	stops.push(PlaceStop.make("print(\"turning", owner: "turned", reads: [countOf("pair.first", display: "45"), countOf("pair.second", display: "5")]))
+	stops.push(PlaceStop.make("print(\"turned", owner: "turned", reads: [countOf("pair.first", display: "46"), countOf("pair.second", display: "5")]))
+	stops.push(PlaceStop.make("mood = Mood", owner: "calmed", reads: [moodOf("busy"), valueOf("loud", typeName: "bool", kind: "Primitive", display: "true")]))
+	stops.push(PlaceStop.make("print(\"calmed", owner: "calmed", reads: [moodOf("calm"), valueOf("loud", typeName: "bool", kind: "Primitive", display: "false")]))
+	stops.push(PlaceStop.make("print(\"wrapping", owner: "wrapped", reads: [textOf("label", display: quoted("n45", length: 3))]))
+	stops.push(PlaceStop.make("print(\"wrapped", owner: "wrapped", reads: [textOf("label", display: quoted("<n45>", length: 5))]))
+	stops.push(PlaceStop.make("print(\"rewriting", owner: "rewritten", reads: [notYet("late")]))
+	stops.push(PlaceStop.make("print(\"rewritten", owner: "rewritten", reads: [countOf("late", display: "5")]))
+	stops.push(PlaceStop.make("height = height", owner: "climbed", reads: [countOf("height", display: "45")]))
+	stops.push(PlaceStop.make("print(\"climbed", owner: "climbed", reads: [countOf("height", display: "48")]))
+	stops.push(PlaceStop.make("height = height", owner: "climbed", reads: [countOf("height", display: "48")]))
+	stops.push(PlaceStop.make("print(\"climbed", owner: "climbed", reads: [countOf("height", display: "51")]))
+	stops.push(PlaceStop.make("count = count", owner: "ticked", reads: [countOf("count", display: "7")]))
+	stops.push(PlaceStop.make("print(\"ticked", owner: "ticked", reads: [countOf("count", display: "8")]))
+	stops.push(PlaceStop.make("count = count", owner: "ticked", reads: [countOf("count", display: "8")]))
+	stops.push(PlaceStop.make("print(\"ticked", owner: "ticked", reads: [countOf("count", display: "9")]))
+	stops.push(PlaceStop.make("print(\"unfilled", owner: "changedInPlace", reads: [notYet("portion")]))
+	stops.push(PlaceStop.make("print(\"filling", owner: paramsGiven, reads: [optimizedOutCount("share")]))
+	stops.push(PlaceStop.make("print(\"filled", owner: paramsGiven, reads: [countOf("share", display: "15")]))
+	stops.push(PlaceStop.make("print(\"portion", owner: "changedInPlace", reads: [countOf("portion", display: "16")]))
+	return stops
+end 'placeStops'
+
+function moodOf(display String) returns SessionStep
+	return valueOf("mood", typeName: "Mood", kind: "Enum", display: display)
+end 'moodOf'
+
+// optimizedOutCount is what the session reads of a parameter of the stopped function's own that holds nothing yet.
+function optimizedOutCount(name String) returns SessionStep
+	return SessionStep.make("print {name}", event: wholeLine(["\{\"event\":\"value\",\"value\":\{\"name\":\"{name}\",\"type\":\"Count\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"optimized-out\"\}\}"]))
+end 'optimizedOutCount'
+
+// notYet is what the session reads of a parameter that nothing gave a value the program goes on to read.
+function notYet(name String) returns SessionStep
+	return SessionStep.make("print {name}", event: wholeLine(["\{\"event\":\"value\",\"value\":\{\"name\":\"{name}\",\"type\":\"\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"not-live-here\"\}\}"]))
+end 'notYet'
+
+// paramsSteps break on paramsLoop, where the session of the params program source stops once, and at each of placeStops, and
+// run to the exit.
+function paramsSteps(source String) returns SessionSteps
+	let stops = placeStops()
 	var all = SessionSteps.create(0)
-	all.push(breakIn(paramsLoop, file: "params.maxon"))
+	all.push(breakIn(paramsLoop, file: paramsFile))
+	var set = StringArray.create(0)
+	for stop in stops 'breaks'
+		if set.contains(stop.marker) then continue 'breaks'
+		set.push(stop.marker.clone())
+		all.push(breakAt(lineOf(source, marker: stop.marker), owner: stop.owner, file: paramsFile))
+	end 'breaks'
 	all.push(stopIn("run", owner: paramsLoop))
+	for stop in stops 'stops'
+		all.push(stopAt("continue", reason: "breakpoint", owner: stop.owner, line: lineOf(source, marker: stop.marker), file: paramsFile))
+		all.append(stop.reads.clone())
+	end 'stops'
 	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	return all
 end 'paramsSteps'

@@ -1,0 +1,366 @@
+// Where a promoted slot holds no value of the source: past the declaration of its variable with no value or the entry of
+// a copy that takes its address as a sets parameter (ir.DebugEntry.awaiting), and past the end of the variable's scope,
+// until a store or a call gives it one. What renaming holds for the slot does not say so: a managed slot is empty there,
+// which is a value to its drop, and one that holds the address of a frame area has it before the words are written.
+// Where it is unassigned is found only for the segments that ask, and by going back from those, so that a slot costs the
+// code between what says something of it and what asks, not the rest of the function.
+
+type Unassigned
+	// Whether the function has any on a promoted slot; the rest is unset where it has none.
+	var any as bool
+	// By slot, its number among those that are one, plus 1, or 0; and by number the slot and its first name.
+	var numberOf as Array with Count
+	var slots as Array with Count
+	var variables as Array with Count
+	// The walk of the segment walked less 1: by number, the segment plus 1 that last said something of the slot itself, and
+	// whether that left it unassigned; and those that this segment did so of, whose variables with a value are in held, for an
+	// end of their scopes. changed is whether the step has said anything.
+	var walked as Count
+	var saidIn as Array with Count
+	var saidNone as Array with bool
+	var saidHere as Array with Count
+	var held as HeldByDepth
+	var changed as bool
+	// By body of those variables, the segment plus 1 that last ended scopes of it and the shallowest depth it did so from.
+	var endedIn as Array with Count
+	var endedDepth as Array with Count
+	var endedHere as Array with Count
+	// By number, the segment plus 1 where the slot is unassigned at its start (resume).
+	var here as Array with Count
+	// What the segments say of the slots past them: by event the segment and whether the slot is unassigned; and by segment
+	// and body (table.pairKey) the shallowest depth it ends scopes from, which leaves the slots of theirs without an event so.
+	var eventNumber as Array with Count
+	var eventSeg as Array with Count
+	var eventNone as Array with bool
+	var eventsByNumber as table.Csr
+	var endings as table.IntMap with Count
+	// Where it is asked whether a slot is unassigned at the start of a segment, each its number plus 1 and the segment: first
+	// the parameters that joins take, in their order, then the segments whose code can show a namesake.
+	var askNumber as Array with Count
+	var askSeg as Array with Count
+	var askNone as Array with bool
+	var asksByNumber as table.Csr
+	var numbersBySeg as table.Csr
+	var params as Count
+	// Scratch: by body, the segment plus 1 last asked of; by segment, the number plus 1 last marked, and whether its event leaves
+	// that slot unassigned; the segments to go on from; the keys of a grouping; a place's entries; the variables an end ends.
+	var asked as Array with Count
+	var evented as Array with Count
+	var leavesNone as Array with bool
+	var entered as Array with Count
+	var reached as Array with Count
+	var work as Array with Count
+	var keys as Array with Count
+	var placed as Array with Count
+	var ended as Array with Count
+
+	static function new() returns Unassigned
+		return Unassigned{any: false, numberOf: Array.create(0), slots: Array.create(0), variables: Array.create(0), walked: 0, saidIn: Array.create(0), saidNone: Array.create(0), saidHere: Array.create(0), held: HeldByDepth.new(), changed: false, endedIn: Array.create(0), endedDepth: Array.create(0), endedHere: Array.create(0), here: Array.create(0), eventNumber: Array.create(0), eventSeg: Array.create(0), eventNone: Array.create(0), eventsByNumber: table.Csr.new(), endings: table.IntMap.new(), askNumber: Array.create(0), askSeg: Array.create(0), askNone: Array.create(0), asksByNumber: table.Csr.new(), numbersBySeg: table.Csr.new(), params: 0, asked: Array.create(0), evented: Array.create(0), leavesNone: Array.create(0), entered: Array.create(0), reached: Array.create(0), work: Array.create(0), keys: Array.create(0), placed: Array.create(0), ended: Array.create(0)}
+	end 'new'
+
+	// begin finds where the slots flagged in promotable, whose first names names holds, are unassigned in f, whose entries
+	// definitions holds by their place: at the start of each block paramBlock[k] for the slot paramSlot[k], and wherever the
+	// walk can ask it for one of namesakes.
+	function begin(mutates self, f ir.IrFunction, names ir.SlotNames, promotable Array with bool, definitions ir.Definitions, flow ir.Flow, namesakes Namesakes, paramBlock Array with Count, paramSlot Array with Count)
+		any = false
+		if not f.keepsSpans then return
+		for i in 0 upto f.debug.count() 'entries'
+			let slot = homeOf(f, i: i)
+			if not f.debugAt(i).awaiting or slot == ir.noBinding or not table.itemAt(promotable, at: slot) then continue 'entries'
+			if not any 'first'
+				any = true
+				table.resetCounts(numberOf, n: f.slots.count())
+				slots.clear()
+				variables.clear()
+			end 'first'
+			if table.itemAt(numberOf, at: slot) != 0 then continue 'entries'
+			slots.push(slot)
+			table.setItemAt(numberOf, at: slot, value: slots.count())
+			variables.push(table.itemAt(names, at: slot))
+		end 'entries'
+		if not any then return
+		var bodies = 0 as Count
+		for v in variables 'bodies'
+			bodies = max(bodies, table.successor(f.debugAt(v).body))
+		end 'bodies'
+		ir.resetFlags(saidNone, n: slots.count())
+		held.build(f, affected: variables)
+		table.resetCounts(endedDepth, n: bodies)
+		table.resetCounts(here, n: slots.count())
+		askNumber.clear()
+		askSeg.clear()
+		for k in 0 upto paramSlot.count() 'params'
+			askNumber.push(table.itemAt(numberOf, at: table.itemAt(paramSlot, at: k)))
+			askSeg.push(flow.segBaseAt(table.itemAt(paramBlock, at: k)))
+		end 'params'
+		params = askNumber.count()
+		self.startWalk()
+		self.findEvents(f, definitions: definitions, flow: flow, namesakes: namesakes)
+		self.reach(f, flow: flow)
+		self.startWalk()
+	end 'begin'
+
+	// startWalk forgets what a walk said, whose segments the next one goes through again.
+	function startWalk(mutates self)
+		walked = 0
+		table.resetCounts(saidIn, n: slots.count())
+		saidHere.clear()
+		held.reset()
+		table.resetCounts(endedIn, n: endedDepth.count())
+	end 'startWalk'
+
+	// findEvents walks each segment for what it says of the slots, and asks at its start for each slot of a namesake that it
+	// can show before it says something of it.
+	function findEvents(mutates self, f ir.IrFunction, definitions ir.Definitions, flow ir.Flow, namesakes Namesakes)
+		if namesakes.any then table.resetCounts(asked, n: namesakes.around.count())
+		eventNumber.clear()
+		eventSeg.clear()
+		eventNone.clear()
+		endings = table.IntMap.new()
+		for s in 0 upto flow.segCount() 'segs'
+			if not flow.graph.reachedAt(s) then continue 'segs'
+			self.enter(s)
+			let b = flow.segBlockAt(s)
+			let first = f.blockAt(b).first
+			for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
+				_ = self.step(f, definitions: definitions, b: b, offset: try k - first otherwise panic("opt: an instruction before its block"))
+				if namesakes.any then self.ask(f, namesakes: namesakes, span: f.spanAt(k))
+				_ = self.store(f, k: k)
+			end 'instrs'
+			if flow.segEndAt(s) == f.blockAt(b).endAt 'terminator'
+				_ = self.step(f, definitions: definitions, b: b, offset: ir.ownCount(f, b: b))
+				if namesakes.any then self.ask(f, namesakes: namesakes, span: f.blockAt(b).term.span)
+			end 'terminator'
+			for n in saidHere 'last'
+				eventNumber.push(n)
+				eventSeg.push(s)
+				eventNone.push(table.itemAt(saidNone, at: n))
+			end 'last'
+			for body in endedHere 'ended'
+				endings.insert(table.pairKey(s, value: body), value: table.itemAt(endedDepth, at: body))
+			end 'ended'
+		end 'segs'
+		eventsByNumber.buildIndexes(eventNumber, nodes: slots.count())
+	end 'findEvents'
+
+	// ask asks for the namesakes of the body of span, the code the walk is at, and of those around it, which are the ones that
+	// Namesakes.show can come to there.
+	function ask(mutates self, f ir.IrFunction, namesakes Namesakes, span ir.Word)
+		if span == ir.noSpan then return
+		var body = ir.spanSite(f.origins, s: span)
+		while table.itemAt(asked, at: body) != walked 'bodies'
+			table.setItemAt(asked, at: body, value: walked)
+			var i = table.itemAt(namesakes.firstOf, at: body)
+			while i != ir.noDefinition 'namesakes'
+				let number = table.itemAt(numberOf, at: f.debugAt(i).slot)
+				if number != 0 and self.unsaidHere(f, n: table.predecessor(number)) 'unsaid'
+					askNumber.push(number)
+					askSeg.push(table.predecessor(walked))
+				end 'unsaid'
+				i = table.itemAt(namesakes.nextOf, at: i)
+			end 'namesakes'
+			if body != ir.ownBody then body = table.itemAt(namesakes.around, at: body)
+		end 'bodies'
+	end 'ask'
+
+	// reach answers what is asked: of each slot, it goes back from the segments that ask to those that say something of it, and
+	// then on from the ones that leave it unassigned through those it came by.
+	function reach(mutates self, f ir.IrFunction, flow ir.Flow)
+		asksByNumber.buildIndexes(askNumber, nodes: table.successor(slots.count()))
+		ir.resetFlags(askNone, n: askNumber.count())
+		table.resetCounts(evented, n: flow.segCount())
+		ir.resetFlags(leavesNone, n: flow.segCount())
+		table.resetCounts(entered, n: flow.segCount())
+		table.resetCounts(reached, n: flow.segCount())
+		for n in 0 upto slots.count() 'slots'
+			let mark = table.successor(n)
+			if asksByNumber.rowLength(mark) == 0 then continue 'slots'
+			for e in eventsByNumber.rowStart(n) upto eventsByNumber.rowEnd(n) 'events'
+				let i = eventsByNumber.entryAt(e)
+				table.setItemAt(evented, at: table.itemAt(eventSeg, at: i), value: mark)
+				table.setItemAt(leavesNone, at: table.itemAt(eventSeg, at: i), value: table.itemAt(eventNone, at: i))
+			end 'events'
+			self.goBack(f, n: n, flow: flow)
+			self.goOn(f, n: n, flow: flow)
+			for e in asksByNumber.rowStart(mark) upto asksByNumber.rowEnd(mark) 'answers'
+				let i = asksByNumber.entryAt(e)
+				table.setItemAt(askNone, at: i, value: table.itemAt(reached, at: table.itemAt(askSeg, at: i)) == mark)
+			end 'answers'
+		end 'slots'
+		keys.clear()
+		work.clear()
+		for i in params upto askNumber.count() 'code'
+			if not table.itemAt(askNone, at: i) then continue 'code'
+			keys.push(table.itemAt(askSeg, at: i))
+			work.push(table.predecessor(table.itemAt(askNumber, at: i)))
+		end 'code'
+		numbersBySeg.build(keys, targets: work, nodes: flow.segCount())
+	end 'reach'
+
+	// goBack marks in entered the segments that ask of the slot n and those that lead to them and say nothing of it, and
+	// leaves in keys those that one that leaves it unassigned leads to.
+	function goBack(mutates self, f ir.IrFunction, n Count, flow ir.Flow)
+		let mark = table.successor(n)
+		work.clear()
+		keys.clear()
+		for e in asksByNumber.rowStart(mark) upto asksByNumber.rowEnd(mark) 'asks'
+			reachOnce(entered, at: table.itemAt(askSeg, at: asksByNumber.entryAt(e)), mark: mark, out: work)
+		end 'asks'
+		while work.count() > 0 'back'
+			let s = work.pop()
+			for e in flow.graph.pred.rowStart(s) upto flow.graph.pred.rowEnd(s) 'preds'
+				let from = flow.graph.pred.entryAt(e)
+				if not flow.graph.reachedAt(from) then continue 'preds'
+				if self.silent(f, n: n, s: from) 'through'
+					reachOnce(entered, at: from, mark: mark, out: work)
+				end 'through' else if self.endsUnassigned(n, s: from) 'none'
+					reachOnce(reached, at: s, mark: mark, out: keys)
+				end 'none'
+			end 'preds'
+		end 'back'
+	end 'goBack'
+
+	function goOn(mutates self, f ir.IrFunction, n Count, flow ir.Flow)
+		let mark = table.successor(n)
+		while keys.count() > 0 'on'
+			let s = keys.pop()
+			if not self.silent(f, n: n, s: s) then continue 'on'
+			for e in flow.graph.succ.rowStart(s) upto flow.graph.succ.rowEnd(s) 'succs'
+				let to = flow.graph.succ.entryAt(e)
+				if table.itemAt(entered, at: to) == mark then reachOnce(reached, at: to, mark: mark, out: keys)
+			end 'succs'
+		end 'on'
+	end 'goOn'
+
+	// silent is whether segment s says nothing of the slot n, whose events reach has marked.
+	function silent(f ir.IrFunction, n Count, s Count) returns bool
+		if table.itemAt(evented, at: s) == table.successor(n) then return false
+		let variable = table.itemAt(variables, at: n)
+		return not declaredFrom(f, variable: variable, depth: endings.getOr(table.pairKey(s, value: f.debugAt(variable).body), fallback: ir.noBinding))
+	end 'silent'
+
+	// endsUnassigned is whether segment s, which says something of the slot n, leaves it unassigned.
+	function endsUnassigned(n Count, s Count) returns bool
+		return table.itemAt(leavesNone, at: s) if table.itemAt(evented, at: s) == table.successor(n) else true
+	end 'endsUnassigned'
+
+	// enter starts the walk of segment s, whose entries and instructions step and store then take in turn.
+	function enter(mutates self, s Count)
+		for n in saidHere 'before'
+			held.hold(n, holds: false)
+		end 'before'
+		walked = table.successor(s)
+		saidHere.clear()
+		endedHere.clear()
+	end 'enter'
+
+	// resume is enter for the walk that knows what reach found.
+	function resume(mutates self, s Count)
+		self.enter(s)
+		for e in numbersBySeg.rowStart(s) upto numbersBySeg.rowEnd(s) 'unassigned'
+			table.setItemAt(here, at: numbersBySeg.entryAt(e), value: walked)
+		end 'unassigned'
+	end 'resume'
+
+	// paramHoldsNone is whether the slot of the parameter k is unassigned on some way to its block.
+	function paramHoldsNone(k Count) returns bool
+		return table.itemAt(askNone, at: k)
+	end 'paramHoldsNone'
+
+	// holdsNone is whether slot is unassigned where the walk is.
+	function holdsNone(f ir.IrFunction, slot Count) returns bool
+		let number = table.itemAt(numberOf, at: slot)
+		if number == 0 then return false
+		let n = table.predecessor(number)
+		if table.itemAt(saidIn, at: n) == walked then return table.itemAt(saidNone, at: n)
+		return not self.unsaidHere(f, n: n) or table.itemAt(here, at: n) == walked
+	end 'holdsNone'
+
+	// unsaidHere is whether the segment being walked has said nothing of the slot n so far, nor ended its variable's scope.
+	function unsaidHere(f ir.IrFunction, n Count) returns bool
+		let variable = table.itemAt(variables, at: n)
+		let body = f.debugAt(variable).body
+		if table.itemAt(saidIn, at: n) == walked then return false
+		return table.itemAt(endedIn, at: body) != walked or not declaredFrom(f, variable: variable, depth: table.itemAt(endedDepth, at: body))
+	end 'unsaidHere'
+
+	// step takes the entries before instruction offset of block b, and gives whether one says something of a slot.
+	function step(mutates self, f ir.IrFunction, definitions ir.Definitions, b Count, offset Count) returns bool
+		changed = false
+		placed.clear()
+		var i = definitions.firstAt(b, offset: offset)
+		while i != ir.noDefinition 'chain'
+			placed.push(i)
+			i = definitions.nextAt(i)
+		end 'chain'
+		// The chain is from the last to the first.
+		while placed.count() > 0 'inOrder'
+			let entry = placed.pop()
+			if f.debugAt(entry).endsScopes() 'scopes'
+				self.endScopes(f.debugAt(entry).body, depth: f.debugAt(entry).depth)
+				continue 'inOrder'
+			end 'scopes'
+			let slot = homeOf(f, i: entry)
+			if slot == ir.noBinding or table.itemAt(numberOf, at: slot) == 0 then continue 'inOrder'
+			// A value given on one edge of the block's terminator alone is not given on the others.
+			if not f.debugAt(entry).awaiting and f.debugAt(entry).edge != ir.noAnchor then continue 'inOrder'
+			self.say(slot, none: f.debugAt(entry).awaiting)
+		end 'inOrder'
+		return changed
+	end 'step'
+
+	// endScopes takes the end of the scopes of body from depth inwards, which leaves the slots of the variables they declare
+	// with no value of theirs.
+	function endScopes(mutates self, body Count, depth Count)
+		if body >= endedIn.count() then return
+		let first = table.itemAt(endedIn, at: body) != walked
+		if first 'first'
+			table.setItemAt(endedIn, at: body, value: walked)
+			endedHere.push(body)
+		end 'first'
+		if first or depth < table.itemAt(endedDepth, at: body) then table.setItemAt(endedDepth, at: body, value: depth)
+		changed = true
+		ended.clear()
+		held.takeEnded(body, depth: depth, out: ended)
+		for n in ended 'ended'
+			held.hold(n, holds: false)
+			table.setItemAt(saidNone, at: n, value: true)
+		end 'ended'
+	end 'endScopes'
+
+	// store takes the instruction k, which gives a slot it stores to a value, and gives whether that is one of these.
+	function store(mutates self, f ir.IrFunction, k Count) returns bool
+		if f.instrAt(k).op != ir.Opcode.opStoreSlot then return false
+		let slot = ir.storeSlotSlot(f.instrAt(k))
+		if table.itemAt(numberOf, at: slot) == 0 then return false
+		self.say(slot, none: false)
+		return true
+	end 'store'
+
+	function say(mutates self, slot Count, none bool)
+		let n = table.predecessor(table.itemAt(numberOf, at: slot))
+		changed = true
+		if table.itemAt(saidIn, at: n) != walked then saidHere.push(n)
+		table.setItemAt(saidIn, at: n, value: walked)
+		table.setItemAt(saidNone, at: n, value: none)
+		held.hold(n, holds: not none)
+	end 'say'
+end 'Unassigned'
+
+// declaredFrom is whether a scope of its body at depth or deeper declares variable, for ir.noBinding none.
+function declaredFrom(f ir.IrFunction, variable Count, depth Count) returns bool
+	return depth != ir.noBinding and f.debugAt(variable).depth != ir.noBinding and f.debugAt(variable).depth >= depth
+end 'declaredFrom'
+
+// reachOnce gives the place at the mark in marks, and lists it in out where it had another.
+function reachOnce(mutates marks Array with Count, at Count, mark Count, mutates out Array with Count)
+	if table.itemAt(marks, at: at) == mark then return
+	table.setItemAt(marks, at: at, value: mark)
+	out.push(at)
+end 'reachOnce'
+
+// homeOf is the slot that the binding of the entry i of f's debug list names, or ir.noBinding for one that names none.
+function homeOf(f ir.IrFunction, i Count) returns Count
+	if not f.debugAt(i).anchored() or f.debugAt(i).binding == ir.noBinding then return ir.noBinding
+	return f.debugAt(f.debugAt(i).binding).slot
+end 'homeOf'

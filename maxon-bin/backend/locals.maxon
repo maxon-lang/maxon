@@ -694,7 +694,7 @@ type LocalHarvest
 		evKey.reserve(n)
 		for i in 0 upto n 'entries'
 			let entry = f.debug.get(i)
-			if entry.kind == ir.DebugKind.debugValue then try tracked.set(entry.binding, value: true) otherwise panic("tracked: index out of range")
+			if entry.anchored() and not entry.endsScopes() then try tracked.set(entry.binding, value: true) otherwise panic("tracked: index out of range")
 			if not entry.anchored() then continue 'entries'
 			let b = table.itemAt(fn.anchorBlock, at: i)
 			if b == ir.noAnchor then continue 'entries'
@@ -2313,7 +2313,7 @@ type LocalHarvest
 			let count = u.debugLocals.count()
 			if count > first 'joins'
 				let last = table.predecessor(count)
-				if table.itemAt(u.debugLocals, at: last).kind == held.kind and table.itemAt(u.debugLocals, at: last).value == held.value and table.itemAt(u.debugLocals, at: last).inData == held.inData and table.itemAt(u.debugLocals, at: last).stop >= start 'same'
+				if table.itemAt(u.debugLocals, at: last).kind == held.kind and table.itemAt(u.debugLocals, at: last).value == held.value and table.itemAt(u.debugLocals, at: last).inData == held.inData and (not f.debugAt(binding).byRef or table.itemAt(u.debugLocals, at: last).piece == f.debugAt(binding).piece) and table.itemAt(u.debugLocals, at: last).stop >= start 'same'
 					if stop > table.itemAt(u.debugLocals, at: last).stop then (try u.debugLocals.get(last) otherwise panic("debugLocals: index out of range")).stop = stop
 					continue 'pending'
 				end 'same'
@@ -2441,12 +2441,17 @@ function localBaseOrder(f ir.IrFunction, a Count, b Count) returns Ordering
 end 'localBaseOrder'
 
 // localOrder is the order of the locals a and b of f's debug list by the body that declares each, then by name, then by
-// piece offset: a name is one local only within one body, as an inlined callee's may be the caller's too.
+// piece offset, which is the place's own where one is by reference (ir.nameHolders): a name is one local only within one
+// body, as an inlined callee's may be the caller's too.
 function localOrder(f ir.IrFunction, a Count, b Count) returns Ordering
 	let byBase = localBaseOrder(f, a: a, b: b)
 	if byBase != Ordering.equalTo then return byBase
-	return table.countOrder(f.debugAt(a).piece, b: f.debugAt(b).piece)
+	return table.countOrder(splitPieceOf(f, i: a), b: splitPieceOf(f, i: b))
 end 'localOrder'
+
+function splitPieceOf(f ir.IrFunction, i Count) returns Count
+	return ir.noPiece if f.debugAt(i).byRef else f.debugAt(i).piece
+end 'splitPieceOf'
 
 // noName is the name number of a debug entry that is not a local.
 let noName = 18446744073709551615 as Count
