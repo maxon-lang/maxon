@@ -3444,6 +3444,11 @@ end 'main'
 A required parameter after a defaulted first one is named: `function f(a Integer = 1, b Integer)` is
 called `f(b: 2)` or `f(5, b: 2)`.
 
+What a default makes ends with the statement of the call, as an argument made there does. A call that gives a place or an
+iterator out of a defaulted argument can be read in its own statement (`print("{longest().count()}\n")`), and binding, returning or
+storing what it gives is **E3927** (**E3926** in a function that `returns borrowed`). Copy the result with `.clone()`, or pass the
+argument a variable that holds the value.
+
 ### Caller-Location Defaults (`__line__`, `__file__`)
 
 `__line__` and `__file__` are legal **only** as a parameter's default value. They expand at each **call

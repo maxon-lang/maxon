@@ -1,0 +1,217 @@
+// A call that leaves an argument out makes its default in the statement, which ends it, as it ends an argument that is made
+// where it is written. Nothing that outlives the statement lies in it or borrows it: a variable, a result, an error that a
+// handler names or a caller is thrown, a field, or the coroutine of an async call. A field that a record literal leaves out is
+// as an argument.
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias Walk = ArrayIterator with Num
+
+typealias Step = function(Num) returns Num
+
+union Bad implements Error
+	plain
+	held(walk Walk)
+end 'Bad'
+
+let shared = [5, 8, 9]
+
+function numbers(n Num) returns Nums
+	return [n, 8, 9]
+end 'numbers'
+
+function walk(items Nums) returns Walk
+	return try items.createIterator() otherwise panic("no element")
+end 'walk'
+
+function first(items Nums) returns borrowed Nums
+	return items
+end 'first'
+
+function pick(tag Num, items Nums = numbers(5)) returns borrowed Nums
+	if tag == 99 then panic("tag")
+	return items
+end 'pick'
+
+function pickLiteral(items Nums = [5, 8, 9]) returns borrowed Nums
+	return items
+end 'pickLiteral'
+
+function pickText(words String = "a{numbers(5).count()}b") returns borrowed String
+	return words
+end 'pickText'
+
+function pickStep(step Step = function(n) gives n) returns borrowed Step
+	return step
+end 'pickStep'
+
+function pickWalk(tag Num, items Nums = numbers(5)) returns Walk
+	if tag == 99 then panic("tag")
+	return walk(items)
+end 'pickWalk'
+
+function pickConstantWalk(items Nums = shared) returns Walk
+	return walk(items)
+end 'pickConstantWalk'
+
+function takenWalk(consumes at Walk = walk(numbers(5))) returns Walk
+	return at
+end 'takenWalk'
+
+function check(tag Num, items Nums = numbers(5)) returns Num throws Bad
+	if tag == 1 then throw Bad.held(walk(items))
+	return tag
+end 'check'
+
+function readWalk(at Walk = walk(numbers(5))) returns Num
+	return at.current()
+end 'readWalk'
+
+function boundByLet() returns Num
+	let x = pick(1)
+	return try x.get(0) otherwise 0
+end 'boundByLet'
+
+function boundByVar(rows Nums) returns Num
+	var x = first(rows)
+	if rows.count() == 3 'c'
+		x = pick(2)
+	end 'c'
+	return try x.get(0) otherwise 0
+end 'boundByVar'
+
+function boundThroughAnotherCall() returns Num
+	let x = first(first(pick(1)))
+	return try x.get(0) otherwise 0
+end 'boundThroughAnotherCall'
+
+// writtenNested writes an argument that is itself a call that leaves one out.
+function writtenNested() returns Num
+	let x = pick(1, items: pick(2))
+	return try x.get(0) otherwise 0
+end 'writtenNested'
+
+function boundLiteral() returns Num
+	let x = pickLiteral()
+	return try x.get(0) otherwise 0
+end 'boundLiteral'
+
+function boundText() returns bool
+	let x = pickText()
+	return x == "a3b"
+end 'boundText'
+
+function boundStep() returns Num
+	let x = pickStep()
+	return x(3)
+end 'boundStep'
+
+function returned() returns borrowed Nums
+	return pick(1)
+end 'returned'
+
+function boundWalk() returns Num
+	let at = pickWalk(1)
+	return at.current()
+end 'boundWalk'
+
+function boundWalkOfAConstant() returns Num
+	let at = pickConstantWalk()
+	return at.current()
+end 'boundWalkOfAConstant'
+
+function boundWalkTaken() returns Num
+	let at = takenWalk()
+	return at.current()
+end 'boundWalkTaken'
+
+function returnedWalk() returns Walk
+	return pickWalk(1)
+end 'returnedWalk'
+
+function namedByAHandler() returns Num
+	return try check(1) otherwise (e) 'h'
+		return match e 'm'
+			plain gives 0
+			held(at) gives at.current()
+		end 'm'
+	end 'h'
+end 'namedByAHandler'
+
+function passedOn() returns Num throws Bad
+	return try check(1)
+end 'passedOn'
+
+function thrown() returns Num throws Bad
+	throw Bad.held(pickWalk(1))
+end 'thrown'
+
+type Holder
+	export var at as Walk
+
+	static function of(consumes at Walk) returns Self
+		return Self{at: at}
+	end 'of'
+end 'Holder'
+
+function givenToAField() returns Num
+	let holder = Holder.of(pickWalk(1))
+	return holder.at.current()
+end 'givenToAField'
+
+function put(mutates holder Holder, items Nums = numbers(5))
+	holder.at = walk(items)
+end 'put'
+
+function storedByTheCall(rows Nums) returns Num
+	var holder = Holder.of(walk(rows))
+	put(holder)
+	return holder.at.current()
+end 'storedByTheCall'
+
+function readByACoroutine() returns Num
+	let reading = async readWalk()
+	return await reading
+end 'readByACoroutine'
+
+type Made
+	export var n as Num
+	export var at = walk(numbers(5)) as Walk
+
+	static function make() returns Self
+		return Self{n: 3}
+	end 'make'
+
+	static function bound() returns Num
+		let whole = Self{n: 3}
+		return whole.at.current()
+	end 'bound'
+end 'Made'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 72:10
+// expect-error: E3927 at 79:7
+// expect-error: E3927 at 85:22
+// expect-error: E3927 at 91:25
+// expect-error: E3927 at 96:10
+// expect-error: E3927 at 101:10
+// expect-error: E3927 at 106:10
+// expect-error: E3926 at 111:9
+// expect-error: E3927 at 115:11
+// expect-error: E3927 at 120:11
+// expect-error: E3927 at 125:11
+// expect-error: E3927 at 130:9
+// expect-error: E3927 at 134:13
+// expect-error: E3927 at 143:13
+// expect-error: E3927 at 147:12
+// expect-error: E3927 at 159:22
+// expect-error: E3927 at 169:2
+// expect-error: E3927 at 174:16
+// expect-error: E3927 at 183:10
+// expect-error: E3927 at 187:15
+
+// unsupported-targets: wasm32-wasi

@@ -889,6 +889,11 @@ type Ownership
 	// the bindings of the function keep, each named by a local.
 	var keeping as Option with OwnBinding
 	var keeps as OwnKeeps
+	// judging is whether a default is being judged (judgedDefault), for which keepValue says whether a binding could keep a value
+	// and keeps none. heldDefaults are the locals that stand for the holds of lent tries in the defaults of omitted values, by
+	// site, as ast.Typing.keptDefaults are listed (heldDefault).
+	var judging as bool
+	var heldDefaults as ast.NodeLocalListMap
 	// destructuring is the statement that takes a tuple apart whose steps the walk is in, which a message about an element
 	// names by the name the program gives it (lentTupleCall).
 	var destructuring as Option with ast.NodeID
@@ -924,7 +929,7 @@ type Ownership
 	var mergeSteps as Count
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), guarded: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: ast.LocalIDList.create(0), movesSaid: BoolIntMap.new(), mergeSteps: 0 as Count}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), guarded: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: ast.LocalIDList.create(0), movesSaid: BoolIntMap.new(), mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess
@@ -1052,6 +1057,7 @@ function checkParamValues(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	for i in 0 upto f.params.count() 'each'
 		if f.params.get(i).defaultRef != 0 and ast.callerLocationOfDefault(ms.tree(), e: f.params.get(i).defaultRef) == ast.CallerLocation.none 'default'
 			resetOwn(o, fid: ast.noFunc)
+			_ = judgedDefault(o, p: p, ms: ms, e: f.params.get(i).defaultRef)
 			_ = argument(o, p: p, ms: ms, e: f.params.get(i).defaultRef, conv: ast.parseConvention(f.params.get(i).convention), dest: OwnDest.make(OwnDestKind.destParameter, name: f.params.get(i).name.clone()), s: OwnState.clean())
 		end 'default'
 	end 'each'
@@ -1750,6 +1756,8 @@ function checkFieldValues(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		if ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).hasDefault 'given'
 			let e = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).defaultExpr
 			let name = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).name.clone()
+			resetOwn(o, fid: ast.noFunc)
+			_ = judgedDefault(o, p: p, ms: ms, e: e)
 			checkValue(o, p: p, ms: ms, e: e, name: name)
 		end 'given'
 	end 'each'

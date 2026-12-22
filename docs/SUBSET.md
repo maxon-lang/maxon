@@ -947,7 +947,8 @@ and an index, and nothing counts references.
 
 - **What a value borrows.** A call that gives one borrows each managed place it is lent (`let` or `mutates`, the receiver
   among them), as `names.managed.createCursor()` borrows `names`, and carries what each argument that holds a borrow
-  borrows; a record literal carries what its fields borrow. `createIterator()` and `cursor()` return one as a function
+  borrows, the default of an argument it leaves out among them; a record literal carries what its fields borrow, the default
+  of one it leaves out among them. `createIterator()` and `cursor()` return one as a function
   that `returns borrowed` returns a place, with no word for it in the signature. A union case with no payload borrows
   nothing, though another case of its union holds a borrow.
 - **A value that owns storage beside what it borrows lends its own place too** (`ast.ownsLendable`): a record, a tuple or
@@ -1003,7 +1004,8 @@ and an index, and nothing counts references.
 - **A String literal is no temporary.** One with nothing interpolated, also in parentheses, is bytes of the executable's
   data, which last the whole run: a value or a view made of it, a cursor, an iterator or a slice, borrows nothing, so it
   may be bound, kept and returned as freely as an owned value. An interpolated String is made by its statement, and is one.
-  A constant that lies in the executable's data lasts the whole run too, so a value or a view made of it borrows nothing.
+  A constant that lies in the executable's data lasts the whole run too, and so does a place lent from it, such as an element,
+  so a value or a view made of either borrows nothing.
 - **What it may not do** (`E3927`): borrow a temporary, which ends with its statement; be taken over by a closure or a
   behaviour, be put in an interface value, be bound by `if try` or `match consumes`; or stand for a type parameter that
   may not borrow.
@@ -3981,7 +3983,11 @@ A parameter takes a default with `= expr` after its type (`function connect(port
 parameter that is not `mutates` or `sets`, and on a function or a method but not on an interface requirement, a union case or a
 closure (`E2015`, which names the parameter and says to remove the default and pass the place at each call; the call that leaves the argument out is not refused again for it). The default is an expression of the module that declares the function, written and resolved there without the
 parameters, and a call that leaves the argument out evaluates it, in that module, as an argument of its own (a default naming a
-constant, an enum case or a `static let` reads it there). It is typed against the parameter's type where the function is checked
+constant, an enum case or a `static let` reads it there). What the default makes lives as long as an argument written there
+would (`check.passedLenders`): its statement ends it, so what the call lends or borrows of it outlives the statement (bound, returned, kept in a
+field, borrowed by an error that a handler names, read by the coroutine of an `async` call that the statement does not await) only where a
+binding keeps it, as it keeps a value reached through the fallback of a lent try (`ast.keptDefault`), and is `E3927` or `E3926` otherwise. A default
+that lies in the executable's data lasts. The module that declares the default judges it (`ast.DefaultLends`), a field's too, which a record literal leaves out. It is typed against the parameter's type where the function is checked
 (ownership and ranges too, as the argument of a call), and the call keeps `0` in `CallInfo.ordered` for it, which lowering fills
 from `ParamSpec.defaultExpr`. What it may wait for and send is the reader's, and a default that is a function value is the
 argument the call passes (see "Services", stored code). A call may leave out any parameter that has a default; the first argument may be named when the

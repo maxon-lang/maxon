@@ -47,7 +47,9 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	l.exitsEmitted = 0 as Count
 	l.mergeConds = Array.create(0)
 	l.selfOwner = noSlot
-	declareSlots(l, p: p, ms: ms)
+	let locals = functionLocals(l, p: p, ms: ms)
+	declareSlots(l, p: p, ms: ms, ids: locals)
+	if l.b.keepsSpans then declareBindings(l, p: p, ms: ms, ids: locals)
 	l.cur = l.b.newBlock()
 end 'begin'
 
@@ -85,13 +87,18 @@ function functionLocals(l Lowerer, p ast.Project, ms ast.ModuleState) returns as
 end 'functionLocals'
 
 // slotOf is the slot of a local that is not a parameter, which the checker numbered from 0.
-function slotOf(e ast.LocalEntry) returns Count
-	return try e.slot as Count otherwise panic("lower: a parameter has no slot")
+function slotOf(l Lowerer, e ast.LocalEntry) returns Count
+	return try l.slotBase + slotIndexOf(e) otherwise panic("lower: a local past the slots of a function")
 end 'slotOf'
 
-// declareSlots makes a slot for each local that is not a parameter, at the index the checker gave it.
-function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState)
-	let ids = functionLocals(l, p: p, ms: ms)
+// slotIndexOf is the index the checker gave the slot of a local among those of its function or value.
+function slotIndexOf(e ast.LocalEntry) returns Count
+	return try e.slot as Count otherwise panic("lower: a parameter has no slot")
+end 'slotIndexOf'
+
+// declareSlots makes a slot for each of the locals ids that is not a parameter, at the index the checker gave it from the first
+// of them (Lowerer.slotBase).
+function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ids ast.LocalIDList)
 	var count = 0 as Count
 	for i in 0 upto ids.count() 'count'
 		if not localEntry(p, module: l.fnModule, id: ids.get(i)).isParam then count = table.successor(count)
@@ -104,15 +111,15 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	for i in 0 upto ids.count() 'each'
 		let loc = localEntry(p, module: l.fnModule, id: ids.get(i))
 		if not loc.isParam 'slotted'
-			if slotOf(loc) >= count or (try filled.get(slotOf(loc)) otherwise panic("filled: index out of range")) 'dense'
+			if slotIndexOf(loc) >= count or (try filled.get(slotIndexOf(loc)) otherwise panic("filled: index out of range")) 'dense'
 				panic("lower: local slots of {funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: l.fn)} are not dense")
 			end 'dense'
-			try filled.set(slotOf(loc), value: true) otherwise panic("filled: index out of range")
-			try l.b.f.slots.set(slotOf(loc), value: kindOf(l, p: p, ms: ms, t: loc.ty)) otherwise panic("IrFunction.slots: an index past the end")
+			try filled.set(slotIndexOf(loc), value: true) otherwise panic("filled: index out of range")
+			try l.b.f.slots.set(slotOf(l, e: loc), value: kindOf(l, p: p, ms: ms, t: loc.ty)) otherwise panic("IrFunction.slots: an index past the end")
 			// A local that borrows (a binding of a part, a let of a lent result) holds the lender's address as it is.
 			if not loc.projected 'owns'
 				match held(l, p: p, ms: ms, t: loc.ty) 'holding'
-					heldAddress(words) then placeLocal(l, slot: slotOf(loc), words: words)
+					heldAddress(words) then placeLocal(l, slot: slotOf(l, e: loc), words: words)
 					heldWord or
 					heldString or
 					heldBox or
@@ -123,7 +130,6 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 			end 'owns'
 		end 'slotted'
 	end 'each'
-	if l.b.keepsSpans then declareBindings(l, p: p, ms: ms, ids: ids)
 end 'declareSlots'
 
 // declareBindings names, for the debug info, each local of the function that a parameter or a slot holds, with its type as
@@ -137,7 +143,7 @@ function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		if loc.isParam 'param'
 			l.b.f.debug.push(DebugEntry.local(loc.name.clone(), ty: ty, param: loc.paramIndex, slot: noBinding, byRef: isByRef(loc), body: ownBody))
 		end 'param' else if loc.slot != ast.noSlot 'slotted'
-			l.b.f.debug.push(DebugEntry.local(loc.name.clone(), ty: ty, param: noBinding, slot: slotOf(loc), byRef: false, body: ownBody))
+			l.b.f.debug.push(DebugEntry.local(loc.name.clone(), ty: ty, param: noBinding, slot: slotOf(l, e: loc), byRef: false, body: ownBody))
 		end 'slotted'
 	end 'each'
 	slotNames(l.b.f, names: l.slotBindings)
@@ -363,8 +369,7 @@ function lowerBlockOwning(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	pushScope(l, block: true)
 	if owned != ast.noLocal 'owned'
 		let sym = localEntry(p, module: l.fnModule, id: owned)
-		declareLocal(l, slot: slotOf(sym), in: DeclaredIn.block)
-		ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
+		declareOwned(l, p: p, ms: ms, local: sym)
 	end 'owned'
 	let n = ast.liveCount(p.moduleAt(l.mi).tree, ref: ref)
 	for i in 0 upto n 'each'
@@ -372,6 +377,18 @@ function lowerBlockOwning(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	end 'each'
 	popScope(l, p: p, ms: ms)
 end 'lowerBlockOwning'
+
+// declareOwned declares local in the block that is open, which drops it when it ends.
+function declareOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, local ast.LocalEntry)
+	declareLocal(l, slot: slotOf(l, e: local), in: DeclaredIn.block)
+	ownLocal(l, p: p, ms: ms, slot: slotOf(l, e: local), t: local.ty)
+end 'declareOwned'
+
+// storeOwned stores the value v in local, which owns it until the block that is open ends.
+function storeOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, local ast.LocalEntry, v Reg)
+	emit(l, i: newStoreSlot(slotOf(l, e: local), src: v, borrow: false))
+	ownLocal(l, p: p, ms: ms, slot: slotOf(l, e: local), t: local.ty)
+end 'storeOwned'
 
 // lowerStmt lowers the statement s, and records what it emitted where the lowering records it (recordsStatement).
 function lowerStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
@@ -518,33 +535,32 @@ function lowerBinding(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'lowerBinding'
 
 function visitLetStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
-	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
-	declareLocal(l, slot: slotOf(sym), in: DeclaredIn.block)
+	let sym = entryOfNode(p, module: l.fnModule, written: l.module, node: s)
+	declareLocal(l, slot: slotOf(l, e: sym), in: DeclaredIn.block)
 	let init = ast.letStmtInit(p.moduleAt(l.mi).tree, id: s)
 	// A let that a destructuring of a lent tuple makes, or that is bound to a borrowed result or a constant of the data,
 	// borrows what it is bound to, and owns nothing.
 	if sym.projected 'lent'
-		recordSlotScope(l, slot: slotOf(sym))
-		let v = lowerBinding(l, p: p, ms: ms, slot: slotOf(sym), e: init)
+		recordSlotScope(l, slot: slotOf(l, e: sym))
+		let v = lowerBinding(l, p: p, ms: ms, slot: slotOf(l, e: sym), e: init)
 		if not readsBuiltConstant(l, p: p, ms: ms, e: init) 'borrowed'
-			emit(l, i: newStoreSlot(slotOf(sym), src: v, borrow: owning(regKind(l, v: v))))
+			emit(l, i: newStoreSlot(slotOf(l, e: sym), src: v, borrow: owning(regKind(l, v: v))))
 			return
 		end 'borrowed'
 		// The checker lends a constant whose form is a box or assumed (check.lendsConstant), and only reads the let; a box is a
 		// datum, so this is one assumed that lowering builds where it is read (ast.constantForm): a fresh value, which the let
 		// owns for its scope.
 		_ = disownTemp(l, v: v)
-		emit(l, i: newStoreSlot(slotOf(sym), src: v, borrow: false))
-		ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
+		storeOwned(l, p: p, ms: ms, local: sym, v: v)
 		return
 	end 'lent'
 	if init != 0 'init'
 		let v = lowerExpr(l, p: p, ms: ms, e: init)
-		emit(l, i: newStoreSlot(slotOf(sym), src: v, borrow: false))
+		emit(l, i: newStoreSlot(slotOf(l, e: sym), src: v, borrow: false))
 	end 'init' else 'declared'
-		defineDeclared(l, slot: slotOf(sym))
+		defineDeclared(l, slot: slotOf(l, e: sym))
 	end 'declared'
-	ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
+	ownLocal(l, p: p, ms: ms, slot: slotOf(l, e: sym), t: sym.ty)
 end 'visitLetStmt'
 
 function visitIfStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
@@ -749,11 +765,11 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		let name = nameInfoAt(p, module: l.module, node: target)
 		if name.kind == ast.NameKind.nameLocal 'local'
 			let loc = localEntry(p, module: l.fnModule, id: name.local)
-			let v = lowerBinding(l, p: p, ms: ms, slot: slotOf(loc), e: value) if loc.isView() else lowerExpr(l, p: p, ms: ms, e: value)
+			let v = lowerBinding(l, p: p, ms: ms, slot: slotOf(l, e: loc), e: value) if loc.isView() else lowerExpr(l, p: p, ms: ms, e: value)
 			if assignParallelElement(l, p: p, ms: ms, local: name.local, v: v, loc: loc) then return
 			// A var bound to a borrowed result owns nothing: it is given another, which it borrows as its binding did.
 			if loc.isView() 'view'
-				emit(l, i: newStoreSlot(slotOf(loc), src: v, borrow: owning(regKind(l, v: v))))
+				emit(l, i: newStoreSlot(slotOf(l, e: loc), src: v, borrow: owning(regKind(l, v: v))))
 				return
 			end 'view'
 			if isByRef(loc) and isVectorKind(regKind(l, v: v)) 'vector'
@@ -773,9 +789,9 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 			end 'byRef' else 'slot'
 				if owning(kindOf(l, p: p, ms: ms, t: loc.ty)) 'managed'
 					let ty = dropType(l, p: p, ms: ms, t: loc.ty)
-					emitDropSlot(l, slot: slotOf(loc), ty: ty)
+					emitDropSlot(l, slot: slotOf(l, e: loc), ty: ty)
 				end 'managed'
-				emit(l, i: newStoreSlot(slotOf(loc), src: v, borrow: false))
+				emit(l, i: newStoreSlot(slotOf(l, e: loc), src: v, borrow: false))
 			end 'slot'
 			return
 		end 'local'
@@ -840,9 +856,9 @@ function lowerFor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 		visitIndexedFor(l, p: p, ms: ms, s: s, view: walked == ast.TypeKind.builtinView)
 		return
 	end 'forEach'
-	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
-	declareLocal(l, slot: slotOf(sym), in: DeclaredIn.own)
-	let slot = slotOf(sym)
+	let sym = entryOfNode(p, module: l.fnModule, written: l.module, node: s)
+	declareLocal(l, slot: slotOf(l, e: sym), in: DeclaredIn.own)
+	let slot = slotOf(l, e: sym)
 	// A range of characters counts through the scalar values of its bounds, and its variable is the character of each.
 	let characters = ast.forStmtIsCharacterRange(p.moduleAt(l.mi).tree, id: s)
 	var counter = slot
@@ -941,7 +957,7 @@ function countedRange(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let from = rangeBound(l, p: p, ms: ms, e: fromNode, characters: characters)
 	let to = rangeBound(l, p: p, ms: ms, e: toNode, characters: characters)
 	var counted = CountedRange.make(from, to: to, inclusive: ast.forStmtInclusive(p.moduleAt(l.mi).tree, id: s))
-	let variable = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s)).ty
+	let variable = entryOfNode(p, module: l.fnModule, written: l.module, node: s).ty
 	if not ast.isIntegerSelf(ms.types, reads: p.types, t: variable) then return counted
 	let instance = applyType(l, p: p, ms: ms, t: variable)
 	let own = ast.rangeOf(ast.typeEntry(ms.types, reads: p.types, t: instance), targetReads: l.instances.reads)
@@ -991,8 +1007,8 @@ function visitIndexedFor(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let site = siteOf(l, p: p, node: s)
 	let walked = exprType(p, module: l.module, node: source)
 	let box = viewArray(l, p: p, ms: ms, site: site, t: walked) if view else arrayOf(l, p: p, ms: ms, site: site, t: walked)
-	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
-	declareLocal(l, slot: slotOf(sym), in: DeclaredIn.own)
+	let sym = entryOfNode(p, module: l.fnModule, written: l.module, node: s)
+	declareLocal(l, slot: slotOf(l, e: sym), in: DeclaredIn.own)
 	let read = lowerRead(l, p: p, ms: ms, e: source)
 	let held = heldView(l, view: read) if view else heldArray(l, arr: read)
 	let index = l.b.f.newSlot(IrKind.kindScalar)
@@ -1017,14 +1033,14 @@ function visitIndexedFor(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		elem = arrayLoadProven(l, p: p, ms: ms, box: box, arr: walking, index: i)
 	end 'lend'
 	let lent = owning(regKind(l, v: elem)) and not drains
-	emit(l, i: newStoreSlot(slotOf(sym), src: elem, borrow: lent))
+	emit(l, i: newStoreSlot(slotOf(l, e: sym), src: elem, borrow: lent))
 	giveEnumeratedIndex(l, p: p, s: s, index: index)
 	pushJumps(l, node: s, brk: exit, cont: cont)
 	if drains 'pass'
 		// Each pass owns its element, which its scope drops unless the body moved it on.
 		pushScope(l, block: true)
 		let element = applyType(l, p: p, ms: ms, t: arrayElem(p, ms: ms, box: box))
-		ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: element)
+		ownLocal(l, p: p, ms: ms, slot: slotOf(l, e: sym), t: element)
 	end 'pass'
 	// `for mutates` lends the variable its element to change as a parallel loop's iteration is lent it: an assignment to it
 	// stores into the element, and a call that takes it by address is given the element's place (assignParallelElement,
@@ -1053,7 +1069,7 @@ function giveEnumeratedIndex(mutates l Lowerer, p ast.Project, s ast.NodeID, ind
 	let indexLocal = indexLocalOf(p, module: l.module, node: s)
 	if indexLocal == ast.noLocal then return
 	let position = load(l, slot: index)
-	emit(l, i: newStoreSlot(slotOf(localEntry(p, module: l.fnModule, id: indexLocal)), src: position, borrow: false))
+	emit(l, i: newStoreSlot(slotOf(l, e: localEntry(p, module: l.fnModule, id: indexLocal)), src: position, borrow: false))
 end 'giveEnumeratedIndex'
 
 function lendElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, held Count, index Count, slot Count)
@@ -1076,7 +1092,7 @@ function assignParallelElement(mutates l Lowerer, p ast.Project, mutates ms ast.
 			let arr = load(l, slot: held)
 			let at = load(l, slot: index)
 			arrayWrite(l, p: p, ms: ms, box: box, arr: arr, index: at, v: stored, checked: false)
-			lendElement(l, p: p, ms: ms, box: box, held: held, index: index, slot: slotOf(loc))
+			lendElement(l, p: p, ms: ms, box: box, held: held, index: index, slot: slotOf(l, e: loc))
 			return true
 		end 'loop'
 	end 'loops'
@@ -1089,8 +1105,8 @@ end 'assignParallelElement'
 // before the loop, a cluster ends at the next byte; elsewhere the runtime finds where it ends, as count() does.
 function visitForClusters(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
 	let source = ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)
-	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
-	declareLocal(l, slot: slotOf(sym), in: DeclaredIn.own)
+	let sym = entryOfNode(p, module: l.fnModule, written: l.module, node: s)
+	declareLocal(l, slot: slotOf(l, e: sym), in: DeclaredIn.own)
 	let held = l.b.f.newSlot(IrKind.kindString)
 	let position = l.b.f.newSlot(IrKind.kindScalar)
 	let after = l.b.f.newSlot(IrKind.kindScalar)
@@ -1131,7 +1147,7 @@ function visitForClusters(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let first = load(l, slot: position)
 	let last = load(l, slot: after)
 	let cluster = stringView(l, text: lending, from: first, until: last, checked: false)
-	emit(l, i: newStoreSlot(slotOf(sym), src: cluster, borrow: true))
+	emit(l, i: newStoreSlot(slotOf(l, e: sym), src: cluster, borrow: true))
 	pushJumps(l, node: s, brk: exit, cont: cont)
 	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: false)
 	countPass(l, p: p, s: s)
@@ -1146,13 +1162,13 @@ end 'visitForClusters'
 function startCount(mutates l Lowerer, p ast.Project, s ast.NodeID)
 	let index = indexLocalOf(p, module: l.module, node: s)
 	if index == ast.noLocal then return
-	zeroSlot(l, slot: slotOf(localEntry(p, module: l.fnModule, id: index)))
+	zeroSlot(l, slot: slotOf(l, e: localEntry(p, module: l.fnModule, id: index)))
 end 'startCount'
 
 function countPass(mutates l Lowerer, p ast.Project, s ast.NodeID)
 	let index = indexLocalOf(p, module: l.module, node: s)
 	if index == ast.noLocal then return
-	stepSlot(l, slot: slotOf(localEntry(p, module: l.fnModule, id: index)))
+	stepSlot(l, slot: slotOf(l, e: localEntry(p, module: l.fnModule, id: index)))
 end 'countPass'
 
 // visitForCursor lowers a for over a type with the iteration protocol. The cursor is made once, by the collection's
@@ -1162,8 +1178,8 @@ end 'countPass'
 function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
 	let info = iterationInfoAt(p, module: l.module, node: s)
 	let source = ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)
-	let sym = localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s))
-	declareLocal(l, slot: slotOf(sym), in: DeclaredIn.own)
+	let sym = entryOfNode(p, module: l.fnModule, written: l.module, node: s)
+	declareLocal(l, slot: slotOf(l, e: sym), in: DeclaredIn.own)
 	var words = 0 as Count
 	if info.hasFactory 'factory'
 		words = match held(l, p: p, ms: ms, t: info.cursorTy) 'holding'
@@ -1211,8 +1227,11 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let elem = protocolCall(l, p: p, ms: ms, s: s, info: info.current, recv: reading, text: noReg, dst: slotValue, resultTy: sym.ty, exit: exit)
 	// An element that current() lends stays the cursor's, which outlives the pass.
 	let lent = info.current.result == ast.ResultConv.resultBorrowed
-	emit(l, i: newStoreSlot(slotOf(sym), src: elem, borrow: lent))
-	if not lent then ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
+	if lent 'lent'
+		emit(l, i: newStoreSlot(slotOf(l, e: sym), src: elem, borrow: true))
+	end 'lent' else 'given'
+		storeOwned(l, p: p, ms: ms, local: sym, v: elem)
+	end 'given'
 	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: true)
 	countPass(l, p: p, s: s)
 	let moving = load(l, slot: cursor)

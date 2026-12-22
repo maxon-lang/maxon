@@ -148,6 +148,16 @@ release's version as its heading when the release is cut.
   (`walkOf(makeItems()) if c else w`), which is `E3927`, and so is the fallback of a `try` that lends a place
   (`try box.at(0) otherwise Held.full(walkOf(makeItems()))`). 0.6.0 compiled these programs and read freed memory.
   Fix: change the value after the loop, or walk a copy of it; bind what the branch borrows to a local before the branch.
+- What the default of an argument makes ends with the statement of the call that leaves the argument out, as an argument
+  made there does, and what the default of a field makes with the statement of the record literal. So a place or an iterator
+  that the call gives out of the default is `E3927` where it is bound, returned, stored or borrowed by an error that a
+  handler names (`let x = pick()` of `function pick(items Nums = numbers()) returns borrowed Nums`), and `E3926` where a
+  function that returns a borrowed place returns it; so is a literal whose field has a default that borrows what it makes
+  (`at = walkOf(numbers())`). 0.6.0 compiled these programs and read freed memory. A default that lies in the data of the
+  program, and what a fallback of a `try` keeps, are lent as before.
+  Fix: copy what the call gives (`pick().clone()`); or bind the value to a variable and pass it
+  (`let items = numbers()`, then `pick(items)`); give the field no default, and take what it borrows as a parameter of the
+  factory.
 - Every `HttpHandler` must decide whether to accept a request before the server reads its body.
   Fix: Add `function admit(head RequestHead) returns HttpAdmission` to each handler and return `HttpAdmission.accepted` to keep its existing behavior.
 - A send fails with a new case, `SendError.cancelled`, where its sender is a cancelled coroutine that backpressure would

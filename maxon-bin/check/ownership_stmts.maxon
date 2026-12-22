@@ -210,10 +210,14 @@ function refuseTemporaryLender(mutates o Ownership, p ast.Project, mutates ms as
 	let outer = exchange(o.keeping, value: Option.some(OwnBinding.make(binding.holder, at: binding.at)))
 	let found = temporaryIn(o, p: p, ms: ms, e: e, fallback: false)
 	o.keeping = outer
-	match found 'temporary'
-		some(temporary) then failCopyAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: temporary), code: diag.errBorrowEscapes, lead: "'{name}' is bound to what '{projectionName(o, p: p, ms: ms, call: call)}' lends from this value, which ends with the statement, so '{name}' would outlive it", e: e, t: t, ifCopyable: "copy what '{name}' is bound to with '.clone()'", fallback: "bind the value to a variable first")
-		none then return
-	end 'temporary'
+	if not found.isSome() then return
+	let outlives = "which ends with the statement, so '{name}' would outlive it"
+	let lender = projectionName(o, p: p, ms: ms, call: call)
+	let copies = "copy what '{name}' is bound to with '.clone()'"
+	match found.unwrap() 'lender'
+		written(value) then failCopyAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errBorrowEscapes, lead: "'{name}' is bound to what '{lender}' lends from this value, {outlives}", e: e, t: t, ifCopyable: copies, fallback: "bind the value to a variable first")
+		omitted(at, place) then failCopyAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: at), code: diag.errBorrowEscapes, lead: "'{name}' is bound to what '{lender}' lends from the default of '{paramNameAt(o, site: at, place: place)}', {outlives}", e: e, t: t, ifCopyable: copies, fallback: "pass '{paramNameAt(o, site: at, place: place)}' a variable that holds the value")
+	end 'lender'
 end 'refuseTemporaryLender'
 
 // viewAssignOwn checks an assignment st to a var bound to a borrowed result (check.bindsLent), such as a view of a String's
@@ -300,7 +304,7 @@ end 'madeWithin'
 // (check.holdFallback) or a value a binding keeps (keepValue).
 function standsForMade(o Ownership, local ast.LocalID) returns bool
 	let made = o.c.typing.localAt(local as Count).definedAt
-	return isHeldBy(ast.fallbackHold(o.c.typing, e: made), local: local) or isHeldBy(ast.keptValue(o.c.typing, e: made), local: local)
+	return isHeldBy(ast.fallbackHold(o.c.typing, e: made), local: local) or isHeldBy(ast.keptValue(o.c.typing, e: made), local: local) or standsForDefault(o, local: local, site: made)
 end 'standsForMade'
 
 function isHeldBy(holding Option with ast.LocalID, local ast.LocalID) returns bool
@@ -316,27 +320,33 @@ end 'isHeldBy'
 // the program writes the value, stands for it from here on (placeBases), which the binding holds as it holds a place. A
 // value lowering does not hold as a temporary of its own (a box, a handle, a raw read, no managed value) is not kept.
 function keepValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID) returns bool
-	var binding as OwnBinding
-	match o.keeping 'binding'
-		some(b) then binding = OwnBinding.make(b.holder, at: b.at)
-		none then return false
-	end 'binding'
+	if not o.keeping.isSome() then return false
 	let made = lentBase(o, ms: ms, e: value)
 	let ty = ownType(o, node: made)
 	if not ast.isManagedType(ms.types, reads: p.types, t: ty) or ast.boxedTo(o.c.typing, node: made) != ast.noType then return false
 	if o.c.typing.ownerHandles.has(made as Count) or o.c.typing.rawReads.has(made as Count) then return false
+	if o.judging then return true
 	var kept as ast.LocalID
 	match ast.keptValue(o.c.typing, e: made) 'known'
 		some(local) then kept = local
 		none then kept = o.c.typing.allocLocal(ast.LocalEntry.make(writtenText(ms.tree(), e: made), ty: ty, isVar: false, isParam: false, conv: ast.Convention.convLet, definedAt: made))
 	end 'known'
 	o.c.typing.keptValues.insert(made as Count, value: kept)
-	for k in o.keeps 'each'
-		if k.kept == kept then return true
-	end 'each'
-	o.keeps.push(OwnKept.make(kept, holder: binding.holder, at: binding.at))
+	keepFor(o, kept: kept)
 	return true
 end 'keepValue'
+
+// keepFor makes the binding being walked (Ownership.keeping) the one that keeps the value the local kept stands for.
+function keepFor(mutates o Ownership, kept ast.LocalID)
+	let binding = match o.keeping 'binding'
+		some(b) gives OwnBinding.make(b.holder, at: b.at)
+		none panic("ownership: a value kept for no binding")
+	end 'binding'
+	for k in o.keeps 'each'
+		if k.kept == kept then return
+	end 'each'
+	o.keeps.push(OwnKept.make(kept, holder: binding.holder, at: binding.at))
+end 'keepFor'
 
 // withHolds is s with what the var holder holds beyond its binding (OwnState.holds) made held alone.
 function withHolds(consumes s OwnState, holder ast.LocalID, held ast.LocalIDList) returns OwnState
@@ -406,9 +416,9 @@ end 'heldByBinding'
 // in outlives the statement: a place, a constant of the data, a literal of the executable, a fallback the local of its try holds or a
 // value a binding keeps. fallback says whether e is reached through the fallback of a lent try, where the walk for a
 // binding (Ownership.keeping) keeps what the statement makes (keepValue) rather than finding it.
-function temporaryIn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool) returns Option with ast.NodeID
+function temporaryIn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool) returns Option with Lender
 	for base in placeBases(o, p: p, ms: ms, e: e) 'bases'
-		var found as Option with ast.NodeID
+		var found as Option with Lender
 		match base 'base'
 			lent(_, call, through) then found = temporaryLender(o, p: p, ms: ms, call: call, fallback: fallback or through)
 			own(value, through) then found = temporaryValue(o, p: p, ms: ms, e: value, fallback: fallback or through)
@@ -421,26 +431,32 @@ end 'temporaryIn'
 
 // temporaryLender is temporaryIn of the arguments that a call of a function returning a borrowed place lends it from. A
 // view that stands for what it borrows (standsForBorrows) is a temporary only where what it borrows cannot be followed.
-function temporaryLender(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, fallback bool) returns Option with ast.NodeID
-	let from = lenders(o, p: p, ms: ms, call: call)
-	for i in 0 upto from.count() 'each'
-		if standsForBorrows(o, p: p, ms: ms, call: call, lender: from.get(i)) 'view'
-			if valueBorrows(o, p: p, ms: ms, e: from.get(i), fallback: fallback).untracked then return Option.some(from.get(i))
-			continue 'each'
-		end 'view'
-		let found = temporaryIn(o, p: p, ms: ms, e: from.get(i), fallback: fallback)
+function temporaryLender(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, fallback bool) returns Option with Lender
+	for lender in lenders(o, p: p, ms: ms, call: call) 'each'
+		let view = standsForBorrows(o, p: p, ms: ms, call: call, lender: lender)
+		let found = match lender 'lender'
+			written(value) gives temporaryArgument(o, p: p, ms: ms, e: value, view: view, fallback: fallback)
+			omitted(at, place) gives temporaryDefault(o, p: p, ms: ms, site: at, place: place, view: view, fallback: fallback)
+		end 'lender'
 		if found.isSome() then return found
 	end 'each'
 	return Option.none
 end 'temporaryLender'
 
+// temporaryArgument is temporaryLender of the argument e, which view says stands for what it borrows.
+function temporaryArgument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, view bool, fallback bool) returns Option with Lender
+	if not view then return temporaryIn(o, p: p, ms: ms, e: e, fallback: fallback)
+	if valueBorrows(o, p: p, ms: ms, e: e, fallback: fallback).untracked then return Option.some(Lender.written(e))
+	return Option.none
+end 'temporaryArgument'
+
 // temporaryValue is e where it is a value made in the statement, which no call lends and the statement drops: one that a
 // binding keeps (keepValue), reached through a fallback (fallback) or a constant built where it is read, is not.
-function temporaryValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool) returns Option with ast.NodeID
+function temporaryValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool) returns Option with Lender
 	if outlivesStatement(o, p: p, ms: ms, e: e) then return Option.none
 	let made = lentBase(o, ms: ms, e: e)
 	if (fallback or builtAtRead(o.c, p: p, ms: ms, e: made, t: ownType(o, node: made))) and keepValue(o, p: p, ms: ms, value: e) then return Option.none
-	return Option.some(e)
+	return Option.some(Lender.written(e))
 end 'temporaryValue'
 
 // outlivesStatement is whether the value of e lives past the statement that reads it: a place, a name of a global or of a
@@ -1005,7 +1021,7 @@ function requireLentByParameters(mutates o Ownership, p ast.Project, mutates ms 
 		match base 'base'
 			lent(value, call, _) then requireLenderLent(o, p: p, ms: ms, e: value, call: call, fnName: fnName, changing: changing)
 			own(value, _) then requireValueLent(o, p: p, ms: ms, e: value, fnName: fnName, changing: changing)
-			held(value, _) then failMadeHere(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: value), fnName: fnName)
+			held(value, _) then failMadeHere(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: value), fnName: fnName, what: madeValue)
 		end 'base'
 	end 'bases'
 end 'requireLentByParameters'
@@ -1018,36 +1034,48 @@ function requireLenderLent(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 		failLentReadOnly(o, p: p, ms: ms, call: call, site: site, fnName: fnName)
 		return
 	end 'readOnly'
-	let from = lenders(o, p: p, ms: ms, call: call)
-	for i in 0 upto from.count() 'each'
-		if standsForBorrows(o, p: p, ms: ms, call: call, lender: from.get(i)) 'view'
-			requireBorrowsLent(o, p: p, ms: ms, e: from.get(i), site: site, fnName: fnName, changing: changing)
-		end 'view' else 'lender'
-			requireLentByParameters(o, p: p, ms: ms, e: from.get(i))
+	for lender in lenders(o, p: p, ms: ms, call: call) 'each'
+		let view = standsForBorrows(o, p: p, ms: ms, call: call, lender: lender)
+		match lender 'lender'
+			written(value) then requireArgumentLent(o, p: p, ms: ms, e: value, view: view, site: site, fnName: fnName, changing: changing)
+			omitted(at, place) then requireDefaultLasts(o, p: p, ms: ms, site: at, place: place, view: view, fnName: fnName)
 		end 'lender'
 	end 'each'
 end 'requireLenderLent'
+
+// requireArgumentLent is requireLenderLent of the argument e, which view says stands for what it borrows.
+function requireArgumentLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, view bool, site diag.U32, fnName String, changing bool)
+	if view 'view'
+		requireBorrowsLent(o, p: p, ms: ms, e: e, site: site, fnName: fnName, changing: changing)
+	end 'view' else 'place'
+		requireLentByParameters(o, p: p, ms: ms, e: e)
+	end 'place'
+end 'requireArgumentLent'
 
 // requireValueLent is requireLentByParameters for e, which no call lends: a place the caller lent, or a String literal.
 function requireValueLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fnName String, changing bool)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	let path = pathOf(o, p: p, ms: ms, e: e)
 	if not path.isPlace() 'fresh'
-		if not isStaticString(ms, e: e) then failMadeHere(o, p: p, site: site, fnName: fnName)
+		if not isStaticString(ms, e: e) then failMadeHere(o, p: p, site: site, fnName: fnName, what: madeValue)
 		return
 	end 'fresh'
 	requirePlaceLent(o, p: p, ms: ms, e: e, path: path, site: site, fnName: fnName, changing: changing)
 end 'requireValueLent'
 
-function failMadeHere(mutates o Ownership, p ast.Project, site diag.U32, fnName String)
-	fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' returns a borrowed place, and this is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value")
+// madeValue is how failMadeHere names the value at its site.
+let madeValue = "this"
+
+// failMadeHere refuses the return of a place in what, a value that the call of fnName makes.
+function failMadeHere(mutates o Ownership, p ast.Project, site diag.U32, fnName String, what String)
+	fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' returns a borrowed place, and {what} is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value")
 end 'failMadeHere'
 
 // requireBorrowsLent is requireLentByParameters for e, a view that a place returned is lent from, which stands for what it
 // borrows (standsForBorrows): each place it borrows is under the law of a place returned.
 function requireBorrowsLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, fnName String, changing bool)
 	if valueBorrows(o, p: p, ms: ms, e: e, fallback: false).untracked 'untracked'
-		failMadeHere(o, p: p, site: site, fnName: fnName)
+		failMadeHere(o, p: p, site: site, fnName: fnName, what: madeValue)
 		return
 	end 'untracked'
 	var borrowed = AccessPaths.create(0)

@@ -7,7 +7,11 @@ end 'constantExpr'
 function exprIn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ExprRef) returns Reg
 	let saved = l.module
 	enterExpr(l, p: p, e: e)
+	let locals = enterValue(l, p: p, ms: ms, e: e)
+	if e.kept then pushScope(l, block: false)
 	let v = lowerExpr(l, p: p, ms: ms, e: e.node)
+	if e.kept then keepMade(l, p: p, ms: ms, e: e.node)
+	leaveValue(l, outer: locals)
 	setModule(l, m: saved)
 	return v
 end 'exprIn'
@@ -340,19 +344,22 @@ function visitStructLitExpr(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 		return arrayNew(l, p: p, ms: ms, box: box)
 	end 'emptyArray'
 	if p.typingAt(l.mi).castLiterals.has(e as Count) then return castLiteral(l, p: p, ms: ms, e: e, elements: lit.ordered, ty: ty)
-	return record(l, p: p, ms: ms, t: ty, tag: noTag, values: literalValues(p, ms: ms, lit: lit, module: l.module))
+	return record(l, p: p, ms: ms, t: ty, tag: noTag, values: literalValues(p, ms: ms, e: e, module: l.module))
 end 'visitStructLitExpr'
 
-// literalValues is the value of each field of the struct literal lit, written in module: the expression it gives, or the
+// literalValues is the value of each field of the struct literal e, written in module: the expression it gives, or the
 // field's default.
-function literalValues(p ast.Project, ms ast.ModuleState, lit ast.StructLitInfo, module diag.ModuleID) returns ExprRefList
+function literalValues(p ast.Project, ms ast.ModuleState, e ast.NodeID, module diag.ModuleID) returns ExprRefList
+	let typing = p.typingAt(ast.modIndex(module))
+	let lit = structLitInfoAt(p, module: module, node: e)
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: lit.ty).effectiveOrigin()
 	var values = ExprRefList.create(0)
 	for i in 0 upto lit.ordered.count() 'each'
 		if lit.ordered.get(i) != 0 'given'
 			values.push(ExprRef.make(module, node: lit.ordered.get(i)))
 		end 'given' else 'default'
-			values.push(ExprRef.make(ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module, node: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr))
+			let kept = ast.keptDefault(typing, site: e, place: i).isSome()
+			values.push(ExprRef.ofDefault(ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module, node: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr, kept: kept))
 		end 'default'
 	end 'each'
 	return values
@@ -692,7 +699,7 @@ end 'visitNameExpr'
 // localRead is the value of the local id that the expression e reads.
 function localRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, id ast.LocalID, e ast.NodeID) returns Reg
 	let loc = localEntry(p, module: l.fnModule, id: id)
-	if not loc.isParam then return ownedRead(l, p: p, ms: ms, slot: slotOf(loc), e: e)
+	if not loc.isParam then return ownedRead(l, p: p, ms: ms, slot: slotOf(l, e: loc), e: e)
 	if loc.isLazy then return lazyRead(l, p: p, ms: ms, loc: loc)
 	if loc.isCapture and not isByRef(loc) then return captureRead(l, p: p, ms: ms, loc: loc)
 	if not isByRef(loc) 'byValue'
@@ -813,11 +820,11 @@ function address(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 		if name.kind == ast.NameKind.nameLocal 'local'
 			let loc = localEntry(p, module: l.fnModule, id: name.local)
 			if isByRef(loc) then return refAddress(l, p: p, ms: ms, loc: loc)
-			let element = parallelElementPlace(l, p: p, ms: ms, local: name.local, slot: slotOf(loc))
+			let element = parallelElementPlace(l, p: p, ms: ms, local: name.local, slot: slotOf(l, e: loc))
 			if element != noReg then return element
-			placeSlot(l, slot: slotOf(loc))
+			placeSlot(l, slot: slotOf(l, e: loc))
 			let d = newReg(l, kind: IrKind.kindScalar)
-			emit(l, i: newSlotAddr(d, slot: slotOf(loc)))
+			emit(l, i: newSlotAddr(d, slot: slotOf(l, e: loc)))
 			return d
 		end 'local'
 		if name.kind == ast.NameKind.nameSelfField 'field'
@@ -1224,7 +1231,9 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let args = ast.substituteTypes(ms.types, reads: p.types, ts: info.typeArgs, params: l.bindParams, args: l.bindArgs)
 	let savedParams = exchange(l.bindParams, value: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).generics))
 	let savedArgs = exchange(l.bindArgs, value: args)
-	enterExpr(l, p: p, e: ExprRef.make(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module, node: spec.defaultExpr))
+	let written = ExprRef.make(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module, node: spec.defaultExpr)
+	enterExpr(l, p: p, e: written)
+	let locals = enterValue(l, p: p, ms: ms, e: written)
 	var v = match spec.callerLocation 'location'
 		none gives lowerConverted(l, p: p, ms: ms, e: spec.defaultExpr, target: spec.ty)
 		line gives callerLineReg(l, p: p, module: callerIndex, node: node)
@@ -1236,11 +1245,48 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		v = takenDefault(l, p: p, ms: ms, v: v, e: spec.defaultExpr, t: spec.ty)
 	end 'owned'
 	if spec.conv == ast.Convention.convConsumes then v = boxed(l, p: p, ms: ms, v: v, t: spec.ty)
+	leaveValue(l, outer: locals)
 	setModule(l, m: saved)
 	l.bindParams = savedParams
 	l.bindArgs = savedArgs
 	return v
 end 'lowerDefault'
+
+// omittedArgument lowers the default of the parameter at index of the call c, which leaves the argument out. Where a binding
+// keeps it (ast.keptDefault), so is all that making it makes, since the value may lie in any of that.
+function omittedArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns Reg
+	let kept = ast.keptDefault(p.typingAt(l.mi), site: c.node, place: index).isSome()
+	if kept then pushScope(l, block: false)
+	let v = lowerDefault(l, p: p, ms: ms, node: c.node, info: c.info, spec: c.info.paramSpecAt(index))
+	if kept then keepMade(l, p: p, ms: ms, e: c.node)
+	return v
+end 'omittedArgument'
+
+// keepMade ends the scope a default was lowered in, and gives what making it made to the binding that keeps the default.
+function keepMade(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
+	var scope = try l.scopes.pop() otherwise panic("lower: a default with no scope")
+	for d in scope.drops 'made'
+		if d.lazy 'read'
+			l.scopeAt(table.predecessor(l.scopes.count())).drops.push(d.clone())
+			continue 'made'
+		end 'read'
+		if d.inSlot 'perhaps'
+			keepSlot(l, e: e, fresh: d.slot, ty: d.ty)
+			continue 'made'
+		end 'perhaps'
+		keepValue(l, p: p, ms: ms, e: e, v: d.reg, t: d.ty)
+	end 'made'
+end 'keepMade'
+
+// keepSlot is keepValue of what the slot fresh holds, which is nothing on a run that made no value there.
+function keepSlot(mutates l Lowerer, e ast.NodeID, fresh Count, ty ast.TypeID)
+	if not l.keepScope.isSome() then panic("lower: the value at node {e}, which a binding keeps, is made outside the binding")
+	let scope = l.keepScope.clone().unwrap()
+	let kept = l.b.f.newSlot(slotKind(l, slot: fresh))
+	l.scopeAt(scope).drops.push(PendingDrop.ofSlot(kept, ty: ty))
+	l.scopeAt(scope).drops.push(PendingDrop.ofSlot(fresh, ty: ty))
+	l.keptSites.push(KeptSite.make(kept, fresh: fresh, ty: ty))
+end 'keepSlot'
 
 // takenDefault is the value v of the default e, of the type t, given to an owner: a temporary of the statement is taken off
 // its drops, a string that lives in the executable is never dropped, and any other value, which a constant or the data
@@ -1283,7 +1329,7 @@ function pushOrderedArgs(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 			continue 'each'
 		end 'lazy'
 		if c.ordered.get(i) == 0 'defaulted'
-			let dv = lowerDefault(l, p: p, ms: ms, node: c.node, info: c.info, spec: c.info.paramSpecAt(i))
+			let dv = omittedArgument(l, p: p, ms: ms, c: c, index: i)
 			pushArg(l, v: dv)
 			continue 'each'
 		end 'defaulted'
@@ -1487,9 +1533,8 @@ end 'placesLiteral'
 
 // writeLiteral writes the literal e, one that placesLiteral holds of, to the words at area.
 function writeLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, area Reg)
-	let lit = structLitInfoAt(p, module: l.module, node: e)
 	let t = appliedTypeOf(l, p: p, ms: ms, node: e)
-	placedRecordAt(l, p: p, ms: ms, area: area, t: t, values: literalValues(p, ms: ms, lit: lit, module: l.module))
+	placedRecordAt(l, p: p, ms: ms, area: area, t: t, values: literalValues(p, ms: ms, e: e, module: l.module))
 end 'writeLiteral'
 
 // storeNewField gives the field at index of the new record of the type t, whose box or words are at record, the value of
