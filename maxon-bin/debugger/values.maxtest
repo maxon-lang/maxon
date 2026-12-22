@@ -4,9 +4,9 @@ type NoMemory implements ProgramMemory
 		return NoMemory{}
 	end 'new'
 
-	function readMemory(address Count, count Count) returns Option with ByteArray
+	function readSystem(address Count, count Count) returns Option with ByteArray
 		panic("the value was read from the program's memory at {address}, {count} bytes")
-	end 'readMemory'
+	end 'readSystem'
 end 'NoMemory'
 
 let greetingText = "a greeting that is too long to be held in two words"
@@ -19,11 +19,15 @@ let textLengthShift = 3 as Count
 // pastTheData is a length no constant data of these tests reaches.
 let pastTheData = 4000 as Count
 
+// pastEveryProgram is a word past the address of any memory a program has.
+let pastEveryProgram = 0x8000000000000000 as Count
+
 // constantSidecar is the sidecar of main, whose locals are limit, the constant 7, big, a constant past a figure, and
 // constants held in the constant data: tile, the union's box of the case square, 2, with the payload 3; greeting, a long
 // String; named, a union's box whose payload is a long String; list, an Array with Count; names, an Array with String of a
 // long and a short one; either, a tagged word of a Pair's box; couple, that box itself; opaque, a record the sidecar does not describe; holder, a
-// split struct whose pieces are an array's box and a long String's words; and lost, a String longer than the data.
+// split struct whose pieces are an array's box and a long String's words; lost, a String longer than the data; and wild and
+// stray, a String and an Array with Count whose pointer is pastEveryProgram.
 function constantSidecar() returns mxdbg.MxdbgReader
 	var w = mainSidecarWriter()
 	addShape(w, at: 1)
@@ -46,6 +50,7 @@ function constantSidecar() returns mxdbg.MxdbgReader
 	let strings = addConstantWords(w, words: [constantAddressOf(greeting), longTextWord(greetingText), 0x6968, inlineE])
 	let names = addConstantWords(w, words: [2, 2, constantAddressOf(strings)])
 	let pair = addConstantWords(w, words: [10, 20])
+	let beyond = addWideConstant(w, value: pastEveryProgram)
 	addOverMain(w, name: "limit", kind: mxdbg.MxdbgLocKind.constant, value: 7, typeId: 0, flags: 0)
 	addOverMain(w, name: "big", kind: mxdbg.MxdbgLocKind.constant, value: big, typeId: 0, flags: mxdbg.MxdbgLocalFlagConstantWords)
 	addAddressOverMain(w, name: "tile", offset: tile, typeId: 1, flags: mxdbg.MxdbgLocalFlagIndirect)
@@ -62,6 +67,9 @@ function constantSidecar() returns mxdbg.MxdbgReader
 	addOverMain(w, name: "holder", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(longTextWord(titleText)), typeId: 9, flags: 0, pieceOffset: 16)
 	addAddressOverMain(w, name: "lost", offset: pair, typeId: 3, flags: 0)
 	addOverMain(w, name: "lost", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(pastTheData shl textLengthShift), typeId: 3, flags: mxdbg.MxdbgLocalFlagSecondWord)
+	addOverMain(w, name: "wild", kind: mxdbg.MxdbgLocKind.constant, value: beyond, typeId: 3, flags: mxdbg.MxdbgLocalFlagConstantWords)
+	addOverMain(w, name: "wild", kind: mxdbg.MxdbgLocKind.constant, value: mxdbg.mxdbgWord(longTextWord(titleText)), typeId: 3, flags: mxdbg.MxdbgLocalFlagSecondWord)
+	addOverMain(w, name: "stray", kind: mxdbg.MxdbgLocKind.constant, value: beyond, typeId: 5, flags: mxdbg.MxdbgLocalFlagConstantWords)
 	return readSidecar(w)
 end 'constantSidecar'
 
@@ -223,6 +231,15 @@ test 'a value that reaches past the constant data is read-failed'
 	let lost = renderedNamed(tree, reader: reader, name: "lost")
 	expectNode(tree, index: lost, display: "", unavailable: readFailedReason)
 end 'a value that reaches past the constant data is read-failed'
+
+test 'a value whose pointer is past the memory of any program is read-failed, and the program is not asked for it'
+	let reader = constantSidecar()
+	for name in ["wild", "stray"] 'locals'
+		var tree = ValueTree.new()
+		let node = renderedNamed(tree, reader: reader, name: name)
+		expectNode(tree, index: node, display: "", unavailable: readFailedReason)
+	end 'locals'
+end 'a value whose pointer is past the memory of any program is read-failed, and the program is not asked for it'
 
 test 'a condition steps into a constant'
 	let reader = constantSidecar()

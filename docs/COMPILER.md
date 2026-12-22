@@ -3595,7 +3595,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     first byte or on a leaf's push or return does not change the answer. A stop carries the source around its line (two
     lines either side, read from the sidecar's root) and its backtrace.
   - **Values** are read by the sidecar's locals and types (`maxon-bin/debugger/values.maxon`): a local in a register of the stopped thread (an xmm register for a
-    double) or a frame slot, one of a name with no record at the stop `not-live-here` and an optimized-out one
+    double), a frame slot or a constant of the sidecar (what a constant address names from the constant data), one of a name with no record at the stop `not-live-here` and an optimized-out one
     `optimized-out`; a String from its two words, as `"text" (len=N)`; a record's box, or its words held in place, with its
     fields as children, an enum's case, a union's case with its payload, an array's count with its first 32 elements each
     at the array's stride, a double from its bits; a `byRef` parameter from the address its location holds. When a local has

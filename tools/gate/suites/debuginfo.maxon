@@ -780,6 +780,22 @@ function quoted(text String, length Count) returns String
 	return "\\\"{text}\\\" (len={length})"
 end 'quoted'
 
+// Read is a value printed at a stop, by its path and its display.
+typealias Read = (String, String)
+
+typealias Reads = Array with Read
+
+// pushStopReads pushes stop and then the reads there of the values of type Count and of type String.
+function pushStopReads(mutates all SessionSteps, consumes stop SessionStep, counts Reads, texts Reads)
+	all.push(stop)
+	for (path, display) in counts 'counts'
+		all.push(countOf(path, display: display))
+	end 'counts'
+	for (path, display) in texts 'texts'
+		all.push(textOf(path, display: display))
+	end 'texts'
+end 'pushStopReads'
+
 // renamedStops are the lines of Named.renamed after its copy of a field, of which the first stopsBeforeStore stop before the
 // store that replaces the field.
 let renamedStops = ["self.count = try", "self.name = to", "_ = note(by)", "self.count = by"]
@@ -847,33 +863,20 @@ function holdingsSteps(source String) returns SessionSteps
 	all.push(textOf("blank.title", display: quoted("a title too long to be held in two words", length: 40)))
 	all.push(countOf("blank.size", display: "71"))
 	// A parameter taken by value.
-	all.push(stopIn("continue", owner: "viewed"))
-	all.push(countOf("p.x", display: "3"))
-	all.push(countOf("p.y", display: "4"))
+	pushStopReads(all, stop: stopIn("continue", owner: "viewed"), counts: [("p.x", "3"), ("p.y", "4")], texts: Reads.create(0))
 	// By mutates, in place, a word and a String by sets of the same address.
-	all.push(stopIn("continue", owner: "changed"))
-	all.push(countOf("p.x", display: "70"))
-	all.push(stopIn("continue", owner: "grown"))
-	all.push(countOf("n", display: "9"))
-	all.push(stopIn("continue", owner: "labelled"))
-	all.push(textOf("text", display: quoted("changed", length: 7)))
+	pushStopReads(all, stop: stopIn("continue", owner: "changed"), counts: [("p.x", "70")], texts: Reads.create(0))
+	pushStopReads(all, stop: stopIn("continue", owner: "grown"), counts: [("n", "9")], texts: Reads.create(0))
+	pushStopReads(all, stop: stopIn("continue", owner: "labelled"), counts: Reads.create(0), texts: [("text", quoted("changed", length: 7))])
 	// By consumes, and a result.
-	all.push(stopIn("continue", owner: "taken"))
-	all.push(countOf("p.y", display: "41"))
-	all.push(stopIn("continue", owner: "made"))
-	all.push(countOf("r.y", display: "22"))
+	pushStopReads(all, stop: stopIn("continue", owner: "taken"), counts: [("p.y", "41")], texts: Reads.create(0))
+	pushStopReads(all, stop: stopIn("continue", owner: "made"), counts: [("r.y", "22")], texts: Reads.create(0))
 	// A field and the copy of its value, at each stop from the copy to past the store that replaces the field.
 	for i in 0 upto renamedStops.count() 'renamed'
-		all.push(stopIn("continue", owner: "Named.renamed"))
-		all.push(textOf("old", display: quoted("before", length: 6)))
 		let name = quoted("before", length: 6) if i < stopsBeforeStore else quoted("after", length: 5)
-		all.push(textOf("self.name", display: name))
+		pushStopReads(all, stop: stopIn("continue", owner: "Named.renamed"), counts: Reads.create(0), texts: [("old", quoted("before", length: 6)), ("self.name", name)])
 	end 'renamed'
-	all.push(stopIn("continue", owner: "main"))
-	all.push(countOf("d.y", display: "22"))
-	all.push(countOf("moved.x", display: "70"))
-	all.push(countOf("count", display: "9"))
-	all.push(textOf("text", display: quoted("changed", length: 7)))
+	pushStopReads(all, stop: stopIn("continue", owner: "main"), counts: [("d.y", "22"), ("moved.x", "70"), ("count", "9")], texts: [("text", quoted("changed", length: 7))])
 	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	return all
 end 'holdingsSteps'
@@ -890,21 +893,11 @@ function constantsSteps(source String) returns SessionSteps
 	all.push(breakAt(grownLine, owner: "main", file: constantsFile))
 	all.push(breakAt(unreadLine, owner: "unread", file: constantsFile))
 	all.push(breakAt(endLine, owner: "main", file: constantsFile))
-	all.push(stopAt("run", reason: "breakpoint", owner: "main", line: grownLine, file: constantsFile))
-	all.push(countOf("grown.[3]", display: "44"))
-	all.push(stopAt("continue", reason: "breakpoint", owner: "unread", line: unreadLine, file: constantsFile))
-	all.push(textOf("shape.named", display: quoted("a title that only code which never runs reads", length: 45)))
-	all.push(countOf("list.[1]", display: "55"))
-	all.push(textOf("optional.some", display: quoted("an optional text that only code which never runs reads", length: 54)))
-	all.push(stopAt("continue", reason: "breakpoint", owner: "main", line: endLine, file: constantsFile))
-	all.push(countOf("tile.square", display: "2"))
-	all.push(textOf("text", display: quoted("a string literal that is far too long to be held inline", length: 55)))
-	all.push(textOf("folded", display: quoted("a string literal whose every use the compiler works out", length: 55)))
-	all.push(textOf("label.named", display: quoted("a title long enough that no word of it holds it inline", length: 54)))
-	all.push(countOf("list.[2]", display: "33"))
-	all.push(textOf("words.[1]", display: quoted("a second name that is too long to be held in two words", length: 54)))
-	all.push(countOf("node.point.y", display: "6"))
-	all.push(textOf("optional.some", display: quoted("an optional string that is much too long to be inline", length: 53)))
+	pushStopReads(all, stop: stopAt("run", reason: "breakpoint", owner: "main", line: grownLine, file: constantsFile), counts: [("grown.[3]", "44")], texts: Reads.create(0))
+	let unreadTexts = [("shape.named", quoted("a title that only code which never runs reads", length: 45)), ("optional.some", quoted("an optional text that only code which never runs reads", length: 54))]
+	pushStopReads(all, stop: stopAt("continue", reason: "breakpoint", owner: "unread", line: unreadLine, file: constantsFile), counts: [("list.[1]", "55")], texts: unreadTexts)
+	let endTexts = [("text", quoted("a string literal that is far too long to be held inline", length: 55)), ("folded", quoted("a string literal whose every use the compiler works out", length: 55)), ("label.named", quoted("a title long enough that no word of it holds it inline", length: 54)), ("words.[1]", quoted("a second name that is too long to be held in two words", length: 54)), ("optional.some", quoted("an optional string that is much too long to be inline", length: 53))]
+	pushStopReads(all, stop: stopAt("continue", reason: "breakpoint", owner: "main", line: endLine, file: constantsFile), counts: [("tile.square", "2"), ("list.[2]", "33"), ("node.point.y", "6")], texts: endTexts)
 	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	return all
 end 'constantsSteps'
