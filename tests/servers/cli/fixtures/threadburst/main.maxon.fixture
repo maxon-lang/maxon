@@ -1,53 +1,96 @@
-typealias Rounds = int(0 to 1000000000000000)
-
-typealias Spinners = int(0 to 1000)
-
-let SpinnerCount = 40
-
-let SpinRounds = 30000000
-
-let SettleMs = 100
-
 let PidFileName = "burst-pid.txt"
 
 let FinishedMarkerName = "burst-ran-to-its-end.txt"
 
-service Spinner
-	var total as Rounds
+let LockFileName = "burst-held.lock"
 
-	static function create(seed Rounds) returns Self
-		return Self{total: seed}
+let TaskDirectoryPath = "/proc/self/task"
+
+let TracerPidFieldName = "TracerPid:"
+
+let NoTracer = "0"
+
+// ThreadsBeforeTelling is how many threads the program must gain before it tells the test that it is starting them.
+let ThreadsBeforeTelling = 8
+
+// A short gap has threads born while the detach is under way. The long one, past DenseHolders, keeps their number to what a
+// detach lets go within its bound, however late it comes.
+let DenseStartGapMs = 2
+
+let SparseStartGapMs = 20
+
+let DenseHolders = 200
+
+// Holder keeps a thread in a system call, the wait for a lock that main holds, so the next holder needs a thread of its own.
+service Holder
+	static function create() returns Self
+		return Self{}
 	end 'create'
 
-	export function spin(mutates self)
-		var k = 0 as Rounds
-		while k < SpinRounds 'innerSpin'
-			self.total = (self.total + k mod 7) mod 1000000007 // anchor: spin-body
-			k = k + 1
-		end 'innerSpin'
-	end 'spin'
-end 'Spinner'
+	export function hold()
+		let lock = try FileLock.acquire(lockPath(), kind: FileLockKind.shared) otherwise panic("a holder could not take the lock")
+		try lock.release() otherwise panic("a holder could not release the lock")
+	end 'hold'
+end 'Holder'
 
-typealias SpinnerOwners = Array with Spinner.owner
+typealias HolderOwners = Array with Holder.owner
+
+function lockPath() returns FilePath
+	return try FilePath.from(LockFileName) otherwise panic("the lock file name is a relative path")
+end 'lockPath'
+
+function startHolder(mutates holders HolderOwners)
+	let holder = spawn Holder.create()
+	try holder.hold() otherwise panic("a fresh holder refused its message")
+	holders.push(holder)
+	sleep(DenseStartGapMs if holders.count() < DenseHolders else SparseStartGapMs)
+end 'startHolder'
+
+function threadDirectories() returns FilePathArray
+	let tasks = try FilePath.from(TaskDirectoryPath) otherwise panic("the task directory path is not spellable")
+	return try Directory.list(tasks) otherwise panic("the program could not list its threads")
+end 'threadDirectories'
+
+function namesATracer(status String) returns bool
+	for line in status.split("\n") 'fields'
+		if line.startsWith(TracerPidFieldName) then return line.replace(TracerPidFieldName, with: "").trim() != NoTracer
+	end 'fields'
+	panic("a status with no {TracerPidFieldName} field")
+end 'namesATracer'
+
+function tracedThreads() returns StringArray
+	var traced = StringArray.create(0)
+	for thread in threadDirectories() 'threads'
+		// A thread that has ended since the listing has no status to read.
+		let status = try File.readText(thread.join("status")) otherwise continue
+		if namesATracer(status) then traced.push("{thread.path}")
+	end 'threads'
+	return traced
+end 'tracedThreads'
 
 function main() returns ExitCode
+	let args = CommandLine.args()
+	let port = try args.get(1) otherwise panic("the program was given no port")
 	let pidFile = try FilePath.from(PidFileName) otherwise panic("the pid file name is a relative path")
 	try File.writeText(pidFile, content: "{Process.id()}") otherwise panic("the program could not write its process id")
-	var spinners = SpinnerOwners.create(0)
-	var made = 0 as Spinners
-	while made < SpinnerCount 'spawning'
-		spinners.push(spawn Spinner.create(made as Rounds))
-		made = made + 1
-	end 'spawning'
-	for spinner in spinners 'sending'
-		try spinner.spin() otherwise panic("a fresh spinner refused its message")
-	end 'sending'
-	sleep(SettleMs)
+	let lock = try FileLock.acquire(lockPath(), kind: FileLockKind.exclusive) otherwise panic("the program could not take the lock")
+	var holders = HolderOwners.create(0)
+	let enough = threadDirectories().count() + ThreadsBeforeTelling
+	while threadDirectories().count() < enough 'gaining'
+		startHolder(holders)
+	end 'gaining'
+	// The test lets go once the session has said it is detached, so the detach comes while this still starts threads.
+	let letGo = async cameTo(port, said: "starting", held: true)
+	while not letGo.isComplete() 'starting'
+		startHolder(holders)
+	end 'starting'
+	if not await letGo then panic("the test did not let the program go")
 	let marker = try FilePath.from(FinishedMarkerName) otherwise panic("the marker name is a relative path")
-	try File.writeText(marker, content: "{made}") otherwise panic("the program could not write its marker")
-	for spinner in spinners.drain() 'ending'
-		spinner.handle.shutdown()
-		spinner.wait()
+	try File.writeText(marker, content: tracedThreads().joined(separator: " ")) otherwise panic("the program could not write its marker")
+	try lock.release() otherwise panic("the program could not release the lock")
+	for holder in holders.drain() 'ending'
+		holder.handle.shutdown()
+		holder.wait()
 	end 'ending'
 	return 0
 end 'main'

@@ -4,15 +4,18 @@ let BurstFixtureName = "threadburst"
 
 let BurstDetachLaps = 8
 
-// The stop timeout is two bounds of the session at once, and no event of the program's ends either: it is how long the run waits
-// before it gives up and the detach comes, which must land while the fixture still starts its threads (it starts them over its
-// first ~300 ms), and the session bounds the detached program's own end by 64 of it (finishRounds), which must cover the rest of a
-// run of about a second on a machine of four processors. 50 ms is both.
-let BurstStopTimeoutFlag = "--stop-timeout=0.05"
+// `run` gives up after the stop timeout, and only then is `detach` read, so the program is running when it is detached. The
+// session bounds the detached program's end by 64 stop timeouts (finishRounds), which this one puts far past the little the
+// program has left to do once it is let go.
+let BurstStopTimeoutFlag = "--stop-timeout=0.5"
 
 let BurstProcessorsFlag = "--env=MAXON_MAX_PROCS=64"
 
-let BurstCommands = "--commands=run;detach"
+let BurstStartingLine = "starting"
+
+let BurstStartingWaitMs = 60000 as SocketDeadlineMs
+
+let BurstSessionWaitMs = 120000 as WaitDeadlineMs
 
 let BurstFinishedMarkerName = "burst-ran-to-its-end.txt"
 
@@ -21,6 +24,8 @@ let BurstPidFileName = "burst-pid.txt"
 let BurstErrorEventStart = "\{\"event\":\"error\""
 
 let BurstExitEventStart = "\{\"event\":\"exit\""
+
+let BurstDetachedEventStart = "\{\"event\":\"detached\""
 
 // leftRunning is whether the process is still running, and ends it where it is.
 function leftRunning(process Pid) returns bool
@@ -37,26 +42,75 @@ function leftRunning(process Pid) returns bool
 	return not ended
 end 'leftRunning'
 
+type BurstSession
+	export var exitCode as ExitInt
+	export var stdout as String
+	export var stderr as String
+
+	static function ran(exitCode ExitInt, consumes stdout String, consumes stderr String) returns Self
+		return Self{exitCode: exitCode, stdout: stdout, stderr: stderr}
+	end 'ran'
+end 'BurstSession'
+
+// detachedWhileStarting runs a session that detaches once the program says it is starting threads, which it goes on doing
+// until the test, having read that the session is detached, lets it go.
+function detachedWhileStarting(staged FilePath, what String) returns BurstSession
+	var meeting = harness.Rendezvous.open()
+	let arguments = [harness.DebugCommandName, "--batch", "--commands=-", BurstStopTimeoutFlag, BurstProcessorsFlag, "--cwd={staged.path}", "{harness.builtExecutable(staged).path}", "--", "{meeting.port()}"]
+	var session = harness.spawnServer(harness.testedCompilerPath(), arguments: arguments, environment: Environment.inherit, what: what)
+	try session.writeStdinLine("run") otherwise panic("{what} did not take its `run`")
+	let sessionPid = try session.processId() otherwise panic("{what} has no process id")
+	let said = try meeting.heardUnlessEnded(sessionPid, boundMs: BurstStartingWaitMs) otherwise (e) 'untold'
+		_ = session.endTree()
+		let report = harness.serverErrors(session)
+		session.release()
+		panic("{what}'s program never said it was starting threads: {e.explained()}. The session wrote to stderr: {report}")
+	end 'untold'
+	if said != BurstStartingLine then panic("{what}'s program said '{said}'")
+	try session.writeStdinLine("detach") otherwise panic("{what} did not take its `detach`")
+	session.closeStdin()
+	var reader = harness.serverOutput(session, what: what)
+	var events = StringArray.create(0)
+	while true 'events'
+		match try reader.readLine() otherwise panic("the output of {what} could not be read") 'read'
+			line(text) then events.push(text.clone())
+			ended then break 'events'
+		end 'read'
+		if events.get(events.count() - 1).startsWith(BurstDetachedEventStart) then meeting.letGo()
+	end 'events'
+	let status = try session.wait(WaitDeadline.within(BurstSessionWaitMs)) otherwise (e) 'unended'
+		session.release()
+		panic("{what} did not end: {e.displayReason()}")
+	end 'unended'
+	let stderr = harness.serverErrors(session)
+	session.release()
+	meeting.close()
+	return BurstSession.ran(status, stdout: events.joined(separator: "\n"), stderr: stderr)
+end 'detachedWhileStarting'
+
 test 'a program the session detaches from while it is starting threads runs on to its own end with every thread released'
 	if not (try harness.sessionsRun()) then return
 	#if os(Linux)
-		let staged = harness.stagedFixtureTree(CliFixturesDirName, caseLabel: BurstDetachCaseLabel, fixture: BurstFixtureName)
-		let executable = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: "{BurstFixtureName} for case {BurstDetachCaseLabel}")
+		let staged = harness.builtFixtureCalling(CliFixturesDirName, caseLabel: BurstDetachCaseLabel, fixture: BurstFixtureName)
 		let marker = staged.join(BurstFinishedMarkerName)
 		var verdicts = StringArray.create(0)
 		for lap in 1 upto BurstDetachLaps + 1 'eachLap'
 			if File.exists(marker) then try File.delete(marker) otherwise panic("lap {lap}: the marker of the lap before could not be removed")
-			let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", BurstCommands, BurstStopTimeoutFlag, BurstProcessorsFlag, "--cwd={staged.path}", "{executable.path}"], staged: staged)
+			let session = detachedWhileStarting(staged, what: "lap {lap}'s session")
 			let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
 			let refused = eventLines(session.stdout, start: BurstErrorEventStart).count()
 			let ended = eventLines(session.stdout, start: BurstExitEventStart).count()
 			let finished = File.exists(marker)
+			let traced = harness.fileText(marker) if finished else ""
 			let program = try int.fromString(harness.fileText(staged.join(BurstPidFileName)).trim()) otherwise panic("lap {lap}: {BurstPidFileName} holds no process id")
 			let stillRunning = leftRunning(program as Pid)
 			if refused != 0 then verdicts.push("lap {lap}: the detach of a program that was still starting threads was refused. {said}")
 			if ended != 1 then verdicts.push("lap {lap}: the session reported the program's end {ended} times, not once. {said}")
-			if not finished then verdicts.push("lap {lap}: A DETACHED PROGRAM RUNS TO ITS OWN END, and {BurstFinishedMarkerName} never appeared. A thread the session was tracing when it detached and never released is killed with the session (`PTRACE_O_EXITKILL`), and a thread killed takes its process with it. The session exited {session.exitCode()}. {said}")
-			if stillRunning then verdicts.push("lap {lap}: the released program wrote {BurstFinishedMarkerName} and was still running after the session ended. {said}")
+			if not finished then verdicts.push("lap {lap}: A DETACHED PROGRAM RUNS TO ITS OWN END, and {BurstFinishedMarkerName} never appeared. The session exited {session.exitCode}. {said}")
+			if traced != "" then verdicts.push("lap {lap}: EVERY THREAD IS RELEASED, and the detached program found these still traced: {traced}. {said}")
+			if stillRunning then verdicts.push("lap {lap}: the released program was still running after the session ended. {said}")
+			// A failing lap can cost the whole end bound, and the laps together then outlast the runner's own, which reports nothing.
+			if not verdicts.isEmpty() then break 'eachLap'
 		end 'eachLap'
 		harness.discardStagedDir(staged)
 		try Expect.isTrue(verdicts.isEmpty(), message: "{harness.listedLines(verdicts)}")
