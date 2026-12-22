@@ -1141,6 +1141,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 | 37dbede8 | The form of a lend belongs to the method that lends | 320379 | 6231 | 6307 | 6461 | 14144228 | 1304.8 | 1360.0 | eric-pc x64-windows |  | 3787 | 88908 | 2.0 | 0.8 | 1.6 | 14123 | — |
 | 2026-12-22 | a26e1d55 | A rename reaches every place that writes the name, and an edit keeps the modules that use an array | 321063 | 6503 | 7011 | 6363 | 14173220 | 1294.6 | 1350.5 | eric-pc x64-windows | busy machine | 3777 | 88919 | 11.6 | 1.2 | 1.0 | 14510 | — |
 | 2026-12-22 | e6e2a367 | A lazy parameter's expansion keeps the anchors and scopes of the locals beside it | 321078 | 5661 | 6376 | 6274 | 14175780 | 1302.2 | 1356.8 | eric-pc x64-windows |  | 3876 | 88919 | 3.0 | 2.4 | 1.3 | 14261 | — |
+| 2026-12-22 | 382c36ce | Four rules close what a value that holds a borrow could still outlive | 321346 | 5934 | 6610 | 6274 | 14187876 | 1299.6 | 1355.4 | eric-pc x64-windows | busy machine | 3801 | 88919 | 9.1 | 2.2 | 1.5 | 14386 | — |
 
 ## Growth with the size of a program
 
@@ -1439,6 +1440,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 | 37dbede8 | eric-pc x64-windows | 6 | 71875094 | 10484.3 | 12812 | 1137.8 | 2.025 | 1.99 | 1.82 | — | 52679966 | 2.031 |
 | 2026-12-22 | a26e1d55 | eric-pc x64-windows | 6 | 71875171 | 10484.3 | 14046 | 1137.3 | 2.025 | 2.38 | 1.91 | — | 52680043 | 2.031 |
 | 2026-12-22 | e6e2a367 | eric-pc x64-windows | 6 | 71880462 | 10484.1 | 12812 | 1138.9 | 2.025 | 2.55 | 1.96 | — | 52680043 | 2.031 |
+| 2026-12-22 | 382c36ce | eric-pc x64-windows | 6 | 74617541 | 10571.9 | 12796 | 1128.6 | 2.023 | 2.12 | 1.87 | — | 55414243 | 2.029 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
