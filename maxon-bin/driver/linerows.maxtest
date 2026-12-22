@@ -65,3 +65,52 @@ test 'a parallel loop s chunk shows a local of the function around it past a blo
 	end 'locals'
 	panic("held is in no place at the chunk's statement after its block, at {at}")
 end 'a parallel loop s chunk shows a local of the function around it past a block of its body'
+
+// lineEntries is how many places of program, built as of, a breakpoint on line plants at: the line entry rows of the line.
+function lineEntries(reader mxdbg.MxdbgReader, of String, line Count) returns Count
+	var entries = 0 as Count
+	for r in 0 upto reader.lineCount() 'rows'
+		let file = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFileId) as Count
+		let flags = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags)
+		if reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine) as Count != line or (flags and mxdbg.MxdbgLineFlagLineEntry) == 0 then continue 'rows'
+		if reader.nameOf(reader.files, i: file) == "{of}.maxon" then entries = try entries + 1 otherwise panic("more rows than a count")
+	end 'rows'
+	return entries
+end 'lineEntries'
+
+// requireEntries holds the line of program that starts with marker to that many places a breakpoint on it plants at.
+function requireEntries(reader mxdbg.MxdbgReader, of String, program String, marker String, expected Count)
+	let found = lineEntries(reader, of: of, line: programLine(program, marker: marker))
+	if found != expected then panic("a breakpoint on the line `{marker}` of {of} plants at {found} places, and {expected} was expected")
+end 'requireEntries'
+
+// Both lines of the loop that call square and print have code whose operands do not change in the loop, which is hoisted
+// out of it, the whole of square's copy among it.
+let hoistedProgram = "typealias Count = int(0 to 1000000)\n\nfunction square(k Count) returns Count\n\treturn k * k mod 1000\nend 'square'\n\nfunction hoisted(n Count, k Count) returns Count\n\tvar total = 0 as Count\n\tfor i in 0 upto n 'l'\n\t\ttotal = (total + i + square(k)) mod 1000\n\t\tprint(\"at \{i\} \{k * 7 mod 100\} \{total\}\\n\")\n\tend 'l'\n\treturn total\nend 'hoisted'\n\nfunction main() returns ExitCode\n\t_ = hoisted(3, k: 9)\n\treturn 0\nend 'main'\n"
+
+test 'code hoisted out of a loop gives its line no place to stop ahead of the loop'
+	let reader = builtSidecar(hoistedProgram, of: "hoisted", coverage: false, target: ast.Target.linuxX64())
+	requireEntries(reader, of: "hoisted", program: hoistedProgram, marker: "total = (total", expected: 1)
+	requireEntries(reader, of: "hoisted", program: hoistedProgram, marker: "print(\"at", expected: 1)
+	requireEntries(reader, of: "hoisted", program: hoistedProgram, marker: "return k * k", expected: 0)
+end 'code hoisted out of a loop gives its line no place to stop ahead of the loop'
+
+// Each side of these ifs only updates a value, so the update is computed on both ways: the side's own line has no code that
+// runs just when it does, and the if's line has.
+let convertedProgram = "typealias Bits = int(0 to u64.max)\n\nfunction converted(n Bits) returns Bits\n\tvar bits = 0 as Bits\n\tfor i in 0 upto n 'l'\n\t\tif i > 3 'a'\n\t\t\tbits = bits xor 5\n\t\tend 'a'\n\tend 'l'\n\treturn bits\nend 'converted'\n\nfunction flagged(flag bool, n Bits) returns Bits\n\tvar bits = n\n\tfor i in 0 upto n 'l'\n\t\tif flag then bits = bits xor 6\n\t\tprint(\"\{i\}\\n\")\n\tend 'l'\n\treturn bits\nend 'flagged'\n\nfunction main() returns ExitCode\n\tfor k in 0 upto 3 'k'\n\t\tprint(\"\{converted(k + 9)\} \{flagged(k == 1, n: k + 3)\}\\n\")\n\tend 'k'\n\treturn 0\nend 'main'\n"
+
+test 'an update computed on both ways of a branch is code of the if, not of the side it came from'
+	let reader = builtSidecar(convertedProgram, of: "converted", coverage: false, target: ast.Target.linuxX64())
+	requireEntries(reader, of: "converted", program: convertedProgram, marker: "bits = bits xor 5", expected: 0)
+	requireEntries(reader, of: "converted", program: convertedProgram, marker: "if i > 3", expected: 1)
+	requireEntries(reader, of: "converted", program: convertedProgram, marker: "if flag then", expected: 1)
+end 'an update computed on both ways of a branch is code of the if, not of the side it came from'
+
+// The early return of grown is longer than the rest, which is laid out after it and starts by emptying the slot of tally,
+// whose address keep takes.
+let zeroedProgram = "typealias Count = int(0 to 1000000)\n\ntypealias Place = int(0 to u64.max)\n\ntypealias Counts = Array with Count\n\ntype Tally\n\texport var seen as Counts\n\n\tstatic function new() returns Tally\n\t\treturn Tally\{seen: Counts.create(0)\}\n\tend 'new'\nend 'Tally'\n\nfunction keep(mutates tally Tally, at Count)\n\tif at > 2 then tally = Tally.new()\n\tprint(\"\{at\}\")\nend 'keep'\n\nfunction grown(n Count) returns Place\n\tif n > 2 then return ((n mod 7) * 8 + (n mod 11) * 12 + (n mod 13) * 14 + (n mod 17) * 18 + (n mod 19) * 20 + (n mod 23) * 24 + (n mod 29) * 30 + (n mod 31) * 32 + (n mod 37) * 38 + (n mod 41) * 42 + (n mod 43) * 44 + (n mod 47) * 48 + (n mod 53) * 54 + (n mod 59) * 60 + (n mod 61) * 62 + (n mod 67) * 68) mod 1000\n\tvar tally = Tally.new()\n\tkeep(tally, at: n)\n\treturn tally.seen.count()\nend 'grown'\n\nfunction main() returns ExitCode\n\tfor k in 0 upto 4 'k'\n\t\tprint(\"\{grown(k + 1 as Count)\}\\n\")\n\tend 'k'\n\treturn 0\nend 'main'\n"
+
+test 'what a block starts with before its first statement is no statement of the block laid out before'
+	let reader = builtSidecar(zeroedProgram, of: "zeroed", coverage: false, target: ast.Target.linuxX64())
+	requireEntries(reader, of: "zeroed", program: zeroedProgram, marker: "if n > 2 then return", expected: 1)
+end 'what a block starts with before its first statement is no statement of the block laid out before'

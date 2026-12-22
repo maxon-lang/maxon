@@ -262,9 +262,11 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSourc
 		end 'function'
 		let span = try lines.rowSpans.get(r) otherwise panic("backend: a row without a span")
 		let role = covered.noteRow(p, span: span, origins: lines.origins, offset: offset)
+		let ahead = ir.isAheadSpan(span)
 		let before = begunSites.count()
-		markSitesUp(begun, marked: begunSites, origins: lines.origins, calls: lines.siteCalls, field: ir.spanSite(lines.origins, s: span))
-		if role != ast.SpanRole.arm 'statement'
+		// A call begins where the callee's code runs with it, not where some of it was moved ahead.
+		if not ahead then markSitesUp(begun, marked: begunSites, origins: lines.origins, calls: lines.siteCalls, field: ir.spanSite(lines.origins, s: span))
+		if role != ast.SpanRole.arm and not ahead 'statement'
 			rule.entersFunction = f != lastFunction
 			lastFunction = f
 		end 'statement'
@@ -286,6 +288,11 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSourc
 			continue 'rows'
 		end 'transparent'
 		let coverageBit = mxdbg.MxdbgLineFlagCoverage if role == ast.SpanRole.statement else 0 as mxdbg.MxdbgIndex
+		if ahead 'moved'
+			// No statement and no line entry, and the row after it is compared with the row before it.
+			writePlacedLine(w, offset: offset, place: place, flags: coverageBit)
+			continue 'rows'
+		end 'moved'
 		writePlacedLine(w, offset: offset, place: place, flags: rule.flagsOf(place, span: span, continues: lines.rowContinuesAt(r)) or coverageBit)
 	end 'rows'
 end 'writeRows'
@@ -321,12 +328,14 @@ type LineEntryRule
 end 'LineEntryRule'
 
 // writeRanges writes the code each inline site's copy holds: from a row in it to the next row, or to its function's end, the
-// rows of one site that follow each other making one range.
+// rows of one site that follow each other making one range, apart from those of code moved ahead of its statement, so that
+// a range starts where its call-entry rows are.
 function writeRanges(mutates w mxdbg.MxdbgWriter, lines CodeLines)
 	var f = 0 as Count
 	var open = false
 	var site = 0 as Count
 	var start = 0 as Count
+	var ahead = false
 	for r in 0 upto lines.rowOffsets.count() 'rows'
 		let offset = lines.rowOffsets.get(r)
 		while f < lines.functions.count() and lines.endAt(f) <= offset 'function'
@@ -337,7 +346,8 @@ function writeRanges(mutates w mxdbg.MxdbgWriter, lines CodeLines)
 			f = f + 1
 		end 'function'
 		let field = ir.spanSite(lines.origins, s: lines.rowSpanAt(r))
-		if open and (field == ir.ownBody or field - 1 != site) 'end'
+		let moved = ir.isAheadSpan(lines.rowSpanAt(r))
+		if open and (field == ir.ownBody or field - 1 != site or moved != ahead) 'end'
 			w.addInlineRange(mxdbg.mxdbgWord(start), codeEnd: mxdbg.mxdbgWord(offset), site: mxdbg.mxdbgWord(site))
 			open = false
 		end 'end'
@@ -345,6 +355,7 @@ function writeRanges(mutates w mxdbg.MxdbgWriter, lines CodeLines)
 			open = true
 			site = field - 1
 			start = offset
+			ahead = moved
 		end 'begin'
 	end 'rows'
 	if open 'last'

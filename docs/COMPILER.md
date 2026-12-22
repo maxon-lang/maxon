@@ -3351,7 +3351,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   rotation, code motion and elimination share, where an instruction put in place of another takes its span and one appended
   to a block takes the span of what it moves or copies. So **hoisted code keeps its own line**, a **merged** one (CSE) keeps
   the line of the one that stays, which dominates it, and a rotated test is the header's line, as maxon's observing emitter
-  reports them; `--verify-ir` holds the column to the instructions' count.
+  reports them; `--verify-ir` holds the column to the instructions' count. What loop-invariant code motion moves, its
+  copies and guards too, runs where its statement does not, and its span is marked as moved (`ir.aheadSpan`), which no
+  stop is on (see Rows). The update that if-conversion makes runs on both ways of its branch and takes the branch's span.
 - **Inline sites.** Leaf inlining makes the copy of a callee a site of the caller (`ir.inlineInto`): the callee and the
   span of the call, whose origin's site is the site the call is in. The copy's instructions keep the callee's spans, its
   origins appended to the caller's with their sites moved after it, so nested copies keep their chain, maxon's inline-site table: a row in a copy names the callee's line, and the
@@ -3359,7 +3361,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
 - **Spans in the machine IR.** Selection gives what it writes for an IR instruction that instruction's span
   (`MirFunction.pos`, written by `MirFunction.emit`), and the passes after it carry the column as they lay the instructions out
   again (`keepSpan`, `padSpans`): the classes' legalization, the dead code removal, the layout, block parameters in memory,
-  spilling's edits and the rewrite out of SSA. What allocation adds (a spill, a reload, a copy, the parallel copy of an edge)
+  spilling's edits and the rewrite out of SSA. What selection writes at a block's start before its first instruction, such
+  as the slots it empties, has no span. What allocation adds (a spill, a reload, a copy, the parallel copy of an edge)
   has no span, so it is the code of the statement around it, maxon's rule: in a block that no code falls into, the code of the
   block's first span, or in a block with none, such as the copies on an edge, of the statement whose branch enters it.
 - **Rows.** The encoders note a row where the span of the code changes (`CodeUnit.noteSpan`); the function's first row is at
@@ -3368,6 +3371,18 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   whose span is not its own code's but that of the statement whose branch enters it (the copies of an edge, or code after a
   jump table with no span) continues that statement (`CodeUnit.lineContinues`) and is no line entry, so a breakpoint on the
   line stops once each time control passes it.
+  A line entry, where a breakpoint on the line is planted and a step ends, is only on code that runs when its statement
+  does, and a statement with code of its own keeps one, where an instruction is its own: arm64 writes two loads or stores
+  of two statements as one `ldp` or `stp`, whose one row is the first statement's where only that one has no other code,
+  and the second's else. What writes no byte opens no row over other code: a jump written as one with the branch before
+  it notes none, and a row at the end of a block is dropped
+  (`CodeUnit.noteBlockEnd`) unless the block laid out next is entered only by running into it
+  (`BlockLayout.runsOnlyAfter`), as the code a single `return` runs on into is. A left-out jump whose statement has no
+  other instruction, such as a `break` that hands values round, has its row on the code allocation wrote ahead of it in
+  its block, the copies of its edge; one with neither has no stop, since keeping one would take code. A row of code moved
+  ahead of its statement holds its line for a backtrace and the profiler, but is neither a statement nor a line entry,
+  begins no inline frame (an inline range starts where the code not moved does), and is passed over when the row after it
+  is compared with the one before: that row continues its statement where it is the one the moved code interrupted.
 - **Names in the IR.** A build that writes debug info gives a function the list of the locals and parameters of its source,
   in the one debug list that holds its inline sites too (`IrFunction.debug`, `maxon-bin/ir/bindings.maxon`), so a build without
   it makes nothing more per function: each one's name and type as the instance has it, and what holds it as the

@@ -16,6 +16,19 @@ let spanOffsetBits = 32 as Count
 
 let spanOffsetMask = 4294967295 as Word
 
+// aheadBit marks the span of an instruction that a pass moved to where it runs though its statement does not, as out of a
+// loop: its code is still the statement's, and no stop of the statement is there.
+let aheadBit = 4611686018427387904 as Word
+
+export function aheadSpan(s Word) returns Word
+	if s == noSpan then return noSpan
+	return s or aheadBit
+end 'aheadSpan'
+
+export function isAheadSpan(s Word) returns bool
+	return s != noSpan and (s and aheadBit) != 0
+end 'isAheadSpan'
+
 // ownBody is the site of an instruction of the function's own body; sites[s] is s + 1.
 export let ownBody = 0 as Count
 
@@ -65,7 +78,8 @@ export function ownSpan(mutates origins SpanOrigins, module diag.ModuleID, offse
 end 'ownSpan'
 
 export function spanOrigin(s Word) returns Count
-	return try (s shr spanOffsetBits) as Count otherwise panic("ir: the origin of no span")
+	if s == noSpan then panic("ir: the origin of no span")
+	return ((s and (aheadBit - 1)) shr spanOffsetBits) as Count
 end 'spanOrigin'
 
 export function spanOffset(s Word) returns diag.U32
@@ -89,8 +103,14 @@ end 'spanSite'
 // movedSpan is s, a span of a list whose origins were appended to another's from base on, as a span of that list.
 export function movedSpan(s Word, base Count) returns Word
 	if s == noSpan then return noSpan
-	return spanAtOrigin(try base + spanOrigin(s) otherwise panic("ir: an origin of a span past memory"), offset: spanOffset(s))
+	return atOriginOf(s, origin: try base + spanOrigin(s) otherwise panic("ir: an origin of a span past memory"))
 end 'movedSpan'
+
+// atOriginOf is s, a span, as a span of the origin in place of its own.
+export function atOriginOf(s Word, origin Count) returns Word
+	let moved = spanAtOrigin(origin, offset: spanOffset(s))
+	return aheadSpan(moved) if isAheadSpan(s) else moved
+end 'atOriginOf'
 
 // appendOrigins appends from to origins, ownBody as copySite and every other site moved past siteBase, and gives where they
 // start, the base movedSpan reads the spans that named from by.

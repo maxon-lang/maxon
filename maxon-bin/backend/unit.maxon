@@ -614,8 +614,8 @@ export type CodeUnit
 	// lines are where the code of each statement starts, of the functions whose IR kept spans (docs/COMPILER.md, "Debug info"): a row
 	// is an offset of the code, in lineOffsets, and the span there, in lineSpans, whose origin among lineOrigins names a site
 	// among the unit's inline sites, siteCallees and siteCalls, as an IR function's names its own, and in lineContinues whether it
-	// only goes on with the statement of the code that enters it, which no line entry is. A row holds until the next;
-	// code that no statement made, such as a spill, is the code of the row before it.
+	// only goes on with a statement already entered, by the code that enters it or around moved code, which no line entry is.
+	// A row holds until the next; code that no statement made, such as a spill, is the code of the row before it.
 	export var lineOffsets as project.CountList
 	export var lineSpans as ir.SpanList
 	export var lineContinues as Array with bool
@@ -743,6 +743,14 @@ export type CodeUnit
 		blockOpens = true
 	end 'noteBlockStart'
 
+	// noteBlockEnd drops a row at the end of the block just written: what opened it wrote no byte there, as a left-out jump,
+	// and other paths run the code that follows.
+	export function noteBlockEnd(mutates self)
+		if lineOffsets.count() == firstRow or (try lineOffsets.get(lineOffsets.count() - 1) otherwise panic("lineOffsets: index out of range")) != asm.pos() then return
+		self.popRow()
+		opensRows = lineOffsets.count() == firstRow
+	end 'noteBlockEnd'
+
 	// noteSpan says that the code written from at on is the span's, of the function being written: a row where it differs
 	// from the row before, the first at the function's start, and one in place of a row at at, whose code was none. A row
 	// that continues goes on with the statement of the code that enters it.
@@ -750,6 +758,10 @@ export type CodeUnit
 		self.rowAfterTable(span, at: at)
 		if span == ir.noSpan then return
 		let s = ir.movedSpan(span, base: originBase)
+		if ir.isAheadSpan(s) 'ahead'
+			self.noteAheadSpan(s, at: at)
+			return
+		end 'ahead'
 		let opened = blockOpens
 		blockOpens = false
 		if opensRows 'first'
@@ -758,18 +770,49 @@ export type CodeUnit
 			return
 		end 'first'
 		let last = table.predecessor(lineOffsets.count())
-		if (try lineSpans.get(last) otherwise panic("lineSpans: index out of range")) == s and not opened then return
+		if self.lineSpanAt(last) == s and not opened then return
 		if (try lineOffsets.get(last) otherwise panic("lineOffsets: index out of range")) == at 'empty'
-			try lineSpans.set(last, value: s) otherwise panic("lineSpans: index out of range")
-			try lineContinues.set(last, value: continues) otherwise panic("lineContinues: index out of range")
-			if last > 0 'merge'
-				let before = try lineSpans.get(last - 1) otherwise panic("backend: a row before the first")
-				if before == s and not opened then self.popRow()
-			end 'merge'
-			return
+			self.popRow()
+			if lineOffsets.count() == firstRow 'onlyRow'
+				self.pushRow(at, span: s, continues: continues)
+				return
+			end 'onlyRow'
+			if self.lineSpanAt(table.predecessor(lineOffsets.count())) == s and not opened then return
 		end 'empty'
-		self.pushRow(at, span: s, continues: continues)
+		self.pushRow(at, span: s, continues: continues or (not opened and self.resumes(s)))
 	end 'noteSpan'
+
+	// noteAheadSpan is noteSpan for code moved ahead of its statement, which starts none: the function starts with the first
+	// statement's row, and a block is opened by the first statement's code in it.
+	function noteAheadSpan(mutates self, s ir.Word, at Count)
+		if opensRows then return
+		let last = table.predecessor(lineOffsets.count())
+		if self.lineSpanAt(last) == s then return
+		if (try lineOffsets.get(last) otherwise panic("lineOffsets: index out of range")) == at 'empty'
+			if last == firstRow then return
+			// A row that repeats its statement is there to open the block, which the statement's code still has to do.
+			let replaced = self.lineSpanAt(last)
+			self.popRow()
+			if replaced == self.statementRowSpan() then blockOpens = true
+		end 'empty'
+		self.pushRow(at, span: s, continues: false)
+	end 'noteAheadSpan'
+
+	// resumes is whether span s goes on with the statement that code moved ahead of another interrupted.
+	function resumes(s ir.Word) returns bool
+		return ir.isAheadSpan(self.lineSpanAt(table.predecessor(lineOffsets.count()))) and self.statementRowSpan() == s
+	end 'resumes'
+
+	// statementRowSpan is the span of the last row of the function being written that a statement's own code has, noSpan
+	// where it has none.
+	function statementRowSpan() returns ir.Word
+		var r = lineOffsets.count()
+		while r > firstRow 'back'
+			r = r - 1
+			if not ir.isAheadSpan(self.lineSpanAt(r)) then return self.lineSpanAt(r)
+		end 'back'
+		return ir.noSpan
+	end 'statementRowSpan'
 
 	export function defineCode(mutates self, symbol String)
 		codeSymbols.push(SymbolDef.make(symbol.clone(), offset: asm.pos(), instance: false))

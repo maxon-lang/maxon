@@ -1,0 +1,267 @@
+// The rows of the line table that the encoder writes: a row stands only on code that runs when its statement does, and a
+// statement that has code of its own keeps one. Each shape is built in x64's forms and in arm64's, allocated and encoded.
+
+// statementSpan is the span of the statement at offset of a case.
+function statementSpan(offset diag.U32) returns ir.Word
+	return ir.spanAtOrigin(0, offset: offset)
+end 'statementSpan'
+
+// newSpannedMir is newTestMir of a function that keeps spans, whose next instruction is the statement's at offset.
+function newSpannedMir(symbol String, arch ast.TargetArch, offset diag.U32) returns MirFunction
+	var fn = MirFunction.new(symbol, canThrow: false, arch: arch)
+	fn.keepsSpans = true
+	fn.pos = statementSpan(offset)
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	return fn
+end 'newSpannedMir'
+
+// EncodedCase is a selector that holds the unit a function was encoded into, and its layout.
+type EncodedCase
+	var sel as Selector
+
+	static function of(consumes f MirFunction) returns EncodedCase
+		var fn = f
+		match fn.arch 'arch'
+			x64 then allocateColoured(fn, spilled: false)
+			arm64 then a64Allocate(fn)
+			wasm32 then panic("backend: wasm32 has no EncodedCase")
+		end 'arch'
+		var sel = Selector.new(true, target: ast.Target.make(fn.arch, system: ast.TargetSystem.linux))
+		encodeFunction(sel, fn: fn, instance: false)
+		return EncodedCase{sel: sel}
+	end 'of'
+
+	// rows are the statement of each row, in the order of the code, one of moved code marked with ~ and one that
+	// continues its statement with +.
+	function rows() returns String
+		var text = ""
+		for r in 0 upto sel.u.lineSpans.count() 'each'
+			let span = sel.u.lineSpanAt(r)
+			let moved = "~" if ir.isAheadSpan(span) else ""
+			let continued = "+" if sel.u.lineContinuesAt(r) else ""
+			text = "{text}{moved}{ir.spanOffset(span)}{continued} "
+		end 'each'
+		return text
+	end 'rows'
+
+	// rowOf is where the row of the statement at offset is.
+	function rowOf(offset diag.U32) returns Count
+		for r in 0 upto sel.u.lineSpans.count() 'rows'
+			if sel.u.lineSpanAt(r) == statementSpan(offset) then return try sel.u.lineOffsets.get(r) otherwise panic("a row without an offset")
+		end 'rows'
+		panic("no row of the statement at {offset} among {self.rows()}")
+	end 'rowOf'
+
+	function blockEnd(b Count) returns Count
+		return try sel.layout.codeEnd.get(b) otherwise panic("a block past the function's")
+	end 'blockEnd'
+end 'EncodedCase'
+
+function requireRows(label String, got EncodedCase, expected String)
+	let rows = got.rows()
+	if rows != expected then panic("{label}: the rows are {rows}, and {expected} was expected")
+end 'requireRows'
+
+// joinedExits is a function whose two sides of a branch each jump to block 3, which holds no statement's code: block 1,
+// laid out ahead of it, has its jump, of the statement at jumpOffset, left out. Where passes, each side passes block 3 two
+// values, which the copies ahead of its jump move. The function's first instructions are the statement's at 1.
+function joinedExits(arch ast.TargetArch, jumpOffset diag.U32, passes bool) returns MirFunction
+	var fn = newSpannedMir("rows.joined", arch: arch, offset: 1)
+	let n = mirConst(fn, value: 3)
+	mirSplitOnImm(fn, value: n, imm: 0, cond: MCond.equal, target: 1, other: 2)
+	fn.pos = statementSpan(3)
+	let eight = mirConst(fn, value: 8)
+	fn.pos = statementSpan(jumpOffset)
+	mirJump(fn, target: 3, args: mirArgs2(eight, b: eight) if passes else MRegList.create(0))
+	_ = fn.startBlock()
+	fn.pos = statementSpan(2)
+	let seven = mirConst(fn, value: 7)
+	let six = mirConst(fn, value: 6)
+	mirJump(fn, target: 3, args: mirArgs2(seven, b: six) if passes else MRegList.create(0))
+	_ = fn.startBlock()
+	var result as MReg
+	fn.pos = ir.noSpan
+	if passes 'joins'
+		let left = fn.addParam(RegClass.gpr)
+		let right = fn.addParam(RegClass.gpr)
+		result = mirAdd(fn, left: left, right: right)
+	end 'joins' else 'bare'
+		result = mirConst(fn, value: 9)
+	end 'bare'
+	mirReturn(fn, value: result)
+	fn.endBlock()
+	return fn
+end 'joinedExits'
+
+// onlyWay is a function whose block 1 jumps, at the statement at 3, to block 2, which holds no statement's code and which
+// nothing else enters.
+function onlyWay(arch ast.TargetArch) returns MirFunction
+	var fn = newSpannedMir("rows.only", arch: arch, offset: 1)
+	_ = mirConst(fn, value: 3)
+	mirContinue(fn, target: 1)
+	fn.pos = statementSpan(2)
+	_ = mirConst(fn, value: 7)
+	fn.pos = statementSpan(3)
+	mirContinue(fn, target: 2)
+	fn.pos = ir.noSpan
+	let nine = mirConst(fn, value: 9)
+	mirReturn(fn, value: nine)
+	fn.endBlock()
+	return fn
+end 'onlyWay'
+
+// branchOverJump is a function whose first block ends in a branch to the block laid out next over a jump, to the shorter
+// side, which is laid out last: the encoder writes the two as one branch. The branch is the statement's at 1 and the jump
+// the statement's at 2.
+function branchOverJump(arch ast.TargetArch) returns MirFunction
+	var fn = newSpannedMir("rows.over", arch: arch, offset: 1)
+	let n = mirConst(fn, value: 3)
+	mirBranchOnZero(fn, value: n, cond: MCond.equal, target: 1)
+	fn.pos = statementSpan(2)
+	mirJump(fn, target: 2, args: MRegList.create(0))
+	_ = fn.startBlock()
+	fn.pos = statementSpan(3)
+	let seven = mirConst(fn, value: 7)
+	_ = mirAddImm(fn, left: seven, imm: 1)
+	mirReturn(fn, value: seven)
+	_ = fn.startBlock()
+	fn.pos = statementSpan(4)
+	let eight = mirConst(fn, value: 8)
+	mirReturn(fn, value: eight)
+	fn.endBlock()
+	return fn
+end 'branchOverJump'
+
+// movedCode is a function of the statement at 1 with code of the statement at 2 moved into the middle of it, after which,
+// where vanishing, comes a frame teardown of the statement at 3, which the encoder writes no byte for in a function that
+// needs no frame.
+function movedCode(arch ast.TargetArch, vanishing bool) returns MirFunction
+	var fn = newSpannedMir("rows.moved", arch: arch, offset: 1)
+	_ = mirConst(fn, value: 3)
+	fn.pos = ir.aheadSpan(statementSpan(2))
+	_ = mirConst(fn, value: 7)
+	if vanishing 'teardown'
+		fn.pos = statementSpan(3)
+		fn.emit(newFrameTeardown())
+	end 'teardown'
+	fn.pos = statementSpan(1)
+	let nine = mirConst(fn, value: 9)
+	mirReturn(fn, value: nine)
+	fn.endBlock()
+	return fn
+end 'movedCode'
+
+// startsMoved is a function whose first instructions are code of the statement at 2 moved ahead of it.
+function startsMoved(arch ast.TargetArch) returns MirFunction
+	var fn = MirFunction.new("rows.starts", canThrow: false, arch: arch)
+	fn.keepsSpans = true
+	fn.pos = ir.aheadSpan(statementSpan(2))
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	_ = mirConst(fn, value: 3)
+	fn.pos = statementSpan(1)
+	let nine = mirConst(fn, value: 9)
+	mirReturn(fn, value: nine)
+	fn.endBlock()
+	return fn
+end 'startsMoved'
+
+// enteredPastMoved is a function whose first block branches, at the statement at 3, to a block that no code falls into,
+// which opens with code of the statement at 2 moved there and goes on with the statement at 1, as the block ahead of it ends.
+function enteredPastMoved(arch ast.TargetArch) returns MirFunction
+	var fn = newSpannedMir("rows.entered", arch: arch, offset: 1)
+	let n = mirConst(fn, value: 3)
+	fn.pos = statementSpan(3)
+	mirBranchOnZero(fn, value: n, cond: MCond.equal, target: 2)
+	mirContinue(fn, target: 1)
+	fn.pos = statementSpan(1)
+	let seven = mirConst(fn, value: 7)
+	_ = mirAddImm(fn, left: seven, imm: 1)
+	mirReturn(fn, value: seven)
+	_ = fn.startBlock()
+	fn.pos = ir.aheadSpan(statementSpan(2))
+	_ = mirConst(fn, value: 5)
+	fn.pos = statementSpan(1)
+	let eight = mirConst(fn, value: 8)
+	mirReturn(fn, value: eight)
+	fn.endBlock()
+	return fn
+end 'enteredPastMoved'
+
+// pairedLoads is arm64's function whose two loads of adjacent words are one ldp: the first is the statement's at 2 and the
+// second the span's second. Where firstHasMore the statement at 2 has other code, and the second's other code follows.
+function pairedLoads(second ir.Word, firstHasMore bool) returns MirFunction
+	var fn = newSpannedMir("rows.paired", arch: ast.TargetArch.arm64, offset: 1)
+	let base = mirConst(fn, value: 3)
+	fn.pos = statementSpan(2)
+	if firstHasMore then _ = mirConst(fn, value: 5)
+	let low = a64Def(fn, form: Arm64Form.ldr64Off, b: base, c: noMReg, aux: 0, imm: 0)
+	fn.pos = second
+	let high = a64Def(fn, form: Arm64Form.ldr64Off, b: base, c: noMReg, aux: 8, imm: 0)
+	if not firstHasMore and not ir.isAheadSpan(second) then _ = mirConst(fn, value: 7)
+	fn.pos = statementSpan(1)
+	let sum = mirAdd(fn, left: low, right: high)
+	mirReturn(fn, value: sum)
+	fn.endBlock()
+	return fn
+end 'pairedLoads'
+
+test 'a jump left out opens no row over code that another path runs too'
+	for arch in layoutArches() 'arches'
+		let got = EncodedCase.of(joinedExits(arch, jumpOffset: 4, passes: false))
+		requireRows(archLabel(arch), got: got, expected: "1 2 3 ")
+	end 'arches'
+end 'a jump left out opens no row over code that another path runs too'
+
+test 'a jump left out keeps its row where the code after it runs only with it'
+	for arch in layoutArches() 'arches'
+		let got = EncodedCase.of(onlyWay(arch))
+		requireRows(archLabel(arch), got: got, expected: "1 2 3 ")
+		if got.rowOf(3) != got.blockEnd(1) then panic("{archLabel(arch)}: the row of the jump is not on the code after it")
+	end 'arches'
+end 'a jump left out keeps its row where the code after it runs only with it'
+
+test 'a jump left out has its row on the copies ahead of it where its statement has no other code'
+	for arch in layoutArches() 'arches'
+		let got = EncodedCase.of(joinedExits(arch, jumpOffset: 4, passes: true))
+		requireRows(archLabel(arch), got: got, expected: "1 2 3 4 ")
+		if got.rowOf(4) >= got.blockEnd(1) then panic("{archLabel(arch)}: the row of the jump covers none of its block's code")
+		let elsewhere = EncodedCase.of(joinedExits(arch, jumpOffset: 1, passes: true))
+		requireRows("{archLabel(arch)}, a jump of a statement that has code", got: elsewhere, expected: "1 2 3 ")
+	end 'arches'
+end 'a jump left out has its row on the copies ahead of it where its statement has no other code'
+
+test 'a jump written as one with the branch before it opens no row'
+	for arch in layoutArches() 'arches'
+		let got = EncodedCase.of(branchOverJump(arch))
+		requireRows(archLabel(arch), got: got, expected: "1 3 4 ")
+	end 'arches'
+end 'a jump written as one with the branch before it opens no row'
+
+test 'code moved ahead of its statement has a row, and the statement it interrupts goes on'
+	for arch in layoutArches() 'arches'
+		requireRows(archLabel(arch), got: EncodedCase.of(movedCode(arch, vanishing: false)), expected: "1 ~2 1+ ")
+		requireRows("{archLabel(arch)}, with code that writes nothing", got: EncodedCase.of(movedCode(arch, vanishing: true)), expected: "1 ~2 1+ ")
+	end 'arches'
+end 'code moved ahead of its statement has a row, and the statement it interrupts goes on'
+
+test 'a function starts with the row of its first statement, not of code moved ahead of one'
+	for arch in layoutArches() 'arches'
+		let got = EncodedCase.of(startsMoved(arch))
+		requireRows(archLabel(arch), got: got, expected: "1 ")
+	end 'arches'
+end 'a function starts with the row of its first statement, not of code moved ahead of one'
+
+test 'a block entered from another statement that opens with moved code is still entered at its own'
+	for arch in layoutArches() 'arches'
+		let got = EncodedCase.of(enteredPastMoved(arch))
+		requireRows(archLabel(arch), got: got, expected: "1 3 1 ~2 1 ")
+	end 'arches'
+end 'a block entered from another statement that opens with moved code is still entered at its own'
+
+test 'two statements written as one instruction give its row to the one with no other code'
+	requireRows("only the first", got: EncodedCase.of(pairedLoads(statementSpan(3), firstHasMore: false)), expected: "1 2 3 1 ")
+	requireRows("only the second", got: EncodedCase.of(pairedLoads(statementSpan(3), firstHasMore: true)), expected: "1 2 3 1 ")
+	requireRows("a second that was moved", got: EncodedCase.of(pairedLoads(ir.aheadSpan(statementSpan(3)), firstHasMore: false)), expected: "1 2 1 ")
+end 'two statements written as one instruction give its row to the one with no other code'
