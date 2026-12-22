@@ -1,0 +1,54 @@
+// A long message ends itself by asking its service's own handle whether a stop was requested: by a shutdown, by a stopNow, and
+// by the self.stop() of the message itself.
+//> the message saw the shutdown
+//> the message saw the stopNow
+//> before its own stop: false, after it: true
+service Begun
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Begun'
+
+service Runner implements StopsNow
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function run(begun Begun.handle, stop String)
+		begun.shutdown()
+		while not self.handle.isStopRequested() 'running'
+			Scheduler.yield()
+		end 'running'
+		print("the message saw the {stop}\n")
+	end 'run'
+
+	export function stopItself()
+		let before = self.handle.isStopRequested()
+		self.stop()
+		print("before its own stop: {before}, after it: {self.handle.isStopRequested()}\n")
+	end 'stopItself'
+end 'Runner'
+
+// runnerAtWork is a runner whose message runs until the stop named is asked of it.
+function runnerAtWork(stop String) returns Runner.owner
+	let begun = spawn Begun.create()
+	let runner = spawn Runner.create()
+	try runner.run(begun.handle, stop: stop.clone()) otherwise panic("a running service takes the send")
+	begun.wait()
+	return runner
+end 'runnerAtWork'
+
+function main() returns ExitCode
+	let shut = runnerAtWork("shutdown")
+	shut.handle.shutdown()
+	shut.wait()
+	let stopped = runnerAtWork("stopNow")
+	stopped.handle.stopNow()
+	stopped.wait()
+	let own = spawn Runner.create()
+	try own.stopItself() otherwise panic("a running service takes the send")
+	own.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

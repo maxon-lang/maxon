@@ -222,9 +222,10 @@
   nothing is left have no order in which they can be ended. The converter declares
   a `T.handle` that a spawn of `T` is bound to `T.owner` and stops an owner it uses again through `x.handle`, and `fix`
   writes `.handle` for a clone of one and binds a spawn written where a handle is expected.
-- **A service may not declare `wait`, `shutdown` or `stopNow`.** In maxon a type's own `shutdown` message wins over the
-  handle's; here the three names are the ends of the owner, which nothing else ends, so a method of one of those names is
-  `E3973` at its declaration and is renamed.
+- **A service may not declare a method that a built-in one hides.** In maxon a type's own `shutdown` message wins over the
+  handle's; here `wait`, `shutdown` and `stopNow` are the ends of the owner, which nothing else ends, so a method of one of
+  those names is `E3973` at its declaration and is renamed. So is a message named as another built-in method of every handle,
+  `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`; a method that is no message may have those names.
 - **A service's factory is called by a spawn alone.** A static function of a `service` that returns it is its factory, and
   any call of it but the spawn's is `E3972`, where maxon calls it as a function too (a factory delegating to another
   among them): it makes the state of the service its spawn starts, so a factory that throws nothing names that service's
@@ -284,8 +285,9 @@
   type implements the library's `StopsNow`, and its queued messages are not handled, so the awaits of their replies fail
   with `serviceStopped`, a case the compiler adds to the error of every await of such a type's replies; a shed message's
   await fails with `busy` so. maxon's `shutdown()` is kept, and `self.stop()` in a message is the same stop of its own service;
-  a task awaits a service's end with `h.stopped()`, which maxon has no form for either (see "Stops" in SUBSET.md). maxon's spec tests name
-  none of them.
+  a task awaits a service's end with `h.stopped()`, and anything, a message among it, asks without waiting whether a service
+  was asked to stop with `h.isStopRequested()`, neither of which maxon has a form for (see "Stops" in SUBSET.md). maxon's spec
+  tests name none of them.
 - **A function may be compiled for a processor with AVX2, BMI1 and BMI2, and calling it where that is not known is a compile error** (see "CPU levels" in COMPILER.md), where maxon has no VEX
   prefix, no BMI2, no `xgetbv`, no 256-bit register and no per-function processor level: its runtime routines are hand-assembled for the tier they serve and its
   feature probe reads leaf 1 and leaf 7 of cpuid with no `xgetbv` ("only SSE state is used"). minimaxon's runtime has the marker `__Raw.avx2Level()`, the probe `__Builtins.cpuHasAvx2()`,

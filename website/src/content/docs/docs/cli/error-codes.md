@@ -1559,7 +1559,7 @@ A static factory of a service, a static function of a `service` that returns it,
 
 ### E3973 — `serviceReservedName`
 
-A service declares a method named wait, shutdown or stopNow, the names of the ends of its owner, which its own method would hide.
+A service declares a method named wait, shutdown or stopNow, the ends of its owner, or a message named as another built-in method of every handle: stopped, notifyStopped, isStopRequested, post or mostQueued. A call through the owner or a handle finds the built-in method, never the service's own. Rename the method.
 
 ### E3974 — `requiresMisplaced`
 

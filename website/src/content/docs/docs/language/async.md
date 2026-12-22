@@ -389,7 +389,8 @@ Output: `total=7`.
 freely, cross in messages and may be kept anywhere, a service's state included, even its own handle. Where a
 `T.handle` is expected, an owner lends one and stays where it is (`report(counter)` below). A send through a handle
 of a service that has ended fails with `serviceStopped`. `h.stopped()` gives a promise that completes when the service
-has ended, and `h.notifyStopped(message)` posts a message to another service then.
+has ended, `h.notifyStopped(message)` posts a message to another service then, and `h.isStopRequested()` says whether
+it was asked to stop ([Stopping a Service](#stopping-a-service)).
 
 **The process exits when `main` returns**, as a Go program does. A service still running, a queued message, a timer or
 a green thread is cut off where it is, and its `finish` does not run. A value that cannot be dropped, such as an open
@@ -426,7 +427,9 @@ services it ended as their owner.
   handlers throw, is **E3091**.
 - **Only messages are sent.** A call through a handle of a method that is not `export` or `public`, or of a static,
   is **E3136**. A message is as visible as its service and no more (**E3167**).
-- **A service may not declare `wait`, `shutdown` or `stopNow`**, the names of its owner's ends (**E3973**).
+- **A service may not declare a method that a built-in one hides** (**E3973**): `wait`, `shutdown` or `stopNow`, the
+  ends of its owner, or a message named `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`, a method
+  of every handle. A method that is no message may have those last five names.
 - **An extension adds no message, factory or `finish` of a service, and no service or policy interface.** An `extension` of a `service` may not declare an
   `export` or `public` instance method with no type parameters of its own (a message), a static function that returns the
   service (a factory) or a method named `finish`; and no extension of any type says it implements an interface of the
@@ -465,6 +468,49 @@ services it ended as their owner.
   given once it has stopped, after the queued messages have run. A state that holds a value that cannot be dropped, an
   open file, a socket or an owner, must implement it (**E3956**), and its `finish` ends each such field.
 - Nothing else ends a service: no drop of a handle ends one.
+- `h.isStopRequested()` returns a `bool`: whether the service was asked to stop. Every handle (`T.handle`, `I.handle`)
+  and the owner have it, and `self.handle.isStopRequested()` asks a message about its own service. It is `false` while
+  the service runs, idle or overloaded, and `true` once `shutdown()`, `self.stop()` or `stopNow()` was called on it, and
+  in every later state, through a handle kept after the service ended too. `true` is final; `false` may be out of date
+  at once. `true` does not say that the service has ended, which `h.stopped()` tells: queued messages may still run. A
+  caller that sees `true` also sees what came before the stop.
+
+`isStopRequested()` never waits, so a message, a factory or a `finish` may call it. A long message stops itself with
+it, as Go code does on `ctx.Err()`:
+
+```maxon
+typealias Count = int(0 to 1000000)
+
+service Crawler
+	var pages as Count
+
+	static function create() returns Self
+		return Self{pages: 0}
+	end 'create'
+
+	export function crawl(mutates self)
+		while not self.handle.isStopRequested() 'pages'
+			self.pages = try self.pages + 1 otherwise self.pages
+		end 'pages'
+		print("crawl stopped\n")
+	end 'crawl'
+end 'Crawler'
+
+function main() returns ExitCode
+	let crawler = spawn Crawler.create()
+	try crawler.handle.crawl() otherwise ignore
+	crawler.handle.shutdown()
+	crawler.wait()
+	return 0
+end 'main'
+```
+
+Output: `crawl stopped`.
+
+A message that loops until a stop holds its service, so whoever is to ask for the stop must be able to run. A task that
+sends the service more messages may be slowed at a send by backpressure, and then never reaches its `shutdown()`: ask for
+the stop from a party that sends the service nothing more. A coroutine that loops so without a yield keeps its parent and
+its siblings from running: where one of them asks for the stop, the loop calls `Scheduler.yield()`.
 
 ### What Crosses a Message
 
@@ -549,7 +595,7 @@ Output: `total=5`.
 - Each requirement must be declared by the service as an `export` message (**E3136**), whose parameters, reply and
   errors are the requirement's (**E3177**). A message with a reply whose policy may refuse it, or of a service that
   implements `StopsNow`, is sent through the type's own handle.
-- `shutdown()`, `stopped()`, `notifyStopped(m)` and `clone()` work through an interface handle; `stopNow()` works
+- `shutdown()`, `stopped()`, `isStopRequested()`, `notifyStopped(m)` and `clone()` work through an interface handle; `stopNow()` works
   through the handle of an interface that is or extends `StopsNow`, and is **E3952** through any other.
 - A requirement that takes a value that cannot be dropped has an error of its own, `Taker.take.sendError` (an interface
   that extends `Taker` names the same one): a send through `Taker.handle` fails with it, its case `serviceStopped`

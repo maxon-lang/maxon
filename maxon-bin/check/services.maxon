@@ -175,8 +175,9 @@ function callOwner(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 end 'callOwner'
 
 // The stops a message asks of its own service (docs/SUBSET.md, "Stops"): `self.stop()` closes its mailbox as a shutdown does, and
-// `self.stopNow()`, for a type that implements StopsNow, ends it at once. A type that declares a method of either name keeps
-// the name for its own. Each is a call of the built-in floor of its name, which stops the service whose message runs.
+// `self.stopNow()`, for a type that implements StopsNow, ends it at once. A type that declares a method named stop keeps the
+// name for its own; none declares stopNow (E3973). Each is a call of the built-in floor of its name, which stops the service
+// whose message runs.
 let stopMethod = "stop"
 
 let stopNowMethod = "stopNow"
@@ -702,18 +703,23 @@ function checkServiceDecl(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	requireUnreservedNames(c, p: p, ms: ms, td: td, state: tid, errs: errs)
 end 'checkServiceDecl'
 
-// ownerEndNames are the ends of the owner of a service, `o.wait()`, `o.shutdown()` and `o.stopNow()`, which a method of the
-// service may not take for its own: it would hide the end, and nothing else ends the owner.
-let ownerEndNames = ["wait", "shutdown", "stopNow"]
-
-// requireUnreservedNames is E3973 for each method of the service td named as an end of its owner, at the method.
+// requireUnreservedNames is E3973 for each method of the service td that a built-in one hides, at the method: one named as an
+// end of its owner, and a message named as a method of every handle. The names are the methods of the built-in types themselves,
+// which callOwner and callSend look a call up in first, so a method added to either is reserved.
 function requireUnreservedNames(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
-	for reserved in ownerEndNames 'names'
-		match consumes ast.typeEntry(ms.types, reads: p.types, t: state).findMethod(reserved) 'taken'
-			some(fid) then checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).nodeID), code: diag.errServiceReservedName, msg: "the service '{td.name}' declares '{reserved}', the name of an end of its owner ('o.{reserved}()'), which the method would hide, and nothing else ends the owner: rename the method", errs: errs)
-			none then continue 'names'
-		end 'taken'
-	end 'names'
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: state).methods.count() 'methods'
+		let method = ast.typeEntry(ms.types, reads: p.types, t: state).methodAt(i).func
+		let name = ast.typeEntry(ms.types, reads: p.types, t: state).methodAt(i).name.clone()
+		var hider = ""
+		if ownMethod(p, ms: ms, t: p.builtins.serviceOwnerOrigin, name: name) != ast.noFunc 'ownerEnd'
+			hider = "an end of its owner ('o.{name}()'), which a call through the owner finds first"
+		end 'ownerEnd' else if isMessage(p, ms: ms, method: method) and ownMethod(p, ms: ms, t: p.builtins.serviceOrigin, name: name) != ast.noFunc 'ofHandle'
+			hider = "a built-in method of every handle ('h.{name}()'), which a call through a handle finds first, so no send reaches the message"
+		end 'ofHandle' else 'free'
+			continue 'methods'
+		end 'free'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).nodeID), code: diag.errServiceReservedName, msg: "the service '{td.name}' declares '{name}', the name of {hider}: rename the method", errs: errs)
+	end 'methods'
 end 'requireUnreservedNames'
 
 // requireLinearsConsumed is E3966 for each parameter of a message or a factory of the service td that takes a value that cannot

@@ -1,8 +1,8 @@
 // The waits generator writes programs over E3221 and the interpreter's held wait oracle: two to four services, whose
 // bodies that run while their service is held (a message, a factory that cannot throw, a finish) each reach a leaf through
 // a chain of one to three doors, a door being a way a held body comes to run code. A leaf awaits a reply of another
-// service, or waits on no other party: it does pure work, or awaits a coroutine of its own that does. Every door's code
-// runs on every run, with no branch the generator cannot predict, but a door that gives a function to a method that ignores
+// service, or waits on no other party: it does pure work, awaits a coroutine of its own that does, or asks a service it
+// started whether it was asked to stop. Every door's code runs on every run, with no branch the generator cannot predict, but a door that gives a function to a method that ignores
 // it, which ends its chain, so each chain carries its truth by construction (Csmith's design): its held body waits on
 // another party exactly where its leaf awaits a reply and no door ends the chain first. Each seed enables half of the
 // doors (swarm testing), and its chains pass only those.
@@ -30,7 +30,8 @@ let factoryRootPercent = 50 as Count
 
 let finishRootPercent = 33 as Count
 
-// replyLeafPercent is how often a chain's leaf awaits a reply; the others are pure work or a coroutine's, half each.
+// replyLeafPercent is how often a chain's leaf awaits a reply; the others are drawn evenly from the leaves that wait on no
+// other party.
 let replyLeafPercent = 50 as Count
 
 // waitsLiteral bounds the numbers a door that runs stored code (a default, a constant) passes on, which reads no parameter.
@@ -170,13 +171,19 @@ export enum WaitsRoot
 	finish
 end 'WaitsRoot'
 
-// WaitsLeaf is what a chain ends in: a reply of another service it awaits, pure work, or a coroutine of its own that does
-// pure work.
+// WaitsLeaf is what a chain ends in: a reply of another service it awaits, pure work, a coroutine of its own that does
+// pure work, or the question whether a service was asked to stop.
 export enum WaitsLeaf
 	reply
 	pure
 	coroutine
+	stopQuery
 end 'WaitsLeaf'
+
+// harmlessLeaves is every leaf that waits on no other party.
+function harmlessLeaves() returns Array with WaitsLeaf
+	return [WaitsLeaf.pure, WaitsLeaf.coroutine, WaitsLeaf.stopQuery]
+end 'harmlessLeaves'
 
 // leafFunction is the function of the library a leaf is.
 function leafFunction(leaf WaitsLeaf) returns String
@@ -184,6 +191,7 @@ function leafFunction(leaf WaitsLeaf) returns String
 		reply gives "awaitPeer"
 		pure gives "calm"
 		coroutine gives "calmLater"
+		stopQuery gives "asksStop"
 	end 'leaf'
 end 'leafFunction'
 
@@ -192,6 +200,7 @@ function leafText(leaf WaitsLeaf) returns String
 		reply gives "a leaf that awaits a reply of another service"
 		pure gives "a leaf of pure work"
 		coroutine gives "a leaf that awaits a coroutine of its own"
+		stopQuery gives "a leaf that asks a service whether it was asked to stop"
 	end 'leaf'
 end 'leafText'
 
@@ -414,8 +423,8 @@ type WaitsGen
 		end 'doors'
 		var leaf = WaitsLeaf.reply
 		if not rng.chance(replyLeafPercent) 'calm'
-			leaf = WaitsLeaf.pure
-			if rng.chance(halfTheTime) then leaf = WaitsLeaf.coroutine
+			let harmless = harmlessLeaves()
+			leaf = try harmless.get(rng.pick(harmless.count())) otherwise panic("fuzz: a draw past the harmless leaves")
 		end 'calm'
 		let number = table.successor(chains.count())
 		chains.push(WaitsChain.make(root, holder: holder, number: number, doors: doors, leaf: leaf))

@@ -3178,7 +3178,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   whether or not any module spawns it, and the rules of a service are checked once, at its declaration, in the module that
   declares it (`maxon-bin/check/services.maxon`, `checkServiceDecl`): its state holds no promise (`E3216`), may hold any handle,
   its own among them, and implements `Ends` where it holds a value that cannot be dropped (`E3956`, with the fix at the
-  declaration); each message takes and gives only what crosses (`E3217`, `E3140`) at the message; a message or a factory takes a value
+  declaration); it declares no method named `wait`, `shutdown` or `stopNow`, an end of its owner, and no message named
+  `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`, a built-in method of every handle (`E3973`, at the
+  method, which the built-in one would hide; a method that is no message may have the last five names); each message takes and gives only what crosses (`E3217`, `E3140`) at the message; a message or a factory takes a value
   that cannot be dropped only as `consumes` (`E3966`), a message that does names no policy but `Keep` (`E3967`), and a service that
   implements `StopsNow` has no such message (`E3969`; "A linear kind" below); no message or factory may wait
   on another party (`E3221`, "Coroutines: async and await"), unless the module's check refused what crosses into it (`E3217`),
@@ -3226,8 +3228,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   spawn's or a call's, would be dropped there, so it is `E3919`, whose fix binds it with `let` on the line before and passes
   `x.handle` (`register(spawn Logger.create())`). Its ends consume it: `o.shutdown()` and `o.stopNow()` are a handle's, and
   `o.wait()` waits until the service has ended however it ends, so `x.handle.shutdown()` then `x.wait()` drains it; `wait()` is
-  `E3221` in a message, a factory or a `finish`, which end an owner with `shutdown()` or `stopNow()`. A type that declares a
-  method of the name of an end keeps the name for its own, and its owner is ended through `o.handle`. `_ = spawn W.f()` is the
+  `E3221` in a message, a factory or a `finish`, which end an owner with `shutdown()` or `stopNow()`. `_ = spawn W.f()` is the
   one-shot; `_ =` of any other value that is or holds an owner, not a place, is `E3919`. An owner may be held by a local, a
   field of an owned value, an element, a union's payload and a service's state, and returned. The owner is linear, as an
   open file is: a scope that holds one ends it on every path out (a block's end, a `return`, a `break` or `continue`, a
@@ -3590,9 +3591,26 @@ maxon's surface, on the records of the service table, behaviours and green threa
   (see "Interface handles"): the message that runs as it stops ends as it would, and every message queued is not handled, but drops
   what it holds, the box of a pending word among it, and fails the await of its reply with `serviceStopped`. Either stop lets
   its slowed senders go at once and slows none again (see "Backpressure"), and the shedding horizon of one stopped at once is never read again. A type that declares a method
-  named `stop` or `stopNow` keeps the name, and `self.stop()` off a message stops nothing. A service with a message kind that takes a
+  named `stop` keeps the name, and `self.stop()` off a message stops nothing. A service with a message kind that takes a
   value that cannot be dropped does not implement `StopsNow`, since a message dropped unhandled never ends it (`E3969`, at the
   declaration, naming the kind; an ordinary end runs every message queued: "A linear kind" under "Services").
+  **A stop is asked about** with `h.isStopRequested()`, a `bool`, on a `T.handle`, an `I.handle` and an owner;
+  `self.handle.isStopRequested()` asks a message about its own service, so a long message stops itself cooperatively, as on Go's
+  `ctx.Err()`. Its answer by the state of the service:
+
+  | the service | `isStopRequested()` |
+  |---|---|
+  | running, idle or overloaded | `false` |
+  | `shutdown()`, `self.stop()`, `stopNow()` or `self.stopNow()` called, queued messages still to run | `true` |
+  | ended, a handle kept since before the end included | `true` |
+
+  `true` is final; `false` may be out of date as soon as it is read. `true` does not say that `h.stopped()` has completed:
+  queued messages may still run. A caller that reads `true` also sees what came before the stop. A one-shot is shut down as
+  its factory ends, so its messages read `true`. It is no wait (it reads the record's generation and then its gate, takes no
+  lock and leaves nothing on the service), so a message, a factory or a `finish` calls it, where an `await` of `h.stopped()`
+  is `E3221`. A message that loops until a stop starts none of those queued behind it, so a task that sends the service more
+  may be slowed for good before it asks for the stop; and a coroutine that loops so without a yield keeps the strand from its
+  parent and its siblings.
   **A state that ends with its service** is one whose type implements the library's `Ends` (`stdlib/services/Ends.maxon`),
   `function finish(consumes self)`, which is no message: the service gives it the state once it has stopped, after the
   messages queued before the stop have run (the behaviour a stop queues, `endState` in `maxon-bin/ir/services.maxon`), and, where a
@@ -3756,7 +3774,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   refuse it (`busy`) or of a type that implements StopsNow (`serviceStopped`) is sent through the type's own handle. The
   check is made where the handle becomes an `I.handle`, in the module that sees both, never by a search for the services a
   send may reach. A kind without a reply keeps its policy, and its send through the interface handle runs its type's admit.
-  `stopped()`, `mostQueued()`, `notifyStopped(m)`, `clone()` and `shutdown()` are every handle's; `stopNow()` is the handle's
+  `stopped()`, `isStopRequested()`, `mostQueued()`, `notifyStopped(m)`, `clone()` and `shutdown()` are every handle's; `stopNow()` is the handle's
   where `I` is or extends `StopsNow` (`interface Stoppable extends StopsNow`), whose every service implements it, and
   `E3952` through any other, since no requirement fails with `serviceStopped`; `post(m)` is `E3954`, since a posted message is
   a value of the message union of the service's own type. A message that takes a value that cannot be dropped through an

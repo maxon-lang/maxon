@@ -5459,7 +5459,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   parameter and a function named as its argument, a function value held in a local, a field or a parameter (so named
   nowhere it is passed) that a call through a bound gives to the type argument's method, which calls it or ignores it, and a
   call through a function value bound to a local. Each seed enables half of the doors (swarm testing). A leaf awaits a reply
-  of another service, or does pure work, or awaits a coroutine of its own that does; every door's code runs on every run but
+  of another service, does pure work, awaits a coroutine of its own that does, or asks a service whether it was asked
+  to stop; every door's code runs on every run but
   that of a method that ignores the function it is given, which ends its chain, so whether a chain's held body waits on
   another party, its truth, is known by construction. Main spawns each service, sends each message once, then shuts each service down and waits for
   it. The policy hooks, which E3221 also judges, start no chain: an `admit` runs only while its service is behind, which no

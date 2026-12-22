@@ -1,0 +1,46 @@
+// The answer true is final: a handle kept past its service's end answers so, and still does once later services have taken the
+// records of the service table that ended ones gave back, which run and answer false. A handle of an interface and an owner
+// answer as the service's own handle does.
+//> running: false false false
+//> asked to stop: true true true
+//> ended: true true
+//> later services that answered true: 0
+//> a kept handle after them: true true
+interface Named
+	function name() returns String
+end 'Named'
+
+service Party implements Named
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function name() returns String
+		return "party"
+	end 'name'
+end 'Party'
+
+let laterServices = 500 as Count
+
+function main() returns ExitCode
+	let party = spawn Party.create()
+	let kept = party.handle.clone()
+	let named = party.handle as Named.handle
+	print("running: {party.isStopRequested()} {kept.isStopRequested()} {named.isStopRequested()}\n")
+	kept.shutdown()
+	print("asked to stop: {party.isStopRequested()} {kept.isStopRequested()} {named.isStopRequested()}\n")
+	party.wait()
+	print("ended: {kept.isStopRequested()} {named.isStopRequested()}\n")
+	var stopped = 0 as Count
+	for _ in 0 upto laterServices 'later'
+		let later = spawn Party.create()
+		if later.isStopRequested() then stopped = try stopped + 1 otherwise panic("fewer than the services")
+		later.handle.shutdown()
+		later.wait()
+	end 'later'
+	print("later services that answered true: {stopped}\n")
+	print("a kept handle after them: {kept.isStopRequested()} {named.isStopRequested()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,39 @@
+// A message may call a function of another module that asks a handle whether a stop was requested, which waits on no party,
+// as may a factory and a finish.
+//> made: false
+//> asked: true
+//> finished: true
+service Asker implements Ends
+	var gate as lib.Gate.handle
+
+	static function create(consumes gate lib.Gate.handle) returns Self
+		print("made: {lib.closed(gate)}\n")
+		return Self{gate: gate}
+	end 'create'
+
+	export function made() returns bool
+		return true
+	end 'made'
+
+	export function ask()
+		print("asked: {lib.closed(self.gate)}\n")
+	end 'ask'
+
+	function finish(consumes self)
+		print("finished: {lib.closed(self.gate)}\n")
+	end 'finish'
+end 'Asker'
+
+function main() returns ExitCode
+	let gate = spawn lib.Gate.create()
+	let asker = spawn Asker.create(gate.handle)
+	try await asker.made() otherwise panic("a running service takes the send")
+	gate.handle.shutdown()
+	gate.wait()
+	try asker.ask() otherwise panic("a running service takes the send")
+	asker.handle.shutdown()
+	asker.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

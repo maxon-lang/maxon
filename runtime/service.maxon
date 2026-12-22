@@ -566,6 +566,16 @@ function noteQueued(handle Count, queued Count)
 	end 'raise'
 end 'noteQueued'
 
+// serviceIsStopRequested is whether a service was asked to stop or has ended, read without a lock as Go's cancelCtx.Err reads
+// its error. Go's then waits for Done to be closed; this never waits, since a message asks it, so true does not say that the
+// service's watches are given. The generation is read before the gate, with no scheduling point between: a live one keeps the
+// record from its next service until the gate is read (the grace period, servicetable.maxon), so the gate is this service's.
+// The acquire of either shows the caller what came before the stop.
+function serviceIsStopRequested(given Count) returns bool
+	let handle = serviceRecord(given)
+	return not serviceLive(handle, given: given) or __Raw.loadAcquire(handle, offset: serviceGateOffset) >= serviceClosed
+end 'serviceIsStopRequested'
+
 function serviceMostQueued(given Count) returns Count
 	let handle = serviceRecord(given)
 	return __Raw.loadAcquire(handle, offset: serviceMostOffset)

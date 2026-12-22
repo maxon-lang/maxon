@@ -1,0 +1,70 @@
+// isStopRequested reads whether a service was asked to stop, from its shutdown or its stopNow on, while the message that runs
+// has not ended and so before its stopped() completes. It never waits, so the message that runs asks it of the gate, which
+// alone lets it end: neither party could go on if the query waited. The stop of another gate says that the message has
+// begun. A message queued before a shutdown still runs after the query says true, and one queued before a stopNow does not.
+//> asked before the shutdown: false
+//> asked after the shutdown: true, ended: false
+//> worked, then a queued message
+//> asked before the stopNow: false
+//> asked after the stopNow: true, ended: false
+//> worked
+service Gate
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Gate'
+
+service Worker implements StopsNow
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function work(begun Gate.handle, gate Gate.handle)
+		begun.shutdown()
+		while not gate.isStopRequested() 'closed'
+			Scheduler.yield()
+		end 'closed'
+		print("worked")
+	end 'work'
+
+	export function queued()
+		print(", then a queued message")
+	end 'queued'
+end 'Worker'
+
+// beginWork sends worker the message that works until gate is asked to stop, and another behind it, and gives back once the
+// first runs.
+function beginWork(worker Worker.handle, gate Gate.handle)
+	let begun = spawn Gate.create()
+	try worker.work(begun.handle, gate: gate.clone()) otherwise panic("a running service takes the send")
+	try worker.queued() otherwise panic("a running service takes the send")
+	begun.wait()
+end 'beginWork'
+
+function main() returns ExitCode
+	let shutGate = spawn Gate.create()
+	let shut = spawn Worker.create()
+	beginWork(shut.handle, gate: shutGate.handle)
+	print("asked before the shutdown: {shut.isStopRequested()}\n")
+	let shutDone = shut.stopped()
+	shut.handle.shutdown()
+	print("asked after the shutdown: {shut.isStopRequested()}, ended: {shutDone.isComplete()}\n")
+	shutGate.shutdown()
+	await shutDone
+	print("\n")
+	shut.wait()
+	let stopGate = spawn Gate.create()
+	let stopped = spawn Worker.create()
+	beginWork(stopped.handle, gate: stopGate.handle)
+	print("asked before the stopNow: {stopped.isStopRequested()}\n")
+	let stopDone = stopped.stopped()
+	stopped.handle.stopNow()
+	print("asked after the stopNow: {stopped.isStopRequested()}, ended: {stopDone.isComplete()}\n")
+	stopGate.shutdown()
+	await stopDone
+	print("\n")
+	stopped.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

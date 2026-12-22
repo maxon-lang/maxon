@@ -1539,9 +1539,11 @@ end 'main'
 - A message takes and gives only what crosses: scalars, `String`, enums, handles, owned values moved in with `consumes`, and
   frozen values; a promise, a function value or a closure that captured an owner cannot (E3217, E3140). A service's state
   holds no promise (E3216), and a message does not wait on another party (E3221). A service may not declare `wait`,
-  `shutdown` or `stopNow` (E3973). An `extension` of a service adds no message, factory or `finish`, and an extension of
+  `shutdown` or `stopNow`, nor a message named `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`
+  (E3973). An `extension` of a service adds no message, factory or `finish`, and an extension of
   any type no conformance to `Ends`, `StopsNow` or an overload policy, nor a policy's `admit` or `shed` (E3994): declare
   them in the type itself.
+- A long message stops itself by testing `self.handle.isStopRequested()`, which never waits, as Go code tests `ctx.Err()`.
 - A mailbox has no capacity: a message kind may name an overload policy with `@policy` on the line above it.
 - A value that several threads read is `frozen with T`: `freeze(x)` consumes `x`, `share(f)` is another owner and `thaw(f)`
   a mutable deep copy. Reading a frozen value lends its contents; changing it is E3197. There is no `SharedValue`, no

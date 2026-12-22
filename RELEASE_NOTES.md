@@ -15,6 +15,11 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- A service declares no message (an `export` or `public` instance method) named `stopped`, `notifyStopped`, `post`,
+  `mostQueued` or `isStopRequested` (`E3973`). Each names a built-in method of every handle, which a call through a handle
+  finds in place of the message; `isStopRequested()` is new, and says whether a service was asked to stop. 0.6.0 compiled
+  these programs.
+  Fix: rename the message, and the interface requirement it meets where it meets one.
 - A method that returns a borrowed place lends it to be changed only where the place's type is the declared result's,
   as a `mutates` argument's must be. A method with a read-only receiver that returns a place of another type (an `int`
   field as a `float`, a range as another typealias, a subtype as its parent, a byte of an array as a wider `int`) gives
