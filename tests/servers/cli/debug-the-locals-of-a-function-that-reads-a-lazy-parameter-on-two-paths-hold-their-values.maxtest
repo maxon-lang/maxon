@@ -1,0 +1,34 @@
+let TwoPathsCaseDirName = "cli-debug-locals-of-a-function-that-reads-a-lazy-parameter-on-two-paths"
+
+let TwoPathsProgramSource = "typealias Count = int(0 to 1000)\n\nunion Shape\n\tsome(q Count)\n\tempty\nend 'Shape'\n\nfunction shape() returns Shape\n\treturn Shape.some(7)\nend 'shape'\n\nfunction show(lazy message String, flag bool)\n\tlet l = \"x\"\n\tif flag 'first'\n\t\tprint(message)\n\t\tprint(\"\{l\}1\\n\")\n\tend 'first' else 'second'\n\t\tprint(message)\n\t\tprint(\"\{l\}2\\n\")\n\tend 'second'\nend 'show'\n\nfunction main() returns ExitCode\n\tlet before = \"B\"\n\tshow(match shape() 'one'\n\t\tsome(q) gives \"\{q\}\"\n\t\tempty gives \"e\"\n\tend 'one', flag: true)\n\tshow(match shape() 'two'\n\t\tsome(q) gives \"\{q\}\"\n\t\tempty gives \"e\"\n\tend 'two', flag: false)\n\tprint(\"\{before\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let TwoPathsFirstLine = "print(\"\{l\}1"
+
+let TwoPathsSecondLine = "print(\"\{l\}2"
+
+let TwoPathsEventStart = "\{\"event\":\"locals\""
+
+let TwoPathsOfFirstArm = "\{\"event\":\"locals\",\"function\":\"export::show\",\"locals\":[\{\"name\":\"flag\",\"type\":\"bool\",\"kind\":\"Primitive\",\"display\":\"true\"\},\{\"name\":\"l\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"\\\"x\\\" (len=1)\"\}]\}"
+
+let TwoPathsOfSecondArm = "\{\"event\":\"locals\",\"function\":\"export::show\",\"locals\":[\{\"name\":\"flag\",\"type\":\"bool\",\"kind\":\"Primitive\",\"display\":\"false\"\},\{\"name\":\"l\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"\\\"x\\\" (len=1)\"\}]\}"
+
+// Each call of show is a copy of it in main, and the `q` that each argument binds has ended at the read.
+let TwoPathsOfMain = "\{\"event\":\"locals\",\"function\":\"export::main\",\"locals\":[\{\"name\":\"before\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"\\\"B\\\" (len=1)\"\},\{\"name\":\"q\",\"type\":\"\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"not-live-here\"\}]\}"
+
+test 'the locals of a function that reads a lazy parameter on two paths hold their values after each read'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(TwoPathsCaseDirName, source: TwoPathsProgramSource, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(TwoPathsCaseDirName)
+	let first = sourceLineStarting(TwoPathsProgramSource, text: TwoPathsFirstLine)
+	let second = sourceLineStarting(TwoPathsProgramSource, text: TwoPathsSecondLine)
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=break main.maxon:{first};break main.maxon:{second};run;locals;frame 1;locals;continue;locals;frame 1;locals;continue", executable.path.clone()], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
+	try Expect.equal(session.exitCode(), expected: 0, message: "the session ended with {session.exitCode()}. {said}")
+	let shown = eventLines(session.stdout, start: TwoPathsEventStart)
+	try Expect.equal(shown.count(), expected: 4, message: "the session did not list locals at each stop. {said}")
+	let expected = [TwoPathsOfFirstArm, TwoPathsOfMain, TwoPathsOfSecondArm, TwoPathsOfMain]
+	for at in 0 upto expected.count() 'events'
+		try Expect.equal(try shown.get(at) otherwise panic("four events of locals"), expected: expected.get(at), message: "the locals at event {at}. {said}")
+	end 'events'
+end 'the locals of a function that reads a lazy parameter on two paths hold their values after each read'

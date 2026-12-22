@@ -1,0 +1,201 @@
+// Copies of blocks within one function, for the unroller and the expansion of calls of expanded functions. A copy has
+// registers, blocks, edge arguments and switch cases of its own and keeps the number of everything else: no copy runs while
+// another or what it copies does, so they may share a slot.
+
+// CopyMap is the relocation (at) of the copies made within one function, which names every register, block, datum and
+// table it has grown over. Between copies it is the identity: a copy writes the entries of what it defines alone, which
+// forget puts back, so that a copy costs what it copies rather than what the function holds.
+type CopyMap
+	var at as ir.Relocation
+	// renamed and moved are the registers and blocks whose entry in at is not the identity.
+	var renamed as Array with Count
+	var moved as Array with Count
+
+	static function new() returns CopyMap
+		return CopyMap{at: ir.Relocation.make(ir.RegList.create(0), blocks: ir.BlockIDList.create(0), args: 0, cases: 0, slots: 0, bodies: 0, frameBoxes: 0, strings: 0, types: 0, callees: 0, datums: Array.create(0), tables: Array.create(0)), renamed: Array.create(0), moved: Array.create(0)}
+	end 'new'
+
+	// clear empties the map, for another function.
+	function clear(mutates self)
+		at.names.clear()
+		at.blocks.clear()
+		at.datums.clear()
+		at.tables.clear()
+		renamed.clear()
+		moved.clear()
+	end 'clear'
+
+	// grow extends the identity over what f has gained since the map was cleared.
+	function grow(mutates self, f ir.IrFunction)
+		for r in at.names.count() upto f.regs.count() 'regs'
+			at.names.push(ir.regOf(r))
+		end 'regs'
+		for b in at.blocks.count() upto f.blocks.count() 'blocks'
+			at.blocks.push(ir.blockOf(b))
+		end 'blocks'
+		for i in at.datums.count() upto f.datums.count() 'datums'
+			at.datums.push(ir.indexOf(i))
+		end 'datums'
+		for i in at.tables.count() upto f.tables.count() 'tables'
+			at.tables.push(ir.indexOf(i))
+		end 'tables'
+	end 'grow'
+
+	// renames is whether the copy being made has a register of its own for r.
+	function renames(r ir.Reg) returns bool
+		return (try at.names.get(ir.regIndex(r)) otherwise panic("names: index out of range")) != r
+	end 'renames'
+
+	function rename(mutates self, r ir.Reg, to ir.Reg)
+		let i = ir.regIndex(r)
+		try at.names.set(i, value: to) otherwise panic("names: index out of range")
+		renamed.push(i)
+	end 'rename'
+
+	function move(mutates self, b Count, to Count)
+		try at.blocks.set(b, value: ir.blockOf(to)) otherwise panic("blocks: index out of range")
+		moved.push(b)
+	end 'move'
+
+	// forget makes the map the identity again.
+	function forget(mutates self)
+		for i in 0 upto renamed.count() 'renamed'
+			let r = table.itemAt(renamed, at: i)
+			try at.names.set(r, value: ir.regOf(r)) otherwise panic("names: index out of range")
+		end 'renamed'
+		for i in 0 upto moved.count() 'moved'
+			let b = table.itemAt(moved, at: i)
+			try at.blocks.set(b, value: ir.blockOf(b)) otherwise panic("blocks: index out of range")
+		end 'moved'
+		renamed.clear()
+		moved.clear()
+	end 'forget'
+end 'CopyMap'
+
+// pushDefined puts in out the registers that block b of f defines, as parameters or by what an instruction writes: its result
+// and the error of a call that throws.
+function pushDefined(f ir.IrFunction, b Count, mutates out ir.RegList)
+	for i in 0 upto f.blockAt(b).paramCount 'params'
+		out.push(f.blockParam(b, i: i))
+	end 'params'
+	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+		ir.instrWrites(f.instrAt(k), out: out)
+	end 'instrs'
+end 'pushDefined'
+
+// copiedInstr is a copy of instruction k of f moved by at. One that reads registers from args (ir.instrPool) reads a range
+// of its own, with the registers of the copy and what the pools hold by where it starts, so that the copies hold only what
+// they read and not the whole pool of the function once for each.
+function copiedInstr(mutates f ir.IrFunction, k Count, at ir.Relocation) returns ir.Instr
+	var x = f.instrAt(k).clone()
+	ir.relocateInstr(x, at: at)
+	var start as Count
+	var count as Count
+	if not ir.instrPool(x, start: start, count: count) then return x
+	let placed = pushRenamed(f, start: start, count: count, at: at)
+	f.copyArgPools(start, to: placed, count: count)
+	ir.movePool(x, by: try placed - start otherwise panic("opt: a range of args past the pool"))
+	return x
+end 'copiedInstr'
+
+// copiedTerm is a copy of the terminator of block b of f moved by at, at its span, whose edges pass arguments of their own
+// and whose switch has cases of its own, in the order of the original's, which is what names an edge by its slot.
+function copiedTerm(mutates f ir.IrFunction, b Count, at ir.Relocation) returns ir.Term
+	var t = f.blockAt(b).term.clone()
+	ir.relocateTerm(t, at: at)
+	match t.kind 'kind'
+		termJump then t.args = ir.indexOf(pushRenamed(f, start: ir.jumpArgsStart(t), count: ir.jumpArgsCount(t), at: at))
+		// The false edge's arguments follow the true edge's.
+		termBranch then t.args = ir.indexOf(pushRenamed(f, start: ir.branchTrueArgsStart(t), count: sum(ir.branchTrueArgsCount(t), b: ir.branchFalseArgsCount(t)), at: at))
+		termSwitch then return copiedSwitch(f, t: t, at: at)
+		termRet or
+		termTrap or
+		termThrow then break
+		termNone then panic("opt: a copied block with no terminator")
+	end 'kind'
+	return t
+end 'copiedTerm'
+
+// copiedSwitch is t, a switch of f already moved by at but for what its pools hold, with cases and arguments of its own.
+function copiedSwitch(mutates f ir.IrFunction, t ir.Term, at ir.Relocation) returns ir.Term
+	let first = f.cases.count()
+	let start = ir.switchCasesStart(t)
+	let count = ir.switchCasesCount(t)
+	for i in 0 upto count 'cases'
+		let arm = f.caseAt(sum(start, b: i)).clone()
+		let args = pushRenamed(f, start: arm.argsStart(), count: try arm.argCount as Count otherwise panic("opt: a case's arguments are out of range"), at: at)
+		let target = try at.blocks.get(ir.blockIndex(arm.target)) otherwise panic("blocks: index out of range")
+		f.cases.push(ir.SwitchCase.make(arm.value, target: target, args: ir.indexOf(args), argCount: arm.argCount))
+	end 'cases'
+	let fallbackCount = ir.switchFallbackArgsCount(t)
+	let fallbackArgs = pushRenamed(f, start: ir.switchFallbackArgsStart(t), count: fallbackCount, at: at)
+	let copy = ir.newSwitchWith(ir.switchIndexed(t), value: ir.switchValue(t), casesFirst: ir.indexOf(first), casesCount: ir.indexOf(count), fallback: ir.switchFallback(t), fallbackArgsStart: ir.indexOf(fallbackArgs), fallbackArgsCount: ir.indexOf(fallbackCount))
+	return ir.withSpan(copy, span: t.span)
+end 'copiedSwitch'
+
+// pushRenamed pushes the copies of the count arguments of f from place start, with the registers of the copy, and gives
+// where they start.
+function pushRenamed(mutates f ir.IrFunction, start Count, count Count, at ir.Relocation) returns Count
+	let placed = f.args.count()
+	for i in 0 upto count 'args'
+		f.args.push(ir.renamedReg(at.names, r: f.argAt(sum(start, b: i))))
+	end 'args'
+	return placed
+end 'pushRenamed'
+
+// carryAnchors anchors in block nb, at laid, a copy of each of the entries anchored of the copied block at offset, in their
+// order, with the copy's registers.
+function carryAnchors(mutates f ir.IrFunction, mutates anchors ir.PastAnchors, anchored Array with Count, nb Count, offset Count, laid Count, at ir.Relocation)
+	for e in 0 upto anchored.count() 'entries'
+		let i = table.itemAt(anchored, at: e)
+		if f.debugAt(i).offset != offset then continue 'entries'
+		let r = f.debugAt(i).reg
+		anchors.carry(f, i: i, block: nb, offset: laid, edge: f.debugAt(i).edge, exact: true, reg: r if r == ir.noReg else ir.renamedReg(at.names, r: r))
+	end 'entries'
+end 'carryAnchors'
+
+// copyBlocks appends to f a copy of each of the blocks found, in their order, in which every register that they define has a
+// new name. map says where they went, until its caller, which reads it, has it forget them. Where f keeps spans, each copy
+// carries its block's anchored entries, which anchors holds by block.
+function copyBlocks(mutates f ir.IrFunction, found Array with Count, mutates anchors ir.PastAnchors, mutates map CopyMap)
+	map.grow(f)
+	var written = ir.RegList.create(0)
+	let base = f.blocks.count()
+	for j in 0 upto found.count() 'defined'
+		let b = table.itemAt(found, at: j)
+		map.move(b, to: sum(base, b: j))
+		written.clear()
+		pushDefined(f, b: b, out: written)
+		for w in 0 upto written.count() 'writes'
+			let r = written.get(w)
+			if map.renames(r) then continue 'writes'
+			let kind = f.regAt(ir.regIndex(r))
+			map.rename(r, to: f.newReg(kind))
+		end 'writes'
+	end 'defined'
+	var anchored as Array with Count
+	anchored = Array.create(0)
+	for j in 0 upto found.count() 'copies'
+		let b = table.itemAt(found, at: j)
+		let params = f.blockParams.count()
+		let paramCount = f.blockAt(b).paramCount
+		for i in 0 upto paramCount 'params'
+			f.blockParams.push(ir.renamedReg(map.at.names, r: f.blockParam(b, i: i)))
+		end 'params'
+		let nb = f.blocks.count()
+		let first = f.instrs.count()
+		if f.keepsSpans then anchors.entriesIn(b, out: anchored)
+		var offset = 0 as Count
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			carryAnchors(f, anchors: anchors, anchored: anchored, nb: nb, offset: offset, laid: offset, at: map.at)
+			let span = ir.spanAt(f, k: k)
+			let x = copiedInstr(f, k: k, at: map.at)
+			f.instrs.push(x)
+			ir.pushSpan(f, span: span)
+			offset = table.successor(offset)
+		end 'instrs'
+		carryAnchors(f, anchors: anchors, anchored: anchored, nb: nb, offset: offset, laid: offset, at: map.at)
+		let t = copiedTerm(f, b: b, at: map.at)
+		f.blocks.push(ir.Block.make(first, endAt: f.instrs.count(), params: params, paramCount: paramCount, term: t))
+	end 'copies'
+end 'copyBlocks'

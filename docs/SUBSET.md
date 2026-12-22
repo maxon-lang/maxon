@@ -4076,7 +4076,8 @@ level and a branch: nothing of the argument is evaluated, allocated or boxed. A 
   statement that reads it ends (a lent value is bound by no `let`, `E3900`, so it cannot outlive the statement). A read is a
   move to the check of moves: at most one read on every path, and a second is `E3985`, whose fix reads it once into a copy,
   `let m = message.clone()`. Passing the parameter on to another lazy parameter is its read and runs nothing until that
-  callee reads it.
+  callee reads it. A parameter that the callee reads on several paths has the argument's code in each of its calls once for
+  each of those reads, as if the program had written it on each.
 - **Always copied.** A function with a lazy parameter is an expanded function (see "Expanded functions"): it is copied
   into each of its calls, across modules too, and has no code of its own in the image. No borrowed result is lent from a
   lazy parameter, nor does a precondition read one (`E3986`). Operators may take one. A generic one is copied as the
@@ -4086,8 +4087,9 @@ level and a branch: nothing of the argument is evaluated, allocated or boxed. A 
   made. The callee reads the parameter with `LazyRead` and releases it with `LazyRelease` where the statement's temporaries
   end. A module lowers, beside its code, each function with a lazy parameter that its code calls, whichever module declares
   it (`InstanceSet.expanded`, found as instances are), and where its lower ends, before anything reads its functions, the
-  expansion copies each callee's body into each call, as the inliner copies a body, with each read a jump into the region
-  and the region's end a jump back (through a slot that numbers the read where a region is read on several paths). A region
+  expansion copies each callee's body into each call, as the inliner copies a body. The first read of a parameter jumps
+  into the region and every other read into a copy of it, each release likewise, so an argument read on several paths is in
+  the code once for each; a region and a release are each entered from one place, and their ends jump back to it. A region
   no read reaches is dropped with the blocks nothing reaches, so an argument the callee does not read costs nothing; a
   `LazyArg`, `LazyRead` or `LazyRelease` that reaches a later pass, the interpreter or the back end is an internal error. The
   interpreter runs the expanded IR. The body of such a function crosses modules as its source does, as a generic's does: a
