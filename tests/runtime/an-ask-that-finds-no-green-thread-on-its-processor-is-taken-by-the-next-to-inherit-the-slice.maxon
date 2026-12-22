@@ -1,0 +1,74 @@
+// The monitor asks a processor whose slice is over while the processor's thread runs no green thread, as it looks for the next one:
+// the ask is the slice's, and the next green thread that inherits the slice (runqGet) takes it as it starts, so that a green thread that
+// readies itself again and again ends its slice however the monitor's rounds fall. The test holds the monitor and makes its round itself
+// (retake), at a time a slice past the one before, with the thread's green thread out of its context meanwhile, and then readies a green
+// thread and parks. A round in which another processor steals that green thread shows nothing and is made again.
+// with: runtime/watches
+//> the ask reached the green thread that inherited the slice
+
+// The record of a round: the processor and the schedule tick that the ask was made on, and what the next green thread found.
+let testProcOffset = 0 as Count
+
+let testTickOffset = 8 as Count
+
+let testFoundOffset = 16 as Count
+
+let testRecordBytes = 24 as Count
+
+let testStolen = 0 as Count
+
+let testAskTaken = 1 as Count
+
+let testAskLost = 2 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let round = alloc(testRecordBytes)
+	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	holdMonitor(scheduler)
+	var found = testStolen
+	while found == testStolen 'rounds'
+		found = testRound(scheduler, round: round)
+	end 'rounds'
+	releaseMonitor(scheduler)
+	testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
+	free(round)
+	if found != testAskTaken then panic("an ask made while the processor ran no green thread did not reach the one that inherited the slice")
+	write(standardOutputStream, text: "the ask reached the green thread that inherited the slice\n")
+	return 0
+end 'main'
+
+function testRound(scheduler Count, round Count) returns Count
+	let next = greenSpawn(__Raw.codeAddress("testNext"))
+	greenSetArgument(next, index: 0, value: round)
+	let context = __Raw.threadContext()
+	let proc = __Raw.loadWord(context, offset: contextProcOffset)
+	__Raw.storeWord(round, offset: testProcOffset, value: proc)
+	__Raw.storeWord(round, offset: testTickOffset, value: __Raw.loadWord(proc, offset: procSchedTickOffset))
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	__Raw.storeRelease(context, offset: contextGreenOffset, value: noGreen)
+	var nap = preemptSlice()
+	let now = monotonicNanos()
+	_ = retake(scheduler, now: now, nap: nap)
+	_ = retake(scheduler, now: __Raw.wrappingAdd(now, right: preemptSlice()), nap: nap)
+	__Raw.storeRelease(context, offset: contextGreenOffset, value: g)
+	// An ask that the monitor made of this green thread before it was held would pass to the next one by itself.
+	__Raw.storeRelease(g, offset: greenPreemptOffset, value: unset)
+	greenReady(next)
+	_ = greenAwait(next)
+	return __Raw.loadWord(round, offset: testFoundOffset)
+end 'testRound'
+
+// testNext says whether it was started asked, where it inherits the slice the ask was made on.
+function testNext(g Count) returns Count
+	let round = greenArgument(g, index: 0)
+	let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
+	let asked = __Raw.loadAcquire(g, offset: greenPreemptOffset) == set
+	let inherits = proc == __Raw.loadWord(round, offset: testProcOffset) and __Raw.loadWord(proc, offset: procSchedTickOffset) == __Raw.loadWord(round, offset: testTickOffset)
+	var found = testStolen
+	if inherits then found = testAskTaken if asked else testAskLost
+	__Raw.storeWord(round, offset: testFoundOffset, value: found)
+	return 0
+end 'testNext'
+
+// unsupported-targets: wasm32-wasi

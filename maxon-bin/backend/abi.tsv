@@ -751,7 +751,7 @@ const	procThreadOffset	2	words	runtime	-	where a processor holds the context of 
 const	procLinkOffset	3	words	runtime	-	where a processor holds the next idle processor, under the scheduler's lock.
 const	procSchedTickOffset	4	words	runtime	-	where a processor holds how many slices it has started (Go's schedtick): one for each green thread it starts that does not inherit the slice.
 const	procSyscallTickOffset	5	words	runtime	-	where a processor holds how many blocking calls its threads have entered and how many times the monitor has taken it from one (Go's syscalltick).
-const	procSeenTickOffset	6	words	runtime	-	where a processor holds the schedtick the monitor saw last (Go's sysmontick.schedtick), noSeenTick until its first look, which only the monitor reads and writes.
+const	procSeenTickOffset	6	words	runtime	-	where a processor holds the schedtick the monitor saw last (Go's sysmontick.schedtick), noSchedTick until its first look, which only the monitor reads and writes.
 const	procSeenWhenOffset	7	words	runtime	-	where a processor holds when the monitor first saw that schedtick, in nanoseconds.
 const	procSeenSyscallTickOffset	8	words	runtime	-	where a processor holds the syscalltick the monitor saw last.
 const	procSeenSyscallWhenOffset	9	words	runtime	-	where a processor holds when the monitor first saw that syscalltick, in nanoseconds.
@@ -767,15 +767,16 @@ const	procRunqHeadOffset	16	words	runtime	-	where a processor holds the index of
 const	procRunqTailOffset	17	words	runtime	-	where a processor holds the index past the newest green thread of its run queue, which only its owner writes.
 const	procRunqOffset	18	words	runtime	-	where a processor's run queue begins, procRunqSlots green threads; index i is slot i modulo procRunqSlots.
 const	procRunqSlots	256	plain	runtime	-	how many green threads a processor's run queue holds, Go's: a full one sends half of them to the global run queue.
-# The monitor's word past the run queue, which it writes only while a green thread holds the processor past its slice.
+# The monitor's words past the run queue, which it writes only while a slice holds the processor past its time.
 const	procAskGapOffset	274	words	runtime	-	where a processor holds how long the monitor waits before it asks again the green thread it asked to stop on the schedtick it saw last, 0 while it has not asked on that tick, which only the monitor reads and writes.
+const	procPostedAskOffset	275	words	runtime	-	where a processor holds the schedtick of a slice that the monitor asked to stop while the thread that held the processor ran no green thread, for the next green thread that inherits the slice to take as its own ask, noSchedTick while there is none: the monitor writes it (askSlice), and the thread holding the processor clears it (postedAskTaken).
 # The owner's words of the inherited slice (Go's inheritTime), which only the thread holding the processor reads and
 # writes. procInheritOffset lives from the search for work to the start of what it found: findRunnable clears it each
 # time round, on the processor it holds then, runqGet sets it only when it takes runnext, and scheduleLoop reads it right
 # after findRunnable, before anything can hand the processor on; a pinned green thread started for its thread never
 # inherits. procSliceAskedOffset is the ask of the slice the processor runs and no other: execute takes it when it starts
-# an entry that inherits (into the green thread's ask) and clears it when it starts one that does not, and when the green
-# thread switches back writes there the ask it left unanswered: none after a preemption, which answers it; the one it had
+# an entry that inherits (into the green thread's ask, with the monitor's post in procPostedAskOffset) and clears it when
+# it starts one that does not, and when the green thread switches back writes there the ask it left unanswered: none after a preemption, which answers it; the one it had
 # after a finish, a park, a yield, which an inherited successor then takes. A green thread that loses its processor in a
 # blocking call writes nothing. As in Go, acquiring a processor starts no slice: a processor goes idle only with
 # runnext empty, so what a thread runs first on one it took from the idle list starts a slice of its own, and one handed

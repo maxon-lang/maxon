@@ -34,11 +34,12 @@ let reaskFirstNanos = 100000 as Count
 
 let reaskLongestNanos = 1000000 as Count
 
-// noSeenTick is the schedule tick the monitor has seen on a processor before its first look, which no count of slices
-// reaches. A processor's first slice may start on tick 0, as the one that a thread's first green thread inherits from no
-// slice does (runqGet), and a monitor that took 0 for the tick it saw would hold the slice to have begun when the clock read
-// 0, and ask at its first round, a slice's ask spent before the green thread has run for preemptNanos.
-let noSeenTick = 0xFFFFFFFFFFFFFFFF as Count
+// noSchedTick is a schedule tick that no count of slices reaches: the one the monitor has seen on a processor before its first look,
+// and the one that a processor's posted ask names while there is none (askSlice). A processor's first slice may start on tick 0, as
+// the one that a thread's first green thread inherits from no slice does (runqGet), and a monitor that took 0 for the tick it saw
+// would hold the slice to have begun when the clock read 0, and ask at its first round, a slice's ask spent before the green thread
+// has run for preemptNanos.
+let noSchedTick = 0xFFFFFFFFFFFFFFFF as Count
 
 // eventsStaleNanos is how long the event queue may go untaken before the monitor takes them.
 let eventsStaleNanos = 10000000 as Count
@@ -231,7 +232,7 @@ function retake(scheduler Count, now Count, mutates nap Count) returns bool
 				__Raw.storeWord(proc, offset: procSeenWhenOffset, value: now)
 				__Raw.storeWord(proc, offset: procAskGapOffset, value: 0)
 			end 'moved' else 'same'
-				sliceOver = askAgain(scheduler, proc: proc, now: now, nap: nap)
+				sliceOver = askAgain(scheduler, proc: proc, tick: tick, now: now, nap: nap)
 			end 'same'
 		end 'held'
 		if status == procSyscall 'blocked'
@@ -287,7 +288,7 @@ end 'retake'
 // call (exitBlocking). The gap grows so that a thread
 // in a long call that no signal ends, an unbracketed system call or a long stretch of the runtime's code, is signalled at
 // most once each reaskLongestNanos once the first gaps are spent.
-function askAgain(scheduler Count, proc Count, now Count, mutates nap Count) returns bool
+function askAgain(scheduler Count, proc Count, tick Count, now Count, mutates nap Count) returns bool
 	let gap = __Raw.loadWord(proc, offset: procAskGapOffset)
 	var wait = gap
 	if gap == 0 then wait = preemptSlice()
@@ -295,7 +296,7 @@ function askAgain(scheduler Count, proc Count, now Count, mutates nap Count) ret
 	var sliceOver = gap != 0
 	if due <= now 'due'
 		var next = 0 as Count
-		if preemptOne(scheduler, proc: proc, again: gap != 0) 'asked'
+		if askSlice(scheduler, proc: proc, tick: tick, again: gap != 0) 'asked'
 			next = reaskFirstNanos
 			if gap != 0 then next = __Raw.wrappingAdd(gap, right: gap)
 			if next > reaskLongestNanos then next = reaskLongestNanos
@@ -312,6 +313,35 @@ function askAgain(scheduler Count, proc Count, now Count, mutates nap Count) ret
 	if left < nap then nap = left
 	return sliceOver
 end 'askAgain'
+
+// askSlice asks the slice of schedtick tick that a processor runs to stop, and says whether it did: the green thread that runs there
+// (preemptOne), or, while the thread that holds the processor runs none, as it looks for the next, the slice itself, by a post that the
+// next green thread to inherit it takes (postedAskTaken). Go's preemptone gives such an ask up (mp.curg is nil) and its sysmon asks
+// again at its next round. Here a green thread that readies itself through its timer may spend most of its slice's time in the
+// scheduler, and nothing keeps the monitor's rounds, a slice apart, from finding it there each time: an ask given up so is one that a
+// green thread queued behind it could wait for without end.
+function askSlice(scheduler Count, proc Count, tick Count, again bool) returns bool
+	if preemptOne(scheduler, proc: proc, again: again) then return true
+	if __Raw.loadAcquire(proc, offset: procStatusOffset) != procRunning then return false
+	__Raw.storeRelease(proc, offset: procPostedAskOffset, value: tick)
+	countAsk(scheduler, again: again)
+	return true
+end 'askSlice'
+
+// postedAskTaken takes the ask that the monitor posted to the slice a processor runs (askSlice), for the green thread that inherits
+// the slice, and says whether there was one. A post to a slice that has ended names another schedtick, so it stops nothing. The
+// monitor may post again between the load and the store: that is an ask of the same slice, which the green thread has then taken too.
+function postedAskTaken(proc Count) returns bool
+	if __Raw.loadAcquire(proc, offset: procPostedAskOffset) != __Raw.loadWord(proc, offset: procSchedTickOffset) then return false
+	__Raw.storeRelease(proc, offset: procPostedAskOffset, value: noSchedTick)
+	return true
+end 'postedAskTaken'
+
+// countAsk counts an ask of the monitor's, and in the scheduler's record one a slice: an ask again is not counted there.
+function countAsk(scheduler Count, again bool)
+	countPreempt(scheduler, offset: preemptCountAsksOffset, value: 1)
+	if not again then stepCount(scheduler, offset: schedPreemptAsksOffset)
+end 'countAsk'
 
 // preemptOne is Go's preemptone: the green thread of the thread that holds the processor is asked to stop, and the thread
 // is stopped where it may be. A green thread in a blocking call is asked with no signal, which would only end its call: the call's
@@ -334,9 +364,8 @@ function preemptOne(scheduler Count, proc Count, again bool) returns bool
 		var thread = noThread
 		var g = noGreen
 		if not askHolder(proc, thread: thread, g: g) then return false
-		countPreempt(scheduler, offset: preemptCountAsksOffset, value: 1)
+		countAsk(scheduler, again: again)
 		if status == procRunning then preemptThread(scheduler, context: thread, g: g)
-		if not again then stepCount(scheduler, offset: schedPreemptAsksOffset)
 		return true
 	#endif
 	#if os(Wasi)
