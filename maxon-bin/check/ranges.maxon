@@ -416,6 +416,7 @@ function rangeWrite(mutates r Ranges, p ast.Project, ms ast.ModuleState, place P
 	if not rangeTouch(r, place: place) then return
 	let st = r.st
 	r.states.listAt(st).drop(Gone.overlapping(place.clone()))
+	if place.indexesBy(unknownIndex) then return
 	if ast.isIntegerFor(ms.types, reads: p.types, t: t, use: ast.SelfUse.comparison) 'int'
 		r.states.refine(st, p: place, v: s.clamp(heldSpan(ms.types, reads: p.types, t: t)))
 	end 'int' else if place.isLocal() and not r.states.spanAt(st, slot: place.root).same(anySpan()) 'narrowed'
@@ -635,7 +636,9 @@ function rangeAssignStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s 
 		some(a) then rangeAccumulate(r, p: p, ms: ms, s: s, a: a)
 		none then rangeAssign(r, p: p, ms: ms, s: s)
 	end 'accumulation'
-	rangeCheckStore(r, p: p, ms: ms, s: s, target: ast.assignStmtTarget(ms.tree(), id: s), value: ast.assignStmtValue(ms.tree(), id: s), since: since)
+	let target = ast.assignStmtTarget(ms.tree(), id: s)
+	rangeCheckStore(r, p: p, ms: ms, s: s, target: target, value: ast.assignStmtValue(ms.tree(), id: s), since: since)
+	rangeForgetAssigned(r, p: p, ms: ms, target: target)
 end 'rangeAssignStmt'
 
 function rangeAssign(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
@@ -760,7 +763,7 @@ function rangeAssignOffset(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 	end 'related'
 end 'rangeAssignOffset'
 
-// rangeAssignOther analyses an assignment to a place the analysis does not follow.
+// rangeAssignOther analyses an assignment to a place the analysis does not follow, whose change rangeForgetAssigned finds.
 function rangeAssignOther(mutates r Ranges, p ast.Project, ms ast.ModuleState, target ast.NodeID, value ast.NodeID)
 	_ = rangeEval(r, p: p, ms: ms, e: target)
 	_ = rangeEval(r, p: p, ms: ms, e: value)
@@ -901,7 +904,7 @@ function rangeForEach(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast
 	// A walk of a drain leaves the array at count 0 however it ends, a failure out of the body included, and the body cannot
 	// name the array, so it shrinks from the start.
 	if walksDrain(r, s: s) 'drained'
-		rangeReceiverChanged(r, p: p, ms: ms, e: from, effect: ast.CountEffect.countShrink, keepsTables: false)
+		rangeForget(r, p: p, ms: ms, e: from, effect: ast.CountEffect.countShrink, keepsTables: false)
 	end 'drained'
 	rangeLoopTop(r, p: p, ms: ms, s: s)
 	let top = rangeKeep(r)

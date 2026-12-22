@@ -1,0 +1,169 @@
+// A count that shrinks or is replaced ends what was known below it and keeps what it said of two others; map rows, slices and mutual recursion too.
+// expect-error: E3057 at 58:18
+// expect-error: E3057 at 66:18
+// expect-error: E3057 at 74:18
+// expect-error: E3057 at 82:43
+// expect-error: E3057 at 91:18
+// expect-error: E3057 at 99:18
+// expect-error: E3057 at 107:18
+// expect-error: E3057 at 116:32
+// expect-error: E3057 at 124:20
+// expect-error: E3057 at 144:16
+// expect-error: E3057 at 157:16
+typealias Nums = Array with Count
+
+typealias Grid = Array with Nums
+
+typealias NumMap = Map with (Count, Nums)
+
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Nodes = Table with (NodeKey, Count)
+
+type M
+	export var m as NumMap
+	export var xs as Nums
+	export var ys as Nums
+	export var g as Grid
+	export var t as Nodes
+
+	static function new() returns Self
+		return Self{m: NumMap.create(), xs: [1, 2, 3], ys: [4, 5, 6], g: [[1], [2]], t: Nodes.create()}
+	end 'new'
+
+	function rowOf(k Count) returns borrowed Nums throws MapError
+		return try self.m.get(k)
+	end 'rowOf'
+
+	function nums() returns borrowed Nums
+		return self.xs
+	end 'nums'
+
+	function table() returns borrowed Nodes
+		return self.t
+	end 'table'
+end 'M'
+
+function shrinkBridge(mutates a M, i Count, j Count) returns Count
+	if i < a.xs.count() and a.xs.count() <= a.ys.count() 'in'
+		a.xs.truncate(j)
+		return a.ys.get(i)
+	end 'in'
+	return 0
+end 'shrinkBridge'
+
+function shrinkSelf(mutates a M, i Count, j Count) returns Count
+	if i < a.xs.count() and a.xs.count() <= a.ys.count() 'in'
+		a.xs.truncate(j)
+		return a.xs.get(i)
+	end 'in'
+	return 0
+end 'shrinkSelf'
+
+function shrinkOther(mutates a M, i Count, j Count) returns Count
+	if i < a.xs.count() and a.xs.count() <= a.ys.count() 'in'
+		a.ys.truncate(j)
+		return a.ys.get(i)
+	end 'in'
+	return 0
+end 'shrinkOther'
+
+function replaced(mutates a M, i Count) returns Count
+	if i < a.xs.count() and a.xs.count() <= a.ys.count() 'in'
+		a.xs = Nums.create(0)
+		return a.xs.get(i)
+	end 'in'
+	return 0
+end 'replaced'
+
+function growThenLess(mutates a M, i Count) returns Count
+	if a.xs.count() <= a.ys.count() 'in'
+		a.xs.append(a.g.get(0) if a.g.count() > 0 else a.ys)
+		if i < a.xs.count() then return a.ys.get(i)
+	end 'in'
+	return 0
+end 'growThenLess'
+
+function twice(mutates a M, i Count, j Count) returns Count
+	if i < a.xs.count() and a.xs.count() <= a.ys.count() 'in'
+		a.ys.truncate(j)
+		a.xs.truncate(j)
+		return a.ys.get(i)
+	end 'in'
+	return 0
+end 'twice'
+
+function lentShrink(mutates a M, i Count, j Count) returns Count
+	if i < a.xs.count() and a.xs.count() <= a.ys.count() 'in'
+		a.nums().truncate(j)
+		return a.ys.get(i)
+	end 'in'
+	return 0
+end 'lentShrink'
+
+function mapRow(mutates a M, i Count) returns Count throws MapError
+	if i < a.xs.count() 'in'
+		(try a.rowOf(1)).clear()
+		return a.xs.get(i)
+	end 'in'
+	return 0
+end 'mapRow'
+
+function sliceAfter(mutates a M, i Count) returns Count
+	if 2 < a.xs.count() 'in'
+		let n = a.xs.slice(0, endIndex: 2).count()
+		a.nums().clear()
+		if i < n then return a.xs.get(i)
+	end 'in'
+	return 0
+end 'sliceAfter'
+
+function sliceBounds(mutates a M) returns Count
+	if 2 < a.xs.count() 'in'
+		a.nums().clear()
+		return a.xs.slice(0, endIndex: 2).count()
+	end 'in'
+	return 0
+end 'sliceBounds'
+
+function pingA(mutates a M, n Count)
+	if n > 0 then pingB(a, n: n - 1)
+end 'pingA'
+
+function pingB(mutates a M, n Count)
+	if n == 0 'z'
+		_ = exchange(a.table(), value: Nodes.create())
+		return
+	end 'z'
+	pingA(a, n: n)
+end 'pingB'
+
+function ping(mutates a M) returns Count
+	let k = a.t.push(1)
+	pingA(a, n: 3)
+	return a.t.get(k)
+end 'ping'
+
+function rec(mutates a M, n Count) returns Count
+	let k = a.t.push(1)
+	if n > 0 then _ = rec(a, n: n - 1)
+	return a.t.get(k)
+end 'rec'
+
+function loopy(mutates a M, i Count, j Count) returns Count
+	var s = 0 as Count
+	if i < a.xs.count() and a.xs.count() <= a.ys.count() 'in'
+		for _ in 0 upto 3 'l'
+			s = a.ys.get(i)
+			a.ys.truncate(j)
+			a.xs.push(1)
+		end 'l'
+	end 'in'
+	return s
+end 'loopy'
+
+function main() returns ExitCode
+	var a = M.new()
+	print("{shrinkBridge(a, i: 2, j: 0)} {rec(a, n: 3)}\n")
+	return 0
+end 'main'

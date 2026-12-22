@@ -162,13 +162,12 @@ function effectsOfSteps(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeI
 	end 'steps'
 end 'effectsOfSteps'
 
-// effectsOfAssign notes the place an assignment writes. A target the analysis does not follow, an element or a field too
-// deep, holds nothing it follows: an element is not a place, and a write to it changes no count.
+// effectsOfAssign notes the places an assignment writes.
 function effectsOfAssign(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates scans LoopScans)
 	let target = ast.assignStmtTarget(ms.tree(), id: s)
 	effectsOfExpr(r, p: p, ms: ms, e: target, scans: scans)
 	effectsOfExpr(r, p: p, ms: ms, e: ast.assignStmtValue(ms.tree(), id: s), scans: scans)
-	effectsAt(r, p: p, ms: ms, e: target, effect: ast.CountEffect.countChange, scans: scans)
+	effectsChanged(r, p: p, ms: ms, e: target, effect: ast.CountEffect.countChange, keepsTables: false, scans: scans)
 end 'effectsOfAssign'
 
 function effectsOfIf(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, mutates scans LoopScans)
@@ -193,7 +192,7 @@ function effectsOfFor(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID,
 	let from = ast.forStmtFrom(ms.tree(), id: s)
 	effectsOfExpr(r, p: p, ms: ms, e: from, scans: scans)
 	effectsOfOptional(r, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: s), scans: scans)
-	if walksDrain(r, s: s) then effectsAt(r, p: p, ms: ms, e: from, effect: ast.CountEffect.countShrink, scans: scans)
+	if walksDrain(r, s: s) then effectsChanged(r, p: p, ms: ms, e: from, effect: ast.CountEffect.countShrink, keepsTables: false, scans: scans)
 	effectsOfCalls(r, p: p, ms: ms, calls: forCalls(r, t: ms.tree(), s: s).before, receiver: from, scans: scans)
 	_ = effectsOfLoop(r, p: p, ms: ms, s: s, scans: scans)
 end 'effectsOfFor'
@@ -255,7 +254,7 @@ function effectsOfExpr(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID
 		spawnExpr then effectsOfSpawn(r, p: p, ms: ms, e: e, scans: scans)
 		panicExpr then effectsOfExpr(r, p: p, ms: ms, e: ast.panicExprMessage(ms.tree(), id: e), scans: scans)
 		matchExpr then effectsOfMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), scans: scans)
-		closureExpr then effectsOfClosure(r, e: e, scans: scans)
+		closureExpr then effectsOfClosure(r, p: p, ms: ms, e: e, scans: scans)
 		none or
 		funcDecl or
 		param or
@@ -309,32 +308,26 @@ function effectsOfExpr(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID
 	end 'kind'
 end 'effectsOfExpr'
 
-// effectsAt notes that the body may have the count effect effect on what e names, if it names a place the analysis follows.
-function effectsAt(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, effect ast.CountEffect, mutates scans LoopScans)
-	match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
-		some(place) then scans.change(place, effect: effect)
-		none then break
-	end 'place'
-end 'effectsAt'
-
-// effectsChanged notes that the body may change what e names, if it names a place the analysis follows, but for the tables in
-// it where keepsTables says the call only grows them, as the walk's rangeChangedAt decides it.
-function effectsChanged(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, keepsTables bool, mutates scans LoopScans)
-	match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
-		some(place) then scanChanged(p, ms: ms, place: place, t: typeOf(r, e: e), keepsTables: keepsTables, scans: scans)
-		none then break
-	end 'place'
+// effectsChanged notes what a change of e in the body changes, as the walk's rangeForget finds it.
+function effectsChanged(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, effect ast.CountEffect, keepsTables bool, mutates scans LoopScans)
+	for part in changedParts(r, p: p, ms: ms, e: e, effect: effect, keepsTables: keepsTables) 'parts'
+		scanChanged(p, ms: ms, part: part, scans: scans)
+	end 'parts'
 end 'effectsChanged'
 
-function scanChanged(p ast.Project, ms ast.ModuleState, place Place, t ast.TypeID, keepsTables bool, mutates scans LoopScans)
-	if keepsTables 'keeps'
-		let tables = tablesWithin(p, ms: ms, place: place, t: t)
+function scanChanged(p ast.Project, ms ast.ModuleState, part ChangedPart, mutates scans LoopScans)
+	if part.keepsTables and part.effect == ast.CountEffect.countChange 'keeps'
+		let tables = tablesWithin(p, ms: ms, place: part.at, t: part.ty)
 		if tables.count() > 0 'tables'
-			scans.changeKeeping(place, tables: tables)
+			scans.changeKeeping(part.at, tables: tables)
 			return
 		end 'tables'
 	end 'keeps'
-	scans.change(place, effect: ast.CountEffect.countChange)
+	if part.extent == PartExtent.around 'around'
+		scans.changeWithin(part.at, held: part.held)
+		return
+	end 'around'
+	scans.change(part.at, effect: part.effect)
 end 'scanChanged'
 
 function effectsOfMember(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
@@ -361,15 +354,11 @@ end 'effectsOfCall'
 // receiver being walked apart.
 function effectsOfCallInfo(r Ranges, p ast.Project, ms ast.ModuleState, info ast.CallInfo, receiver ast.NodeID, mutates scans LoopScans)
 	for i in 0 upto info.ordered.count() 'args'
-		if argumentChanges(info, i: i) then effectsChanged(r, p: p, ms: ms, e: info.ordered.get(i), keepsTables: argumentKeepsTables(info, i: i), scans: scans)
+		if argumentChanges(info, i: i) then effectsChanged(r, p: p, ms: ms, e: info.ordered.get(i), effect: ast.CountEffect.countChange, keepsTables: argumentKeepsTables(info, i: i), scans: scans)
 	end 'args'
 	if receiverChanges(info, receiver: receiver) 'receiverChanges'
 		let effect = receiverEffect(p, ms: ms, info: info, receiverType: typeOf(r, e: receiver))
-		if effect == ast.CountEffect.countChange 'unknown'
-			effectsChanged(r, p: p, ms: ms, e: receiver, keepsTables: receiverKeepsTables(p, ms: ms, info: info), scans: scans)
-		end 'unknown' else 'known'
-			effectsAt(r, p: p, ms: ms, e: receiver, effect: effect, scans: scans)
-		end 'known'
+		effectsChanged(r, p: p, ms: ms, e: receiver, effect: effect, keepsTables: receiverKeepsTables(p, ms: ms, info: info), scans: scans)
 	end 'receiverChanges'
 end 'effectsOfCallInfo'
 
@@ -467,15 +456,15 @@ end 'effectsOfSpawn'
 
 // effectsOfClosure notes each local a closure made in the body captures to change, which its calls change wherever they
 // run. Its body runs when it is called and changes nothing else the analysis follows.
-function effectsOfClosure(r Ranges, e ast.NodeID, mutates scans LoopScans)
+function effectsOfClosure(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates scans LoopScans)
 	if not r.typing.closures.has(e as Count) then return
-	effectsOfCaptures(r, captures: r.typing.closures.expect(e as Count, what: "closure").captures, scans: scans)
+	effectsOfCaptures(r, p: p, ms: ms, captures: r.typing.closures.expect(e as Count, what: "closure").captures, scans: scans)
 end 'effectsOfClosure'
 
-function effectsOfCaptures(r Ranges, captures ast.CaptureList, mutates scans LoopScans)
+function effectsOfCaptures(r Ranges, p ast.Project, ms ast.ModuleState, captures ast.CaptureList, mutates scans LoopScans)
 	for i in 0 upto captures.count() 'captures'
 		if capturesToChange(captures.get(i)) 'changes'
-			scans.change(Place.local(slotOf(r, local: captures.get(i).outerLocal)), effect: ast.CountEffect.countChange)
+			effectsChanged(r, p: p, ms: ms, e: captures.get(i).refNode, effect: ast.CountEffect.countChange, keepsTables: false, scans: scans)
 		end 'changes'
 	end 'captures'
 end 'effectsOfCaptures'

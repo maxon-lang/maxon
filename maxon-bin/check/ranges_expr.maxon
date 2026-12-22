@@ -461,7 +461,7 @@ end 'rangeClosure'
 function rangeClosureOf(mutates r Ranges, p ast.Project, ms ast.ModuleState, info ast.ClosureInfo)
 	for capture in info.captures 'captures'
 		if capturesToChange(capture) 'changes'
-			rangeChanged(r, p: p, ms: ms, place: Place.local(slotOf(r, local: capture.outerLocal)), t: typeOf(r, e: capture.refNode))
+			rangeForget(r, p: p, ms: ms, e: capture.refNode, effect: ast.CountEffect.countChange, keepsTables: false)
 		end 'changes'
 	end 'captures'
 	if r.probing then return
@@ -576,7 +576,7 @@ function rangeCallEffects(mutates r Ranges, p ast.Project, ms ast.ModuleState, i
 	if receiverChanges(info, receiver: receiver) 'receiverChanges'
 		var effect = ast.intrinsicCountEffect(chosen)
 		if chosen == ast.Intrinsic.intrNone then effect = receiverEffect(p, ms: ms, info: info, receiverType: typeOf(r, e: receiver))
-		rangeReceiverChanged(r, p: p, ms: ms, e: receiver, effect: effect, keepsTables: receiverKeepsTables(p, ms: ms, info: info))
+		rangeForget(r, p: p, ms: ms, e: receiver, effect: effect, keepsTables: receiverKeepsTables(p, ms: ms, info: info))
 		if info.intrinsic == ast.Intrinsic.intrSideTableExtend then rangeExtended(r, p: p, ms: ms, side: receiver, table: orderedAt(info.ordered, i: 0))
 	end 'receiverChanges'
 end 'rangeCallEffects'
@@ -584,7 +584,7 @@ end 'rangeCallEffects'
 // rangeArgumentEffects forgets what a call may change of what its arguments name: each argument taken to change.
 function rangeArgumentEffects(mutates r Ranges, p ast.Project, ms ast.ModuleState, info ast.CallInfo)
 	for i in 0 upto info.ordered.count() 'changes'
-		if argumentChanges(info, i: i) then rangeChangedAt(r, p: p, ms: ms, e: info.ordered.get(i), keepsTables: argumentKeepsTables(info, i: i))
+		if argumentChanges(info, i: i) then rangeForget(r, p: p, ms: ms, e: info.ordered.get(i), effect: ast.CountEffect.countChange, keepsTables: argumentKeepsTables(info, i: i))
 	end 'changes'
 end 'rangeArgumentEffects'
 
@@ -1032,28 +1032,8 @@ function receiverEffect(p ast.Project, ms ast.ModuleState, info ast.CallInfo, re
 	return ast.intrinsicCountEffect(info.intrinsic)
 end 'receiverEffect'
 
-// rangeReceiverChanged is a receiver that a call changes with the count effect effect, if it names a place, keeping its
-// tables where keepsTables says the call does.
-function rangeReceiverChanged(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, effect ast.CountEffect, keepsTables bool)
-	if effect == ast.CountEffect.countChange 'unknown'
-		rangeChangedAt(r, p: p, ms: ms, e: e, keepsTables: keepsTables)
-		return
-	end 'unknown'
-	match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
-		some(place) then rangeAffect(r, place: place, effect: effect)
-		none then break
-	end 'place'
-end 'rangeReceiverChanged'
-
-// rangeChangedAt is an expression that a call may change, if it names a place: where the call keeps its tables, it may only
-// grow them, which leaves what is known of their counts that growth cannot falsify (inferFlags).
-function rangeChangedAt(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, keepsTables bool)
-	match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
-		some(place) then rangeChangedKeeping(r, p: p, ms: ms, place: place, t: typeOf(r, e: e), keepsTables: keepsTables)
-		none then break
-	end 'place'
-end 'rangeChangedAt'
-
+// rangeChangedKeeping is a place of the type t that a call may change: where the call keeps its tables, it may only grow them,
+// which leaves what is known of their counts that growth cannot falsify (inferFlags).
 function rangeChangedKeeping(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, t ast.TypeID, keepsTables bool)
 	if keepsTables 'keeps'
 		let tables = tablesWithin(p, ms: ms, place: place, t: t)

@@ -6,7 +6,7 @@
 // - storesNoKeys: a call may give a function a part of a table's owner to change only where the function stores no key in it,
 //   since no store into the owner proves such a key (docs/SUBSET.md, "Tables", rule 4 of the owners). ParamFlag.storesNoKeys for
 //   a parameter, FuncFacts.selfStoresNoKeys for a receiver.
-// The flow is matched only in the leaf tests (takesSubject, breakingPlace, receiverBreaks, tupleTargetBreaks); the walk asks
+// The flow is matched only in the leaf tests (takesSubject, judgedPlace, receiverBreaks); the walk asks
 // one question of both, whether a use may break the flag.
 
 // FlagFlow is which of the two facts a subject is inferred for.
@@ -25,17 +25,42 @@ end 'FlagFlow'
 
 // FlagSubject is a parameter of a function of the module, or its receiver at ast.selfIndex, that the function takes to change
 // and whose type the flow follows: its name in the body, or none for a receiver, which the body names as self or by its fields.
+// elements are the loops of the body that lend its elements to their variables to be changed.
 type FlagSubject
 	export var fn as ast.FuncID
 	export var flow as FlagFlow
 	export var index as Count
 	export var ty as ast.TypeID
 	export var name as String
+	export var elements as ElementLoops
 
 	static function make(fn ast.FuncID, flow FlagFlow, index Count, ty ast.TypeID, consumes name String) returns FlagSubject
-		return FlagSubject{fn: fn, flow: flow, index: index, ty: ty, name: name}
+		return FlagSubject{fn: fn, flow: flow, index: index, ty: ty, name: name, elements: ElementLoops.create(0)}
 	end 'make'
+
+	// lentBy is whether the loop at the node loop lends its variable an element of the subject, whose type it sets.
+	function lentBy(loop ast.NodeID, sets elementTy ast.TypeID) returns bool
+		elementTy = ast.noType
+		for element in elements 'elements'
+			if element.loop != loop then continue 'elements'
+			elementTy = element.ty
+			return true
+		end 'elements'
+		return false
+	end 'lentBy'
 end 'FlagSubject'
+
+// ElementLoop is a loop that lends its variable an element of a subject to be changed, and the element's type.
+type ElementLoop
+	export var loop as ast.NodeID
+	export var ty as ast.TypeID
+
+	static function make(loop ast.NodeID, ty ast.TypeID) returns ElementLoop
+		return ElementLoop{loop: loop, ty: ty}
+	end 'make'
+end 'ElementLoop'
+
+typealias ElementLoops = Array with ElementLoop
 
 typealias FlagSubjects = Array with FlagSubject
 
@@ -63,8 +88,8 @@ function inferFlags(c Checker, p ast.Project, mutates ms ast.ModuleState, functi
 	var subjects = FlagSubjects.create(0)
 	var known = FlagKnown.new()
 	for fid in functions 'functions'
-		noteSubjects(p, ms: ms, fid: fid, flow: FlagFlow.keepsTables, known: known, subjects: subjects)
-		noteSubjects(p, ms: ms, fid: fid, flow: FlagFlow.storesNoKeys, known: known, subjects: subjects)
+		noteSubjects(c, p: p, ms: ms, fid: fid, flow: FlagFlow.keepsTables, known: known, subjects: subjects)
+		noteSubjects(c, p: p, ms: ms, fid: fid, flow: FlagFlow.storesNoKeys, known: known, subjects: subjects)
 	end 'functions'
 	if subjects.count() == 0 then return
 	for subject in subjects 'marks'
@@ -83,14 +108,60 @@ function inferFlags(c Checker, p ast.Project, mutates ms ast.ModuleState, functi
 end 'inferFlags'
 
 // noteSubjects adds the subjects of fid that the flow follows: its receiver and its parameters, as takesSubject says of each.
-function noteSubjects(p ast.Project, ms ast.ModuleState, fid ast.FuncID, flow FlagFlow, mutates known FlagKnown, mutates subjects FlagSubjects)
+function noteSubjects(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, flow FlagFlow, mutates known FlagKnown, mutates subjects FlagSubjects)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 	if entry.bodyRef == 0 or entry.endNode == 0 then return
-	if entry.hasReceiver and takesSubject(p, ms: ms, flow: flow, conv: entry.selfConv, t: entry.ownerTy, known: known) then subjects.push(FlagSubject.make(fid, flow: flow, index: ast.selfIndex, ty: entry.ownerTy, name: ""))
+	if entry.hasReceiver and takesSubject(p, ms: ms, flow: flow, conv: entry.selfConv, t: entry.ownerTy, known: known) then noteSubject(c, p: p, ms: ms, subject: FlagSubject.make(fid, flow: flow, index: ast.selfIndex, ty: entry.ownerTy, name: ""), subjects: subjects)
 	for (i, param) in entry.params.enumerated() 'params'
-		if takesSubject(p, ms: ms, flow: flow, conv: param.conv, t: param.ty, known: known) then subjects.push(FlagSubject.make(fid, flow: flow, index: i as Count, ty: param.ty, name: param.name.clone()))
+		if takesSubject(p, ms: ms, flow: flow, conv: param.conv, t: param.ty, known: known) then noteSubject(c, p: p, ms: ms, subject: FlagSubject.make(fid, flow: flow, index: i as Count, ty: param.ty, name: param.name.clone()), subjects: subjects)
 	end 'params'
 end 'noteSubjects'
+
+function noteSubject(c Checker, p ast.Project, ms ast.ModuleState, consumes subject FlagSubject, mutates subjects FlagSubjects)
+	var s = subject
+	noteElements(c, p: p, ms: ms, subject: s)
+	subjects.push(s)
+end 'noteSubject'
+
+// noteElements finds the subject's elements that a loop of the body lends to be changed, those of an element among them.
+function noteElements(c Checker, p ast.Project, ms ast.ModuleState, mutates subject FlagSubject)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: subject.fn)
+	var more = true
+	while more 'rounds'
+		more = false
+		for id in (entry.nodeID as Count) upto (entry.endNode as Count) 'nodes'
+			let n = id as ast.NodeID
+			if ms.tree().kindOf(n) != ast.NodeKind.forStmt or ast.forStmtTo(ms.tree(), id: n) != 0 or not ast.lendsElementWritably(ms.tree(), st: n) then continue 'nodes'
+			var noted as ast.TypeID
+			if subject.lentBy(n, elementTy: noted) then continue 'nodes'
+			let walked = subjectPlace(c, p: p, ms: ms, subject: subject, e: walkedCollection(ms.tree(), s: n))
+			if not walked.found then continue 'nodes'
+			let element = lentOf(p, ms: ms, holder: walked, m: placeMethod(c, p: p, ms: ms, t: walked.ty, name: elementMethod))
+			subject.elements.push(ElementLoop.make(n, ty: element.ty))
+			more = true
+		end 'nodes'
+	end 'rounds'
+end 'noteElements'
+
+// walkedCollection is the collection that the loop s walks, which it may walk through its enumerated().
+function walkedCollection(t ast.Tree, s ast.NodeID) returns ast.NodeID
+	let from = ast.forStmtFrom(t, id: s)
+	let callee = ast.memberCallee(t, call: from)
+	if not callee.isSome() then return from
+	let member = callee.unwrap()
+	return ast.memberExprObj(t, id: member) if ast.memberExprName(t, id: member) == enumeratedMethod else from
+end 'walkedCollection'
+
+// loopElementName is the name of the element in the loop s, the last of those it writes: of an enumerated() after the index.
+function loopElementName(t ast.Tree, s ast.NodeID) returns String
+	let names = ast.forStmtVarsRef(t, id: s)
+	let n = t.listLen(names)
+	if n == 0 then return ast.forStmtVar(t, id: s).clone()
+	return ast.bindNameName(t, id: t.listAt(names, index: n - 1) as ast.NodeID).clone()
+end 'loopElementName'
+
+// elementMethod is the method of every collection a loop walks that lends an element of it, as the loop does.
+let elementMethod = "get"
 
 // takesSubject is whether a parameter or a receiver taken by conv, of the type t, is a subject of the flow: for keepsTables one
 // taken mutates that a caller follows a table in, for storesNoKeys one taken mutates or sets whose type names a table's key.
@@ -136,8 +207,8 @@ function holdsTable(p ast.Project, ms ast.ModuleState, t ast.TypeID, depth Count
 	return false
 end 'holdsTable'
 
-// SubjectPlace is what an expression names of a subject: a field path from it, its type, and how many fields deep it is,
-// or none.
+// SubjectPlace is what an expression names of a subject, or none: the type of the place, none where the declarations do not say
+// it, and the least number of fields it lies deep, past what the range analysis follows for an element and what it holds.
 type SubjectPlace
 	export var found as bool
 	export var ty as ast.TypeID
@@ -152,96 +223,142 @@ type SubjectPlace
 	end 'at'
 end 'SubjectPlace'
 
-// subjectPlace is the place that e names of the parameter at index, of the type ty and named name, or of the receiver: a chain
-// of fields from its name, or from self or a field of the receiver's type written bare: a local of a field's name is taken for
-// the field, which only adds uses to judge. A field that the chain cannot follow, of a generic type, is a place of no type,
-// which may hold a table.
-function subjectPlace(p ast.Project, ms ast.ModuleState, index Count, ty ast.TypeID, name String, e ast.NodeID) returns SubjectPlace
+// elementDepth is the depth of an element of a subject's collection, past any place whose tables a caller follows.
+let elementDepth = placeDepth as Count + 1
+
+// subjectPlace is the place that e names of the subject, or that a change of e changes a part of: a chain of fields and of
+// calls that lend (lentPartOf) from the subject's name, from self or a field of the receiver's type written bare, or from the
+// variable of a loop that lends it the subject's elements (namedPlace). A field or a method that the declarations do not name, of an interface or of a type parameter, is a place of
+// no type.
+function subjectPlace(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, e ast.NodeID) returns SubjectPlace
 	let k = ms.tree().kindOf(e)
+	if k == ast.NodeKind.tryExpr then return subjectPlace(c, p: p, ms: ms, subject: subject, e: ast.tryExprE(ms.tree(), id: e))
+	if k == ast.NodeKind.castExpr then return subjectPlace(c, p: p, ms: ms, subject: subject, e: ast.castExprE(ms.tree(), id: e))
 	if k == ast.NodeKind.memberExpr 'member'
-		let holder = subjectPlace(p, ms: ms, index: index, ty: ty, name: name, e: ast.memberExprObj(ms.tree(), id: e))
+		let holder = subjectPlace(c, p: p, ms: ms, subject: subject, e: ast.memberExprObj(ms.tree(), id: e))
 		if not holder.found then return SubjectPlace.none()
-		let deepest = placeDepth as Count
-		if holder.depth >= deepest then return SubjectPlace.at(ast.noType, depth: deepest + 1)
-		return SubjectPlace.at(fieldType(p, ms: ms, t: holder.ty, name: ast.memberExprName(ms.tree(), id: e)), depth: holder.depth + 1)
+		return SubjectPlace.at(fieldType(p, ms: ms, t: holder.ty, name: ast.memberExprName(ms.tree(), id: e)), depth: table.successor(holder.depth))
 	end 'member'
-	if index == ast.selfIndex 'receiver'
-		if k == ast.NodeKind.selfExpr then return SubjectPlace.at(ty, depth: 0 as Count)
-		if k != ast.NodeKind.nameExpr then return SubjectPlace.none()
-		let field = fieldType(p, ms: ms, t: ty, name: ast.nameExprName(ms.tree(), id: e))
-		if field == ast.noType then return SubjectPlace.none()
-		return SubjectPlace.at(field, depth: 1 as Count)
-	end 'receiver'
-	if k == ast.NodeKind.nameExpr and ast.nameExprName(ms.tree(), id: e) == name then return SubjectPlace.at(ty, depth: 0 as Count)
-	return SubjectPlace.none()
+	if k == ast.NodeKind.callExpr then return lentSubjectPlace(c, p: p, ms: ms, subject: subject, call: e)
+	if k == ast.NodeKind.selfExpr and subject.index == ast.selfIndex then return SubjectPlace.at(subject.ty, depth: 0 as Count)
+	if k != ast.NodeKind.nameExpr then return SubjectPlace.none()
+	return namedPlace(p, ms: ms, subject: subject, at: e, name: ast.nameExprName(ms.tree(), id: e))
 end 'subjectPlace'
 
-// storePlace is the place of the subject that e names as subjectPlace follows it, and also the places that a method called on
-// such a place lends, whose type is not known before the bodies are typed; its depth counts no field.
-function storePlace(p ast.Project, ms ast.ModuleState, subject FlagSubject, e ast.NodeID) returns SubjectPlace
-	let k = ms.tree().kindOf(e)
-	if k == ast.NodeKind.callExpr 'lent'
-		let callee = ast.memberCallee(ms.tree(), call: e)
-		if not callee.isSome() then return SubjectPlace.none()
-		let holder = storePlace(p, ms: ms, subject: subject, e: ast.memberExprObj(ms.tree(), id: callee.unwrap()))
-		if not holder.found then return SubjectPlace.none()
-		return SubjectPlace.at(ast.noType, depth: holder.depth)
-	end 'lent'
-	if k == ast.NodeKind.memberExpr 'member'
-		let holder = storePlace(p, ms: ms, subject: subject, e: ast.memberExprObj(ms.tree(), id: e))
-		if not holder.found then return SubjectPlace.none()
-		return SubjectPlace.at(fieldType(p, ms: ms, t: holder.ty, name: ast.memberExprName(ms.tree(), id: e)), depth: holder.depth)
-	end 'member'
-	return subjectPlace(p, ms: ms, index: subject.index, ty: subject.ty, name: subject.name, e: e)
-end 'storePlace'
+// namedPlace is the place of the subject that the name written bare at the node at names, an expression or a target of a
+// tuple's assignment, by the declaration that the resolve found for it where its text does not tell.
+function namedPlace(p ast.Project, ms ast.ModuleState, subject FlagSubject, at ast.NodeID, name String) returns SubjectPlace
+	let binder = p.resolutionAt(ast.modIndex(ms.module)).localBinders.copied(at as Count)
+	let receiver = subject.index == ast.selfIndex
+	if binder.isSome() 'bound'
+		let declared = binder.unwrap()
+		if ms.tree().kindOf(declared) == ast.NodeKind.forStmt 'element'
+			var ty as ast.TypeID
+			let lent = subject.lentBy(declared, elementTy: ty)
+			if not lent or name != loopElementName(ms.tree(), s: declared) then return SubjectPlace.none()
+			return SubjectPlace.at(ty, depth: elementDepth)
+		end 'element'
+		if receiver or ms.tree().kindOf(declared) != ast.NodeKind.param then return SubjectPlace.none()
+	end 'bound'
+	if not receiver 'parameter'
+		if name != subject.name then return SubjectPlace.none()
+		return SubjectPlace.at(subject.ty, depth: 0 as Count)
+	end 'parameter'
+	if not hasField(p, ms: ms, t: subject.ty, name: name) then return SubjectPlace.none()
+	return SubjectPlace.at(fieldType(p, ms: ms, t: subject.ty, name: name), depth: 1 as Count)
+end 'namedPlace'
 
-// fieldType is the type of the field name of a record of the type t, or none where t has no such field or its fields are
-// not known before the bodies are typed.
-function fieldType(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.TypeID
-	if t == ast.noType then return ast.noType
+// lentSubjectPlace is the place that the call lends of a place of the subject its method is called on, or, for a sibling method
+// written bare, of the receiver.
+function lentSubjectPlace(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, call ast.NodeID) returns SubjectPlace
+	let callee = ast.callExprCallee(ms.tree(), id: call)
+	let calleeKind = ms.tree().kindOf(callee)
+	if calleeKind == ast.NodeKind.memberExpr 'method'
+		let holder = subjectPlace(c, p: p, ms: ms, subject: subject, e: ast.memberExprObj(ms.tree(), id: callee))
+		if not holder.found then return SubjectPlace.none()
+		let name = ast.memberExprName(ms.tree(), id: callee)
+		let m = placeMethod(c, p: p, ms: ms, t: holder.ty, name: name)
+		if m != ast.noFunc then return lentOf(p, ms: ms, holder: holder, m: m)
+		// The copy of a value of a known type that declares no method of the name.
+		if name == cloneMethod and holder.ty != ast.noType then return SubjectPlace.none()
+		return SubjectPlace.at(ast.noType, depth: holder.depth)
+	end 'method'
+	if calleeKind != ast.NodeKind.nameExpr or subject.index != ast.selfIndex then return SubjectPlace.none()
+	return lentOf(p, ms: ms, holder: SubjectPlace.at(subject.ty, depth: 0 as Count), m: placeMethod(c, p: p, ms: ms, t: subject.ty, name: ast.nameExprName(ms.tree(), id: callee)))
+end 'lentSubjectPlace'
+
+// lentOf is the place that a call of the method m lends of the place holder.
+function lentOf(p ast.Project, ms ast.ModuleState, holder SubjectPlace, m ast.FuncID) returns SubjectPlace
+	let part = lentPartOf(p, ms: ms, f: m)
+	if part == LentPart.nothing then return SubjectPlace.none()
+	let ty = typeWithin(p, ms: ms, holder: holder.ty, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).retTy)
+	return match part 'part'
+		element gives SubjectPlace.at(ty, depth: elementDepth)
+		somewhere gives SubjectPlace.at(ty, depth: holder.depth)
+		nothing gives panic("check: a call that lends nothing has no place")
+	end 'part'
+end 'lentOf'
+
+// placeMethod is the method name of a place of the type t, or the requirement of the name where t is an interface, or none.
+function placeMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
+	if t == ast.noType then return ast.noFunc
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
-	if not ast.isPlainRecord(ms.types, reads: p.types, t: content) then return ast.noType
-	return match consumes ast.typeEntry(ms.types, reads: p.types, t: content).findField(name) 'field'
-		some(at) gives ast.typeEntry(ms.types, reads: p.types, t: content).fieldAt(at).ty
-		none gives ast.noType
-	end 'field'
+	if ast.typeKind(ms.types, reads: p.types, t: content) != ast.TypeKind.interfaceTy then return uniqueMethod(c, p: p, ms: ms, t: content, name: name)
+	let named = ast.requirementsNamed(ms.types, reads: p.types, iface: content, name: name)
+	if named.count() == 0 then return ast.noFunc
+	return named.get(0).sig
+end 'placeMethod'
+
+// hasField is whether the record t, a generic or an instance of one too, has the field name.
+function hasField(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
+	let origin = ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t))
+	return ast.typeKind(ms.types, reads: p.types, t: origin) == ast.TypeKind.record and ast.typeEntry(ms.types, reads: p.types, t: origin).findField(name).isSome()
+end 'hasField'
+
+// fieldType is the type of the field name of a record of the type t, or none where t has no such field or the declarations do
+// not say its type (typeWithin).
+function fieldType(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.TypeID
+	if t == ast.noType or not hasField(p, ms: ms, t: t, name: name) then return ast.noType
+	let origin = ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t))
+	let at = ast.typeEntry(ms.types, reads: p.types, t: origin).findField(name).unwrap()
+	return typeWithin(p, ms: ms, holder: t, t: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(at).ty)
 end 'fieldType'
 
+// typeWithin is the type t, written in the declaration of the type of holder, as holder has it: the argument that holder gives
+// for a type parameter, and none for any other type that names one, which no instance is made of before the bodies are typed.
+function typeWithin(p ast.Project, ms ast.ModuleState, holder ast.TypeID, t ast.TypeID) returns ast.TypeID
+	if t == ast.noType or not ast.mentionsTypeParam(ms.types, reads: p.types, t: t) then return t
+	let content = ast.contentType(ms.types, reads: p.types, t: holder)
+	let origin = ast.originOf(ms.types, reads: p.types, t: content)
+	for (i, param) in ast.typeEntry(ms.types, reads: p.types, t: origin).typeParams.enumerated() 'params'
+		if param == t and i < ast.typeEntry(ms.types, reads: p.types, t: content).typeArgs.count() then return knownType(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: content, index: i as Count))
+	end 'params'
+	return ast.noType
+end 'typeWithin'
+
+// knownType is the type t, or none for a type parameter, which any type may be.
+function knownType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then return ast.noType
+	return t
+end 'knownType'
+
 // breakingPlace is the place of the subject that e names where a change of it may break the flag, or none.
-function breakingPlace(p ast.Project, ms ast.ModuleState, subject FlagSubject, e ast.NodeID, mutates known FlagKnown) returns SubjectPlace
-	return match subject.flow 'flow'
-		keepsTables gives tablePlace(p, ms: ms, subject: subject, e: e)
-		storesNoKeys gives keyPlace(p, ms: ms, subject: subject, e: e, known: known.keys)
-	end 'flow'
+function breakingPlace(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, e ast.NodeID, mutates known FlagKnown) returns SubjectPlace
+	return judgedPlace(p, ms: ms, flow: subject.flow, place: subjectPlace(c, p: p, ms: ms, subject: subject, e: e), known: known)
 end 'breakingPlace'
 
-// tablePlace is the place of the subject that e names where a change of it could replace a table the range analysis follows:
-// one of no known type, or one that holds a table within the depth left below it. Any other is none.
-function tablePlace(p ast.Project, ms ast.ModuleState, subject FlagSubject, e ast.NodeID) returns SubjectPlace
+// judgedPlace is place where a change of it may break the flag of the flow, or none: for keepsTables one of no known type or
+// one that holds a table within the depth left below it, which the change could replace, and for storesNoKeys one of no known
+// type or one whose type names a key, which the change could store.
+function judgedPlace(p ast.Project, ms ast.ModuleState, flow FlagFlow, place SubjectPlace, mutates known FlagKnown) returns SubjectPlace
+	if not place.found then return SubjectPlace.none()
 	let deepest = placeDepth as Count
-	let place = subjectPlace(p, ms: ms, index: subject.index, ty: subject.ty, name: subject.name, e: e)
-	if not place.found or place.depth > deepest then return SubjectPlace.none()
-	if place.ty == ast.noType or holdsTable(p, ms: ms, t: place.ty, depth: deepest - place.depth, unknown: true) then return place
-	return SubjectPlace.none()
-end 'tablePlace'
-
-// keyPlace is the place of the subject that e names, as storePlace follows it, where a change of it could store a key: one of
-// no known type, or one whose type names a key. Any other is none.
-function keyPlace(p ast.Project, ms ast.ModuleState, subject FlagSubject, e ast.NodeID, mutates known BoolIntMap) returns SubjectPlace
-	let place = storePlace(p, ms: ms, subject: subject, e: e)
-	if place.found and (place.ty == ast.noType or mentionsKey(p, ms: ms, t: place.ty, known: known)) then return place
-	return SubjectPlace.none()
-end 'keyPlace'
-
-// tupleTargetBreaks is whether a target of a tuple's assignment, named name, may break the flag of the subject: the subject
-// itself, or for storesNoKeys and a receiver one of its fields written bare whose type names a key.
-function tupleTargetBreaks(p ast.Project, ms ast.ModuleState, subject FlagSubject, name String, mutates known FlagKnown) returns bool
-	if subject.index != ast.selfIndex then return name == subject.name
-	return match subject.flow 'flow'
-		keepsTables gives false
-		storesNoKeys gives mentionsKey(p, ms: ms, t: fieldType(p, ms: ms, t: subject.ty, name: name), known: known.keys)
+	let breaks = match flow 'flow'
+		keepsTables gives place.depth <= deepest and (place.ty == ast.noType or holdsTable(p, ms: ms, t: place.ty, depth: deepest - place.depth, unknown: true))
+		storesNoKeys gives place.ty == ast.noType or mentionsKey(p, ms: ms, t: place.ty, known: known.keys)
 	end 'flow'
-end 'tupleTargetBreaks'
+	return place.clone() if breaks else SubjectPlace.none()
+end 'judgedPlace'
 
 // subjectBroken is whether a use of the subject in its function's body may break its flag.
 function subjectBroken(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, mutates known FlagKnown) returns bool
@@ -251,15 +368,33 @@ function subjectBroken(c Checker, p ast.Project, ms ast.ModuleState, subject Fla
 		let n = id as ast.NodeID
 		let k = ms.tree().kindOf(n)
 		if k == ast.NodeKind.assignStmt 'assign'
-			if breakingPlace(p, ms: ms, subject: subject, e: ast.assignStmtTarget(ms.tree(), id: n), known: known).found then return true
+			if breakingPlace(c, p: p, ms: ms, subject: subject, e: ast.assignStmtTarget(ms.tree(), id: n), known: known).found then return true
 		end 'assign' else if k == ast.NodeKind.assignTarget 'tuple'
-			if tupleTargetBreaks(p, ms: ms, subject: subject, name: ast.assignTargetName(ms.tree(), id: n), known: known) then return true
+			if ast.assignTargetIsLet(ms.tree(), id: n) or ast.assignTargetIsVar(ms.tree(), id: n) then continue 'nodes'
+			if judgedPlace(p, ms: ms, flow: subject.flow, place: namedPlace(p, ms: ms, subject: subject, at: n, name: ast.assignTargetName(ms.tree(), id: n)), known: known).found then return true
 		end 'tuple' else if k == ast.NodeKind.callExpr 'call'
 			if callBreaks(c, p: p, ms: ms, subject: subject, call: n, owner: owner, known: known) then return true
-		end 'call'
+		end 'call' else if k == ast.NodeKind.forStmt 'for'
+			if ast.forStmtTo(ms.tree(), id: n) == 0 and unwrittenCallBreaks(c, p: p, ms: ms, subject: subject, e: ast.forStmtFrom(ms.tree(), id: n), name: advanceMethod, known: known) then return true
+		end 'for' else if k == ast.NodeKind.strLit 'text'
+			let parts = ast.strLitPartsRef(ms.tree(), id: n)
+			for i in 0 upto ms.tree().strPartCount(parts) 'parts'
+				if ms.tree().strPartIsExpr(parts, index: i) and unwrittenCallBreaks(c, p: p, ms: ms, subject: subject, e: ms.tree().strPartExpr(parts, index: i), name: toStringMethod, known: known) then return true
+			end 'parts'
+		end 'text'
 	end 'nodes'
 	return false
 end 'subjectBroken'
+
+// unwrittenCallBreaks is whether the call of the method name that the code makes on e with no call syntax, a loop's advance of
+// the cursor it walks or an interpolation's toString, may break the flag of a place of the subject.
+function unwrittenCallBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, e ast.NodeID, name String, mutates known FlagKnown) returns bool
+	let place = breakingPlace(c, p: p, ms: ms, subject: subject, e: e, known: known)
+	if not place.found then return false
+	if place.ty == ast.noType then return true
+	let m = placeMethod(c, p: p, ms: ms, t: place.ty, name: name)
+	return m != ast.noFunc and changesReceiver(p, ms: ms, m: m, flag: subject.flow.flag())
+end 'unwrittenCallBreaks'
 
 // callBreaks is whether the call may break the flag of a place of the subject it is given: as its receiver, implicitly to a
 // sibling method, or as an argument.
@@ -268,7 +403,7 @@ function callBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSu
 	let calleeKind = ms.tree().kindOf(callee)
 	let argsRef = ast.callExprArgsRef(ms.tree(), id: call)
 	if calleeKind == ast.NodeKind.memberExpr 'method'
-		let receiver = breakingPlace(p, ms: ms, subject: subject, e: ast.memberExprObj(ms.tree(), id: callee), known: known)
+		let receiver = breakingPlace(c, p: p, ms: ms, subject: subject, e: ast.memberExprObj(ms.tree(), id: callee), known: known)
 		if receiver.found and receiverBreaks(p, ms: ms, flow: subject.flow, t: receiver.ty, name: ast.memberExprName(ms.tree(), id: callee), args: ms.tree().listLen(argsRef)) then return true
 	end 'method' else if calleeKind == ast.NodeKind.nameExpr and subject.index == ast.selfIndex 'sibling'
 		let sibling = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).findMethod(ast.nameExprName(ms.tree(), id: callee))
@@ -284,7 +419,7 @@ function callBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSu
 			value = ast.argValue(ms.tree(), id: a)
 			label = ast.argLabel(ms.tree(), id: a).clone()
 		end 'labelled'
-		if not breakingPlace(p, ms: ms, subject: subject, e: value, known: known).found then continue 'args'
+		if not breakingPlace(c, p: p, ms: ms, subject: subject, e: value, known: known).found then continue 'args'
 		if not resolved 'resolve'
 			target = calleeBeforeBodies(c, p: p, ms: ms, fn: subject.fn, callee: callee, owner: owner)
 			resolved = true
@@ -300,7 +435,7 @@ end 'callBreaks'
 function calleeBeforeBodies(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, callee ast.NodeID, owner ast.TypeID) returns ast.FuncID
 	let named = namedCallee(c, p: p, ms: ms, callee: callee, owner: owner)
 	if named != ast.noFunc or ms.tree().kindOf(callee) != ast.NodeKind.memberExpr then return named
-	let held = declaredPlaceType(p, ms: ms, fn: fn, e: ast.memberExprObj(ms.tree(), id: callee))
+	let held = declaredPlaceType(c, p: p, ms: ms, fn: fn, e: ast.memberExprObj(ms.tree(), id: callee))
 	if held == ast.noType then return ast.noFunc
 	let content = ast.contentType(ms.types, reads: p.types, t: held)
 	if not isGrowOnlyTable(p, ms: ms, t: content) then return ast.noFunc
@@ -308,20 +443,17 @@ function calleeBeforeBodies(c Checker, p ast.Project, ms ast.ModuleState, fn ast
 end 'calleeBeforeBodies'
 
 // declaredPlaceType is the type of the place e names of a parameter or the receiver of fn, as subjectPlace follows it, or none.
-function declaredPlaceType(p ast.Project, ms ast.ModuleState, fn ast.FuncID, e ast.NodeID) returns ast.TypeID
+function declaredPlaceType(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, e ast.NodeID) returns ast.TypeID
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
 	if entry.hasReceiver 'receiver'
-		let place = subjectPlace(p, ms: ms, index: ast.selfIndex, ty: entry.ownerTy, name: "", e: e)
+		let place = subjectPlace(c, p: p, ms: ms, subject: FlagSubject.make(fn, flow: FlagFlow.keepsTables, index: ast.selfIndex, ty: entry.ownerTy, name: ""), e: e)
 		if place.found then return place.ty
 	end 'receiver'
-	var root = e
-	while ms.tree().kindOf(root) == ast.NodeKind.memberExpr 'chain'
-		root = ast.memberExprObj(ms.tree(), id: root)
-	end 'chain'
-	if ms.tree().kindOf(root) != ast.NodeKind.nameExpr then return ast.noType
-	let name = ast.nameExprName(ms.tree(), id: root)
-	let i = try entry.paramRoster().positionOfName(name) otherwise return ast.noType
-	return subjectPlace(p, ms: ms, index: i, ty: entry.paramAt(i).ty, name: name, e: e).ty
+	for (i, param) in entry.params.enumerated() 'params'
+		let place = subjectPlace(c, p: p, ms: ms, subject: FlagSubject.make(fn, flow: FlagFlow.keepsTables, index: i as Count, ty: param.ty, name: param.name.clone()), e: e)
+		if place.found then return place.ty
+	end 'params'
+	return ast.noType
 end 'declaredPlaceType'
 
 // receiverBreaks is whether the method name, called with args arguments on a place of the type t that the flow follows, may

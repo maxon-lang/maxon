@@ -553,8 +553,8 @@ and knows:
 - a constant's exact value.
 
 What is known where a loop is entered stays known at its top unless the loop's body may falsify it, and a place loses
-what is known of it when it is assigned, passed to a call that may change it, or captured by a closure that borrows it to
-change it (the closure changes it whenever it is called, and the ownership pass lets nothing read it while the closure
+what is known of it when it is assigned, passed to a call that may change it, reached by a change of what a call lends of it
+(below), or captured by a closure that borrows it to change it (the closure changes it whenever it is called, and the ownership pass lets nothing read it while the closure
 lives), so no loop is walked twice (but see accumulators, below); a condition says nothing of a place that it changes
 itself, as in `if a > 5 and reset(a)`. Before a loop is walked, a scan of its body (and a `while` loop's condition) notes
 every way the walk would see a place change, by the same classifier (`maxon-bin/check/loops.maxon`): an assignment, a
@@ -567,6 +567,17 @@ it only shrinks its highest and the relations it lies below; anything else the b
 what it touches, is forgotten. The effects are summed over every statement whatever path runs it, so what is kept holds
 at the start of every iteration, after the body's end and after a `continue`: one scan decides the top, with no
 iteration.
+
+A change of what a call lends (`t.list().clear()`, `far(t.pos())`, `t.wrap().nodes = v`), through any chain of lends, fields,
+elements and tries, is a change of the receiver the place lies in. The walk, the scan of a loop's body and the inference of
+the flags of a function ("Tables") ask one place what it changes (`maxon-bin/check/changes.maxon`, `changedParts`, over
+`lentPartOf`). An element that a collection's `get`, `first` or `last` lends, or that `for mutates` or a parallel loop lends its
+variable, is some element of the collection, so what is known of every element goes and the collection's count stays. A
+method of the program or the library says only that the place lies somewhere in its receiver, so what is known goes of all of the
+receiver that may lie in a value of the changed type: of every count where the type can hold a collection or a String, of
+every integer where it can hold one, of both where it holds a value the check cannot see into (a type parameter, an interface
+value, a function value). A change that only grows a table (`t.table().push(v)`) keeps the receiver's keys. A read through a
+lend forgets nothing.
 
 A counter of a `while` loop keeps a bound at the top too (`rangeCountersAtTop`): a local integer that the condition bounds
 from above, `i + k < bound` or `i + k <= bound` (k a constant of 0 or more, the sum under a `try` that panics on a failure,
@@ -1746,12 +1757,15 @@ that the table's growth cannot falsify, so a key known before it stays one after
 the table: a table shrinks only by being replaced whole. The declare stage infers that of each parameter and receiver taken
 `mutates` that holds a table to the depth the analysis follows (`check.inferFlags`, `ParamFlag.keepsTables`,
 `FuncFacts.selfKeepsTables`, carried to other modules in the entry, as `diverges` is): the body assigns no place of it that
-holds a table, and gives such a place to no call but a table's own methods, a parameter or receiver taken to read, or one so
-marked, rounds unmarking until none changes, so functions that pass it to each other keep it. A method called on a table that a
+holds a table, or that a call lends of it at any depth, and gives such a place to no call, written or made by a `for` or an
+interpolation, but a table's own methods, a parameter or receiver taken to read, or one so marked, rounds unmarking until none changes, so functions that pass it to each other keep it. What a name of
+the body names is what the resolve found where the name alone does not tell (`ast.Resolution.localBinders`): the variable of a
+loop that lends it an element, and a local that hides a parameter, another local or a field; and a target of a tuple's
+assignment is judged as one of an assignment is. A method called on a table that a
 parameter or the receiver holds is named by the type its declaration gives that place (`check.calleeBeforeBodies`), so
 `side.extend(to: t)`, which grows the side table and reads `t`, keeps `t`. A call it cannot name before the
 bodies are typed (a function value, an interface's method, a method of a generic type), a function with no body, a `sets`
-parameter and a field of a generic type all count as a replacement, which ends what was known, as for any place. A key stored in
+parameter and a place whose type a type parameter decides all count as a replacement, which ends what was known, as for any place. A key stored in
 a record that does not own its table is not known to be the table's, and is converted with `check`.
 
 The record that holds a Table field **owns** that table (`maxon-bin/check/keyowners.maxon`), at most one table of each key type (a
@@ -1760,8 +1774,8 @@ fields, in the elements of its tables and in what those hold to any depth, is be
 its key inside it holds is that owner's. A record of type parameters, or an instance of one, owns nothing. The range analysis
 proves it at each store into an owner and knows it at each read out of one:
 
-- **A store proves its keys.** An assignment to a part of an owner at any depth (a field, an element lent by a get, a field of
-  that), a built-in that changes a part (a table's `push` and `set`, an array's `push` or `set`, `exchange`) and a literal of
+- **A store proves its keys.** An assignment to a part of an owner at any depth (a field, an element lent by a get, under a `try`
+  or not, or by a `for mutates` to its variable, a field of that), a built-in that changes a part (a table's `push` and `set`, an array's `push` or `set`, `exchange`) and a literal of
   the owner prove each key, `some` of an `Option` and run of keys the stored value holds below the count of the owner's table, at
   or below it in the element a push of the table adds, so an element may name itself: a key that its push or a `check` gave or
   that the relations of the analysis bound, a run whose end is at most the count, a read out of the same owner, and literals,

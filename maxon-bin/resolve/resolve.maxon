@@ -2,6 +2,20 @@ typealias BoolStrMap = table.StringMap with bool
 
 typealias ScopeStack = Array with BoolStrMap
 
+// Binder is a binding in scope whose name does not tell what it names by itself (ast.Resolution.localBinders): node declares it,
+// in the innermost of depth scopes.
+type Binder
+	export var name as String
+	export var node as ast.NodeID
+	export var depth as Count
+
+	static function make(consumes name String, node ast.NodeID, depth Count) returns Binder
+		return Binder{name: name, node: node, depth: depth}
+	end 'make'
+end 'Binder'
+
+typealias BinderStack = Array with Binder
+
 typealias TypeParamMap = table.StringMap with Count
 
 // OpenLabel is the label of a block or declaration that the resolver is inside of, and where it was written.
@@ -59,6 +73,8 @@ type Resolver
 	export var tree as ast.Tree
 	export var res as ast.Resolution
 	export var scopes as ScopeStack
+	// binders are the bindings in scope that ast.Resolution.localBinders records the uses of, innermost last.
+	export var binders as BinderStack
 	export var fields as BoolStrMap
 	export var typeParams as TypeParamMap
 	// members are the typealiases the body being resolved declares, or, in an extension, the ones its type's body and the
@@ -101,7 +117,7 @@ type Resolver
 	export var declMembers as ast.DeclMembersByDecl
 
 	static function make(modID diag.ModuleID, consumes tree ast.Tree, consumes res ast.Resolution) returns Resolver
-		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), aliasWalks: AliasWalkList.create(0), declMembers: ast.DeclMembersByDecl.new()}
+		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), binders: BinderStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), aliasWalks: AliasWalkList.create(0), declMembers: ast.DeclMembersByDecl.new()}
 	end 'make'
 
 	function scopeAt(at Count) returns borrowed BoolStrMap
@@ -727,22 +743,38 @@ function pushScope(mutates r Resolver)
 	r.scopes.push(BoolStrMap.new())
 end 'pushScope'
 
-function pushScopeList(mutates r Resolver, names ast.StringList)
-	var m = BoolStrMap.new()
-	for i in 0 upto names.count() 'each'
-		m.insert(names.get(i).clone(), value: true)
+// pushScopeList opens a scope of the names that the node binder declares.
+function pushScopeList(mutates r Resolver, names ast.StringList, binder ast.NodeID)
+	pushScope(r)
+	for name in names 'each'
+		bindLocalName(r, name: name.clone(), binder: binder)
 	end 'each'
-	r.scopes.push(m)
 end 'pushScopeList'
 
 function popScope(mutates r Resolver)
 	try r.scopes.pop() otherwise ignore
+	while not r.binders.isEmpty() and r.binders.last().depth > r.scopes.count() 'left'
+		_ = r.binders.pop()
+	end 'left'
 end 'popScope'
 
-function bindLocalName(mutates r Resolver, consumes name String)
+// bindLocalName binds a name that the node binder declares in the innermost scope.
+function bindLocalName(mutates r Resolver, consumes name String, binder ast.NodeID)
+	let lendsElement = r.tree.kindOf(binder) == ast.NodeKind.forStmt and ast.lendsElementWritably(r.tree, st: binder)
+	if name != ast.discardName and (lendsElement or isNameBound(r, name: name)) then r.binders.push(Binder.make(name.clone(), node: binder, depth: r.scopes.count()))
 	let top = try r.scopes.count() - 1 otherwise 0 as Count
 	r.scopeAt(top).insert(name, value: true)
 end 'bindLocalName'
+
+// noteBinder records what declares the local that name names at node, where the name alone does not tell: any later binding of
+// the name hides this one, so it is a binder too, and the last of the name is the one in scope.
+function noteBinder(mutates r Resolver, node ast.NodeID, name String)
+	var declared = 0 as ast.NodeID
+	for binder in r.binders 'binders'
+		if binder.name == name then declared = binder.node
+	end 'binders'
+	if declared != 0 then r.res.localBinders.insert(node as Count, value: declared)
+end 'noteBinder'
 
 function isNameBound(r Resolver, name String) returns bool
 	for i in 0 upto r.scopes.count() 'sc'
@@ -809,12 +841,12 @@ function resolveStmt(mutates r Resolver, p ast.Project, ms ast.ModuleState, id a
 		end 'hi' else 'tp'
 			resolveTypeRef(r, p: p, tr: ast.letStmtType(r.tree, id: id), errs: errs)
 		end 'tp'
-		bindLocalName(r, name: ast.letStmtName(r.tree, id: id).clone())
+		bindLocalName(r, name: ast.letStmtName(r.tree, id: id).clone(), binder: id)
 	end 'sLet' else if k == ast.NodeKind.destructStmt 'sDes'
 		resolveExpr(r, p: p, ms: ms, id: ast.destructStmtInit(r.tree, id: id), errs: errs)
 		let namesRef = ast.destructStmtNamesRef(r.tree, id: id)
 		for i in 0 upto r.tree.listLen(namesRef) 'names'
-			bindLocalName(r, name: ast.bindNameName(r.tree, id: r.tree.listAt(namesRef, index: i) as ast.NodeID).clone())
+			bindLocalName(r, name: ast.bindNameName(r.tree, id: r.tree.listAt(namesRef, index: i) as ast.NodeID).clone(), binder: id)
 		end 'names'
 	end 'sDes' else if k == ast.NodeKind.tupleAssignStmt 'sTup'
 		resolveExpr(r, p: p, ms: ms, id: ast.tupleAssignStmtValue(r.tree, id: id), errs: errs)
@@ -822,8 +854,10 @@ function resolveStmt(mutates r Resolver, p ast.Project, ms ast.ModuleState, id a
 		for i in 0 upto r.tree.listLen(targetsRef) 'targets'
 			let target = r.tree.listAt(targetsRef, index: i) as ast.NodeID
 			if ast.assignTargetIsLet(r.tree, id: target) or ast.assignTargetIsVar(r.tree, id: target) 'declares'
-				bindLocalName(r, name: ast.assignTargetName(r.tree, id: target).clone())
-			end 'declares'
+				bindLocalName(r, name: ast.assignTargetName(r.tree, id: target).clone(), binder: target)
+			end 'declares' else 'assigns'
+				noteBinder(r, node: target, name: ast.assignTargetName(r.tree, id: target).clone())
+			end 'assigns'
 		end 'targets'
 	end 'sTup' else if k == ast.NodeKind.assignStmt 'sAss'
 		resolveExpr(r, p: p, ms: ms, id: ast.assignStmtTarget(r.tree, id: id), errs: errs)
@@ -859,7 +893,7 @@ function resolveStmt(mutates r Resolver, p ast.Project, ms ast.ModuleState, id a
 		checkEnd(r, label: ast.forStmtLabel(r.tree, id: id), closer: ast.forStmtCloser(r.tree, id: id), endNode: ast.forStmtEnd(r.tree, id: id), errs: errs)
 		resolveExpr(r, p: p, ms: ms, id: ast.forStmtFrom(r.tree, id: id), errs: errs)
 		resolveExpr(r, p: p, ms: ms, id: ast.forStmtTo(r.tree, id: id), errs: errs)
-		pushScopeList(r, names: forNames(r, id: id))
+		pushScopeList(r, names: forNames(r, id: id), binder: id)
 		openBlock(r, p: p, labelRef: ast.forStmtLabelRef(r.tree, id: id), errs: errs)
 		resolveBlock(r, p: p, ms: ms, listRef: ast.forStmtBodyRef(r.tree, id: id), errs: errs)
 		closeBlock(r, labelRef: ast.forStmtLabelRef(r.tree, id: id))
@@ -905,7 +939,7 @@ function resolveTryStmt(mutates r Resolver, p ast.Project, ms ast.ModuleState, i
 		let bnd = ast.tryStmtBinding(r.tree, id: id).clone()
 		var bs = ast.StringList.create(0)
 		if bnd != "" then bs.push(bnd)
-		pushScopeList(r, names: bs)
+		pushScopeList(r, names: bs, binder: id)
 		openBlock(r, p: p, labelRef: ast.tryStmtHandlerLabelRef(r.tree, id: id), errs: errs)
 		resolveBlock(r, p: p, ms: ms, listRef: ast.tryStmtHandlerRef(r.tree, id: id), errs: errs)
 		closeBlock(r, labelRef: ast.tryStmtHandlerLabelRef(r.tree, id: id))
@@ -921,7 +955,7 @@ function resolveIfTryStmt(mutates r Resolver, p ast.Project, ms ast.ModuleState,
 	resolveExpr(r, p: p, ms: ms, id: ast.ifTryStmtCall(r.tree, id: id), errs: errs)
 	var bound = ast.StringList.create(0)
 	if ast.ifTryStmtBinds(r.tree, id: id) then bound.push(ast.ifTryStmtName(r.tree, id: id).clone())
-	pushScopeList(r, names: bound)
+	pushScopeList(r, names: bound, binder: id)
 	openBlock(r, p: p, labelRef: ast.ifTryStmtLabelRef(r.tree, id: id), errs: errs)
 	resolveBlock(r, p: p, ms: ms, listRef: ast.ifTryStmtThenRef(r.tree, id: id), errs: errs)
 	closeBlock(r, labelRef: ast.ifTryStmtLabelRef(r.tree, id: id))
@@ -929,7 +963,7 @@ function resolveIfTryStmt(mutates r Resolver, p ast.Project, ms ast.ModuleState,
 	if ast.ifTryStmtHasElse(r.tree, id: id) 'else'
 		var failed = ast.StringList.create(0)
 		if ast.ifTryStmtErrName(r.tree, id: id) != "" then failed.push(ast.ifTryStmtErrName(r.tree, id: id).clone())
-		pushScopeList(r, names: failed)
+		pushScopeList(r, names: failed, binder: id)
 		openBlock(r, p: p, labelRef: ast.ifTryStmtElseLabelRef(r.tree, id: id), errs: errs)
 		resolveBlock(r, p: p, ms: ms, listRef: ast.ifTryStmtElseRef(r.tree, id: id), errs: errs)
 		closeBlock(r, labelRef: ast.ifTryStmtElseLabelRef(r.tree, id: id))
@@ -956,7 +990,7 @@ function resolveMatchCore(mutates r Resolver, p ast.Project, ms ast.ModuleState,
 				bNames.push(r.tree.nameAt(r.tree.listAt(bRef, index: bi)).clone())
 			end 'eachB'
 		end 'eachPat'
-		pushScopeList(r, names: bNames)
+		pushScopeList(r, names: bNames, binder: arm)
 		let act = ast.matchArmAction(r.tree, id: arm)
 		if act != 0 then resolveStmt(r, p: p, ms: ms, id: act, errs: errs)
 		let val = ast.matchArmValue(r.tree, id: arm)
@@ -1013,9 +1047,10 @@ function resolveNameExpr(mutates r Resolver, p ast.Project, id ast.NodeID, mutat
 			some(ref) then r.res.bindDecl(id, d: ref)
 			none then break
 		end 'hit'
-	end 'free' else if r.closureDepth > 0 'cap'
-		r.tree.appendCaptureRefs(id, depth: r.closureDepth)
-	end 'cap'
+		return
+	end 'free'
+	noteBinder(r, node: id, name: n)
+	if r.closureDepth > 0 then r.tree.appendCaptureRefs(id, depth: r.closureDepth)
 end 'resolveNameExpr'
 
 function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, id ast.NodeID, mutates errs diag.ErrorList)
@@ -1228,7 +1263,7 @@ function resolveClosureExpr(mutates r Resolver, p ast.Project, ms ast.ModuleStat
 	end 'params'
 	let ret = ast.closureExprReturns(r.tree, id: id)
 	if ret != 0 then resolveTypeRef(r, p: p, tr: ret, errs: errs)
-	pushScopeList(r, names: names)
+	pushScopeList(r, names: names, binder: id)
 	let outer = r.inClosure
 	r.inClosure = true
 	r.closureDepth = try r.closureDepth + 1 otherwise r.closureDepth
@@ -1267,7 +1302,7 @@ function resolveTryHandler(mutates r Resolver, p ast.Project, ms ast.ModuleState
 	var bs = ast.StringList.create(0)
 	let bound = ast.tryExprValue(r.tree, id: id)
 	if bound != 0 then bs.push(ast.nameExprName(r.tree, id: bound).clone())
-	pushScopeList(r, names: bs)
+	pushScopeList(r, names: bs, binder: id)
 	openBlock(r, p: p, labelRef: ast.handlerBlockLabelRef(r.tree, id: handler), errs: errs)
 	resolveBlock(r, p: p, ms: ms, listRef: ast.handlerBlockBodyRef(r.tree, id: handler), errs: errs)
 	closeBlock(r, labelRef: ast.handlerBlockLabelRef(r.tree, id: handler))
@@ -1581,12 +1616,13 @@ end 'resolveFuncDecl'
 // receiver: a body with none sees no field.
 function resolveBodyOf(mutates r Resolver, p ast.Project, ms ast.ModuleState, params ast.ParamList, fieldNames BoolStrMap, hasReceiver bool, body diag.U32, mutates errs diag.ErrorList)
 	r.scopes = ScopeStack.create(0)
+	r.binders = BinderStack.create(0)
 	pushScope(r)
 	r.fields = fieldNames.clone() if hasReceiver else BoolStrMap.new()
 	for i in 0 upto params.count() 'pNames'
-		bindLocalName(r, name: params.get(i).name.clone())
+		bindLocalName(r, name: params.get(i).name.clone(), binder: params.get(i).id)
 	end 'pNames'
-	if hasReceiver then bindLocalName(r, name: ast.receiverName)
+	if hasReceiver then r.scopeAt(0).insert(ast.receiverName.clone(), value: true)
 	resolveBlock(r, p: p, ms: ms, listRef: body, errs: errs)
 	popScope(r)
 end 'resolveBodyOf'
@@ -1645,6 +1681,7 @@ end 'resolveConstDecl'
 // names no local and no field.
 function resolveStandaloneExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList)
 	r.scopes = ScopeStack.create(0)
+	r.binders = BinderStack.create(0)
 	pushScope(r)
 	r.fields = BoolStrMap.new()
 	resolveExpr(r, p: p, ms: ms, id: e, errs: errs)

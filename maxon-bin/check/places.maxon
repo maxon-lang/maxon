@@ -196,9 +196,27 @@ type CompareSide
 	end 'place'
 end 'CompareSide'
 
+// FactsHeld is which facts lie in a value of a type, of those a state keeps: facts of integers, and facts of the counts of
+// collections and Strings.
+type FactsHeld
+	export var integers as bool
+	export var counts as bool
+
+	static function make(integers bool, counts bool) returns FactsHeld
+		return FactsHeld{integers: integers, counts: counts}
+	end 'make'
+
+	// includes is whether what is known of the place p may lie in the value.
+	function includes(p Place) returns bool
+		return counts if p.counted else integers
+	end 'includes'
+end 'FactsHeld'
+
 // Gone says which places a state forgets: those that overlap a place that changed, or all but some of them.
 union Gone
 	overlapping(place Place)
+	// within are the places that overlap a place of which some part changed, a value that holds held.
+	within(place Place, held FactsHeld)
 	// besides are the places that overlap a collection but its count, which a count effect adjusts instead.
 	besides(collection Place)
 	// apart are the places that overlap a place but the place itself, whose facts a move by a known amount keeps.
@@ -210,6 +228,7 @@ union Gone
 	function isGone(p Place) returns bool
 		return match self 'rule'
 			overlapping(q) gives q.changes(p)
+			within(q, held) gives q.changes(p) and held.includes(p)
 			besides(q) gives q.changes(p) and not p.isCountOf(q)
 			apart(q) gives q.changes(p) and not q.same(p)
 			sparing(q, tables) gives q.changes(p) and not isCountOfAny(p, tables: tables)
@@ -439,10 +458,11 @@ type RangeState
 	end 'affectCollection'
 
 	// widenCount is a count that grows, or shrinks, by an amount not known: a relation that has the count on the side it
-	// moves away from stays, and its bound on that side.
+	// moves away from stays, and its bound on that side, as does what two relations through the count said of others (bridge).
 	function widenCount(mutates self, holder Place, grows bool)
 		self.drop(Gone.besides(holder.clone()))
 		let measure = placeCount(holder)
+		self.bridge(Gone.overlapping(measure.clone()))
 		for i in 0 upto fields.count() 'fields'
 			if fields.get(i).at.same(measure) 'count'
 				var moved = Span.make(ast.I128.zero(), hi: fields.get(i).span.hi.clone())
@@ -539,14 +559,21 @@ type PlaceEffect
 	export var opaque as bool
 	// spared are the tables in the place whose counts a change of it leaves alone, which effects of their own grow.
 	export var spared as PlaceList
+	// held is what lies in the part of the place that changes.
+	export var held as FactsHeld
 
 	static function make(consumes at Place, effect ast.CountEffect, opaque bool) returns PlaceEffect
-		return PlaceEffect{at: at, effect: effect, opaque: opaque, spared: PlaceList.create(0)}
+		return PlaceEffect{at: at, effect: effect, opaque: opaque, spared: PlaceList.create(0), held: FactsHeld.make(true, counts: true)}
 	end 'make'
+
+	// spares is whether the effect leaves what is known of the place q alone wherever q lies.
+	function spares(q Place) returns bool
+		return isCountOfAny(q, tables: spared) or not held.includes(q)
+	end 'spares'
 
 	// touches is whether the effect, of code the scan can name, changes the place q.
 	function touches(q Place) returns bool
-		return not opaque and at.changes(q) and not isCountOfAny(q, tables: spared)
+		return not opaque and at.changes(q) and not self.spares(q)
 	end 'touches'
 end 'PlaceEffect'
 
@@ -607,6 +634,13 @@ type LoopScans
 		effects.push(PlaceEffect.make(place.clone(), effect: effect, opaque: false))
 	end 'change'
 
+	// changeWithin notes that the body may change some part of the place, a value that holds held.
+	function changeWithin(mutates self, place Place, held FactsHeld)
+		var effect = PlaceEffect.make(place.clone(), effect: ast.CountEffect.countChange, opaque: false)
+		effect.held = held.clone()
+		effects.push(effect)
+	end 'changeWithin'
+
 	// changeKeeping notes that the body may change the place but for the tables in it, which it may only grow.
 	function changeKeeping(mutates self, place Place, tables PlaceList)
 		var effect = PlaceEffect.make(place.clone(), effect: ast.CountEffect.countChange, opaque: false)
@@ -651,7 +685,7 @@ type LoopScans
 			var one = ast.CountEffect.countKeep
 			if (try effects.get(i) otherwise panic("effects: index out of range")).opaque 'opaque'
 				if q.mayBeAssigned(mutable) then one = ast.CountEffect.countChange
-			end 'opaque' else if q.isCountOf((try effects.get(i) otherwise panic("effects: index out of range")).at) and not isCountOfAny(q, tables: (try effects.get(i) otherwise panic("effects: index out of range")).spared) 'count'
+			end 'opaque' else if q.isCountOf((try effects.get(i) otherwise panic("effects: index out of range")).at) and not (try effects.get(i) otherwise panic("effects: index out of range")).spares(q) 'count'
 				one = loopDirection((try effects.get(i) otherwise panic("effects: index out of range")).effect)
 			end 'count' else if (try effects.get(i) otherwise panic("effects: index out of range")).touches(q) 'overlaps'
 				one = ast.CountEffect.countChange

@@ -1,0 +1,224 @@
+// What a change of an expression changes. An expression that names a place changes that place; one that a call lends, or that
+// is a part of what a call lends, changes a part of the call's receiver, which is known only where lentPartOf says so; and the
+// variable of a loop that lends its elements to change is an element of the collection the loop walks. The walk of a body and
+// the scan of a loop's body both ask changedParts, and the inference of a function's flags, which runs before the bodies are
+// typed, asks lentPartOf, so none of them takes a change through a lend for no change.
+
+// LentPart says where in its receiver the place lies that a call lends to be changed.
+enum LentPart
+	nothing
+	// element is an element of the receiver, a collection, whose count no change of the element moves.
+	element
+	// somewhere is a part of the receiver that nothing records of the function: any of it.
+	somewhere
+end 'LentPart'
+
+// lentPartOf is where in its receiver the place lies that a call of the method f lends, which the ownership pass lets only a
+// call that lends by address (ast.lendsByAddress) be changed through.
+function lentPartOf(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns LentPart
+	if f == ast.noFunc then return LentPart.nothing
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	if entry.result != ast.ResultConv.resultBorrowed then return LentPart.nothing
+	if entry.intrinsic == ast.Intrinsic.intrNone then return LentPart.somewhere
+	return LentPart.element if entry.lendsPlace else LentPart.nothing
+end 'lentPartOf'
+
+// unknownIndex is the index of an element that no local holds, past any slot: its place overlaps that of every element of the
+// collection, and no fact is of it.
+let unknownIndex = 18446744073709551615 as Count
+
+// PartExtent is how a place that a change reaches lies to what the code changes.
+enum PartExtent
+	// named is the place that the code names.
+	named
+	// known is a place that holds nothing but what the change reaches, which no expression the analysis follows names.
+	known
+	// around is a place that holds what the change reaches, somewhere in it.
+	around
+end 'PartExtent'
+
+// ChangedPart is a place, of the type ty, that a change reaches, with the count effect it has there; keepsTables is whether it
+// only grows the tables there. Around what changes, held is what lies in the changed value: every value has one owner, so
+// nothing that no part of it could be is changed, whichever part of the place it is.
+type ChangedPart
+	export var at as Place
+	export var ty as ast.TypeID
+	export var extent as PartExtent
+	export var effect as ast.CountEffect
+	export var keepsTables as bool
+	export var held as FactsHeld
+
+	static function make(consumes at Place, ty ast.TypeID, extent PartExtent) returns ChangedPart
+		return ChangedPart{at: at, ty: ty, extent: extent, effect: ast.CountEffect.countChange, keepsTables: false, held: FactsHeld.make(true, counts: true)}
+	end 'make'
+end 'ChangedPart'
+
+typealias ChangedParts = Array with ChangedPart
+
+// changedParts are the places that a change of the expression e reaches: its own, and that of the element each loop's variable
+// at its root is. effect is the change's effect on the count of what e names, and keepsTables whether it only grows the tables
+// there, as a row's effect on a table does.
+function changedParts(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, effect ast.CountEffect, keepsTables bool) returns ChangedParts
+	var out = ChangedParts.create(0)
+	var part = changedPart(r, p: p, ms: ms, e: e)
+	if not part.isSome() then return out
+	var own = part.unwrap()
+	if own.extent == PartExtent.named then own.effect = effect
+	own.keepsTables = keepsTables or (effect != ast.CountEffect.countChange and isGrowOnlyTable(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: e))))
+	let held = factsHeld(p, ms: ms, t: typeOf(r, e: e))
+	own.held = held.clone()
+	var root = own.at.root
+	out.push(own)
+	while true 'walked'
+		part = walkedPart(r, p: p, ms: ms, local: localAt(r, slot: root))
+		if not part.isSome() then return out
+		var source = part.unwrap()
+		source.held = held.clone()
+		root = source.at.root
+		out.push(source)
+	end 'walked'
+	return out
+end 'changedParts'
+
+// factsHeld is which facts lie in a value of the type t, to any depth.
+function factsHeld(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns FactsHeld
+	var held = FactsHeld.make(false, counts: false)
+	var search = KeySearch.make(ast.noType)
+	if t == ast.noType then return FactsHeld.make(true, counts: true)
+	search.visit(t)
+	while search.stack.count() > 0 and not (held.integers and held.counts) 'search'
+		let u = search.stack.pop()
+		// A frozen value is a place of what it holds, as visitParts takes it.
+		match ast.typeKind(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: u)) 'kind'
+			// An enum or a union whose raw value the code reads is a place of that integer (typeOf).
+			intRange or
+			constInt or
+			enumTy or
+			unionTy then held.integers = true
+			primString or
+			builtinArray then held.counts = true
+			invalid or
+			typeParam or
+			interfaceTy or
+			funcTy or
+			builtinSlotKey or
+			builtinLogSink or
+			builtinCursor or
+			builtinView or
+			builtinGroups or
+			builtinPromise or
+			builtinReply or
+			builtinService or
+			builtinOwner or
+			builtinFrozen then return FactsHeld.make(true, counts: true)
+			primBool or
+			primCharacter or
+			primCString or
+			primVoid or
+			primNever or
+			floatRange or
+			constFloat or
+			record or
+			builtinVector128 or
+			builtinVector256 then break
+		end 'kind'
+		search.visitParts(p, ms: ms, t: u)
+	end 'search'
+	return held
+end 'factsHeld'
+
+// changedPart is the place that a change of e reaches, or none where the analysis follows nothing that it can change.
+function changedPart(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with ChangedPart
+	match consumes rangePlaceOf(r, p: p, ms: ms, e: e) 'place'
+		some(place) then return Option.some(ChangedPart.make(place, ty: typeOf(r, e: e), extent: PartExtent.named))
+		none then break
+	end 'place'
+	let n = ast.throughPlace(ms.tree(), typing: r.typing, e: e)
+	let k = ms.tree().kindOf(n)
+	if k == ast.NodeKind.memberExpr 'member'
+		let kind = rangeMemberKind(r, e: n)
+		if not isPlaceMember(kind) then return Option.none
+		let holder = changedPart(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
+		if kind == ast.MemberKind.memberField then return partWithin(holder, step: memberInfoOf(r, e: n).fieldIndex, indexed: false, ty: typeOf(r, e: n))
+		return partAround(holder)
+	end 'member'
+	if k == ast.NodeKind.callExpr 'call'
+		let info = r.typing.calls.expect(n as Count, what: "call")
+		let receiver = ast.callReceiver(ms.tree(), e: n, kind: info.kind)
+		if receiver == 0 or info.kind == ast.CallKind.callBound then return Option.none
+		return match lentPartOf(p, ms: ms, f: info.fn) 'part'
+			nothing gives Option.none
+			element gives partWithin(changedPart(r, p: p, ms: ms, e: receiver), step: unknownIndex, indexed: true, ty: typeOf(r, e: n))
+			somewhere gives partAround(changedPart(r, p: p, ms: ms, e: receiver))
+		end 'part'
+	end 'call'
+	if n == e then return Option.none
+	return changedPart(r, p: p, ms: ms, e: n)
+end 'changedPart'
+
+// partWithin is the part of the type ty at a step into holder: the step's place, holder itself where it only holds the place,
+// or none where the step is too deep to follow, which nothing known lies in.
+function partWithin(consumes holder Option with ChangedPart, step Count, indexed bool, ty ast.TypeID) returns Option with ChangedPart
+	if not holder.isSome() then return Option.none
+	let part = holder.unwrap()
+	if part.extent == PartExtent.around then return Option.some(part.clone())
+	return match consumes placeStep(part.at, step: step, indexed: indexed) 'step'
+		some(at) gives Option.some(ChangedPart.make(at, ty: ty, extent: PartExtent.known))
+		none gives Option.none
+	end 'step'
+end 'partWithin'
+
+// partAround is holder as a place that holds what the change reaches, somewhere in it.
+function partAround(consumes holder Option with ChangedPart) returns Option with ChangedPart
+	if not holder.isSome() then return Option.none
+	var part = holder.unwrap().clone()
+	part.extent = PartExtent.around
+	return Option.some(part)
+end 'partAround'
+
+// walkedPart is the element that the local is of the collection a loop walks to change its elements, or none for any other local.
+function walkedPart(r Ranges, p ast.Project, ms ast.ModuleState, local ast.LocalID) returns Option with ChangedPart
+	let source = walkedToChange(r, ms: ms, local: local)
+	if source == 0 then return Option.none
+	return partWithin(changedPart(r, p: p, ms: ms, e: source), step: unknownIndex, indexed: true, ty: r.typing.localType(local))
+end 'walkedPart'
+
+// walkedToChange is the collection whose elements a loop lends to the local to be changed, or 0 for any other local.
+function walkedToChange(r Ranges, ms ast.ModuleState, local ast.LocalID) returns ast.NodeID
+	let at = r.typing.localAt(local as Count).definedAt
+	let t = ms.tree()
+	if at == 0 or t.kindOf(at) != ast.NodeKind.forStmt or ast.forStmtTo(t, id: at) != 0 or not ast.lendsElementWritably(t, st: at) then return 0 as ast.NodeID
+	let element = nodeLocalOf(r, node: at)
+	if not element.isSome() or element.unwrap() != local then return 0 as ast.NodeID
+	return ast.forStmtFrom(t, id: at)
+end 'walkedToChange'
+
+// rangeForget forgets what a change of the expression e may change, by its effect on the count of what e names, keeping what the
+// growth of a table cannot falsify where keepsTables says the change only grows them.
+function rangeForget(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, effect ast.CountEffect, keepsTables bool)
+	for part in changedParts(r, p: p, ms: ms, e: e, effect: effect, keepsTables: keepsTables) 'parts'
+		rangeForgetPart(r, p: p, ms: ms, part: part)
+	end 'parts'
+end 'rangeForget'
+
+function rangeForgetPart(mutates r Ranges, p ast.Project, ms ast.ModuleState, part ChangedPart)
+	if part.effect != ast.CountEffect.countChange 'counted'
+		rangeAffect(r, place: part.at, effect: part.effect)
+		return
+	end 'counted'
+	if part.extent == PartExtent.around and not part.keepsTables 'around'
+		if not rangeTouch(r, place: part.at) then return
+		let st = r.st
+		r.states.listAt(st).drop(Gone.within(part.at.clone(), held: part.held.clone()))
+		return
+	end 'around'
+	rangeChangedKeeping(r, p: p, ms: ms, place: part.at, t: part.ty, keepsTables: part.keepsTables)
+end 'rangeForgetPart'
+
+// rangeForgetAssigned forgets what an assignment to target changes besides the place target names, which the assignment gave its
+// value. It runs once the store is judged (rangeCheckStore), which reads what was known before the store.
+function rangeForgetAssigned(mutates r Ranges, p ast.Project, ms ast.ModuleState, target ast.NodeID)
+	for part in changedParts(r, p: p, ms: ms, e: target, effect: ast.CountEffect.countChange, keepsTables: false) 'parts'
+		if part.extent != PartExtent.named then rangeForgetPart(r, p: p, ms: ms, part: part)
+	end 'parts'
+end 'rangeForgetAssigned'

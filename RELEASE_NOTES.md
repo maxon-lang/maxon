@@ -38,6 +38,14 @@ release's version as its heading when the release is cut.
   a value that changes the receiver of the place it is assigned to (`let n = exchange(vm.threadAt(t).regs, ...)`, then
   `vm.regs = n`); await the coroutine before using the receiver; give an `async` call a local `var`; bind a lazy argument's
   value with `let` before the call.
+- A change through a place that a method or a collection's `get` lends, or through the variable of a `for mutates` or a
+  parallel loop, ends what the compiler knows of the receiver or the collection it lies in: an index, a key of a table or an
+  arithmetic operation that was proven before the change needs its proof again (`E3057`), also after a call of a function
+  that makes such a change to its parameter, or replaces a table of its parameter or its receiver by a tuple assignment. A key stored in a part of a table's owner through a `try`, through such a
+  variable or by a method of a generic type is proven as any store is (`E3057`). 0.6.0 compiled these programs, and an access
+  could read past the end of its array.
+  Fix: test again after the change (`if i < t.xs.count()`), read with `try ... otherwise`, or convert the key with
+  `try t.nodes.check(k)`; or read what the change does not touch before it.
 - Generic code that puts a value of its type parameter in an interface value is `E3005` at an instance whose type argument
   is an interface value of another interface, one that extends it (`T implements Loud` given a `Loud` value and put in a
   `Named`): an interface value converts to no other interface. 0.6.0 compiled these programs, and a call through the value

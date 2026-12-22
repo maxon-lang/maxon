@@ -206,12 +206,13 @@ type Holder
 	end 'bare'
 end 'Holder'
 
-// holderOf is what the expression e is a part of, where it is one the analysis follows: the record of a field, the collection
+// holderOf is what the expression part is a part of, where it is one the analysis follows: the record of a field, the collection
 // or receiver a call lends a place of (ast.lendsByAddress), the value a let bound to a lend was lent from, and, where reads
 // says the part is only read, the value a copy or an Option's unwrap is taken from.
-function holderOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, reads bool) returns Holder
+function holderOf(r Ranges, p ast.Project, ms ast.ModuleState, part ast.NodeID, reads bool) returns Holder
 	if r.fn == ast.noFunc then return Holder.none()
 	let t = ms.tree()
+	let e = ast.throughPlace(t, typing: r.typing, e: part)
 	let k = t.kindOf(e)
 	if k == ast.NodeKind.memberExpr 'member'
 		if rangeMemberKind(r, e: e) == ast.MemberKind.memberField then return Holder.at(ast.memberExprObj(t, id: e))
@@ -253,6 +254,8 @@ end 'rangeMemberKind'
 // lentFrom is what a local bound to a lent place was lent from: the value of its let, or the collection whose elements a for
 // lends it.
 function lentFrom(r Ranges, ms ast.ModuleState, local ast.LocalID) returns Holder
+	let walked = walkedToChange(r, ms: ms, local: local)
+	if walked != 0 then return Holder.at(walked)
 	let entry = try r.typing.locals.get(local as Count) otherwise panic("ranges: a local past the typing's")
 	if not entry.projected or entry.isParam or entry.isCapture or entry.definedAt == 0 then return Holder.none()
 	let t = ms.tree()
@@ -304,14 +307,14 @@ end 'tablePlaceOf'
 // count of: the table of the key of the nearest owner of the key that holds e, through fields, lent places, lets bound to a lend,
 // copies and an Option's unwrap, where the analysis follows it (rule 3 of the owners).
 function ownerKeyTable(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, key ast.TypeID) returns Option with Place
-	var h = holderOf(r, p: p, ms: ms, e: e, reads: true)
+	var h = holderOf(r, p: p, ms: ms, part: e, reads: true)
 	while h.found 'up'
 		match consumes ownerTableField(p, ms: ms, t: holderType(r, h: h), key: key) 'owner'
 			some(f) then return tablePlaceOf(r, p: p, ms: ms, h: h, f: f)
 			none then break
 		end 'owner'
 		if h.node == 0 then return Option.none
-		h = holderOf(r, p: p, ms: ms, e: h.node, reads: true)
+		h = holderOf(r, p: p, ms: ms, part: h.node, reads: true)
 	end 'up'
 	return Option.none
 end 'ownerKeyTable'
@@ -620,7 +623,7 @@ type KeyHolders
 	var at as Count
 
 	static function over(r Ranges, p ast.Project, ms ast.ModuleState, part ast.NodeID) returns KeyHolders
-		var w = KeyHolders{h: holderOf(r, p: p, ms: ms, e: part, reads: false), holderTy: ast.noType, key: ast.noType, table: noField, first: true, partAt: partField(r, ms: ms, e: part), claimed: ownedKeys(p, ms: ms, t: typeOf(r, e: part)), keys: ast.TypeIDList.create(0), at: 0 as Count}
+		var w = KeyHolders{h: holderOf(r, p: p, ms: ms, part: part, reads: false), holderTy: ast.noType, key: ast.noType, table: noField, first: true, partAt: partField(r, ms: ms, part: part), claimed: ownedKeys(p, ms: ms, t: typeOf(r, e: part)), keys: ast.TypeIDList.create(0), at: 0 as Count}
 		if w.h.found then w.enter(r, p: p, ms: ms)
 		return w
 	end 'over'
@@ -637,7 +640,7 @@ type KeyHolders
 				return true
 			end 'keys'
 			if h.node == 0 then return false
-			h = holderOf(r, p: p, ms: ms, e: h.node, reads: false)
+			h = holderOf(r, p: p, ms: ms, part: h.node, reads: false)
 			first = false
 			if h.found then self.enter(r, p: p, ms: ms)
 		end 'up'
@@ -664,8 +667,9 @@ type KeyHolders
 	end 'keysElsewhere'
 end 'KeyHolders'
 
-// partField is the field of its record that the expression e names, or the count of no field where it names none.
-function partField(r Ranges, ms ast.ModuleState, e ast.NodeID) returns Count
+// partField is the field of its record that the expression part names, or the count of no field where it names none.
+function partField(r Ranges, ms ast.ModuleState, part ast.NodeID) returns Count
+	let e = ast.throughPlace(ms.tree(), typing: r.typing, e: part)
 	let k = ms.tree().kindOf(e)
 	if k == ast.NodeKind.memberExpr and rangeMemberKind(r, e: e) == ast.MemberKind.memberField then return memberInfoOf(r, e: e).fieldIndex
 	if k == ast.NodeKind.nameExpr 'name'
