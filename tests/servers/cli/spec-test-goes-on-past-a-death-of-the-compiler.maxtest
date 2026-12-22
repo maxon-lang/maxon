@@ -8,6 +8,10 @@ let GoingOnListFile = "passed.txt"
 
 let GoingOnResultsFile = "results.txt"
 
+// ListRecordingTargets is every host that writes the list of the tests that pass, which every other host refuses to do. It is this
+// test's expectation, never read from the compiler it checks.
+let ListRecordingTargets = ["x64-windows", "x64-linux", "arm64-macos"]
+
 // ranSpecTestWithDeaths is a spec-test run over the staged specs on one lane, by a compiler that dies as deaths says.
 function ranSpecTestWithDeaths(staged harness.StagedSpecs, arguments StringArray, deaths String) returns MxCollectedOutput
 	var overrides = harness.pinnedHashOverrides()
@@ -27,7 +31,10 @@ end 'threeCases'
 test 'a spec test on which the compiler dies fails with the death and its rerun line, and the tests around it have their results'
 	let staged = harness.StagedSpecs.stage("cli-spec-test-goes-on-past-a-death", files: [harness.specFile(GoingOnSpecName, cases: threeCases())])
 	let results = staged.dir.join(GoingOnResultsFile)
-	let ran = ranSpecTestWithDeaths(staged, arguments: ["--record-passed", "--save-results={results.path}"], deaths: "{GoingOnSpecName}.md: {GoingOnSpecName}.second=panic")
+	let recordsList = ListRecordingTargets.contains(harness.hostTarget())
+	var arguments = ["--save-results={results.path}"]
+	if recordsList then arguments.push("--record-passed")
+	let ran = ranSpecTestWithDeaths(staged, arguments: arguments, deaths: "{GoingOnSpecName}.md: {GoingOnSpecName}.second=panic")
 	let said = "It exited {ran.exitCode()}, wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
 	if ran.exitCode() != 1 then panic("a run on which the compiler died did not fail. {said}")
 	let pins = "{harness.HashSeedVariable}={harness.PinnedHashSeed} {harness.HashTierVariable}={harness.PinnedHashTier}"
@@ -37,8 +44,10 @@ test 'a spec test on which the compiler dies fails with the death and its rerun 
 	if not output.startsWith(failed) or not output.contains(SpecPanicText) then panic("the failure is not the death of the second test with its rerun line. {said}")
 	if not output.endsWith("\n2 passed, 1 failed, 0 skipped\n") or output.split("FAIL ").count() != 2 then panic("the other two tests do not pass. {said}")
 	if ran.stderr != "spec-test: the compiler died with 1 case open; running each alone\n" then panic("the run does not say what it runs alone, and no more. {said}")
-	let listed = harness.fileText(staged.specs.join(GoingOnListFile))
-	if not listed.contains("{GoingOnSpecName}.first") or not listed.contains("{GoingOnSpecName}.third") or listed.contains("{GoingOnSpecName}.second") then panic("the list does not hold the two tests that passed alone: {listed}")
+	if recordsList 'recorded'
+		let listed = harness.fileText(staged.specs.join(GoingOnListFile))
+		if not listed.contains("{GoingOnSpecName}.first") or not listed.contains("{GoingOnSpecName}.third") or listed.contains("{GoingOnSpecName}.second") then panic("the list does not hold the two tests that passed alone: {listed}")
+	end 'recorded'
 	let saved = harness.fileText(results)
 	for name in ["first", "second", "third"] 'names'
 		if not saved.contains("{GoingOnSpecName}.{name}") then panic("the saved results lack the test {name}: {saved}")
