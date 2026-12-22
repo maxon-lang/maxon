@@ -1261,6 +1261,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 18:03:59 | 624772f4 | A parallel loop loses no error that must be ended, and writes its reports in index order | 344564 | 5708 | 6604 | 6539 | 15357476 | 1393.7 | 1452.8 | eric-pc x64-windows | C2 +6.2% since 313895cd, Cached +17.4% since 42bc844c, Lint +3.5% since f17dd96f | 4194 | 89937 | 0.7 | 3.6 | 1.3 | 15669 | — |
 | 2026-12-22 18:04:46 | 9393a0d6 | A server test's program names no working directory, which the harness forbids a case to read | 344564 | 5702 | 6791 | 6758 | 15357476 | 1405.3 | 1466.2 | eric-pc x64-windows | busy machine | 4415 | 89937 | 0.2 | 4.6 | 2.3 | 15988 | — |
 | 2026-12-22 18:16:09 | 9942e62c | Continue project discovery when the governing file disappears | 344604 | 6107 | 6994 | 6890 | 15359908 | 1392.5 | 1455.2 | eric-pc x64-windows | busy machine | 4475 | 89937 | 0.9 | 7.4 | 0.4 | 16771 | — |
+| 2026-12-22 18:33:24 | a255eb91 | An ask that finds a processor between two green threads is taken by the next to inherit the slice | 344604 | 6085 | 6951 | 6944 | 15360228 | 1388.9 | 1446.4 | eric-pc x64-windows | C2 +12.8%, Cached +23.1%, Lint +9.3% | 4401 | 89968 | 0.9 | 1.9 | 0.8 | 16551 | — |
 
 ## Accepted rises
 
@@ -1694,6 +1695,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 18:03:59 | 624772f4 | eric-pc x64-windows | 6 | 77636335 | 10856.0 | 12500 | 1155.0 | 2.023 | 2.14 | 1.86 | — | 57333048 | 2.028 |
 | 2026-12-22 18:04:46 | 9393a0d6 | eric-pc x64-windows | 6 | 77636335 | 10856.0 | 12500 | 1155.0 | 2.023 | 2.06 | 1.84 | — | 57333048 | 2.028 |
 | 2026-12-22 18:16:09 | 9942e62c | eric-pc x64-windows | 6 | 77636335 | 10856.0 | 14140 | 1154.8 | 2.023 | 2.32 | 1.88 | — | 57333048 | 2.028 |
+| 2026-12-22 18:33:24 | a255eb91 | eric-pc x64-windows | 6 | 77642536 | 10856.5 | 14015 | 1157.2 | 2.023 | 1.97 | 1.82 | — | 57333048 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
