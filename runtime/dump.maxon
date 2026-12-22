@@ -124,7 +124,7 @@ function fatalTraceback(registers Count) returns Count
 		end 'fault'
 	end 'own'
 	freezeWorld(scheduler, writer: context)
-	dumpStacks(__Raw.frameBuffer(dumpLineBytes), scheduler: scheduler, here: g, pc: pc, fp: fp, now: monotonicNanos())
+	dumpStacks(__Raw.frameBuffer(dumpLineBytes), scheduler: scheduler, here: g, pc: pc, fp: fp, interrupted: registers != noRegisters, now: monotonicNanos())
 	return 0
 end 'fatalTraceback'
 
@@ -379,7 +379,8 @@ function dumpAndExit(scheduler Count, writer Count, signalContext Count)
 		pc = faultPc(signalContext)
 		fp = faultFp(signalContext)
 	end 'interrupted'
-	dumpStacks(line, scheduler: scheduler, here: here, pc: pc, fp: fp, now: now)
+	dumpLine(line, length: dumpHex(line, at: dumpText(line, at: 0, text: "diag_base="), n: __Raw.codeStartAddress()))
+	dumpStacks(line, scheduler: scheduler, here: here, pc: pc, fp: fp, interrupted: true, now: now)
 	dumpLine(line, length: dumpText(line, at: 0, text: dumpFooter))
 	// Without the exit claim, which a thread that ends the program may hold for good while it is stuck, as the dump then says. ExitProcess
 	// meets no suspended thread: the writer on Windows is the monitor, which alone suspends threads.
@@ -391,18 +392,18 @@ end 'dumpAndExit'
 // while the world is frozen): first here, the green thread of the writer's thread, from pc and fp, where it has one, then each other
 // one from the list of every record carved, newest first, one that runs on another thread as running, as Go's does, and one that does
 // not run from its switch record.
-function dumpStacks(line Count, scheduler Count, here Count, pc Count, fp Count, now Count)
-	if here != noGreen then dumpGreenStack(line, g: here, here: true, pc: pc, fp: fp, now: now)
+function dumpStacks(line Count, scheduler Count, here Count, pc Count, fp Count, interrupted bool, now Count)
+	if here != noGreen then dumpGreenStack(line, g: here, here: true, pc: pc, fp: fp, interrupted: interrupted, now: now)
 	var g = __Raw.loadAcquire(scheduler, offset: schedAllGreensOffset)
 	while g != noGreen 'greens'
 		let status = __Raw.loadAcquire(g, offset: greenStatusOffset)
-		if g != here and status != greenIdle and status != greenDead then dumpGreenStack(line, g: g, here: false, pc: 0, fp: 0, now: now)
+		if g != here and status != greenIdle and status != greenDead then dumpGreenStack(line, g: g, here: false, pc: 0, fp: 0, interrupted: false, now: now)
 		g = __Raw.loadWord(g, offset: greenAllNextOffset)
 	end 'greens'
 end 'dumpStacks'
 
 // dumpGreenStack writes a green thread's line and the frames of its stack: from pc and fp where it is the writer's own (here).
-function dumpGreenStack(line Count, g Count, here bool, pc Count, fp Count, now Count)
+function dumpGreenStack(line Count, g Count, here bool, pc Count, fp Count, interrupted bool, now Count)
 	let named = dumpGreen(line, at: dumpText(line, at: 0, text: "green thread "), g: g)
 	var at = dumpDecimal(line, at: dumpText(line, at: named, text: ", id "), n: __Raw.loadWord(g, offset: greenIdOffset))
 	if __Raw.loadAcquire(g, offset: greenStatusOffset) == greenWaiting 'parked'
@@ -417,7 +418,7 @@ function dumpGreenStack(line Count, g Count, here bool, pc Count, fp Count, now 
 	let low = stackReadLow(g, stack: stack)
 	let high = __Raw.loadWord(stack, offset: pooledStackHighOffset)
 	if here 'own'
-		dumpFrames(line, low: low, high: high, pc: pc, fp: fp)
+		dumpFrames(line, low: low, high: high, pc: pc, fp: fp, interrupted: interrupted)
 		return
 	end 'own'
 	if __Raw.loadAcquire(g, offset: greenStatusOffset) == greenRunning 'elsewhere'
@@ -430,7 +431,7 @@ function dumpGreenStack(line Count, g Count, here bool, pc Count, fp Count, now 
 		dumpLine(line, length: dumpHex(line, at: dumpText(line, at: 0, text: "  stack pointer out of its stack "), n: sp))
 		return
 	end 'lost'
-	dumpFrames(line, low: low, high: high, pc: __Raw.loadWord(sp, offset: 0), fp: __Raw.loadWord(record, offset: switchRbpOffset))
+	dumpFrames(line, low: low, high: high, pc: __Raw.loadWord(sp, offset: 0), fp: __Raw.loadWord(record, offset: switchRbpOffset), interrupted: false)
 end 'dumpGreenStack'
 
 // stackReadLow is the lowest address of a green thread's stack that a read may touch: on Linux and macOS the reserve's first byte
@@ -479,8 +480,8 @@ end 'nextFrameRecord'
 
 // dumpFrames writes a frame of the code at pc, then of each caller the chain of frame records from fp names, while each record is
 // inside the stack between low and high and above the one before, at most tracebackMostFrames.
-function dumpFrames(line Count, low Count, high Count, pc Count, fp Count)
-	dumpFrame(line, pc: pc)
+function dumpFrames(line Count, low Count, high Count, pc Count, fp Count, interrupted bool)
+	dumpFrame(line, pc: pc, interrupted: interrupted)
 	var frame = fp if frameRecordWithin(fp, low: low, high: high) else noFrameRecord
 	var written = 1 as Count
 	while frame != noFrameRecord 'frames'
@@ -488,7 +489,7 @@ function dumpFrames(line Count, low Count, high Count, pc Count, fp Count)
 			dumpLine(line, length: dumpText(line, at: 0, text: "  ...more frames"))
 			return
 		end 'elided'
-		dumpFrame(line, pc: __Raw.loadWord(frame, offset: frameReturnOffset))
+		dumpFrame(line, pc: __Raw.loadWord(frame, offset: frameReturnOffset), interrupted: false)
 		frame = nextFrameRecord(frame, low: low, high: high)
 		written = __Raw.wrappingAdd(written, right: 1)
 	end 'frames'
@@ -528,8 +529,11 @@ function runningFrames(fp Count, into Count, most Count) returns Count
 	return found
 end 'runningFrames'
 
-function dumpFrame(line Count, pc Count)
-	dumpLine(line, length: dumpHex(line, at: dumpText(line, at: 0, text: "  at "), n: pc))
+// Only an interrupted PC names the instruction itself. A return address names the byte past the call.
+function dumpFrame(line Count, pc Count, interrupted bool)
+	var at = dumpHex(line, at: dumpText(line, at: 0, text: "  at "), n: pc)
+	if interrupted then at = dumpText(line, at: at, text: " (interrupted)")
+	dumpLine(line, length: at)
 end 'dumpFrame'
 
 // dumpEventQueue writes who holds the event queue's claim (schedLastTakeOffset), and when the thread that waits there wakes for a

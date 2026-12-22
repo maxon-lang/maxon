@@ -1511,7 +1511,7 @@ function runLaunch(plan LaunchPlan, directory String, select String, token Strin
 	return match consumes started 'started'
 		exited(status, _, stderr, left) gives Launch.exited(status.code() as Count, stderr: stderr, exitLeft: left)
 		unstarted(reason) gives Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{reason}")
-		outlived gives Launch.make(1, stderr: "", problem: "")
+		outlived(_, _, stderr) gives Launch.make(1, stderr: stderr, problem: "")
 	end 'started'
 end 'runLaunch'
 
@@ -1667,7 +1667,11 @@ function executeShard(plan LaunchPlan, group TestGroup, indices Indices) returns
 		let launch = launchTests(plan, group: group, indices: remaining)
 		if launch.how == 1 'deadline'
 			if remaining.count() == 1 'alone'
-				results.push(unitResultOf(group, index: remaining.get(0), outcome: UnitOutcome.timedOut, nanos: 0, output: killedByDeadlineText))
+				let output = match dumpStart(launch.stderr) 'dump'
+					none gives killedByDeadlineText.clone()
+					some(at) gives "{killedByDeadlineText}\n{trimSpace(annotateDump(plan.exe, stderr: launch.stderr.sliceBytes(at, endPos: launch.stderr.byteLength())))}"
+				end 'dump'
+				results.push(unitResultOf(group, index: remaining.get(0), outcome: UnitOutcome.timedOut, nanos: 0, output: output))
 			end 'alone' else 'each'
 				printError("{commandline.testCommandName}: {group.display}: the process of {remaining.count()} tests hit its deadline of {plan.timeoutMs} ms, so each is run again in a process of its own\n")
 				for index in remaining 'eachTest'

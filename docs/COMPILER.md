@@ -3570,6 +3570,11 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   exit 1) and prints maxon's line
   for each, `0x1290  main.maxon:6:2  (in export::down)`, the function by its display name, and under it each inlined call the code is in, innermost first,
   `  inlined export::square called at main.maxon:12:3`.
+  A watchdog dump goes to the same command as one quoted argument, for example
+  `maxon debug --symbolize program.mxdbg "$(cat dump.txt)"` in a POSIX shell. The runtime writes the loaded code
+  address on a `diag_base=0x…` line before the stacks. The runner uses the executable's matching sidecar to name
+  the frames before it discards the executable. Both readers look up the instruction at an interrupted PC and the
+  byte before a return address, so a call at the end of a function still names its caller.
 - **The debugger** (`maxon-bin/debugger`) drives an executable that a build without `--no-debug-info` made
   from outside it, on x64 Windows, x64 and arm64 Linux and arm64 macOS: `debug --batch --commands=<cmd;cmd;...|@file|-> [--stop-timeout=<seconds>] [--env=NAME=VALUE]... [--cwd=<dir>] <exe> [-- <args>...]`
   launches the program under the debug port (the library's `DebugPort`) from a green thread pinned to its machine, parks it at its image's

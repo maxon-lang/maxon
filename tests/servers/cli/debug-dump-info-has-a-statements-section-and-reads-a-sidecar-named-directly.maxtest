@@ -117,6 +117,13 @@ test 'debug reads a sidecar named directly as it reads the executable it sits be
 	let symbolizedSidecar = harness.spawnCompiler([harness.DebugCommandName, SymbolizeFlag, sidecar.path.clone(), offset.clone()], staged: staged)
 	try Expect.equal(symbolizedSidecar.exitCode(), expected: 0, message: "`{SymbolizeFlag}` of the sidecar named directly failed: {symbolizedSidecar.stderr}")
 	try Expect.equal(symbolizedSidecar.stdout, expected: symbolizedExecutable.stdout, message: "`{SymbolizeFlag}` names the same place by the sidecar as by the executable")
+	let base = 0x1000 as Count
+	let codeOffset = try Count.fromDigits(offset.sliceBytes(OffsetStart.byteLength(), endPos: offset.byteLength()), base: 16) otherwise panic("invalid code offset {offset}")
+	let returnPc = try base + codeOffset + 1 otherwise panic("the frame address overflows")
+	let dump = "maxon: SIGQUIT: runtime state\ndiag_base=0x{base:x}\ngreen thread 0x1234 waiting, id 1:\n  at 0x{returnPc:x}\nmaxon: SIGQUIT: end of runtime state\n"
+	let frames = harness.spawnCompiler([harness.DebugCommandName, SymbolizeFlag, sidecar.path.clone(), dump], staged: staged)
+	try Expect.equal(frames.exitCode(), expected: 0, message: "the runtime dump was refused: {frames.stderr}")
+	try Expect.contains(frames.stdout, needle: symbolizedSidecar.stdout, message: "the return address names the call at {offset}: {frames.stdout}")
 	let alone = harness.freshCaseDir(AloneSidecarDirName)
 	harness.writeStagedBytes(alone.join(AloneSidecarFileName), content: harness.fileBytes(sidecar))
 	let header = dumpOf(alone.join(AloneSidecarFileName).path, sections: ["header", "functions", "statements"], staged: alone)

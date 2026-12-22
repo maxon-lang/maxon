@@ -354,8 +354,10 @@ end 'wslHost'
 // heldExecutable compiles source as name in held for target, its reachedToken replaced by what tells a test that holds signal, and gives
 // the executable's path.
 function heldExecutable(held TestDirectory, name String, source HeldSource, signal HeldSignal, what String, target ast.Target, runner TargetRunner) returns String
+	var options = held.process.options(project.findHome())
+	options.debugInfo = true
 	return match source 'source'
-		program(text) gives compileSource(prepareSharedRuntime(target, given: held.process.options(project.findHome())), dir: held.path, name: name, source: text.replace(reachedToken, with: reachedStatements(signal, runner: runner)), target: target, what: what)
+		program(text) gives compileSource(prepareSharedRuntime(target, given: options), dir: held.path, name: name, source: text.replace(reachedToken, with: reachedStatements(signal, runner: runner)), target: target, what: what)
 		runtimeTest(text) gives heldRuntimeTest(held, name: name, source: text.replace(reachedToken, with: runtimeReachedStatements(signal, runner: runner)), what: what, target: target)
 	end 'source'
 end 'heldExecutable'
@@ -427,7 +429,7 @@ end 'acceptSource'
 // runtime's state that the deadline asked it for, whole: its first and last lines, the line of the parked entry and the stacks of the
 // green threads before its end.
 function requireDump(report String, route String)
-	for wanted in ["timed out: ", "stdout:\nlistening", "maxon: SIGQUIT: runtime state\n", "\nentry 0x", ", read green thread 0x", "\ngreen thread 0x", "maxon: SIGQUIT: end of runtime state"] 'wanted'
+	for wanted in ["timed out: ", "stdout:\nlistening", "maxon: SIGQUIT: runtime state\n", "\nentry 0x", ", read green thread 0x", "\ngreen thread 0x", "\ndiag_base=0x", "\n  at 0x", "parked.maxon:", "  (in ", "maxon: SIGQUIT: end of runtime state"] 'wanted'
 		if not findText(report, needle: wanted).isSome() then panic("runners: the report of a program parked at its deadline, run {route}, holds no `{wanted}`: {report}")
 	end 'wanted'
 end 'requireDump'
@@ -469,7 +471,7 @@ let childEntryWaiter = ": process, read green thread 0x"
 // dump of its runtime state: the line of the child's entry with what a look at the child found, and the line of the green thread
 // parked on it with how long it has waited.
 function requireChildDump(report String, target ast.Target, route String)
-	for wanted in ["maxon: SIGQUIT: runtime state\n", childEntryWaiter, childWaitWords(target), " waiting, id ", ", parked ", " ns ago or less:", "maxon: SIGQUIT: end of runtime state"] 'wanted'
+	for wanted in ["maxon: SIGQUIT: runtime state\n", childEntryWaiter, childWaitWords(target), " waiting, id ", ", parked ", " ns ago or less:", "\ndiag_base=0x", "\n  at 0x", "maxon: SIGQUIT: end of runtime state"] 'wanted'
 		if not findText(report, needle: wanted).isSome() then panic("runners: the report of a program parked on its child at its deadline, run {route}, holds no `{wanted}`: {report}")
 	end 'wanted'
 	let waiter = betweenTexts(report, start: childEntryWaiter, stop: ",")

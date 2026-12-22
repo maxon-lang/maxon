@@ -330,6 +330,13 @@ end 'sumCounts'
 // `rip=0x... diag_base=0x...`: the one diag_base of the call is the runtime address of the code's start, which every rip of
 // the call is mapped against, since the system may load the image anywhere.
 function symbolizeOffsets(reader mxdbg.MxdbgReader, args StringArray) returns ExitCode
+	if args.count() > symbolizedFrom and args.count() == table.successor(symbolizedFrom) and args.get(symbolizedFrom).contains(newlineText) 'dump'
+		match consumes symbolizedDump(reader, dump: args.get(symbolizedFrom)) 'resolved'
+			some(report) then print(report)
+			none then return refusedOffset("a runtime dump needs a {backend.faultBaseKey}0x<address> line and an at 0x<address> frame")
+		end 'resolved'
+		return debugSuccessExit
+	end 'dump'
 	var base = 0 as Count
 	match consumes faultBaseOf(args, from: symbolizedFrom) 'base'
 		unneeded then break
@@ -348,6 +355,61 @@ function symbolizeOffsets(reader mxdbg.MxdbgReader, args StringArray) returns Ex
 	end 'offsets'
 	return code
 end 'symbolizeOffsets'
+
+function annotateDump(exe String, stderr String) returns String
+	let start = dumpStart(stderr)
+	if not start.isSome() then return stderr.clone()
+	let at = start.unwrap()
+	var named as Option with String
+	named = match consumes loadSidecar(exe) 'loaded'
+		loaded(reader, _) gives symbolizedDump(reader, dump: stderr.sliceBytes(at, endPos: stderr.byteLength()))
+		refused gives Option.none
+	end 'loaded'
+	return match consumes named 'resolved'
+		some(report) gives "{stderr.sliceBytes(0, endPos: at)}{report}"
+		none gives stderr.clone()
+	end 'resolved'
+end 'annotateDump'
+
+let interruptedFrame = " (interrupted)"
+
+// Only an interrupted instruction gives its own address. At a return address the next function may already have begun.
+function dumpFrameOffset(line String, base Count) returns Option with Count
+	if not line.startsWith("at 0x") then return Option.none
+	let spelled = afterPrefix(line, prefix: "at ")
+	let exact = spelled.endsWith(interruptedFrame)
+	let address = debugger.parseNumber(withoutSuffix(spelled, suffix: interruptedFrame)) if exact else debugger.parseNumber(spelled)
+	if not address.isSome() then return Option.none
+	let offset = try address.unwrap() - base otherwise return Option.none
+	if exact then return Option.some(offset)
+	return Option.some(try offset - 1 otherwise return Option.none)
+end 'dumpFrameOffset'
+
+function symbolizedDump(reader mxdbg.MxdbgReader, dump String) returns Option with String
+	var base as Option with Count
+	base = Option.none
+	var mapped = false
+	var report = StringArray.create(0)
+	for raw in dump.split(newlineText) 'lines'
+		report.push(raw.clone())
+		let line = raw.trim()
+		if line.startsWith(backend.faultBaseKey) 'base'
+			let parsed = debugger.parseNumber(afterPrefix(line, prefix: backend.faultBaseKey))
+			if not parsed.isSome() then return Option.none
+			if base.isSome() and base.clone().unwrap() != parsed.clone().unwrap() then return Option.none
+			base = parsed
+		end 'base'
+		if line == "maxon: SIGQUIT: end of runtime state" then base = Option.none
+		if not base.isSome() then continue 'lines'
+		let offset = dumpFrameOffset(line, base: base.clone().unwrap())
+		if offset.isSome() 'frame'
+			report.push("    {symbolized(reader, offset: offset.unwrap()).trimEnd()}")
+			mapped = true
+		end 'frame'
+	end 'lines'
+	if not mapped then return Option.none
+	return Option.some(report.joined(separator: newlineText))
+end 'symbolizedDump'
 
 // refusedOffset refuses an argument of --symbolize, naming the forms it takes.
 function refusedOffset(reason String) returns ExitCode
