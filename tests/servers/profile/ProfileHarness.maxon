@@ -1,11 +1,14 @@
 // The shared half of the profile cases: staging a fixture, running `maxon profile run` at it, and reading the report back.
 //
-// A sampling profiler reports what a thread happened to be doing at a few hundred instants, and two runs of one program never
+// A sampling profiler reports what a thread happened to be doing at the instants it was held, and two runs of one program never
 // agree to the sample: every case asserts a relationship (an order, a presence, an absence, a structure), never a count or a
 // percentage.
 //
-// Every run passes `--min-percent=0`, so the tool summarizes nothing, and a case keeps the rows worth a twentieth of the
-// samples the run collected. The floor scales with the run, so a slower or faster host moves no case's answer.
+// Every run passes `--min-percent=0`, so the tool summarizes nothing, and a case keeps the rows worth more than a twentieth
+// of the samples the run collected. The floor scales with the run, so a slower or faster host moves no case's answer.
+//
+// A fixture whose run is measured does not end by itself: the profile ends it once it rests on the captures the case asks for
+// (`goalOptions`), so how much evidence a case has is not a guess about the host's speed.
 //
 // Every free function and constant of this directory shares one namespace, whatever its visibility: what a case alone uses is
 // declared in its file, and what two cases use is declared here.
@@ -28,6 +31,29 @@ let SelfCopyFixtureName = "selfcopy"
 let EndsAtOnceFixtureName = "endsatonce"
 
 let CpuBandFixtureName = "cpuband"
+
+let ChildStartsFixtureName = "childstarts"
+
+let CapturesFlagPrefix = "--captures="
+
+let TimeoutFlagPrefix = "--timeout="
+
+// The guard of every run, for a hang alone, so that load never decides a verdict: the profile's own timeout, under the
+// harness's deadline for the child, so that a run which hangs prints the figures it has, which in turn is under `maxon test`'s
+// deadline for the process of a file of tests.
+let HangTimeoutMs = 90000
+
+let ProfileRunDeadlineMs = 105000 as WaitDeadlineMs
+
+// The fewest captures the profile takes as a goal: for a run that asserts nothing about shares.
+let FewestCaptures = 100
+
+// The goal of a run that orders rows or counts them: enough that the closest order asserted, 2:1, stands about 8 standard
+// deviations clear. That no one capture carries more than a twentieth of the samples holds at any goal.
+let OrderingCaptures = 500
+
+// The goal of the runs on the CPU the system billed.
+let BilledCaptures = 500
 
 // The rate of the cases on the CPU the system billed: a period is a millisecond, the unit the report bills in to the nearest, so
 // what rounding takes from the bill is less than the period between two whole numbers of samples.
@@ -102,7 +128,7 @@ let TooFewSamplesPrefix = "TOO FEW SAMPLES:"
 
 let SyntheticFramePrefix = "["
 
-// Which words of `samples: S from C captures at …` carry the samples and the captures.
+// Which words of `samples: S from C captures, the heaviest of W, at …` carry the samples and the captures.
 let SamplesLineCountField = 1
 
 let SamplesLineCapturesField = 3
@@ -141,8 +167,9 @@ let AsciiLineFeed = 10
 
 let AsciiTab = 9
 
-// A row may be asserted about when it holds a twentieth of the samples of its run: three times below the smallest row the
-// fixtures assert (~17% of the run) and five times above the tail (0-1%).
+// A row may be asserted about when it holds more than a twentieth of the samples of its run: three times below the smallest
+// row the fixtures assert (~16% of the run) and five times above the tail (0-1%). No capture of a run that rests on enough
+// carries more, so none creates such a row by itself.
 let SignificanceDivisor = 20
 
 typealias PrintedNumber = int(0 to u64.max)
@@ -173,7 +200,8 @@ function physicalPathOf(path FilePath) returns String
 end 'physicalPathOf'
 
 function profileArguments(executable FilePath, options StringArray, programArguments StringArray) returns StringArray
-	var arguments = [ProfileCommandWord, ProfileRunVerb]
+	// First, so that a case's own timeout, a later word, replaces it.
+	var arguments = [ProfileCommandWord, ProfileRunVerb, "{TimeoutFlagPrefix}{HangTimeoutMs}"]
 	for option in options 'eachOption'
 		arguments.push(option.clone())
 	end 'eachOption'
@@ -191,8 +219,18 @@ function runProfile(staged FilePath, options StringArray, programArguments Strin
 		some(given) gives given.clone()
 		none gives harness.builtExecutable(staged)
 	end 'executable'
-	return harness.spawnCompiler(profileArguments(profiled, options: options, programArguments: programArguments), staged: staged, what: "`{ProfileRunLabel}`", environment: environment)
+	return harness.spawnCompiler(profileArguments(profiled, options: options, programArguments: programArguments), staged: staged, what: "`{ProfileRunLabel}`", environment: environment, deadline: ProfileRunDeadlineMs)
 end 'runProfile'
+
+// goalOptions are the options of a run of a fixture that does not end by itself: the captures the profile ends it at, and the
+// case's own.
+function goalOptions(captures Count, options StringArray = StringArray.create(0)) returns StringArray
+	var all = ["{CapturesFlagPrefix}{captures}"]
+	for option in options 'eachOption'
+		all.push(option.clone())
+	end 'eachOption'
+	return all
+end 'goalOptions'
 
 // runProfiler is runProfile told to summarize nothing: which rows are worth asserting about is the case's decision, taken against
 // the samples the run collected.
@@ -245,7 +283,7 @@ end 'spoiledMacosImage'
 function expectSpoiledProgramRefused(staged FilePath, magic MagicWord, what String, word String) throws TestFailure
 	let executable = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: HotWarmFixtureName)
 	spoilBlobMagic(executable, magic: magic, what: what)
-	let run = runProfiler(staged, options: StringArray.create(0))
+	let run = runProfiler(staged, options: goalOptions(FewestCaptures))
 	try expectRefused(run, subject: "a program whose {what} is spoiled")
 	try Expect.contains(run.stderr, needle: word, message: "the refusal does not say {word}. It wrote to stderr: {run.stderr}")
 end 'expectSpoiledProgramRefused'
@@ -258,8 +296,8 @@ function expectSections(report String, headers StringArray) throws TestFailure
 	end 'eachHeader'
 end 'expectSections'
 
-// expectEnoughSamples holds a report to the evidence its orderings rest on: under a hundred captures its shares are arithmetic on a
-// handful of readings, and the report says so itself.
+// expectEnoughSamples holds a report to the evidence its orderings rest on: under a hundred captures, or with one capture
+// carrying more than a twentieth of the samples, its shares are arithmetic on single readings, and the report says so itself.
 function expectEnoughSamples(report String, because String) throws TestFailure
 	try Expect.isFalse(reportHasLineStartingWith(harness.outputLines(report), prefix: TooFewSamplesPrefix), message: "the profile reported too few samples, so {because} It printed:{harness.LineFeed}{report}")
 end 'expectEnoughSamples'
@@ -509,16 +547,20 @@ function isMeasuredRow(line String) returns bool
 	return share.endsWith(PercentSuffix)
 end 'isMeasuredRow'
 
+// isSignificant is whether samples are more than the floor's share of the run's total.
+function isSignificant(samples PrintedNumber, totalSamples PrintedNumber) returns bool
+	return samples > totalSamples / SignificanceDivisor
+end 'isSignificant'
+
 function significantRows(rows StringArray, totalSamples PrintedNumber) returns StringArray
-	let floor = totalSamples / SignificanceDivisor
 	var kept = StringArray.create(0)
 	for row in rows 'eachRow'
-		if rowSampleCount(row) >= floor then kept.push(row.clone())
+		if isSignificant(rowSampleCount(row), totalSamples: totalSamples) then kept.push(row.clone())
 	end 'eachRow'
 	return kept
 end 'significantRows'
 
-// significantRowsOf are the rows of a section of the report that hold at least the floor's share of its samples.
+// significantRowsOf are the rows of a section of the report that hold more than the floor's share of its samples.
 function significantRowsOf(report String, header String) returns StringArray
 	return significantRows(sectionRows(harness.outputLines(report), header: header), totalSamples: totalSamples(report))
 end 'significantRowsOf'

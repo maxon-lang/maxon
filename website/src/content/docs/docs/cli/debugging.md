@@ -39,7 +39,8 @@ sidebar:
   where the build has it. `maxon spec-test --sanitize` and `maxon corpus --sanitize` build each program that passes again with it and fail one only for a
   report or a timeout.
 - **Sampling.** `maxon profile run [--json | --folded] <exe> [-- <args>...]` runs a program under the sampling profiler and reports where
-  its CPU time goes: the hot functions by self time, the call tree and the stacks. `--emit-map` writes the map of a build's code,
+  its CPU time goes: the hot functions by self time, the call tree and the stacks. For a program that does not end by itself, as a server
+  or a loop, `--captures=<n>` ends it once the profile rests on `n` captures (100 or more). `--emit-map` writes the map of a build's code,
   `<out>.map`, one line for each function with its address, size and symbol, so that a profiler of the executable (valgrind's callgrind on
   Linux, a system profiler elsewhere) can name the code an address is in. The library's `Sampler`, which `profile run` is built on, holds a
   thread of another process, reads its registers and memory, and lets it run on.

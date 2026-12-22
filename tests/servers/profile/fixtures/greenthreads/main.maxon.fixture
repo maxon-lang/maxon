@@ -2,48 +2,81 @@
 //
 // ⭐ A PROFILER THAT COULD ONLY SEE OS THREADS WOULD BE USELESS FOR A MAXON PROGRAM: the scheduler
 // multiplexes green threads onto a pool of workers, so the failure to fear is a report that names
-// `__sched_worker_loop` as every program's hotspot. This file gives the profiler two green threads with
-// nothing else running, so a report that names the scheduler instead of them is unmistakable.
+// `runtime::scheduleLoop` as every program's hotspot. This file gives the profiler two green threads that
+// do all of the work, so a report that names the scheduler instead of them is unmistakable.
 //
 // ⚠ THE 2:1 RATIO IS DELIBERATE. With equal work the two rows sit inside each other's noise and their
 // ORDER in every table is a coin flip; making one genuinely busier turns the ordering from something a
 // case must tolerate into something it can assert. Separate FUNCTIONS rather than one called twice,
 // because what is being demonstrated is that the profiler tells the two green threads apart.
 //
-// ⚠ EACH TASK'S `sleep` IS AT THE END. `async` on a body that never yields is refused outright, and a
-// yield at the START would park the task the instant a worker picked it up.
+// ⚠ EACH ROUND ENDS AT A MEETING THAT BOTH MUST REACH, so twice the work is twice the CPU: two endless
+// loops on two processors would get equal CPU whatever their rounds. The meeting is also the yield that
+// `async` requires of a body, at the end of a round: one at the start would park the task the instant a
+// worker picked it up.
+//
+// It does not end by itself: a case ends it with `--captures=`.
 
 typealias ExitCode = int(0 to 255)
 
 typealias Rounds = int(0 to i64.max)
 
-function spinA(rounds Rounds) returns Rounds
+typealias ArrivalReplies = Array with Reply with bool
+
+service Meeting
+	var waiting as ArrivalReplies
+
+	static function create() returns Self
+		return Self{waiting: ArrivalReplies.create(0)}
+	end 'create'
+
+	// meet answers once both tasks have arrived.
+	export function meet(mutates self) returns bool throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		if self.waiting.count() == 2 'both'
+			while self.waiting.count() > 0 'each'
+				let answered = self.waiting.pop()
+				answered.answer(true)
+			end 'each'
+		end 'both'
+		return
+	end 'meet'
+end 'Meeting'
+
+function spinA(rounds Rounds, consumes meeting Meeting.handle)
+	let own = meeting
 	var acc = 0 as Rounds
-	var i = 0 as Rounds
-	while i < rounds 'spinALoop'
-		acc = try (acc + i) mod 1000003 otherwise panic("out of range")
-		i = i + 1
-	end 'spinALoop'
-	sleep(1)
-	return acc
+	while true 'spinARounds'
+		var i = 0 as Rounds
+		while i < rounds 'spinALoop'
+			acc = try (acc + i) mod 1000003 otherwise panic("out of range")
+			i = i + 1
+		end 'spinALoop'
+		_ = try await own.meet() otherwise panic("greenthreads: the meeting ended")
+	end 'spinARounds'
 end 'spinA'
 
-function spinB(rounds Rounds) returns Rounds
+function spinB(rounds Rounds, consumes meeting Meeting.handle)
+	let own = meeting
 	var acc = 0 as Rounds
-	var i = 0 as Rounds
-	while i < rounds 'spinBLoop'
-		acc = try (acc + i) mod 1000003 otherwise panic("out of range")
-		i = i + 1
-	end 'spinBLoop'
-	sleep(1)
-	return acc
+	while true 'spinBRounds'
+		var i = 0 as Rounds
+		while i < rounds 'spinBLoop'
+			acc = try (acc + i) mod 1000003 otherwise panic("out of range")
+			i = i + 1
+		end 'spinBLoop'
+		_ = try await own.meet() otherwise panic("greenthreads: the meeting ended")
+	end 'spinBRounds'
 end 'spinB'
 
 function main() returns ExitCode
-	let a = async spinA(100000000)
-	let b = async spinB(50000000)
-	let ra = await a
-	let rb = await b
-	print("done {ra} {rb}\n")
+	let meeting = spawn Meeting.create()
+	let a = async spinA(8000000, meeting: meeting.handle.clone())
+	let b = async spinB(4000000, meeting: meeting.handle.clone())
+	await a
+	await b
+	meeting.handle.shutdown()
+	meeting.wait()
 	return 0
 end 'main'

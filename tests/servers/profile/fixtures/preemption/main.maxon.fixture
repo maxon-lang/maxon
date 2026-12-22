@@ -1,8 +1,12 @@
+// The profiled program of the preemption case: a service that never yields takes the one processor, so each of main's rounds,
+// which sleeps and then asks the echo service, gets past both only once the burner has been preempted again. A preemption that
+// is lost leaves the burner on the processor for good, and the program never ends.
+
 typealias ExitCode = int(0 to 255)
 
-let EchoCount = 100
+let PingRounds = 200
 
-let BurnRounds = 4000000000
+let RoundSleepMs = 1
 
 let MixMultiplier = 31
 
@@ -13,15 +17,11 @@ service Burner
 		return Self{}
 	end 'create'
 
-	export function burn(rounds Count) returns Count
+	export function burn()
 		var acc = 0 as Count
-		var round = 0 as Count
-		while round < rounds 'eachRound'
-			acc = (try (acc * MixMultiplier + round) otherwise panic("out of range")) and MixMask
-			round = round + 1
+		while true 'eachRound'
+			acc = (try (acc * MixMultiplier + 1) otherwise panic("out of range")) and MixMask
 		end 'eachRound'
-		print("burned\n")
-		return acc
 	end 'burn'
 end 'Burner'
 
@@ -38,16 +38,13 @@ end 'Echo'
 function main() returns ExitCode
 	let burner = spawn Burner.create()
 	let echo = spawn Echo.create()
-	_ = try burner.burn(BurnRounds) otherwise panic("preemption: the burner stopped before it ran")
+	try burner.burn() otherwise panic("preemption: the burner stopped before it ran")
 	var total = 0 as Count
-	for message in 0 upto EchoCount 'eachMessage'
+	for message in 0 upto PingRounds 'eachMessage'
+		sleep(RoundSleepMs)
 		let answered = try await echo.ping(message) otherwise panic("preemption: the echo stopped before it answered")
 		total = try total + answered otherwise panic("out of range")
 	end 'eachMessage'
 	print("echoed {total}\n")
-	echo.handle.shutdown()
-	echo.wait()
-	burner.handle.shutdown()
-	burner.wait()
-	return 0
+	Process.exit(0)
 end 'main'

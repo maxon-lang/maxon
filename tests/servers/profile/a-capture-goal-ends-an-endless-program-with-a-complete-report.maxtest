@@ -1,0 +1,51 @@
+// `--captures=<n>` ends a program that does not end by itself once the profile rests on n captures, and the report of such a run
+// is a whole one: the part that ran, billed by the system, with nothing to say about an exit that was the profile's own doing. A
+// program that ends first is reported as any that ran its course.
+
+let CaptureGoal = 200
+
+// A goal no run of the program that ends by itself comes near.
+let UnreachedCaptureGoal = 1000000
+
+let EndedAtPrefix = "ended at "
+
+let PartialPrefix = "PARTIAL:"
+
+let TargetExitPrefix = "target exit code:"
+
+let UnknownBillPrefix = "cpu billed: unknown"
+
+// Which word of the samples line carries the heaviest capture, with the comma that follows it.
+let SamplesLineHeaviestField = 8
+
+let HeaviestSuffix = ","
+
+test 'a capture goal ends an endless program with a complete report'
+	let staged = builtFixture("profile-a-capture-goal-ends-an-endless-program", fixture: CpuBandFixtureName)
+	let run = try completedRun(staged, options: goalOptions(CaptureGoal), subject: "a program that never ends")
+	let lines = harness.outputLines(run.stdout)
+	try Expect.isTrue(reportHasLineStartingWith(lines, prefix: "{EndedAtPrefix}{CaptureGoal} captures:"), message: "the report does not say the profile ended the program at {CaptureGoal} captures. It printed:{harness.LineFeed}{run.stdout}")
+	try Expect.atLeast(capturesOf(run.stdout), than: CaptureGoal, message: "the profile ended the program before it had {CaptureGoal} captures. It printed:{harness.LineFeed}{run.stdout}")
+	try Expect.isFalse(isSignificant(heaviestCaptureOf(run.stdout), totalSamples: totalSamples(run.stdout)), message: "the profile ended the program while one capture carried more than a twentieth of the samples. It printed:{harness.LineFeed}{run.stdout}")
+	try Expect.isFalse(reportHasLineStartingWith(lines, prefix: UnknownBillPrefix), message: "the profile ended the program and lost the CPU the system billed it. It printed:{harness.LineFeed}{run.stdout}")
+	try Expect.atLeast(billedMillisOf(run.stdout), than: 1, message: "the system billed a program that computed for the whole run no CPU. It printed:{harness.LineFeed}{run.stdout}")
+	try Expect.isFalse(reportHasLineStartingWith(lines, prefix: PartialPrefix), message: "a run that ended at its goal is reported as cut off. It printed:{harness.LineFeed}{run.stdout}")
+	try expectEnoughSamples(run.stdout, because: "the goal the run ended at did not make it a measurement.")
+	try Expect.isFalse(reportHasLineStartingWith(lines, prefix: TargetExitPrefix), message: "the report gives an exit code for a program the profile ended. It printed:{harness.LineFeed}{run.stdout}")
+	harness.discardStagedDir(staged)
+end 'a capture goal ends an endless program with a complete report'
+
+test 'a program that ends before the capture goal is reported as it ended'
+	let staged = builtFixture("profile-a-program-that-ends-before-its-capture-goal", fixture: ChildStartsFixtureName)
+	let run = try completedRun(staged, options: goalOptions(UnreachedCaptureGoal), subject: "a program that ends before its capture goal")
+	let lines = harness.outputLines(run.stdout)
+	try Expect.isTrue(lines.contains("{TargetExitPrefix} 0"), message: "the report does not give the exit code of a program that ended by itself. It printed:{harness.LineFeed}{run.stdout}")
+	try Expect.isFalse(reportHasLineStartingWith(lines, prefix: EndedAtPrefix), message: "the report says the profile ended a program that ended by itself. It printed:{harness.LineFeed}{run.stdout}")
+	harness.discardStagedDir(staged)
+end 'a program that ends before the capture goal is reported as it ended'
+
+function heaviestCaptureOf(report String) returns PrintedNumber
+	let word = wordOnLine(report, prefix: SamplesLinePrefix, field: SamplesLineHeaviestField)
+	if not word.endsWith(HeaviestSuffix) then panic("profile tests: the gate could not run — the word of the samples line that carries the heaviest capture is '{word}'. It printed:{harness.LineFeed}{report}")
+	return wholeDecimalValue((try word.split(HeaviestSuffix).get(0) otherwise panic("profile tests: a split gives at least one part")).clone(), what: "the heaviest capture `{ProfileRunLabel}` printed")
+end 'heaviestCaptureOf'

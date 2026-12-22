@@ -8,9 +8,9 @@
 // sampled program could not.
 //
 // So the case does its own thresholding, which is the flakiest thing about this format: with no floor the tail is real lines (a
-// stray sample in an allocator or a system call adds a whole row, one run in three), and masking a count does not help when what
-// varies is a line that exists. The case keeps the paths worth at least 20 samples, an order of magnitude above the tail and more
-// than an order below the smaller asserted path.
+// stray sample in an allocator or a system call adds a whole row), and masking a count does not help when what
+// varies is a line that exists. The case keeps the paths worth more than a twentieth of the samples all the lines carry, the
+// floor of every profile case, so no single capture makes a path of its own.
 //
 // A path above the floor has several frames, and a path below it need not: a single stray sample in a foreign module is a whole
 // collapsed stack of one segment. What is asked of every line is that it be a path and a count.
@@ -20,8 +20,6 @@
 
 // The fewest words a `<path> <samples>` line can be: a frame name may carry a space of its own, and the count is the last word.
 let FoldedMinimumFields = 2
-
-let FoldedSampleFloor = 20
 
 // Well above the second path's real share, so a `--folded` that honoured it would print one line.
 let FoldedIgnoredFloorShare = "90"
@@ -33,15 +31,17 @@ let HottestPathPosition = 0 as ElementIndex
 
 let SecondPathPosition = 1 as ElementIndex
 
+typealias PrintedNumbers = Array with PrintedNumber
+
 // The frame between the program's own entry point, which is not the bottom of any stack, and the two leaves.
 let InteriorFrameName = "export::work"
 
 test 'collapsed stacks carry every path the fixture runs, whatever floor the tool was given'
 	let staged = builtFixture("profile-folded", fixture: HotWarmFixtureName)
-	let run = runProfile(staged, options: [FoldedFlag, "{MinPercentFlagPrefix}{FoldedIgnoredFloorShare}"], programArguments: StringArray.create(0))
+	let run = runProfile(staged, options: goalOptions(OrderingCaptures, options: [FoldedFlag, "{MinPercentFlagPrefix}{FoldedIgnoredFloorShare}"]), programArguments: StringArray.create(0))
 	try expectCompleted(run, subject: "the hot/warm fixture under {FoldedFlag}")
 	let paths = try foldedPathsAboveFloor(run.stdout)
-	try Expect.equal(paths.count(), expected: FoldedPathCount, message: "`{FoldedFlag}` printed {paths.count()} path(s) worth at least {FoldedSampleFloor} samples, and the fixture runs exactly {FoldedPathCount}: `{InteriorFrameName}` calls two leaves and nothing else in the program does work. One path would mean the format honoured the `{MinPercentFlagPrefix}{FoldedIgnoredFloorShare}` it was handed, which it must not. It printed:{harness.LineFeed}{run.stdout}")
+	try Expect.equal(paths.count(), expected: FoldedPathCount, message: "`{FoldedFlag}` printed {paths.count()} path(s) worth more than the floor of the run, and the fixture runs exactly {FoldedPathCount}: `{InteriorFrameName}` calls two leaves and nothing else in the program does work. One path would mean the format honoured the `{MinPercentFlagPrefix}{FoldedIgnoredFloorShare}` it was handed, which it must not. It printed:{harness.LineFeed}{run.stdout}")
 	try requirePathEndsWith(paths, position: HottestPathPosition, leaf: HotFunctionName)
 	try requirePathEndsWith(paths, position: SecondPathPosition, leaf: WarmFunctionName)
 	let hottest = (try paths.get(HottestPathPosition) otherwise panic("profile-folded.test: a list whose count was just asserted has a first element")).clone()
@@ -62,13 +62,23 @@ end 'requirePathEndsWith'
 // nothing from the run.
 function foldedPathsAboveFloor(report String) returns StringArray throws TestFailure
 	var paths = StringArray.create(0)
+	var counts = PrintedNumbers.create(0)
+	var total = 0 as PrintedNumber
 	for line in harness.outputLines(report) 'eachLine'
 		if line.isEmpty() then continue
 		let tokens = harness.whitespaceTokens(line)
 		try Expect.atLeast(tokens.count(), than: FoldedMinimumFields, message: "`{FoldedFlag}` printed '{line}', which is not the `path{FoldedCountSeparator}<count>` pair every consumer of this format splits on.")
 		let samples = (try tokens.get(tokens.count() - 1) otherwise panic("profile-folded.test: a list whose count was just asserted has a last element")).clone()
 		let path = foldedPathIn(tokens)
-		if wholeDecimalValue(samples, what: "the sample count on the collapsed path '{path}'") >= FoldedSampleFloor then paths.push(path)
+		let count = wholeDecimalValue(samples, what: "the sample count on the collapsed path '{path}'")
+		total = try total + count otherwise panic("profile-folded.test: the sample counts of the collapsed paths pass a word")
+		paths.push(path)
+		counts.push(count)
 	end 'eachLine'
-	return paths
+	var kept = StringArray.create(0)
+	for (position, path) in paths.enumerated() 'eachPath'
+		let count = try counts.get(position) otherwise panic("profile-folded.test: every path was pushed with its count")
+		if isSignificant(count, totalSamples: total) then kept.push(path.clone())
+	end 'eachPath'
+	return kept
 end 'foldedPathsAboveFloor'

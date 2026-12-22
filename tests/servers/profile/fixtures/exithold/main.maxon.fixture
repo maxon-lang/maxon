@@ -1,19 +1,18 @@
 // The profiled program of the exit-hold case: rounds of a short task that the second thread runs while main spins, each of which
-// parks that thread once it is done, then main's spin alone, through which the parked thread waits for work it never gets until
-// the process exits. Each task's `sleep` is at its end, since `async` on a body that never yields is refused.
+// parks that thread once it is done, until the case lets the program go at the rendezvous on the port its argument names, which
+// it does once the profile says it holds the parked thread. The process then exits with that thread held. Each task's `sleep`
+// is at its end, since `async` on a body that never yields is refused. The case stages `cameTo` with it.
 
 typealias ExitCode = int(0 to 255)
 
 typealias Rounds = int(0 to i64.max)
-
-let TaskRounds = 200
 
 let TaskSpin = 200000
 
 // MainRoundSpin outlasts the task, so the task runs on the other thread and main awaits a task already done.
 let MainRoundSpin = 600000
 
-let MainSpin = 100000000
+let RunningLine = "exit-hold: the program runs"
 
 function spin(rounds Rounds) returns Rounds
 	var acc = 0 as Rounds
@@ -32,13 +31,16 @@ function task(rounds Rounds) returns Rounds
 end 'task'
 
 function main() returns ExitCode
+	let arguments = CommandLine.args()
+	let spelled = try arguments.get(1) otherwise return 2
+	let letGo = async cameTo(spelled, said: RunningLine, held: true)
 	var total = 0 as Rounds
-	for _ in 0 upto TaskRounds 'rounds'
+	while not letGo.isComplete() 'rounds'
 		let t = async task(TaskSpin)
 		total = try (total + spin(MainRoundSpin)) mod 1000003 otherwise panic("out of range")
 		total = try (total + await t) mod 1000003 otherwise panic("out of range")
 	end 'rounds'
-	total = try (total + spin(MainSpin)) mod 1000003 otherwise panic("out of range")
+	_ = await letGo
 	print("done {total}\n")
 	return 0
 end 'main'

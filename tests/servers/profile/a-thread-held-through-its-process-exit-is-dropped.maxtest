@@ -1,7 +1,7 @@
 // A thread the profile holds while the exit of its process begins is ended by the exit where it stands: what the exit leaves
 // of it (on Windows its TEB reads as none) holds nothing of the stop it was held at, and a walk from there finds no frame of the
 // program. MAXON_PROFILE_EXIT_HOLD holds the first thread walked in the runtime's park until the exit begins, so every run
-// samples a thread in that window.
+// samples a thread in that window: the program runs until the profile says it holds one, and only then is let go to exit.
 
 let ExitHoldFixtureName = "exithold"
 
@@ -9,11 +9,19 @@ let ExitHoldVariable = "MAXON_PROFILE_EXIT_HOLD"
 
 let ExitHoldOn = "on"
 
+let HoldingLine = "profile: hold: holding a parked thread until the exit"
+
 let HeldThroughExitLine = "profile: hold: held through the exit"
 
 test 'a thread held through the exit of its process is dropped, not walked from what the exit left of it'
-	let staged = builtFixture("profile-a-thread-held-through-its-process-exit-is-dropped", fixture: ExitHoldFixtureName)
-	let run = try completedRun(staged, options: [FastestSamplingFlag, "{EnvFlagPrefix}{TwoProcessorPin}"], subject: "the exit-hold fixture", environment: Environment.inheritUpdating([ExitHoldVariable: ExitHoldOn]))
+	let staged = harness.builtFixtureCalling(FixturesDirName, caseLabel: "profile-a-thread-held-through-its-process-exit-is-dropped", fixture: ExitHoldFixtureName)
+	let meeting = harness.Rendezvous.open()
+	let what = "`{ProfileRunLabel}` of the exit-hold fixture"
+	let arguments = profileArguments(harness.builtExecutable(staged), options: ["{MinPercentFlagPrefix}{NoFloorShare}", FastestSamplingFlag, "{EnvFlagPrefix}{TwoProcessorPin}"], programArguments: ["{meeting.port()}"])
+	var (profile, stdout, kept, heard) = harness.spawnedUntil(arguments, environment: Environment.inheritUpdating([ExitHoldVariable: ExitHoldOn]), what: what, needle: HoldingLine, boundMs: ProfileRunDeadlineMs as DurationMs)
+	meeting.close()
+	let run = try harness.finishedAfterRelease(profile, stdout: stdout, kept: kept, heard: heard, what: what, hold: "it held a parked thread")
+	try Expect.equal(run.exitCode, expected: 0, message: "{what} did not complete a measurement. It printed:{harness.LineFeed}{run.stdout}{harness.LineFeed}— and wrote to stderr: {run.stderr}")
 	try Expect.isTrue(harness.outputLines(run.stderr).contains(HeldThroughExitLine), message: "the profile held no parked thread through the exit, so the case sampled nothing in the window it exists for. It wrote to stderr: {run.stderr}")
 	try expectEveryStackNamed(run.stdout, because: "A thread held while the exit of its process began, walked from what the exit left of it, is a sample of no frame the thread stood in.")
 	harness.discardStagedDir(staged)

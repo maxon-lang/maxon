@@ -731,10 +731,14 @@
 		end 'cycles'
 
 		/// The CPU nanoseconds the system has billed the process, every thread it ran, ended ones included: on Windows
-		/// `QueryProcessCycleTime` over the cycle rate `open` measured. None where the system bills no process through a handle.
+		/// `QueryProcessCycleTime` over the cycle rate `open` measured. None where the system bills no process through a handle, and
+		/// where it reads no cycles for this one.
 		public function billedCycles() returns core.Option with SampleCycles
 			#if os(Windows) and arch(x64)
-				return core.Option.some(self.nanosOfCycles(__Builtins.profileProcessCycles(self.process.handle() as debuggee.RegisterWord) as debuggee.RegisterWord))
+				let cycles = __Builtins.profileProcessCycles(self.process.handle() as debuggee.RegisterWord) as debuggee.RegisterWord
+				// The query answers 0 where it fails, and a process that ran has cycles.
+				if cycles == 0 then return core.Option.none
+				return core.Option.some(self.nanosOfCycles(cycles))
 			#else
 				return core.Option.none
 			#endif
@@ -1371,9 +1375,8 @@
 
 	public typealias SampledModuleArray = Array with SampledModule
 
-	/// A periodic timer: each `wait()` parks the green thread until `interval` past the previous deadline, the first
-	/// `interval` past `create`, so the other coroutines of its strand run between the samples. `wait()` after `close()`
-	/// panics.
+	/// A periodic timer: each `wait()` parks the green thread until the next deadline of a grid, `create` plus a whole number
+	/// of intervals, so the other coroutines of its strand run between the samples. `wait()` after `close()` panics.
 	public type SampleTimer
 		let stepNanos as SampleIntervalNanos
 		export var deadline as InstantNanos
@@ -1383,9 +1386,15 @@
 			return Self{stepNanos: interval, deadline: Clock.nowNanos(), closed: false}
 		end 'create'
 
+		/// Missed deadlines collapse into one: a `wait()` called an interval or more late returns at once, a single time, and takes
+		/// as its deadline the latest of the grid that is not after now. It is the rule of Go's `runtime/time.go` `unlockAndRun`
+		/// for a periodic timer that runs late.
 		public function wait(mutates self)
 			if self.closed then panic("SampleTimer.wait: the timer was closed")
-			self.deadline = try self.deadline + (self.stepNanos as InstantNanos) otherwise panic("out of range")
+			let step = self.stepNanos as InstantNanos
+			let due = try self.deadline + step otherwise panic("out of range")
+			let late = Clock.elapsedNanos(due) as InstantNanos
+			self.deadline = try due + (late / step) * step otherwise panic("out of range")
 			__Builtins.sleepUntil(self.deadline)
 		end 'wait'
 

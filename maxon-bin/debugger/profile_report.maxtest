@@ -20,9 +20,9 @@ end 'charged'
 let runBilledNanos = 125000000 as Count
 
 function cpuRun(completed bool, durationNanos Count, minPercent ProfileShare) returns ProfileRun
-	let code = Option.some(0 as Count) if completed else Option.none as Option with Count
+	let ending = ProfileEnding.exited(Option.some(0 as Count)) if completed else ProfileEnding.stillRunning
 	let billed = Option.some(runBilledNanos) if completed else Option.none as Option with Count
-	return ProfileRun.make("app.exe", exitCode: code, completed: completed, kind: ProfileRunKind.cpu(1000, ticks: 90, durationNanos: durationNanos, billedNanos: billed), minPercent: minPercent)
+	return ProfileRun.make("app.exe", ending: ending, kind: ProfileRunKind.cpu(1000, ticks: 90, durationNanos: durationNanos, billedNanos: billed), minPercent: minPercent)
 end 'cpuRun'
 
 function runOf(completed bool, minPercent ProfileShare) returns ProfileRun
@@ -56,7 +56,7 @@ function expectNeither(what String, report ProfileReport, inText String, inJson 
 	if report.json().contains(inJson) then panic("profile report: {what}: its json holds {inJson}")
 end 'expectNeither'
 
-let completedHeader = "profile: app.exe\ntarget exit code: 0\nsamples: 23 from 9 captures at 900 Hz over 0.1s (requested 1000 Hz)\ncpu billed: 0.125s from the program's start to its end, its start and the profile's own cost in it included\nTOO FEW SAMPLES: under 100 captures, so the shares below are arithmetic on a handful of readings rather than a measurement. Profile a longer run, or raise the rate\nunsymbolized: 2 samples (8.7%)\nruntime: 2 samples (8.7%) in the runtime's own machinery, which no row below lists\nstacks: 1 truncated, 1 unreadable\n"
+let completedHeader = "profile: app.exe\ntarget exit code: 0\nsamples: 23 from 9 captures, the heaviest of 6, at 900 Hz over 0.1s (requested 1000 Hz)\ncpu billed: 0.125s from the program's start to its end, its start and the profile's own cost in it included\nTOO FEW SAMPLES: under 100 captures, so the shares below are arithmetic on a handful of readings rather than a measurement. Profile a longer run, or raise the rate\nunsymbolized: 2 samples (8.7%)\nruntime: 2 samples (8.7%) in the runtime's own machinery, which no row below lists\nstacks: 1 truncated, 1 unreadable\n"
 
 test 'the text report ranks functions, tree and stacks and lists every row at a floor of zero'
 	let report = sampleSet().finish(runOf(true, minPercent: 0.0 as ProfileShare))
@@ -86,21 +86,50 @@ test 'the json document holds the whole report and ignores the floor'
 	let functions = "[\{\"name\":\"hot\",\"selfSamples\":9,\"totalSamples\":9\},\{\"name\":\"spin\",\"selfSamples\":4,\"totalSamples\":4\},\{\"name\":\"fib\",\"selfSamples\":3,\"totalSamples\":3\},\{\"name\":\"warm\",\"selfSamples\":3,\"totalSamples\":3\},\{\"name\":\"[outside .text]\",\"selfSamples\":1,\"totalSamples\":1\},\{\"name\":\"[unreadable stack]\",\"selfSamples\":1,\"totalSamples\":1\},\{\"name\":\"main\",\"selfSamples\":0,\"totalSamples\":14\},\{\"name\":\"work\",\"selfSamples\":0,\"totalSamples\":12\}]"
 	let tree = "[\{\"path\":\"[outside .text]\",\"function\":\"[outside .text]\",\"samples\":1,\"selfSamples\":1\},\{\"path\":\"[unreadable stack]\",\"function\":\"[unreadable stack]\",\"samples\":1,\"selfSamples\":1\},\{\"path\":\"main\",\"function\":\"main\",\"samples\":14,\"selfSamples\":0\},\{\"path\":\"main;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":0\},\{\"path\":\"main;fib;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":0\},\{\"path\":\"main;fib;fib;fib\",\"function\":\"fib\",\"samples\":3,\"selfSamples\":3\},\{\"path\":\"main;work\",\"function\":\"work\",\"samples\":11,\"selfSamples\":0\},\{\"path\":\"main;work;hot\",\"function\":\"hot\",\"samples\":8,\"selfSamples\":8\},\{\"path\":\"main;work;warm\",\"function\":\"warm\",\"samples\":3,\"selfSamples\":3\},\{\"path\":\"spin\",\"function\":\"spin\",\"samples\":4,\"selfSamples\":4\},\{\"path\":\"work\",\"function\":\"work\",\"samples\":1,\"selfSamples\":0\},\{\"path\":\"work;hot\",\"function\":\"hot\",\"samples\":1,\"selfSamples\":1\}]"
 	let stacks = "[\{\"root\":\"main\",\"samples\":14\},\{\"root\":\"spin\",\"samples\":4\},\{\"root\":\"[outside .text]\",\"samples\":1\},\{\"root\":\"[unreadable stack]\",\"samples\":1\},\{\"root\":\"work\",\"samples\":1\}]"
-	let want = "\{\"exe\":\"app.exe\",\"targetExitCode\":0,\"runCompleted\":true,\"achievedRateHz\":900,\"requestedRateHz\":1000,\"ticks\":90,\"durationSeconds\":0.1,\"billedCpuSeconds\":0.125,\"samples\":23,\"captures\":9,\"samplesUnsymbolized\":2,\"samplesInRuntime\":2,\"stacksUnreadable\":1,\"stacksTruncated\":1,\"sparse\":true,\"columns\":[\{\"name\":\"samples\",\"unit\":\"count\"\}],\"functions\":{functions},\"tree\":{tree},\"stacks\":{stacks}\}"
+	let want = "\{\"exe\":\"app.exe\",\"targetExitCode\":0,\"runCompleted\":true,\"achievedRateHz\":900,\"requestedRateHz\":1000,\"ticks\":90,\"durationSeconds\":0.1,\"billedCpuSeconds\":0.125,\"samples\":23,\"captures\":9,\"heaviestCapture\":6,\"samplesUnsymbolized\":2,\"samplesInRuntime\":2,\"stacksUnreadable\":1,\"stacksTruncated\":1,\"sparse\":true,\"columns\":[\{\"name\":\"samples\",\"unit\":\"count\"\}],\"functions\":{functions},\"tree\":{tree},\"stacks\":{stacks}\}"
 	expectText("the json document", got: report.json(), want: want)
 end 'the json document holds the whole report and ignores the floor'
 
-test 'a hundred captures are a measurement, and the report no longer says so'
+// spread is the sample set with ones more captures of one sample each: its heaviest capture stays the set's, of 6.
+function spread(ones Count) returns ProfileAccumulator
 	var acc = sampleSet()
-	for _ in 0 upto 91 'captures'
+	for _ in 0 upto ones 'captures'
 		acc.add(charged("main work hot", samples: 1, identity: 1))
 	end 'captures'
-	let report = acc.finish(runOf(true, minPercent: 0.0 as ProfileShare))
-	if report.sparse() then panic("profile report: a hundred captures are sparse")
-	expectNeither("a hundred captures are reported as too few or written sparse", report: report, inText: "TOO FEW SAMPLES", inJson: "sparse")
-	let fewer = sampleSet().finish(runOf(true, minPercent: 0.0 as ProfileShare))
-	if not fewer.sparse() then panic("profile report: nine captures are not sparse")
-end 'a hundred captures are a measurement, and the report no longer says so'
+	return acc
+end 'spread'
+
+test 'a hundred captures are a measurement only with none over a twentieth of the samples, and the report says what they lack'
+	let measured = spread(97).finish(runOf(true, minPercent: 0.0 as ProfileShare))
+	if measured.sparse() then panic("profile report: a capture of exactly a twentieth of the samples makes a run sparse")
+	expectNeither("a measured run is reported as too few or written sparse", report: measured, inText: "TOO FEW SAMPLES", inJson: "sparse")
+	if not measured.text().contains("samples: 120 from 106 captures, the heaviest of 6, at ") then panic("profile report: the samples line does not state the heaviest capture")
+	if not sampleSet().finish(runOf(true, minPercent: 0.0 as ProfileShare)).sparse() then panic("profile report: nine captures are not sparse")
+	let heavy = spread(91).finish(runOf(true, minPercent: 0.0 as ProfileShare))
+	let text = heavy.text()
+	if not text.contains("\nTOO FEW SAMPLES: one capture carries 6 of the 114 samples, more than a twentieth, so where that one reading fell decides the shares below. Profile a longer run\n") then panic("profile report: a heavy capture is not named:\n{text}")
+	if text.contains("under 100 captures") then panic("profile report: a hundred captures are reported as under a hundred")
+	let json = heavy.json()
+	if not json.contains("\"captures\":100,\"heaviestCapture\":6,") or not json.contains("\"sparse\":true,") then panic("profile report: a heavy capture is not in the json:\n{json}")
+end 'a hundred captures are a measurement only with none over a twentieth of the samples, and the report says what they lack'
+
+test 'a run rests on its goal of captures only with that many and none over a twentieth'
+	let goal = Option.some(commandline.fewestProfileCaptures as ProfileCaptureGoal)
+	if spread(90).restsOn(goal.clone()) then panic("profile report: 99 captures rest on a goal of 100")
+	if spread(91).restsOn(goal.clone()) then panic("profile report: a run with a capture over a twentieth rests on its goal")
+	if not spread(97).restsOn(goal.clone()) then panic("profile report: a run with a capture of exactly a twentieth does not rest on its goal")
+	if spread(97).restsOn(Option.some(107 as ProfileCaptureGoal)) then panic("profile report: 106 captures rest on a goal of 107")
+	if spread(97).restsOn(Option.none) then panic("profile report: a run with no goal rests on one")
+end 'a run rests on its goal of captures only with that many and none over a twentieth'
+
+test 'a run ended at its captures says so in place of an exit code, and is not partial'
+	let run = ProfileRun.make("app.exe", ending: ProfileEnding.atCaptures(200), kind: ProfileRunKind.cpu(1000, ticks: 90, durationNanos: 100000000, billedNanos: Option.some(runBilledNanos)), minPercent: 0.0)
+	let report = sampleSet().finish(run)
+	if not report.text().startsWith("profile: app.exe\nended at 200 captures: the profile ended the program, as --captures= asks, so this profile describes the part that ran\nsamples: 23 from 9 captures, ") then panic("profile report: a run ended at its captures does not say so:\n{report.text()}")
+	expectNeither("a run ended at its captures has an exit code", report: report, inText: "target exit code", inJson: "targetExitCode")
+	if report.text().contains("PARTIAL") then panic("profile report: a run ended at its captures is partial")
+	if not report.json().startsWith("\{\"exe\":\"app.exe\",\"endedAtCaptures\":200,\"runCompleted\":false,") then panic("profile report: the json of a run ended at its captures is:\n{report.json()}")
+end 'a run ended at its captures says so in place of an exit code, and is not partial'
 
 test 'a run cut off is partial and has no exit code'
 	let report = sampleSet().finish(runOf(false, minPercent: 0.0 as ProfileShare))

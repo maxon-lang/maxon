@@ -627,10 +627,13 @@ release's version as its heading when the release is cut.
 - `SampleTimer.wait()` parks the calling green thread until its deadline, as `sleep` does, where it blocked the thread, so
   the other coroutines of its strand run between the samples (a drain of the sampled child's output started with `async`,
   which a child that writes more than a pipe holds needs to end). Its deadlines are on the clock of `Clock.nowNanos()` on
-  every system, the first one interval after `create` where it was two. `SampleTimer.ready()`, always true now, is removed,
-  and so is `__ManagedHandle.timer()`, the Windows waitable timer the sampler waited on.
+  every system, the first one interval after `create` where it was two. The deadlines a late caller missed collapse into one:
+  a `wait()` called an interval or more late returns at once a single time and the next is on the grid again, where each
+  missed deadline returned at once. `SampleTimer.ready()`, always true now, is removed, and so is `__ManagedHandle.timer()`,
+  the Windows waitable timer the sampler waited on.
   Fix: delete the calls of `ready()` and the branch for a timer that was not ready; wait with a `SampleTimer` or `sleep`
-  where a library-tier program waited on `__ManagedHandle.timer()`.
+  where a library-tier program waited on `__ManagedHandle.timer()`; count the periods that passed with `Clock.nowNanos()`
+  where a program counted the ticks of a `SampleTimer` as time.
 - A `ChildPump` reads a line longer than its reader's cap in pieces: each piece, at most the cap and cut at a character
   boundary, arrives as `said` and the stream is read on. A line past the cap used to arrive as
   `broke(stream, reason: "a line ran past the reader's cap")`, after which the stream was not read, so a sink that treated that

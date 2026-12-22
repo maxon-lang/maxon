@@ -19,6 +19,7 @@
 	type ProfileCommandLine
 		var program as debugger.ProgramLaunch
 		var timeoutMs as Count
+		var captureGoal as Option with debugger.ProfileCaptureGoal
 		var rateHz as debugger.ProfileRateHz
 		var minPercent as debugger.ProfileShare
 		var json as bool
@@ -26,7 +27,7 @@
 		var exe as String
 
 		static function make() returns ProfileCommandLine
-			return ProfileCommandLine{program: debugger.ProgramLaunch.make("", arguments: StringArray.create(0)), timeoutMs: commandline.defaultProfileTimeoutMs, rateHz: rateOf("{commandline.defaultProfileRateHz}").unwrap(), minPercent: minPercentOf(commandline.defaultProfileMinPercent).unwrap(), json: false, folded: false, exe: ""}
+			return ProfileCommandLine{program: debugger.ProgramLaunch.make("", arguments: StringArray.create(0)), timeoutMs: commandline.defaultProfileTimeoutMs, captureGoal: Option.none, rateHz: rateOf("{commandline.defaultProfileRateHz}").unwrap(), minPercent: minPercentOf(commandline.defaultProfileMinPercent).unwrap(), json: false, folded: false, exe: ""}
 		end 'make'
 
 		function format() returns debugger.ProfileFormat
@@ -78,7 +79,10 @@
 					some(rate) then line.rateHz = rate
 					none then return refusedProfileLine("{word}: the rate is a whole number of samples a CPU-second from {commandline.fewestProfileRateHz} to {commandline.mostProfileRateHz}")
 				end 'stated'
-			end 'rate' else if hasPrefix(word, prefix: commandline.minPercentFlagPrefix) 'minPercent'
+			end 'rate' else if hasPrefix(word, prefix: commandline.capturesFlagPrefix) 'captures'
+				line.captureGoal = captureGoalOf(afterPrefix(word, prefix: commandline.capturesFlagPrefix))
+				if not line.captureGoal.isSome() then return refusedProfileLine("{word}: the captures to end at are a whole number from {commandline.fewestProfileCaptures}")
+			end 'captures' else if hasPrefix(word, prefix: commandline.minPercentFlagPrefix) 'minPercent'
 				match consumes minPercentOf(afterPrefix(word, prefix: commandline.minPercentFlagPrefix)) 'share'
 					some(share) then line.minPercent = share
 					none then return refusedProfileLine("{word}: the share is a number from {lowestMinPercent} up to but not {unreachedMinPercent}")
@@ -108,6 +112,12 @@
 		let count = try Count.fromString(text) otherwise return Option.none
 		return Option.some(try count as debugger.ProfileRateHz otherwise return Option.none)
 	end 'rateOf'
+
+	// captureGoalOf is the goal a --captures= value spells, none for a value that is no whole number inside the type's range.
+	function captureGoalOf(text String) returns Option with debugger.ProfileCaptureGoal
+		let count = try Count.fromString(text) otherwise return Option.none
+		return Option.some(try count as debugger.ProfileCaptureGoal otherwise return Option.none)
+	end 'captureGoalOf'
 
 	// minPercentOf is the share a --min-percent= value spells, none for a value that is no number from lowestMinPercent up to
 	// unreachedMinPercent: a value that is not a number compares false with both.
@@ -143,7 +153,7 @@
 		end 'holds'
 		var program = line.program.clone()
 		program.executable = launched.unwrap()
-		let request = debugger.ProfileRequest.make(program, timeoutMs: line.timeoutMs as DurationMs, rateHz: line.rateHz, minPercent: line.minPercent, format: line.format(), exitHold: holdValue(exitHoldVariable) == holdOn, loaderHold: holdValue(debugger.loaderHoldVariable) == holdOn)
+		let request = debugger.ProfileRequest.make(program, timeoutMs: line.timeoutMs as DurationMs, captureGoal: line.captureGoal.clone(), rateHz: line.rateHz, minPercent: line.minPercent, format: line.format(), exitHold: holdValue(exitHoldVariable) == holdOn, loaderHold: holdValue(debugger.loaderHoldVariable) == holdOn)
 		return match consumes loadSidecar(exe) 'loaded'
 			loaded(reader, code) gives debugger.runProfile(request, reader: reader, code: code, scratches: scratches)
 			refused(reason) gives refuseProfile("{exe}: {reason}")

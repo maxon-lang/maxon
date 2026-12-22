@@ -21,12 +21,12 @@ function stderrUntil(consumes reader ChildOutputReader, consumes needle String) 
 	panic("the read of the standard error returns when it holds the line, ends or fails")
 end 'stderrUntil'
 
-// waitedFor is stderrUntil within WaitingLineBoundMs, read beside this strand so that a build that says nothing fails the wait here
+// waitedFor is stderrUntil within boundMs, read beside this strand so that a build that says nothing fails the wait here
 // and not by the runner's kill of the whole process. The reader is none when the bound passed, and is abandoned with the read.
-function waitedFor(consumes reader ChildOutputReader, needle String) returns (KeptReader, String)
+function waitedFor(consumes reader ChildOutputReader, needle String, boundMs DurationMs = WaitingLineBoundMs) returns (KeptReader, String)
 	let target = needle.clone()
 	var pending = BoundedWork.of(async stderrUntil(reader, needle: target))
-	if not pending.endedWithin(WaitingLineBoundMs) then return (KeptReader.none, "")
+	if not pending.endedWithin(boundMs) then return (KeptReader.none, "")
 	let (kept, heard) = pending.value()
 	return (KeptReader.some(kept), heard)
 end 'waitedFor'
@@ -42,13 +42,13 @@ end 'heardAgain'
 
 // spawnedUntil starts the compiler under test with arguments and waits until it says needle on standard error (waitedFor): the
 // run, its standard output, its standard error kept for more reads, and what it said.
-public function spawnedUntil(arguments StringArray, environment Environment, what String, needle String) returns (StreamingSubprocess, ChildOutputReader, KeptReader, String)
+public function spawnedUntil(arguments StringArray, environment Environment, what String, needle String, boundMs DurationMs = WaitingLineBoundMs) returns (StreamingSubprocess, ChildOutputReader, KeptReader, String)
 	var run = spawnServer(testedCompilerPath(), arguments: arguments, environment: environment, what: what)
 	let stdout = serverOutput(run, what: what)
 	let stderr = try run.takeStderr() otherwise (e) 'untaken'
 		panic("the gate could not run — the standard error of {what} could not be taken ({e.displayReason()}).")
 	end 'untaken'
-	let (kept, heard) = waitedFor(stderr, needle: needle)
+	let (kept, heard) = waitedFor(stderr, needle: needle, boundMs: boundMs)
 	return (run, stdout, kept, heard)
 end 'spawnedUntil'
 
@@ -75,7 +75,7 @@ end 'abandoned'
 public function finishedAfterRelease(mutates build StreamingSubprocess, consumes stdout ChildOutputReader, consumes kept KeptReader, heard String, what String, hold String) returns HeldRun throws TestFailure
 	match consumes kept 'kept'
 		some(stderr) then return try finishedReading(build, stdout: stdout, stderr: stderr, heard: heard, what: what, hold: hold)
-		none then try abandoned(build, reason: "{what} said nothing on standard error in {WaitingLineBoundMs} ms while {hold}, and did not say what the test waited for.")
+		none then try abandoned(build, reason: "{what} did not say on standard error what the test waited for, within the wait's bound, while {hold}.")
 	end 'kept'
 	panic("harness: an abandoned build throws")
 end 'finishedAfterRelease'
