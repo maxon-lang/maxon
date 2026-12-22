@@ -159,6 +159,9 @@ let treeStretch = 4294967292 as Count
 
 let locatedStretch = 4294967291 as Count
 
+// lastKey is past every key of a piece, so that lastKey less a key orders the values defined last first.
+let lastKey = 18446744073709551615 as Count
+
 // entryKey is the key of a value the function holds from its start, before any it defines.
 let entryKey = 0 as Count
 
@@ -286,7 +289,6 @@ type LocalHarvest
 	var slotValue as project.CountList
 	var reloads as project.CountList
 	var bracketValue as project.CountList
-	var bracketBlock as project.CountList
 	var bracketFrom as project.CountList
 	var bracketTo as project.CountList
 	// The copies of values into others, by source and target: a copy's, and an edge's of an argument into a parameter of a
@@ -321,13 +323,18 @@ type LocalHarvest
 	var readValue as project.CountList
 	// The same listed once per function, so that describing each value reads only its own: by slot, the instructions of its
 	// spills in the order of the code and its reads; by value, the reloads of it, the slots that hold only it and the copies
-	// of it, each in its list's order, and its brackets; and the slots that hold more than one value (mixedSlots).
+	// of it, each in its list's order, and its brackets and the windows of colouring, each by where it stops, in the order of
+	// the code (bracketStops with bracketsByValue, windowStops with windowsByValue); and the slots that hold more than one
+	// value (mixedSlots).
 	var storesBySlot as table.Csr
 	var readsBySlot as table.Csr
 	var reloadsByRoot as table.Csr
 	var slotsByValue as table.Csr
 	var copiesByRoot as table.Csr
 	var bracketsByValue as table.Csr
+	var bracketStops as table.Csr
+	var windowsByValue as table.Csr
+	var windowStops as table.Csr
 	var mixedSlots as project.CountList
 	var keys as project.CountList
 	var targets as project.CountList
@@ -335,13 +342,19 @@ type LocalHarvest
 	// out of it (outStamp), and where its last use there is (useStamp, lastUse); and the first of its pieces, which pieceNext
 	// chains (blockHead), with the blocks that have one.
 	var blocks as project.CountList
-	var points as project.CountList
 	var stamp as project.CountList
 	var outStamp as project.CountList
 	var useStamp as project.CountList
 	var lastUse as project.CountList
 	var blockHead as project.CountList
 	var pieceNext as project.CountList
+	// The sweep of one block (sweepBlock): its pieces by where they start (startKey), those over the place it is at, the one
+	// that holds the word first, and those a bracket has out of their register, by where it stops; sweepSteps counts the
+	// pieces the sweeps have read, so that a test can hold them to linear.
+	var startKeys as project.CountList
+	var over as KeyHeap
+	var returning as KeyHeap
+	var sweepSteps as Count
 	var scratch as project.CountList
 	var spareConstants as LocalConstants
 	var tally as project.CountList
@@ -435,17 +448,26 @@ type LocalHarvest
 	var reachStart as project.CountList
 	var reachStop as project.CountList
 	var reachStops as table.Csr
-	// Per block of the binding reachOf walks, the first of its events there and the one past its last; and the ends of
-	// scopes by block, in the order of the code.
+	// Per block of the binding reachOf walks, the first of its events there and the one past its last. The ends of scopes are
+	// listed by their block and body (endPlaceKey, in endPlaces), so that a binding looks only at those of its body, and there
+	// by the order they take effect in (endOrder), with the debug entry of each (endEntry) and the first after it there of a
+	// lesser depth, or noValue (endLower). bodyCount is past every body of an end of scopes.
 	var ownFirst as project.CountList
 	var ownPast as project.CountList
-	var endsByBlock as table.Csr
-	// The walk of one block's events (beginWalk, nextEvent): the next own event and end of scopes, where each row stops, the
-	// block's start and the binding, and the event nextEvent last gave and the value the binding has after it.
+	var endPlaces as project.CountList
+	var endOrder as project.CountList
+	var endEntry as project.CountList
+	var endLower as project.CountList
+	var bodyCount as Count
+	// walkSteps counts the events that the walks of blocks have stepped through, so that a test can hold them to linear.
+	var walkSteps as Count
+	// The walk of one block's events (beginWalk, nextEvent): the next own event and where they stop, the next end of scopes
+	// that ends the binding, or noValue, the block and its start and the binding, and the event nextEvent last gave and the
+	// value the binding has after it.
 	var walkOwn as Count
 	var walkOwnEnd as Count
 	var walkEnd as Count
-	var walkEndsEnd as Count
+	var walkBlock as Count
 	var walkBase as Count
 	var walkBinding as Count
 	var walkAt as Count
@@ -454,10 +476,10 @@ type LocalHarvest
 	// block strictly dominates are the numbers after its own up to its subtree's end. By value, the numbers of the blocks it
 	// has a place at the start of (domLoc), and of those with a predecessor where it has none or that the entry does not reach
 	// (badOpen; anyValueRow for a value located everywhere), with the one such predecessor, or noValue where there are more
-	// (badPreds, in badOpen's rows). By the depth of an end of scopes, the numbers of the blocks with one, ascending
-	// (endsByDepth, over endLevels rows), so that a binding looks only at the ends no deeper than it; by number, the least depth of
-	// an end there, or noBinding (endDepthAt). valuesByBlock (by block, the entries of locBlocks there), lastTree, predMark,
-	// badCountAt, badOneAt, valueAt (by entry of locBlocks), domKey, domValue, domTree, rawTree, rawPred, endDepth, endTree and endWalk are their scratch.
+	// (badPreds, in badOpen's rows). The numbers of the blocks with an end of scopes, by its body and
+	// depth, of endLevels depths (endTreeKey, in endTrees), so that a binding looks only at the ends that end it; by number, the
+	// least depth of an end there, or noBinding (endDepthAt). valuesByBlock (by block, the entries of locBlocks there), lastTree, predMark,
+	// badCountAt, badOneAt, valueAt (by entry of locBlocks), domKey, domValue, domTree, rawTree, rawPred and endWalk are their scratch.
 	var treeBlocks as project.CountList
 	var domLoc as table.Csr
 	var badOpen as table.Csr
@@ -470,11 +492,10 @@ type LocalHarvest
 	var valueAt as project.CountList
 	var rawTree as project.CountList
 	var anyValueRow as Count
-	var endsByDepth as table.Csr
+	var endTrees as project.CountList
 	var endLevels as Count
+	var treeCount as Count
 	var endDepthAt as project.CountList
-	var endDepth as project.CountList
-	var endTree as project.CountList
 	var endWalk as project.CountList
 	var domKey as project.CountList
 	var domValue as project.CountList
@@ -484,8 +505,6 @@ type LocalHarvest
 	var locEdges as table.Csr
 	var locEdge as project.CountList
 	var exits as BlockExits
-	var endBlock as project.CountList
-	var endEntry as project.CountList
 	// By value, the blocks it has a place at the start of (wholeFunction last for one in the frame), in block order.
 	var locBlocks as table.Csr
 	var locValue as project.CountList
@@ -546,7 +565,7 @@ type LocalHarvest
 	var reportsReach as bool
 
 	static function new(reportsReach bool) returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), pieceValue: project.CountList.create(0), heldValue: 0, paramOfReg: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), readValue: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), outStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), spareConstants: LocalConstants.new(), tally: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0), outDef: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), storesBySlot: table.Csr.new(), readsBySlot: table.Csr.new(), reloadsByRoot: table.Csr.new(), slotsByValue: table.Csr.new(), copiesByRoot: table.Csr.new(), bracketsByValue: table.Csr.new(), mixedSlots: project.CountList.create(0), keys: project.CountList.create(0), targets: project.CountList.create(0), groupFirst: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), joinedFirst: project.CountList.create(0), joinedEnd: project.CountList.create(0), joinedStart: project.CountList.create(0), joinedStop: project.CountList.create(0), joinedKind: Array.create(0), joinedValue: Array.create(0), tracked: BoolList.create(0), constantDefs: project.CountList.create(0), evEntry: project.CountList.create(0), evKey: project.CountList.create(0), evOrder: project.CountList.create(0), eventOrder: project.CountList.create(0), evBinding: project.CountList.create(0), evSorted: project.CountList.create(0), eventsByBinding: table.Csr.new(), reachMark: 0, inStamp: project.CountList.create(0), genStamp: project.CountList.create(0), locStamp: project.CountList.create(0), inDef: project.CountList.create(0), entered: project.CountList.create(0), reachWork: project.CountList.create(0), reachBinding: project.CountList.create(0), reachBlock: project.CountList.create(0), reachLo: project.CountList.create(0), reachHi: project.CountList.create(0), reachDef: project.CountList.create(0), expBlock: project.CountList.create(0), expLo: project.CountList.create(0), expHi: project.CountList.create(0), evDef: project.CountList.create(0), reachDefSorted: project.CountList.create(0), reachKey: project.CountList.create(0), reachStart: project.CountList.create(0), reachStop: project.CountList.create(0), reachStops: table.Csr.new(), ownFirst: project.CountList.create(0), ownPast: project.CountList.create(0), endsByBlock: table.Csr.new(), walkOwn: 0, walkOwnEnd: 0, walkEnd: 0, walkEndsEnd: 0, walkBase: 0, walkBinding: 0, walkAt: 0, walkNext: 0, treeBlocks: project.CountList.create(0), domLoc: table.Csr.new(), badOpen: table.Csr.new(), badPreds: table.Csr.new(), valuesByBlock: table.Csr.new(), lastTree: project.CountList.create(0), predMark: project.CountList.create(0), badCountAt: project.CountList.create(0), badOneAt: project.CountList.create(0), valueAt: project.CountList.create(0), rawTree: project.CountList.create(0), anyValueRow: 0, endsByDepth: table.Csr.new(), endLevels: 0, endDepthAt: project.CountList.create(0), endDepth: project.CountList.create(0), endTree: project.CountList.create(0), endWalk: project.CountList.create(0), domKey: project.CountList.create(0), domValue: project.CountList.create(0), domTree: project.CountList.create(0), rawPred: project.CountList.create(0), locEdges: table.Csr.new(), locEdge: project.CountList.create(0), exits: BlockExits.new(), endBlock: project.CountList.create(0), endEntry: project.CountList.create(0), locBlocks: table.Csr.new(), locValue: project.CountList.create(0), locBlock: project.CountList.create(0), edgeStamp: project.CountList.create(0), inheritedPast: project.CountList.create(0), joinWork: project.CountList.create(0), vpFirst: project.CountList.create(0), vpPast: project.CountList.create(0), vpBlock: project.CountList.create(0), vpLo: project.CountList.create(0), vpHi: project.CountList.create(0), vpMember: project.CountList.create(0), vpKey: project.CountList.create(0), vpDisp: Array.create(0), vpFixed: project.CountList.create(0), stBlock: project.CountList.create(0), stLo: project.CountList.create(0), stHi: project.CountList.create(0), stMember: project.CountList.create(0), stKey: project.CountList.create(0), stDisp: Array.create(0), stFixed: project.CountList.create(0), stOrder: project.CountList.create(0), reachPair: project.CountList.create(0), reachSorted: project.CountList.create(0), reachPairs: project.CountList.create(0), takenBlocks: project.CountList.create(0), takenLo: project.CountList.create(0), takenHi: project.CountList.create(0), heldHarvest: HeldHarvest.new(), moves: RecordMoves.new(), reportsReach: reportsReach}
+		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), pieceValue: project.CountList.create(0), heldValue: 0, paramOfReg: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), readValue: project.CountList.create(0), storesBySlot: table.Csr.new(), readsBySlot: table.Csr.new(), reloadsByRoot: table.Csr.new(), slotsByValue: table.Csr.new(), copiesByRoot: table.Csr.new(), bracketsByValue: table.Csr.new(), bracketStops: table.Csr.new(), windowsByValue: table.Csr.new(), windowStops: table.Csr.new(), mixedSlots: project.CountList.create(0), keys: project.CountList.create(0), targets: project.CountList.create(0), blocks: project.CountList.create(0), stamp: project.CountList.create(0), outStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), startKeys: project.CountList.create(0), over: KeyHeap.new(), returning: KeyHeap.new(), sweepSteps: 0, scratch: project.CountList.create(0), spareConstants: LocalConstants.new(), tally: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0), outDef: project.CountList.create(0), groupFirst: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), joinedFirst: project.CountList.create(0), joinedEnd: project.CountList.create(0), joinedStart: project.CountList.create(0), joinedStop: project.CountList.create(0), joinedKind: Array.create(0), joinedValue: Array.create(0), tracked: BoolList.create(0), constantDefs: project.CountList.create(0), evEntry: project.CountList.create(0), evKey: project.CountList.create(0), evOrder: project.CountList.create(0), eventOrder: project.CountList.create(0), evBinding: project.CountList.create(0), evSorted: project.CountList.create(0), eventsByBinding: table.Csr.new(), reachMark: 0, inStamp: project.CountList.create(0), genStamp: project.CountList.create(0), locStamp: project.CountList.create(0), inDef: project.CountList.create(0), entered: project.CountList.create(0), reachWork: project.CountList.create(0), reachBinding: project.CountList.create(0), reachBlock: project.CountList.create(0), reachLo: project.CountList.create(0), reachHi: project.CountList.create(0), reachDef: project.CountList.create(0), expBlock: project.CountList.create(0), expLo: project.CountList.create(0), expHi: project.CountList.create(0), evDef: project.CountList.create(0), reachDefSorted: project.CountList.create(0), reachKey: project.CountList.create(0), reachStart: project.CountList.create(0), reachStop: project.CountList.create(0), reachStops: table.Csr.new(), ownFirst: project.CountList.create(0), ownPast: project.CountList.create(0), endPlaces: project.CountList.create(0), endOrder: project.CountList.create(0), endEntry: project.CountList.create(0), endLower: project.CountList.create(0), bodyCount: 0, walkSteps: 0, walkOwn: 0, walkOwnEnd: 0, walkEnd: 0, walkBlock: 0, walkBase: 0, walkBinding: 0, walkAt: 0, walkNext: 0, treeBlocks: project.CountList.create(0), domLoc: table.Csr.new(), badOpen: table.Csr.new(), badPreds: table.Csr.new(), valuesByBlock: table.Csr.new(), lastTree: project.CountList.create(0), predMark: project.CountList.create(0), badCountAt: project.CountList.create(0), badOneAt: project.CountList.create(0), valueAt: project.CountList.create(0), rawTree: project.CountList.create(0), anyValueRow: 0, endTrees: project.CountList.create(0), endLevels: 0, treeCount: 0, endDepthAt: project.CountList.create(0), endWalk: project.CountList.create(0), domKey: project.CountList.create(0), domValue: project.CountList.create(0), domTree: project.CountList.create(0), rawPred: project.CountList.create(0), locEdges: table.Csr.new(), locEdge: project.CountList.create(0), exits: BlockExits.new(), locBlocks: table.Csr.new(), locValue: project.CountList.create(0), locBlock: project.CountList.create(0), edgeStamp: project.CountList.create(0), inheritedPast: project.CountList.create(0), joinWork: project.CountList.create(0), vpFirst: project.CountList.create(0), vpPast: project.CountList.create(0), vpBlock: project.CountList.create(0), vpLo: project.CountList.create(0), vpHi: project.CountList.create(0), vpMember: project.CountList.create(0), vpKey: project.CountList.create(0), vpDisp: Array.create(0), vpFixed: project.CountList.create(0), stBlock: project.CountList.create(0), stLo: project.CountList.create(0), stHi: project.CountList.create(0), stMember: project.CountList.create(0), stKey: project.CountList.create(0), stDisp: Array.create(0), stFixed: project.CountList.create(0), stOrder: project.CountList.create(0), reachPair: project.CountList.create(0), reachSorted: project.CountList.create(0), reachPairs: project.CountList.create(0), takenBlocks: project.CountList.create(0), takenLo: project.CountList.create(0), takenHi: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), heldHarvest: HeldHarvest.new(), moves: RecordMoves.new(), reportsReach: reportsReach}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled and c coloured and rewrote.
@@ -621,7 +640,7 @@ type LocalHarvest
 				end 'incoming'
 				self.addValuePieces(f, fn: fn, s: s, c: c, r: reg, binding: binding, everywhere: shared or not self.isTracked(binding))
 			end 'members'
-			self.sweep(fn, s: s, c: c, word: word)
+			self.sweep(fn, c: c, word: word)
 		end 'groups'
 	end 'harvest'
 
@@ -635,23 +654,17 @@ type LocalHarvest
 		self.orderEvents(f, fn: fn)
 		evBinding.clear()
 		evSorted.clear()
-		endBlock.clear()
-		endEntry.clear()
 		evBinding.reserve(evOrder.count())
 		evSorted.reserve(evOrder.count())
 		for o in evOrder 'sorted'
 			let i = table.itemAt(evEntry, at: o)
-			if f.debugAt(i).endsScopes() 'scopes'
-				endBlock.push(table.itemAt(fn.anchorBlock, at: i))
-				endEntry.push(i)
-				continue 'sorted'
-			end 'scopes'
+			if f.debugAt(i).endsScopes() then continue 'sorted'
 			evBinding.push(f.debugAt(i).binding)
 			evSorted.push(i)
 		end 'sorted'
 		eventsByBinding.build(evBinding, targets: evSorted, nodes: n)
 		let blockCount = fn.blocks.count()
-		endsByBlock.build(endBlock, targets: endEntry, nodes: blockCount)
+		self.orderEnds(f, fn: fn)
 		if inStamp.count() < blockCount 'room'
 			inStamp.reserve(blockCount)
 			genStamp.reserve(blockCount)
@@ -726,6 +739,70 @@ type LocalHarvest
 		end 'numbered'
 	end 'orderEvents'
 
+	// orderEnds lists the ends of scopes that end anything by block and body.
+	function orderEnds(mutates self, f ir.IrFunction, fn MirFunction)
+		keys.clear()
+		targets.clear()
+		bodyCount = 0
+		for o in evOrder 'ends'
+			let i = table.itemAt(evEntry, at: o)
+			if not f.debugAt(i).endsScopes() or f.debugAt(i).depth == ir.noBinding then continue 'ends'
+			targets.push(i)
+			bodyCount = max(bodyCount, table.successor(f.debugAt(i).body))
+		end 'ends'
+		for i in targets 'keys'
+			keys.push(self.endPlaceKey(table.itemAt(fn.anchorBlock, at: i), body: f.debugAt(i).body))
+		end 'keys'
+		orderByCount(order, counts: keys, moved: scratch, tally: tally)
+		endPlaces.clear()
+		endOrder.clear()
+		endEntry.clear()
+		for o in order 'sorted'
+			let i = table.itemAt(targets, at: o)
+			endPlaces.push(table.itemAt(keys, at: o))
+			endEntry.push(i)
+			endOrder.push(table.itemAt(eventOrder, at: i))
+		end 'sorted'
+		endLower = project.CountList.filled(endEntry.count(), value: noValue)
+		var k = endEntry.count()
+		while k > 1 'lower'
+			k = table.predecessor(k)
+			let e = table.predecessor(k)
+			let place = table.itemAt(endPlaces, at: e)
+			var after = k if table.itemAt(endPlaces, at: k) == place else noValue
+			while after != noValue and self.endDepthOf(f, e: after) >= self.endDepthOf(f, e: e) 'deeper'
+				after = table.itemAt(endLower, at: after)
+			end 'deeper'
+			table.setItemAt(endLower, at: e, value: after)
+		end 'lower'
+	end 'orderEnds'
+
+	function endPlaceKey(b Count, body Count) returns Count
+		return try b * bodyCount + body otherwise panic("backend: an end of scopes past a count")
+	end 'endPlaceKey'
+
+	function endDepthOf(f ir.IrFunction, e Count) returns Count
+		return f.debugAt(table.itemAt(endEntry, at: e)).depth
+	end 'endDepthOf'
+
+	// endFrom is the first end of scopes in block b, of those that take effect at from or later, that ends binding, or
+	// noValue: it steps over one of a greater depth than the binding's to the next of a lesser, so it takes at most as many
+	// steps as scopes are nested.
+	function endFrom(f ir.IrFunction, b Count, binding Count, from Count) returns Count
+		let depth = f.debugAt(binding).depth
+		let body = f.debugAt(binding).body
+		if depth == ir.noBinding or body >= bodyCount then return noValue
+		let place = self.endPlaceKey(b, body: body)
+		let first = firstAtLeast(endPlaces, from: 0, to: endPlaces.count(), value: place)
+		let past = firstAtLeast(endPlaces, from: first, to: endPlaces.count(), value: table.successor(place))
+		var e = firstAtLeast(endOrder, from: first, to: past, value: from)
+		if e == past then return noValue
+		while e != noValue and self.endDepthOf(f, e: e) > depth 'deeper'
+			e = table.itemAt(endLower, at: e)
+		end 'deeper'
+		return e
+	end 'endFrom'
+
 	// reachOf finds the stretches each value of binding holds it: from a definition on, and from a block's start where every
 	// definition that reaches it gives one value, up to the next definition, end of its value or end of scopes that ends it.
 	// A block where definitions of different values meet, or one meets a path the binding ended on, holds none of them, so
@@ -790,25 +867,24 @@ type LocalHarvest
 		let ending = self.levelsEnding(f, binding: binding)
 		endWalk.clear()
 		if everywhere 'all'
+			let body = f.debugAt(binding).body
 			for level in 0 upto ending 'levels'
-				var k = endsByDepth.firstAtLeast(level, value: from)
-				while k < endsByDepth.rowEnd(level) and endsByDepth.entryAt(k) < hi 'ends'
-					endWalk.push(endsByDepth.entryAt(k))
+				let base = self.endTreeKey(body, depth: level, tree: 0)
+				var k = firstAtLeast(endTrees, from: 0, to: endTrees.count(), value: addCounts(base, b: from))
+				while k < endTrees.count() and table.itemAt(endTrees, at: k) < addCounts(base, b: hi) 'ends'
+					let t = try table.itemAt(endTrees, at: k) - base otherwise panic("backend: an end of scopes out of order")
+					if self.goesOnFrom(s, t: t, d: d, everywhere: true) then return false
+					endWalk.push(t)
 					k = table.successor(k)
 				end 'ends'
 			end 'levels'
 			endWalk.sort()
 		end 'all' else 'located'
 			self.stampLocated(v, from: from, hi: hi, ending: ending)
+			for t in endWalk 'ending'
+				if self.endsIn(f, b: table.itemAt(treeBlocks, at: t), binding: binding) and self.goesOnFrom(s, t: t, d: d, everywhere: false) then return false
+			end 'ending'
 		end 'located'
-		for t in endWalk 'ending'
-			let b = table.itemAt(treeBlocks, at: t)
-			if not self.locatedHere(b, everywhere: everywhere) or not self.endsIn(f, b: b, binding: binding) then continue 'ending'
-			for x in s.graph.graph.succ.rowStart(b) upto s.graph.graph.succ.rowEnd(b) 'after'
-				let u = s.graph.graph.succ.entryAt(x)
-				if u != d and s.graph.graph.dominates(d, b: u) and self.locatedHere(u, everywhere: everywhere) then return false
-			end 'after'
-		end 'ending'
 		let row = anyValueRow if everywhere else v
 		var o = badOpen.firstAtLeast(row, value: from)
 		while o < badOpen.rowEnd(row) and badOpen.entryAt(o) < hi 'open'
@@ -821,16 +897,26 @@ type LocalHarvest
 			let t = table.itemAt(endWalk, at: k)
 			if k > 0 and table.itemAt(endWalk, at: table.predecessor(k)) == t then continue 'ended'
 			let b = table.itemAt(treeBlocks, at: t)
-			if self.locatedHere(b, everywhere: everywhere) and self.endsIn(f, b: b, binding: binding) then self.emitStretches(f, fn: fn, binding: binding, b: b, value: v)
+			if self.endsIn(f, b: b, binding: binding) then self.emitStretches(f, fn: fn, binding: binding, b: b, value: v)
 		end 'ended'
 		return true
 	end 'reachDominated'
 
-	// levelsEnding is how many rows of endsByDepth hold ends of scopes no deeper than binding, which end it where they are of
-	// its body (endsIn).
+	// goesOnFrom is whether a block that d strictly dominates, where the value stampLocated marked for has a place at the
+	// start, follows the block numbered t.
+	function goesOnFrom(s Spiller, t Count, d Count, everywhere bool) returns bool
+		let b = table.itemAt(treeBlocks, at: t)
+		for x in s.graph.graph.succ.rowStart(b) upto s.graph.graph.succ.rowEnd(b) 'after'
+			let u = s.graph.graph.succ.entryAt(x)
+			if u != d and s.graph.graph.dominates(d, b: u) and self.locatedHere(u, everywhere: everywhere) then return true
+		end 'after'
+		return false
+	end 'goesOnFrom'
+
+	// levelsEnding is how many depths of the ends of scopes of its body end binding: those no deeper than it.
 	function levelsEnding(f ir.IrFunction, binding Count) returns Count
 		let depth = f.debugAt(binding).depth
-		if depth == ir.noBinding then return 0
+		if depth == ir.noBinding or f.debugAt(binding).body >= bodyCount then return 0
 		return min(table.successor(depth), endLevels)
 	end 'levelsEnding'
 
@@ -874,10 +960,7 @@ type LocalHarvest
 
 	// endsIn is whether block b holds an end of scopes that ends binding.
 	function endsIn(f ir.IrFunction, b Count, binding Count) returns bool
-		for k in endsByBlock.rowStart(b) upto endsByBlock.rowEnd(b) 'ends'
-			if f.debugAt(endsByBlock.entryAt(k)).endsScopeOf(f.debugAt(binding)) then return true
-		end 'ends'
-		return false
+		return self.endFrom(f, b: b, binding: binding, from: 0) != noValue
 	end 'endsIn'
 
 	// stampLocated marks the blocks numbered from up to hi where v has a place at the start with reachMark, for locatedHere,
@@ -938,10 +1021,6 @@ type LocalHarvest
 		domKey.clear()
 		rawTree.clear()
 		rawPred.clear()
-		endDepth.clear()
-		endTree.clear()
-		endLevels = 0
-		endDepthAt.clear()
 		for t in 0 upto numbered 'tree'
 			let b = table.itemAt(treeBlocks, at: t)
 			for k in valuesByBlock.rowStart(b) upto valuesByBlock.rowEnd(b) 'located'
@@ -956,23 +1035,37 @@ type LocalHarvest
 			var one as Count
 			let count = self.countBadPreds(s, t: b, valueMark: 0, everywhere: true, one: one)
 			self.noteBadPreds(t, v: values, count: count, one: one)
-			var least = ir.noBinding
-			for k in endsByBlock.rowStart(b) upto endsByBlock.rowEnd(b) 'ends'
-				let depth = f.debugAt(endsByBlock.entryAt(k)).depth
-				if depth == ir.noBinding then continue 'ends'
-				endDepth.push(depth)
-				endTree.push(t)
-				endLevels = max(endLevels, table.successor(depth))
-				least = min(least, depth)
-			end 'ends'
-			endDepthAt.push(least)
 		end 'tree'
-		endsByDepth.build(endDepth, targets: endTree, nodes: endLevels)
+		self.placeEnds(f, fn: fn, s: s, numbered: numbered)
 		domLoc.build(domValue, targets: domTree, nodes: values)
 		let rows = table.successor(values)
 		badOpen.build(domKey, targets: rawTree, nodes: rows)
 		badPreds.build(domKey, targets: rawPred, nodes: rows)
 	end 'findDominated'
+
+	// placeEnds lists the ends of scopes by body, depth and block, in the order of the tree of numbered blocks.
+	function placeEnds(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, numbered Count)
+		treeCount = numbered
+		endLevels = 0
+		for i in endEntry 'levels'
+			endLevels = max(endLevels, table.successor(f.debugAt(i).depth))
+		end 'levels'
+		endDepthAt = project.CountList.filled(numbered, value: ir.noBinding)
+		endTrees.clear()
+		for i in endEntry 'ends'
+			let b = table.itemAt(fn.anchorBlock, at: i)
+			if not s.graph.graph.reachedAt(b) then continue 'ends'
+			let t = s.graph.graph.treeInAt(b)
+			let depth = f.debugAt(i).depth
+			endTrees.push(self.endTreeKey(f.debugAt(i).body, depth: depth, tree: t))
+			table.setItemAt(endDepthAt, at: t, value: min(depth, table.itemAt(endDepthAt, at: t)))
+		end 'ends'
+		sortCounts(endTrees, scratch: scratch, from: 0, to: endTrees.count())
+	end 'placeEnds'
+
+	function endTreeKey(body Count, depth Count, tree Count) returns Count
+		return try (body * endLevels + depth) * treeCount + tree otherwise panic("backend: an end of scopes past a count")
+	end 'endTreeKey'
 
 	// countBadPreds is how many predecessors of block t do not give a value a place, one of them in one: one the entry does not
 	// reach, or, for a value not located everywhere, one predMark does not hold valueMark at.
@@ -1009,33 +1102,38 @@ type LocalHarvest
 		let own = table.itemAt(genStamp, at: b) == reachMark
 		walkOwn = table.itemAt(ownFirst, at: b) if own else 0
 		walkOwnEnd = table.itemAt(ownPast, at: b) if own else 0
-		walkEnd = endsByBlock.rowStart(b)
-		walkEndsEnd = endsByBlock.rowEnd(b)
+		walkBlock = b
 		walkBase = fn.blockAt(b).first
 		walkBinding = binding
+		walkEnd = self.endFrom(f, b: b, binding: binding, from: 0)
 	end 'beginWalk'
 
 	// nextEvent moves the walk to its next event, which is where walkAt is, and walkNext is the value the binding has after
-	// it; it is false where the walk has none left.
+	// it; it is false where the walk has none left. An end that follows another with no own event between ends nothing more,
+	// so the walk leaves it out.
 	function nextEvent(mutates self, f ir.IrFunction, fn MirFunction) returns bool
-		while walkEnd < walkEndsEnd and not f.debugAt(endsByBlock.entryAt(walkEnd)).endsScopeOf(f.debugAt(walkBinding)) 'spared'
-			walkEnd = table.successor(walkEnd)
-		end 'spared'
-		if walkOwn >= walkOwnEnd and walkEnd >= walkEndsEnd then return false
+		let ownLeft = walkOwn < walkOwnEnd
+		if not ownLeft and walkEnd == noValue then return false
+		walkSteps = table.successor(walkSteps)
 		var i as Count
 		// An end of scopes ends only what takes effect before it: a definition that follows it holds, its local declared after.
-		if walkOwn < walkOwnEnd and (walkEnd >= walkEndsEnd or table.itemAt(eventOrder, at: eventsByBinding.entryAt(walkOwn)) < table.itemAt(eventOrder, at: endsByBlock.entryAt(walkEnd))) 'own'
+		if ownLeft and (walkEnd == noValue or self.ownOrder() < table.itemAt(endOrder, at: walkEnd)) 'own'
 			i = eventsByBinding.entryAt(walkOwn)
 			walkOwn = table.successor(walkOwn)
 			walkNext = self.defValue(f, entry: i)
 		end 'own' else 'end'
-			i = endsByBlock.entryAt(walkEnd)
-			walkEnd = table.successor(walkEnd)
+			i = table.itemAt(endEntry, at: walkEnd)
+			walkEnd = self.endFrom(f, b: walkBlock, binding: walkBinding, from: self.ownOrder()) if ownLeft else noValue
 			walkNext = noValue
 		end 'end'
 		walkAt = try walkBase + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
 		return true
 	end 'nextEvent'
+
+	// ownOrder is the order that the walk's next own event takes effect in.
+	function ownOrder() returns Count
+		return table.itemAt(eventOrder, at: eventsByBinding.entryAt(walkOwn))
+	end 'ownOrder'
 
 	// endValue is the value of binding at the end of block b when value holds it at b's start: the value after the last of
 	// the walk's events, or value where there are none.
@@ -1542,7 +1640,6 @@ type LocalHarvest
 		slotValue.clear()
 		reloads.clear()
 		bracketValue.clear()
-		bracketBlock.clear()
 		bracketFrom.clear()
 		bracketTo.clear()
 		storeSlot.clear()
@@ -1580,7 +1677,6 @@ type LocalHarvest
 				end 'another'
 				if c.openAt(k) 'bracket'
 					bracketValue.push(v)
-					bracketBlock.push(s.graph.blockAtAt(k))
 					bracketFrom.push(table.successor(k))
 					bracketTo.push(c.bracketEndAt(k))
 				end 'bracket'
@@ -1606,6 +1702,7 @@ type LocalHarvest
 		end 'reloads'
 		self.findCopies(fn, c: c, vregs: vregs)
 		self.indexFamilies(vregs)
+		self.indexWindows(c, vregs: vregs)
 	end 'findFamilies'
 
 	function indexSlots(mutates self)
@@ -1630,8 +1727,24 @@ type LocalHarvest
 		end 'slots'
 		slotsByValue.build(keys, targets: targets, nodes: nodesOver(keys, atLeast: vregs))
 		indexByRoot(copiesByRoot, rootOf: rootOf, members: copyFrom, targets: copyTo, keys: keys, vregs: vregs)
-		bracketsByValue.buildIndexes(bracketValue, nodes: nodesOver(bracketValue, atLeast: vregs))
+		let bracketed = nodesOver(bracketValue, atLeast: vregs)
+		bracketsByValue.buildIndexes(bracketValue, nodes: bracketed)
+		bracketStops.build(bracketValue, targets: bracketTo, nodes: bracketed)
 	end 'indexFamilies'
+
+	// indexWindows lists the windows by where they stop, since colouring opens them in the order it visits the blocks.
+	function indexWindows(mutates self, c Colourer, vregs Count)
+		orderByCount(order, counts: c.winTo, moved: scratch, tally: tally)
+		keys.clear()
+		targets.clear()
+		for o in order 'windows'
+			keys.push(table.itemAt(c.winValue, at: o))
+			targets.push(table.itemAt(c.winTo, at: o))
+		end 'windows'
+		let nodes = nodesOver(keys, atLeast: vregs)
+		windowsByValue.build(keys, targets: order, nodes: nodes)
+		windowStops.build(keys, targets: targets, nodes: nodes)
+	end 'indexWindows'
 
 	// reachingValue is the value that every spill to the slot that reaches the read at instruction at stores, or mixedSlot
 	// where they store more than one, or noValue where none reaches it: a slot that several values take turns in.
@@ -1790,7 +1903,7 @@ type LocalHarvest
 			for e in reloadsByRoot.rowStart(member) upto reloadsByRoot.rowEnd(member) 'reloads'
 				self.addStretches(fn, s: s, c: c, m: reloadsByRoot.entryAt(e), key: key)
 			end 'reloads'
-			// The slots go in ascending order, its own and the mixed ones merged: where pieces tie, the one added first wins.
+			// The slots go in ascending order, its own and the mixed ones merged: where pieces tie, the one added last wins.
 			var own = slotsByValue.rowStart(member)
 			var mixed = 0 as Count
 			while own < slotsByValue.rowEnd(member) or mixed < mixedSlots.count() 'slots'
@@ -1921,114 +2034,148 @@ type LocalHarvest
 		end 'preds'
 	end 'queuePreds'
 
-	// sweep records where the binding's word is over each block its pieces are in: at each point where a piece, a window or
-	// a bracket begins or ends, the piece of the value defined last, its register before its slot.
-	function sweep(mutates self, fn MirFunction, s Spiller, c Colourer, word Count)
+	// sweep records where the binding's word is over each block its pieces are in: at each place the piece of the value
+	// defined last, its register before its slot, and of equals the one added last; a register piece of a value a bracket has
+	// out of its register holds nothing there.
+	function sweep(mutates self, fn MirFunction, c Colourer, word Count)
 		blocks.clear()
 		pieceNext.clear()
 		for p in 0 upto pieceBlock.count() 'pieces'
 			let b = pieceBlock.get(p)
-			if (try blockHead.get(b) otherwise panic("blockHead: index out of range")) == noValue then blocks.push(b)
-			pieceNext.push(try blockHead.get(b) otherwise panic("blockHead: index out of range"))
-			try blockHead.set(b, value: p) otherwise panic("blockHead: index out of range")
+			let head = table.itemAt(blockHead, at: b)
+			if head == noValue then blocks.push(b)
+			pieceNext.push(head)
+			table.setItemAt(blockHead, at: b, value: p)
 		end 'pieces'
 		sortCounts(blocks, scratch: scratch, from: 0, to: blocks.count())
 		for i in 0 upto blocks.count() 'blocks'
-			let b = try blocks.get(i) otherwise panic("blocks: index out of range")
-			points.clear()
-			var p = try blockHead.get(b) otherwise panic("blockHead: index out of range")
-			while p != noValue 'points'
-				insertSorted(points, value: try pieceLo.get(p) otherwise panic("pieceLo: index out of range"))
-				insertSorted(points, value: try pieceHi.get(p) otherwise panic("pieceHi: index out of range"))
-				let m = try pieceMember.get(p) otherwise panic("pieceMember: index out of range")
-				if m != noValue 'register'
-					self.addWindowPoints(c, m: m, b: b)
-					self.addBracketPoints(m, b: b)
-				end 'register'
-				p = try pieceNext.get(p) otherwise panic("pieceNext: index out of range")
-			end 'points'
-			for t in 1 upto points.count() 'spans'
-				let k = try points.get(t - 1) otherwise panic("points: index out of range")
-				let best = self.bestPiece(c, b: b, k: k)
-				if best == noValue then continue 'spans'
-				let m = try pieceMember.get(best) otherwise panic("pieceMember: index out of range")
-				let binding = try pieceBinding.get(best) otherwise panic("pieceBinding: index out of range")
-				let disp = try pieceDisp.get(best) otherwise panic("pieceDisp: index out of range")
-				let next = try points.get(t) otherwise panic("points: index out of range")
-				let fixed = try pieceFixed.get(best) otherwise panic("pieceFixed: index out of range")
-				let def = table.itemAt(pieceValue, at: best)
-				// The points are in the numbering of the function before colouring, and the records in the coloured one's: an
-				// instruction that disappeared is where the next one is, and a block's end its end.
-				let lo = newIndex(c, k: k)
-				let hi = fn.blockAt(b).endAt if next == c.origBlockAt(b).endAt else newIndex(c, k: next)
-				if fixed != noValue 'fixed'
-					self.recordRegister(fn, c: c, binding: binding, word: word, number: fixed, block: b, lo: lo, hi: hi, def: def)
-				end 'fixed' else if m == noValue 'slot'
-					self.record(binding, word: word, kind: mxdbg.MxdbgLocKind.stackSlot, value: disp, block: b, lo: lo, hi: hi, def: def)
-				end 'slot' else 'register'
-					self.recordRegister(fn, c: c, binding: binding, word: word, number: c.locAt(m, b: b, k: k), block: b, lo: lo, hi: hi, def: def)
-				end 'register'
-			end 'spans'
+			let b = table.itemAt(blocks, at: i)
+			self.sweepBlock(fn, c: c, b: b, word: word)
+			table.setItemAt(blockHead, at: b, value: noValue)
 		end 'blocks'
-		for i in 0 upto blocks.count() 'reset'
-			try blockHead.set(blocks.get(i), value: noValue) otherwise panic("blockHead: index out of range")
-		end 'reset'
 	end 'sweep'
 
-	function addWindowPoints(mutates self, c Colourer, m Count, b Count)
-		var w = c.winFirstAt(m)
-		while w != noDef 'windows'
-			let i = countOfIndex(w)
-			if c.winBlockAt(i) == b 'here'
-				insertSorted(points, value: c.winFromAt(i))
-				insertSorted(points, value: c.winToAt(i))
-			end 'here'
-			w = c.winNextAt(i)
-		end 'windows'
-	end 'addWindowPoints'
+	// sweepBlock goes through block b in the order of the code, from each place where what holds the word can change to the
+	// next. A piece is taken off once its stop is passed when it would hold the word, so each is read a few times and once
+	// more for each window and bracket it is over.
+	function sweepBlock(mutates self, fn MirFunction, c Colourer, b Count, word Count)
+		self.listStarts(b)
+		over.clear()
+		returning.clear()
+		var next = 0 as Count
+		var k = 0 as Count
+		while true 'places'
+			if over.isEmpty() 'nothing'
+				let from = self.nextComing(next)
+				if from == noValue then return
+				k = max(k, from)
+			end 'nothing'
+			while next < startKeys.count() and self.startAt(next) <= k 'starts'
+				self.pushOver(self.startingPiece(next))
+				next = table.successor(next)
+			end 'starts'
+			while not returning.isEmpty() and returning.leastMajor() <= k 'returns'
+				let p = returning.leastMinor()
+				returning.pop()
+				self.pushOver(p)
+			end 'returns'
+			sweepSteps = table.successor(sweepSteps)
+			let best = self.bestOver()
+			var stop = table.itemAt(pieceHi, at: best)
+			if stop <= k 'past'
+				over.pop()
+				continue 'places'
+			end 'past'
+			let m = table.itemAt(pieceMember, at: best)
+			let fixed = table.itemAt(pieceFixed, at: best)
+			var number = fixed
+			if fixed == noValue and m != noValue 'register'
+				let bracket = bracketStops.firstAtLeast(m, value: table.successor(k))
+				if bracket < bracketStops.rowEnd(m) 'bracket'
+					let from = table.itemAt(bracketFrom, at: bracketsByValue.entryAt(bracket))
+					if from <= k 'out'
+						over.pop()
+						returning.push(bracketStops.entryAt(bracket), minor: best)
+						continue 'places'
+					end 'out'
+					stop = min(stop, from)
+				end 'bracket'
+				var changes as Count
+				number = self.registerOf(c, m: m, k: k, changes: changes)
+				stop = min(stop, changes)
+			end 'register'
+			stop = min(stop, self.nextComing(next))
+			let binding = table.itemAt(pieceBinding, at: best)
+			let def = table.itemAt(pieceValue, at: best)
+			// The pieces are in the numbering of the function before colouring, and the records in the coloured one's: an
+			// instruction that disappeared is where the next one is, and a block's end its end.
+			let lo = newIndex(c, k: k)
+			let hi = fn.blockAt(b).endAt if stop == c.origBlockAt(b).endAt else newIndex(c, k: stop)
+			if number == noValue 'slot'
+				self.record(binding, word: word, kind: mxdbg.MxdbgLocKind.stackSlot, value: table.itemAt(pieceDisp, at: best), block: b, lo: lo, hi: hi, def: def)
+			end 'slot' else 'held'
+				self.recordRegister(fn, c: c, binding: binding, word: word, number: number, block: b, lo: lo, hi: hi, def: def)
+			end 'held'
+			k = stop
+		end 'places'
+	end 'sweepBlock'
 
-	function addBracketPoints(mutates self, m Count, b Count)
-		for e in bracketsByValue.rowStart(m) upto bracketsByValue.rowEnd(m) 'brackets'
-			let i = bracketsByValue.entryAt(e)
-			if (try bracketBlock.get(i) otherwise panic("bracketBlock: index out of range")) == b 'here'
-				insertSorted(points, value: try bracketFrom.get(i) otherwise panic("bracketFrom: index out of range"))
-				insertSorted(points, value: try bracketTo.get(i) otherwise panic("bracketTo: index out of range"))
-			end 'here'
-		end 'brackets'
-	end 'addBracketPoints'
-
-	// bestPiece is the piece of block b that holds the binding at instruction k, or noValue: of the pieces over k, that of
-	// the value defined last, a register over a slot; a register piece of a value a bracket has out of its register holds
-	// nothing there.
-	function bestPiece(c Colourer, b Count, k Count) returns Count
-		var best = noValue
-		var p = try blockHead.get(b) otherwise panic("blockHead: index out of range")
+	// listStarts lists the pieces of block b by where they start: startAt is where one does, startingPiece which it is.
+	function listStarts(mutates self, b Count)
+		startKeys.clear()
+		var p = table.itemAt(blockHead, at: b)
 		while p != noValue 'pieces'
-			let at = p
-			p = try pieceNext.get(at) otherwise panic("pieceNext: index out of range")
-			if k < (try pieceLo.get(at) otherwise panic("pieceLo: index out of range")) or k >= (try pieceHi.get(at) otherwise panic("pieceHi: index out of range")) then continue 'pieces'
-			let m = try pieceMember.get(at) otherwise panic("pieceMember: index out of range")
-			if m != noValue and self.inBracket(m, b: b, k: k) then continue 'pieces'
-			if best == noValue or (try pieceKey.get(at) otherwise panic("pieceKey: index out of range")) > (try pieceKey.get(best) otherwise panic("pieceKey: index out of range")) or ((try pieceKey.get(at) otherwise panic("pieceKey: index out of range")) == (try pieceKey.get(best) otherwise panic("pieceKey: index out of range")) and self.inRegister(at) and not self.inRegister(best)) 'better'
-				best = at
-			end 'better'
+			startKeys.push(try table.itemAt(pieceLo, at: p) * pieceLo.count() + p otherwise panic("backend: a piece's key past a count"))
+			p = table.itemAt(pieceNext, at: p)
 		end 'pieces'
-		return best
-	end 'bestPiece'
+		sortCounts(startKeys, scratch: scratch, from: 0, to: startKeys.count())
+	end 'listStarts'
 
-	function inRegister(p Count) returns bool
-		return (try pieceMember.get(p) otherwise panic("pieceMember: index out of range")) != noValue or (try pieceFixed.get(p) otherwise panic("pieceFixed: index out of range")) != noValue
-	end 'inRegister'
+	function startAt(i Count) returns Count
+		return try table.itemAt(startKeys, at: i) / pieceLo.count() otherwise panic("backend: a piece's key without pieces")
+	end 'startAt'
 
-	function inBracket(m Count, b Count, k Count) returns bool
-		for e in bracketsByValue.rowStart(m) upto bracketsByValue.rowEnd(m) 'brackets'
-			let i = bracketsByValue.entryAt(e)
-			if (try bracketBlock.get(i) otherwise panic("bracketBlock: index out of range")) == b and (try bracketFrom.get(i) otherwise panic("bracketFrom: index out of range")) <= k and k < (try bracketTo.get(i) otherwise panic("bracketTo: index out of range")) 'inside'
-				return true
+	function startingPiece(i Count) returns Count
+		return try table.itemAt(startKeys, at: i) - self.startAt(i) * pieceLo.count() otherwise panic("backend: a piece past its key")
+	end 'startingPiece'
+
+	// nextComing is the first place from which a piece that is not over yet will be, those of startKeys from next on and those
+	// that return to their register, or noValue.
+	function nextComing(next Count) returns Count
+		let start = self.startAt(next) if next < startKeys.count() else noValue
+		return start if returning.isEmpty() else min(start, returning.leastMajor())
+	end 'nextComing'
+
+	// pushOver puts piece p among those over, behind each that holds the word before it does; bestOver is the first of them.
+	function pushOver(mutates self, p Count)
+		let n = pieceLo.count()
+		let held = table.itemAt(pieceMember, at: p) != noValue or table.itemAt(pieceFixed, at: p) != noValue
+		let later = try n - table.successor(p) otherwise panic("backend: a piece past the pieces")
+		over.push(lastKey - table.itemAt(pieceKey, at: p), minor: later if held else addCounts(n, b: later))
+	end 'pushOver'
+
+	function bestOver() returns Count
+		let n = pieceLo.count()
+		let later = over.leastMinor()
+		return table.predecessor(try n - (later if later < n else later - n) otherwise panic("backend: a piece past the pieces"))
+	end 'bestOver'
+
+	// registerOf is the register that holds the value m at instruction k, a window's or its own, and in changes the first
+	// place past k where another may, or noValue.
+	function registerOf(c Colourer, m Count, k Count, sets changes Count) returns Count
+		changes = noValue
+		let e = windowStops.firstAtLeast(m, value: table.successor(k))
+		if e < windowStops.rowEnd(m) 'window'
+			let w = windowsByValue.entryAt(e)
+			let from = table.itemAt(c.winFrom, at: w)
+			if from <= k 'inside'
+				changes = windowStops.entryAt(e)
+				return table.itemAt(c.winReg, at: w)
 			end 'inside'
-		end 'brackets'
-		return false
-	end 'inBracket'
+			changes = from
+		end 'window'
+		return c.regAt(m)
+	end 'registerOf'
 
 	// record adds a record of the value def of binding, or extends the last one where it is the same and goes on from there.
 	function record(mutates self, binding Count, word Count, kind mxdbg.MxdbgLocKind, value FullRangeInt, block Count, lo Count, hi Count, def Count)
@@ -2983,19 +3130,3 @@ function firstAtLeast(list project.CountList, from Count, to Count, value Count)
 	end 'search'
 	return lo
 end 'firstAtLeast'
-
-// insertSorted puts value in the ascending list, once.
-function insertSorted(mutates list project.CountList, value Count)
-	var at = list.count()
-	while at > 0 and (try list.get(table.predecessor(at)) otherwise panic("list: index out of range")) >= value 'back'
-		at = at - 1
-	end 'back'
-	if at < list.count() and list.get(at) == value then return
-	list.push(value)
-	var i = list.count() - 1
-	while i > at 'shift'
-		try list.set(i, value: try list.get(i - 1) otherwise panic("list: index out of range")) otherwise panic("list: index out of range")
-		i = i - 1
-	end 'shift'
-	try list.set(at, value: value) otherwise panic("list: index out of range")
-end 'insertSorted'

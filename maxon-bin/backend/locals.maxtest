@@ -214,6 +214,13 @@ type HeldCase
 		b.f.debug.push(ir.DebugEntry.scopesEnd(0 as Count, block: block, offset: offset))
 	end 'endScopesAt'
 
+	// holdThenEndScopes gives binding the value of r at offset of the first block, and then in the list ends the scopes from
+	// 0 at the offset endOffset of the block endBlock.
+	export function holdThenEndScopes(mutates self, binding Count, r ir.Reg, offset Count, endBlock Count, endOffset Count)
+		ir.holdIn(b.f, binding: binding, r: r, block: 0, offset: offset)
+		b.f.debug.push(ir.DebugEntry.scopesEnd(0 as Count, block: endBlock, offset: endOffset))
+	end 'holdThenEndScopes'
+
 	// givenConstant gives first the constant value, made after the parameter's load.
 	export function givenConstant(mutates self, value ir.Word)
 		let made = b.constant(value)
@@ -373,8 +380,7 @@ test 'a constant of the back edge is not shown at a loop header that is entered 
 	var x as Count
 	var c = HeldCase.startScoped("reentered", local: "x", scoped: x)
 	// The blocks: the entry, the block that ends x's scope and enters the loop, the header, the body and the exit.
-	ir.holdIn(c.b.f, binding: x, r: c.v, block: 0, offset: 1)
-	c.b.f.debug.push(ir.DebugEntry.scopesEnd(0 as Count, block: 1, offset: 0))
+	c.holdThenEndScopes(x, r: c.v, offset: 1, endBlock: 1, endOffset: 0)
 	c.openLoop()
 	let seven = c.b.constant(7 as ir.Word)
 	ir.holdIn(c.b.f, binding: x, r: seven, block: 3, offset: 1)
@@ -875,3 +881,40 @@ test 'a scope end that a jump makes is taken after the jump s code'
 	let lateStop = spanOf(sel, name: "late", kind: mxdbg.MxdbgLocKind.register, absent: "late, whose scope the jump ends, is not shown at the jump").stop
 	if lateStop != jump.stop then panic("late is shown up to {lateStop}, not to the end of the jump's code at {jump.stop}")
 end 'a scope end that a jump makes is taken after the jump s code'
+
+// givenTimes is how many values the tests of a straight-line function give one binding, one after another. Twice as many
+// take about twice the steps, and would take about four times as many if the sweep read every piece of the block at each.
+let givenTimes = 200 as SharedNames
+
+// straightHarvest is the harvest of a function of one block that gives x a value n times, and each value to a local of a
+// scope of its own that ends before the next.
+function straightHarvest(n SharedNames) returns Selector
+	var c = HeldCase.start("straight", first: "x")
+	var held = c.v
+	for i in 0 upto n as Count 'values'
+		held = c.b.cmp(ir.CmpOp.cmpLe, left: held, right: c.v, unsigned: false)
+		let after = c.b.f.instrs.count()
+		ir.holdIn(c.b.f, binding: c.first, r: held, block: 0, offset: after)
+		let own = scopedLocal(c.b.f, name: "s{i}")
+		c.holdThenEndScopes(own, r: held, offset: after, endBlock: 0, endOffset: after)
+	end 'values'
+	spannedReturn(c.b, r: held, span: c.span)
+	return harvested(c.p, f: c.b.f, symbol: "straight")
+end 'straightHarvest'
+
+// expectLinear holds large, the steps of what over twice as much as small's, to about twice small.
+function expectLinear(what String, small Count, large Count)
+	if small == 0 then panic("{what} took no steps")
+	if large > try small * 5 / 2 otherwise panic("steps past a count") then panic("{what} took {large} steps against {small} over half as much")
+end 'expectLinear'
+
+test 'a block is swept once for a name given many values'
+	let small = straightHarvest(givenTimes).harvest.sweepSteps
+	let large = straightHarvest(givenTimes * 2).harvest.sweepSteps
+	if small < givenTimes as Count then panic("{givenTimes} values of one name took {small} steps")
+	expectLinear("the sweep", small: small, large: large)
+end 'a block is swept once for a name given many values'
+
+test 'a binding is walked past no end of a scope but the one that ends it'
+	expectLinear("the walk of events", small: straightHarvest(givenTimes).harvest.walkSteps, large: straightHarvest(givenTimes * 2).harvest.walkSteps)
+end 'a binding is walked past no end of a scope but the one that ends it'
