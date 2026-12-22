@@ -450,9 +450,14 @@ type Colourer
 		for k in first upto fn.blockAt(b).endAt 'instrs'
 			self.step(fn, lv: lv, b: b, k: k)
 		end 'instrs'
+		// A block whose last instruction branches nowhere (a trap, a return) delivers nothing at its end: a value live there
+		// only for an edge taken before it, at which it was home, ends the block in its window.
+		let last = fn.instrAt(table.predecessor(fn.blockAt(b).endAt)).ref
 		for i in 0 upto flagged.count() 'closed'
-			if (try openWin.get(flagged.get(i)) otherwise panic("openWin: index out of range")) != noDef and self.isPlaced(flagged.get(i)) 'open'
-				panic("backend: virtual register {vregAt(flagged.get(i))} leaves block {b} out of its register")
+			let v = try flagged.get(i) otherwise panic("flagged: index out of range")
+			if (try openWin.get(v) otherwise panic("openWin: index out of range")) != noDef and self.isPlaced(v) 'open'
+				if last == MRef.edge or last == MRef.table then panic("backend: virtual register {vregAt(v)} leaves block {b} out of its register")
+				self.closeWindow(v, stop: fn.blockAt(b).endAt)
 			end 'open'
 		end 'closed'
 	end 'sweepBlock'

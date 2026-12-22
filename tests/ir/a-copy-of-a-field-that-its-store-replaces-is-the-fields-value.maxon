@@ -1,0 +1,90 @@
+// A copy of a field that the field's store drops right after is the value the field holds (copy elision): no copy and no
+// drop of the field, which keeps the value until the store. Between the two the field may be read, again or by its own
+// load, with the box that holds it deep-copied, and on the way to the end of the program that a check fails to; a copy
+// that walks no box of the program may make what the store takes.
+// expect-ir: Holder.renamed has no copy
+// expect-ir: Holder.renamed has no dropat
+// expect-ir: Holder.renamed has no moveat
+// expect-ir: Holder.cloned has no dropat
+// expect-ir: Holder.reseeded has no dropat
+// expect-ir: Holder.measured has no copy
+// expect-ir: Holder.measured has no dropat
+// expect-ir: Holder.recounted has no copy
+// expect-ir: Holder.recounted has 1 dropat
+// expect-ir: Holder.whole has no dropat
+// expect-ir: Holder.divided has no copy
+// expect-ir: Holder.divided has no dropat
+
+typealias Words = Array with Count
+
+let seed = Words from [1, 2, 3]
+
+type Holder
+	var name as String
+	var note as String
+	var words as Words
+	var last as Count
+
+	static function create() returns Holder
+		return Self{name: "a name too long for the words of a String", note: "", words: Words.create(0), last: 0}
+	end 'create'
+
+	function renamed(mutates self, consumes to String) returns String
+		let old = self.name.clone()
+		self.name = to
+		return old
+	end 'renamed'
+
+	function cloned(mutates self, to String) returns String
+		let old = self.name.clone()
+		self.name = to.clone()
+		return old
+	end 'cloned'
+
+	function reseeded(mutates self) returns Words
+		let old = self.words.clone()
+		self.words = seed.clone()
+		return old
+	end 'reseeded'
+
+	function measured(mutates self, consumes to String) returns String
+		let old = self.name.clone()
+		self.last = self.name.count()
+		self.name = to
+		return old
+	end 'measured'
+
+	function recounted(mutates self, consumes text String, consumes to String) returns String
+		let old = self.name.clone()
+		self.note = text
+		self.last = self.name.count()
+		self.name = to
+		return old
+	end 'recounted'
+
+	function whole(mutates self, consumes to String) returns String
+		let old = self.name.clone()
+		let copy = self.clone()
+		self.name = to
+		return "{old} {copy.name}"
+	end 'whole'
+
+	function divided(mutates self, n Count, consumes to String) returns String
+		let old = self.name.clone()
+		self.last = try 100 mod n otherwise panic("{old} is {self.name}, {self.last}")
+		self.name = to
+		return old
+	end 'divided'
+end 'Holder'
+
+function main() returns ExitCode
+	var h = Holder.create()
+	print("{h.renamed("a second name, too long for the words")}\n")
+	print("{h.cloned("a third name, too long for the words")}\n")
+	print("{h.reseeded().count()} {h.reseeded().count()}\n")
+	print("{h.measured("a fourth name, too long for the words")}\n")
+	print("{h.recounted("a note", to: "a fifth name, too long for the words")}\n")
+	print("{h.whole("a sixth name, too long for the words")}\n")
+	print("{h.divided(7, to: "a seventh name, too long for the words")} {h.last} {h.note} {h.name}\n")
+	return 0
+end 'main'

@@ -1,0 +1,148 @@
+// Until the field's store, a copy of the field that stands for its value is the same value as the field, so the copy is
+// kept, with the field's drop, where something between the two would part them: the copy dropped (held) or given away
+// (rotated), the field's value changed (grown), or a check that fails to a path on which the function returns (returned,
+// refused), on which another check may still leave it (again), or on which the copy is dropped (dropped), the field
+// stored (restored) or the copy appended to (appended).
+// expect-ir: Holder.held has 1 copy
+// expect-ir: Holder.held has 1 dropat
+// expect-ir: Holder.rotated has 2 copy
+// expect-ir: Holder.rotated has 2 dropat
+// expect-ir: Holder.grown has 1 copy
+// expect-ir: Holder.grown has 1 dropat
+// expect-ir: Holder.returned has 1 copy
+// expect-ir: Holder.returned has 1 dropat
+// expect-ir: Holder.refused has 1 copy
+// expect-ir: Holder.refused has 1 dropat
+// expect-ir: Holder.again has 1 copy
+// expect-ir: Holder.again has 1 dropat
+// expect-ir: Holder.dropped has 1 copy
+// expect-ir: Holder.dropped has 1 dropat
+// expect-ir: Holder.restored has 1 copy
+// expect-ir: Holder.restored has 2 dropat
+// expect-ir: Holder.appended has 1 copy
+// expect-ir: Holder.appended has 1 dropat
+
+typealias Small = int(0 to 100)
+
+typealias Names = Array with String
+
+enum Refused implements Error
+	tooLarge
+
+	function message() returns String
+		return "too large"
+	end 'message'
+end 'Refused'
+
+type Holder
+	var name as String
+	var other as String
+	var last as Count
+	var small as Small
+	var names as Names
+
+	static function create() returns Holder
+		return Self{name: "a name too long for the words of a String", other: "", last: 0, small: 60, names: Names.create(0)}
+	end 'create'
+
+	function held(mutates self, consumes to Names) returns Count
+		let first = try self.names.get(0) otherwise panic("a name")
+		if true 'copied'
+			let old = self.names.clone()
+			self.last = old.count()
+		end 'copied'
+		let size = first.byteLength()
+		self.names = to
+		return size as Count
+	end 'held'
+
+	function rotated(mutates self, consumes to String) returns String
+		let old = self.name.clone()
+		self.other = old
+		self.name = to
+		return self.other.clone()
+	end 'rotated'
+
+	function grow(mutates self, depth Count)
+		if depth > 0 then self.grow(depth - 1)
+		self.names.push("a name pushed by a call, too long for the words")
+	end 'grow'
+
+	function grown(mutates self, consumes to Names) returns Count
+		let old = self.names.clone()
+		self.grow(1)
+		self.names = to
+		return old.count()
+	end 'grown'
+
+	function returned(mutates self, n Count, consumes to String) returns String
+		let old = self.name.clone()
+		self.last = try 100 mod n otherwise return old
+		self.name = to
+		return old
+	end 'returned'
+
+	function refused(mutates self, n Small, consumes to String) returns String throws Refused
+		let old = self.name.clone()
+		self.small = try (self.small + n) as Small otherwise throw Refused.tooLarge
+		self.name = to
+		return old
+	end 'refused'
+
+	function again(mutates self, n Count, consumes to String) returns String
+		let old = self.name.clone()
+		self.last = try 100 mod n otherwise 'none'
+			let left = try 100 mod self.last otherwise return old
+			panic("a divisor of 0, after {left}")
+		end 'none'
+		self.name = to
+		return old
+	end 'again'
+
+	function dropped(mutates self, n Count, consumes to String) returns String
+		let old = self.name.clone()
+		self.last = try 100 mod n otherwise 'none'
+			if true 'gone'
+				let moved = old
+				print("{moved}\n")
+			end 'gone'
+			panic("the name is {self.name}")
+		end 'none'
+		self.name = to
+		return old
+	end 'dropped'
+
+	function restored(mutates self, n Count, consumes to String) returns String
+		let old = self.name.clone()
+		self.last = try 100 mod n otherwise 'none'
+			self.name = "a name stored on the way out, too long too"
+			panic("the name was {old}")
+		end 'none'
+		self.name = to
+		return old
+	end 'restored'
+
+	function appended(mutates self, n Count, consumes to String) returns String
+		var old = self.name.clone()
+		self.last = try 100 mod n otherwise 'none'
+			old = "{old}, and then a long tail that grows its buffer"
+			panic("{old}; the field holds {self.name}")
+		end 'none'
+		self.name = to
+		return old
+	end 'appended'
+end 'Holder'
+
+function main() returns ExitCode
+	var h = Holder.create()
+	var names = Names.create(0)
+	names.push("a name, too long for the words of a String")
+	h.names = names
+	print("{h.held(Names.create(0))} {h.rotated("a second name, too long for the words")}\n")
+	print("{h.grown(Names.create(0))} {h.returned(3, to: "a third name, too long for the words")}\n")
+	let kept = try h.refused(60, to: "a fourth name, too long for the words") otherwise "refused"
+	print("{kept} {h.again(3, to: "a fifth name, too long for the words")}\n")
+	print("{h.dropped(3, to: "a sixth name, too long for the words")} {h.restored(3, to: "a seventh name, too long")}\n")
+	print("{h.appended(3, to: "an eighth name, too long for the words")}\n")
+	return 0
+end 'main'

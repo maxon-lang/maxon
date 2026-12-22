@@ -1,0 +1,73 @@
+// `let old = field.clone()` before the field's store is the value the field held: the call allocates nothing for the old
+// value, only what the new one needs, and the old value is read after the field holds the new one.
+// native-only: heapCounts
+typealias Words = Array with Count
+
+let seed = Words from [1, 2, 3]
+
+type Holder
+	var name as String
+	var words as Words
+	var last as Count
+
+	static function create() returns Holder
+		return Self{name: "a first name, too long for the words {0}", words: Words.create(2), last: 0}
+	end 'create'
+
+	function renamed(mutates self, consumes to String) returns String
+		let old = self.name.clone()
+		self.name = to
+		return old
+	end 'renamed'
+
+	function divided(mutates self, n Count, consumes to String) returns String
+		let old = self.name.clone()
+		self.last = try 100 mod n otherwise panic("a divisor of 0")
+		self.name = to
+		return old
+	end 'divided'
+
+	function cloned(mutates self, to String) returns String
+		let old = self.name.clone()
+		self.name = to.clone()
+		return old
+	end 'cloned'
+
+	function reseeded(mutates self) returns Words
+		let old = self.words.clone()
+		self.words = seed.clone()
+		return old
+	end 'reseeded'
+end 'Holder'
+
+// allocationsSince is how many boxes the thread has allocated since it had allocated before.
+function allocationsSince(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("out of range")
+end 'allocationsSince'
+
+function main() returns ExitCode
+	var h = Holder.create()
+	let second = "a second name, too long for the words {1}"
+	let third = "a third name, too long for the words {2}"
+	let fourth = "a fourth name, too long for the words {3}"
+	var before = HeapStats.threadAllocations()
+	let first = h.renamed(second)
+	print("renamed: {allocationsSince(before)} {first}\n")
+	before = HeapStats.threadAllocations()
+	let next = h.divided(7, to: third)
+	print("divided: {allocationsSince(before)} {next} {h.last}\n")
+	before = HeapStats.threadAllocations()
+	let latest = h.cloned(fourth)
+	print("cloned: {allocationsSince(before)} {latest}\n")
+	before = HeapStats.threadAllocations()
+	let words = h.reseeded()
+	print("reseeded: {allocationsSince(before)} {words.count()} {h.reseeded().count()}\n")
+	print("{h.name}\n")
+	return 0
+end 'main'
+
+//> renamed: 0 a first name, too long for the words 0
+//> divided: 0 a second name, too long for the words 1 2
+//> cloned: 1 a third name, too long for the words 2
+//> reseeded: 1 2 3
+//> a fourth name, too long for the words 3

@@ -18,7 +18,9 @@
 // A copy of a field becomes the field's value where, later in the same block, the field is dropped and stored again, and
 // from the read of the field on nothing reads the field's value but to lend it and nothing changes memory but the stores
 // and drops of other fields of the same box, which own other values. The value then has one owner, the copy, and the
-// store fills the field.
+// store fills the field. Until that store the field and the copy name one value, so the copy stays a copy where it is
+// dropped or given away before the drop, or where a check after it fails to a path that could leave the function or change
+// the value (endsUnchanged).
 
 // maxLentWindow is the most instructions a lent copy's paths to its drops may hold, so the pass stays linear.
 let maxLentWindow = 256 as Count
@@ -469,13 +471,15 @@ export type Copies
 
 	// moved is whether the copy k, of what a field holds, is followed in its block by the drop and the store of that field,
 	// with nothing from the read of the field on that reads its value but to lend it or changes memory but other fields of
-	// the same box; where it is, the drop is removed.
+	// the same box, the copy is only lent up to the drop, and each check after it fails only to an end of the program that
+	// changes nothing the copy names; where it is, the drop is removed.
 	function moved(mutates self, f ir.IrFunction, k Count) returns bool
 		let x = ir.regIndex(ir.copySrc(f.instrAt(k)))
 		let link = table.itemAt(defAt, at: x)
 		if link == 0 then return false
 		let d = link - 1
 		let b = try blockOf.get(k) otherwise panic("blockOf: index out of range")
+		let c = ir.regIndex(f.instrAt(k).dst)
 		if f.instrAt(d).op != ir.Opcode.opLoadField or (try blockOf.get(d) otherwise panic("blockOf: index out of range")) != b then return false
 		let base = ir.loadFieldObj(f.instrAt(d))
 		let field = table.successor(ir.loadFieldOffset(f.instrAt(d)))
@@ -491,6 +495,11 @@ export type Copies
 				if at == noField or at == field then return false
 				continue 'instrs'
 			end 'dropAt'
+			if j > k 'shared'
+				if not self.lendsAll(f, x: f.instrAt(j), r: c) then return false
+				let fail = ir.failTarget(f.instrAt(j))
+				if fail != ir.noBlock and not self.endsUnchanged(f, t: ir.blockIndex(fail), c: c) then return false
+			end 'shared'
 			if f.instrAt(j).op == ir.Opcode.opStoreField and ir.storeFieldObj(f.instrAt(j)) == base 'store'
 				if table.successor(ir.storeFieldOffset(f.instrAt(j))) == field then return false
 				continue 'instrs'
@@ -500,6 +509,30 @@ export type Copies
 		end 'instrs'
 		return false
 	end 'moved'
+
+	// endsUnchanged is whether the path from block t ends the program having changed nothing that c names, which is the
+	// field's value too until the store: a chain of jumps to a trap, on which no check fails elsewhere, no instruction takes
+	// or writes c or changes memory, and each runtime entry only reads, or builds or writes out the trap's message.
+	function endsUnchanged(mutates self, f ir.IrFunction, t Count, c Count) returns bool
+		var b = t
+		for _ in 0 upto f.blocks.count() 'path'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				if editor.isRemoved(k) then continue 'instrs'
+				let x = f.instrAt(k)
+				if ir.failTarget(x) != ir.noBlock then return false
+				if x.op == ir.Opcode.opCallRuntime 'entry'
+					if not readsOrSays(ir.callRuntimeSymbol(x)) then return false
+				end 'entry' else if motionOf(x) == Motion.clobber or not self.lendsAll(f, x: x, r: c) 'other'
+					return false
+				end 'other'
+			end 'instrs'
+			let kind = f.blockAt(b).term.kind
+			if kind == ir.TermKind.termTrap then return true
+			if kind != ir.TermKind.termJump then return false
+			b = ir.blockIndex(ir.jumpTarget(f.blockAt(b).term))
+		end 'path'
+		return false
+	end 'endsUnchanged'
 
 	// fieldOf is the offset plus 1 of the field of base whose address addr is, or noField when addr is not one.
 	function fieldOf(f ir.IrFunction, addr ir.Reg, base ir.Reg) returns Count
@@ -531,6 +564,12 @@ end 'Copies'
 function lendsTo(use ir.OperandUse) returns bool
 	return use == ir.OperandUse.reads or use == ir.OperandUse.projects
 end 'lendsTo'
+
+// readsOrSays is whether a call of the runtime entry symbol only reads, or builds or writes out the text of a message:
+// none changes, frees or keeps a value it is given.
+function readsOrSays(symbol ir.Rt) returns bool
+	return ir.onlyReads(symbol) or symbol == ir.Rt.rtStrJoinPut or symbol == ir.Rt.rtStrJoinDigits or symbol == ir.Rt.rtWrite or symbol == ir.Rt.rtPanic or symbol == ir.Rt.rtPanicAt or symbol == ir.Rt.rtPanicEmptySlot
+end 'readsOrSays'
 
 // holdsOp is whether an instruction of f is an op.
 function holdsOp(f ir.IrFunction, op ir.Opcode) returns bool

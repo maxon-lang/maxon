@@ -1,0 +1,103 @@
+// Between `let old = field.clone()` and the field's store, the field may be read, copied with its box, changed by a call,
+// given `old` and then another value, or left unstored by a function that returns `old`: `old` reads as the field did, and
+// each value is freed once.
+typealias Names = Array with String
+
+type Holder
+	var name as String
+	var other as String
+	var last as Count
+	var names as Names
+
+	static function create() returns Holder
+		return Self{name: "the first name, too long for its words {0}", other: "", last: 0, names: Names.create(0)}
+	end 'create'
+
+	function held(mutates self, consumes to Names) returns Count
+		let first = try self.names.get(0) otherwise panic("a name")
+		if true 'copied'
+			let old = self.names.clone()
+			self.last = old.count()
+		end 'copied'
+		let size = first.byteLength()
+		self.names = to
+		return size as Count
+	end 'held'
+
+	function rotated(mutates self, consumes next String, consumes to String) returns String
+		let old = self.name.clone()
+		self.other = old
+		self.other = next
+		let copy = self.clone()
+		self.name = to
+		return copy.name.clone()
+	end 'rotated'
+
+	function grow(mutates self, depth Count)
+		if depth > 0 then self.grow(depth - 1)
+		self.names.push("a name pushed by a call, too long {1}")
+	end 'grow'
+
+	function grown(mutates self, consumes to Names) returns Count
+		let old = self.names.clone()
+		self.grow(1)
+		self.names = to
+		return old.count()
+	end 'grown'
+
+	function returned(mutates self, n Count, consumes to String) returns String
+		let old = self.name.clone()
+		self.last = try 100 mod n otherwise return old
+		self.name = to
+		return old
+	end 'returned'
+
+	function again(mutates self, n Count, consumes to String) returns String
+		let old = self.name.clone()
+		self.last = try 100 mod n otherwise 'none'
+			let left = try 100 mod self.last otherwise return old
+			panic("a divisor of 0, after {left}")
+		end 'none'
+		self.name = to
+		return old
+	end 'again'
+
+	function measured(mutates self, consumes to String) returns String
+		let old = self.name.clone()
+		self.last = self.name.count()
+		self.name = to
+		return old
+	end 'measured'
+
+	function whole(mutates self, consumes to String) returns String
+		let old = self.name.clone()
+		let copy = self.clone()
+		self.name = to
+		return "{old} | {copy.name}"
+	end 'whole'
+end 'Holder'
+
+function main() returns ExitCode
+	var h = Holder.create()
+	print("{h.again(0, to: "a name never stored, too long {6}")}\n")
+	var names = Names.create(0)
+	names.push("a name in the list, too long for its words {2}")
+	h.names = names
+	print("{h.held(Names.create(0))}\n")
+	print("{h.rotated("a name in passing, too long {3}", to: "the second name, too long {4}")}\n")
+	print("{h.grown(Names.create(0))}\n")
+	print("{h.returned(0, to: "a name never stored, too long {5}")}\n")
+	print("{h.measured("the third name, too long for its words {7}")} {h.last}\n")
+	print("{h.whole("the fourth name, too long for its words {8}")}\n")
+	print("{h.name}\n")
+	return 0
+end 'main'
+
+//> the first name, too long for its words 0
+//> 44
+//> the first name, too long for its words 0
+//> 0
+//> the second name, too long 4
+//> the second name, too long 4 27
+//> the third name, too long for its words 7 | the third name, too long for its words 7
+//> the fourth name, too long for its words 8
