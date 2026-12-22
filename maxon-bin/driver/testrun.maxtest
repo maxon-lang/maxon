@@ -92,8 +92,8 @@ end 'a path of the compiler or the runtime of the checkout is rooted at its tier
 
 test 'a process that leaked carries the line in which it said how many boxes into the output of every verdict that names its leak'
 	let leakLine = "leaked allocations: 3"
-	let launch = Launch.exited(backend.leakExitCode, stderr: "{leakLine}\n", exitLeft: ast.StringList.create(0))
-	let fault = match consumes launch.leakFault() 'leak'
+	let launch = endedLaunch("{leakLine}\n{endRecordOf(launchToken)}", status: TerminationStatus.exited(backend.leakExitCode as ExitInt))
+	let fault = match consumes launch.leakFault(walkStream(launch)) 'leak'
 		some(found) gives found
 		none panic("testrun: a process that exited with the leak code did not leak")
 	end 'leak'
@@ -102,17 +102,96 @@ test 'a process that leaked carries the line in which it said how many boxes int
 	if alone.outcome != UnitOutcome.leaked or alone.output != leakLine then panic("testrun: the test that leaked alone reports {alone.output}")
 	let together = togetherReport(fault, tests: "tests in that process: a ledger")
 	if not together.contains(leakLine) then panic("testrun: the tests that leaked together report {together}")
-	let clean = Launch.exited(everySelectedTestPassedExit as Count, stderr: "", exitLeft: ast.StringList.create(0))
-	if clean.leakFault().isSome() then panic("testrun: a process that passed leaked")
+	let clean = endedLaunch(endRecordOf(launchToken), status: TerminationStatus.exited(0))
+	if clean.leakFault(walkStream(clean)).isSome() then panic("testrun: a process that passed leaked")
 end 'a process that leaked carries the line in which it said how many boxes into the output of every verdict that names its leak'
+
+test 'a process came to its end only by the record of its own launch, whatever its exit code, and by no signal'
+	table.assertEqStr(ir.testTokenArgument, expected: "--{descendantTokenOption}=", label: "the argument of the token, which the runtime reads and the dispatcher reads by its name")
+	let another = "7-20"
+	expectDeath(endRecordOf(launchToken), status: TerminationStatus.exited(0), dies: false)
+	expectDeath(endRecordOf(launchToken), status: TerminationStatus.exited(2), dies: false)
+	expectDeath("a line with no break{endRecordOf(launchToken)}", status: TerminationStatus.exited(0), dies: false)
+	expectDeath("", status: TerminationStatus.exited(0), dies: true)
+	expectDeath(endRecordOf(another), status: TerminationStatus.exited(0), dies: true)
+	expectDeath(endRecordOf(launchToken), status: TerminationStatus.signalled(9), dies: true)
+	for unread in [Launch.make(LaunchEnd.outlived, stderr: "", token: launchToken.clone(), exitLeft: ast.StringList.create(0)), Launch.unstarted("no such file")] 'unread'
+		if unread.deathReport(walkStream(unread)).isSome() then panic("testrun: a launch that has no end of its own died")
+	end 'unread'
+end 'a process came to its end only by the record of its own launch, whatever its exit code, and by no signal'
+
+// A service's panic is written while the tests go on, so its first lines may be given to a test that passes and is not the last.
+test 'the text of a death is whole though the tests it was written beside took its first lines'
+	let panicked = "panic at late.maxon:4: late"
+	let trace = "green thread 0x10 running, id 2:"
+	let launch = endedLaunch("{testRecords(0, output: "{panicked}\n")}{testRecords(1, output: "{trace}\n")}  at 0x20\n", status: TerminationStatus.exited(2))
+	let report = launch.deathReport(walkStream(launch)).unwrap()
+	if not report.contains("{panicked}\n{trace}\n  at 0x20") then panic("testrun: the report of a death is {report}")
+end 'the text of a death is whole though the tests it was written beside took its first lines'
+
+test 'a death fails the last test that ended, and a test that failed keeps its own words'
+	let group = twoTests()
+	var results = UnitResults.create(0)
+	results.push(unitResultOf(group, index: 0, outcome: UnitOutcome.passed, nanos: 0, output: ""))
+	results.push(unitResultOf(group, index: 1, outcome: UnitOutcome.passed, nanos: 0, output: "said"))
+	let died = withDeathOf(results, index: 1, report: "died")
+	if died.get(0).isFailure() then panic("testrun: a death failed a test that was not the last")
+	if died.get(1).outcome != UnitOutcome.crashed or died.get(1).output != "said\ndied" then panic("testrun: the last test of a process that died is {outcomeLabel(died.get(1).outcome)}: {died.get(1).output}")
+	let failed = withDeath(unitResultOf(group, index: 0, outcome: UnitOutcome.failed, nanos: 0, output: "own words"), report: "died")
+	if failed.outcome != UnitOutcome.failed or failed.output != "own words\ndied" then panic("testrun: a failed test whose process died is {outcomeLabel(failed.outcome)}: {failed.output}")
+end 'a death fails the last test that ended, and a test that failed keeps its own words'
 
 test 'the end of what a test left running panics with the text of the error that kept it from finishing'
 	var group = TestGroup.make("/projects/tested/a.maxon", runner: "runA")
 	group.tests.push(DiscoveredTest.make("a ledger", line: 1, index: 7))
 	let source = fileDispatcherSource(group)
-	let expected = "\t\tlet left7 = try Process.endDescendants() otherwise (ended7) 'maxonTestEndFailed7'\n\t\t\tpanic(\"{endUnfinishedText}: \{ended7.text()\}\")\n\t\tend 'maxonTestEndFailed7'\n"
+	let expected = "\t\t\tlet left7 = try Process.endDescendants() otherwise (ended7) 'maxonTestEndFailed7'\n\t\t\t\tpanic(\"{endUnfinishedText}: \{ended7.text()\}\")\n\t\t\tend 'maxonTestEndFailed7'\n"
 	if not source.contains(expected) then panic("testrun: the harness's end of what the test left running is not\n{expected}in\n{source}")
 end 'the end of what a test left running panics with the text of the error that kept it from finishing'
+
+// A test that failed may hang as it ends what it started, so its error is on the pipe and its end is not.
+test 'the JSON report of a test that failed and then timed out names the error and its line'
+	let apart = ir.testProtocolSeparator
+	let stderr = "{ir.testProtocolWrapper}{protocolBeganTag}{apart}0{ir.testProtocolWrapper}\nsaid\n{ir.testProtocolWrapper}Boom{apart}bang{apart}a.maxtest{apart}4{ir.testProtocolWrapper}\n"
+	let launch = Launch.make(LaunchEnd.outlived, stderr: stderr, token: launchToken.clone(), exitLeft: ast.StringList.create(0))
+	var results = UnitResults.create(0)
+	results.push(timedOutResult("tests", group: twoTests(), index: 0, launch: launch))
+	var files = UnitResultFiles.create(0)
+	files.push(UnitResultFile.make("a.maxtest", results: results))
+	let document = runJson(files, root: "/projects/tested", flags: TestFlags.new(commandline.testCommandName), reason: "", compileMs: 0, runMs: 0, bailed: false, leftOut: 0, pins: HashPins.pinned("1", namedTier: "", hostTier: "aes"))
+	let expected = "\"state\":\"timedOut\",\"threw\":\{\"errorType\":\"Boom\",\"errorCase\":\"bang\",\"file\":\"a.maxtest\",\"line\":4\},\"failedAt\":\{\"file\":\"a.maxtest\",\"line\":4\},\"output\":\"said\\n{killedByDeadlineText}\""
+	if not document.contains(expected) then panic("testrun: the report of a test that failed and timed out is\n{document}\nand not of\n{expected}")
+end 'the JSON report of a test that failed and then timed out names the error and its line'
+
+// launchToken is the token of every launch that the tests make.
+let launchToken = "7-2"
+
+function endRecordOf(token String) returns String
+	return "{ir.testProtocolWrapper}{ir.testProtocolCompletedTag}{token}{ir.testProtocolWrapper}\n"
+end 'endRecordOf'
+
+// testRecords are what a test of the index that passes writes, output among it.
+function testRecords(index Count, output String) returns String
+	let apart = ir.testProtocolSeparator
+	let began = "{ir.testProtocolWrapper}{protocolBeganTag}{apart}{index}{ir.testProtocolWrapper}\n"
+	return "{began}{output}{ir.testProtocolWrapper}{protocolEndedTag}{apart}{index}{apart}{protocolPass}{apart}0{apart}0{ir.testProtocolWrapper}\n"
+end 'testRecords'
+
+function endedLaunch(stderr String, status TerminationStatus) returns Launch
+	return Launch.make(LaunchEnd.ran(status.clone()), stderr: stderr.clone(), token: launchToken.clone(), exitLeft: ast.StringList.create(0))
+end 'endedLaunch'
+
+function expectDeath(stderr String, status TerminationStatus, dies bool)
+	let launch = endedLaunch(stderr, status: status)
+	if launch.deathReport(walkStream(launch)).isSome() != dies then panic("testrun: a process that {target.endWords(status)} and wrote {stderr} died is {not dies}")
+end 'expectDeath'
+
+function twoTests() returns TestGroup
+	var group = TestGroup.make("/projects/tested/a.maxon", runner: "runA")
+	group.tests.push(DiscoveredTest.make("a ledger", line: 1, index: 0))
+	group.tests.push(DiscoveredTest.make("a journal", line: 5, index: 1))
+	return group
+end 'twoTests'
 
 function expectRootedAt(placed PathProject, root String)
 	if not placed.isRootedAt(root) then panic("testrun: a path of the tier at {root} is not rooted at it")

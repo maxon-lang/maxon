@@ -725,8 +725,73 @@ function exitProgram(code Count, ending ProgramEnd)
 	end 'completed'
 	coverageAtExit(coverageCompleted if completed else coverageAborted)
 	heapProfileAtExit(mxheapStatusCompleted if completed else mxheapStatusAborted)
+	if completed then testEndAtExit()
 	exitProcess(last)
 end 'exitProgram'
+
+// testEndAtStart and testEndAtExit are what the start calls before main runs, and the exit door last of all for an end that main's
+// return or Process.exit gave. They do nothing, and the build of an executable of tests settles them as testEndMake and
+// testEndWrite (ir.testEndSwaps).
+function testEndAtStart(scheduler Count)
+end 'testEndAtStart'
+
+function testEndAtExit()
+end 'testEndAtExit'
+
+// testEndWrite is the last act of an executable of tests that has a runner, once the shutdown is done: it writes the record of
+// its end (testEndMake), by which the runner tells such an
+// end from a panic's, a fault's and a signal's, whatever the exit code. The exit claim decides a panic that begins as main ends:
+// the one that takes it first is the process's end, and the other writes nothing. The record is one write, so that no other
+// thread's splits it. A program without the scheduler has none: every executable of tests but wasm32-wasi's, which no runner
+// starts, has one, since its dispatcher ends the descendants of each test.
+function testEndWrite()
+	let scheduler = schedulerOfThread()
+	if scheduler == noScheduler then return
+	let record = __Raw.loadWord(scheduler, offset: schedTestEndOffset)
+	if record != noBox then _ = writeSlot(standardError(), data: __Raw.wrappingAdd(record, right: wordBytes), length: __Raw.loadWord(record, offset: 0))
+end 'testEndWrite'
+
+// testEndMake makes the record of its end that an executable of tests writes last, before main runs, since the exit door
+// reaches no code that may panic: the link refuses a stack depth through that cycle (wipeStack's). The record carries the token
+// that the runner's argument gives this launch, which no process that a test starts is given, so that no other executable's
+// record is taken for this one's; one started with no token has no runner to tell and makes none. The runner gives no empty
+// argument, so the first ends them.
+function testEndMake(scheduler Count)
+	let optionLength = __Raw.stringLength(testTokenArgument)
+	var index = 1 as Count
+	while true 'arguments'
+		let argument = osCommandLineArg(index)
+		let length = collectionLength(argument)
+		let named = length > optionLength and bytesAreText(collectionData(argument), length: optionLength, text: testTokenArgument)
+		if named 'token'
+			let record = testEndRecord(__Raw.wrappingAdd(collectionData(argument), right: optionLength), length: __Raw.wrappingSub(length, right: optionLength))
+			__Raw.storeWord(scheduler, offset: schedTestEndOffset, value: record)
+		end 'token'
+		freeCollection(argument)
+		if named or length == 0 then return
+		index = __Raw.wrappingAdd(index, right: 1)
+	end 'arguments'
+end 'testEndMake'
+
+// testEndRecord is the kept record of the token of length bytes at an address: its count of bytes, then the bytes.
+function testEndRecord(token Count, length Count) returns Count
+	let framed = try __Raw.stringLength(testProtocolWrapper) * 2 + __Raw.stringLength(testProtocolCompletedTag) + __Raw.stringLength(lineEnd) otherwise panicArraySize()
+	let bytes = try framed + length otherwise panicArraySize()
+	let record = keep(try wordBytes + bytes otherwise panicArraySize())
+	__Raw.storeWord(record, offset: 0, value: bytes)
+	var to = textCopied(testProtocolWrapper, to: __Raw.wrappingAdd(record, right: wordBytes))
+	to = textCopied(testProtocolCompletedTag, to: to)
+	copyBytes(token, target: to, count: length)
+	to = textCopied(testProtocolWrapper, to: __Raw.wrappingAdd(to, right: length))
+	_ = textCopied(lineEnd, to: to)
+	return record
+end 'testEndRecord'
+
+// textCopied copies a String's bytes, of which there is one at least, to an address and gives the address past them.
+function textCopied(text String, to Count) returns Count
+	copyBytes(__Raw.stringBytes(text), target: to, count: __Raw.stringLength(text))
+	return __Raw.wrappingAdd(to, right: __Raw.stringLength(text))
+end 'textCopied'
 
 // stubExit is the entry stub's end of the program after main returned, or after a fault's panic line from a stub that gives the
 // runtime no registers of the fault, which ends through the fatal door from the handler's own frame.

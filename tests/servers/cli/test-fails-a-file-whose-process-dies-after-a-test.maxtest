@@ -1,0 +1,101 @@
+let DiedAfterCaseDirName = "cli-test-fails-a-file-whose-process-dies-after-a-test"
+
+let ChoseExitCaseDirName = "cli-test-passes-a-file-whose-process-exits-with-a-code-of-its-own"
+
+let PartialLineCaseDirName = "cli-test-reads-the-end-of-a-test-that-wrote-a-line-with-no-break"
+
+let EchoedEndCaseDirName = "cli-test-takes-no-other-executable-s-record-of-its-end"
+
+// LateSource is a service that ends the process once every other processor has been idle for a while, which none is while the
+// test that started it runs: so it does once main has returned, and the shutdown waits for it, since the test waited until its
+// message ran.
+let LateSource = "enum LateEnd\n\tpanics\n\tisKilled\n\texits\nend 'LateEnd'\n\nservice Late\n\tvar ends as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{ends: 0\}\n\tend 'create'\n\n\texport function endOnceTheTestsEnded(how LateEnd) returns Count throws ReplyStopped\n\t\tlet started = reply.later()\n\t\tstarted.answer(0)\n\t\tuntilTheTestsEnded()\n\t\tmatch how 'how'\n\t\t\tpanics then panic(\"the service panics after its test\")\n\t\t\tisKilled then killItself()\n\t\t\texits then Process.exit(7)\n\t\tend 'how'\n\t\treturn\n\tend 'endOnceTheTestsEnded'\nend 'Late'\n\nfunction untilTheTestsEnded()\n\tvar idleSince = Clock.nowNanos()\n\twhile Clock.elapsedNanos(idleSince) < 50000000 'busy'\n\t\tif (try Scheduler.counters().idleProcessors + 1 otherwise 0) < Scheduler.processorCount() then idleSince = Clock.nowNanos()\n\tend 'busy'\nend 'untilTheTestsEnded'\n\nfunction killItself()\n\tlet own = try Process.open(Process.id()) otherwise panic(\"the process cannot open itself\")\n\ttry own.kill() otherwise panic(\"the process cannot kill itself\")\n\tlet asked = Clock.nowNanos()\n\twhile Clock.elapsedNanos(asked) < 10000000000 'untilKilled'\n\t\tScheduler.yield()\n\tend 'untilKilled'\n\town.close()\nend 'killItself'\n"
+
+let LateFile = "late.maxon"
+
+let LedgerFile = "ledger.maxtest"
+
+let DiedLead = "  the test had ended when its process died (the process "
+
+let ServicePanic = "the service panics after its test"
+
+// starts is a test that has a Late end the process as how names and ends itself, by an assertion that fails where fails says so.
+function starts(name String, how String, fails bool) returns String
+	let ending = "\tExpect.equal(1 + 1, expected: 3)\n" if fails else ""
+	return "test '{name}'\n\tlet late = spawn Late.create()\n\t_ = await late.endOnceTheTestsEnded(LateEnd.{how})\n\tlate.shutdown()\n{ending}end '{name}'\n"
+end 'starts'
+
+let QuietTest = "test 'a balance'\n\tExpect.equal(1 + 1, expected: 2)\nend 'a balance'\n"
+
+function lateCase(ledger String) returns harness.CommandCase
+	return harness.CommandCase.stagedIn(DiedAfterCaseDirName, files: [harness.TreeFile.make(LateFile, content: LateSource), harness.TreeFile.make(LedgerFile, content: ledger)])
+end 'lateCase'
+
+// ranOnTwo is a run of the staged tests in which each process has two processors, so that a service runs beside main.
+function ranOnTwo(staged harness.CommandCase, words StringArray) returns MxCollectedOutput
+	var overrides = harness.pinnedHashOverrides()
+	overrides.upsert(harness.MaxProcsVariable, value: "2")
+	return staged.runWithEnvironment(testRunArguments(words), overrides: overrides)
+end 'ranOnTwo'
+
+// expectReport holds the standard output of a run that exits 1 to each of parts.
+function expectReport(ran MxCollectedOutput, parts StringArray) throws TestFailure
+	let report = harness.withoutCarriageReturns(ran.stdout)
+	for part in parts 'parts'
+		try Expect.contains(report, needle: part, message: "the report of a file whose process died. It said: {report}{ran.stderr}")
+	end 'parts'
+	try Expect.equal(ran.exitCode(), expected: 1, message: "a run in which a process died fails. It said: {report}{ran.stderr}")
+end 'expectReport'
+
+function occurrences(text String, part String) returns Count
+	return (try text.split(part).count() - 1 otherwise panic("a split has a first part")) as Count
+end 'occurrences'
+
+test 'test fails the last test of a process that panics after it, with the text of the panic'
+	let staged = lateCase("{QuietTest}\n{starts("leaves a panic behind", how: "panics", fails: false)}")
+	let ran = ranOnTwo(staged, words: StringArray.create(0))
+	expectReport(ran, parts: ["  ✓ a balance\n", "leaves a panic behind                           CRASHED\n", "CRASHED  {LedgerFile} > leaves a panic behind\n{DiedLead}exited 2);", ServicePanic, " 1 pass\n 1 fail\n"])
+	Expect.equal(occurrences(ran.stdout, part: ServicePanic), expected: 1, message: "the panic is reported once: {ran.stdout}")
+	let asJson = ranOnTwo(staged, words: [JsonFlag])
+	expectReport(asJson, parts: ["\"passed\":1,\"failed\":1", "\"name\":\"leaves a panic behind\",\"symbol\":\"__test_leaves_a_panic_behind\",\"line\":5,\"state\":\"crashed\",\"output\":\"the test had ended when its process died", ServicePanic])
+	staged.expectTemporaryAreaEmpty("`maxon test`")
+	staged.discard()
+end 'test fails the last test of a process that panics after it, with the text of the panic'
+
+test 'test fails the last test of a process that is killed after it, and says how the process ended'
+	let staged = lateCase(starts("leaves a kill behind", how: "isKilled", fails: false))
+	expectReport(ranOnTwo(staged, words: StringArray.create(0)), parts: ["CRASHED  {LedgerFile} > leaves a kill behind\n{DiedLead}", " 0 pass\n 1 fail\n"])
+	staged.discard()
+end 'test fails the last test of a process that is killed after it, and says how the process ended'
+
+test 'test keeps the failure of a test whose process then panics, adds the panic, and runs the tests after it'
+	let staged = lateCase("{starts("fails and leaves a panic", how: "panics", fails: true)}\n{QuietTest}")
+	expectReport(ranOnTwo(staged, words: StringArray.create(0)), parts: ["  ✗ fails and leaves a panic\n  ✓ a balance\n", "FAIL  {LedgerFile} > fails and leaves a panic\n  FAIL {LedgerFile}:5: Expect.equal\n    expected: 3\n    received: 2\n{DiedLead}exited 2);", ServicePanic, " 1 pass\n 1 fail\n"])
+	staged.discard()
+end 'test keeps the failure of a test whose process then panics, adds the panic, and runs the tests after it'
+
+test 'test fails nothing for an exit code that a test set, or gave to an exit after the tests'
+	let setsACode = "test 'sets a code'\n\tProcess.setExitCode(7)\nend 'sets a code'\n"
+	let files = [harness.TreeFile.make(LateFile, content: LateSource), harness.TreeFile.make("a.maxtest", content: setsACode), harness.TreeFile.make("b.maxtest", content: starts("leaves an exit behind", how: "exits", fails: false))]
+	let staged = harness.CommandCase.stagedIn(ChoseExitCaseDirName, files: files)
+	let ran = ranOnTwo(staged, words: StringArray.create(0))
+	harness.expectRun(ran, staged: staged.tree, exitCode: 0, stdout: "a.maxtest:\n  ✓ sets a code\nb.maxtest:\n  ✓ leaves an exit behind\n\n 2 pass\n 0 fail\n\n 2 tests across 2 files.\n", stderr: "", tree: treeAfterTestRun(staged.files, root: ""), what: "`maxon test`")
+	staged.discard()
+end 'test fails nothing for an exit code that a test set, or gave to an exit after the tests'
+
+test 'test reads the end of a test that wrote a line of standard error with no break'
+	let staged = harness.CommandCase.stagedIn(PartialLineCaseDirName, files: [harness.TreeFile.make(LedgerFile, content: "test 'writes no break'\n\tprintError(\"no break\")\nend 'writes no break'\n")])
+	let ran = staged.runWithEnvironment(testRunArguments(StringArray.create(0)), overrides: harness.pinnedHashOverrides())
+	harness.expectRun(ran, staged: staged.tree, exitCode: 0, stdout: passingRunOutput(LedgerFile, names: ["writes no break"]), stderr: "", tree: treeAfterTestRun(staged.files, root: ""), what: "`maxon test`")
+	staged.discard()
+end 'test reads the end of a test that wrote a line of standard error with no break'
+
+test 'the executable of tests writes the record of its end last, with the token of its launch, and none without one'
+	let staged = harness.CommandCase.stagedIn(EchoedEndCaseDirName, files: [harness.TreeFile.make(LedgerFile, content: QuietTest)])
+	let binary = builtTestBinary(listedBuild(staged, extra: StringArray.create(0)))
+	let untold = harness.spawnIn(Executable.path(binary.clone()), arguments: StringArray.create(0), staged: staged.tree, what: "the executable of tests")
+	Expect.isFalse(untold.stderr.contains("{ProtocolWrapper}."), message: "a process with no token has no runner to tell of its end. It wrote {quotedErrors(untold.stderr)}")
+	let told = harness.spawnIn(Executable.path(binary.clone()), arguments: ["--descendant-token=1-2"], staged: staged.tree, what: "the executable of tests")
+	Expect.isTrue(told.stderr.endsWith("{ProtocolWrapper}.1-2{ProtocolWrapper}\n"), message: "the record of the end is the last that the process writes. It wrote {quotedErrors(told.stderr)}")
+	staged.discard()
+end 'the executable of tests writes the record of its end last, with the token of its launch, and none without one'

@@ -1362,6 +1362,9 @@ release's version as its heading when the release is cut.
   (`static let v = Me{}.held == "w"`, `Me` being `Wrapper with T`) is one value for each instance, as one that writes
   `Self{}` is. Reading it through the type's own name, `Wrapper.v`, is `E2056`.
   Fix: read it through an instance: `typealias Names = Wrapper with String`, then `Names.v`.
+- The executable of tests that `maxon test --list --build` writes stops at its first failed test when it is run directly: a
+  failed test is the last that its process runs. 0.6.0 ran every selected test in one process.
+  Fix: run it once for each test, with the `select` that `maxon test --list --json` gives it.
 
 ### Added
 

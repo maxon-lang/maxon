@@ -1,0 +1,17 @@
+let HangsAfterFailureCaseDirName = "cli-test-a-test-that-hangs-after-its-failure-reports-both"
+
+// HangingLedger is a test that fails while it holds the lock that a coroutine it started waits for, which the end of the test
+// then waits for: only the deadline ends it. The coroutine holds a loan of the test's words, which ties it to the test.
+let HangingLedger = "typealias Words = Array with String\n\nenum Boom implements Error\n\tbang\nend 'Boom'\n\nfunction boom(fails bool) throws Boom\n\tif fails then throw Boom.bang\nend 'boom'\n\nfunction ledgerLock() returns FilePath\n\treturn (try TestScratch.outsideCheckout() otherwise panic(\"no scratch directory\")).join(\"ledger.lock\")\nend 'ledgerLock'\n\nfunction countedUnderLock(words Words) returns Count\n\tsleep(20)\n\tlet lock = try FileLock.acquire(ledgerLock(), kind: FileLockKind.exclusive) otherwise panic(\"the lock cannot be taken\")\n\ttry lock.release() otherwise panic(\"the lock cannot be released\")\n\treturn words.count()\nend 'countedUnderLock'\n\ntest 'fails and hangs'\n\tvar words = Words.create(0)\n\twords.push(\"lent\")\n\tlet lock = try FileLock.acquire(ledgerLock(), kind: FileLockKind.exclusive) otherwise panic(\"the lock cannot be taken\")\n\tlet counted = async countedUnderLock(words)\n\tsleep(5)\n\tprintError(\"before the failure\\n\")\n\ttry boom(true)\n\ttry lock.release() otherwise panic(\"the lock cannot be released\")\n\t_ = await counted\nend 'fails and hangs'\n"
+
+let HangDeadline = "--timeout=700"
+
+test 'test reports the error of a test that fails and then hangs with its deadline'
+	let staged = harness.CommandCase.stagedIn(HangsAfterFailureCaseDirName, files: [harness.TreeFile.make("ledger.maxtest", content: HangingLedger)])
+	let ran = staged.runWithEnvironment(testRunArguments([HangDeadline]), overrides: harness.pinnedHashOverrides())
+	for part in ["  ✗ fails and hangs                               TIMED OUT\n", "TIMED OUT  ledger.maxtest > fails and hangs\n  threw Boom.bang\n  at ledger.maxtest:29\n  before the failure\n  still running when the process hit its deadline, and was killed\n  maxon: SIGQUIT: runtime state\n", "{ThrewTrailer}\n 0 pass\n 1 fail\n"] 'parts'
+		Expect.contains(ran.stdout, needle: part, message: "a test that timed out keeps its error and what it wrote. The run wrote {ran.stdout}{ran.stderr}")
+	end 'parts'
+	Expect.equal(ran.exitCode(), expected: 1, message: "a run in which a test timed out fails")
+	staged.discard()
+end 'test reports the error of a test that fails and then hangs with its deadline'

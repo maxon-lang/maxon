@@ -1,0 +1,70 @@
+let LeftBehindCaseDirName = "cli-test-a-failed-test-leaves-nothing-to-the-tests-after-it"
+
+// Each file of the case holds a test that fails while it holds something of its process, and then a test that passes only
+// where nothing holds it.
+let LeftBehindSupport = "enum Boom implements Error\n\tbang\nend 'Boom'\n\nfunction boom() throws Boom\n\tthrow Boom.bang\nend 'boom'\n\nunion Pinned implements Error\n\tnothing\n\tholds(pin MachinePin)\nend 'Pinned'\n\nfunction boomHoldingAPin() throws Pinned\n\tthrow Pinned.holds(MachinePin.acquire())\nend 'boomHoldingAPin'\n"
+
+let EnvironmentTests = "let LeftVariable = \"MAXON_TEST_LEFT_BY_A_FAILED_TEST\"\n\ntest 'sets a variable and fails before removing it'\n\ttry Process.setEnvironmentVariable(LeftVariable, value: \"left\") otherwise panic(\"the variable is refused\")\n\tboom()\n\ttry Process.removeEnvironmentVariable(LeftVariable) otherwise panic(\"the variable is refused\")\nend 'sets a variable and fails before removing it'\n\ntest 'no variable outlives the test that set it'\n\tExpect.equal(try Process.environmentVariable(LeftVariable) otherwise \"unset\", expected: \"unset\")\nend 'no variable outlives the test that set it'\n"
+
+let FileLockTests = "let LockFile = \"held.lock\"\n\nfunction lockPath() returns FilePath\n\treturn try FilePath.from(LockFile) otherwise panic(\"the lock file name is no path\")\nend 'lockPath'\n\nfunction releaseLock(consumes lock FileLock)\n\ttry lock.release() otherwise panic(\"the release is refused\")\nend 'releaseLock'\n\ntest 'takes a file lock and fails before releasing it'\n\tlet lock = try FileLock.acquire(lockPath(), kind: FileLockKind.exclusive) otherwise panic(\"the lock is refused\")\n\tboom()\n\treleaseLock(lock)\nend 'takes a file lock and fails before releasing it'\n\ntest 'no file lock outlives the test that took it'\n\tmatch consumes try FileLock.tryAcquire(lockPath(), kind: FileLockKind.exclusive) otherwise panic(\"the attempt is refused\") 'attempt'\n\t\tacquired(lock) then releaseLock(lock)\n\t\theldByAnother then Expect.fail(\"the lock is still held\")\n\tend 'attempt'\nend 'no file lock outlives the test that took it'\n"
+
+let ListenerTests = "let PortFile = \"port.txt\"\n\nfunction portPath() returns FilePath\n\treturn try FilePath.from(PortFile) otherwise panic(\"the port file name is no path\")\nend 'portPath'\n\ntest 'listens and fails before closing its listener'\n\tvar listener = try TcpListener.bind(\"127.0.0.1\", port: 0) otherwise panic(\"the bind is refused\")\n\ttry File.writeText(portPath(), content: \"\{listener.port()\}\") otherwise panic(\"the port file is refused\")\n\tboom()\n\ttry listener.close() otherwise panic(\"the close is refused\")\nend 'listens and fails before closing its listener'\n\ntest 'no listener outlives the test that bound it'\n\tlet written = try File.readText(portPath()) otherwise panic(\"the port file is gone\")\n\tlet port = try (try int.fromString(written) otherwise panic(\"the port file holds no number\")) as NetworkPort otherwise panic(\"the port file holds no port\")\n\tvar listener = try TcpListener.bind(\"127.0.0.1\", port: port) otherwise 'bound'\n\t\tExpect.fail(\"the port is still bound\")\n\t\treturn\n\tend 'bound'\n\ttry listener.close() otherwise panic(\"the close is refused\")\nend 'no listener outlives the test that bound it'\n"
+
+let ServiceTests = "let RecordedVariable = \"MAXON_TEST_RECORDED_BY_A_SERVICE\"\n\ntypealias Records = int(0 to 1000)\n\nservice Recorder\n\tvar records as Records\n\n\tstatic function create() returns Self\n\t\treturn Self\{records: 0\}\n\tend 'create'\n\n\texport function record()\n\t\ttry Process.setEnvironmentVariable(RecordedVariable, value: \"recorded\") otherwise panic(\"the variable is refused\")\n\tend 'record'\nend 'Recorder'\n\ntest 'sends to its service and fails before ending it'\n\tlet recorder = spawn Recorder.create()\n\trecorder.record()\n\tboom()\n\trecorder.handle.shutdown()\n\trecorder.wait()\nend 'sends to its service and fails before ending it'\n\ntest 'no service outlives the test that started it'\n\t_ = Scheduler.quiesce()\n\tExpect.equal(try Process.environmentVariable(RecordedVariable) otherwise \"unset\", expected: \"unset\")\nend 'no service outlives the test that started it'\n"
+
+// pinFile is a file of the case whose first test, of that body, fails while its thread is pinned, and whose second finds no pin
+// left.
+function pinFile(file String, holder String, body String, observer String) returns harness.TreeFile
+	return harness.TreeFile.make(file, content: "test '{holder}'\n{body}end '{holder}'\n\ntest '{observer}'\n\tExpect.equal(Scheduler.pinDepth(), expected: 0)\nend '{observer}'\n")
+end 'pinFile'
+
+// heldBlock is what a run prints of a file of the case whose first test failed and whose second passed.
+function heldBlock(file String, holder String, observer String) returns String
+	return "{file}:\n  ✗ {holder}\n  ✓ {observer}\n"
+end 'heldBlock'
+
+function failedAssertionBlock(file String, test String, line Count) returns String
+	return "FAIL  {file} > {test}\n  FAIL {file}:{line}: Expect.isTrue\n    expected: true\n    received: false\n{ThrewTrailer}\n"
+end 'failedAssertionBlock'
+
+function leftBehindReport() returns String
+	var report = heldBlock("environment.maxtest", holder: "sets a variable and fails before removing it", observer: "no variable outlives the test that set it")
+	report = "{report}{heldBlock("file-lock.maxtest", holder: "takes a file lock and fails before releasing it", observer: "no file lock outlives the test that took it")}"
+	report = "{report}{heldBlock("listener.maxtest", holder: "listens and fails before closing its listener", observer: "no listener outlives the test that bound it")}"
+	report = "{report}{heldBlock("pin-at-a-throw.maxtest", holder: "holds a pin at a throw", observer: "no pin outlives a throw")}"
+	report = "{report}{heldBlock("pin-at-a-thrown-error.maxtest", holder: "holds a pin at a thrown error", observer: "no pin outlives a thrown error")}"
+	report = "{report}{heldBlock("pin-at-an-assertion.maxtest", holder: "holds a pin at a failed assertion", observer: "no pin outlives a failed assertion")}"
+	report = "{report}{heldBlock("pin-at-an-unhandled-try.maxtest", holder: "holds a pin at an unhandled try", observer: "no pin outlives an unhandled try")}"
+	report = "{report}{heldBlock("pin-inside-an-error-the-test-throws.maxtest", holder: "throws an error of its own that holds a pin", observer: "no pin outlives the error the test threw")}"
+	report = "{report}{heldBlock("pin-inside-the-thrown-error.maxtest", holder: "throws an error that holds a pin", observer: "no pin outlives the error that held it")}"
+	report = "{report}{heldBlock("raw-pin.maxtest", holder: "pins its thread and fails before the unpin", observer: "no raw pin outlives the test that took it")}"
+	report = "{report}{heldBlock("service.maxtest", holder: "sends to its service and fails before ending it", observer: "no service outlives the test that started it")}\n"
+	report = "{report}{threwBlock("environment.maxtest", test: "sets a variable and fails before removing it", error: "Boom.bang", line: 5)}"
+	report = "{report}{threwBlock("file-lock.maxtest", test: "takes a file lock and fails before releasing it", error: "Boom.bang", line: 13)}"
+	report = "{report}{threwBlock("listener.maxtest", test: "listens and fails before closing its listener", error: "Boom.bang", line: 10)}"
+	report = "{report}{threwBlock("pin-at-a-throw.maxtest", test: "holds a pin at a throw", error: "Boom.bang", line: 3)}"
+	report = "{report}{threwBlock("pin-at-a-thrown-error.maxtest", test: "holds a pin at a thrown error", error: "Boom.bang", line: 3)}"
+	report = "{report}{failedAssertionBlock("pin-at-an-assertion.maxtest", test: "holds a pin at a failed assertion", line: 3)}"
+	report = "{report}{threwBlock("pin-at-an-unhandled-try.maxtest", test: "holds a pin at an unhandled try", error: "Boom.bang", line: 3)}"
+	report = "{report}{threwBlock("pin-inside-an-error-the-test-throws.maxtest", test: "throws an error of its own that holds a pin", error: "Pinned.holds", line: 2)}"
+	report = "{report}{threwBlock("pin-inside-the-thrown-error.maxtest", test: "throws an error that holds a pin", error: "Pinned.holds", line: 2)}"
+	report = "{report}{threwBlock("raw-pin.maxtest", test: "pins its thread and fails before the unpin", error: "Boom.bang", line: 3)}"
+	report = "{report}{threwBlock("service.maxtest", test: "sends to its service and fails before ending it", error: "Boom.bang", line: 20)}"
+	return "{report} 11 pass\n 11 fail\n\n 22 tests across 11 files.\n"
+end 'leftBehindReport'
+
+test 'test leaves nothing that a failed test held to the tests after it'
+	var files = [harness.TreeFile.make("support.maxon", content: LeftBehindSupport), harness.TreeFile.make("environment.maxtest", content: EnvironmentTests), harness.TreeFile.make("file-lock.maxtest", content: FileLockTests), harness.TreeFile.make("listener.maxtest", content: ListenerTests), harness.TreeFile.make("service.maxtest", content: ServiceTests)]
+	files.push(pinFile("pin-at-a-throw.maxtest", holder: "holds a pin at a throw", body: "\tlet pin = MachinePin.acquire()\n\tthrow Boom.bang\n", observer: "no pin outlives a throw"))
+	files.push(pinFile("pin-at-a-thrown-error.maxtest", holder: "holds a pin at a thrown error", body: "\tlet pin = MachinePin.acquire()\n\tboom()\n\tpin.release()\n", observer: "no pin outlives a thrown error"))
+	files.push(pinFile("pin-at-an-assertion.maxtest", holder: "holds a pin at a failed assertion", body: "\tlet pin = MachinePin.acquire()\n\tExpect.isTrue(false)\n\tpin.release()\n", observer: "no pin outlives a failed assertion"))
+	files.push(pinFile("pin-at-an-unhandled-try.maxtest", holder: "holds a pin at an unhandled try", body: "\tlet pin = MachinePin.acquire()\n\ttry boom()\n\tpin.release()\n", observer: "no pin outlives an unhandled try"))
+	files.push(pinFile("pin-inside-an-error-the-test-throws.maxtest", holder: "throws an error of its own that holds a pin", body: "\tthrow Pinned.holds(MachinePin.acquire())\n", observer: "no pin outlives the error the test threw"))
+	files.push(pinFile("pin-inside-the-thrown-error.maxtest", holder: "throws an error that holds a pin", body: "\tboomHoldingAPin()\n", observer: "no pin outlives the error that held it"))
+	files.push(pinFile("raw-pin.maxtest", holder: "pins its thread and fails before the unpin", body: "\tif not Scheduler.pinToMachine() then panic(\"the pin is refused\")\n\tboom()\n\tScheduler.unpinFromMachine()\n", observer: "no raw pin outlives the test that took it"))
+	let staged = harness.CommandCase.stagedIn(LeftBehindCaseDirName, files: files)
+	let ran = staged.runWithEnvironment(testRunArguments(StringArray.create(0)), overrides: harness.pinnedHashOverrides())
+	try Expect.equal(ran.stdout, expected: leftBehindReport(), message: "each observer passes, its holder's process having ended. It wrote on standard error: {ran.stderr}")
+	try Expect.equal(ran.exitCode(), expected: 1, message: "a run with a failing test exits 1: {ran.stderr}")
+	staged.discard()
+end 'test leaves nothing that a failed test held to the tests after it'

@@ -7,17 +7,30 @@
   file's turn. A file of tests with a line `// runs: alone`, the corpus's spelling, runs after the others, one process at a time, for
   a test that needs the machine to itself, and so does a file of tests that is run by hand (`<name>.manual.maxtest`) but has no line
   `// runs: isolated`. A file whose process hits its deadline is run again test by test, which a line on standard error says. There is no
-  `--workers`, as maxon has none; `--bail` is judged as each process is about to start, and the timeout stays per process. `selftest` takes 11 s where one process for all the tests took 16. A run's scratch
+  `--workers`, as maxon has none; `--bail` is judged as each file (each test, with `--isolate`) is about to start, and the
+  timeout stays per process. `selftest` takes 11 s where one process for all the tests took 16. A run's scratch
   directories are maxon's, named by the runner's pid space and process id (`<temporary area>/maxon-test-<space>-<pid>`, `<build directory>/scratch-<space>-<pid>`),
   so that a later run removes those of a run that has ended, and since processes run at once each launch has a numbered directory
   of its own in each, which the variables name and which alone its leftovers are read from and removed with.
+- **A failed test is the last that its process runs.** maxon's dispatcher goes on to the next test of its selection in the
+  same process. Here it ends the process and the runner runs the tests after it in a new one, so that what a failed test left
+  in its process (a pinned thread, a file lock, a listening socket, an environment variable, a running service) reaches none
+  of them. The report and the exit code are one run's all the same; the executable that `--list --build` writes, run
+  directly, stops at its first failed test.
+- **A process that dies after its tests fails the last of them.** maxon attributes a crash to a test that began and never
+  ended, so a panic of a service that a test left running passes where every test had ended. Here the executable of tests
+  writes a record as its last act at an end that `main`'s return or `Process.exit` gave, and a process that ends without it
+  died: its last test is CRASHED, or keeps its own failure, with the text of the end. The exit code decides nothing, since a
+  test may set any.
+- **A test that timed out keeps what it wrote.** maxon reports the deadline alone; here the report has the test's output and the
+  error that had failed it before it hung.
 - **The library's `aesHardwareAvailable` is public.** `test` names the hash tier a failure ran under, `aes` where the processor
   has AES, and the runner, a Maxon program, asks the library (`stdlib/crypto/aes`), where maxon's compiler reaches its helper
   internally.
 - **`test` names the files of tests run by hand that it left out.** A `*.manual.maxtest` file is minimaxon's (see "Manual tests" in COMPILER.md),
   and the line ` N manual files, left out: ...` under the summary is minimaxon's own.
-- **`test` puts its entry beside the tested directory and writes the protocol inline**, and a built-in operation that fails in a
-  test is CRASHED where maxon's is FAIL (see "Conditional compilation, tests and annotations" in SUBSET.md).
+- **`test` puts its entry beside the tested directory and writes the protocol inline** (see "Conditional compilation, tests and
+  annotations" in SUBSET.md).
 - **The default processor count is the processors available to the process.** When `MAXON_MAX_PROCS` sets none, the runtime counts
   as Go's default GOMAXPROCS does (`availableProcessors`): the bits of the process's affinity mask (`GetProcessAffinityMask` on
   Windows, where a job object's own affinity is in the mask; `sched_getaffinity` on Linux), and on Linux no more than the CPU quota of
@@ -215,7 +228,8 @@
   through closures and generic instances). Here `spawn` gives a `T.owner` (see "Services" in SUBSET.md), a linear value as an open file
   is: never copied (`clone()` is `E3918`, naming `o.handle`), never crossing to another thread, never captured by a closure
   or boxed in an interface value, and never dropped: the scope that holds it ends it by `o.wait()` (until the service ends),
-  `o.shutdown()` (the queued messages run, then `finish`) or `o.stopNow()`, or moves it on, else `E3919`, whose fix writes
+  `o.shutdown()` (the queued messages run, then `finish`) or `o.stopNow()`, or moves it on, else `E3919` (a failure that
+  ends a test aside), whose fix writes
   the end; a state that holds owners ends them in its `finish`. A spawn written where a handle is expected is `E3919` too,
   fixed by binding the owner, and so is a bare `spawn W.f()` statement. The one-shot is a discard of the owner,
   `_ = spawn W.f()`: its service is shut down once it has run what it was sent; a discard of a value that holds an owner is
@@ -644,7 +658,7 @@
   green thread, when the running green thread is not the one that took the pin, and when that thread holds no pin any longer
   (an `unpinFromMachine()` lifted it). Differences: a `MachinePin` has the destructors `release(destructs self)` and
   `surrender(destructs self)`, so it has no copy and no drop, as a file does, and where maxon's drop unpins and its `release()`
-  finds a released pin released, here a pin that is left is `E3919`, a second release or a surrender after a release is a use of
+  finds a released pin released, here a pin that is left is `E3919` (but by a failure that ends a test), a second release or a surrender after a release is a use of
   a moved value, `clone()` is `E3918`, and `held()` is read before the
   release. A file or a directory is not bound to its green thread (it has
   no `threadBound` row): as in maxon, it passes an `async` call and a closure, and is refused where it would cross to a service

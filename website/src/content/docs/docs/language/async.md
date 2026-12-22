@@ -142,7 +142,8 @@ of one that also throws `E`, a `Promise with (T, E)`.
 
 **A promise in a local is linear.** It is never copied and never dropped there: on every path out of its scope it is
 awaited, cancelled with `.cancel()`, returned, or passed to a `consumes` parameter. Dropping it at the end of its
-scope, overwriting it, or leaving on a path that does none of these is **E3213**:
+scope, overwriting it, or leaving on a path that does none of these is **E3213** (a failure that ends a test aside:
+[Uncaught Errors in Tests](/docs/language/testing/#uncaught-errors-in-tests)):
 
 ```text
 error E3213: this drops 'later', which was never awaited, cancelled, stored or returned: `await later`, call `later.cancel()`, store it or return it
@@ -170,7 +171,7 @@ end 'namer'
 
 **A promise whose call lent anything is tied** to what it borrows. It is bound by the declaration of a local, and it
 is awaited or cancelled there, on every way out of the function, an early `return`, a `throw` and a propagating `try`
-included. Returning it, storing it, passing it on, assigning it to a variable declared before it, or leaving it
+included (a failure that ends a test aside: [Uncaught Errors in Tests](/docs/language/testing/#uncaught-errors-in-tests)). Returning it, storing it, passing it on, assigning it to a variable declared before it, or leaving it
 unawaited is **E3212**:
 
 ```text

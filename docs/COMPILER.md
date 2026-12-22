@@ -3903,7 +3903,8 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
   the points of the build that counted them. The format is `maxon-bin/mxdbg/mxcov.maxon`, with `MxcovData.parse` to read it.
 - **The exit door** is `exitProgram(code, ending)` in `runtime/output.maxon`, which every end of the program but one by a signal
   goes through: it takes the exit claim (on every system), calls `boundsTestsAtExit` when the end is `exited`, then
-  `coverageAtExit(status)`, then ends the process. `ProgramEnd` is `returned` (main's return, the stub's end after main, and the
+  `coverageAtExit(status)`, then in an executable of tests writes the record of its end (`testEndAtExit`), unless the program
+  aborted, then ends the process. `ProgramEnd` is `returned` (main's return, the stub's end after main, and the
   leak exits), `exited` (`Process.exit`) or `aborted` (a panic, a runtime fatal error or abort, a refused hash variable, the
   stub's fault exit after its panic line); the first two store the status COMPLETED and the last ABORTED. `dieOfSignal`, the
   Windows Ctrl handler, the scheduler's dump, the reaper and a failed child before its `exec` (the helper processes), a fault
