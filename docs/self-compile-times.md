@@ -1214,6 +1214,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 11:27:47 | 1fcda021 | A caught error borrows only where its handler names it, and never outlives what it borrows (#837) | 330635 | 5673 | 6472 | 6284 | 14562532 | 1332.6 | 1386.1 | eric-pc x64-windows | C2 +5.7% since 313895cd, Cached +16.4% since 42bc844c | 4018 | 89140 | 4.0 | 0.9 | 2.0 | 14669 | — |
 | 2026-12-22 11:46:57 | f9411cf2 | The real git tests run at once | 330641 | 5571 | 6277 | 6356 | 14562532 | 1336.4 | 1396.7 | eric-pc x64-windows | C2 +6.9% since 313895cd, Cached +16.0% since 42bc844c | 4005 | 89140 | 4.2 | 0.7 | 0.3 | 14788 | — |
 | 2026-12-22 11:46:57 | 9b3420f9 | The part specs runs the lane builds | 330641 | 5517 | 6257 | 6198 | 14562532 | 1339.3 | 1392.8 | eric-pc x64-windows | C2 +4.2% since 313895cd, Cached +16.9% since 42bc844c | 4037 | 89140 | 0.3 | 0.7 | 1.0 | 14699 | — |
+| 2026-12-22 11:46:57 | b793da17 | maxon test says that a file whose process hit its deadline is run again test by test | 330644 | 5606 | 6244 | 6224 | 14562916 | 1331.6 | 1384.9 | eric-pc x64-windows | C2 +4.7% since 313895cd, Cached +16.2% since 42bc844c | 4012 | 89140 | 0.4 | 0.5 | 1.8 | 14622 | — |
 
 ## Accepted rises
 
@@ -1600,6 +1601,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 11:27:47 | 1fcda021 | eric-pc x64-windows | 6 | 76285111 | 10703.5 | 12421 | 1138.2 | 2.023 | 1.99 | 1.85 | — | 56817143 | 2.028 |
 | 2026-12-22 11:46:57 | f9411cf2 | eric-pc x64-windows | 6 | 76285111 | 10703.5 | 12390 | 1138.4 | 2.023 | 2.04 | 1.85 | — | 56817143 | 2.028 |
 | 2026-12-22 11:46:57 | 9b3420f9 | eric-pc x64-windows | 6 | 76285111 | 10703.5 | 12093 | 1140.1 | 2.023 | 2.12 | 1.86 | — | 56817143 | 2.028 |
+| 2026-12-22 11:46:57 | b793da17 | eric-pc x64-windows | 6 | 76285111 | 10703.5 | 12203 | 1138.2 | 2.023 | 2.18 | 1.85 | — | 56817143 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
