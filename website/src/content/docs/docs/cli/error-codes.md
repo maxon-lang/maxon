@@ -628,7 +628,7 @@ The compiler reports it as:
 
 ### E3006 — `duplicateDefinition`
 
-A name is declared twice where only one declaration is allowed, or a declaration takes the name of a member the compiler builds in: a method, a static let or a field named clone on any type; a method or a static let named fromName or allCaseNames on an enum or union, or fromRawValue or allCases on an enum; a case of an enum or union named as any of those four, a union case named unionCases, or a message of such a name where its Message or request union is written; and a static let or a static function named as one of the type's cases. Give it another name.
+A name is declared twice where only one declaration is allowed, or a declaration takes the name of a member the compiler builds in: a method, a static let or a field named clone on any type; a method or a static let named fromName or allCaseNames on an enum or union, or fromRawValue or allCases on an enum; a case of an enum or union named as any of those four, a union case named unionCases, or a message of such a name where its Message or request union is written; a static let or a static function named as one of the type's cases, and a static function and a static let of one name in one type, of which the second is refused. Give it another name.
 
 The compiler reports it as:
 
@@ -1444,7 +1444,7 @@ Two declarations that a module sees say one type implements one interface, or at
 
 ### E3942 — `ambiguousExtension`
 
-A call names a method, or a type names a typealias, that two extensions the module sees add to the type.
+A call names a method, a type names a typealias or a read names a static let, that two extensions the module sees add to the type, or a use names a static that an extension of one module adds as a static let and an extension of another as a static function. Remove or rename one of the two.
 
 ### E3943 — `lentToCoroutine`
 
@@ -1661,6 +1661,10 @@ A `for` walks a cursor whose `current()` or `advance()` takes its receiver (`con
 ### E3997 — `positionalMember`
 
 A member written as a position, `x.0`, is read of a value that is not a tuple with that element: a type parameter (which names no elements, so the function cannot read them whatever tuple it is later handed), a record, a number, or a place past the last element of a tuple. A tuple's element is read by its position only where the value's own type is the tuple, so declare the parameter or the binding with the tuple type, `x (A, B)`; a field is read by its name.
+
+### E3998 — `endsNotService`
+
+A type that is no service implements `Ends`, or an interface that extends it, in its declaration or through an extension: `finish` is called once a service has stopped, and by nothing else, so the conformance would never run it. Declare a `service` where the value is the state of one. Where a value of a `type` or a `union` has something to end, remove the conformance and declare a destructor, a method with `destructs self`, one of which has to be called on each value, since nothing runs when a value dies. A generic bound `T implements Ends`, which a service's state meets, and an interface that extends `Ends` are no conformance of a type and stay.
 
 ## IR (E4xxx)
 

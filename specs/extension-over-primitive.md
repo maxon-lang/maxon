@@ -524,8 +524,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3941: specs/extension-over-primitive/error.an-extension-may-not-redeclare-a-member-the-primitive-already-has.maxon:2:26: 'int(-9223372036854775808 to 9223372036854775807)' implements stdlib.core.Hashable twice where the project root sees it: by an extension in the project root and by an extension in module stdlib.core, and a generic is given one conformance; remove one of them
-error E3942: specs/extension-over-primitive/error.an-extension-may-not-redeclare-a-member-the-primitive-already-has.maxon:10:11: 'int(-9223372036854775808 to 9223372036854775807).hash' is ambiguous here: an extension in the project root and an extension in module stdlib.core both add 'hash' to 'int(-9223372036854775808 to 9223372036854775807)', and the project root sees both; a call cannot name the method through its module, so rename or remove one of the two
+error E3941: specs/extension-over-primitive/error.an-extension-may-not-redeclare-a-member-the-primitive-already-has.maxon:2:26: 'int' implements stdlib.core.Hashable twice where the project root sees it: by an extension in the project root and by an extension in module stdlib.core, and a generic is given one conformance; remove one of them
+error E3942: specs/extension-over-primitive/error.an-extension-may-not-redeclare-a-member-the-primitive-already-has.maxon:10:11: 'int.hash' is ambiguous here: an extension in the project root and an extension in module stdlib.core both add 'hash' to 'int', and the project root sees both; a call cannot name the method through its module, so rename or remove one of the two
 ```
 
 <!-- test: an-extension-on-a-primitive-may-not-declare-storage -->

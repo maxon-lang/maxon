@@ -581,7 +581,11 @@ where one of them never ends, neither does it.
   are not handled, and the awaits of their replies fail with `serviceStopped`.
 - **A state that ends with its service** implements `Ends`, `function finish(consumes self)`, which the service is
   given once it has stopped, after the queued messages have run. A state that holds a value that cannot be dropped, an
-  open file, a socket or an owner, must implement it (**E3956**), and its `finish` ends each such field.
+  open file, a socket or an owner, must implement it (**E3956**), and its `finish` ends each such field. Only a service
+  implements `Ends`: a `type`, `enum` or `union` that does, or that implements an interface extending it, is **E3998**, as
+  nothing would call its `finish`. A value of another type that has something to end declares a
+  [destructor](/docs/language/ownership-and-borrowing/#destructors). A type parameter may be bounded by `Ends`, and a service lends its state to it; no value of
+  the interface `Ends` is ever made, since a state stays with its service.
 - Nothing else ends a service: no drop of a handle ends one.
 - `h.isStopRequested()` returns a `bool`: whether the service was asked to stop. Every handle (`T.handle`, `I.handle`)
   and the owner have it, and `self.handle.isStopRequested()` asks a message about its own service. It is `false` while

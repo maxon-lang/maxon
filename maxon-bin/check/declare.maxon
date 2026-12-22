@@ -609,7 +609,9 @@ function optOutAdvice(p ast.Project, iface ast.TypeID) returns String
 end 'optOutAdvice'
 
 // declareConforms records the interfaces that the declaration decl implements. Copyable and Droppable are no interface to
-// implement, since every type has them unless it opts out or holds a part that lacks them. It is false where it refused one.
+// implement, since every type has them unless it opts out or holds a part that lacks them. It is false where it refused one,
+// but not for Ends on a type that is no service: that conformance is recorded, so that the type's members are declared and no
+// use of one reports it again.
 function declareConforms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, interfaces diag.U32, nt ast.TypeID, decl ast.NodeID, mutates errs diag.ErrorList) returns bool
 	let mark = errs.count()
 	if refusesUnknownInterface(c, p: p, ms: ms, interfaces: interfaces, nt: nt, decl: decl, errs: errs) 'unknown'
@@ -617,9 +619,16 @@ function declareConforms(mutates c Checker, p ast.Project, mutates ms ast.Module
 		return false
 	end 'unknown'
 	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: nt)
-	let named = conformedInterfaces(c, p: p, ms: ms, interfaces: interfaces, capabilities: false, selfTy: selfTy, errs: errs)
+	var places = ast.NodeIDList.create(0)
+	let named = conformedInterfaces(c, p: p, ms: ms, interfaces: interfaces, capabilities: false, selfTy: selfTy, places: places, errs: errs)
+	let recorded = not failedSince(errs, mark: mark)
+	for i in 0 upto named.count() 'ends'
+		let iface = named.get(i)
+		let at = try places.get(i) otherwise panic("declareConforms: a conformance without its place")
+		_ = refusesEndsOffService(c, p: p, ms: ms, t: nt, iface: iface, at: at, errs: errs)
+	end 'ends'
 	ms.types.openEntry(nt).conforms.append(named)
-	if not failedSince(errs, mark: mark) then return true
+	if recorded then return true
 	ms.types.openEntry(nt).refusedParts.merge(refusedClauses(p, ms: ms, interfaces: interfaces))
 	return false
 end 'declareConforms'
@@ -652,11 +661,37 @@ function interfaceOfDecl(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) ret
 	end 'declared'
 end 'interfaceOfDecl'
 
+// refusesEndsOffService refuses (E3998), at the conformance, the interface iface that the type t implements where it is Ends
+// or extends it and t is no service, whose finish nothing then calls, and is whether it did.
+function refusesEndsOffService(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, iface ast.TypeID, at ast.NodeID, mutates errs diag.ErrorList) returns bool
+	if ast.isServiceType(ms.types, reads: p.types, t: t) or not ast.ends(p, tt: ms.types, reads: p.types, nt: iface) then return false
+	let typeName = nameOfExtended(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t))
+	let written = nameOfType(p, ms: ms, t: iface)
+	let extending = "" if ast.isEnds(p, tt: ms.types, reads: p.types, t: iface) else ", which extends `Ends`"
+	let instead = insteadOfEnds(p, ms: ms, t: t, typeName: typeName, written: written)
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: at), code: diag.errEndsNotService, msg: "'{typeName}' is no service and implements `{written}`{extending}: `finish` is called once a service has stopped and by nothing else; {instead}", errs: errs)
+	return true
+end 'refusesEndsOffService'
+
+// insteadOfEnds is what the refusal says to write. Only a type or a union of the program's own can declare a destructor,
+// and only a type can be declared a service instead.
+function insteadOfEnds(p ast.Project, ms ast.ModuleState, t ast.TypeID, typeName String, written String) returns String
+	let remove = "remove `{written}` from 'implements'"
+	// A library type's declaration is not the program's to change.
+	let home = ast.declaringModuleIn(ms.types, reads: p.types, t: t)
+	if home == diag.stdlibID or ast.isLibraryModule(p, modID: home) then return "{remove}, and where something has to be ended, put the value in a 'service' of this program's own"
+	let kind = ast.typeKind(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t))
+	let destructor = "a destructor in the declaration of '{typeName}', a method with `destructs self`: each value then has to have one called, since nothing runs when a value dies"
+	if kind == ast.TypeKind.record then return "declare 'service {typeName}', or {remove} and, where a value of '{typeName}' has something to end, declare {destructor}"
+	if kind == ast.TypeKind.unionTy then return "{remove}, and where a value of '{typeName}' has something to end, declare a 'service' that holds it, or {destructor}"
+	return "{remove}, and where something has to be ended, declare a 'service' that holds the value"
+end 'insteadOfEnds'
+
 // conformedInterfaces are the interfaces a declaration or an extension names after 'implements', or an interface after
-// 'extends', up to the first that is not one. Only an interface names a capability, which every type that implements it
+// 'extends', up to the first that is not one, and it pushes to places where each is written. Only an interface names a capability, which every type that implements it
 // then has, so that each value of it has it too. selfTy is the type that names them, whose type parameters a generic
 // written bare among their arguments binds by name (boundByName).
-function conformedInterfaces(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, interfaces diag.U32, capabilities bool, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeIDList
+function conformedInterfaces(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, interfaces diag.U32, capabilities bool, selfTy ast.TypeID, mutates places ast.NodeIDList, mutates errs diag.ErrorList) returns ast.TypeIDList
 	var named = ast.TypeIDList.create(0)
 	let mark = errs.count()
 	for i in 0 upto ms.tree().listLen(interfaces) 'each'
@@ -670,6 +705,7 @@ function conformedInterfaces(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		end 'capability'
 		if not capabilities and refusesTwoBindings(c, p: p, ms: ms, clause: ReachClause.typeImplements, subject: nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: selfTy)), have: named, givenBy: ast.TypeIDList.create(0), adding: iface, addingGivenBy: ast.noType, off: offsetOf(c, p: p, ms: ms, node: tr), errs: errs) then return named
 		named.push(iface)
+		places.push(tr)
 	end 'each'
 	return named
 end 'conformedInterfaces'

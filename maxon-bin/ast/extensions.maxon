@@ -59,7 +59,7 @@ end 'addsMethod'
 
 // aliasIn is the typealias of that name that the module's extensions add to the type owner, or the static let where isStatic,
 // or none.
-function aliasIn(module diag.ModuleID, tables ModuleTables, owner TypeID, name String, isStatic bool) returns Option with DeclRef
+export function aliasIn(module diag.ModuleID, tables ModuleTables, owner TypeID, name String, isStatic bool) returns Option with DeclRef
 	for k in 0 upto tables.partCount() 'parts'
 		for a in tables.extAliasesAt(k) 'each'
 			if addsNested(a, owner: owner, name: name, isStatic: isStatic) then return Option.some(DeclRef.make(module, ordinal: a.ordinal))
@@ -421,16 +421,21 @@ end 'MethodLookup'
 // extensionMethod is what the name finds among the methods that extensions add to the type owner where code in the module
 // from sees them: its own module's, and the modules it names. The standard library sees none. A method the module cannot name
 // is no candidate beside one it can: it is found only where no other is, for the call to be refused as hidden (E3008).
-export function extensionMethod(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String) returns MethodLookup
+// staticsOnly looks among the static functions alone that the module can name.
+export function extensionMethod(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String, staticsOnly bool = false) returns MethodLookup
 	if from == diag.stdlibID then return MethodLookup.absent
-	if from == ms.module then return methodAmong(p, ms: ms, from: from, owner: owner, name: name, deps: ms.seen)
-	return methodAmong(p, ms: ms, from: from, owner: owner, name: name, deps: extensionsSeen(p, ms: ms, from: from, filter: SeenFilter.named(name.clone())))
+	if from == ms.module then return methodAmong(p, ms: ms, from: from, owner: owner, name: name, staticsOnly: staticsOnly, deps: ms.seen)
+	return methodAmong(p, ms: ms, from: from, owner: owner, name: name, staticsOnly: staticsOnly, deps: extensionsSeen(p, ms: ms, from: from, filter: SeenFilter.named(name.clone())))
 end 'extensionMethod'
 
 // methodAmong is extensionMethod where deps is what the modules from names add. Each module gives the first method it adds to
 // owner under the name.
-function methodAmong(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String, deps ExtensionsSeen) returns MethodLookup
+function methodAmong(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String, staticsOnly bool, deps ExtensionsSeen) returns MethodLookup
 	var seen = methodIn(tablesOf(p, ms: ms, module: from), owner: owner, name: name)
+	if staticsOnly and seen.isSome() 'own'
+		let mine = seen.unwrap()
+		seen = Option.some(mine) if funcEntry(ms.funcs, funcReads: p.funcs, f: mine).isStatic else Option.none
+	end 'own'
 	var hidden as Option with FuncID
 	hidden = Option.none
 	let bucket = deps.methodBucket(name)
@@ -442,6 +447,7 @@ function methodAmong(p Project, ms ModuleState, from diag.ModuleID, owner TypeID
 			if site.module == last then continue 'deps'
 			let m = methodAt(p, ms: ms, site: site)
 			if not addsMethod(m, owner: owner, name: name) then continue 'deps'
+			if staticsOnly and not (funcVisibleFrom(p, ms: ms, f: m.func, from: from) and funcEntry(ms.funcs, funcReads: p.funcs, f: m.func).isStatic) then continue 'deps'
 			last = site.module
 			if not funcVisibleFrom(p, ms: ms, f: m.func, from: from) 'hidden'
 				if not hidden.isSome() then hidden = Option.some(m.func)
@@ -558,7 +564,7 @@ function extendedMethod(p Project, ms ModuleState, from diag.ModuleID, t TypeID,
 	// The library's elementwise methods of an array are reached through the array's built-in ones alone, never by their own
 	// names.
 	if key.isSome() and not builtinOfElementwise(name).isSome() 'extensions'
-		let ofType = methodAmong(p, ms: ms, from: from, owner: key.unwrap(), name: name, deps: deps)
+		let ofType = methodAmong(p, ms: ms, from: from, owner: key.unwrap(), name: name, staticsOnly: false, deps: deps)
 		if not ofType.isAbsent() then return ofType
 	end 'extensions'
 	if not seesInterfaceMethod(p, ms: ms, from: from, name: name, deps: deps) then return MethodLookup.absent

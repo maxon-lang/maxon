@@ -1237,7 +1237,10 @@ function requireConformance(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		// A value of an interface meets a bound of that interface: a call through the bound runs the method of the value it
 		// holds, through its table. Of another interface, even one it extends, it has no table.
 		if not ast.sameType(ms.types, reads: p.types, a: arg, b: iface) 'other'
-			failBound(c, p: p, ms: ms, off: off, arg: arg, param: param, iface: iface, kind: "the interface value type ", why: ", but a value of an interface meets a bound of that interface alone: pass a value of a type that implements {ast.typeEntry(ms.types, reads: p.types, t: iface).name}, or put it in a {ast.typeEntry(ms.types, reads: p.types, t: iface).name} value", errs: errs)
+			let wanted = ast.typeEntry(ms.types, reads: p.types, t: iface).name.clone()
+			// No value of an interface that extends Ends can be made: a service's state stays with its service.
+			let instead = "pass the state of a service that implements {wanted}" if ast.ends(p, tt: ms.types, reads: p.types, nt: iface) else "pass a value of a type that implements {wanted}, or put it in a {wanted} value"
+			failBound(c, p: p, ms: ms, off: off, arg: arg, param: param, iface: iface, kind: "the interface value type ", why: ", but a value of an interface meets a bound of that interface alone: {instead}", errs: errs)
 		end 'other'
 		return
 	end 'interfaceValue'
@@ -1276,6 +1279,10 @@ function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.Module
 		diag.pushConsequence(errs, code: diag.errBoundNotMet, message: unseenConformanceText(c, p: p, ms: ms, arg: arg, iface: iface, param: param), module: c.modID, offset: off)
 		return
 	end 'refused'
+	if ast.ends(p, tt: ms.types, reads: p.types, nt: iface) 'ends'
+		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: unendingBoundText(c, p: p, ms: ms, arg: arg, iface: iface, param: param), errs: errs)
+		return
+	end 'ends'
 	let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
 	let declared = ast.seenBindings(p, ms: ms, from: c.modID, t: arg, origin: ast.originOf(ms.types, reads: p.types, t: iface))
 	// One that binds what the bound does is an extension's that holds only where its 'where' is met (conditionUnmet).
@@ -1306,6 +1313,19 @@ function requireBoundInstance(mutates c Checker, p ast.Project, mutates ms ast.M
 	end 'lacks'
 	requireParamConditionsAsking(c, p: p, ms: ms, off: off, arg: arg, conditions: conditions, inFn: inFn, asked: asked, errs: errs)
 end 'requireBoundInstance'
+
+// unendingBoundText is the refusal of the type argument arg, which nothing says implements iface, Ends or one that extends
+// it, for param. Only a service implements it, in its own declaration (E3998, E3994), so no other declaration is offered.
+function unendingBoundText(c Checker, p ast.Project, ms ast.ModuleState, arg ast.TypeID, iface ast.TypeID, param ast.TypeID) returns String
+	let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
+	let head = "'{names.arg}' must be {names.iface} for '{names.param}'"
+	if ast.isServiceType(ms.types, reads: p.types, t: arg) 'service'
+		let name = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: arg)).name.clone()
+		return "{head}: declare 'service {name} implements {spelled(c, p: p, ms: ms, iface: iface)}'{missingMethods(c, p: p, ms: ms, t: arg, iface: iface)}"
+	end 'service'
+	let only = "which only a service implements" if ast.isEnds(p, tt: ms.types, reads: p.types, t: iface) else "which extends `Ends`, so that only a service implements it"
+	return "{head}, {only}, and '{names.arg}' is no service: pass the state of a service that does, or bound '{names.param}' by an interface that '{names.arg}' can implement"
+end 'unendingBoundText'
 
 // unseenConformanceText is the refusal of the nominal type argument arg for param, which must implement iface, where the module
 // that decides the conformance, this one, sees no declaration that says it does. A type this module declares says it in its
@@ -1406,7 +1426,7 @@ end 'failAmbiguousConformance'
 // failTwoConformances is failAmbiguousConformance of t to iface, as this module spells both, where naming says how to write the
 // binding that follows it.
 function failTwoConformances(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, iface ast.TypeID, first ast.Conformance, second ast.Conformance, what String, naming String, mutates errs diag.ErrorList)
-	failAmbiguousConformance(c, p: p, ms: ms, off: off, subject: nameOfType(p, ms: ms, t: t), ifaceName: spelled(c, p: p, ms: ms, iface: iface), first: first, second: second, what: what, fix: "{naming}{reachedName(c, p: p, ms: ms, conformance: first)}'", errs: errs)
+	failAmbiguousConformance(c, p: p, ms: ms, off: off, subject: nameOfExtended(p, ms: ms, t: t), ifaceName: spelled(c, p: p, ms: ms, iface: iface), first: first, second: second, what: what, fix: "{naming}{reachedName(c, p: p, ms: ms, conformance: first)}'", errs: errs)
 end 'failTwoConformances'
 
 // failBindingDisagrees refuses a type argument whose declarations implement the bound's interface, but bind one of its

@@ -15,6 +15,19 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- A static function and a `static let` of one name in one type are refused: the second is `E3006` at its name, whether
+  both are in the type's body or an `extension` adds the static function. Where extensions of two modules add the two, a
+  module that uses the name and sees both gets `E3942`. 0.6.0 compiled these programs. Where the type's body declared the
+  `static let`, `Type.name`, called or read, found it, and `Self.name(...)` or a bare `name(...)` inside the type called the
+  static function. Where extensions of two modules added the two, a read of `Type.name` found the `static let` and a call
+  of it the static function.
+  Fix: give one of the two another name.
+- Only a `service` implements `Ends`. A `type`, `enum` or `union` that implements it, or that implements an interface
+  extending it, in its declaration or an extension, is `E3998`. 0.6.0 compiled these programs, and nothing called the
+  `finish` of such a value.
+  Fix: declare a `service` where the value is the state of one. Else remove `Ends` from `implements`; where the value has
+  something to end, make the method that ends it a destructor (`destructs self`, on a `type` or a `union`) and call it on
+  each value.
 - `Array.awaitAny` and `Slots.awaitAny` take `mutates self`. Each promise has room for one waiter. Two coroutines
   waiting on the same collection could panic in 0.6.0.
   Fix: declare the collection with `var` or mark the parameter or receiver `mutates`. Wait from one coroutine at a time.

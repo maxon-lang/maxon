@@ -291,8 +291,8 @@ function siblingMethod(c Checker, p ast.Project, ms ast.ModuleState, callee ast.
 		method = staticSibling(c, p: p, ms: ms, callee: callee)
 		return true
 	end 'static'
-	if ast.familyOfSelf(ms.types, reads: p.types, t: c.owner) != ast.noType then return methodOf(c, p: p, ms: ms, t: ast.familyOfSelf(ms.types, reads: p.types, t: c.owner), name: name, node: callee, method: method, errs: errs)
-	if not typeHasKind(p, ms: ms, t: c.owner, kind: ast.TypeKind.typeParam) then return methodOf(c, p: p, ms: ms, t: c.owner, name: name, node: callee, method: method, errs: errs)
+	if ast.familyOfSelf(ms.types, reads: p.types, t: c.owner) != ast.noType then return methodOf(c, p: p, ms: ms, t: ast.familyOfSelf(ms.types, reads: p.types, t: c.owner), name: name, node: callee, method: method, errs: errs, onType: true)
+	if not typeHasKind(p, ms: ms, t: c.owner, kind: ast.TypeKind.typeParam) then return methodOf(c, p: p, ms: ms, t: c.owner, name: name, node: callee, method: method, errs: errs, onType: true)
 	let req = try boundRequirement(p, ms: ms, boundedFn: c.boundedFn, param: c.owner, name: name) otherwise 'absent'
 		return lookedUp(c, p: p, ms: ms, t: c.owner, name: name, node: callee, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: ast.boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: c.owner), name: name), method: method, errs: errs)
 	end 'absent'
@@ -357,6 +357,8 @@ function callStaticSpelling(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let callee = ast.callExprCallee(ms.tree(), id: call)
 	let args = ast.callExprArgsRef(ms.tree(), id: call)
 	let receiver = ast.firstArgument(ms.tree(), call: call).unwrap()
+	// The call is typed as rewritten, so a constant's, which the constants stage types, cannot wait for the bodies.
+	ms.copyTreeToRewrite()
 	var rest = ast.U32List.create(0)
 	for i in 1 upto ms.tree().listLen(args) 'rest'
 		rest.push(ms.tree().listAt(args, index: i))
@@ -408,7 +410,7 @@ end 'staticMethodNameAt'
 
 // refuseInstanceMethodWithoutReceiver is E3193: an instance method named where there is no value to call it on.
 function refuseInstanceMethodWithoutReceiver(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, owner ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	failAt(c, p: p, ms: ms, node: node, code: diag.errInstanceMethodWithoutReceiver, msg: diag.instanceMethodWithoutReceiver(name, owner: nameOfType(p, ms: ms, t: owner)), errs: errs)
+	failAt(c, p: p, ms: ms, node: node, code: diag.errInstanceMethodWithoutReceiver, msg: diag.instanceMethodWithoutReceiver(name, owner: nameOfExtended(p, ms: ms, t: owner)), errs: errs)
 	return ast.noType
 end 'refuseInstanceMethodWithoutReceiver'
 
@@ -593,9 +595,21 @@ function ownMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String)
 end 'ownMethod'
 
 // methodOf sets method to the method that the name finds for a value of type t, or none, and is false where it refused the
-// name at node (lookedUp).
-function methodOf(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, sets method ast.FuncID, mutates errs diag.ErrorList) returns bool
-	return lookedUp(c, p: p, ms: ms, t: t, name: name, node: node, lookup: ast.methodLookup(p, ms: ms, from: c.modID, t: t, name: name), method: method, errs: errs)
+// name at node (lookedUp). onType is for a name used through the type, where alone a static let of it stands beside a static
+// function: a call on a value reaches no static, so its refusal speaks of the methods.
+function methodOf(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, sets method ast.FuncID, mutates errs diag.ErrorList, onType bool = false) returns bool
+	let lookup = ast.methodLookup(p, ms: ms, from: c.modID, t: t, name: name)
+	// One method found that is no static function leaves no static function to see, and every call of a method asks here.
+	let mayBeStatic = match lookup 'lookup'
+		absent gives false
+		found(fid) gives ast.funcVisibleFrom(p, ms: ms, f: fid, from: c.modID) and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isStatic
+		ambiguous gives true
+	end 'lookup'
+	if onType and mayBeStatic and refusesMixedStatics(c, p: p, ms: ms, t: t, name: name, node: node, errs: errs) 'mixed'
+		method = ast.noFunc
+		return false
+	end 'mixed'
+	return lookedUp(c, p: p, ms: ms, t: t, name: name, node: node, lookup: lookup, method: method, errs: errs)
 end 'methodOf'
 
 // probedMethod is the method that methodOf finds for the name written at node, or none where it finds none or would refuse the
@@ -660,7 +674,7 @@ end 'unambiguous'
 // failAmbiguousMethod refuses a name that two extensions the module sees add to the type t. A call has no spelling that
 // names the method through its module, so one of them has to go or take another name.
 function failAmbiguousMethod(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, t ast.TypeID, name String, first ast.FuncID, second ast.FuncID, mutates errs diag.ErrorList)
-	let typeName = nameOfType(p, ms: ms, t: t)
+	let typeName = nameOfExtended(p, ms: ms, t: t)
 	let firstModule = ast.describeModule(p, modID: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: first).module)
 	let secondModule = ast.describeModule(p, modID: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: second).module)
 	failAt(c, p: p, ms: ms, node: node, code: diag.errAmbiguousExtension, msg: "'{typeName}.{name}' is ambiguous here: {extensionText(p, ms: ms, fid: first, module: firstModule)} and {extensionText(p, ms: ms, fid: second, module: secondModule)} both add '{name}' to '{typeName}', and {ast.describeModule(p, modID: c.modID)} sees both; a call cannot name the method through its module, so rename or remove one of the two", errs: errs)
@@ -895,7 +909,7 @@ end 'leavesParamTypes'
 // is generic over its `Self`, which the call binds to the qualifier.
 function callPrimitiveStatic(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, t ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	var sf as ast.FuncID
-	if not methodOf(c, p: p, ms: ms, t: memberHolder(p, ms: ms, t: t), name: name, node: call, method: sf, errs: errs) then return ast.noType
+	if not methodOf(c, p: p, ms: ms, t: memberHolder(p, ms: ms, t: t), name: name, node: call, method: sf, errs: errs, onType: true) then return ast.noType
 	if sf != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sf).isStatic 'static'
 		let given = givenOnInstance(p, ms: ms, target: sf, instance: t)
 		return callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callStatic, target: sf, hasGiven: given.count() > 0, given: given, errs: errs)
@@ -910,8 +924,8 @@ function callPrimitiveStatic(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		var held as ast.TypeID
 		if callsStaticLet(c, p: p, ms: ms, call: call, nt: memberHolder(p, ms: ms, t: t), name: name, result: held, errs: errs) then return held
 	end 'noFunction'
-	if refusedBeforeLacking(c, p: p, ms: ms, call: call, t: t, name: name, written: "{nameOfType(p, ms: ms, t: t)}.{name}", errs: errs) then return ast.noType
-	return refuseAbsentFunction(c, p: p, ms: ms, call: call, t: t, name: name, written: "{nameOfType(p, ms: ms, t: t)}.{name}", errs: errs)
+	if refusedBeforeLacking(c, p: p, ms: ms, call: call, t: t, name: name, written: "{nameOfExtended(p, ms: ms, t: t)}.{name}", errs: errs) then return ast.noType
+	return refuseAbsentFunction(c, p: p, ms: ms, call: call, t: t, name: name, written: "{nameOfExtended(p, ms: ms, t: t)}.{name}", errs: errs)
 end 'callPrimitiveStatic'
 
 // headType sets named to the type that obj, the object of a member, names: the type a name names (typeNamed), or one named
@@ -1033,7 +1047,8 @@ function overloadByArgumentCount(p ast.Project, ms ast.ModuleState, call ast.Nod
 end 'overloadByArgumentCount'
 
 // callsStaticLet types a call `Type.name(...)` of the value that a static let of the type nt holds and sets result to what it
-// gives, and is false where nt has no such static. A function of the type outranks it, so the caller has looked for one.
+// gives, and is false where nt has no such static. An instance method of the name outranks it, so the caller has looked for
+// a method.
 function callsStaticLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, name String, sets result ast.TypeID, mutates errs diag.ErrorList) returns bool
 	result = ast.noType
 	let mark = errs.count()
@@ -1069,7 +1084,7 @@ function callOnType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		return callFixedArrayCreate(c, p: p, ms: ms, call: call, named: nt, errs: errs)
 	end 'fixedArray'
 	var sm as ast.FuncID
-	if not methodOf(c, p: p, ms: ms, t: nt, name: name, node: call, method: sm, errs: errs) then return ast.noType
+	if not methodOf(c, p: p, ms: ms, t: nt, name: name, node: call, method: sm, errs: errs, onType: true) then return ast.noType
 	if sm != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sm).isStatic 'static'
 		var target = overloadByFirstArgument(c, p: p, ms: ms, call: call, declared: sm, errs: errs)
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic == ast.Intrinsic.intrArrayCreate and ms.tree().listLen(ast.callExprArgsRef(ms.tree(), id: call)) == 2 and ast.originOf(ms.types, reads: p.types, t: nt) == p.builtins.arrayOrigin 'zeroed'
@@ -1125,7 +1140,7 @@ function refusesStaticReceiver(mutates c Checker, p ast.Project, mutates ms ast.
 end 'refusesStaticReceiver'
 
 function unknownTypeFunction(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, nt ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	let written = "{nameOfType(p, ms: ms, t: nt)}.{name}"
+	let written = "{nameOfExtended(p, ms: ms, t: nt)}.{name}"
 	if ast.originOf(ms.types, reads: p.types, t: nt) == p.builtins.rawTy and not p.moduleAt(c.modIdx).tier.isRuntime 'raw'
 		// maxon refuses any call through __Raw outside the runtime, whether or not it names an intrinsic (E3152).
 		failAt(c, p: p, ms: ms, node: call, code: diag.errRawIntrinsicOutsideRuntime, msg: diag.rawIntrinsicOutsideRuntime(written), errs: errs)
@@ -1255,7 +1270,7 @@ function refusedHook(c Checker, p ast.Project, ms ast.ModuleState, node ast.Node
 	var method = ownMethod(p, ms: ms, t: t, name: name)
 	if method == ast.noFunc then method = uniqueMethod(c, p: p, ms: ms, t: t, name: name)
 	if method == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).refused then return false
-	diag.pushConsequence(errs, code: diag.errUnknownFunction, message: undefinedFunctionText("{nameOfType(p, ms: ms, t: t)}.{name}"), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: node))
+	diag.pushConsequence(errs, code: diag.errUnknownFunction, message: undefinedFunctionText("{nameOfExtended(p, ms: ms, t: t)}.{name}"), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: node))
 	return true
 end 'refusedHook'
 

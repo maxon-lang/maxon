@@ -2177,7 +2177,7 @@ function pushDuplicateMember(m ast.ParsedModule, owner String, dName String, ear
 		other = second.clone()
 	end 'earlierAtFault'
 	let at = m.declAt(fault.ord as Count).offset(m.tree)
-	let declaredBy = declaredWhere(m, owner: owner, other: other, fault: fault)
+	let declaredBy = declaredPlace(owner, otherInBody: other.inBody, faultInBody: fault.inBody, otherFile: fileNameAt(m.files, at: m.declAt(other.ord as Count).offset(m.tree)))
 	let member = ast.nestedAliasMember(dName)
 	if fault.kind == MemberKind.memberTypealias and other.kind == MemberKind.memberTypealias 'aliases'
 		diag.pushSiteError(errs, code: diag.errDuplicateTypeAlias, message: diag.duplicateTypeAlias(member, qualified: dName, declaredBy: declaredBy), module: modID, offset: at)
@@ -2202,12 +2202,19 @@ function writtenMemberNoun(kind MemberKind) returns String
 	end 'k'
 end 'writtenMemberNoun'
 
-// declaredWhere is where the member other, which took the name that fault declares again, is declared.
-function declaredWhere(m ast.ParsedModule, owner String, other MemberDecl, fault MemberDecl) returns String
-	if other.inBody and fault.inBody then return "earlier in the body of `{owner}`"
-	if other.inBody then return "in the body of `{owner}`"
-	return "by an `extension` in {ast.lastComponent(m.fileOf(m.declAt(other.ord as Count).offset(m.tree)).path)}"
-end 'declaredWhere'
+// declaredPlace is where a member that holds a name another declaration of the type owner takes again is declared, as the
+// refusal of the second says it: in the type's body where otherInBody, earlier there where the second is written there too,
+// else by the extension in otherFile.
+export function declaredPlace(owner String, otherInBody bool, faultInBody bool, otherFile String) returns String
+	if otherInBody and faultInBody then return "earlier in the body of `{owner}`"
+	if otherInBody then return "in the body of `{owner}`"
+	return "by an `extension` in {otherFile}"
+end 'declaredPlace'
+
+// fileNameAt is the name of the file among a module's files that holds its text at at.
+export function fileNameAt(files ast.FileSpanList, at diag.U32) returns String
+	return ast.lastComponent((try files.get(ast.findFileIndex(files, offset: at)) otherwise panic("project: a file index past the end")).path).clone()
+end 'fileNameAt'
 
 // declaredByBody is whether the member at ord is one that the body of the type owner declares, and not one of its extensions.
 function declaredByBody(m ast.ParsedModule, owner String, ord ast.DeclOrdinal) returns bool

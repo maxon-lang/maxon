@@ -130,12 +130,16 @@ function declaredHome(p ast.Project, ms ast.ModuleState, t ast.TypeID, typeName 
 end 'declaredHome'
 
 // withoutLibraryInterfaces is the interfaces of an extension of nt that it may say nt implements: none that is, or extends, an
-// interface of the library's service module, which an extension refuses (E3994) and adds no conformance for.
-function withoutLibraryInterfaces(c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, nt ast.TypeID, interfaces ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeIDList
+// interface of the library's service module, which an extension refuses and adds no conformance for: as Ends on a type that
+// is no service (E3998), which no declaration could give it, and else as a part of the declaration (E3994). places is where
+// each of interfaces is written.
+function withoutLibraryInterfaces(c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, nt ast.TypeID, interfaces ast.TypeIDList, places ast.NodeIDList, mutates errs diag.ErrorList) returns ast.TypeIDList
 	var kept = ast.TypeIDList.create(0)
-	for iface in interfaces 'each'
+	for i in 0 upto interfaces.count() 'each'
+		let iface = interfaces.get(i)
 		if ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: iface, want: ast.LibraryInterface.anyInterface) 'library'
-			refuseDeclaredPart(c, p: p, ms: ms, part: DeclaredPart.conformance(nameOfType(p, ms: ms, t: iface)), t: nt, off: offsetOf(c, p: p, ms: ms, node: xd.id), errs: errs)
+			let at = try places.get(i) otherwise panic("withoutLibraryInterfaces: a conformance without its place")
+			if not refusesEndsOffService(c, p: p, ms: ms, t: nt, iface: iface, at: at, errs: errs) then refuseDeclaredPart(c, p: p, ms: ms, part: DeclaredPart.conformance(nameOfType(p, ms: ms, t: iface)), t: nt, off: offsetOf(c, p: p, ms: ms, node: xd.id), errs: errs)
 			continue 'each'
 		end 'library'
 		kept.push(iface)
@@ -163,7 +167,7 @@ function addExtensionMethod(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	end 'destructor'
 	if refusesSupplied(c, p: p, ms: ms, t: key, declared: DeclaredMember.method, name: m.name, off: off, errs: errs) then return
 	if ast.methodIn(ms.tables, owner: key, name: m.name).isSome() 'dup'
-		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(m.name, typeName: nameOfType(p, ms: ms, t: key)), errs: errs)
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(m.name, typeName: nameOfExtended(p, ms: ms, t: key)), errs: errs)
 		return
 	end 'dup'
 	let fid = newFuncEntry(c, p: p, ms: ms, f: m, ownerTy: nt, ref: ast.DeclRef.make(c.modID, ordinal: 0 as ast.DeclOrdinal))
@@ -219,8 +223,9 @@ function declareExtension(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	end 'ofInterface'
 	let key = ast.extensionKey(p, ms: ms, t: nt).unwrap()
 	c.extensionScope = clauseScope(xd)
-	let named = conformedInterfaces(c, p: p, ms: ms, interfaces: xd.conforms, capabilities: false, selfTy: nt, errs: errs)
-	let interfaces = withoutLibraryInterfaces(c, p: p, ms: ms, xd: xd, nt: nt, interfaces: named, errs: errs)
+	var places = ast.NodeIDList.create(0)
+	let named = conformedInterfaces(c, p: p, ms: ms, interfaces: xd.conforms, capabilities: false, selfTy: nt, places: places, errs: errs)
+	let interfaces = withoutLibraryInterfaces(c, p: p, ms: ms, xd: xd, nt: nt, interfaces: named, places: places, errs: errs)
 	var conditions = ast.ParamBoundList.create(0)
 	let conditioned = extensionConditions(c, p: p, ms: ms, xd: xd, conditions: conditions, errs: errs)
 	if conditioned 'conforms'
@@ -376,7 +381,7 @@ end 'checkExtensionConformances'
 function checkExtensionConformance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, entry ast.ExtConform, earlier ast.ExtConformList, mutates errs diag.ErrorList)
 	let mark = errs.count()
 	match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: entry.owner, iface: entry.iface) 'source'
-		ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: entry.site), subject: nameOfType(p, ms: ms, t: entry.owner), ifaceName: spelled(c, p: p, ms: ms, iface: entry.iface), first: first, second: second, what: "the extension", fix: "give the type one conformance to the interface", errs: errs)
+		ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: entry.site), subject: nameOfExtended(p, ms: ms, t: entry.owner), ifaceName: spelled(c, p: p, ms: ms, iface: entry.iface), first: first, second: second, what: "the extension", fix: "give the type one conformance to the interface", errs: errs)
 		found(_) then break
 		absent then panic("the conformance of an extension of {ast.typeName(ms.types, reads: p.types, t: entry.owner)} is not seen from its own module")
 	end 'source'
@@ -385,7 +390,7 @@ function checkExtensionConformance(mutates c Checker, p ast.Project, mutates ms 
 	if refusesOtherBinding(c, p: p, ms: ms, entry: entry, errs: errs) then return
 	var lacks = Shortfall.new()
 	checkInterface(c, p: p, ms: ms, site: entry.site, nt: entry.owner, iface: entry.iface, conditions: entry.conditions, lacks: lacks, errs: errs)
-	failIncomplete(c, p: p, ms: ms, site: entry.site, typeName: nameOfType(p, ms: ms, t: entry.owner), lacks: lacks, errs: errs)
+	failIncomplete(c, p: p, ms: ms, site: entry.site, typeName: nameOfExtended(p, ms: ms, t: entry.owner), lacks: lacks, errs: errs)
 end 'checkExtensionConformance'
 
 // refusesOtherBinding refuses the conformance entry that an extension of the module declares where it reaches an interface at
@@ -394,7 +399,7 @@ end 'checkExtensionConformance'
 // of its two. A type has one binding of an interface wherever it is used. It is true where it refused the entry.
 function refusesOtherBinding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, entry ast.ExtConform, mutates errs diag.ErrorList) returns bool
 	let before = ast.seenInterfacesBefore(p, ms: ms, from: c.modID, t: entry.owner, site: entry.site, iface: entry.iface)
-	return refusesTwoBindings(c, p: p, ms: ms, clause: ReachClause.typeImplements, subject: nameOfType(p, ms: ms, t: entry.owner), have: before, givenBy: ast.TypeIDList.create(0), adding: entry.iface, addingGivenBy: ast.noType, off: offsetOf(c, p: p, ms: ms, node: entry.site), errs: errs)
+	return refusesTwoBindings(c, p: p, ms: ms, clause: ReachClause.typeImplements, subject: nameOfExtended(p, ms: ms, t: entry.owner), have: before, givenBy: ast.TypeIDList.create(0), adding: entry.iface, addingGivenBy: ast.noType, off: offsetOf(c, p: p, ms: ms, node: entry.site), errs: errs)
 end 'refusesOtherBinding'
 
 // requireOnceInModule refuses the conformance entry that an extension of the module declares where an earlier one of them
@@ -403,7 +408,7 @@ end 'refusesOtherBinding'
 function requireOnceInModule(mutates c Checker, p ast.Project, ms ast.ModuleState, entry ast.ExtConform, earlier ast.ExtConformList, mutates errs diag.ErrorList) returns bool
 	for other in earlier 'earlier'
 		if other.owner == entry.owner and (ast.extendsInterface(ms.types, reads: p.types, have: other.iface, want: entry.iface) or ast.extendsInterface(ms.types, reads: p.types, have: entry.iface, want: other.iface)) 'same'
-			let typeName = nameOfType(p, ms: ms, t: entry.owner)
+			let typeName = nameOfExtended(p, ms: ms, t: entry.owner)
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: entry.site), code: diag.errAmbiguousConformance, msg: "'{typeName}' implements {spelled(c, p: p, ms: ms, iface: entry.iface)} twice in {ast.describeModule(p, modID: c.modID)}: by this extension and by an earlier one, which already says '{typeName}' implements {spelled(c, p: p, ms: ms, iface: other.iface)}; remove one of them", errs: errs)
 			return false
 		end 'same'
@@ -441,11 +446,12 @@ function verifyExtensions(mutates c Checker, p ast.Project, ms ast.ModuleState, 
 		for entry in ms.tables.extMethodsAt(k) 'each'
 			let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).nodeID
 			if bodyDeclares(p, ms: ms, owner: entry.owner, name: entry.name) 'dup'
-				checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(entry.name, typeName: nameOfType(p, ms: ms, t: entry.owner)), errs: errs)
+				checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(entry.name, typeName: nameOfExtended(p, ms: ms, t: entry.owner)), errs: errs)
+				continue 'each'
 			end 'dup'
 			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).isStatic 'static'
 				let off = offsetOf(c, p: p, ms: ms, node: node)
-				_ = refusesStaticOfCase(c, p: p, ms: ms, t: entry.owner, noun: "static function", name: entry.name, off: off, errs: errs)
+				if not refusesStaticOfCase(c, p: p, ms: ms, t: entry.owner, noun: "static function", name: entry.name, off: off, errs: errs) then refuseSecondStatic(c, p: p, ms: ms, owner: entry.owner, declared: DeclaredMember.method, name: entry.name, node: node, inBody: false, errs: errs)
 			end 'static'
 		end 'each'
 	end 'parts'
@@ -456,20 +462,116 @@ function verifyExtensions(mutates c Checker, p ast.Project, ms ast.ModuleState, 
 	end 'aliasParts'
 end 'verifyExtensions'
 
+// refusesMixedStatics refuses (E3942), at node, a use of the name of a static of the type t where the module sees a static let
+// that an extension of one module adds under it and a static function that an extension of another does, however many modules
+// add either, and is whether it did. A type has one static of a name, and two that one module declares are refused where they
+// are declared.
+function refusesMixedStatics(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, mutates errs diag.ErrorList) returns bool
+	let key = ast.extensionKey(p, ms: ms, t: t)
+	if not key.isSome() then return false
+	let owner = key.unwrap()
+	let lets = staticLetModule(c, p: p, ms: ms, owner: owner, name: name)
+	if not lets.isSome() then return false
+	let functions = staticFunctionModule(c, p: p, ms: ms, owner: owner, name: name)
+	if not functions.isSome() then return false
+	let letModule = lets.unwrap()
+	let functionModule = functions.unwrap()
+	if functionModule == letModule then return false
+	let typeName = nameOfExtended(p, ms: ms, t: t)
+	failAt(c, p: p, ms: ms, node: node, code: diag.errAmbiguousExtension, msg: "'{typeName}.{name}' is ambiguous here: an extension in {ast.describeModule(p, modID: letModule)} adds the static let '{name}' to '{typeName}' and an extension in {ast.describeModule(p, modID: functionModule)} adds a static function of that name, and {ast.describeModule(p, modID: c.modID)} sees both; a type has one static of a name, so rename or remove one of the two", errs: errs)
+	return true
+end 'refusesMixedStatics'
+
+// staticLetModule is a module whose extension adds a static let of that name to the type owner that this one can name, or
+// none.
+function staticLetModule(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns Option with diag.ModuleID
+	return match consumes ast.extensionStatic(p, ms: ms, from: c.modID, owner: owner, name: name) 'let'
+		found(ref) gives Option.some(ref.module) if ast.declVisibleFrom(p, ref: ref, from: c.modID) else Option.none
+		ambiguous(first, _) gives Option.some(first.module)
+		absent gives Option.none
+	end 'let'
+end 'staticLetModule'
+
+// staticFunctionModule is staticLetModule of the static functions that extensions add.
+function staticFunctionModule(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns Option with diag.ModuleID
+	return match consumes ast.extensionMethod(p, ms: ms, from: c.modID, owner: owner, name: name, staticsOnly: true) 'function'
+		found(fid) gives Option.some(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).module)
+		ambiguous(first, _) gives Option.some(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: first).module)
+		absent gives Option.none
+	end 'function'
+end 'staticFunctionModule'
+
 // verifyExtensionStatic refuses a static let that an extension adds under a name that the type's own declaration or a method of
-// an extension of the module gives a member of the type: a static is a member of the type, as a method is.
+// an extension of the module gives a member of the type: a static is a member of the type, as a method is. A static function
+// of an extension written after it is the second of the two, which refuseSecondStatic refuses at the function.
 function verifyExtensionStatic(mutates c Checker, p ast.Project, ms ast.ModuleState, entry ast.ExtAlias, mutates errs diag.ErrorList)
+	let node = ast.declNodeID(p, ref: ast.DeclRef.make(c.modID, ordinal: entry.ordinal))
 	var declaredBy = ""
 	if bodyDeclares(p, ms: ms, owner: entry.owner, name: entry.name) or bodyDeclaresValue(c.declMembers, p: p, ms: ms, owner: entry.owner, name: entry.name) 'body'
 		declaredBy = "its declaration"
-	end 'body' else if ast.methodIn(ms.tables, owner: entry.owner, name: entry.name).isSome() 'method'
+	end 'body' else 'extensions'
+		let method = ast.methodIn(ms.tables, owner: entry.owner, name: entry.name)
+		if not method.isSome() then return
+		let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method.unwrap())
+		if declared.isStatic and ast.offsetPrecedes(p.moduleAt(c.modIdx).files, a: ms.tree().startOf(node), b: ms.tree().startOf(declared.nodeID)) then return
 		declaredBy = "a method of an extension in {ast.describeModule(p, modID: c.modID)}"
-	end 'method' else 'free'
-		return
-	end 'free'
-	let node = ast.declNodeID(p, ref: ast.DeclRef.make(c.modID, ordinal: entry.ordinal))
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errDuplicateDefinition, msg: diag.duplicateStatic(entry.name, typeName: nameOfType(p, ms: ms, t: entry.owner), declaredBy: declaredBy), errs: errs)
+	end 'extensions'
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errDuplicateDefinition, msg: diag.duplicateStatic(entry.name, typeName: nameOfExtended(p, ms: ms, t: entry.owner), declaredBy: declaredBy), errs: errs)
 end 'verifyExtensionStatic'
+
+// refuseSecondStatic refuses (E3006), at its name, the static function or the static let that node declares for the type owner
+// where the other of the two holds the name first: the type's body does where this one is an extension's, and else the
+// earlier of the two in the source does. Both stay declared, so that a use of the name reports nothing more. An extension's
+// static let after a static function is verifyExtensionStatic's to refuse.
+function refuseSecondStatic(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, declared DeclaredMember, name String, node ast.NodeID, inBody bool, mutates errs diag.ErrorList)
+	let origin = ast.originOf(ms.types, reads: p.types, t: owner)
+	let ownerName = nameOfExtended(p, ms: ms, t: origin)
+	let at = ms.tree().startOf(node)
+	let isFunction = declared == DeclaredMember.method
+	let held = firstOtherStatic(c, p: p, ms: ms, origin: origin, ownerName: ownerName, isFunction: isFunction, name: name, at: at, inBody: inBody)
+	if not held.isSome() then return
+	let noun = "static function" if isFunction else "static let"
+	let other = "static let" if isFunction else "static function"
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errDuplicateDefinition, msg: diag.duplicateMember(noun, name: name, qualified: ast.nestedAliasName(ownerName, name: name), taken: "a {other} declared {held.unwrap()}"), errs: errs)
+end 'refuseSecondStatic'
+
+// firstOtherStatic is where the type origin's static of the other kind than the one judged, which starts at at, is declared,
+// as a refusal says it, or none where there is none or the one judged comes first.
+function firstOtherStatic(mutates c Checker, p ast.Project, ms ast.ModuleState, origin ast.TypeID, ownerName String, isFunction bool, name String, at diag.U32, inBody bool) returns Option with String
+	if ast.declaresItself(p, tt: ms.types, reads: p.types, t: origin) 'declared'
+		let body = bodyStaticOfOtherKind(c, p: p, ms: ms, origin: origin, isFunction: isFunction, name: name)
+		if body.isSome() 'body'
+			let found = body.unwrap()
+			if inBody and not ast.offsetPrecedes(p.moduleAt(c.modIdx).files, a: ms.tree().startOf(found), b: at) then return Option.none
+			return Option.some(project.declaredPlace(ownerName, otherInBody: true, faultInBody: inBody, otherFile: ""))
+		end 'body'
+	end 'declared'
+	// An extension's static comes after every one of the body, and its static let after a static function is refused as one.
+	if inBody or not isFunction then return Option.none
+	let lets = ast.aliasIn(c.modID, tables: ms.tables, owner: origin, name: name, isStatic: true)
+	if not lets.isSome() then return Option.none
+	let start = ms.tree().startOf(ast.declNodeID(p, ref: lets.unwrap()))
+	if not ast.offsetPrecedes(p.moduleAt(c.modIdx).files, a: start, b: at) then return Option.none
+	return Option.some(project.declaredPlace(ownerName, otherInBody: false, faultInBody: false, otherFile: project.fileNameAt(p.moduleAt(c.modIdx).files, at: start)))
+end 'firstOtherStatic'
+
+// bodyStaticOfOtherKind is the node of the static let, for a static function judged, or of the static function, for a static
+// let judged, that the type origin's own body declares under the name, or none. A static function is judged against a body
+// static let of another module too, whose node is in no tree of this one and is never ordered against it.
+function bodyStaticOfOtherKind(mutates c Checker, p ast.Project, ms ast.ModuleState, origin ast.TypeID, isFunction bool, name String) returns Option with ast.NodeID
+	let entry = ast.typeEntry(ms.types, reads: p.types, t: origin)
+	if not isFunction 'function'
+		let method = entry.findMethod(name)
+		if not method.isSome() then return Option.none
+		let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method.unwrap())
+		if not declared.isStatic then return Option.none
+		return Option.some(declared.nodeID)
+	end 'function'
+	match consumes ast.declaredStatic(c.declMembers, p: p, ref: entry.decl, member: name) 'static'
+		some(ref) then return Option.some(ast.declNodeID(p, ref: ref))
+		none then return Option.none
+	end 'static'
+end 'bodyStaticOfOtherKind'
 
 // bodyDeclaresValue is whether the declaration of the type owner has a field, a case or a static let of that name.
 function bodyDeclaresValue(mutates members ast.DeclMembersByDecl, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool
@@ -539,8 +641,9 @@ function declareAliasesOfExtension(mutates c Checker, p ast.Project, mutates ms 
 	end 'extended'
 	let owner = ast.extensionOwnerName(ms.tree(), xd: xd)
 	for i in 0 upto xd.statics.count() 'statics'
-		let ord = try p.moduleAt(c.modIdx).names.get(ast.nestedAliasName(owner, name: xd.statics.get(i).name)) otherwise panic("the static let '{xd.statics.get(i).name}' of an extension of '{owner}' is not among the declarations of its module")
-		ms.tables.pushExtAlias(ast.ExtAlias.make(key, name: xd.statics.get(i).name.clone(), ordinal: ord, extended: nt, isStatic: true, site: xd.id, conditional: xd.whereList.count() > 0))
+		let ord = filedOrdinal(p, ms: ms, modIdx: c.modIdx, owner: owner, name: xd.statics.get(i).name)
+		if not ord.isSome() then continue 'statics'
+		ms.tables.pushExtAlias(ast.ExtAlias.make(key, name: xd.statics.get(i).name.clone(), ordinal: ord.unwrap(), extended: nt, isStatic: true, site: xd.id, conditional: xd.whereList.count() > 0))
 	end 'statics'
 	if nt != ast.noType and (ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.enumTy or ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.unionTy) 'cases'
 		refuseExtensionAliases(c, p: p, ms: ms, xd: xd, code: diag.errExpectedToken, msg: diag.expectedToken("'function'", got: "typealias"), errs: errs)
@@ -548,10 +651,20 @@ function declareAliasesOfExtension(mutates c Checker, p ast.Project, mutates ms 
 		key = ast.noType
 	end 'cases'
 	for i in 0 upto xd.aliases.count() 'aliases'
-		let ord = try p.moduleAt(c.modIdx).names.get(ast.nestedAliasName(owner, name: xd.aliases.get(i).name)) otherwise panic("the typealias '{xd.aliases.get(i).name}' of an extension of '{owner}' is not among the declarations of its module")
-		fileExtensionAlias(c, p: p, ms: ms, xd: xd, a: xd.aliases.get(i).clone(), ord: ord, key: key, nt: nt, errs: errs)
+		let ord = filedOrdinal(p, ms: ms, modIdx: c.modIdx, owner: owner, name: xd.aliases.get(i).name)
+		if not ord.isSome() then continue 'aliases'
+		fileExtensionAlias(c, p: p, ms: ms, xd: xd, a: xd.aliases.get(i).clone(), ord: ord.unwrap(), key: key, nt: nt, errs: errs)
 	end 'aliases'
 end 'declareAliasesOfExtension'
+
+// filedOrdinal is the declaration of the static let or typealias name that an extension of owner adds, or none where the
+// parse refused it: the index of the module's names holds one for every declaration of its name, so an extension files
+// nothing for a refused one, whose other declaration it would otherwise be taken for.
+function filedOrdinal(p ast.Project, ms ast.ModuleState, modIdx Count, owner String, name String) returns Option with ast.DeclOrdinal
+	let ord = try p.moduleAt(modIdx).names.get(ast.nestedAliasName(owner, name: name)) otherwise panic("'{name}' of an extension of '{owner}' is not among the declarations of its module")
+	if ms.tree().isAbandoned(p.moduleAt(modIdx).declAt(ord as Count).nodeID()) then return Option.none
+	return Option.some(ord)
+end 'filedOrdinal'
 
 // extensionAliasKey is the type that the typealiases of an extension of nt are filed under, as its methods are: an interface
 // itself, whose associated types they name as its methods do, and the extension key of any other type.
@@ -738,7 +851,7 @@ end 'refuseAbsentThrough'
 // refuseAbsentMember refuses a type written Owner.member that names no typealias of the type ownerTy.
 function refuseAbsentMember(mutates c Checker, p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList)
 	if refusesGenericMemberOwner(c, p: p, ms: ms, ownerTy: ownerTy, member: member, off: off, errs: errs) then return
-	checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType("{nameOfType(p, ms: ms, t: ownerTy)}.{member}"), errs: errs)
+	checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType("{nameOfExtended(p, ms: ms, t: ownerTy)}.{member}"), errs: errs)
 end 'refuseAbsentMember'
 
 // refusesGenericMemberOwner refuses Owner.member where Owner is generic, and is whether it did.
@@ -801,7 +914,7 @@ function extensionMemberAlias(mutates c Checker, p ast.Project, mutates ms ast.M
 end 'extensionMemberAlias'
 
 function refuseAmbiguousMember(mutates c Checker, p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID, member String, first diag.ModuleID, second diag.ModuleID, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
-	let ownerName = nameOfType(p, ms: ms, t: ownerTy)
+	let ownerName = nameOfExtended(p, ms: ms, t: ownerTy)
 	checkFail(c.modID, off: off, code: diag.errAmbiguousExtension, msg: "'{ownerName}.{member}' is ambiguous here: an extension in {ast.describeModule(p, modID: first)} and an extension in {ast.describeModule(p, modID: second)} both add the typealias '{member}' to '{ownerName}', and {ast.describeModule(p, modID: c.modID)} sees both; a type cannot name it through its module, so rename or remove one of the two", errs: errs)
 	return MemberAlias.refused
 end 'refuseAmbiguousMember'

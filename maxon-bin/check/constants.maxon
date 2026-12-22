@@ -125,8 +125,9 @@ function staticReadBy(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.
 	end 'lookup'
 end 'staticReadBy'
 
-// callsTypeFunction is whether a call of the member callee, `Type.name(...)`, is of a method or a function of the type, which
-// outranks a static let of that name, so the call reads no static. One that the module may not name outranks nothing.
+// callsTypeFunction is whether a call of the member callee, `Type.name(...)`, is of a method or a function of the type, so it
+// reads no static: an instance method, named with its receiver first, outranks a static let of its name. One that the module
+// may not name outranks nothing.
 function callsTypeFunction(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, callee ast.NodeID, selfTy ast.TypeID) returns bool
 	if tree.kindOf(callee) != ast.NodeKind.memberExpr then return false
 	let nt = namedHeadType(p, ms: ms, tree: tree, res: res, head: ast.memberExprObj(tree, id: callee), selfTy: selfTy)
@@ -616,7 +617,10 @@ function refusesStaticLet(mutates c Checker, p ast.Project, ms ast.ModuleState, 
 		return true
 	end 'interface'
 	let ofBody = not ast.isExtensionAlias(ms.tables, ordinal: ord)
-	return refusesBodyName(c, p: p, ms: ms, t: owner, declared: DeclaredMember.staticLet, ofBodyStatic: ofBody, name: ast.nestedAliasMember(cd.name), off: offsetOf(c, p: p, ms: ms, node: cd.id), errs: errs)
+	if refusesBodyName(c, p: p, ms: ms, t: owner, declared: DeclaredMember.staticLet, ofBodyStatic: ofBody, name: ast.nestedAliasMember(cd.name), off: offsetOf(c, p: p, ms: ms, node: cd.id), errs: errs) then return true
+	// One written after a static function of its name is refused and still checked, so that a use of it reports nothing more.
+	if ofBody then refuseSecondStatic(c, p: p, ms: ms, owner: owner, declared: DeclaredMember.staticLet, name: ast.nestedAliasMember(cd.name), node: cd.id, inBody: true, errs: errs)
+	return false
 end 'refusesStaticLet'
 
 // refuseHiddenConstantType refuses an exported or public constant whose type, written or inferred from its value, names a

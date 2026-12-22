@@ -1,0 +1,63 @@
+// Only a service implements `Ends`, so a type argument that fails a bound of it, or of an interface that extends it, is not
+// told to declare the conformance, which would be refused.
+typealias Count = int(0 to 100)
+
+interface Closing extends Ends
+	function label() returns String
+end 'Closing'
+
+type Plain
+	var n as Count
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+end 'Plain'
+
+enum Color
+	red
+end 'Color'
+
+service Bare
+	var n as Count
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+
+	export function poke(mutates self)
+		self.n = one(self)
+	end 'poke'
+end 'Bare'
+
+function one(it Closer) uses Closer returns Count where Closer implements Ends
+	return 1
+end 'one'
+
+function two(it Closer) uses Closer returns Count where Closer implements Closing
+	return 2
+end 'two'
+
+function relay(it Closing) returns Count
+	return one(it)
+end 'relay'
+
+function main() returns ExitCode
+	let owner = spawn Bare.make()
+	let a = one(Plain.make())
+	let b = two(Color.red)
+	let c = one(3)
+	let d = one(owner.handle)
+	owner.handle.shutdown()
+	owner.wait()
+	return a + b + c + d
+end 'main'
+
+// expect-error: E3017 at 29:12 containing 'Bare' must be Ends for 'Closer': declare 'service Bare implements stdlib.services.Ends' and add the method(s) finish
+// expect-error: E3017 containing the interface value type 'Closing' must be Ends for 'Closer', but a value of an interface meets a bound of that interface alone: pass the state of a service that implements Ends
+// expect-error: E3017 containing 'Plain' must be Ends for 'Closer', which only a service implements, and 'Plain' is no service: pass the state of a service that does, or bound 'Closer' by an interface that 'Plain' can implement
+// expect-error: E3017 containing 'Color' must be Closing for 'Closer', which extends `Ends`, so that only a service implements it, and 'Color' is no service
+// expect-error: E3017 containing 'int(3 to 3)' must be Ends for 'Closer', which only a service implements
+// expect-error: E3017 containing 'Bare.handle' must be Ends for 'Closer', which only a service implements
+
+// unsupported-targets: wasm32-wasi

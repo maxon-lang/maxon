@@ -1420,8 +1420,8 @@ a bare call to it from a static method or a file-scope initializer, or
 `Type.name()` with no arguments. `Type.name(value, …)` calls it on `value`.
 
 A type declares each field and method name once. Two fields of one name, a static and an instance method of
-one name, a method in the type's body and one an `extension` of it adds, and a field and a method are each two
-declarations of one name, and the second is **E3006**, in
+one name, a method in the type's body and one an `extension` of it adds, a static function and a `static let`,
+and a field and a method are each two declarations of one name, and the second is **E3006**, in
 any file and for a standard-library type too (`Duplicate field 'count' in type 'Counter'`, `Duplicate method
 'add' in type 'Counter'`, `'total' names both a field and a method of type 'Counter'`). Give the second its own
 name. An [interface extension](#interface-extensions)'s
@@ -6149,7 +6149,11 @@ where one of them never ends, neither does it.
   are not handled, and the awaits of their replies fail with `serviceStopped`.
 - **A state that ends with its service** implements `Ends`, `function finish(consumes self)`, which the service is
   given once it has stopped, after the queued messages have run. A state that holds a value that cannot be dropped, an
-  open file, a socket or an owner, must implement it (**E3956**), and its `finish` ends each such field.
+  open file, a socket or an owner, must implement it (**E3956**), and its `finish` ends each such field. Only a service
+  implements `Ends`: a `type`, `enum` or `union` that does, or that implements an interface extending it, is **E3998**, as
+  nothing would call its `finish`. A value of another type that has something to end declares a
+  [destructor](#destructors). A type parameter may be bounded by `Ends`, and a service lends its state to it; no value of
+  the interface `Ends` is ever made, since a state stays with its service.
 - Nothing else ends a service: no drop of a handle ends one.
 - `h.isStopRequested()` returns a `bool`: whether the service was asked to stop. Every handle (`T.handle`, `I.handle`)
   and the owner have it, and `self.handle.isStopRequested()` asks a message about its own service. It is `false` while

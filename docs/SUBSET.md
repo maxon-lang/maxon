@@ -2000,12 +2000,16 @@ each type that implements the interface instead. A service's messages, factories
 it ends, and how a policy treats a message are read from the declaration, and the compiler runs those methods whatever the
 code that uses the type sees, so they are declared there: a requirement of such an interface is met by a method of the type's
 declaration alone, and a type whose declaration lacks it is `E3016` whatever an extension of it or of another of its
-interfaces adds. An extension of a service may add a method that is not exported, a
+interfaces adds. An `implements Ends` that an extension of a type which is no service writes, or one of an interface that
+extends `Ends`, is `E3998` in place of `E3994`, since no declaration of that type could write it either ("Stops"). An
+extension of a service may add a method that is not exported, a
 method with type parameters of its own, a static function that returns another type and a typealias, and an extension of
 any type a conformance to any other interface. Its typealiases are scoped as its methods are (see "Typealiases of an extension" under "Generics"). A method of an extension is called as one of
 the type's, and is `E3006` if the type's body or another extension of the same module declares the name; a static let of an
 extension is `E3006` where the type's body declares a member of its name (a method, a field, a case or a static let), or the
-module's extensions a method or another static let of it. A static let and another static let or a typealias of one type,
+module's extensions an instance method or another static let of it. A type has one static of a name: of a static function and
+a static let of one name, the second is `E3006` at its name, which is the extension's where the other is in the body and else
+the one written later. A static let and another static let or a typealias of one type,
 in its body or the module's extensions, may not share a name either, nor may one take a name the type is given (a union's
 `unionCases`, a type's `Message`): `E3006` at the later of the two, at the extension's where the other is in the body, and at
 the written one where the type is given the other. A type declared twice is one `E3006`, at its second declaration, and its
@@ -2019,7 +2023,8 @@ module that writes the extension and from the modules that name it (the ones its
 the standard library sees none. A call `x.m()` finds the type's own method, then the methods that the extensions seen
 from the module of the call add. Two of those that add one name are ambiguous, `E3942` at the call, whichever module
 they are in: no order of search chooses, and since a call cannot name a method through its module, one of them has to be
-removed or renamed. A method has its own visibility (`export`, `public`, or its module's only); a modifier on the block
+removed or renamed. A static function and a static let of one name that the extensions of two modules add are ambiguous too,
+`E3942` at a call of the function or a read of the static let. A method has its own visibility (`export`, `public`, or its module's only); a modifier on the block
 (`export extension`) is accepted and has no meaning. A method whose visibility does not reach the module of the call is
 no candidate beside one that does, there or among the methods that extensions of interfaces add, and the call is refused
 as hidden, `E3008`, only where such a method alone has the name. A method that an extension adds to a type of another module has a
@@ -3853,9 +3858,14 @@ maxon's surface, on the records of the service table, behaviours and green threa
   messages queued before the stop have run (the behaviour a stop queues, `endState` in `maxon-bin/ir/services.maxon`), and, where a
   message whose send took its place before the stop runs after that behaviour, at that message's end, in place of the
   state's drop (the service's ending word, which `rt.service.ending` sets at the spawn,
-  is the record's last drop's to call where no behaviour took the state out first). A state that cannot be dropped, one that holds an open
+  is the record's last drop's to call where no behaviour took the state out first). Only a service implements `Ends`: the
+  conformance of any other type, to `Ends` or to an interface that extends it, is `E3998` where it is written, since nothing
+  would call that `finish`; a value with something to end has a destructor ("Capabilities and destructors"). A bound
+  `T implements Ends`, which the state that a service lends meets, an interface that extends `Ends`, and `Ends` written as
+  the type of a parameter or a field are no conformance of a type, and are legal; no value goes into one of that type, since
+  a state stays with its service (`E3217`). A state that cannot be dropped, one that holds an open
   file, a socket or another value with a destructor, is `E3956` unless its type implements `Ends` (at the declaration of a
-  `service`, and of a `type` in its own module that it spawns; at the spawn of a `type` of another module): the service would drop what only a destructor may end. `maxon fix`
+  `service`; of a generic one, at the spawn of each instance): the service would drop what only a destructor may end. `maxon fix`
   (kind `ends`) declares the type `Ends`, after the interfaces it implements, and writes its `finish` last in its body, with a
   line that ends each such field where its type has one way to end it that takes nothing (`try self.out.close() otherwise
   ignore`); the body of `finish` ends each field that cannot be dropped, as any `consumes self` must (`E3919`), and what it
@@ -4034,7 +4044,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   names, and the link keeps one of each, as of an instance. The interpreter runs the same code; `fuzz --services` sends
   every walk with an odd number of hops left through an interface handle.
 - **What crosses** is one predicate, `ast.unsendable` (`maxon-bin/ast/crossing.maxon`), for every parameter of a message and of
-  the factory, every reply and every error a message throws, at the message of a `service` and at the spawn of a `type`, and for what a behaviour takes: a scalar, a
+  the factory, every reply and every error a message throws, at the message of a `service` and at the spawn, and for what a behaviour takes: a scalar, a
   float, a `String`, an enum, a value that owns its parts and holds only what crosses, a `frozen with T` of such a value, a
   handle, an interface value and a function value cross; a borrow, a promise, a state of a service, and anything that holds one do
   not (`E3217`, for a reply's value too, as maxon's, and `E3140` for an error a message throws that cannot cross back). A function value crosses as a frozen value does: its closure owns what it
@@ -4054,7 +4064,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   Linux (RssAnon) with every core; with one processor, where the spawner runs the whole burst before any factory, about
   180 bytes on Windows, the factories' records freed into the heap's classes, which keeps freed slots for reuse. maxon runs
   a service's messages on one runner, up to 64 a turn; here each is its own behaviour on the one service.
-- **Holders never wait** (`E3221`): a message or a factory of a `service` the module declares, or of a `type` it spawns, that keeps a reply, starts a
+- **Holders never wait** (`E3221`): a message or a factory of a `service` the module declares that keeps a reply, starts a
   service whose factory throws, calls through a function value or an interface, whose target the check cannot see (an
   interface that requires service excepted), or calls a function that may do one of these, is refused, so services never wait on each other in a cycle. The error says
   what waits and names the function that does where the holder only calls it. Where
@@ -4062,8 +4072,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `requires service` after its `extends` and `where` clauses (`check.requiresServiceFix`), which holds its conformers' methods to a
   message's rules in their place (the bullet "An interface that requires service"). A function of
   another module is judged by what its module's check published (`ast.CallFacts.waiting`), one that published nothing as one
-  that may wait; a `service` is held to the rule at its declaration, in its own module, and a `type` of another module that this one
-  spawns here, at the spawn. **A function value passed as an argument is judged where it is written**, with no marker on
+  that may wait; a `service` is held to the rule at its declaration, in its own module. **A function value passed as an argument is judged where it is written**, with no marker on
   function types: the check of a function records which of its function-valued parameters it calls, by its body or by
   passing them to a call that does, and publishes them (`ast.CallFacts.paramCalls`) beside its `waiting`, which leaves those
   calls out. At a call of it, a closure written as the argument is checked as code of the caller, which it is, a function

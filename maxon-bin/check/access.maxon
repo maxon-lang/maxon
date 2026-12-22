@@ -403,7 +403,7 @@ function refusePrimitiveMember(mutates c Checker, p ast.Project, ms ast.ModuleSt
 	let member = ast.memberExprName(ms.tree(), id: e).clone()
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	var method as ast.FuncID
-	if not methodOf(c, p: p, ms: ms, t: primitive, name: member, node: e, method: method, errs: errs) then return ast.noType
+	if not methodOf(c, p: p, ms: ms, t: primitive, name: member, node: e, method: method, errs: errs, onType: true) then return ast.noType
 	if method == ast.noFunc then return refuseAbsentStatic(c, p: p, ms: ms, off: off, t: primitive, obj: obj, member: member, errs: errs)
 	failMethodRead(c, p: p, ms: ms, e: e, obj: obj, method: method, errs: errs)
 	return ast.noType
@@ -487,7 +487,7 @@ function checkTypeMember(mutates c Checker, p ast.Project, mutates ms ast.Module
 		return checkCaseMember(c, p: p, ms: ms, e: e, member: member, nt: named, errs: errs)
 	end 'cases'
 	var method as ast.FuncID
-	if not methodOf(c, p: p, ms: ms, t: named, name: member, node: e, method: method, errs: errs) then return ast.noType
+	if not methodOf(c, p: p, ms: ms, t: named, name: member, node: e, method: method, errs: errs, onType: true) then return ast.noType
 	if method != ast.noFunc 'method'
 		failMethodRead(c, p: p, ms: ms, e: e, obj: obj, method: method, errs: errs)
 		return ast.noType
@@ -499,12 +499,12 @@ end 'checkTypeMember'
 function refuseAbsentStatic(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, t ast.TypeID, obj ast.NodeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
 	if refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(member.clone())) 'refused'
 		// An error refused what may have given the type the member, which its own error reported.
-		diag.pushConsequence(errs, code: diag.errUnknownStaticMember, message: diag.noStaticMember(nameOfType(p, ms: ms, t: t), member: member), module: c.modID, offset: off)
+		diag.pushConsequence(errs, code: diag.errUnknownStaticMember, message: diag.noStaticMember(nameOfExtended(p, ms: ms, t: t), member: member), module: c.modID, offset: off)
 		return ast.noType
 	end 'refused'
 	if refuseMissingStatic(c, p: p, ms: ms, off: off, t: t, spelled: writtenType(c, p: p, ms: ms, obj: obj), member: member, errs: errs) then return ast.noType
 	if refusedAsUnnamed(c, p: p, ms: ms, t: t, member: member, isStatic: true, off: off, code: diag.errUnknownStaticMember, errs: errs) then return ast.noType
-	checkFail(c.modID, off: off, code: diag.errUnknownStaticMember, msg: diag.noStaticMember(nameOfType(p, ms: ms, t: t), member: member), errs: errs)
+	checkFail(c.modID, off: off, code: diag.errUnknownStaticMember, msg: diag.noStaticMember(nameOfExtended(p, ms: ms, t: t), member: member), errs: errs)
 	return ast.noType
 end 'refuseAbsentStatic'
 
@@ -521,7 +521,7 @@ end 'typeStaticOf'
 // Two that the module sees are ambiguous, which it refuses at e.
 function extensionStaticOf(mutates c Checker, p ast.Project, ms ast.ModuleState, nt ast.TypeID, member String, e ast.NodeID, mutates errs diag.ErrorList) returns Option with ast.DeclRef
 	let key = ast.extensionKey(p, ms: ms, t: nt)
-	if not key.isSome() then return Option.none
+	if not key.isSome() or refusesMixedStatics(c, p: p, ms: ms, t: nt, name: member, node: e, errs: errs) then return Option.none
 	match consumes ast.extensionStatic(p, ms: ms, from: c.modID, owner: key.unwrap(), name: member) 'lookup'
 		found(ref) then return Option.some(ref)
 		ambiguous(first, second) then failAmbiguousStatic(c, p: p, ms: ms, e: e, nt: nt, member: member, first: first, second: second, errs: errs)
@@ -531,7 +531,7 @@ function extensionStaticOf(mutates c Checker, p ast.Project, ms ast.ModuleState,
 end 'extensionStaticOf'
 
 function failAmbiguousStatic(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, nt ast.TypeID, member String, first ast.DeclRef, second ast.DeclRef, mutates errs diag.ErrorList)
-	let typeName = nameOfType(p, ms: ms, t: nt)
+	let typeName = nameOfExtended(p, ms: ms, t: nt)
 	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errAmbiguousExtension, msg: "'{typeName}.{member}' is ambiguous here: an extension in {ast.describeModule(p, modID: first.module)} and an extension in {ast.describeModule(p, modID: second.module)} both add the static let '{member}' to '{typeName}', and {ast.describeModule(p, modID: c.modID)} sees both; a read cannot name it through its module, so rename or remove one of the two", errs: errs)
 end 'failAmbiguousStatic'
 
