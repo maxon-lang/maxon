@@ -19,16 +19,6 @@ let knownEmpty = ir.noReg
 // maxBlockPhiArgs caps total non-pinned edge arguments at a multi-phi join so high-fan-in ladders stay linear.
 let maxBlockPhiArgs = 64 as Count
 
-type SplitWatch
-	var block as Count
-	var slot as Count
-	var binding as Count
-
-	static function make(block Count, slot Count, binding Count) returns SplitWatch
-		return SplitWatch{block: block, slot: slot, binding: binding}
-	end 'make'
-end 'SplitWatch'
-
 export type Ssa
 	export var analysis as Analysis
 	// What construction did, over every function it was given: the slots promoted and those that stay in the frame, the
@@ -98,54 +88,49 @@ export type Ssa
 	var keptNames as ir.SlotNames
 	var moves as ir.AnchorMoves
 	var definitions as ir.Definitions
-	// SplitDebug watches: (block, slot) -> piece debugLocal binding to define on placed block params.
-	var splitWatches as Array with SplitWatch
-	var watchByBlock as table.Csr
+	// What SplitDebug swept of the function to be constructed, which names what holds each placed parameter.
+	var splitJoins as SplitJoins
 	// Never prepared: no instruction that names a slot calls anything.
 	var calls as ir.CallUses
 	var reads as ir.RegList
 
 	export static function new() returns Ssa
-		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), pinned: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeros: ir.RegList.create(0), retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), splitWatches: Array.create(0), watchByBlock: table.Csr.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0)}
+		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), pinned: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeros: ir.RegList.create(0), retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), splitJoins: SplitJoins.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0)}
 	end 'new'
-
-	function watchSplit(mutates self, block Count, slot Count, binding Count)
-		splitWatches.push(SplitWatch.make(block, slot: slot, binding: binding))
-	end 'watchSplit'
 
 	// construct puts the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures in
 	// SSA form. A function with a refusal is never compiled, so it is left as it is.
 	export function construct(mutates self, mutates f ir.IrFunction)
 		if f.refusals.count() > 0 'refused'
-			splitWatches.clear()
+			splitJoins.done()
 			return
 		end 'refused'
-		// Process nested bodies before f without reading or clearing watches registered for f.
+		// Process nested bodies before f without reading or clearing what was swept of f.
 		for i in 0 upto f.bodies.count() 'bodies'
-			self.constructUnwatched(f.bodies.get(i))
+			self.constructBody(f.bodies.get(i))
 		end 'bodies'
-		self.constructOne(f, watched: true)
-		splitWatches.clear()
+		self.constructOne(f, swept: true)
+		splitJoins.done()
 	end 'construct'
 
-	function constructUnwatched(mutates self, mutates f ir.IrFunction)
+	function constructBody(mutates self, mutates f ir.IrFunction)
 		if f.refusals.count() > 0 then return
 		for i in 0 upto f.bodies.count() 'bodies'
-			self.constructUnwatched(f.bodies.get(i))
+			self.constructBody(f.bodies.get(i))
 		end 'bodies'
-		self.constructOne(f, watched: false)
-	end 'constructUnwatched'
+		self.constructOne(f, swept: false)
+	end 'constructBody'
 
-	function constructOne(mutates self, mutates f ir.IrFunction, watched bool)
+	function constructOne(mutates self, mutates f ir.IrFunction, swept bool)
 		if f.keepsSpans then ir.slotNames(f, names: names)
 		if f.blocks.count() == 0 then return
 		if not self.classify(f) 'allStay'
-			if f.keepsSpans then self.nameValues(f, promotes: false, watched: watched)
+			if f.keepsSpans then self.nameValues(f, promotes: false, swept: swept)
 			return
 		end 'allStay'
 		analysis.dominance(f)
 		if analysis.flow.graph.pred.rowLength(0) > 0 'entryEntered'
-			self.splitEntry(f, watched: watched)
+			self.splitEntry(f)
 			analysis.dominance(f)
 		end 'entryEntered'
 		for b in 0 upto f.blocks.count() 'reached'
@@ -154,14 +139,14 @@ export type Ssa
 			end 'unreached'
 		end 'reached'
 		self.collect(f)
-		if not self.place(f, watched: watched) 'demotedAll'
-			if f.keepsSpans then self.nameValues(f, promotes: false, watched: watched)
+		if not self.place(f) 'demotedAll'
+			if f.keepsSpans then self.nameValues(f, promotes: false, swept: swept)
 			return
 		end 'demotedAll'
 		// Renaming gives the definitions it finds here their values, so they are indexed before it.
 		if f.keepsSpans then definitions.begin(f)
 		self.rename(f)
-		if f.keepsSpans then self.nameValues(f, promotes: true, watched: watched)
+		if f.keepsSpans then self.nameValues(f, promotes: true, swept: swept)
 		self.compact(f)
 	end 'constructOne'
 
@@ -169,7 +154,7 @@ export type Ssa
 	// stores: the value each store to its promoted slot stores (the stores renaming removed, which keep the slot's first
 	// number) and each parameter placed for the slot, or the slot it stays in. Where no slot is promoted (promotes is false)
 	// renaming has not run and every store stays: a binding with no definition would be shown over the whole function.
-	function nameValues(mutates self, mutates f ir.IrFunction, promotes bool, watched bool)
+	function nameValues(mutates self, mutates f ir.IrFunction, promotes bool, swept bool)
 		if not promotes then definitions.begin(f)
 		keptNames.clear()
 		for v in 0 upto f.slots.count() 'kept'
@@ -199,25 +184,18 @@ export type Ssa
 			end 'transient'
 			return
 		end 'allStay'
-		let hasWatches = watched and splitWatches.count() > 0 and paramReg.count() > 0
-		if hasWatches 'indexWatch'
-			order.clear()
-			for w in 0 upto splitWatches.count() 'blocks'
-				order.push(splitWatches.get(w).block)
-			end 'blocks'
-			watchByBlock.buildIndexes(order, nodes: f.blocks.count())
-		end 'indexWatch'
+		let held = swept and splitJoins.pending and paramReg.count() > 0
+		if held then splitJoins.holdersAt(paramBlock, paramSlot: paramSlot)
 		for k in 0 upto paramReg.count() 'params'
 			let pb = table.itemAt(paramBlock, at: k)
 			let ps = try paramSlot.get(k) otherwise panic("paramSlot: index out of range")
 			let pr = paramReg.get(k)
 			definitions.hold(f, binding: try names.get(ps) otherwise panic("names: index out of range"), r: pr, block: pb, offset: 0, joined: true)
-			if hasWatches 'watches'
-				for e in watchByBlock.rowStart(pb) upto watchByBlock.rowEnd(pb) 'watch'
-					let w = try splitWatches.get(watchByBlock.entryAt(e)) otherwise panic("splitWatches: index out of range")
-					if w.slot == ps then definitions.hold(f, binding: w.binding, r: pr, block: pb, offset: 0, joined: true)
-				end 'watch'
-			end 'watches'
+			if held 'pieces'
+				for e in splitJoins.found.rowStart(k) upto splitJoins.found.rowEnd(k) 'holding'
+					definitions.hold(f, binding: splitJoins.found.entryAt(e), r: pr, block: pb, offset: 0, joined: true)
+				end 'holding'
+			end 'pieces'
 		end 'params'
 		// Renaming deletes promoted loadSlot/moveSlot instructions and maps their dst regs in repl; rewrite every
 		// debugValue naming a deleted register so whole locals and split pieces alike reference surviving SSA values.
@@ -276,7 +254,7 @@ export type Ssa
 
 	// splitEntry gives a function whose entry is the target of an edge, a loop at its start, a new entry that only jumps to
 	// the old one, which becomes the last block: the entry takes no parameters, and a join may need some.
-	function splitEntry(mutates self, mutates f ir.IrFunction, watched bool)
+	function splitEntry(mutates self, mutates f ir.IrFunction)
 		for k in 0 upto f.instrs.count() 'fails'
 			if ir.failTarget(f.instrs.get(k)) == 0 'intoEntry'
 				panic("opt: a failure edge into the entry of {f.name}, which the builder never makes")
@@ -287,11 +265,6 @@ export type Ssa
 		let old = exchange(f.blockAt(0), value: ir.Block.make(first, endAt: first, params: 0, paramCount: 0, term: ir.newJump(moved)))
 		f.blocks.push(old)
 		ir.moveAnchors(f, from: 0, to: ir.blockIndex(moved))
-		if watched 'remapWatch'
-			for w in 0 upto splitWatches.count() 'watch'
-				if splitWatches.get(w).block == 0 then splitWatches.get(w).block = ir.blockIndex(moved)
-			end 'watch'
-		end 'remapWatch'
 		retargetFrom = 0 as ir.BlockID
 		retargetTo = moved
 		extending = false
@@ -356,7 +329,7 @@ export type Ssa
 
 	// place gives each join where a promoted slot is live, in the iterated dominance frontier of the segments that write it,
 	// a parameter for it, demoting excess non-pinned slots on high-fan-in multi-phi joins so edge arguments stay bounded.
-	function place(mutates self, mutates f ir.IrFunction, watched bool) returns bool
+	function place(mutates self, mutates f ir.IrFunction) returns bool
 		let segs = analysis.flow.segCount()
 		table.resetCounts(liveMark, n: segs)
 		table.resetCounts(defHere, n: segs)
@@ -376,7 +349,7 @@ export type Ssa
 			end 'promoted'
 		end 'slots'
 		paramsByBlock.buildIndexes(paramBlock, nodes: f.blocks.count())
-		if self.capMultiPhiJoins(f, watched: watched) then self.compactPlaced(f)
+		if self.capMultiPhiJoins(f) then self.compactPlaced(f)
 		let moved = self.numberSlots(f)
 		let stays = try f.slots.count() - moved otherwise panic("opt: more slots stay than there are")
 		promoted = try promoted + moved otherwise panic("opt: a count past memory")
@@ -392,18 +365,12 @@ export type Ssa
 	end 'place'
 
 	// capMultiPhiJoins demotes non-pinned slots on blocks where multiple phis would exceed maxBlockPhiArgs edge arguments.
-	function capMultiPhiJoins(mutates self, f ir.IrFunction, watched bool) returns bool
+	function capMultiPhiJoins(mutates self, f ir.IrFunction) returns bool
 		let n = f.slots.count()
 		ir.resetFlags(pinned, n: n)
 		for v in 0 upto n 'vecs'
 			if ir.isVectorKind(f.slotAt(v)) then try pinned.set(v, value: true) otherwise panic("pinned: index out of range")
 		end 'vecs'
-		if watched 'watches'
-			for w in 0 upto splitWatches.count() 'watch'
-				let s = splitWatches.get(w).slot
-				if s < n then try pinned.set(s, value: true) otherwise panic("pinned: index out of range")
-			end 'watch'
-		end 'watches'
 		for i in 0 upto f.debug.count() 'debug'
 			if f.debugAt(i).kind == ir.DebugKind.debugValue and f.debugAt(i).slot != ir.noBinding 'piece'
 				let s = f.debugAt(i).slot

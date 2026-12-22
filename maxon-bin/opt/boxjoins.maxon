@@ -33,18 +33,21 @@ type BoxJoins
 	var useReg as Array with Count
 	var useSeg as Array with Count
 	var useKey as Array with Count
-	// The fresh boxes of the class under test, the segment of each instruction, and the segments a walk has reached and has
-	// still to visit.
-	var defReg as Array with Count
+	// The registers of each class and the reads of each register, the latter as places in the lists above.
+	var membersByClass as table.Csr
+	var usesByReg as table.Csr
+	// Where each fresh box of the class under test is made (madeKey), ascending; the segment of each instruction; by
+	// segment, the register, plus 1, whose walk last reached it; and the segments a walk has still to visit.
+	var madeAt as Array with Count
 	var segOf as Array with Count
-	var reached as Array with bool
+	var reachedBy as Array with Count
 	var work as Array with Count
 	var flow as ir.Flow
 	var edges as ir.SuccessorVisitor
 	var scratch as ir.RegList
 
 	static function new() returns BoxJoins
-		return BoxJoins{fresh: Array.create(0), parent: Array.create(0), classOfReg: Array.create(0), zero: Array.create(0), param: Array.create(0), addrObj: Array.create(0), freshDefs: Array.create(0), stale: Array.create(0), hasParam: Array.create(0), clash: Array.create(0), useReg: Array.create(0), useSeg: Array.create(0), useKey: Array.create(0), defReg: Array.create(0), segOf: Array.create(0), reached: Array.create(0), work: Array.create(0), flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0)}
+		return BoxJoins{fresh: Array.create(0), parent: Array.create(0), classOfReg: Array.create(0), zero: Array.create(0), param: Array.create(0), addrObj: Array.create(0), freshDefs: Array.create(0), stale: Array.create(0), hasParam: Array.create(0), clash: Array.create(0), useReg: Array.create(0), useSeg: Array.create(0), useKey: Array.create(0), membersByClass: table.Csr.new(), usesByReg: table.Csr.new(), madeAt: Array.create(0), segOf: Array.create(0), reachedBy: Array.create(0), work: Array.create(0), flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0)}
 	end 'new'
 
 	// find makes the classes of the registers of f, and finds which of the classes whose definitions are all fresh have two
@@ -174,6 +177,9 @@ type BoxJoins
 			ir.termReads(f, t: f.blocks.get(bl).term, out: scratch)
 			self.recordUses(table.predecessor(flow.segBaseAt(table.successor(bl))), key: self.endKey(f))
 		end 'terms'
+		membersByClass.buildIndexes(classOfReg, nodes: self.classCount())
+		usesByReg.buildIndexes(useReg, nodes: f.regs.count())
+		table.resetCounts(reachedBy, n: flow.segCount())
 		for c in 0 upto self.classCount() 'tests'
 			if self.tested(c) 'tested'
 				let overlap = self.overlaps(f, c: c)
@@ -205,26 +211,28 @@ type BoxJoins
 
 	// overlaps is whether a register of the class c is live where a fresh box of c other than its own value is made.
 	function overlaps(mutates self, f ir.IrFunction, c Count) returns bool
-		defReg.clear()
-		for r in 0 upto f.regs.count() 'fresh'
-			if table.itemAt(classOfReg, at: r) == c and table.itemAt(fresh, at: r) then defReg.push(r)
+		madeAt.clear()
+		for e in membersByClass.rowStart(c) upto membersByClass.rowEnd(c) 'fresh'
+			let r = membersByClass.entryAt(e)
+			if table.itemAt(fresh, at: r) then madeAt.push(self.madeKey(r))
 		end 'fresh'
-		for r in 0 upto f.regs.count() 'members'
-			if table.itemAt(classOfReg, at: r) == c and self.liveAtOther(f, r: r) then return true
+		madeAt.sort()
+		for e in membersByClass.rowStart(c) upto membersByClass.rowEnd(c) 'members'
+			if self.liveAtOther(f, r: membersByClass.entryAt(e)) then return true
 		end 'members'
 		return false
 	end 'overlaps'
 
-	// liveAtOther walks back from each read of r to its definition, and gives whether a fresh box of defReg other than r
-	// is made on the way.
+	// liveAtOther walks back from each read of r to its definition, and gives whether a fresh box of the class under test
+	// other than r is made on the way.
 	function liveAtOther(mutates self, f ir.IrFunction, r Count) returns bool
-		ir.resetFlags(reached, n: flow.segCount())
+		let walk = table.successor(r)
 		work.clear()
 		let defined = flow.defs.definedAt(r)
 		let home = flow.defs.segAt(r)
 		let at = self.placeOf(r)
-		for u in 0 upto useReg.count() 'uses'
-			if table.itemAt(useReg, at: u) != r then continue 'uses'
+		for e in usesByReg.rowStart(r) upto usesByReg.rowEnd(r) 'uses'
+			let u = usesByReg.entryAt(e)
 			let s = table.itemAt(useSeg, at: u)
 			let key = table.itemAt(useKey, at: u)
 			if defined and home == s and at < key 'local'
@@ -236,8 +244,8 @@ type BoxJoins
 		end 'uses'
 		while work.count() > 0 'walk'
 			let s = work.pop()
-			if table.itemAt(reached, at: s) then continue 'walk'
-			table.setItemAt(reached, at: s, value: true)
+			if table.itemAt(reachedBy, at: s) == walk then continue 'walk'
+			table.setItemAt(reachedBy, at: s, value: walk)
 			if defined and home == s 'home'
 				if self.madeIn(s, from: table.successor(at), before: self.endKey(f), own: r) then return true
 				continue 'walk'
@@ -248,14 +256,23 @@ type BoxJoins
 		return false
 	end 'liveAtOther'
 
-	// madeIn is whether a fresh box of defReg other than own is made in the segment s at a place from from up to before.
+	// madeIn is whether a fresh box of the class under test other than own is made in the segment s at a place from from up
+	// to before.
 	function madeIn(s Count, from Count, before Count, own Count) returns bool
-		for i in 0 upto defReg.count() 'defs'
-			let d = table.itemAt(defReg, at: i)
-			if d != own and flow.defs.segAt(d) == s and self.placeOf(d) >= from and self.placeOf(d) < before then return true
+		let ownKey = self.madeKey(own)
+		let past = table.pairKey(s, value: before)
+		var i = table.firstPlace(madeAt, key: table.pairKey(s, value: from))
+		while i < madeAt.count() and table.itemAt(madeAt, at: i) < past 'defs'
+			if table.itemAt(madeAt, at: i) != ownKey then return true
+			i = table.successor(i)
 		end 'defs'
 		return false
 	end 'madeIn'
+
+	// madeKey is one key for where r is defined, by segment and then by place.
+	function madeKey(r Count) returns Count
+		return table.pairKey(flow.defs.segAt(r), value: self.placeOf(r))
+	end 'madeKey'
 
 	function pushPredecessors(mutates self, s Count)
 		for e in flow.graph.pred.rowStart(s) upto flow.graph.pred.rowEnd(s) 'preds'

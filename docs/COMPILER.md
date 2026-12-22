@@ -3381,13 +3381,14 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   (`opt/select`) does for what a side it removes defined. When `BoxSlots`
   (`maxon-bin/opt/boxes.maxon`) or `FrameAreas` (`maxon-bin/opt/frameareas.maxon`) splits an aggregate into per-field slots on
   a function with `f.keepsSpans`, `SplitDebug` (`opt/splitdebug.maxon`) mints one piece `debugLocal` per distinct byte offset
-  (`DebugEntry.piece`, with `ir.noPiece` for a whole local) for each local bound to a promoted class, tracks the reaching
-  promoted class over blocks and edges, replaces the whole-local `debugValue` with `debugEnd` and piece `debugValue` entries
-  carrying a transient `slot`, emits piece updates on field stores, moves and drops, and watches block entries for block
-  parameters. In the SSA construction that follows (`maxon-bin/opt/ssa.maxon`), `Ssa.slotValues` resolves each transient `slot`,
+  (`DebugEntry.piece`, with `ir.noPiece` for a whole local) for each local bound to a promoted class, finds the class each
+  such local holds in one sweep of the dominator tree for all of them (`opt/splitsweep`), replaces the whole-local
+  `debugValue` with `debugEnd` and piece `debugValue` entries carrying a transient `slot`, emits piece updates on field
+  stores, moves and drops, and leaves SSA construction what holds each class where a block starts (`SplitJoins`). In the SSA
+  construction that follows (`maxon-bin/opt/ssa.maxon`), `Ssa.slotValues` resolves each transient `slot`,
   and each definition of a variable declared with no value, directly from `cur` without calling `valueOf` (so debug info mints
-  no instructions or registers, turning empty slots into `debugEnd`), and `Ssa.nameValues` defines watched pieces on placed
-  block parameters. `ir.carryLocals` copies
+  no instructions or registers, turning empty slots into `debugEnd`), and `Ssa.nameValues` defines on each block
+  parameter it places the pieces that hold its part there. `ir.carryLocals` copies
   `DebugEntry.piece` into inlined copies, and `--verify-ir` checks piece alignment and that no `debugValue` leaves optimization
   with a transient `slot`. A register of a value that a
   pass removes names nothing, but for one made from constants alone: a pass that takes such an instruction out of the blocks

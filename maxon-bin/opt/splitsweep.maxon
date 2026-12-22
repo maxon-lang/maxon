@@ -1,0 +1,863 @@
+// What the split bindings of a function hold, for all of them in one sweep of the dominator tree (SplitDebug). Each is a
+// variable whose value is the class of boxes it names, or none: a definition and an end of its value give it one, an end of
+// scopes gives none to those it ends, and at a join it holds a class only where every edge into the join gives that class.
+// So it needs a phi only where definitions of its own meet (the iterated dominance frontier, under what dominates its
+// definitions of a class), and an end of scopes that reaches a join along some paths alone ends it there for them all
+// (markEnds).
+//
+// The first walk leaves each phi unresolved and records what each edge gives it; the second, over the resolved values, lists
+// the writes of the parts that each binding holds and keeps the changes of what is held (SplitJoins), which SSA construction
+// reads once it has placed its parameters.
+
+// noEdge is the edge of a definition that happens on every path.
+let noEdge = 4294967295 as Count
+
+// unresolvedHeld is the value of a phi whose edges are not yet known to give it anything.
+let unresolvedHeld = 4294967294 as Count
+
+// Chains is a list for each row of nodes numbered from 0, a node in at most one of them, which a node joins and leaves at a
+// cost that the row's length does not change.
+type Chains
+	// By row, its first node, plus 1; by node, the next and the one before, plus 1, and its row, plus 1; 0 is none.
+	var head as Array with Count
+	var next as Array with Count
+	var prev as Array with Count
+	var rowOf as Array with Count
+
+	static function new() returns Chains
+		return Chains{head: Array.create(0), next: Array.create(0), prev: Array.create(0), rowOf: Array.create(0)}
+	end 'new'
+
+	function reset(mutates self, rows Count, nodes Count)
+		table.resetCounts(head, n: rows)
+		table.resetCounts(next, n: nodes)
+		table.resetCounts(prev, n: nodes)
+		table.resetCounts(rowOf, n: nodes)
+	end 'reset'
+
+	// add puts node in row, where it is in none.
+	function add(mutates self, node Count, row Count)
+		if table.itemAt(rowOf, at: node) != 0 then return
+		let link = table.successor(node)
+		let first = table.itemAt(head, at: row)
+		table.setItemAt(rowOf, at: node, value: table.successor(row))
+		table.setItemAt(next, at: node, value: first)
+		table.setItemAt(prev, at: node, value: 0)
+		if first != 0 then table.setItemAt(prev, at: table.predecessor(first), value: link)
+		table.setItemAt(head, at: row, value: link)
+	end 'add'
+
+	// remove takes node out of the row it is in, where it is in one.
+	function remove(mutates self, node Count)
+		let row = table.itemAt(rowOf, at: node)
+		if row == 0 then return
+		let before = table.itemAt(prev, at: node)
+		let after = table.itemAt(next, at: node)
+		if before == 0 'first'
+			table.setItemAt(head, at: table.predecessor(row), value: after)
+		end 'first' else 'within'
+			table.setItemAt(next, at: table.predecessor(before), value: after)
+		end 'within'
+		if after != 0 then table.setItemAt(prev, at: table.predecessor(after), value: before)
+		table.setItemAt(rowOf, at: node, value: 0)
+	end 'remove'
+
+	function pushRow(row Count, mutates out Array with Count)
+		var at = table.itemAt(head, at: row)
+		while at != 0 'nodes'
+			let node = table.predecessor(at)
+			out.push(node)
+			at = table.itemAt(next, at: node)
+		end 'nodes'
+	end 'pushRow'
+end 'Chains'
+
+// HeldByDepth is the bindings that hold a class, by the body that declares each and its depth, so that an end of scopes
+// meets those it ends and no others. A binding that no scope declares is in none.
+type HeldByDepth
+	// The body and depth of each binding, as table.pairKey, ascending: a binding's bucket is the first of its key, and by
+	// bucket is the first of its body.
+	var keys as Array with Count
+	var firstOfBody as Array with Count
+	// By binding, its bucket, plus 1, or 0.
+	var bucketOf as Array with Count
+	var members as Chains
+	// Each body's buckets that may hold a binding, a max-heap in the places of its own buckets; its size is at its first.
+	var heap as Array with Count
+	var size as Array with Count
+	var queued as Array with bool
+
+	static function new() returns HeldByDepth
+		return HeldByDepth{keys: Array.create(0), firstOfBody: Array.create(0), bucketOf: Array.create(0), members: Chains.new(), heap: Array.create(0), size: Array.create(0), queued: Array.create(0)}
+	end 'new'
+
+	function build(mutates self, f ir.IrFunction, affected Array with Count)
+		keys.clear()
+		for b in affected 'bindings'
+			if f.debugAt(b).depth != ir.noBinding then keys.push(table.pairKey(f.debugAt(b).body, value: f.debugAt(b).depth))
+		end 'bindings'
+		keys.sort()
+		table.resetCounts(bucketOf, n: affected.count())
+		for a in 0 upto affected.count() 'buckets'
+			let b = table.itemAt(affected, at: a)
+			if f.debugAt(b).depth == ir.noBinding then continue 'buckets'
+			table.setItemAt(bucketOf, at: a, value: table.successor(table.firstPlace(keys, key: table.pairKey(f.debugAt(b).body, value: f.debugAt(b).depth))))
+		end 'buckets'
+		firstOfBody.clear()
+		for i in 0 upto keys.count() 'bodies'
+			let first = table.firstPlace(keys, key: table.pairKey(table.pairFirst(table.itemAt(keys, at: i)), value: 0))
+			firstOfBody.push(first)
+		end 'bodies'
+	end 'build'
+
+	function reset(mutates self)
+		members.reset(keys.count(), nodes: bucketOf.count())
+		table.resetCounts(heap, n: keys.count())
+		table.resetCounts(size, n: keys.count())
+		ir.resetFlags(queued, n: keys.count())
+	end 'reset'
+
+	// hold says whether binding a holds a class.
+	function hold(mutates self, a Count, holds bool)
+		let at = table.itemAt(bucketOf, at: a)
+		if at == 0 then return
+		if not holds 'none'
+			members.remove(a)
+			return
+		end 'none'
+		let bucket = table.predecessor(at)
+		members.add(a, row: bucket)
+		if table.itemAt(queued, at: bucket) then return
+		table.setItemAt(queued, at: bucket, value: true)
+		let first = table.itemAt(firstOfBody, at: bucket)
+		var place = table.itemAt(size, at: first)
+		table.setItemAt(size, at: first, value: table.successor(place))
+		while place > 0 'up'
+			let parent = table.predecessor(place) / 2
+			let held = self.heapAt(first, place: parent)
+			if held >= bucket then break 'up'
+			self.putHeap(first, place: place, bucket: held)
+			place = parent
+		end 'up'
+		self.putHeap(first, place: place, bucket: bucket)
+	end 'hold'
+
+	// takeEnded gives out the bindings that an end of the scopes of body from depth inwards ends.
+	function takeEnded(mutates self, body Count, depth Count, mutates out Array with Count)
+		let start = table.firstPlace(keys, key: table.pairKey(body, value: depth))
+		if start >= keys.count() or table.pairFirst(table.itemAt(keys, at: start)) != body then return
+		let first = table.itemAt(firstOfBody, at: start)
+		while table.itemAt(size, at: first) > 0 and self.heapAt(first, place: 0) >= start 'ended'
+			let top = self.heapAt(first, place: 0)
+			table.setItemAt(queued, at: top, value: false)
+			members.pushRow(top, out: out)
+			self.popHeap(first)
+		end 'ended'
+	end 'takeEnded'
+
+	function popHeap(mutates self, first Count)
+		let left = table.predecessor(table.itemAt(size, at: first))
+		table.setItemAt(size, at: first, value: left)
+		if left == 0 then return
+		let moved = self.heapAt(first, place: left)
+		var place = 0 as Count
+		while true 'down'
+			var child = table.successor(try place + place otherwise panic("opt: a heap past memory"))
+			if child >= left then break 'down'
+			if table.successor(child) < left and self.heapAt(first, place: table.successor(child)) > self.heapAt(first, place: child) then child = table.successor(child)
+			let held = self.heapAt(first, place: child)
+			if held <= moved then break 'down'
+			self.putHeap(first, place: place, bucket: held)
+			place = child
+		end 'down'
+		self.putHeap(first, place: place, bucket: moved)
+	end 'popHeap'
+
+	function heapAt(first Count, place Count) returns Count
+		return table.itemAt(heap, at: heapIndex(first, place: place))
+	end 'heapAt'
+
+	function putHeap(mutates self, first Count, place Count, bucket Count)
+		table.setItemAt(heap, at: heapIndex(first, place: place), value: bucket)
+	end 'putHeap'
+end 'HeldByDepth'
+
+// heapIndex is where the place of the heap that starts at first is.
+function heapIndex(first Count, place Count) returns Count
+	return try first + place otherwise panic("opt: a heap past memory")
+end 'heapIndex'
+
+// SplitJoins is what the sweep found for SSA construction to read, which names, at each parameter it places for a part's
+// slot, the bindings that hold the part's class where the parameter's block starts.
+type SplitJoins
+	// Whether the next construction has a sweep to read.
+	var pending as bool
+	var classCount as Count
+	// The changes of what each binding holds, in the order the second walk made them, and, among them, where each block
+	// starts.
+	var changedBinding as Array with Count
+	var changedValue as Array with Count
+	var startAt as Array with Count
+	var startBlock as Array with Count
+	// By block: whether two edges or more reach it.
+	var joinBlock as Array with bool
+	// A binding with a definition or an end where a block starts (table.pairKey of the block and the binding), and the ends
+	// of scopes there, by block: the parameter names nothing for a binding that either gives a value of its own.
+	var ownAtStart as table.IntMap with bool
+	var endBlocks as Array with Count
+	var endBodies as Array with Count
+	var endDepths as Array with Count
+	var endsByBlock as table.Csr
+	// By binding: its body and depth, and its pieces, at places pieceStart[a] up to pieceStart[a + 1], by offset.
+	var bindingBody as Array with Count
+	var bindingDepth as Array with Count
+	var pieceStart as Array with Count
+	var pieceOffset as Array with Count
+	var pieceBinding as Array with Count
+	// By slot: its part's class, or noSplitClass, and offset.
+	var slotClass as Array with Count
+	var slotOffset as Array with Count
+	// What holdersAt found: by parameter, the pieces that hold it, in the order of their bindings.
+	var found as table.Csr
+	var queries as table.Csr
+	var holders as Chains
+	var members as Array with Count
+	var pairBinding as Array with Count
+	var pairParam as Array with Count
+	var byBinding as table.Csr
+	var keys as Array with Count
+	var targets as Array with Count
+
+	static function new() returns SplitJoins
+		return SplitJoins{pending: false, classCount: 0, changedBinding: Array.create(0), changedValue: Array.create(0), startAt: Array.create(0), startBlock: Array.create(0), joinBlock: Array.create(0), ownAtStart: table.IntMap.new(), endBlocks: Array.create(0), endBodies: Array.create(0), endDepths: Array.create(0), endsByBlock: table.Csr.new(), bindingBody: Array.create(0), bindingDepth: Array.create(0), pieceStart: Array.create(0), pieceOffset: Array.create(0), pieceBinding: Array.create(0), slotClass: Array.create(0), slotOffset: Array.create(0), found: table.Csr.new(), queries: table.Csr.new(), holders: Chains.new(), members: Array.create(0), pairBinding: Array.create(0), pairParam: Array.create(0), byBinding: table.Csr.new(), keys: Array.create(0), targets: Array.create(0)}
+	end 'new'
+
+	function begin(mutates self, classes Count, blocks Count)
+		pending = true
+		classCount = classes
+		changedBinding.clear()
+		changedValue.clear()
+		startAt.clear()
+		startBlock.clear()
+		ir.resetFlags(joinBlock, n: blocks)
+		ownAtStart = table.IntMap.new()
+		endBlocks.clear()
+		endBodies.clear()
+		endDepths.clear()
+		bindingBody.clear()
+		bindingDepth.clear()
+		pieceStart.clear()
+		pieceOffset.clear()
+		pieceBinding.clear()
+		slotClass.clear()
+		slotOffset.clear()
+	end 'begin'
+
+	function done(mutates self)
+		pending = false
+	end 'done'
+
+	function blockStarts(mutates self, b Count)
+		startAt.push(changedBinding.count())
+		startBlock.push(b)
+	end 'blockStarts'
+
+	function indexEnds(mutates self)
+		endsByBlock.buildIndexes(endBlocks, nodes: joinBlock.count())
+	end 'indexEnds'
+
+	// holdersAt finds, for each parameter k, of the block paramBlock[k] and the slot paramSlot[k], the pieces that hold it,
+	// by going through the changes again: a block that construction added holds none.
+	function holdersAt(mutates self, paramBlock Array with Count, paramSlot Array with Count)
+		keys.clear()
+		targets.clear()
+		for k in 0 upto paramBlock.count() 'params'
+			let b = table.itemAt(paramBlock, at: k)
+			if b >= joinBlock.count() or not table.itemAt(joinBlock, at: b) then continue 'params'
+			if table.itemAt(slotClass, at: table.itemAt(paramSlot, at: k)) == noSplitClass then continue 'params'
+			keys.push(b)
+			targets.push(k)
+		end 'params'
+		queries.build(keys, targets: targets, nodes: joinBlock.count())
+		holders.reset(classCount, nodes: bindingBody.count())
+		pairBinding.clear()
+		pairParam.clear()
+		var at = 0 as Count
+		for s in 0 upto startAt.count() 'starts'
+			while at < table.itemAt(startAt, at: s) 'changes'
+				let a = table.itemAt(changedBinding, at: at)
+				let value = table.itemAt(changedValue, at: at)
+				holders.remove(a)
+				if value != noSplitClass then holders.add(a, row: value)
+				at = table.successor(at)
+			end 'changes'
+			self.answer(table.itemAt(startBlock, at: s), paramSlot: paramSlot)
+		end 'starts'
+		byBinding.buildIndexes(pairBinding, nodes: bindingBody.count())
+		keys.clear()
+		targets.clear()
+		for a in 0 upto bindingBody.count() 'bindings'
+			for e in byBinding.rowStart(a) upto byBinding.rowEnd(a) 'pairs'
+				let k = table.itemAt(pairParam, at: byBinding.entryAt(e))
+				keys.push(k)
+				targets.push(self.pieceFor(a, offset: table.itemAt(slotOffset, at: table.itemAt(paramSlot, at: k))))
+			end 'pairs'
+		end 'bindings'
+		found.build(keys, targets: targets, nodes: paramBlock.count())
+	end 'holdersAt'
+
+	function answer(mutates self, b Count, paramSlot Array with Count)
+		for e in queries.rowStart(b) upto queries.rowEnd(b) 'params'
+			let k = queries.entryAt(e)
+			members.clear()
+			holders.pushRow(table.itemAt(slotClass, at: table.itemAt(paramSlot, at: k)), out: members)
+			for a in members 'holders'
+				if self.valuedAtStart(a, block: b) then continue 'holders'
+				pairBinding.push(a)
+				pairParam.push(k)
+			end 'holders'
+		end 'params'
+	end 'answer'
+
+	function valuedAtStart(a Count, block Count) returns bool
+		if ownAtStart.has(table.pairKey(block, value: a)) then return true
+		let depth = table.itemAt(bindingDepth, at: a)
+		if depth == ir.noBinding then return false
+		for e in endsByBlock.rowStart(block) upto endsByBlock.rowEnd(block) 'ends'
+			let i = endsByBlock.entryAt(e)
+			if table.itemAt(endBodies, at: i) == table.itemAt(bindingBody, at: a) and table.itemAt(endDepths, at: i) <= depth then return true
+		end 'ends'
+		return false
+	end 'valuedAtStart'
+
+	function pieceFor(a Count, offset Count) returns Count
+		match findOffsetIndex(pieceOffset, lo: table.itemAt(pieceStart, at: a), hi: table.itemAt(pieceStart, at: table.successor(a)), target: offset) 'found'
+			some(at) then return table.itemAt(pieceBinding, at: at)
+			none panic("opt: a split piece offset was not minted")
+		end 'found'
+	end 'pieceFor'
+end 'SplitJoins'
+
+// SplitSweep is the work of one function's sweep, reused for the next.
+type SplitSweep
+	var classCount as Count
+	// By debug entry: the binding it is of, its class of boxes or noSplitClass, the segment it is in, and the edge it is on
+	// (a place in the segments' successors) or noEdge.
+	var eventBinding as Array with Count
+	var eventValue as Array with Count
+	var eventSeg as Array with Count
+	var eventEdge as Array with Count
+	// The definitions and ends, by the segment they are in or by their edge, in the order they take effect, and by binding.
+	var segEvents as table.Csr
+	var edgeEvents as table.Csr
+	var ownByBinding as table.Csr
+	var onSegments as Array with Count
+	var onEdges as Array with Count
+	// The writes of the parts' slots, in the order of the code: the instruction, its block, its part's class, and by segment.
+	var opInstr as Array with Count
+	var opBlock as Array with Count
+	var opClass as Array with Count
+	var opsBySeg as table.Csr
+	// By segment: how many predecessors the entry reaches, and the edge from one.
+	var reachedPreds as Array with Count
+	var inEdge as Array with Count
+	// By binding: whether a definition gives it a class, and what dominates every one that does.
+	var named as Array with bool
+	var home as Array with Count
+	var phiSeg as Array with Count
+	var phiBinding as Array with Count
+	var phiValue as Array with Count
+	var phisBySeg as table.Csr
+	// What each edge into a phi gives it.
+	var argPhi as Array with Count
+	var argValue as Array with Count
+	var argsByPhi as table.Csr
+	var usersByPhi as table.Csr
+	// The ends of scopes that reach a join along some path to it, and, by join, which.
+	var endSeg as Array with Count
+	var endBody as Array with Count
+	var endDepth as Array with Count
+	var endsBySeg as table.Csr
+	// By segment: the binding or the body's run, plus 1, that last placed or passed it.
+	var placed as Array with Count
+	var marked as Array with Count
+	var expanded as Array with Count
+	// The walk: what each binding holds, what to put back, and its own stack, since a function can have more blocks than the
+	// native stack has frames.
+	var cur as Array with Count
+	var undoBinding as Array with Count
+	var undoValue as Array with Count
+	var holders as Chains
+	var depths as HeldByDepth
+	var stack as Array with Count
+	var cursor as Array with Count
+	var heights as Array with Count
+	// What the second walk found: each binding that holds the part an operation of opInstr writes.
+	var heldBinding as Array with Count
+	var heldOp as Array with Count
+	var byOp as table.Csr
+	var byBinding as table.Csr
+	var work as Array with Count
+	var ended as Array with Count
+	var keys as Array with Count
+	var targets as Array with Count
+
+	static function new() returns SplitSweep
+		return SplitSweep{classCount: 0, eventBinding: Array.create(0), eventValue: Array.create(0), eventSeg: Array.create(0), eventEdge: Array.create(0), segEvents: table.Csr.new(), edgeEvents: table.Csr.new(), ownByBinding: table.Csr.new(), onSegments: Array.create(0), onEdges: Array.create(0), opInstr: Array.create(0), opBlock: Array.create(0), opClass: Array.create(0), opsBySeg: table.Csr.new(), reachedPreds: Array.create(0), inEdge: Array.create(0), named: Array.create(0), home: Array.create(0), phiSeg: Array.create(0), phiBinding: Array.create(0), phiValue: Array.create(0), phisBySeg: table.Csr.new(), argPhi: Array.create(0), argValue: Array.create(0), argsByPhi: table.Csr.new(), usersByPhi: table.Csr.new(), endSeg: Array.create(0), endBody: Array.create(0), endDepth: Array.create(0), endsBySeg: table.Csr.new(), placed: Array.create(0), marked: Array.create(0), expanded: Array.create(0), cur: Array.create(0), undoBinding: Array.create(0), undoValue: Array.create(0), holders: Chains.new(), depths: HeldByDepth.new(), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), heldBinding: Array.create(0), heldOp: Array.create(0), byOp: table.Csr.new(), byBinding: table.Csr.new(), work: Array.create(0), ended: Array.create(0), keys: Array.create(0), targets: Array.create(0)}
+	end 'new'
+
+	// run sweeps f, whose dominators and frontiers analysis holds, after indexSlotOps and indexEvents have described it, and
+	// leaves joins the changes of what is held and itself the writes each binding holds (orderedHeld).
+	function run(mutates self, f ir.IrFunction, analysis Analysis, affected Array with Count, mutates joins SplitJoins)
+		self.markEnds(f, analysis: analysis)
+		self.placePhis(analysis)
+		depths.build(f, affected: affected)
+		argPhi.clear()
+		argValue.clear()
+		self.walk(f, analysis: analysis, joins: joins, resolved: false)
+		self.resolve()
+		heldBinding.clear()
+		heldOp.clear()
+		self.walk(f, analysis: analysis, joins: joins, resolved: true)
+	end 'run'
+
+	function indexSlotOps(mutates self, f ir.IrFunction, flow ir.Flow, slotToPart Array with Count, partClass Array with Count)
+		opInstr.clear()
+		opBlock.clear()
+		opClass.clear()
+		keys.clear()
+		for s in 0 upto flow.segCount() 'segs'
+			let b = flow.segBlockAt(s)
+			for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
+				let op = f.instrAt(k).op
+				if op != ir.Opcode.opStoreSlot and op != ir.Opcode.opMoveSlot and op != ir.Opcode.opDropSlot then continue 'instrs'
+				let p = table.itemAt(slotToPart, at: ir.instrSlot(f.instrAt(k)))
+				if p == noSplitPart then continue 'instrs'
+				opInstr.push(k)
+				opBlock.push(b)
+				opClass.push(table.itemAt(partClass, at: p))
+				keys.push(s)
+			end 'instrs'
+		end 'segs'
+		opsBySeg.buildIndexes(keys, nodes: flow.segCount())
+	end 'indexSlotOps'
+
+	// begin takes the facts of the flow that the events are placed by.
+	function begin(mutates self, f ir.IrFunction, flow ir.Flow, classes Count)
+		classCount = classes
+		table.resetCounts(reachedPreds, n: flow.segCount())
+		table.resetCounts(inEdge, n: flow.segCount())
+		for s in 0 upto flow.segCount() 'segs'
+			if not flow.graph.reachedAt(s) then continue 'segs'
+			for e in flow.graph.succ.rowStart(s) upto flow.graph.succ.rowEnd(s) 'edges'
+				let t = flow.graph.succ.entryAt(e)
+				table.countUp(reachedPreds, at: t)
+				table.setItemAt(inEdge, at: t, value: e)
+			end 'edges'
+		end 'segs'
+		fillCounts(eventBinding, n: f.debug.count(), value: noAffected)
+		fillCounts(eventValue, n: f.debug.count(), value: noSplitClass)
+		fillCounts(eventSeg, n: f.debug.count(), value: 0)
+		fillCounts(eventEdge, n: f.debug.count(), value: noEdge)
+		onSegments.clear()
+		onEdges.clear()
+	end 'begin'
+
+	// joins is whether two edges or more that the entry reaches enter the segment s.
+	function joins(s Count) returns bool
+		return table.itemAt(reachedPreds, at: s) >= 2
+	end 'joins'
+
+	// addEvent takes the definition or end i of binding a, or the end of scopes i (a is noAffected), of a block the entry
+	// reaches, which gives value.
+	function addEvent(mutates self, f ir.IrFunction, flow ir.Flow, i Count, a Count, value Count)
+		let b = f.debugAt(i).block
+		table.setItemAt(eventBinding, at: i, value: a)
+		table.setItemAt(eventValue, at: i, value: value)
+		let last = blockLastSeg(flow, blk: b)
+		if f.debugAt(i).edge != ir.noAnchor 'edge'
+			table.setItemAt(eventSeg, at: i, value: last)
+			table.setItemAt(eventEdge, at: i, value: try flow.graph.succ.rowStart(last) + f.debugAt(i).edge otherwise panic("opt: an edge past memory"))
+			onEdges.push(i)
+			return
+		end 'edge'
+		// A fail edge leaves before its instruction writes, so what takes effect after it is the next segment's.
+		var s = flow.segBaseAt(b)
+		while s < last and f.debugAt(i).offset >= try flow.segEndAt(s) - f.blockAt(b).first otherwise panic("opt: a segment before its block") 'segs'
+			s = table.successor(s)
+		end 'segs'
+		table.setItemAt(eventSeg, at: i, value: s)
+		onSegments.push(i)
+	end 'addEvent'
+
+	// orderEvents lists the events added by where they take effect.
+	function orderEvents(mutates self, f ir.IrFunction, flow ir.Flow, bindings Count)
+		onSegments.sortBy(function(a Count, b Count) gives splitAffEventOrder(f, a: a, b: b))
+		keys.clear()
+		for i in onSegments 'segs'
+			keys.push(table.itemAt(eventSeg, at: i))
+		end 'segs'
+		segEvents.build(keys, targets: onSegments, nodes: flow.segCount())
+		onEdges.sortBy(function(a Count, b Count) gives splitAffEdgeOrder(f, a: a, b: b))
+		keys.clear()
+		for i in onEdges 'edges'
+			keys.push(table.itemAt(eventEdge, at: i))
+		end 'edges'
+		edgeEvents.build(keys, targets: onEdges, nodes: flow.graph.succ.rowEnd(table.predecessor(flow.segCount())))
+		keys.clear()
+		targets.clear()
+		for i in 0 upto eventBinding.count() 'entries'
+			let a = table.itemAt(eventBinding, at: i)
+			if a == noAffected then continue 'entries'
+			keys.push(a)
+			targets.push(i)
+		end 'entries'
+		ownByBinding.build(keys, targets: targets, nodes: bindings)
+	end 'orderEvents'
+
+	// markEnds records, for each join, the ends of scopes on a path to it from what dominates it, which leave no binding they
+	// end with a value there: those in the segments whose iterated dominance frontier holds it, the shallowest of each body.
+	function markEnds(mutates self, f ir.IrFunction, analysis Analysis)
+		keys.clear()
+		for i in onSegments 'segs'
+			if f.debugAt(i).endsScopes() then keys.push(i)
+		end 'segs'
+		for i in onEdges 'edges'
+			if f.debugAt(i).endsScopes() then keys.push(i)
+		end 'edges'
+		keys.sortBy(function(a Count, b Count) gives splitEndOrder(f, a: a, b: b))
+		let segs = analysis.flow.segCount()
+		table.resetCounts(marked, n: segs)
+		table.resetCounts(expanded, n: segs)
+		endSeg.clear()
+		endBody.clear()
+		endDepth.clear()
+		var run = 0 as Count
+		var body = 0 as Count
+		for k in 0 upto keys.count() 'ends'
+			let i = table.itemAt(keys, at: k)
+			if run == 0 or f.debugAt(i).body != body 'body'
+				run = table.successor(run)
+				body = f.debugAt(i).body
+			end 'body'
+			let depth = f.debugAt(i).depth
+			var from = table.itemAt(eventSeg, at: i)
+			let edge = table.itemAt(eventEdge, at: i)
+			if edge != noEdge 'onEdge'
+				from = analysis.flow.graph.succ.entryAt(edge)
+				if self.joins(from) then self.markEnd(from, run: run, body: body, depth: depth)
+			end 'onEdge'
+			work.clear()
+			work.push(from)
+			while work.count() > 0 'frontier'
+				let d = work.pop()
+				if table.itemAt(expanded, at: d) == run then continue 'frontier'
+				table.setItemAt(expanded, at: d, value: run)
+				for e in analysis.front.rowStart(d) upto analysis.front.rowEnd(d) 'joins'
+					let join = analysis.front.entryAt(e)
+					self.markEnd(join, run: run, body: body, depth: depth)
+					work.push(join)
+				end 'joins'
+			end 'frontier'
+		end 'ends'
+		endsBySeg.buildIndexes(endSeg, nodes: segs)
+	end 'markEnds'
+
+	function markEnd(mutates self, s Count, run Count, body Count, depth Count)
+		if table.itemAt(marked, at: s) == run then return
+		table.setItemAt(marked, at: s, value: run)
+		endSeg.push(s)
+		endBody.push(body)
+		endDepth.push(depth)
+	end 'markEnd'
+
+	// placePhis gives each binding a phi where its definitions may meet with different values. A join that what dominates its
+	// definitions of a class does not dominate, or is, has none: some path there passes no definition of a class.
+	function placePhis(mutates self, analysis Analysis)
+		let bindings = ownByBinding.rowCount()
+		ir.resetFlags(named, n: bindings)
+		table.resetCounts(home, n: bindings)
+		table.resetCounts(placed, n: analysis.flow.segCount())
+		phiSeg.clear()
+		phiBinding.clear()
+		for a in 0 upto bindings 'bindings'
+			for e in ownByBinding.rowStart(a) upto ownByBinding.rowEnd(a) 'definitions'
+				let i = ownByBinding.entryAt(e)
+				if table.itemAt(eventValue, at: i) == noSplitClass then continue 'definitions'
+				let s = self.definingSeg(i, flow: analysis.flow)
+				if table.itemAt(named, at: a) 'another'
+					table.setItemAt(home, at: a, value: analysis.flow.graph.commonDominatorOf(table.itemAt(home, at: a), other: s))
+				end 'another' else 'first'
+					table.setItemAt(named, at: a, value: true)
+					table.setItemAt(home, at: a, value: s)
+				end 'first'
+			end 'definitions'
+			if not table.itemAt(named, at: a) then continue 'bindings'
+			work.clear()
+			for e in ownByBinding.rowStart(a) upto ownByBinding.rowEnd(a) 'seeds'
+				let i = ownByBinding.entryAt(e)
+				let edge = table.itemAt(eventEdge, at: i)
+				if edge == noEdge 'everywhere'
+					work.push(table.itemAt(eventSeg, at: i))
+					continue 'seeds'
+				end 'everywhere'
+				let t = analysis.flow.graph.succ.entryAt(edge)
+				if self.joins(t) then self.placePhi(t, a: a, analysis: analysis)
+				work.push(t)
+			end 'seeds'
+			while work.count() > 0 'frontier'
+				let d = work.pop()
+				for e in analysis.front.rowStart(d) upto analysis.front.rowEnd(d) 'joins'
+					self.placePhi(analysis.front.entryAt(e), a: a, analysis: analysis)
+				end 'joins'
+			end 'frontier'
+		end 'bindings'
+		phisBySeg.buildIndexes(phiSeg, nodes: analysis.flow.segCount())
+	end 'placePhis'
+
+	// definingSeg is where the definition i gives its value: its segment, or for one on an edge, the edge's target where that
+	// is the one way in.
+	function definingSeg(i Count, flow ir.Flow) returns Count
+		let edge = table.itemAt(eventEdge, at: i)
+		if edge == noEdge then return table.itemAt(eventSeg, at: i)
+		let t = flow.graph.succ.entryAt(edge)
+		return table.itemAt(eventSeg, at: i) if self.joins(t) else t
+	end 'definingSeg'
+
+	function placePhi(mutates self, join Count, a Count, analysis Analysis)
+		if table.itemAt(placed, at: join) == table.successor(a) then return
+		let top = table.itemAt(home, at: a)
+		if join == top or not analysis.flow.graph.dominates(top, b: join) then return
+		table.setItemAt(placed, at: join, value: table.successor(a))
+		phiSeg.push(join)
+		phiBinding.push(a)
+		work.push(join)
+	end 'placePhi'
+
+	// walk goes through the dominator tree in preorder with what each binding holds: before the phis are resolved, a phi's
+	// value is its number past the classes, and each edge into a join records what it gives each phi there.
+	function walk(mutates self, f ir.IrFunction, analysis Analysis, mutates joins SplitJoins, resolved bool)
+		let bindings = ownByBinding.rowCount()
+		fillCounts(cur, n: bindings, value: noSplitClass)
+		holders.reset(classCount, nodes: bindings)
+		depths.reset()
+		undoBinding.clear()
+		undoValue.clear()
+		stack.clear()
+		cursor.clear()
+		heights.clear()
+		self.enter(f, analysis: analysis, joins: joins, resolved: resolved, s: 0)
+		while stack.count() > 0 'descend'
+			let top = table.predecessor(stack.count())
+			let at = table.itemAt(cursor, at: top)
+			if at < analysis.domChildren.rowEnd(table.itemAt(stack, at: top)) 'child'
+				table.setItemAt(cursor, at: top, value: table.successor(at))
+				self.enter(f, analysis: analysis, joins: joins, resolved: resolved, s: analysis.domChildren.entryAt(at))
+				continue 'descend'
+			end 'child'
+			self.undoTo(table.itemAt(heights, at: top), joins: joins, resolved: resolved)
+			_ = try stack.pop() otherwise panic("opt: an empty walk")
+			_ = try cursor.pop() otherwise panic("opt: an empty walk")
+			_ = try heights.pop() otherwise panic("opt: an empty walk")
+		end 'descend'
+	end 'walk'
+
+	function enter(mutates self, f ir.IrFunction, analysis Analysis, mutates joins SplitJoins, resolved bool, s Count)
+		stack.push(s)
+		cursor.push(analysis.domChildren.rowStart(s))
+		heights.push(undoBinding.count())
+		// The entry holds nothing, though a loop may come back to it.
+		if s != 0 'entered'
+			if self.joins(s) 'join'
+				for e in endsBySeg.rowStart(s) upto endsBySeg.rowEnd(s) 'ends'
+					let ending = endsBySeg.entryAt(e)
+					self.endScopes(table.itemAt(endBody, at: ending), depth: table.itemAt(endDepth, at: ending), joins: joins, resolved: resolved)
+				end 'ends'
+				for e in phisBySeg.rowStart(s) upto phisBySeg.rowEnd(s) 'phis'
+					let p = phisBySeg.entryAt(e)
+					let value = table.itemAt(phiValue, at: p) if resolved else try classCount + p otherwise panic("opt: more phis than a count holds")
+					self.set(table.itemAt(phiBinding, at: p), value: value, joins: joins, resolved: resolved)
+				end 'phis'
+			end 'join' else 'one'
+				self.applyEdge(f, edge: table.itemAt(inEdge, at: s), joins: joins, resolved: resolved)
+			end 'one'
+		end 'entered'
+		let b = analysis.flow.segBlockAt(s)
+		if resolved and analysis.flow.segBaseAt(b) == s then joins.blockStarts(b)
+		let first = f.blockAt(b).first
+		var at = segEvents.rowStart(s)
+		let past = segEvents.rowEnd(s)
+		if resolved 'writes'
+			for e in opsBySeg.rowStart(s) upto opsBySeg.rowEnd(s) 'ops'
+				let op = opsBySeg.entryAt(e)
+				let off = try table.itemAt(opInstr, at: op) - first otherwise panic("opt: an instruction before its block")
+				while at < past and f.debugAt(segEvents.entryAt(at)).offset <= off 'events'
+					self.apply(f, i: segEvents.entryAt(at), joins: joins, resolved: resolved)
+					at = table.successor(at)
+				end 'events'
+				ended.clear()
+				holders.pushRow(table.itemAt(opClass, at: op), out: ended)
+				for a in ended 'holders'
+					heldBinding.push(a)
+					heldOp.push(op)
+				end 'holders'
+			end 'ops'
+		end 'writes'
+		while at < past 'rest'
+			self.apply(f, i: segEvents.entryAt(at), joins: joins, resolved: resolved)
+			at = table.successor(at)
+		end 'rest'
+		if resolved then return
+		for e in analysis.flow.graph.succ.rowStart(s) upto analysis.flow.graph.succ.rowEnd(s) 'edges'
+			let t = analysis.flow.graph.succ.entryAt(e)
+			if phisBySeg.rowLength(t) == 0 then continue 'edges'
+			let height = undoBinding.count()
+			self.applyEdge(f, edge: e, joins: joins, resolved: resolved)
+			for x in phisBySeg.rowStart(t) upto phisBySeg.rowEnd(t) 'phis'
+				let p = phisBySeg.entryAt(x)
+				argPhi.push(p)
+				argValue.push(table.itemAt(cur, at: table.itemAt(phiBinding, at: p)))
+			end 'phis'
+			self.undoTo(height, joins: joins, resolved: resolved)
+		end 'edges'
+	end 'enter'
+
+	function applyEdge(mutates self, f ir.IrFunction, edge Count, mutates joins SplitJoins, resolved bool)
+		for e in edgeEvents.rowStart(edge) upto edgeEvents.rowEnd(edge) 'events'
+			self.apply(f, i: edgeEvents.entryAt(e), joins: joins, resolved: resolved)
+		end 'events'
+	end 'applyEdge'
+
+	function apply(mutates self, f ir.IrFunction, i Count, mutates joins SplitJoins, resolved bool)
+		if f.debugAt(i).endsScopes() 'scopes'
+			self.endScopes(f.debugAt(i).body, depth: f.debugAt(i).depth, joins: joins, resolved: resolved)
+			return
+		end 'scopes'
+		self.set(table.itemAt(eventBinding, at: i), value: table.itemAt(eventValue, at: i), joins: joins, resolved: resolved)
+	end 'apply'
+
+	function endScopes(mutates self, body Count, depth Count, mutates joins SplitJoins, resolved bool)
+		ended.clear()
+		depths.takeEnded(body, depth: depth, out: ended)
+		for k in 0 upto ended.count() 'ended'
+			self.set(table.itemAt(ended, at: k), value: noSplitClass, joins: joins, resolved: resolved)
+		end 'ended'
+	end 'endScopes'
+
+	function set(mutates self, a Count, value Count, mutates joins SplitJoins, resolved bool)
+		let held = table.itemAt(cur, at: a)
+		if held == value then return
+		undoBinding.push(a)
+		undoValue.push(held)
+		self.put(a, value: value, joins: joins, resolved: resolved)
+	end 'set'
+
+	function undoTo(mutates self, height Count, mutates joins SplitJoins, resolved bool)
+		while undoBinding.count() > height 'undo'
+			let a = undoBinding.pop()
+			let value = try undoValue.pop() otherwise panic("opt: an empty undo")
+			self.put(a, value: value, joins: joins, resolved: resolved)
+		end 'undo'
+	end 'undoTo'
+
+	function put(mutates self, a Count, value Count, mutates joins SplitJoins, resolved bool)
+		table.setItemAt(cur, at: a, value: value)
+		depths.hold(a, holds: value != noSplitClass)
+		if not resolved then return
+		holders.remove(a)
+		if value != noSplitClass then holders.add(a, row: value)
+		joins.changedBinding.push(a)
+		joins.changedValue.push(value)
+	end 'put'
+
+	// resolve gives each phi the class that every edge into it gives, or none: the greatest fixed point, from phis that
+	// nothing has given a value yet, each of which falls at most twice.
+	function resolve(mutates self)
+		let phis = phiSeg.count()
+		fillCounts(phiValue, n: phis, value: unresolvedHeld)
+		argsByPhi.buildIndexes(argPhi, nodes: phis)
+		keys.clear()
+		targets.clear()
+		for i in 0 upto argPhi.count() 'args'
+			let from = self.phiOf(table.itemAt(argValue, at: i))
+			if from.isSome() 'phi'
+				keys.push(from.unwrap())
+				targets.push(table.itemAt(argPhi, at: i))
+			end 'phi'
+		end 'args'
+		usersByPhi.build(keys, targets: targets, nodes: phis)
+		work.clear()
+		for p in 0 upto phis 'all'
+			work.push(p)
+		end 'all'
+		while work.count() > 0 'fall'
+			let p = work.pop()
+			let value = self.meet(p)
+			if value == table.itemAt(phiValue, at: p) then continue 'fall'
+			table.setItemAt(phiValue, at: p, value: value)
+			usersByPhi.pushRow(p, out: work)
+		end 'fall'
+		for p in 0 upto phis 'unreached'
+			if table.itemAt(phiValue, at: p) == unresolvedHeld then table.setItemAt(phiValue, at: p, value: noSplitClass)
+		end 'unreached'
+	end 'resolve'
+
+	// phiOf is the phi that the value stands for, where it is one's.
+	function phiOf(value Count) returns Option with Count
+		if value < classCount or value == noSplitClass then return Option.none
+		return Option.some(value - classCount)
+	end 'phiOf'
+
+	function meet(p Count) returns Count
+		var met = unresolvedHeld
+		for e in argsByPhi.rowStart(p) upto argsByPhi.rowEnd(p) 'args'
+			let given = table.itemAt(argValue, at: argsByPhi.entryAt(e))
+			let value = match self.phiOf(given) 'from'
+				some(from) gives table.itemAt(phiValue, at: from)
+				none gives given
+			end 'from'
+			if value == unresolvedHeld then continue 'args'
+			if met != unresolvedHeld and met != value then return noSplitClass
+			met = value
+		end 'args'
+		return met
+	end 'meet'
+
+	// orderedHeld lists, in held, the writes each binding holds as places in opInstr, the bindings in order and each one's
+	// writes in the order of the code, and, in owners, the binding of each.
+	function orderedHeld(mutates self, mutates owners Array with Count, mutates held Array with Count)
+		byOp.buildIndexes(heldOp, nodes: opInstr.count())
+		keys.clear()
+		targets.clear()
+		for op in 0 upto opInstr.count() 'ops'
+			for e in byOp.rowStart(op) upto byOp.rowEnd(op) 'pairs'
+				keys.push(table.itemAt(heldBinding, at: byOp.entryAt(e)))
+				targets.push(op)
+			end 'pairs'
+		end 'ops'
+		byBinding.build(keys, targets: targets, nodes: ownByBinding.rowCount())
+		owners.clear()
+		held.clear()
+		for a in 0 upto ownByBinding.rowCount() 'bindings'
+			for e in byBinding.rowStart(a) upto byBinding.rowEnd(a) 'writes'
+				owners.push(a)
+				held.push(byBinding.entryAt(e))
+			end 'writes'
+		end 'bindings'
+	end 'orderedHeld'
+
+	function opInstrAt(op Count) returns Count
+		return table.itemAt(opInstr, at: op)
+	end 'opInstrAt'
+
+	function opBlockAt(op Count) returns Count
+		return table.itemAt(opBlock, at: op)
+	end 'opBlockAt'
+end 'SplitSweep'
+
+// splitEndOrder orders ends of scopes by body, the shallowest of each first.
+function splitEndOrder(f ir.IrFunction, a Count, b Count) returns Ordering
+	let byBody = table.countOrder(f.debugAt(a).body, b: f.debugAt(b).body)
+	if byBody != Ordering.equalTo then return byBody
+	return table.countOrder(f.debugAt(a).depth, b: f.debugAt(b).depth)
+end 'splitEndOrder'

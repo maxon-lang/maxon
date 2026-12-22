@@ -242,7 +242,7 @@ function keptBp(mutates p ast.Project) returns ir.BpFn
 	return b
 end 'keptBp'
 
-test 'BoxSlots split debug handles aliasing, field mutation, conditional join watch, move, drop, and reassignment'
+test 'BoxSlots split debug handles aliasing, field mutation, conditional join, move, drop, and reassignment'
 	var p = ir.irProject()
 	var b = keptBp(p)
 	let made = NamedBox.make(p, b: b, number: 11)
@@ -272,9 +272,9 @@ test 'BoxSlots split debug handles aliasing, field mutation, conditional join wa
 	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: al0, reg: ir.noReg, block: 2, label: "alias+0 end in join")
 	expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: a16, reg: v3, block: 2, label: "a+16 reassigned")
 	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: al16, reg: ir.noReg, block: 2, label: "alias+16 end")
-end 'BoxSlots split debug handles aliasing, field mutation, conditional join watch, move, drop, and reassignment'
+end 'BoxSlots split debug handles aliasing, field mutation, conditional join, move, drop, and reassignment'
 
-test 'FrameAreas split debug splits frame area words into pieces and watches joins'
+test 'FrameAreas split debug splits frame area words into pieces and joins them'
 	var p = ir.irProject()
 	var b = keptBp(p)
 	b.b.f.frameBoxes = 2
@@ -297,7 +297,7 @@ test 'FrameAreas split debug splits frame area words into pieces and watches joi
 	// The piece's definition at the parameter only names it, as a whole local's does.
 	expectEntries(f, binding: t8, block: 2, want: "joined %{joinedWord}@0;", label: "tup+8 in the join")
 	expectDebugAt(f, kind: ir.DebugKind.debugEnd, binding: 0, reg: ir.noReg, block: 0, label: "whole tuple end")
-end 'FrameAreas split debug splits frame area words into pieces and watches joins'
+end 'FrameAreas split debug splits frame area words into pieces and joins them'
 
 function blockLen(f ir.IrFunction, blk Count) returns Count
 	return try f.blockAt(blk).endAt - f.blockAt(blk).first otherwise panic("block ends before start")
@@ -316,19 +316,19 @@ function startFourBlockPair(mutates p ast.Project, ty ast.TypeID, sets cond ir.R
 	return b
 end 'startFourBlockPair'
 
-function expectJoinWatchAndStore(f ir.IrFunction, block Count, storeReg ir.Reg, agreed bool, label String)
+function expectJoinAndStore(f ir.IrFunction, block Count, storeReg ir.Reg, agreed bool, label String)
 	let p8 = expectPiece(f, name: "pt", piece: 8, body: ir.ownBody, label: "{label}+8")
 	if agreed 'agree'
-		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: expectSoleJoinParam(f, block: block), block: block, label: "{label}: join watches phi")
+		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: expectSoleJoinParam(f, block: block), block: block, label: "{label}: the join's parameter")
 		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: storeReg, block: block, label: "{label}: join emits store")
 	end 'agree' else 'partial'
 		expectNoDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, block: block, label: "{label}: partial merge must not emit")
 	end 'partial'
-end 'expectJoinWatchAndStore'
+end 'expectJoinAndStore'
 
-function verifyLoopHeaderCase(mutates p ast.Project, ty ast.TypeID, defInPreheader bool, label String)
+// buildLoopFn counts the second word of a new box up in the header of a loop, stored, and reads it after the loop.
+function buildLoopFn(mutates p ast.Project, ty ast.TypeID, sets box ir.Reg, sets stored ir.Reg) returns ir.IrFunction
 	var cond as ir.Reg
-	var box as ir.Reg
 	var header as ir.BlockID
 	var latch as ir.BlockID
 	var exit as ir.BlockID
@@ -336,17 +336,23 @@ function verifyLoopHeaderCase(mutates p ast.Project, ty ast.TypeID, defInPrehead
 	b.b.terminate(ir.blockOf(0), t: ir.newJump(header))
 	let cur = emitLoadField(b, blk: header, obj: box, offset: 8)
 	let one = b.konst(header, value: 1)
-	let nextReg = b.bin(header, op: ir.BinOp.binAdd, left: cur, right: one, fail: ir.noBlock)
-	b.b.emit(header, i: ir.newStoreField(box, offset: 8, src: nextReg, borrow: false))
+	stored = b.bin(header, op: ir.BinOp.binAdd, left: cur, right: one, fail: ir.noBlock)
+	b.b.emit(header, i: ir.newStoreField(box, offset: 8, src: stored, borrow: false))
 	let exitVal = emitLoadField(b, blk: exit, obj: box, offset: 8)
 	b.b.terminate(exit, t: ir.newRet(exitVal))
 	b.b.terminate(header, t: ir.newBranch(cond, ifTrue: latch, ifFalse: exit))
 	b.b.terminate(latch, t: ir.newJump(header))
-	var f = finishKept(b)
+	return finishKept(b)
+end 'buildLoopFn'
+
+function verifyLoopHeaderCase(mutates p ast.Project, ty ast.TypeID, defInPreheader bool, label String)
+	var box as ir.Reg
+	var nextReg as ir.Reg
+	var f = buildLoopFn(p, ty: ty, box: box, stored: nextReg)
 	let defBlk = 0 as Count if defInPreheader else 2 as Count
 	_ = addLocal(f, name: "pt", ty: ty, body: ir.ownBody, reg: box, block: defBlk, offset: blockLen(f, blk: defBlk))
 	runSplitAndVerify(f, p: p, isBox: true, label: label)
-	expectJoinWatchAndStore(f, block: 1, storeReg: nextReg, agreed: defInPreheader, label: label)
+	expectJoinAndStore(f, block: 1, storeReg: nextReg, agreed: defInPreheader, label: label)
 	if not defInPreheader 'latch'
 		let p8 = expectPiece(f, name: "pt", piece: 8, body: ir.ownBody, label: "latch+8")
 		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: nextReg, block: 2, label: "latch defines pt+8")
@@ -360,24 +366,38 @@ test 'SplitDebug loop header requires preheader and backedge agreement'
 	verifyLoopHeaderCase(p, ty: ty, defInPreheader: true, label: "loop preheader and backedge")
 end 'SplitDebug loop header requires preheader and backedge agreement'
 
-function buildMergeSplitFn(mutates p ast.Project, ty ast.TypeID, useFailEdge bool, defInRight bool, sets joinOut ir.BlockID, sets storeReg ir.Reg) returns ir.IrFunction
+// DiamondArms is how the entry's blocks reach the join: by two arms, by two the left of which fails into it, or by one
+// block whose branch goes there and around the other.
+enum DiamondArms
+	jump
+	leftFails
+	oneSkipped
+end 'DiamondArms'
+
+// buildDiamondFn writes the second word of a new box in a join, stored; the arms write it first where armsStore.
+function buildDiamondFn(mutates p ast.Project, ty ast.TypeID, armsStore bool, arms DiamondArms, sets box ir.Reg, sets join ir.BlockID, sets stored ir.Reg) returns ir.IrFunction
 	var cond as ir.Reg
-	var box as ir.Reg
 	var left as ir.BlockID
 	var right as ir.BlockID
-	var b = startFourBlockPair(p, ty: ty, cond: cond, box: box, b1: left, b2: right, b3: joinOut)
-	b.b.terminate(ir.blockOf(0), t: ir.newBranch(cond, ifTrue: left, ifFalse: right))
-	_ = storeFieldWord(b, blk: left, obj: box, offset: 8, value: 30)
-	if useFailEdge 'fail'
-		let sum = b.bin(left, op: ir.BinOp.binAdd, left: cond, right: cond, fail: joinOut)
+	var b = startFourBlockPair(p, ty: ty, cond: cond, box: box, b1: left, b2: right, b3: join)
+	b.b.terminate(ir.blockOf(0), t: ir.newJump(left) if arms == DiamondArms.oneSkipped else ir.newBranch(cond, ifTrue: left, ifFalse: right))
+	if armsStore then _ = storeFieldWord(b, blk: left, obj: box, offset: 8, value: 30)
+	if arms == DiamondArms.leftFails 'fails'
+		let sum = b.bin(left, op: ir.BinOp.binAdd, left: cond, right: cond, fail: join)
 		b.b.terminate(left, t: ir.newRet(sum))
-	end 'fail' else 'jump'
-		b.b.terminate(left, t: ir.newJump(joinOut))
-	end 'jump'
-	_ = storeFieldWord(b, blk: right, obj: box, offset: 8, value: 40)
-	b.b.terminate(right, t: ir.newJump(joinOut))
-	let before = emitLoadField(b, blk: joinOut, obj: box, offset: 8)
-	var f = finishAfterFieldStore(b, join: joinOut, obj: box, offset: 8, value: 50, left: before, stored: storeReg)
+	end 'fails' else 'leaves'
+		b.b.terminate(left, t: ir.newBranch(cond, ifTrue: right, ifFalse: join) if arms == DiamondArms.oneSkipped else ir.newJump(join))
+	end 'leaves'
+	if armsStore then _ = storeFieldWord(b, blk: right, obj: box, offset: 8, value: 40)
+	b.b.terminate(right, t: ir.newJump(join))
+	let before = emitLoadField(b, blk: join, obj: box, offset: 8)
+	return finishAfterFieldStore(b, join: join, obj: box, offset: 8, value: 50, left: before, stored: stored)
+end 'buildDiamondFn'
+
+function buildMergeSplitFn(mutates p ast.Project, ty ast.TypeID, useFailEdge bool, defInRight bool, sets joinOut ir.BlockID, sets storeReg ir.Reg) returns ir.IrFunction
+	var box as ir.Reg
+	let arms = DiamondArms.leftFails if useFailEdge else DiamondArms.jump
+	var f = buildDiamondFn(p, ty: ty, armsStore: true, arms: arms, box: box, join: joinOut, stored: storeReg)
 	let leftDefOff = table.predecessor(blockLen(f, blk: 1)) if useFailEdge else blockLen(f, blk: 1)
 	let loc = addLocal(f, name: "pt", ty: ty, body: ir.ownBody, reg: box, block: 1, offset: leftDefOff)
 	if defInRight then f.debug.push(ir.DebugEntry.value(loc, reg: box, block: 2, offset: blockLen(f, blk: 2)))
@@ -389,7 +409,7 @@ function verifyMergeSplit(mutates p ast.Project, ty ast.TypeID, useFailEdge bool
 	var storeReg as ir.Reg
 	var f = buildMergeSplitFn(p, ty: ty, useFailEdge: useFailEdge, defInRight: defInRight, joinOut: join, storeReg: storeReg)
 	runSplitAndVerify(f, p: p, isBox: true, label: label)
-	expectJoinWatchAndStore(f, block: 3, storeReg: storeReg, agreed: defInRight, label: label)
+	expectJoinAndStore(f, block: 3, storeReg: storeReg, agreed: defInRight, label: label)
 end 'verifyMergeSplit'
 
 test 'SplitDebug diamond and failTarget merges require all incoming edges to agree'
@@ -400,6 +420,80 @@ test 'SplitDebug diamond and failTarget merges require all incoming edges to agr
 	verifyMergeSplit(p, ty: ty, useFailEdge: true, defInRight: false, label: "failTarget partial catch")
 	verifyMergeSplit(p, ty: ty, useFailEdge: true, defInRight: true, label: "failTarget agreed catch")
 end 'SplitDebug diamond and failTarget merges require all incoming edges to agree'
+
+// EndedAt is where the scopes of pt end, if anywhere, on the way to the join that writes it.
+enum EndedAt
+	nowhere
+	oneArm
+	oneArmThenDefined
+	oneEdge
+	loopBody
+	deeperArm
+end 'EndedAt'
+
+function addScopedLocal(mutates f ir.IrFunction, consumes name String, depth Count, ty ast.TypeID, box ir.Reg) returns Count
+	let loc = addLocal(f, name: name, ty: ty, body: ir.ownBody, reg: box, block: 0, offset: blockLen(f, blk: 0))
+	(try f.debug.get(loc) otherwise panic("no local")).depth = depth
+	return loc
+end 'addScopedLocal'
+
+// buildEndedScopeFn writes pt's second word at a join, or, for loopBody, in the header of a loop. The entry binds pt, and
+// endedAt says where its scope ends.
+function buildEndedScopeFn(mutates p ast.Project, ty ast.TypeID, endedAt EndedAt, sets write ir.BlockID, sets stored ir.Reg) returns ir.IrFunction
+	var box as ir.Reg
+	if endedAt == EndedAt.loopBody 'loop'
+		var looped = buildLoopFn(p, ty: ty, box: box, stored: stored)
+		write = ir.blockOf(1)
+		_ = addScopedLocal(looped, name: "pt", depth: 0, ty: ty, box: box)
+		looped.debug.push(ir.DebugEntry.scopesEnd(0 as Count, block: 2, offset: blockLen(looped, blk: 2)))
+		return looped
+	end 'loop'
+	if endedAt == EndedAt.oneEdge 'edge'
+		var skipping = buildDiamondFn(p, ty: ty, armsStore: false, arms: DiamondArms.oneSkipped, box: box, join: write, stored: stored)
+		_ = addScopedLocal(skipping, name: "pt", depth: 0, ty: ty, box: box)
+		var ended = ir.DebugEntry.scopesEnd(0 as Count, block: 1, offset: blockLen(skipping, blk: 1))
+		ended.edge = 1
+		skipping.debug.push(ended)
+		return skipping
+	end 'edge'
+	var f = buildDiamondFn(p, ty: ty, armsStore: false, arms: DiamondArms.jump, box: box, join: write, stored: stored)
+	let loc = addScopedLocal(f, name: "pt", depth: 0, ty: ty, box: box)
+	if endedAt == EndedAt.deeperArm then _ = addScopedLocal(f, name: "inner", depth: 1, ty: ty, box: box)
+	if endedAt != EndedAt.nowhere 'arm'
+		let from = 1 as Count if endedAt == EndedAt.deeperArm else 0 as Count
+		f.debug.push(ir.DebugEntry.scopesEnd(from, block: 1, offset: blockLen(f, blk: 1)))
+		if endedAt == EndedAt.oneArmThenDefined then f.debug.push(ir.DebugEntry.value(loc, reg: box, block: 1, offset: blockLen(f, blk: 1)))
+	end 'arm'
+	return f
+end 'buildEndedScopeFn'
+
+function verifyEndedScope(mutates p ast.Project, ty ast.TypeID, endedAt EndedAt, held bool, label String)
+	var write as ir.BlockID
+	var stored as ir.Reg
+	var f = buildEndedScopeFn(p, ty: ty, endedAt: endedAt, write: write, stored: stored)
+	runSplitAndVerify(f, p: p, isBox: true, label: label)
+	let p8 = expectPiece(f, name: "pt", piece: 8, body: ir.ownBody, label: "{label}+8")
+	if held 'held'
+		expectDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, reg: stored, block: ir.blockIndex(write), label: label)
+	end 'held' else 'ended'
+		expectNoDebugAt(f, kind: ir.DebugKind.debugValue, binding: p8, block: ir.blockIndex(write), label: label)
+	end 'ended'
+	if endedAt == EndedAt.deeperArm 'deeper'
+		let inner = expectPiece(f, name: "inner", piece: 8, body: ir.ownBody, label: "{label}: inner")
+		expectNoDebugAt(f, kind: ir.DebugKind.debugValue, binding: inner, block: ir.blockIndex(write), label: "{label}: inner")
+	end 'deeper'
+end 'verifyEndedScope'
+
+test 'SplitDebug a scope end on one path into a join leaves the binding nothing there'
+	var p = ir.irProject()
+	let ty = splitRecordType(p, name: "EndedPair", hasString: false)
+	verifyEndedScope(p, ty: ty, endedAt: EndedAt.nowhere, held: true, label: "a scope that does not end")
+	verifyEndedScope(p, ty: ty, endedAt: EndedAt.oneArm, held: false, label: "a scope that ends on one arm")
+	verifyEndedScope(p, ty: ty, endedAt: EndedAt.oneArmThenDefined, held: true, label: "an arm that ends the scope and defines it again")
+	verifyEndedScope(p, ty: ty, endedAt: EndedAt.oneEdge, held: false, label: "a scope that ends on one edge")
+	verifyEndedScope(p, ty: ty, endedAt: EndedAt.loopBody, held: false, label: "a scope that ends in a loop's body")
+	verifyEndedScope(p, ty: ty, endedAt: EndedAt.deeperArm, held: true, label: "an arm that ends a deeper scope alone")
+end 'SplitDebug a scope end on one path into a join leaves the binding nothing there'
 
 function emitStoredSlot(mutates b ir.BpFn, blk ir.BlockID, value ir.Word, sets stored ir.Reg) returns Count
 	let s = b.b.f.newSlot(ir.IrKind.kindScalar)
@@ -496,13 +590,18 @@ test 'BoxSlots and FrameAreas keep mixed-kind fields unsplit so no unpromotable 
 	verifyMixedKindKept(p, ty: ty, isBox: false, name: "area", label: "mixed-kind FrameAreas")
 end 'BoxSlots and FrameAreas keep mixed-kind fields unsplit so no unpromotable part slot reaches Ssa'
 
-function hasSplitWatch(ssa Ssa, block Count, binding Count) returns bool
-	for w in 0 upto ssa.splitWatches.count() 'watches'
-		let sw = ssa.splitWatches.get(w)
-		if sw.block == block and sw.binding == binding then return true
-	end 'watches'
+// holdsAtJoin is whether a parameter of block for slot would name binding.
+function holdsAtJoin(mutates ssa Ssa, block Count, slot Count, binding Count) returns bool
+	var blocks = project.CountList.create(0)
+	var slots = project.CountList.create(0)
+	blocks.push(block)
+	slots.push(slot)
+	ssa.splitJoins.holdersAt(blocks, paramSlot: slots)
+	for e in ssa.splitJoins.found.rowStart(0) upto ssa.splitJoins.found.rowEnd(0) 'holding'
+		if ssa.splitJoins.found.entryAt(e) == binding then return true
+	end 'holding'
 	return false
-end 'hasSplitWatch'
+end 'holdsAtJoin'
 
 function hasTransientSplitValue(f ir.IrFunction, binding Count, block Count) returns bool
 	for i in 0 upto f.debug.count() 'entries'
@@ -512,7 +611,15 @@ function hasTransientSplitValue(f ir.IrFunction, binding Count, block Count) ret
 	return false
 end 'hasTransientSplitValue'
 
-test 'SplitDebug ignores unreachable predecessors alongside failTarget edges under Flow.buildOrder'
+// partSlotAt is the slot of the part at offset of the only box the sweep split.
+function partSlotAt(joins SplitJoins, offset Count) returns Count
+	for s in 0 upto joins.slotClass.count() 'slots'
+		if table.itemAt(joins.slotClass, at: s) != noSplitClass and table.itemAt(joins.slotOffset, at: s) == offset then return s
+	end 'slots'
+	panic("no part at offset {offset}")
+end 'partSlotAt'
+
+test 'SplitDebug ignores unreachable predecessors alongside failTarget edges'
 	var p = ir.irProject()
 	let ty = splitRecordType(p, name: "UnreachPair", hasString: false)
 	var join as ir.BlockID
@@ -525,9 +632,9 @@ test 'SplitDebug ignores unreachable predecessors alongside failTarget edges und
 	promoteBoxes(f, p: p, split: split, ssa: ssa)
 	if ssa.analysis.flow.graph.order.count() >= ssa.analysis.flow.segCount() then panic("expected unreachable segments in flow")
 	let p8 = expectPiece(f, name: "pt", piece: 8, body: ir.ownBody, label: "unreachable+8")
-	if not hasSplitWatch(ssa, block: 3, binding: p8) then panic("unreachable predecessor poisoned join watch for pt+8")
+	if not holdsAtJoin(ssa, block: 3, slot: partSlotAt(ssa.splitJoins, offset: 8), binding: p8) then panic("unreachable predecessor poisoned what holds pt+8 at the join")
 	if not hasTransientSplitValue(f, binding: p8, block: 3) then panic("missing split transition for pt+8 store in join")
-end 'SplitDebug ignores unreachable predecessors alongside failTarget edges under Flow.buildOrder'
+end 'SplitDebug ignores unreachable predecessors alongside failTarget edges'
 
 // The events of a piece's slot happen right after the instruction that writes it, so before the end of a scope that
 // follows that instruction: at the place they share, the list has the end last, as the order they take effect.

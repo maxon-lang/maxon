@@ -37,6 +37,9 @@ type BoxSlots
 	var partOffset as Array with Count
 	var partKind as ir.IrKindList
 	var partSlot as Array with Count
+	// The field at each place (table.pairKey of its class and offset), which only a lookup reads: the order of the fields is
+	// that of the lists above.
+	var partByPlace as table.IntMap with Count
 	// What the drop of a record holds to drop, which ir.recordDrops gives.
 	var dropOffsets as Array with Count
 	var dropTypes as ast.TypeIDList
@@ -44,7 +47,7 @@ type BoxSlots
 	var editor as Editor
 
 	static function new() returns BoxSlots
-		return BoxSlots{kept: Array.create(0), boxOfReg: Array.create(0), addrBox: Array.create(0), addrOffset: Array.create(0), edges: ir.SuccessorVisitor.new(), partBox: Array.create(0), partOffset: Array.create(0), partKind: ir.IrKindList.create(0), partSlot: Array.create(0), dropOffsets: Array.create(0), dropTypes: ast.TypeIDList.create(0), scratch: ir.RegList.create(0), editor: Editor.new()}
+		return BoxSlots{kept: Array.create(0), boxOfReg: Array.create(0), addrBox: Array.create(0), addrOffset: Array.create(0), edges: ir.SuccessorVisitor.new(), partBox: Array.create(0), partOffset: Array.create(0), partKind: ir.IrKindList.create(0), partSlot: Array.create(0), partByPlace: table.IntMap.new(), dropOffsets: Array.create(0), dropTypes: ast.TypeIDList.create(0), scratch: ir.RegList.create(0), editor: Editor.new()}
 	end 'new'
 
 	// promote makes slots of the fields of each class of boxes that f allocates and that nothing but the reads and writes of
@@ -113,6 +116,7 @@ type BoxSlots
 		partOffset.clear()
 		partKind.clear()
 		partSlot.clear()
+		partByPlace = table.IntMap.new()
 		joins.find(f)
 		kept.clear()
 		for c in 0 upto joins.classCount() 'classes'
@@ -223,12 +227,13 @@ type BoxSlots
 			try kept.set(x, value: true) otherwise panic("kept: index out of range")
 			return
 		end 'odd'
-		for i in 0 upto partBox.count() 'known'
-			if partBox.get(i) == x and (try partOffset.get(i) otherwise panic("partOffset: index out of range")) == offset 'same'
-				if (try partKind.get(i) otherwise panic("partKind: index out of range")) != kind then try kept.set(x, value: true) otherwise panic("kept: index out of range")
-				return
-			end 'same'
+		let place = table.pairKey(x, value: offset)
+		var found as Count
+		if partByPlace.find(place, slot: found) 'known'
+			if (try partKind.get(partByPlace.valueAt(found)) otherwise panic("partKind: index out of range")) != kind then try kept.set(x, value: true) otherwise panic("kept: index out of range")
+			return
 		end 'known'
+		partByPlace.insert(place, value: partBox.count())
 		partBox.push(x)
 		partOffset.push(offset)
 		partKind.push(kind)
@@ -240,9 +245,8 @@ type BoxSlots
 		for i in 0 upto partBox.count() 'parts'
 			if (try partKind.get(i) otherwise panic("partKind: index out of range")) == ir.IrKind.kindString 'wide'
 				let next = try (try partOffset.get(i) otherwise panic("partOffset: index out of range")) + ir.wordBytes otherwise panic("opt: a field past memory")
-				for j in 0 upto partBox.count() 'others'
-					if partBox.get(j) == partBox.get(i) and (try partOffset.get(j) otherwise panic("partOffset: index out of range")) == next then try kept.set(partBox.get(i), value: true) otherwise panic("kept: index out of range")
-				end 'others'
+				let box = table.itemAt(partBox, at: i)
+				if partByPlace.has(table.pairKey(box, value: next)) then try kept.set(box, value: true) otherwise panic("kept: index out of range")
 			end 'wide'
 		end 'parts'
 	end 'keepOverlaps'
@@ -289,10 +293,7 @@ type BoxSlots
 
 	// partOf is the field of the box x at offset bytes into it.
 	function partOf(x Count, offset Count) returns Count
-		for i in 0 upto partBox.count() 'parts'
-			if partBox.get(i) == x and (try partOffset.get(i) otherwise panic("partOffset: index out of range")) == offset then return i
-		end 'parts'
-		panic("opt: a field of a box that was not recorded")
+		return partByPlace.expect(table.pairKey(x, value: offset), what: "field of a box")
 	end 'partOf'
 
 	// dropFields puts in place of the drop k of the box obj, of the type ty, the drop of each of its fields that holds

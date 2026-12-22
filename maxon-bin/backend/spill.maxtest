@@ -1149,6 +1149,66 @@ test 'the loops of a function are measured again only where the splits before co
 	if large > small * 2 then panic("the analyses of {idleSegments * 2} loops read {large} instructions against {small} for {idleSegments}: more than twice")
 end 'the loops of a function are measured again only where the splits before could change them'
 
+// crowdSize is how many values the tests of picking victims hold at once, far more than x64 has registers. Twice as many
+// take about twice the steps, and would take about four times as many if each pick read them all.
+let crowdSize = 200
+
+// sharedSteps spills n values defined ahead of a branch and read where its arms meet: the sweep of the first block takes
+// them out of registers, and those of the arms, whose liveness is the round's, take each of them out again.
+function sharedSteps(n Count) returns Count
+	var fn = newTestMir("shared", arch: ast.TargetArch.x64)
+	let flag = mirValue(fn, n: 0)
+	let values = mirIdleValues(fn, count: n)
+	let other = 1 as MBlockID
+	let next = 2 as MBlockID
+	let join = 3 as MBlockID
+	mirSplitOnImm(fn, value: flag, imm: 0, cond: MCond.equal, target: other, other: next)
+	mirJump(fn, target: join, args: MRegList.create(0))
+	_ = fn.startBlock()
+	mirJump(fn, target: join, args: MRegList.create(0))
+	_ = fn.startBlock()
+	let total = mirSum(fn, first: flag, values: values)
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	return spillOf("shared", fn: fn).victimSteps
+end 'sharedSteps'
+
+test 'a sweep takes many values out of registers at one point by reading each a few times'
+	let small = sharedSteps(crowdSize)
+	let large = sharedSteps(crowdSize * 2)
+	if small < crowdSize then panic("{crowdSize} values live where two arms meet: {small} steps picked victims")
+	if large > small * 3 then panic("picking among {crowdSize * 2} values took {large} steps against {small} among {crowdSize}")
+end 'a sweep takes many values out of registers at one point by reading each a few times'
+
+// hotCrowdSteps spills a loop that reads n values the optimizer made live around it, which the relief of constants may not
+// take at any point of the loop.
+function hotCrowdSteps(n Count) returns Count
+	var fn = newTestMir("invariants", arch: ast.TargetArch.x64)
+	let carry = mirValue(fn, n: 1)
+	let values = mirIdleValues(fn, count: n)
+	let regs = fn.vregCount()
+	fn.lengthened = BoolList.create(regs)
+	for r in values 'lengthened'
+		try fn.lengthened.set(vregIndex(r), value: true) otherwise panic("lengthened: index out of range")
+	end 'lengthened'
+	let head = enterSegmentLoop(fn, carry: carry, seg: 0, blocks: countedBlocks, accs: 1)
+	let total = mirSum(fn, first: try head.accs.get(0) otherwise panic("acc: index out of range"), values: values)
+	var back = MRegList from [mirAddImm(fn, left: head.counter, imm: 1)]
+	back.push(total)
+	mirJump(fn, target: segmentBlock(0, blocks: countedBlocks, offset: segmentHeader), args: back)
+	_ = fn.startBlock()
+	mirReturnMasked(fn, value: try head.accs.get(0) otherwise panic("acc: index out of range"))
+	fn.endBlock()
+	return spillOf("invariants", fn: fn).victimSteps
+end 'hotCrowdSteps'
+
+test 'a relief does not read again the values that it may not take'
+	let small = hotCrowdSteps(crowdSize)
+	let large = hotCrowdSteps(crowdSize * 2)
+	if small < crowdSize then panic("a loop over its pool by {crowdSize} values: {small} steps picked victims")
+	if large > small * 3 then panic("picking in a loop of {crowdSize * 2} values took {large} steps against {small} of {crowdSize}")
+end 'a relief does not read again the values that it may not take'
+
 // A panic's message in a cold block, built of interpolated calls while the strings of the earlier ones are live, panicked
 // the x64 register allocator (59d43678: a dead bracket left a value in a register no pressure counted, "has no home";
 // a two-address definition refused the register of the dying operand it reuses, "has no free register"). arm64, with
