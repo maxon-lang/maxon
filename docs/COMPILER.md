@@ -2050,7 +2050,10 @@ body the check goes on past an error, statement by statement, until an error hal
 in `maxon-bin/diag/codes.tsv` says so (`diag.codeHalts`, the default for a code not judged otherwise) leaves the check no sound
 state to go on from, as maxon abandons a body at a refusal it throws, and ends the check of the function body it is in
 (or, in a signature, of the declaration); a code that goes on refuses nothing the rest of the body reads, as maxon goes on
-past what it records. The use of what an earlier error refused (a call of a function whose signature was refused, a
+past what it records. A call can still disagree with the signature of a function whose body a syntax error refused.
+Whether that body makes the function a literal factory is unknown, so a constant or an enum's raw value that depends
+on it gets no further error for that call when its arguments fit.
+The use of what an earlier error refused (a call of a function whose signature was refused, a
 member of a type whose members were, a type whose declaration was, an interface whose `extends` was refused and what implements it, a call of a function or member whose head lost its `function` word, which its stub keeps by name, a case of an enum whose case line was refused, a name that a module which lost names does not declare, and the error that a `try` handler names where its body failed before it said what it throws) is a consequence of that error (`diag.pushConsequence`):
 never shown, and it halts the body. A compile whose every error is a consequence reported no refusal they follow from, which is a bug
 of the compiler: `ast.locateAllErrors` keeps them then, the first begun with `fatal: a refusal was hidden`, so the compile fails with

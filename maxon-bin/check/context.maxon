@@ -2127,13 +2127,14 @@ function namesMemberTypealias(p ast.Project, ms ast.ModuleState, tr ast.NodeID) 
 	end 'named'
 end 'namesMemberTypealias'
 
+function abandonedType(c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef, off diag.U32, name String, mutates errs diag.ErrorList) returns bool
+	if not ast.declAbandoned(p, ms: ms, ref: ref) then return false
+	diag.pushConsequence(errs, code: diag.errUnknownType, message: diag.unknownType(name), module: c.modID, offset: off)
+	return true
+end 'abandonedType'
+
 function checkInterfaceRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, off diag.U32, tName String, ref ast.DeclRef, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if ast.declAbandoned(p, ms: ms, ref: ref) 'abandoned'
-		// A syntax error abandoned the declaration that the name finds, which stands by its name alone: whether it declares an
-		// interface is not known, so the use is a consequence of that error.
-		diag.pushConsequence(errs, code: diag.errGenericDeclaration, message: "'{tName}' is not an interface, and only an interface can be a bound or be implemented", module: c.modID, offset: off)
-		return ast.noType
-	end 'abandoned'
+	if abandonedType(c, p: p, ms: ms, ref: ref, off: off, name: tName, errs: errs) then return ast.noType
 	match ast.declType(p, ms: ms, ref: ref) 'dt'
 		some(tid) then return verifyInterfaceTarget(c, p: p, ms: ms, tr: tr, off: off, tName: tName, tid: tid, selfTy: selfTy, errs: errs)
 		none then break
@@ -2333,6 +2334,7 @@ function boundByName(p ast.Project, ms ast.ModuleState, target ast.TypeID, selfT
 end 'boundByName'
 
 function applyTypeArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, off diag.U32, tName String, ref ast.DeclRef, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if abandonedType(c, p: p, ms: ms, ref: ref, off: off, name: tName, errs: errs) then return ast.noType
 	if refusesHiddenDecl(c, p: p, ref: ref, off: off, bare: ms.tree().listLen(ast.typeRefQualifierRef(ms.tree(), id: tr)) == 0, errs: errs) then return ast.noType
 	var target = ast.noType
 	match ast.declType(p, ms: ms, ref: ref) 'dt'

@@ -378,3 +378,122 @@ end 'main'
 ```maxoncstderr
 error E2010: x/specs/syntax-error-lost-names/error.a-member-typealias-a-syntax-error-refused-is-no-second-error.maxon:6:35: Expected a float, an integer or a name but got ')'
 ```
+
+<!-- test: error.recovery-throws-a-refused-union -->
+```maxon
+union Bad
+	broken(value )
+end 'Bad'
+
+function work() throws Bad
+end 'work'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2010: specs/syntax-error-lost-names/error.recovery-throws-a-refused-union.maxon:3:15: Expected 'Self', 'export', 'int', '(' or a name but got ')'
+```
+
+<!-- test: error.recovery-bind-a-refused-interface -->
+```maxon
+interface Peeks uses (
+	function peek() returns ExitCode
+end 'Peeks'
+
+typealias Look = Peeks with ExitCode
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2010: specs/syntax-error-lost-names/error.recovery-bind-a-refused-interface.maxon:2:22: Expected a name but got '('
+```
+
+<!-- test: error.recovery-raw-values-use-a-refused-create -->
+```maxon
+type Meta
+	let on as bool
+
+	static function create(on bool) returns Self
+		let x =
+		return Self{on: on}
+	end 'create'
+end 'Meta'
+
+enum Flags
+	first = Meta.create(true)
+	second = Meta.create(false)
+end 'Flags'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2004: specs/syntax-error-lost-names/error.recovery-raw-values-use-a-refused-create.maxon:6:10: Expected expression but got '\n'
+```
+
+<!-- test: error.recovery-whole-declarations-still-refuse-wrong-uses -->
+```maxon
+type Bad
+	var code as ExitCode
+end 'Bad'
+
+function work() throws Bad
+end 'work'
+
+interface Peeks
+	function peek() returns ExitCode
+end 'Peeks'
+
+typealias Look = Peeks with ExitCode
+
+type Meta
+	let on as bool
+
+	static function create(on bool) returns Self
+		print("made\n")
+		return Self{on: on}
+	end 'create'
+end 'Meta'
+
+enum Flags
+	first = Meta.create(true)
+end 'Flags'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3113: specs/syntax-error-lost-names/error.recovery-whole-declarations-still-refuse-wrong-uses.maxon:6:10: 'throws Bad' names no declared enum or union. A caught error is decoded off the DECLARED clause, so the clause has to name the type whose cases it decodes into
+error E2055: specs/syntax-error-lost-names/error.recovery-whole-declarations-still-refuse-wrong-uses.maxon:13:18: Type 'Peeks' has no associated types
+error E3220: specs/syntax-error-lost-names/error.recovery-whole-declarations-still-refuse-wrong-uses.maxon:25:10: the initializer of 'Flags.first' calls 'Meta.create': a raw value calls nothing but a static `create`-style function whose body is one `return Self{...}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used
+```
+
+<!-- test: error.recovery-throws-a-union-with-a-refused-header -->
+```maxon
+union Bad uses (
+	broken(value )
+end 'Bad'
+
+function work() throws Bad
+end 'work'
+
+function workAgain() throws Bad
+end 'workAgain'
+
+function use()
+	_ = Bad.broken(3)
+end 'use'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2010: specs/syntax-error-lost-names/error.recovery-throws-a-union-with-a-refused-header.maxon:2:16: Expected a name but got '('
+```

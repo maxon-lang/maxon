@@ -126,6 +126,14 @@ function refuseConstantCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	end 'noReceiver'
 	var scratch = diag.ErrorList.create(0)
 	let t = typeCallAllowed(c, p: p, ms: ms, call: call, errs: scratch)
+	if scratch.count() > 0 and not diag.shownSince(scratch, mark: 0) 'consequence'
+		errs.append(scratch)
+		return
+	end 'consequence'
+	if scratch.count() == 0 and refusedFactoryBody(c, p: p, ms: ms, call: call) 'body'
+		diag.pushConsequence(errs, code: diag.errModuleLetCallsFunction, message: "the literal factory's body was refused", module: c.modID, offset: ms.tree().reportStartOf(call))
+		return
+	end 'body'
 	if scratch.count() == 0 and t != ast.noType and isConstantResult(p, ms: ms, t: t) 'scalar'
 		let name = ast.nameExprName(ms.tree(), id: callee).clone() if ms.tree().kindOf(callee) == ast.NodeKind.nameExpr else ast.memberExprName(ms.tree(), id: callee).clone()
 		checkFail(c.modID, off: ms.tree().reportStartOf(call), code: diag.errNonConstantInitializer, msg: diag.constantCallNotConstant(name), errs: errs)
@@ -138,6 +146,15 @@ function refuseConstantCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let written = refusedCallee(c, p: p, ms: ms, call: call, callee: callee)
 	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: call), code: diag.errModuleLetCallsFunction, msg: "the initializer of '{c.constName}' calls '{written}': a raw value calls nothing but a static `create`-style function whose body is one `return Self\{...\}` of its parameters and constants, and a module-level or static `let` initializer calls nothing but such a function, `create` of an Array or a FixedArray and a case of a union, so write a literal, or build the value where it is used", errs: errs)
 end 'refuseConstantCall'
+
+function refusedFactoryBody(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
+	let info = try c.typing.calls.get(call as Count) otherwise return false
+	if info.kind != ast.CallKind.callStatic or info.fn == ast.noFunc then return false
+	let fn = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: info.fn)
+	if not factorySignature(p, ms: ms, fn: fn) then return false
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
+	return ast.treeOf(p, ms: ms, module: entry.module).refusesBody(entry.nodeID)
+end 'refusedFactoryBody'
 
 // typeCallAllowed types a call in the initializer of a constant as a body types it, to say what it is before it is refused. The
 // rest of the initializer goes on being recorded after the refusal.
