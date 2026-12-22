@@ -1010,13 +1010,16 @@ release's version as its heading when the release is cut.
   Fix: take the reply in another message, or name a policy on the kind the type argument's method sends (`@policy Keep`
   among them); or leave the wait or the send out of that method.
 - Stored code runs at its reader: the default of a parameter that a call, a send or a `spawn` leaves out, the default of a
-  field that a record literal leaves out, and the value of a constant, which is built where it is read, wait and send in the
-  frame of the code that reads them, in its module or another. A message, a finish or a `spawn` factory that runs such a
-  default or reads such a constant whose code awaits a reply is E3221 at the message, and the handler of a posted kind that
-  reaches that way a send of a kind that names no policy is E3957 at the send. 0.6.0 judged the default and the constant
-  where they were declared, which is no message, so it compiled these, and the message held its service while it waited.
-  Fix: pass the argument, or write the field, where the message calls, sends or builds; read the constant outside the
-  message; or take the wait or the send out of the default or the value.
+  field that a record literal leaves out, the value of a constant, and the raw value of a case that is a record or a
+  function, the last two of which are built where they are read, wait and send in the frame of the code that reads them,
+  in its module or another. A message, a finish or a `spawn` factory that runs such a default, or reads such a constant or
+  raw value, whose code awaits a reply is E3221 at the message, and a method that meets a requirement of an interface that
+  `requires service` (a policy's `admit` among them) and does so is E3210. The handler of a posted kind, or such a method,
+  that reaches that way a send of a kind that names no policy is E3957 at the send. 0.6.0 judged the default and the
+  constant where they were declared, which is no message, and no check looked for a wait or a send in a raw value, so it
+  compiled these, and the message held its service while it waited.
+  Fix: pass the argument, or write the field, where the message calls, sends or builds; read the constant or the raw value
+  outside the message and pass the message what it holds; or take the wait or the send out of the default or the value.
 - A function value passed to a call through a bound of a type parameter (`x.apply(stall)` in a generic whose `T` implements
   `Applier`) is judged as one passed to any call: a function named there is one the caller calls, and a value of a field, a
   variable or a parameter is given to the type argument's method, which may call it. A message, a finish or a `spawn` factory

@@ -1,12 +1,13 @@
 // Stored code is an expression stored at a declaration that runs where it is read, in the reader's frame: the default of a
 // parameter that a call leaves out (a send's and a spawn's among them), the default of a field that a record literal leaves
-// out, and the value of a constant, which is built where it is read. storedCodeAt is the one place that says which stored
-// code a site runs: the instance finder follows each to the instances it needs, a lint past a failure to the refused
-// declarations it reaches, and the wait inference to what it may wait for and send.
+// out, the value of a constant and the raw value of a case that is a record or a function, both built where they are read.
+// storedCodeAt is the one place that says which stored code a site runs: the instance finder follows each to the instances it
+// needs, a lint past a failure to the refused declarations it reaches, and the wait inference to what it may wait for and
+// send.
 
 // StoredCode is one piece of stored code a site runs: the module whose tree holds it, its node there, the type parameters it
-// may name (its function's, or its type's) and what the site binds them to, in the site's own terms, and for a parameter's
-// default the function whose text holds it (noFunc for a field's default and a constant's value).
+// may name (its function's, or its type's; a raw value names none) and what the site binds them to, in the site's own terms,
+// and for a parameter's default the function whose text holds it (noFunc for any other).
 export type StoredCode
 	export var module as diag.ModuleID
 	export var node as NodeID
@@ -41,11 +42,12 @@ export type StoredWalk
 	end 'placeOf'
 end 'StoredWalk'
 
-// storedCodeAt appends to out the stored code that the node site runs, by typing, the typing of the module whose tree holds
-// site: the defaults of the parameters a call leaves out (a call, an interpolation's hook, a for's calls of the iteration
-// protocol), the defaults of the fields a record literal leaves out, and the value of a constant it reads where that value
-// runs code (ConstValue.runsCode). The built-ins' defaults and constants are values with no code of their own.
-export function storedCodeAt(p Project, ms ModuleState, typing Typing, site NodeID, mutates out StoredCodeList)
+// storedCodeAt appends to out the stored code that the node site of tree runs, by typing, the typing of the module whose tree
+// it is: the defaults of the parameters a call leaves out (a call, an interpolation's hook, a for's calls of the iteration
+// protocol), the defaults of the fields a record literal leaves out, the value of a constant it reads where that value runs
+// code (ConstValue.runsCode), and the raw values a member read builds (rawValuesRead). The built-ins' defaults, constants and
+// raw values are values with no code of their own.
+export function storedCodeAt(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID, mutates out StoredCodeList)
 	var call as Count
 	if typing.calls.find(site as Count, slot: call) then omittedDefaults(p, ms: ms, info: typing.calls.valueAt(call), out: out)
 	var hook as Count
@@ -60,7 +62,62 @@ export function storedCodeAt(p Project, ms ModuleState, typing Typing, site Node
 	if typing.structLits.find(site as Count, slot: literal) and not typing.castLiterals.has(site as Count) then leftFields(p, ms: ms, lit: typing.structLits.valueAt(literal), out: out)
 	var name as Count
 	if typing.names.find(site as Count, slot: name) and typing.names.valueAt(name).kind == NameKind.nameConst then constantRead(p, ms: ms, typing: typing, site: site, ref: typing.names.valueAt(name).decl, out: out)
+	var member as Count
+	if typing.members.find(site as Count, slot: member) then rawValuesRead(p, ms: ms, tree: tree, typing: typing, site: site, info: typing.members.valueAt(member), out: out)
 end 'storedCodeAt'
+
+// readsRawValues is whether a member of the kind answers with a raw value, or a field of one.
+function readsRawValues(kind MemberKind) returns bool
+	return kind == MemberKind.memberEnumRaw or kind == MemberKind.memberUnionRaw or kind == MemberKind.memberRawField or kind == MemberKind.memberCaseRaw or kind == MemberKind.memberCaseRawField
+end 'readsRawValues'
+
+// namedRawCase is the case whose raw value the member read at site of tree answers with, where the read names it:
+// `Type.case.rawValue`, or a field read so. A read through any other value answers with whichever case that value holds, and
+// any other member names none.
+export function namedRawCase(tree Tree, typing Typing, site NodeID) returns Option with Count
+	var slot as Count
+	if not typing.members.find(site as Count, slot: slot) then return Option.none
+	let kind = typing.members.valueAt(slot).kind
+	if not readsRawValues(kind) then return Option.none
+	if kind == MemberKind.memberCaseRaw or kind == MemberKind.memberCaseRawField then return Option.some(typing.members.valueAt(slot).enumCase)
+	var object as Count
+	if not typing.members.find(through(tree, e: memberExprObj(tree, id: site)) as Count, slot: object) then return Option.none
+	let of = typing.members.valueAt(object).kind
+	if of != MemberKind.memberEnumCase and of != MemberKind.memberUnionCase then return Option.none
+	return Option.some(typing.members.valueAt(object).enumCase)
+end 'namedRawCase'
+
+export typealias CaseIndexList = Array with Count
+
+// rawCasesBuilt are the cases of the enum or union origin, whose raw values are values, that a read of them builds: the case
+// named (namedRawCase), or every case where the value read says which. The finder of the instances a read needs and its
+// lowering must agree on them.
+export function rawCasesBuilt(p Project, ms ModuleState, origin TypeID, named Option with Count) returns CaseIndexList
+	var cases = CaseIndexList.create(0)
+	if named.isSome() 'named'
+		cases.push(named.clone().unwrap())
+		return cases
+	end 'named'
+	for i in 0 upto typeEntry(ms.types, reads: p.types, t: origin).cases.count() 'cases'
+		cases.push(i)
+	end 'cases'
+	return cases
+end 'rawCasesBuilt'
+
+// rawValuesRead are the raw values that the member read info at site builds, where the raw values of its type are values: a
+// raw value that is a number or a text is no code.
+function rawValuesRead(p Project, ms ModuleState, tree Tree, typing Typing, site NodeID, info MemberInfo, mutates out StoredCodeList)
+	if not readsRawValues(info.kind) then return
+	let origin = typeEntry(ms.types, reads: p.types, t: info.ownerTy).effectiveOrigin()
+	if rawKindOf(p, ms: ms, t: origin) != RawKind.value then return
+	let declaring = typeEntry(ms.types, reads: p.types, t: origin).decl.module
+	if declaring == diag.stdlibID then return
+	let named = namedRawCase(tree, typing: typing, site: site)
+	for i in rawCasesBuilt(p, ms: ms, origin: origin, named: named) 'cases'
+		let node = typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).rawExpr
+		out.push(StoredCode.make(declaring, node: node, params: TypeIDList.create(0), args: TypeIDList.create(0), declaredBy: noFunc))
+	end 'cases'
+end 'rawValuesRead'
 
 // omittedDefaults are the defaults of the parameters that the call info leaves out, each with the function's type parameters
 // bound to the call's type arguments, as lowering binds them (ir.lowerDefault). A default that is `__line__` or `__file__` is
@@ -115,3 +172,53 @@ export function storedConstantParams(p Project, ms ModuleState, ref DeclRef) ret
 		none gives TypeIDList.create(0)
 	end 'value'
 end 'storedConstantParams'
+
+// MemberCode is a member of a type that holds stored code, a field with its default or a case with its raw value.
+export type MemberCode
+	export var name as String
+	export var node as NodeID
+
+	static function make(consumes name String, node NodeID) returns Self
+		return Self{name: name, node: node}
+	end 'make'
+end 'MemberCode'
+
+export typealias MemberCodeList = Array with MemberCode
+
+// memberCodeOf are the members of the declaration that hold stored code, none for a declaration that is no type.
+export function memberCodeOf(decl Decl) returns MemberCodeList
+	var held = MemberCodeList.create(0)
+	match decl 'decl'
+		typeDecl(td) then holdFields(td, held: held)
+		enumDecl(ed) then holdEnumCases(ed, held: held)
+		unionDecl(ud) then holdUnionCases(ud, held: held)
+		funcDecl or
+		constDecl or
+		aliasDecl or
+		interfaceDecl or
+		extensionDecl then break
+	end 'decl'
+	return held
+end 'memberCodeOf'
+
+function holdFields(td TypeDecl, mutates held MemberCodeList)
+	for field in td.fields 'fields'
+		holdMember(field.name, node: field.defaultRef, held: held)
+	end 'fields'
+end 'holdFields'
+
+function holdEnumCases(ed EnumDecl, mutates held MemberCodeList)
+	for case in ed.cases 'cases'
+		holdMember(case.name, node: case.raw, held: held)
+	end 'cases'
+end 'holdEnumCases'
+
+function holdUnionCases(ud UnionDecl, mutates held MemberCodeList)
+	for case in ud.cases 'cases'
+		holdMember(case.name, node: case.raw, held: held)
+	end 'cases'
+end 'holdUnionCases'
+
+function holdMember(name String, node NodeID, mutates held MemberCodeList)
+	if node != 0 then held.push(MemberCode.make(name.clone(), node: node))
+end 'holdMember'

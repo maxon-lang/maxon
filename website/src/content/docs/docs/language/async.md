@@ -662,6 +662,12 @@ code, so a message may call those. An interface declared `interface Route requir
 methods to a message's rules, so a message may call through it. Sleeping and file, socket and process I/O hold the
 service for as long as they take. `main`, a test body and a coroutine hold no service and may wait.
 
+Code that is stored runs where it is read: the default of a parameter or of a field that is left out, the value of a
+constant, and the raw value of a case that is a record or a function. A message or a factory that runs one whose code waits
+is **E3221** as if it had written the code, and a method held to these rules by its interface is **E3210**:
+`Kinds.one.rawValue` where the record's field default awaits a reply is refused. Read it outside the message and pass the
+message what it holds.
+
 **The continuation pattern.** A message that needs another service's answer sends the request with what the answer
 needs, its own handle (`self.handle`) or a `Reply`, and returns; the answer arrives as a message of its own.
 

@@ -1,0 +1,66 @@
+// A policy's `admit` is held as a message is, and a raw value is built where it is read: an admit that reads one whose code
+// awaits a reply awaits it.
+export typealias Amount = int(0 to 1000000)
+
+service Peer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	@policy Keep
+	export function value() returns Amount
+		return 7
+	end 'value'
+end 'Peer'
+
+function stall() returns Amount
+	let peer = spawn Peer.create()
+	let v = try await peer.value() otherwise 0
+	peer.shutdown()
+	return v
+end 'stall'
+
+type Inner
+	export var got = stall() as Amount
+end 'Inner'
+
+enum Kinds
+	one = Inner{}
+end 'Kinds'
+
+function decide(n Amount) returns Admission
+	let k = Kinds.one.rawValue
+	if k.got > n then return Admission.queue
+	return Admission.queue
+end 'decide'
+
+type Stall implements OverloadPolicy with Sink.Message
+	static function admit(arrival Arrival, message Sink.Message) returns Admission
+		return match message 'm'
+			take(n) gives decide(n)
+		end 'm'
+	end 'admit'
+end 'Stall'
+
+service Sink
+	var handled as Amount
+
+	static function create() returns Self
+		return Self{handled: 0}
+	end 'create'
+
+	@policy Stall
+	export function take(mutates self, n Amount)
+		self.handled = n
+	end 'take'
+end 'Sink'
+
+function main() returns ExitCode
+	let sink = spawn Sink.create()
+	try sink.take(1) otherwise ignore
+	sink.handle.shutdown()
+	sink.wait()
+	return 0
+end 'main'
+
+// expect-error: E3210 at 38:2

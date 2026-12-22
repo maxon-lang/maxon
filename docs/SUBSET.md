@@ -2589,7 +2589,8 @@ code (its parameters, constants and `.clone()` of them: `return Self{latency: la
 constants too, so `OpMeta.create(4, isMemory: true)` is the literal with the arguments written in, and a constant of the module
 may call one as a raw value does. Any other call is refused as in a constant (`E2045` for a call whose result is a number, an
 enum or a bool, `E3220` for any other, which names what may be called), and so is a factory whose body does anything else, a
-`print` among it: what a raw value is never depends on code that runs. Every case writes the same type, which is the type of
+`print` among it. A field that a literal leaves out takes its default, which runs where the raw value is built ("Stored code
+runs at its reader", under "Holders never wait"). Every case writes the same type, which is the type of
 `.rawValue` and must be `Copyable`, compared once the expressions are typed; a case of another type or one that writes a
 literal or none beside them is `E3032` (`expected Meta, got Other`). The constants stage types the raw values of a type after
 the constants and raw values of its module that they name, and a constant after the raw values it reads, so a constant may
@@ -2599,7 +2600,7 @@ and the read is a switch on it. When every case's raw value is laid out in the d
 section") the arms give the datum of each case, which the reader borrows and a use that takes it copies; otherwise the arms are
 the expressions, built where they are read, so a read gives a value that the reader owns (a record is dropped with the
 statement, a `let` binds it, a function value is a new closure of the function). Either way the raw value of a case can never
-be written through, and since it calls only literal factories no read runs code of the program. The type of `.rawValue` of a union is the same, and its tag stays the case's index.
+be written through. The type of `.rawValue` of a union is the same, and its tag stays the case's index.
 
 A field of a record raw value that holds no value of its own (an integer, a float, a `bool`, an enum) reads straight off
 the enum or union value, as `op.latency` for `op.rawValue.latency`, also off a case that a union names even when it has a
@@ -3943,15 +3944,18 @@ maxon's surface, on the records of the service table, behaviours and green threa
   the first wait on another party, and the sends of kinds with no policy that it reaches, in full ("Fed from outside");
   a send of a kind that names a policy may wait for the policy's admit, on no other party, and adds nothing to the walk.
   **Stored code runs at its reader**: the default of a parameter that a call, a send or a spawn leaves out, the default of a
-  field that a record literal leaves out, and the value of a constant, which is built where it is read, run in the frame of
-  the code that reads them, so the walk follows each from its reader as it follows a call (`ast.storedCodeAt` says which
-  each site runs). Each is judged once where it is declared, with its type parameters bound at the reader; that of
+  field that a record literal leaves out, the value of a constant, and the raw value of a case that is a record or a
+  function (one laid out in the data section runs nothing), run in the frame of the code that reads them (the last two are
+  built where they are read), so the walk follows each from its reader as it follows a call (`ast.storedCodeAt` says which
+  each site runs). A read that names its case, `Kinds.one.rawValue` or a field read off `Kinds.one`, runs that case's raw
+  value alone; a read through any other value runs any case's. Each is judged once where it is declared, with its type parameters bound at the reader; that of
   another module by what its module published (`ast.CallFacts.storedWaiting`). A parameter's default that is a function
   value is also the argument a call that leaves it out passes, judged as one written there, once where it is declared: a
   function it names is one the reader calls, a closure is code of the reader, and any other value (a call's result, a
   constant) is one the check cannot see, given to the parameter of the function whose default it is, which may call it. A
-  message that leaves out an argument whose default awaits a reply, or names a function that does, or reads a constant whose
-  value calls what does, is `E3221`, and a first hop that reaches that way a send of a kind with no policy is `E3957`.
+  message that leaves out an argument whose default awaits a reply, or names a function that does, or reads a constant or a
+  raw value that calls what does, is `E3221`, and a first hop that reaches that way a send of a kind with no policy is
+  `E3957`. Stored code that is built inside itself, through raw values as through defaults and constants, is `E2012`.
 - **In the IR** a spawn is `rt.service.new` (a record of the service table that holds the state, with the mailbox's gate
   after the record's words) and, for a factory that cannot throw, a `when` on it whose body calls the factory and stores the state. A send
   reads the handle, lowers the arguments as a `consumes` call's, takes a place in the mailbox (`rt.service.reserve`, which

@@ -2659,7 +2659,8 @@ end 'Escape'
 
 A raw value that is a record or a function is built where it is read, the body of a closure in it included, so
 a raw value whose closure reads what holds it, `one = function(n Count) gives apply(n, step:
-Steps.one.rawValue)`, depends on itself and is **E2012**, as two or more that read each other are. A closure in
+Steps.one.rawValue)`, depends on itself and is **E2012**, as two or more that read each other are, and as one whose code
+reads it again through a default it leaves out. A closure in
 a constant or a raw value that reads raw values through a value, `function(s Steps) gives s.rawValue`, names no
 case to order them by. Where they have no type yet when it is checked — the raw values of `Steps` lead back to
 that closure, or an enum or a union declared before `Steps` needs it first — it is **E3902**, and reading them
@@ -6094,6 +6095,12 @@ no other party it is allowed. A closure written as the argument of a call (`sort
 code, so a message may call those. An interface declared `interface Route requires service` holds its implementers'
 methods to a message's rules, so a message may call through it. Sleeping and file, socket and process I/O hold the
 service for as long as they take. `main`, a test body and a coroutine hold no service and may wait.
+
+Code that is stored runs where it is read: the default of a parameter or of a field that is left out, the value of a
+constant, and the raw value of a case that is a record or a function. A message or a factory that runs one whose code waits
+is **E3221** as if it had written the code, and a method held to these rules by its interface is **E3210**:
+`Kinds.one.rawValue` where the record's field default awaits a reply is refused. Read it outside the message and pass the
+message what it holds.
 
 **The continuation pattern.** A message that needs another service's answer sends the request with what the answer
 needs, its own handle (`self.handle`) or a `Reply`, and returns; the answer arrives as a message of its own.

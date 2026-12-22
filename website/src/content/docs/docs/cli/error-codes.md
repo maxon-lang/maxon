@@ -1504,7 +1504,7 @@ The state of a service holds a value that cannot be dropped, and its type does n
 
 ### E3957 — `policyFedFromOutside`
 
-A message kind that the handler of a kind the runtime posts sends, by its body, a function it calls or a default or constant it reads, names no overload policy: a source that cannot be slowed feeds it.
+A message kind that the handler of a kind the runtime posts sends, by its body, a function it calls or a default, constant or raw value it reads, names no overload policy: a source that cannot be slowed feeds it.
 
 ### E3960 — `parallelSource`
 

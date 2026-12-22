@@ -498,6 +498,14 @@ function constRefsUnlessAbandoned(p ast.Project, ms ast.ModuleState, cd ast.Cons
 	end 'read'
 end 'constRefsUnlessAbandoned'
 
+// startStoredValue begins the check of the value node of a constant or of a case's raw value, which name names: stored code
+// that binds no type parameter as it is checked.
+function startStoredValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name String, owner ast.TypeID, node ast.NodeID)
+	enterContext(c, p: p, ms: ms, code: CheckedCode.value(name.clone()), owner: owner, calls: false)
+	c.constName = name.clone()
+	startStoredCode(c, code: ast.StoredCode.make(c.modID, node: node, params: ast.TypeIDList.create(0), args: ast.TypeIDList.create(0), declaredBy: ast.noFunc))
+end 'startStoredValue'
+
 // checkConst types a constant's value, which gives the constant its type: arithmetic of an unnamed range over operands of
 // integer aliases that agree, whose value their alias holds, is of that alias, as maxon folds it.
 function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList)
@@ -519,11 +527,8 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if ast.isRefusedExtensionAlias(ms.tables, ordinal: ord) then return
 	let owner = constOwner(c, p: p, ms: ms, ord: ord, name: cd.name)
 	if refusesStaticLet(c, p: p, ms: ms, ord: ord, cd: cd, owner: owner, errs: errs) then return
-	enterContext(c, p: p, ms: ms, code: CheckedCode.value(cd.name.clone()), owner: owner, calls: false)
-	c.constName = cd.name.clone()
 	c.constNamesParams = false
-	startUses(c, node: cd.value, inField: true)
-	startStoredWaits(c, code: ast.StoredCode.make(c.modID, node: cd.value, params: ast.TypeIDList.create(0), args: ast.TypeIDList.create(0), declaredBy: ast.noFunc))
+	startStoredValue(c, p: p, ms: ms, name: cd.name, owner: owner, node: cd.value)
 	var t = checkExpr(c, p: p, ms: ms, e: cd.value, errs: errs)
 	noteConstantType(c, p: p, ms: ms, t: t)
 	// The calls the value makes are made where it is read (typeOfConstant), with the type's parameters bound there when it is

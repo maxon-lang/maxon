@@ -1,0 +1,181 @@
+// A raw value that is a record or a function is built where it is read, in the reader's frame: a message that reads one whose
+// code awaits a reply would hold its service while it waits, however it reads it.
+typealias Amount = int(0 to 1000000)
+
+typealias Step = function(Amount) returns Amount
+
+service Peer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function value() returns Amount
+		sleep(30)
+		return 7
+	end 'value'
+end 'Peer'
+
+function stall() returns Amount
+	let peer = spawn Peer.create()
+	let v = try await peer.value() otherwise 0
+	peer.shutdown()
+	return v
+end 'stall'
+
+type Inner
+	export var got = stall() as Amount
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Inner'
+
+enum Kinds implements Peeks
+	one = Inner{}
+
+	export function peek() returns Amount
+		return self.rawValue.got
+	end 'peek'
+end 'Kinds'
+
+union Shapes
+	one = Inner{}
+end 'Shapes'
+
+union Ops
+	load(at Amount) = Inner{}
+end 'Ops'
+
+enum Steps
+	one = function(n Amount) gives n if stall() == 0 else 0
+end 'Steps'
+
+interface Peeks
+	function peek() returns Amount
+end 'Peeks'
+
+let chosen = Kinds.one.rawValue
+
+type Holding
+	export var held = Kinds.one.rawValue as Inner
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Holding'
+
+function read(k Inner = Kinds.one.rawValue) returns Amount
+	return k.got
+end 'read'
+
+function through(k Item) uses Item returns Amount where Item implements Peeks
+	return k.peek()
+end 'through'
+
+function generic(v Item) uses Item returns Amount
+	return Kinds.one.got
+end 'generic'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function byCase(mutates self) returns Amount
+		let k = Kinds.one.rawValue
+		self.n = k.got
+		return self.n
+	end 'byCase'
+
+	export function byValue(mutates self) returns Amount
+		let k = Kinds.one
+		let v = k.rawValue
+		self.n = v.got
+		return self.n
+	end 'byValue'
+
+	export function byField(mutates self) returns Amount
+		self.n = Kinds.one.got
+		return self.n
+	end 'byField'
+
+	export function byFieldOfValue(mutates self) returns Amount
+		let k = Kinds.one
+		self.n = k.got
+		return self.n
+	end 'byFieldOfValue'
+
+	export function ofUnion(mutates self) returns Amount
+		let k = Shapes.one.rawValue
+		self.n = k.got
+		return self.n
+	end 'ofUnion'
+
+	export function ofPayloadCase(mutates self) returns Amount
+		self.n = Ops.load.got
+		return self.n
+	end 'ofPayloadCase'
+
+	export function byDefault(mutates self) returns Amount
+		self.n = read()
+		return self.n
+	end 'byDefault'
+
+	export function byFieldDefault(mutates self) returns Amount
+		let holding = Holding.make()
+		self.n = holding.held.got
+		return self.n
+	end 'byFieldDefault'
+
+	export function byConstant(mutates self) returns Amount
+		self.n = chosen.got
+		return self.n
+	end 'byConstant'
+
+	export function inArm(mutates self) returns Amount
+		match Kinds.one 'kind'
+			one then self.n = Kinds.one.rawValue.got
+		end 'kind'
+		return self.n
+	end 'inArm'
+
+	export function throughBound(mutates self) returns Amount
+		self.n = through(Kinds.one)
+		return self.n
+	end 'throughBound'
+
+	export function inGeneric(mutates self) returns Amount
+		self.n = generic(1)
+		return self.n
+	end 'inGeneric'
+
+	export function closureBacked(mutates self) returns Amount
+		let step = Steps.one.rawValue
+		self.n = 1
+		return self.n
+	end 'closureBacked'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let n = try await h.byCase() otherwise 0
+	print("main: {n}\n")
+	h.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3221 at 86:2
+// expect-error: E3221 at 92:2
+// expect-error: E3221 at 99:2
+// expect-error: E3221 at 104:2
+// expect-error: E3221 at 110:2
+// expect-error: E3221 at 116:2
+// expect-error: E3221 at 121:2
+// expect-error: E3221 at 126:2
+// expect-error: E3221 at 132:2
+// expect-error: E3221 at 137:2
+// expect-error: E3221 at 144:2
+// expect-error: E3221 at 149:2
+// expect-error: E3221 at 154:2

@@ -1,0 +1,110 @@
+// A message may read a raw value whose code waits on no other party: a number or a text, which is no code; a record of
+// constants; a record its factory builds; and a case it names whose own raw value does not wait, beside one that does. `main`,
+// which holds no service, reads the one that does.
+// unsupported-targets: wasm32-wasi
+typealias Amount = int(0 to 1000000)
+
+service Peer
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function value() returns Amount
+		return 7
+	end 'value'
+end 'Peer'
+
+function stall() returns Amount
+	let peer = spawn Peer.create()
+	let v = try await peer.value() otherwise 0
+	peer.shutdown()
+	return v
+end 'stall'
+
+type Box
+	export var size as Amount
+
+	static function make(size Amount) returns Self
+		return Self{size: size}
+	end 'make'
+end 'Box'
+
+type Inner
+	export var got = stall() as Amount
+end 'Inner'
+
+type Sized
+	export var got as Amount
+end 'Sized'
+
+enum Numbers
+	low = 2
+	high = 9
+end 'Numbers'
+
+enum Names
+	a = "ay"
+	b = "bee"
+end 'Names'
+
+enum Records
+	small = Sized{got: 4}
+end 'Records'
+
+enum Made
+	small = Box.make(5)
+end 'Made'
+
+enum Kinds
+	quiet = Inner{got: 1}
+	loud = Inner{}
+end 'Kinds'
+
+union Ops
+	quiet(at Amount) = Inner{got: 2}
+	loud(at Amount) = Inner{}
+end 'Ops'
+
+service Holder
+	var n as Amount
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function texts(mutates self, numbers Numbers, names Names) returns Amount
+		print("{numbers.rawValue} {Numbers.high.rawValue} {names.rawValue} {Names.b}\n")
+		self.n = numbers
+		return self.n
+	end 'texts'
+
+	export function records(mutates self) returns Amount
+		let made = Made.small
+		print("{Records.small.got} {made.size} {Made.small.rawValue.size}\n")
+		self.n = Records.small.rawValue.got
+		return self.n
+	end 'records'
+
+	export function quietCases(mutates self) returns Amount
+		let kind = Kinds.quiet.rawValue
+		print("{kind.got} {Kinds.quiet.got} {Ops.quiet.got} {Ops.quiet.rawValue.got}\n")
+		self.n = kind.got
+		return self.n
+	end 'quietCases'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = spawn Holder.create()
+	let a = try await h.texts(Numbers.low, names: Names.a) otherwise 0
+	let b = try await h.records() otherwise 0
+	let c = try await h.quietCases() otherwise 0
+	let loud = Kinds.loud
+	print("{a} {b} {c} {loud.got}\n")
+	h.shutdown()
+	return 0
+end 'main'
+
+//> 2 9 ay bee
+//> 4 5 5
+//> 1 1 2 2
+//> 2 4 1 7

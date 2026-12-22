@@ -563,7 +563,7 @@ end 'requireSpawnCrossing'
 // (refuseEndless), and so is a parameter's default whose type arguments nest without end, which never meets itself again.
 function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
 	let from = found.stored.read.count()
-	ast.storedCodeAt(p, ms: ms, typing: p.typingAt(ast.modIndex(module)), site: site, out: found.stored.read)
+	ast.storedCodeAt(p, ms: ms, tree: p.moduleAt(ast.modIndex(module)).tree, typing: p.typingAt(ast.modIndex(module)), site: site, out: found.stored.read)
 	var finite = true
 	for k in from upto found.stored.read.count() 'each'
 		var code = (try found.stored.read.get(k) otherwise panic("stored code past what the search read")).clone()
@@ -616,7 +616,7 @@ function refuseEndless(p ast.Project, ms ast.ModuleState, inside ast.StoredCodeL
 end 'refuseEndless'
 
 // storedName is how a diagnostic names stored code: a parameter's default by its function and the parameter, a field's by its
-// type and the field, and a constant by its name.
+// type and the field, a raw value by its type and the case, and a constant by its name.
 function storedName(p ast.Project, ms ast.ModuleState, code ast.StoredCode) returns String
 	if code.declaredBy != ast.noFunc 'parameter'
 		for param in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: code.declaredBy).params 'params'
@@ -631,14 +631,14 @@ function storedName(p ast.Project, ms ast.ModuleState, code ast.StoredCode) retu
 	panic("ir: stored code that no declaration of its module holds")
 end 'storedName'
 
-// heldNameAt names the constant or the field of decl whose stored code is the node, if decl holds it.
+// heldNameAt names the constant, the field or the raw value of decl whose stored code is the node, if decl holds it.
 function heldNameAt(decl ast.Decl, node ast.NodeID) returns Option with String
 	return match decl 'decl'
 		constDecl(cd) gives constantNameAt(cd, node: node)
-		typeDecl(td) gives fieldNameAt(td, node: node)
-		funcDecl or
+		typeDecl or
 		enumDecl or
-		unionDecl or
+		unionDecl gives memberNameAt(decl, node: node)
+		funcDecl or
 		aliasDecl or
 		interfaceDecl or
 		extensionDecl gives Option.none
@@ -651,13 +651,13 @@ function constantNameAt(cd ast.ConstDecl, node ast.NodeID) returns Option with S
 	return Option.some(cd.name.clone())
 end 'constantNameAt'
 
-// fieldNameAt names the field of the type td whose default is the node, if one's is.
-function fieldNameAt(td ast.TypeDecl, node ast.NodeID) returns Option with String
-	for field in td.fields 'fields'
-		if field.defaultRef == node then return Option.some("{td.name}.{field.name}")
-	end 'fields'
+// memberNameAt names the field or the case of the type decl whose stored code is the node, if one's is.
+function memberNameAt(decl ast.Decl, node ast.NodeID) returns Option with String
+	for held in ast.memberCodeOf(decl) 'members'
+		if held.node == node then return Option.some("{decl.name()}.{held.name}")
+	end 'members'
 	return Option.none
-end 'fieldNameAt'
+end 'memberNameAt'
 
 // requireShareable refuses, in an instance of generic code, the value that a freeze at site is given when it
 // cannot cross between threads at the instance's type arguments: the check judged every other such value where it was
@@ -1046,7 +1046,7 @@ end 'listReachesRefused'
 // declaration, which refuses the type the literal makes or the constant the read names.
 function storedReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID, mutates walk ast.StoredWalk) returns bool
 	let from = walk.read.count()
-	ast.storedCodeAt(p, ms: ms, typing: p.typingAt(ast.modIndex(module)), site: node, out: walk.read)
+	ast.storedCodeAt(p, ms: ms, tree: p.moduleAt(ast.modIndex(module)).tree, typing: p.typingAt(ast.modIndex(module)), site: node, out: walk.read)
 	var reaches = false
 	for k in from upto walk.read.count() 'each'
 		let code = (try walk.read.get(k) otherwise panic("stored code past what the check read")).clone()

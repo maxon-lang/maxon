@@ -56,7 +56,7 @@ function exprValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	if p.typingAt(l.mi).rawReads.has(e as Count) 'raw'
 		let content = ast.contentType(ms.types, reads: p.types, t: applied)
 		let index = contentsLent(l, p: p, ms: ms, e: e, v: v, have: applied, want: content)
-		return rawValueOf(l, p: p, ms: ms, t: content, index: index)
+		return rawValueOf(l, p: p, ms: ms, t: content, index: index, named: Option.none)
 	end 'raw'
 	let ownerHandle = p.typingAt(l.mi).ownerHandles.getOr(e as Count, fallback: ast.noType)
 	if ownerHandle != ast.noType 'ownerHandle'
@@ -1759,8 +1759,9 @@ function visitMemberExpr(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		let ot = exprType(p, module: l.module, node: obj)
 		let v = lowerExpr(l, p: p, ms: ms, e: obj)
 		let index = caseIndexOf(l, p: p, ms: ms, t: ot, v: v)
-		if kind == ast.MemberKind.memberRawField then return rawFieldOf(l, p: p, ms: ms, t: ot, index: index, field: member.fieldIndex, ft: exprType(p, module: l.module, node: e))
-		return rawValueOf(l, p: p, ms: ms, t: ot, index: index)
+		let named = ast.namedRawCase(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), site: e)
+		if kind == ast.MemberKind.memberRawField then return rawFieldOf(l, p: p, ms: ms, t: ot, index: index, named: named, field: member.fieldIndex, ft: exprType(p, module: l.module, node: e))
+		return rawValueOf(l, p: p, ms: ms, t: ot, index: index, named: named)
 	end 'raw'
 	if kind == ast.MemberKind.memberCaseName or kind == ast.MemberKind.memberCaseOrdinal or kind == ast.MemberKind.memberCaseRaw or kind == ast.MemberKind.memberCaseRawField 'caseRead'
 		return lowerCaseRead(l, p: p, ms: ms, e: e, member: member)
@@ -1785,19 +1786,20 @@ function lowerCaseRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return strReg(l, value: ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(member.enumCase).name.clone())
 	end 'name'
 	if member.kind == ast.MemberKind.memberCaseOrdinal then return index
+	let named = ast.namedRawCase(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), site: e)
 	if member.kind == ast.MemberKind.memberCaseRaw 'raw'
-		return rawValueOf(l, p: p, ms: ms, t: member.ownerTy, index: index)
+		return rawValueOf(l, p: p, ms: ms, t: member.ownerTy, index: index, named: named)
 	end 'raw'
 	if member.kind == ast.MemberKind.memberCaseRawField 'field'
-		return rawFieldOf(l, p: p, ms: ms, t: member.ownerTy, index: index, field: member.fieldIndex, ft: exprType(p, module: l.module, node: e))
+		return rawFieldOf(l, p: p, ms: ms, t: member.ownerTy, index: index, named: named, field: member.fieldIndex, ft: exprType(p, module: l.module, node: e))
 	end 'field'
 	panic("lower: a member of kind {member.kind.name} is no read of a case")
 end 'lowerCaseRead'
 
 // rawFieldOf is a field of the raw value of the case that index says: the raw value is made for the read and dropped after it,
 // which only a field that holds no value of its own survives.
-function rawFieldOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Reg, field Count, ft ast.TypeID) returns Reg
-	let record = rawValueOf(l, p: p, ms: ms, t: t, index: index)
+function rawFieldOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Reg, named Option with Count, field Count, ft ast.TypeID) returns Reg
+	let record = rawValueOf(l, p: p, ms: ms, t: t, index: index, named: named)
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
 	let recordTy = ast.rawTypeOf(p, ms: ms, t: origin)
 	let d = loadField(l, p: p, ms: ms, obj: record, owner: recordTy, index: field, t: ft, moves: false)
@@ -1840,8 +1842,9 @@ function lowerCaseList(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 end 'lowerCaseList'
 
 // rawValueOf is the raw value of the case of the enum or union type t that index says: the index itself for integers that the
-// cases did not write, and otherwise the raw value of each case, chosen by a switch.
-function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Reg) returns Reg
+// cases did not write, and otherwise the raw value of each case, chosen by a switch. named is the case where the read names it
+// (ast.namedRawCase).
+function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Reg, named Option with Count) returns Reg
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
 	let kind = ast.rawKindOf(p, ms: ms, t: origin)
 	if kind == ast.RawKind.value 'value'
@@ -1849,7 +1852,7 @@ function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 			let datums = rawDatums(p, ms: ms, origin: origin, targetReads: l.instances.reads)
 			return datumSelect(l, index: index, ds: datums)
 		end 'datums'
-		return builtRawValue(l, p: p, ms: ms, origin: origin, index: index)
+		return builtRawValue(l, p: p, ms: ms, origin: origin, index: index, named: named)
 	end 'value'
 	if kind == ast.RawKind.string or kind == ast.RawKind.character 'text'
 		var texts = ast.StringList.create(0)
@@ -1871,13 +1874,14 @@ function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 end 'rawValueOf'
 
 // builtRawValue is the raw value of the case that index says, when the cases write expressions: the one the case writes, built
-// where it is read, in the module that declares the type. Whoever reads it owns it, as for a call's result.
-function builtRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, index Reg) returns Reg
-	let count = ast.typeEntry(ms.types, reads: p.types, t: origin).cases.count()
+// where it is read, in the module that declares the type. Whoever reads it owns it, as for a call's result. Only the cases
+// that the read builds (ast.rawCasesBuilt) have an arm: a named case is the one arm, which every index takes.
+function builtRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, index Reg, named Option with Count) returns Reg
+	let cases = ast.rawCasesBuilt(p, ms: ms, origin: origin, named: named)
 	let module = ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module
-	let sel = selectStart(l, kind: kindOfType(p, ms: ms, t: ast.rawTypeOf(p, ms: ms, t: origin)), index: index, count: count)
-	for i in 0 upto count 'each'
-		selectArm(l, s: sel, i: i)
+	let sel = selectStart(l, kind: kindOfType(p, ms: ms, t: ast.rawTypeOf(p, ms: ms, t: origin)), index: index, count: cases.count())
+	for (arm, i) in cases.enumerated() 'each'
+		selectArm(l, s: sel, i: arm as Count)
 		pushScope(l, block: false)
 		let mark = l.pending.count()
 		let v = exprIn(l, p: p, ms: ms, e: ExprRef.make(module, node: ast.typeEntry(ms.types, reads: p.types, t: origin).caseAt(i).rawExpr))
@@ -2099,7 +2103,7 @@ end 'hookTakesText'
 // rawText is the text of an enum value whose cases write raw values, which is its raw value as the type of the raw value
 // writes it: the digits of an integer, the shortest spelling of a float, or the string itself.
 function rawText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, index Reg, spec ast.FormatSpec) returns TextPart
-	let raw = rawValueOf(l, p: p, ms: ms, t: t, index: index)
+	let raw = rawValueOf(l, p: p, ms: ms, t: t, index: index, named: Option.none)
 	let kind = ast.rawKindOf(p, ms: ms, t: t)
 	if kind == ast.RawKind.string then return TextPart.make(raw, owner: TextOwner.textImmortal)
 	if kind == ast.RawKind.character then return characterText(l, p: p, ms: ms, v: raw, spec: spec)

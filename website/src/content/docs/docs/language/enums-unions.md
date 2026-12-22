@@ -302,7 +302,8 @@ end 'Escape'
 
 A raw value that is a record or a function is built where it is read, the body of a closure in it included, so
 a raw value whose closure reads what holds it, `one = function(n Count) gives apply(n, step:
-Steps.one.rawValue)`, depends on itself and is **E2012**, as two or more that read each other are. A closure in
+Steps.one.rawValue)`, depends on itself and is **E2012**, as two or more that read each other are, and as one whose code
+reads it again through a default it leaves out. A closure in
 a constant or a raw value that reads raw values through a value, `function(s Steps) gives s.rawValue`, names no
 case to order them by. Where they have no type yet when it is checked — the raw values of `Steps` lead back to
 that closure, or an enum or a union declared before `Steps` needs it first — it is **E3902**, and reading them
