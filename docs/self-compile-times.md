@@ -1242,6 +1242,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 16:02:44 | d17d172d | gate land refuses a checkout with a rebase, a merge or a cherry-pick under way | 341243 | 5735 | 6457 | 6436 | 15191716 | 1379.0 | 1437.8 | eric-pc x64-windows | C2 +5.5% since 313895cd, Cached +17.2% since 42bc844c, Lint +55.6% since b297a20e | 4152 | 89489 | 0.6 | 1.1 | 2.0 | 23357 | — |
 | 2026-12-22 16:30:48 | 3d559725 | A take of a constant moves it at its last use and copies it otherwise | 341617 | 5662 | 6472 | 6462 | 15234852 | 1379.1 | 1441.8 | eric-pc x64-windows | C2 +5.8% since 313895cd, Cached +16.2% since 42bc844c, Lint +55.5% since b297a20e | 4120 | 89489 | 1.1 | 1.1 | 0.2 | 23359 | — |
 | 2026-12-22 16:30:48 | fffe23c5 | A table inside a generic type inside a generic type keeps its keys through a growth | 341631 | 5699 | 6482 | 6427 | 15235236 | 1382.9 | 1443.0 | eric-pc x64-windows | C2 +5.2% since 313895cd, Cached +16.7% since 42bc844c, Lint +55.7% since b297a20e | 4139 | 89489 | 1.1 | 1.1 | 1.5 | 23385 | — |
+| 2026-12-22 16:30:48 | b986d821 | A take of a constant beside a lazy argument that reads it copies | 341635 | 5661 | 6483 | 6487 | 15235364 | 1373.0 | 1434.1 | eric-pc x64-windows | C2 +6.2% since 313895cd, Cached +16.4% since 42bc844c, Lint +56.5% since b297a20e | 4127 | 89489 | 0.9 | 1.1 | 2.0 | 23503 | — |
 
 ## Accepted rises
 
@@ -1656,6 +1657,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 16:02:44 | d17d172d | eric-pc x64-windows | 6 | 76688478 | 10811.3 | 12906 | 1166.7 | 2.023 | 2.16 | 1.89 | — | 56595456 | 2.029 |
 | 2026-12-22 16:30:48 | 3d559725 | eric-pc x64-windows | 6 | 76693423 | 10811.4 | 13046 | 1149.5 | 2.023 | 1.83 | 1.82 | — | 56600340 | 2.029 |
 | 2026-12-22 16:30:48 | fffe23c5 | eric-pc x64-windows | 6 | 76693423 | 10811.4 | 12750 | 1159.1 | 2.023 | 2.02 | 1.84 | — | 56600340 | 2.029 |
+| 2026-12-22 16:30:48 | b986d821 | eric-pc x64-windows | 6 | 76693423 | 10811.4 | 12375 | 1158.8 | 2.023 | 2.08 | 1.85 | — | 56600340 | 2.029 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
