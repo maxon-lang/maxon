@@ -3080,7 +3080,8 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   (`E2015`), and so does this compiler, which writes no function for a built-in of the raw surface.
 - Refused as maxon refuses them (`E2015`): `async` of what is not a call, of a method of a value, of a built-in of the raw
   surface (`__Builtins.*`), of a
-  function that returns a float (and, minimaxon's, one that gives a `consumes` parameter a value that is not
+  function that returns a float (and, minimaxon's, one that returns a managed place `borrowed`, which the promise would give
+  whoever awaits it to drop; a scalar place is read as a value; and one that gives a `consumes` parameter a value that is not
   `Droppable`, which a cancel before the start would have to drop: a promise is held to what it gives, and the owner of a
   service is refused). An async call passes any number of
   arguments: a coroutine holds eight argument words, a String passed by value taking two and every other argument one,

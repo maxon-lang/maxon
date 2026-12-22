@@ -60,6 +60,9 @@ release's version as its heading when the release is cut.
   Reading it through the type itself, as `Box.held`, is `E2056`. 0.6.0 compiled these programs where the value needed no
   type argument.
   Fix: read it through an instance, as `Items.held` after `typealias Items = Box with ...`.
+- An `async` call of a function that returns a managed place `borrowed` (`async pick(tags)`) is `E2015`: whoever awaited the
+  promise dropped a value that still had its owner. Such a program compiled, and read or freed memory that was freed.
+  Fix: start a function that returns a value of its own, `return tags.clone()` in one that `returns Tags`.
 - On Windows, `Directory.list` returns an empty array for an empty drive root even when Windows supplies no dot
   entries. In 0.6.0 it threw `DirectoryListError.notFound` in that case.
   Fix: check `isEmpty()` on the returned array to detect an empty root.

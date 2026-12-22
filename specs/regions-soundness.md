@@ -5001,7 +5001,7 @@ error E3900: <fragment>:37:28: 'echo' returns a place it borrows from its argume
 ```
 
 <!-- test: error.a-closure-over-a-borrowed-payload-is-not-given-to-an-async-call -->
-A closure that captures a borrowed payload cannot be given to the parameter of an `async` call (E3925), and its body cannot give the payload (E3900).
+A closure that captures a borrowed payload cannot be given to the parameter of an `async` call (E3925), and its body cannot give the payload (E3900). A function that returns the payload `borrowed` cannot be started (E2015).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -5059,6 +5059,8 @@ end 'main'
 ```maxoncstderr
 error E3925: <fragment>:32:45: this function value borrows 'bytes', which it captured, so it cannot be moved into parameter 'make': it could outlive the borrow; clone the value into a local first ('let copy = bytes.clone()') and capture that, or pass the value to the function value's call as an argument instead
 error E3900: <fragment>:32:62: 'bytes' is borrowed, not owned, so it cannot be moved into the return value; use 'bytes.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E2015: <fragment>:39:33: `async echo(…)` gives a place that 'echo' returns 'borrowed', and the promise carries it past what lends it: start a function that returns a value of its own, '.clone()' of the place for one
+error E2015: <fragment>:45:15: `async echo(…)` gives a place that 'echo' returns 'borrowed', and the promise carries it past what lends it: start a function that returns a value of its own, '.clone()' of the place for one
 ```
 
 <!-- test: a-coroutine-over-a-closure-giving-a-copy-of-a-moved-out-payload-returns-it -->
