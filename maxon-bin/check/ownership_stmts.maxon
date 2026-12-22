@@ -796,7 +796,9 @@ function returnStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		out = lentTupleOwn(o, p: p, ms: ms, e: value, s: out)
 	end 'lentTuple' else if value != 0 and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).result == ast.ResultConv.resultBorrowed 'lent'
 		out = expr(o, p: p, ms: ms, e: value, s: out)
+		let mark = o.errs.count()
 		requireLentByParameters(o, p: p, ms: ms, e: value)
+		if o.errs.count() == mark then requireLentAsDeclared(o, p: p, ms: ms, e: value)
 	end 'lent' else if value != 0 'value'
 		out = consume(o, p: p, ms: ms, e: value, dest: OwnDest.of(OwnDestKind.destReturn), s: out)
 	end 'value'
@@ -808,6 +810,29 @@ function returnStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	o.exitValue = 0 as ast.NodeID
 	return OwnState.unreachable()
 end 'returnStmtOwn'
+
+// lendsToBeChanged is whether the function being checked lends the place it returns to be changed (ast.lendsToChange).
+function lendsToBeChanged(o Ownership, p ast.Project, ms ast.ModuleState) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn)
+	return ast.lendsToChange(entry.result, selfConv: entry.selfConv)
+end 'lendsToBeChanged'
+
+// failOfFunction refuses at e what the function being checked does, in a message that words follow its name.
+function failOfFunction(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, code String, words String)
+	let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).name.clone()
+	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: code, msg: "'{fnName}' {words}")
+end 'failOfFunction'
+
+// requireLentAsDeclared is the law of the type of a place that e, a return's value, lends to be changed: the caller writes
+// the declared result's type through it, so the place is writable as that (writableAs), and no return converts it.
+function requireLentAsDeclared(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
+	if not lendsToBeChanged(o, p: p, ms: ms) then return
+	let held = ownType(o, node: e)
+	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).retTy
+	if writableAs(p, ms: ms, t: held, want: declared, targetReads: o.c.reads) then return
+	let names = clashNames(o.c, p: p, ms: ms, a: held, b: declared)
+	failOfFunction(o, p: p, ms: ms, e: e, code: diag.errBorrowedReturn, words: "lends a place to be changed, and this one is a '{names.first}', not the '{names.second}' declared, which a change through the lend would write into it; declare the result with the place's type, 'returns borrowed {names.first}'")
+end 'requireLentAsDeclared'
 
 // requireLentToChange is the law of a place that a 'mutates self' method lends to be changed: it lies in 'self', which the
 // caller passed mutates and holds while it uses the place, so the place is writable and reached through no other name.
@@ -855,9 +880,8 @@ end 'failLentReadOnly'
 // as a borrow of one is; a view is its value too, and what it borrows leaves with it, as a returned value's does. The tuple
 // holds those borrows and no value of its own (docs/SUBSET.md, "Tuples").
 function lentTupleOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
-	if ast.lendsToChange(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).result, selfConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).selfConv) 'changing'
-		let fnName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).name.clone()
-		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errUnsupported, msg: "'{fnName}' lends a tuple to be changed, and a tuple, a box of borrows, is lent only to be read; lend each place from a method of its own")
+	if lendsToBeChanged(o, p: p, ms: ms) 'changing'
+		failOfFunction(o, p: p, ms: ms, e: e, code: diag.errUnsupported, words: "lends a tuple to be changed, and a tuple, a box of borrows, is lent only to be read; lend each place from a method of its own")
 	end 'changing'
 	let lit = try o.c.typing.structLits.get(e as Count) otherwise panic("ownership: the tuple at node {e} was not typed")
 	let elements = lit.ordered.clone()
@@ -887,7 +911,7 @@ function requireLentByParameters(mutates o Ownership, p ast.Project, mutates ms 
 		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errBorrowedReturn, msg: "'{fnName}' returns a borrowed place, and this one would be put in a new box to be the interface it returns; return a place that holds the interface value, or declare 'returns T' to give a value")
 		return
 	end 'boxed'
-	let changing = ast.lendsToChange(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).result, selfConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).selfConv)
+	let changing = lendsToBeChanged(o, p: p, ms: ms)
 	if changing and readsLentTry(o, ms: ms, e: e) 'fallback'
 		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and a try that gives a value on a failure lends the place, or its fallback, only to be read; leave on a failure, as a try block does, or declare 'returns T' to give a value")
 		return

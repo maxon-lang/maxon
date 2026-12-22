@@ -1,0 +1,102 @@
+// Mutates self methods lend exact places of packed bytes, raw bits and elements of generic fields, which a call changes.
+typealias Score = int(0 to 1000)
+
+typealias Level = int(0 to 200)
+
+typealias Levels = Array with Level
+
+typealias Other = Array with Level
+
+typealias R8 = bits(8)
+
+typealias F1 = function(Score) returns Score
+
+typealias F2 = function(Score) returns Score
+
+type P
+	export var x as Score
+
+	static function make() returns Self
+		return Self{x: 5}
+	end 'make'
+end 'P'
+
+type Box uses T
+	export var held as T
+	export var items as Array with T
+
+	static function of(consumes h T, consumes items Array with T) returns Self
+		return Self{held: h, items: items}
+	end 'of'
+
+	function all(mutates self) returns borrowed Array with T
+		return self.items
+	end 'all'
+
+	function edit(mutates self) returns borrowed T
+		return self.held
+	end 'edit'
+end 'Box'
+
+type S
+	export var ls as Levels
+	export var f1 as F1
+	export var b as Box with Level
+	export var r as R8
+	export var a as Array with R8
+
+	static function make() returns Self
+		return Self{ls: [1, 2, 3], f1: function(x Score) returns Score gives x, b: Box.of(3 as Level, items: [4 as Level]), r: 7, a: [1, 2]}
+	end 'make'
+
+	function o(mutates self) returns borrowed Array with Level
+		return self.ls
+	end 'o'
+
+	function bl(mutates self) returns borrowed Level
+		return self.b.edit()
+	end 'bl'
+
+	function bi(mutates self) returns borrowed Level throws ArrayError
+		return try self.b.all().get(0)
+	end 'bi'
+
+	function r1(mutates self) returns borrowed R8
+		return self.r
+	end 'r1'
+
+	function r2(mutates self) returns borrowed R8 throws ArrayError
+		return try self.a.get(1)
+	end 'r2'
+
+	function r3() returns borrowed R8 throws ArrayError
+		return try self.a.get(1)
+	end 'r3'
+end 'S'
+
+function setL(mutates l Level)
+	l = 199
+end 'setL'
+
+function setR(mutates l R8)
+	l = 0xFE
+end 'setR'
+
+function setF(mutates f F1)
+	f = function(x Score) returns Score gives 11
+end 'setF'
+
+function main() returns ExitCode
+	var s = S.make()
+	setF(s.f1)
+	setL(s.bl())
+	setL(try s.bi() otherwise panic("a"))
+	setR(s.r1())
+	setR(try s.r3() otherwise panic("a"))
+	s.o().push(9)
+	let f = s.f1
+	print("{f(4)} {s.b.held} {try s.b.items.get(0) otherwise 0} {s.r} {try s.a.get(1) otherwise 0} {try s.a.get(0) otherwise 0} {s.ls.count()}\n")
+	return 0
+end 'main'
+
+//> 11 199 199 254 254 1 4

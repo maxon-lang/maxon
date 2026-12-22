@@ -163,6 +163,11 @@ depth, or the result of another such call. A local, a value made in the function
 receiver; a `mutates self` method lends a place to be changed. A cast, a conditional and a `try` that gives a value on a
 failure give what is only read, so a `mutates self` method returns none of them (**E3926**).
 
+A place is changed through a lend only as the declared result's type, the exactness a `mutates` argument has. A method
+with a read-only receiver that returns a place of another type (an `int` field as a `float`, a range as another
+typealias, a subtype as its parent) gives the converted value, to be read only (**E2013** to change it), and a
+`mutates self` method that does is **E3926**; declare the result with the place's type.
+
 ```maxon
 typealias Coord = int(i64.min to i64.max)
 

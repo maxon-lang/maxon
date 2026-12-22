@@ -15,6 +15,16 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- A method that returns a borrowed place lends it to be changed only where the place's type is the declared result's,
+  as a `mutates` argument's must be. A method with a read-only receiver that returns a place of another type (an `int`
+  field as a `float`, a range as another typealias, a subtype as its parent, a byte of an array as a wider `int`) gives
+  the converted value, to be read only, and changing it is `E2013`. A `mutates self` method that returns one is `E3926`.
+  A method that lends on what a method of the first kind gives is `E3926` where it passes that method a literal
+  (`return self.pick(false)`), since a converted value may come from any argument.
+  0.6.0 compiled these programs: a read could give the wrong bits, and a write could put a value outside the field's
+  range or type into it.
+  Fix: declare the result with the place's type; or, to change a value of the other type, change the field or element
+  itself.
 - A change through a place that a method or a collection's `get` lends (assigning through it, passing it `mutates`,
   calling a `mutates self` method or a function value that mutates its captures on it, through any chain of such calls) is
   a change of the receiver. While a `let` or `var` bound to what the receiver lends is still used, or a `for`, a `match`,
@@ -159,6 +169,9 @@ release's version as its heading when the release is cut.
   gives the value (`E3016`), since a value has no place to change: 0.6.0 compiled the conformance, and then a call
   through a type parameter read invalid memory and an interface value of the type stopped the compiler.
   Fix: declare the method `returns borrowed` and lend a place in `self`, or drop `borrowed` from the requirement.
+- A requirement that lends a view (`returns borrowed` of an `ArrayView`) is no longer met by a method that gives one by
+  value (`E3016`): 0.6.0 compiled the conformance, and a call through an interface value read invalid memory.
+  Fix: declare the method `returns borrowed` and lend a view it is given or holds, or drop `borrowed` from the requirement.
 - The HTTP server returns `400 Bad Request` before calling the handler for a malformed `Host` field, including
   an invalid IP literal, an incomplete percent escape or a port outside the range 0 to 65535.
   Fix: send a nonempty host, put IPv6 addresses in brackets and use decimal digits for the port, as in `Host: [::1]:8080`.

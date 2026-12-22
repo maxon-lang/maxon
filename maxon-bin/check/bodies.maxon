@@ -294,14 +294,16 @@ function holdsErrorSite(c Checker, tree ast.Tree, f ast.FuncDecl) returns bool
 end 'holdsErrorSite'
 
 // lendsInSelf is whether f, a method with a let receiver that returns a borrowed place, lends at every return a place that
-// lies in self: a field of self at any depth, or what a call that lends by address (ast.lendsByAddress) gives of such a
-// place. Such a method lends with the access its caller has to the receiver, at the place's address. It is decided once
-// here, from the body's typing, which the verify of every module that calls it waits on. A receiver passed in registers (a
-// scalar, a String), a String or a tuple lent (a view of bytes, a box of borrows), an element of a collection (a byte of a
-// byte array and a record held in place have no word of their own), the contents of a frozen value, and a method that meets
-// a requirement of an interface its type's declaration names keep lending the value. A conformance an extension adds changes
-// nothing: the method's module cannot see every one, and a table gives the requirement's form itself (ir.witnessTable).
-function lendsInSelf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID) returns bool
+// lies in self and may be written as the declared result (writableAs): a field of self at any depth, or what a call that
+// lends by address (ast.lendsByAddress) gives of such a place. Such a method lends with the access its caller has to the
+// receiver, at the place's address. It is decided once here, from the body's typing, which the verify of every module that
+// calls it waits on. A receiver passed in registers (a scalar, a String), a String or a tuple lent (a view of bytes, a box
+// of borrows), an element of a collection (a byte of a byte array and a record held in place have no word of their own),
+// the contents of a frozen value, a method that meets a requirement of an interface its type's declaration names and a
+// place of another type than the result, whose address a reader would read and a writer write as that result, keep lending
+// the value, which a return converts. A conformance an extension adds changes nothing: the method's module cannot see every
+// one, and a table gives the requirement's form itself (ir.witnessTable).
+function lendsInSelf(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 	if entry.result != ast.ResultConv.resultBorrowed or not entry.hasReceiver or entry.selfConv != ast.Convention.convLet 'notLetLender'
 		return false
@@ -319,6 +321,7 @@ function lendsInSelf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDec
 		if ms.tree().kindOf(id) != ast.NodeKind.returnStmt then continue 'nodes'
 		let value = ast.returnStmtValue(ms.tree(), id: id)
 		if value == 0 or not placeInSelf(c, p: p, ms: ms, e: value) then return false
+		if not writableAs(p, ms: ms, t: ast.nodeType(c.typing, node: value), want: entry.retTy, targetReads: c.reads) then return false
 		lent = try lent + 1 otherwise lent
 	end 'nodes'
 	return lent > 0

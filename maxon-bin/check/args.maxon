@@ -410,6 +410,14 @@ function builtinsOperand(callee String) returns bool
 	return callee.startsWith("__Builtins.")
 end 'builtinsOperand'
 
+// writableAs is whether a place of the type t may be written as one of the type want: it is of that type, so it is held alike
+// and has its range, or both are function types of one shape, under a brand or none, as funcFits allows either way.
+function writableAs(p ast.Project, ms ast.ModuleState, t ast.TypeID, want ast.TypeID, mutates targetReads ast.TargetReads) returns bool
+	if t == want then return true
+	if not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) or not typeHasKind(p, ms: ms, t: want, kind: ast.TypeKind.funcTy) then return false
+	return funcFits(p, ms: ms, src: t, dst: want, targetReads: targetReads) and funcFits(p, ms: ms, src: want, dst: t, targetReads: targetReads)
+end 'writableAs'
+
 // coerceArg checks an argument against its parameter, which a 'mutates' or 'sets' parameter takes exactly, and a let
 // parameter takes the contents of a frozen value for. Any other parameter is given a copy of them, which fix writes,
 // where they can be copied.
@@ -452,14 +460,13 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	end 'frozen'
 	let temporary = ast.isMutatingFunction(ms.types, reads: p.types, t: spec.ty) and not ast.isStorage(ms.tree(), typing: c.typing, node: value)
 	if ast.isByAddress(spec.conv) and not temporary 'byAddress'
-		// A function value of the same shape is the place, under a brand or none, as funcFits allows either way.
-		let sameFunction = typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) and typeHasKind(p, ms: ms, t: spec.ty, kind: ast.TypeKind.funcTy) and funcFits(p, ms: ms, src: t, dst: spec.ty, targetReads: c.reads) and funcFits(p, ms: ms, src: spec.ty, dst: t, targetReads: c.reads)
-		if t != spec.ty and not sameFunction and spec.conv == ast.Convention.convMutates 'unwritable'
+		let writable = writableAs(p, ms: ms, t: t, want: spec.ty, targetReads: c.reads)
+		if not writable and spec.conv == ast.Convention.convMutates 'unwritable'
 			if refusesUnwritable(c, p: p, ms: ms, call: call, value: value, param: spec.name, errs: errs) 'refused'
 				return false
 			end 'refused'
 		end 'unwritable'
-		if t != spec.ty and not sameFunction 'different'
+		if not writable 'different'
 			let names = clashNames(c, p: p, ms: ms, a: spec.ty, b: t)
 			let expected = names.first
 			let got = names.second

@@ -758,8 +758,9 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   `returns T`).
 - **A requirement can lend a place.** `function label() returns borrowed String` in an interface is met by a method that
   lends one, and by one that gives a value only where the requirement's receiver is `let` and the value is a scalar that
-  is not a float, the one kind whose borrow and value are the same word (`E3016` for any other: a call through the
-  requirement would own nothing it could drop). A `mutates self` requirement lends a place to be changed, which a value
+  is not a float, the one kind whose borrow and value are the same word (`check.borrowIsValue`; `E3016` for any other: a call
+  through the requirement would own nothing it could drop, and a view, which is no scalar, is written to an area it does not
+  give). A `mutates self` requirement lends a place to be changed, which a value
   has none of, so only a method that lends one meets it; declare the method `returns borrowed`, or the requirement
   without `borrowed`. A call through it, on a value of a type parameter or of the interface, is a
   projection as a direct call is (`check.requirementCall` gives every such call the requirement's result), so it borrows
@@ -786,7 +787,11 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   `inout` accessor, here one body. A method with a `let` receiver whose every returned place lies in `self`, a field of it
   at any depth or what another such call gives of one, which the checker proves from the body (`check.lendsInSelf`, kept in
   the module's typing), lends that place at its address (`ast.lendsByAddress`, the one function that lowering, the
-  interpreter and the tables of interface values ask). Called on a receiver the caller may change (a `var`, a `mutates`
+  interpreter and the tables of interface values ask). Each such place must also be of the declared result's type, held
+  alike and with the same range, as a `mutates` argument is (`check.writableAs`: a typealias is its own type, and two
+  function types of one shape are one place). A method that returns a place of another type, an int field as a float, a
+  packed byte as a wider int, a range or a subtype as another alias, lends the value that the return converts, read-only:
+  writing through it is `E2013`. Called on a receiver the caller may change (a `var`, a `mutates`
   parameter, a writable part of either, a place lent to be changed), the place may be assigned through and passed
   `mutates`, and the receiver is held for as long as the place is used, as any change holds it (`check.lendsWritably`).
   Such a change is a change of a part of the receiver that the caller does not know, through every lend of a chain
@@ -812,7 +817,9 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   lends is one (`h.inner().first().n = 7`), and so is an element of a collection that lies in `self`
   (`self.cells.get(0)`). A place lent to be changed is changed at its address, so a cast or a conditional of function
   values, a copy of a reference, and a try that gives a value on a failure are none (`E3926`); a try that leaves on a
-  failure gives the place it lends. The checker refuses a tuple lent to be changed (`E9000`: lend each place from a method of its
+  failure gives the place it lends. The place is of the declared result's type, held alike and with its range
+  (`check.writableAs`, `check.requireLentAsDeclared`): one that the return would convert, or a subtype's that it would
+  widen, is `E3926`, which names both types, and the fix is to declare the result with the place's type. The checker refuses a tuple lent to be changed (`E9000`: lend each place from a method of its
   own), since a tuple is lent as a box of borrows, which are read-only. The call passes its
   receiver `mutates`, so the receiver must be a variable that may change, and the place holds the receiver, and nothing
   else, as long as the caller uses it: changing the receiver while an assignment's value or a later argument is computed,
