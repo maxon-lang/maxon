@@ -1232,6 +1232,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 14:18:00 | 2ec28bd9 | The interpreter knows what each place holds, and a read or a write of it as another is a violation (#839) | 339506 | 5650 | 6472 | 6398 | 15074532 | 1367.0 | 1426.9 | eric-pc x64-windows | C2 +5.4% since 313895cd, Cached +17.8% since 42bc844c, Lint +5.1% since ee650af5 | 4152 | 89195 | 1.0 | 1.0 | 0.9 | 15703 | — |
 | 2026-12-22 14:36:44 | 78e3ef92 | A type may contain itself whenever a value of it can exist | 340558 | 5692 | 6499 | 6395 | 15159524 | 1376.9 | 1436.9 | eric-pc x64-windows | C2 +5.1% since 313895cd, Cached +17.1% since 42bc844c, Lint +4.1% since ee650af5 | 4140 | 89193 | 0.8 | 1.3 | 0.7 | 15591 | — |
 | 2026-12-22 14:53:34 | b297a20e | fix sees the errors a build gives beside files of tests | 340661 | 5682 | 6466 | 6417 | 15163044 | 1382.2 | 1443.0 | eric-pc x64-windows | C2 +5.4% since 313895cd, Cached +17.2% since 42bc844c, Lint +60.3% | 4143 | 89193 | 3.7 | 1.1 | 0.7 | 24008 | — |
+| 2026-12-22 14:54:42 | 462af849 | Hold the schedule of the spec cases that pin a trace of a dial or a sleep | 340754 | 5621 | 6545 | 6455 | 15167268 | 1374.2 | 1430.6 | eric-pc x64-windows | C2 +6.0% since 313895cd, Cached +16.9% since 42bc844c, Lint +60.0% since b297a20e | 4134 | 89263 | 2.3 | 1.8 | 0.8 | 23968 | — |
 
 ## Accepted rises
 
@@ -1636,6 +1637,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 14:18:00 | 2ec28bd9 | eric-pc x64-windows | 6 | 78230748 | 10865.2 | 12328 | 1152.2 | 2.022 | 1.92 | 1.81 | — | 57990555 | 2.028 |
 | 2026-12-22 14:36:44 | 78e3ef92 | eric-pc x64-windows | 6 | 78245032 | 10865.5 | 12703 | 1158.3 | 2.022 | 2.07 | 1.86 | — | 58004707 | 2.028 |
 | 2026-12-22 14:53:34 | b297a20e | eric-pc x64-windows | 6 | 78245053 | 10865.5 | 12828 | 1159.8 | 2.022 | 2.24 | 1.88 | — | 58004721 | 2.028 |
+| 2026-12-22 14:54:42 | 462af849 | eric-pc x64-windows | 6 | 78262313 | 10866.8 | 12562 | 1154.2 | 2.022 | 2.00 | 1.84 | — | 58004721 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
