@@ -628,3 +628,134 @@ test 'a constant or split union in a case of several values shows each of them, 
 	end 'locals'
 	expectSplitPaths(host, reader: reader, reading: reading, paths: ["tile.two.b", "cut.two.a", "cut.two.b"], wanted: ["4|", "3|", "4|"])
 end 'a constant or split union in a case of several values shows each of them, and a path reads one'
+
+// heldBox is where the box of the first array of the held tests is, its buffer after it, and heldSecondBox a second's.
+let heldBox = 0x1000 as Count
+
+let heldBuffer = 0x1018 as Count
+
+let heldSecondBox = 0x1030 as Count
+
+let heldSecondBuffer = 0x1048 as Count
+
+// heldFramePointer is the frame pointer of the held tests' frame, whose slot under it holds a buffer's address.
+let heldFramePointer = 0x2000 as Count
+
+// GuardedMemory is the words from heldBox on, the two arrays' boxes and buffers, which panics when it is asked for a byte
+// of the word at guarded.
+type GuardedMemory implements ProgramMemory
+	var words as WordMemory
+	var guarded as Count
+
+	static function make(guarded Count) returns GuardedMemory
+		return GuardedMemory{words: heldMemory(), guarded: guarded}
+	end 'make'
+
+	function readSystem(address Count, count Count) returns Option with ByteArray
+		if address < plus(guarded, by: wordBytes) and guarded < plus(address, by: count) then panic("the held word at {guarded} was read from memory")
+		return words.readSystem(address, count: count)
+	end 'readSystem'
+end 'GuardedMemory'
+
+function heldMemory() returns WordMemory
+	return WordMemory.of(heldBox, words: [3, 3, heldBuffer, 10, 20, 30, 3, 3, heldSecondBuffer, 40, 50, 60])
+end 'heldMemory'
+
+// heldSidecar is the sidecar of main with the arrays a and b of Count and p, a Count whose caller's place is the second
+// element of a, whose records hold over the offsets 4 to 8 that element, its buffer's address in register 1, as
+// elementKind and elementValue say.
+function heldSidecar(elementKind mxdbg.MxdbgLocKind, elementValue mxdbg.MxdbgRecordFigure) returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	w.addType("Array with Count", kind: mxdbg.MxdbgTypeKindArray, size: 8, align: 8, elementTypeId: 0, flags: 0)
+	addOverMain(w, name: "a", kind: mxdbg.MxdbgLocKind.constant, value: heldBox as mxdbg.MxdbgIndex, typeId: 1, flags: 0)
+	addOverMain(w, name: "b", kind: mxdbg.MxdbgLocKind.constant, value: heldSecondBox as mxdbg.MxdbgIndex, typeId: 1, flags: 0)
+	addOverMain(w, name: "p", kind: mxdbg.MxdbgLocKind.constant, value: (heldBuffer + 8) as mxdbg.MxdbgIndex, typeId: 0, flags: mxdbg.MxdbgLocalFlagByRef)
+	w.addHeld(4, codeEnd: 8, baseKind: mxdbg.MxdbgLocKind.register, baseValue: 1, offset: 8, elementKind: elementKind, elementValue: elementValue, elementFlags: 0)
+	return readSidecar(w)
+end 'heldSidecar'
+
+function heldRegisters() returns RegisterFile
+	var regs = registersOf(ast.TargetArch.x64, pc: 0, sp: heldFramePointer - 16, fp: heldFramePointer, lr: 0)
+	setRegister(regs.words, number: 1, value: heldBuffer)
+	setRegister(regs.words, number: 2, value: 99)
+	return regs
+end 'heldRegisters'
+
+// elementsOf is the displays of the elements of the array of the name, each with why it has none, as `print` shows them.
+function elementsOf(host M, reader mxdbg.MxdbgReader, reading Reading, name String) uses M returns String where M implements ProgramMemory
+	var tree = ValueTree.new()
+	let root = renderLocal(tree, host: host, reader: reader, scope: LocalScope.make(0, offset: 0, site: Option.none), reading: reading, name: name)
+	var out = ""
+	for i in 0 upto tree.nodeAt(root).children.count() 'elements'
+		let node = tree.nodeAt(childAt(tree, parent: root, index: i))
+		let shown = node.display.clone() if node.unavailable == "" else node.unavailable.clone()
+		out = shown.clone() if i == 0 else "{out} {shown}"
+	end 'elements'
+	return out
+end 'elementsOf'
+
+function expectElements(got String, wanted String, what String)
+	if got != wanted then panic("{what}: the elements are '{got}', want '{wanted}'")
+end 'expectElements'
+
+test 'a held element shows the register or the constant its record names, and is not read from memory'
+	let memory = GuardedMemory.make(heldBuffer + 8)
+	for (kind, value, wanted) in [(mxdbg.MxdbgLocKind.register, 2, "10 99 30"), (mxdbg.MxdbgLocKind.constant, 7, "10 7 30")] 'kinds'
+		let reader = heldSidecar(kind, elementValue: value as mxdbg.MxdbgRecordFigure)
+		let reading = interruptedAt(memory, reader: reader, registers: Option.some(heldRegisters()), offset: 4)
+		expectElements(elementsOf(memory, reader: reader, reading: reading, name: "a"), wanted: wanted, what: "held")
+		expectElements(elementsOf(memory, reader: reader, reading: reading, name: "b"), wanted: "40 50 60", what: "another buffer")
+	end 'kinds'
+end 'a held element shows the register or the constant its record names, and is not read from memory'
+
+test 'a held element whose value is nowhere is optimized out, and is not read from memory'
+	let memory = GuardedMemory.make(heldBuffer + 8)
+	let reader = heldSidecar(mxdbg.MxdbgLocKind.optimizedOut, elementValue: 0)
+	let reading = interruptedAt(memory, reader: reader, registers: Option.some(heldRegisters()), offset: 7)
+	expectElements(elementsOf(memory, reader: reader, reading: reading, name: "a"), wanted: "10 {optimizedOutReason} 30", what: "held nowhere")
+end 'a held element whose value is nowhere is optimized out, and is not read from memory'
+
+test 'a held element holds only over its code'
+	let reader = heldSidecar(mxdbg.MxdbgLocKind.register, elementValue: 2)
+	for offset in [0, 3, 8] 'outside'
+		let reading = interruptedAt(heldMemory(), reader: reader, registers: Option.some(heldRegisters()), offset: offset as Count)
+		expectElements(elementsOf(heldMemory(), reader: reader, reading: reading, name: "a"), wanted: "10 20 30", what: "at {offset}")
+	end 'outside'
+end 'a held element holds only over its code'
+
+test 'a held element of a buffer whose address the view cannot read hides the word at its offset of every buffer'
+	let reader = heldSidecar(mxdbg.MxdbgLocKind.register, elementValue: 2)
+	var reading = Reading.framed(heldFramePointer)
+	var held = HeldElements.none()
+	reading.hold(heldMemory(), reader: reader, offset: 4, view: held)
+	reading.held = held
+	expectElements(elementsOf(heldMemory(), reader: reader, reading: reading, name: "a"), wanted: "10 {optimizedOutReason} 30", what: "the held buffer")
+	expectElements(elementsOf(heldMemory(), reader: reader, reading: reading, name: "b"), wanted: "40 {optimizedOutReason} 60", what: "another buffer")
+end 'a held element of a buffer whose address the view cannot read hides the word at its offset of every buffer'
+
+function expectWord(consumes read ProgramWord, wanted String, what String)
+	let got = match read 'read'
+		known(w) gives "{w}"
+		unread(reason) gives reason.clone()
+	end 'read'
+	if got != wanted then panic("{what} is {got}, want {wanted}")
+end 'expectWord'
+
+test 'a read that straddles a held word takes the held bytes from it and the rest from memory'
+	let reader = heldSidecar(mxdbg.MxdbgLocKind.register, elementValue: 2)
+	var held = HeldElements.none()
+	held.add(heldBuffer + 8, word: ProgramWord.known(0x0102030405060708))
+	for (address, wanted) in [(heldBuffer + 4, 0x0506070800000000), (heldBuffer + 12, 0x0000001E01020304), (heldBuffer + 8, 0x0102030405060708), (heldBuffer, 10)] 'reads'
+		expectWord(recordedWord(heldMemory(), reader: reader, held: held, address: address as Count), wanted: "{wanted}", what: "the word at {address}")
+	end 'reads'
+	var gone = HeldElements.none()
+	gone.add(heldBuffer + 8, word: ProgramWord.unread(optimizedOutReason.clone()))
+	expectWord(recordedWord(heldMemory(), reader: reader, held: gone, address: heldBuffer + 4), wanted: optimizedOutReason, what: "a word over a word held nowhere")
+end 'a read that straddles a held word takes the held bytes from it and the rest from memory'
+
+test 'a path, a parameter by reference and a condition read a held element'
+	let reader = heldSidecar(mxdbg.MxdbgLocKind.register, elementValue: 2)
+	let reading = interruptedAt(heldMemory(), reader: reader, registers: Option.some(heldRegisters()), offset: 4)
+	expectSplitPaths(heldMemory(), reader: reader, reading: reading, paths: ["a.[1]", "a.[0]", "p"], wanted: ["99|", "10|", "99|"])
+	if splitVerdict(heldMemory(), reader: reader, reading: reading, spelled: "p == 99") != ConditionVerdict.holds then panic("a condition on a held element reads memory")
+end 'a path, a parameter by reference and a condition read a held element'

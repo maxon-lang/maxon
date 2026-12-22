@@ -7,8 +7,9 @@
 // held in place among the words of a field or an element is its fields at that place, and a parameter taken by `mutates` or
 // `sets` is found at the address its location holds. A constant local is the value its record or the sidecar's constant words
 // hold. A local whose word is a constant address has what it names in the sidecar's constant data, and every value is read
-// by recordedBytes, which serves those addresses from there. How each is held is the layout table's (ir.holding); the
-// sidecar's types and local flags carry it here.
+// by recordedBytes, which serves those addresses from there, and every word of a buffer that something else holds at the
+// stop (the sidecar's held elements) as it is held. How each is held is the layout table's (ir.holding); the sidecar's
+// types and local flags carry it here.
 
 let optimizedOutReason = "optimized-out"
 
@@ -59,59 +60,86 @@ let packedElementBytes = 1 as Count
 
 let unionPayloadAt = 8 as Count
 
-// SplitWord is one word of an aggregate whose fields were split into separate locations: the word read, or why it could not
-// be read.
-union SplitWord
-	held(word Count)
+// ProgramWord is a word of the program as a value is read: the word, or why it cannot be read.
+union ProgramWord
+	known(word Count)
 	unread(reason String)
-end 'SplitWord'
+end 'ProgramWord'
 
 // SplitBox holds the live words of a split aggregate local, keyed by their byte offset from the aggregate's start.
 type SplitBox
 	var offsets as project.CountList
-	var words as Array with SplitWord
+	var words as Array with ProgramWord
 
 	static function new() returns SplitBox
 		return SplitBox{offsets: project.CountList.create(0), words: Array.create(0)}
 	end 'new'
 
-	function pieceAt(offset Count) returns Option with SplitWord
+	// wordAt is the word of the piece at offset, optimized out where no piece holds it.
+	function wordAt(offset Count) returns ProgramWord
 		for i in 0 upto offsets.count() 'pieces'
-			if offsets.get(i) == offset then return Option.some((try words.get(i) otherwise panic("debugger: a split piece offset without its word")).clone())
+			if offsets.get(i) == offset then return (try words.get(i) otherwise panic("debugger: a split piece offset without its word")).clone()
 		end 'pieces'
-		return Option.none
-	end 'pieceAt'
-
-	function wordAt(offset Count) returns Option with Count
-		return match consumes self.pieceAt(offset) 'found'
-			some(word) gives match word 'word'
-				held(w) gives Option.some(w)
-				unread(_) gives Option.none
-			end 'word'
-			none gives Option.none
-		end 'found'
+		return ProgramWord.unread(optimizedOutReason.clone())
 	end 'wordAt'
-
-	function reasonAt(offset Count) returns String
-		return match consumes self.pieceAt(offset) 'found'
-			some(word) gives match word 'word'
-				held(_) gives readFailedReason.clone()
-				unread(reason) gives reason.clone()
-			end 'word'
-			none gives optimizedOutReason.clone()
-		end 'found'
-	end 'reasonAt'
 end 'SplitBox'
+
+// HeldElements is what a thread's view holds out of memory at its stop, by the sidecar's held elements: the words of the
+// program's buffers that something else holds, each by its address, and, where the view cannot read a buffer's address,
+// the offsets in a buffer of the words that are held, any buffer's. An innermost frame's words come before an outer one's.
+type HeldElements
+	var addresses as project.CountList
+	var words as Array with ProgramWord
+	var hiddenOffsets as project.CountList
+
+	static function none() returns HeldElements
+		return HeldElements{addresses: project.CountList.create(0), words: Array.create(0), hiddenOffsets: project.CountList.create(0)}
+	end 'none'
+
+	function add(mutates self, address Count, consumes word ProgramWord)
+		if addresses.contains(address) then return
+		addresses.push(address)
+		words.push(word)
+	end 'add'
+
+	function hide(mutates self, offset Count)
+		if not hiddenOffsets.contains(offset) then hiddenOffsets.push(offset)
+	end 'hide'
+
+	// hides is whether the word at offset of some buffer is held, so that no word there can be told apart from it.
+	function hides(offset Count) returns bool
+		return hiddenOffsets.contains(offset)
+	end 'hides'
+
+	// overlapping are the places in words of those over some byte of the count bytes at an address.
+	function overlapping(address Count, count Count) returns project.CountList
+		var found = project.CountList.create(0)
+		let past = plus(address, by: count)
+		for i in 0 upto addresses.count() 'words'
+			let at = self.addressAt(i)
+			if at < past and address < plus(at, by: wordBytes) then found.push(i)
+		end 'words'
+		return found
+	end 'overlapping'
+
+	function addressAt(i Count) returns Count
+		return try addresses.get(i) otherwise panic("debugger: a held word past the list")
+	end 'addressAt'
+
+	function wordAt(i Count) returns ProgramWord
+		return (try words.get(i) otherwise panic("debugger: a held word past the list")).clone()
+	end 'wordAt'
+end 'HeldElements'
 
 // Source is where a value is: words already read (a String's two), a place in the program's memory or at a constant
 // address, the one byte of a packed array's element there, a place offset bytes into a split aggregate's live field words,
-// or nowhere.
+// or nowhere the view can read, for a reason.
 union Source
 	words(first Count, second Count)
 	memory(address Count)
 	byte(address Count)
 	split(box SplitBox, offset Count)
-	nowhere
+	unavailable(reason String)
 end 'Source'
 
 // shifted is the place by bytes past the place source, a box's or a record's held in place, whose field is there.
@@ -121,7 +149,7 @@ function shifted(source Source, by Count) returns Source
 		split(box, offset) gives Source.split(box.clone(), offset: plus(offset, by: by))
 		words(_, _) gives panic("debugger: words already read are no place a field is in")
 		byte(_) gives panic("debugger: a packed element's byte is no place a field is in")
-		nowhere gives Source.nowhere
+		unavailable(reason) gives Source.unavailable(reason.clone())
 	end 'source'
 end 'shifted'
 
@@ -163,38 +191,132 @@ extension ProgramMemory
 	end 'knownWord'
 end 'ProgramMemory'
 
+// RecordedBytes are the bytes at an address as a value is read, or why they cannot be read.
+union RecordedBytes
+	read(bytes ByteArray)
+	unread(reason String)
+end 'RecordedBytes'
+
 // recordedBytes are count bytes at an address as a value is read: a constant address's from the sidecar's constant data,
-// none where they reach past it, and every other address's from the stopped program.
-function recordedBytes(host M, reader mxdbg.MxdbgReader, address Count, count Count) uses M returns Option with ByteArray where M implements ProgramMemory
-	return match consumes mxdbg.mxdbgConstantOffset(address) 'constant'
-		some(offset) gives reader.constantBytes(offset, count: count)
-		none gives host.readMemory(address, count: count)
-	end 'constant'
+// and every other address's from the stopped program, each byte of a word that the view holds out of memory as it is held.
+// Where one of those words cannot be read, neither can the bytes, and memory is not asked for them.
+function recordedBytes(host M, reader mxdbg.MxdbgReader, held HeldElements, address Count, count Count) uses M returns RecordedBytes where M implements ProgramMemory
+	let constant = mxdbg.mxdbgConstantOffset(address)
+	if constant.isSome() then return recordedRead(reader.constantBytes(constant.unwrap(), count: count))
+	if reachesPastAddressSpace(address, count: count) then return RecordedBytes.unread(readFailedReason.clone())
+	let over = held.overlapping(address, count: count)
+	if over.count() == 0 then return recordedRead(host.readMemory(address, count: count))
+	var covered = 0 as Count
+	for i in over 'held'
+		match held.wordAt(i) 'word'
+			known(_) then covered = plus(covered, by: overlap(held.addressAt(i), address: address, count: count))
+			unread(reason) then return RecordedBytes.unread(reason.clone())
+		end 'word'
+	end 'held'
+	var bytes = ByteArray.create(0)
+	if covered < count 'partly'
+		match consumes host.readMemory(address, count: count) 'memory'
+			some(read) then bytes = read
+			none then return RecordedBytes.unread(readFailedReason.clone())
+		end 'memory'
+	end 'partly' else 'wholly'
+		for _ in 0 upto count 'bytes'
+			bytes.push(0)
+		end 'bytes'
+	end 'wholly'
+	for i in over 'patched'
+		let at = held.addressAt(i)
+		let value = match held.wordAt(i) 'word'
+			known(w) gives w
+			unread(_) gives panic("debugger: a held word that cannot be read was left to patch in")
+		end 'word'
+		for k in 0 upto wordBytes 'bytes'
+			let byteAt = plus(at, by: k)
+			if byteAt < address or byteAt >= plus(address, by: count) then continue 'bytes'
+			let byte = ((value shr (k * bitsPerByte)) and byteMask) as Byte
+			try bytes.set(minus(byteAt, by: address), value: byte) otherwise panic("debugger: a byte past the bytes read")
+		end 'bytes'
+	end 'patched'
+	return RecordedBytes.read(bytes)
 end 'recordedBytes'
 
-// recordedWord is the little-endian word at an address (recordedBytes), or none.
-function recordedWord(host M, reader mxdbg.MxdbgReader, address Count) uses M returns Option with Count where M implements ProgramMemory
-	return match consumes recordedBytes(host, reader: reader, address: address, count: wordBytes) 'read'
-		some(bytes) gives Option.some(word(bytes, at: 0, width: wordBytes))
-		none gives Option.none
+function recordedRead(consumes read Option with ByteArray) returns RecordedBytes
+	return match consumes read 'read'
+		some(bytes) gives RecordedBytes.read(bytes)
+		none gives RecordedBytes.unread(readFailedReason.clone())
+	end 'read'
+end 'recordedRead'
+
+// overlap is how many of the count bytes at address the word at the address at, which is over some of them, holds.
+function overlap(at Count, address Count, count Count) returns Count
+	let from = at if at > address else address
+	let stop = plus(at, by: wordBytes)
+	let past = plus(address, by: count)
+	return minus(stop if stop < past else past, by: from)
+end 'overlap'
+
+// recordedWord is the little-endian word at an address (recordedBytes).
+function recordedWord(host M, reader mxdbg.MxdbgReader, held HeldElements, address Count) uses M returns ProgramWord where M implements ProgramMemory
+	return match consumes recordedBytes(host, reader: reader, held: held, address: address, count: wordBytes) 'read'
+		read(bytes) gives ProgramWord.known(word(bytes, at: 0, width: wordBytes))
+		unread(reason) gives ProgramWord.unread(reason.clone())
 	end 'read'
 end 'recordedWord'
 
-// Reading is what a value is read with: the stopped frame's registers and frame pointer, and why a register local has no
-// value where the registers are not there.
+// Reading is what a value is read with: the stopped frame's registers and frame pointer, why a register local has no
+// value where the registers are not there, and what the thread's view holds out of memory.
 type Reading
 	var registers as Option with RegisterFile
 	var fp as Count
 	var unreadRegister as String
+	var held as HeldElements
 
 	static function make(consumes registers Option with RegisterFile, fp Count) returns Reading
-		return Reading{registers: registers, fp: fp, unreadRegister: readFailedReason.clone()}
+		return Reading{registers: registers, fp: fp, unreadRegister: readFailedReason.clone(), held: HeldElements.none()}
 	end 'make'
 
 	// framed is the reading of a frame by its frame pointer alone, whose registers no OS thread holds.
 	static function framed(fp Count) returns Reading
-		return Reading{registers: Option.none, fp: fp, unreadRegister: inRegisterReason.clone()}
+		return Reading{registers: Option.none, fp: fp, unreadRegister: inRegisterReason.clone(), held: HeldElements.none()}
 	end 'framed'
+
+	// hold adds to what the view holds the held elements at the code offset of the frame this reading is of, which stands
+	// there interrupted rather than in a call it made: each word at its buffer's address, or, where that cannot be read,
+	// at its offset in any buffer.
+	function hold(host M, reader mxdbg.MxdbgReader, offset Count, mutates view HeldElements) uses M where M implements ProgramMemory
+		let found = reader.functionAt(offset)
+		if not found.isSome() then return
+		for i in reader.heldAt(found.unwrap(), offset: offset) 'records'
+			let past = reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldOffset) as Count
+			let base = self.heldPlace(host, reader: reader, kind: reader.heldBaseKind(i), value: reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldBaseValue))
+			match base 'base'
+				known(address) then view.add(plus(address, by: past), word: self.heldValue(host, reader: reader, i: i))
+				unread(_) then view.hide(past)
+			end 'base'
+		end 'records'
+	end 'hold'
+
+	function heldValue(host M, reader mxdbg.MxdbgReader, i Count) uses M returns ProgramWord where M implements ProgramMemory
+		let kind = reader.heldElementKind(i)
+		if kind == mxdbg.MxdbgLocKind.constant 'constant'
+			return match consumes reader.heldConstant(i) 'word'
+				some(w) gives ProgramWord.known(w)
+				none gives ProgramWord.unread(readFailedReason.clone())
+			end 'word'
+		end 'constant'
+		return self.heldPlace(host, reader: reader, kind: kind, value: reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldElementValue))
+	end 'heldValue'
+
+	// heldPlace is the word a held element's record says a register or a slot holds, read from memory as it is there.
+	function heldPlace(host M, reader mxdbg.MxdbgReader, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure) uses M returns ProgramWord where M implements ProgramMemory
+		return match kind 'kind'
+			register gives registerWord(self, value: value)
+			stackSlot gives recordedWord(host, reader: reader, held: HeldElements.none(), address: plus(fp, by: displacementWord(value)))
+			optimizedOut gives ProgramWord.unread(optimizedOutReason.clone())
+			constant or
+			constantAddress gives panic("debugger: a held element's buffer is at a constant, which the sidecar's reader refuses")
+		end 'kind'
+	end 'heldPlace'
 end 'Reading'
 
 // readingOf is what a thread's values are read with, from its registers: none where they cannot be read, so that a value a
@@ -206,6 +328,16 @@ function readingOf(consumes registers Option with RegisterFile) returns Reading
 	end 'read'
 	return Reading.make(registers, fp: fp)
 end 'readingOf'
+
+// interruptedAt is the reading of a thread stopped at the code offset with those registers, with what it holds out of memory
+// there.
+function interruptedAt(host M, reader mxdbg.MxdbgReader, consumes registers Option with RegisterFile, offset Count) uses M returns Reading where M implements ProgramMemory
+	var reading = readingOf(registers)
+	var held = HeldElements.none()
+	reading.hold(host, reader: reader, offset: offset, view: held)
+	reading.held = held
+	return reading
+end 'interruptedAt'
 
 // LocalScope is the locals a frame reads: those of its physical function, at its offset, that the body of its inline site
 // declares, the function's own body for none.
@@ -257,15 +389,15 @@ end 'hasLocal'
 // renderLocal is one local of a name, where localPlace finds it.
 function renderLocal(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, name String) uses M returns Count where M implements ProgramMemory
 	return match consumes localPlace(host, reader: reader, scope: scope, reading: reading, name: name) 'local'
-		placed(typeId, place) gives renderPlace(tree, host: host, reader: reader, name: name, typeId: typeId, place: place)
+		placed(typeId, place) gives renderPlace(tree, host: host, reader: reader, held: reading.held, name: name, typeId: typeId, place: place)
 		missing(typeName, reason) gives missing(tree, name: name, typeName: typeName, kind: "", reason: reason)
 	end 'local'
 end 'renderLocal'
 
-function renderPlace(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, place Place) uses M returns Count where M implements ProgramMemory
+function renderPlace(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeId Count, place Place) uses M returns Count where M implements ProgramMemory
 	return match place 'place'
-		value(source) gives renderTyped(tree, host: host, reader: reader, name: name, typeId: typeId, source: source, depth: 0)
-		box(source) gives renderBox(tree, host: host, reader: reader, name: name, typeId: typeId, box: source, depth: 0)
+		value(source) gives renderTyped(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, source: source, depth: 0)
+		box(source) gives renderBox(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, box: source, depth: 0)
 	end 'place'
 end 'renderPlace'
 
@@ -339,9 +471,10 @@ function localPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading 
 	if stringWords and records.second.isSome() then held.push(records.second.unwrap())
 	var words = Array.create(0) as Array with Count
 	for read in held 'words'
-		let word = recordWord(host, record: read, reader: reader, reading: reading)
-		if not word.isSome() then return LocalPlace.missing(typeName.clone(), reason: unreadReason(reader, record: read, reading: reading))
-		words.push(word.unwrap())
+		match recordWord(host, record: read, reader: reader, reading: reading) 'read'
+			known(w) then words.push(w)
+			unread(reason) then return LocalPlace.missing(typeName.clone(), reason: reason.clone())
+		end 'read'
 	end 'words'
 	let first = try words.get(0) otherwise panic("debugger: a held local's first record is read before its place")
 	if byRef 'elsewhere'
@@ -359,34 +492,31 @@ function splitPlace(host M, reader mxdbg.MxdbgReader, reading Reading, typeId Co
 	var box = SplitBox.new()
 	for k in pieces 'pieces'
 		let pieceOffset = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalPieceOffset) as Count
-		let word = match consumes recordWord(host, record: k, reader: reader, reading: reading) 'read'
-			some(w) gives SplitWord.held(w)
-			none gives SplitWord.unread(unreadReason(reader, record: k, reading: reading))
-		end 'read'
 		box.offsets.push(pieceOffset)
-		box.words.push(word)
+		box.words.push(recordWord(host, record: k, reader: reader, reading: reading))
 	end 'pieces'
 	return LocalPlace.placed(typeId, place: Place.box(Source.split(box, offset: 0)))
 end 'splitPlace'
 
 // recordWord is the word a local's record says where to find: a register of the stopped frame, a slot from its frame pointer,
 // or the constant it is.
-function recordWord(host M, record Count, reader mxdbg.MxdbgReader, reading Reading) uses M returns Option with Count where M implements ProgramMemory
+function recordWord(host M, record Count, reader mxdbg.MxdbgReader, reading Reading) uses M returns ProgramWord where M implements ProgramMemory
 	let value = reader.figureAt(reader.locals, i: record, field: mxdbg.MxdbgLocalLocValue)
 	return match reader.localKind(record) 'kind'
 		register gives registerWord(reading, value: value)
-		stackSlot gives recordedWord(host, reader: reader, address: plus(reading.fp, by: displacementWord(value)))
-		constant gives reader.constantValue(record)
-		constantAddress gives Option.some(reader.constantAddress(record))
+		stackSlot gives recordedWord(host, reader: reader, held: reading.held, address: plus(reading.fp, by: displacementWord(value)))
+		constant gives constantProgramWord(reader.constantValue(record))
+		constantAddress gives ProgramWord.known(reader.constantAddress(record))
 		optimizedOut gives panic("debugger: an optimized-out record has no word, and renderLocal reads none")
 	end 'kind'
 end 'recordWord'
 
-// unreadReason is why the word of a local's record could not be read.
-function unreadReason(reader mxdbg.MxdbgReader, record Count, reading Reading) returns String
-	if reader.localKind(record) == mxdbg.MxdbgLocKind.register then return reading.unreadRegister.clone()
-	return readFailedReason.clone()
-end 'unreadReason'
+function constantProgramWord(consumes read Option with Count) returns ProgramWord
+	return match consumes read 'read'
+		some(w) gives ProgramWord.known(w)
+		none gives ProgramWord.unread(readFailedReason.clone())
+	end 'read'
+end 'constantProgramWord'
 
 // displacementWord is a displacement from the frame pointer as the word plus adds to it.
 function displacementWord(value mxdbg.MxdbgRecordFigure) returns Count
@@ -394,14 +524,18 @@ function displacementWord(value mxdbg.MxdbgRecordFigure) returns Count
 	return displacement as Count
 end 'displacementWord'
 
-// registerWord is the stopped frame's register whose number is value, none for a number past the register file or registers
-// that could not be read.
-function registerWord(reading Reading, value mxdbg.MxdbgRecordFigure) returns Option with Count
-	if value < 0 then return Option.none
-	return match reading.registers 'read'
+// registerWord is the stopped frame's register whose number is value, unread for a number past the register file or
+// registers that could not be read.
+function registerWord(reading Reading, value mxdbg.MxdbgRecordFigure) returns ProgramWord
+	if value < 0 then return ProgramWord.unread(reading.unreadRegister.clone())
+	let read = match reading.registers 'read'
 		some(r) gives r.register(value as Count)
-		none gives Option.none
+		none gives Option.none as Option with Count
 	end 'read'
+	return match consumes read 'word'
+		some(w) gives ProgramWord.known(w)
+		none gives ProgramWord.unread(reading.unreadRegister.clone())
+	end 'word'
 end 'registerWord'
 
 function missing(mutates tree ValueTree, name String, typeName String, kind String, reason String) returns Count
@@ -425,11 +559,11 @@ end 'Part'
 
 // renderHolder is a value at depth with its parts as its children. Every value is opened here and nowhere else, which
 // bounds both the tree and the recursion that builds it, however far the program's values chain.
-function renderHolder(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeName String, kind String, consumes display String, parts Array with Part, depth Count) uses M returns Count where M implements ProgramMemory
+function renderHolder(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeName String, kind String, consumes display String, parts Array with Part, depth Count) uses M returns Count where M implements ProgramMemory
 	if depth >= mostDepth and parts.count() > 0 then return missing(tree, name: name, typeName: typeName, kind: kind, reason: tooDeepReason)
 	var children = project.CountList.create(0)
 	for part in parts 'parts'
-		children.push(renderTyped(tree, host: host, reader: reader, name: part.name, typeId: part.typeId, source: part.source, depth: plus(depth, by: 1)))
+		children.push(renderTyped(tree, host: host, reader: reader, held: held, name: part.name, typeId: part.typeId, source: part.source, depth: plus(depth, by: 1)))
 	end 'parts'
 	return tree.add(ValueNode.make(name.clone(), typeName: typeName.clone(), kind: kind.clone(), display: display, unavailable: "", children: children))
 end 'renderHolder'
@@ -439,60 +573,42 @@ function isBoolType(reader mxdbg.MxdbgReader, typeId Count) returns bool
 end 'isBoolType'
 
 // firstWord is the word a value is: the one read, or the one at its place.
-function firstWord(host M, reader mxdbg.MxdbgReader, source Source) uses M returns Option with Count where M implements ProgramMemory
+function firstWord(host M, reader mxdbg.MxdbgReader, held HeldElements, source Source) uses M returns ProgramWord where M implements ProgramMemory
 	return match source 'source'
-		words(first, second) gives Option.some(first)
-		memory(address) gives recordedWord(host, reader: reader, address: address)
-		byte(address) gives byteWord(recordedBytes(host, reader: reader, address: address, count: packedElementBytes))
+		words(first, second) gives ProgramWord.known(first)
+		memory(address) gives recordedWord(host, reader: reader, held: held, address: address)
+		byte(address) gives byteWord(recordedBytes(host, reader: reader, held: held, address: address, count: packedElementBytes))
 		split(box, offset) gives box.wordAt(offset)
-		nowhere gives Option.none
+		unavailable(reason) gives ProgramWord.unread(reason.clone())
 	end 'source'
 end 'firstWord'
 
-function unreadWordReason(source Source) returns String
-	return match source 'source'
-		split(box, offset) gives box.reasonAt(offset)
-		words or
-		memory or
-		byte or
-		nowhere gives readFailedReason.clone()
-	end 'source'
-end 'unreadWordReason'
-
-function unreadStringReason(source Source) returns String
-	return match source 'source'
-		split(box, offset) gives box.reasonAt(offset) if not box.wordAt(offset).isSome() else (box.reasonAt(plus(offset, by: wordBytes)) if not box.wordAt(plus(offset, by: wordBytes)).isSome() else readFailedReason.clone())
-		words or
-		memory or
-		byte or
-		nowhere gives readFailedReason.clone()
-	end 'source'
-end 'unreadStringReason'
-
-function byteWord(consumes read Option with ByteArray) returns Option with Count
+function byteWord(consumes read RecordedBytes) returns ProgramWord
 	return match consumes read 'read'
-		some(b) gives Option.some((try b.get(0) otherwise panic("debugger: a byte read is no byte")) as Count)
-		none gives Option.none
+		read(b) gives ProgramWord.known((try b.get(0) otherwise panic("debugger: a byte read is no byte")) as Count)
+		unread(reason) gives ProgramWord.unread(reason)
 	end 'read'
 end 'byteWord'
 
 // renderTyped renders a value of a type from where it is.
-function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, source Source, depth Count) uses M returns Count where M implements ProgramMemory
+function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeId Count, source Source, depth Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	let kindWord = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
 	let kind = mxdbg.mxdbgTypeKindName(kindWord)
 	if kindWord == mxdbg.MxdbgTypeKindString 'string'
-		return renderString(tree, host: host, reader: reader, name: name, typeName: typeName, kind: kind, source: source)
+		return renderString(tree, host: host, reader: reader, held: held, name: name, typeName: typeName, kind: kind, source: source)
 	end 'string'
 	if kindWord == mxdbg.MxdbgTypeKindUnionString 'unionString'
-		return renderUnionString(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, source: source, depth: depth)
+		return renderUnionString(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, kind: kind, source: source, depth: depth)
 	end 'unionString'
 	if mxdbg.mxdbgTypeKindIsInPlace(kindWord) 'inPlace'
-		return renderInPlace(tree, host: host, reader: reader, name: name, typeId: typeId, source: source, depth: depth)
+		return renderInPlace(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, source: source, depth: depth)
 	end 'inPlace'
-	let read = firstWord(host, reader: reader, source: source)
-	if not read.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: unreadWordReason(source))
-	let raw = read.unwrap()
+	var raw as Count
+	match firstWord(host, reader: reader, held: held, source: source) 'read'
+		known(w) then raw = w
+		unread(reason) then return missing(tree, name: name, typeName: typeName, kind: kind, reason: reason.clone())
+	end 'read'
 	if kindWord == mxdbg.MxdbgTypeKindPrimitive 'primitive'
 		if isBoolType(reader, typeId: typeId) 'bool'
 			return rendered(tree, name: name, typeName: typeName, kind: kind, display: "{(raw and byteMask) != 0}")
@@ -516,16 +632,16 @@ function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, n
 	end 'enum'
 	if kindWord == mxdbg.MxdbgTypeKindStruct or kindWord == mxdbg.MxdbgTypeKindUnion 'boxed'
 		if raw == 0 then return rendered(tree, name: name, typeName: typeName, kind: kind, display: nullDisplay)
-		return renderBox(tree, host: host, reader: reader, name: name, typeId: typeId, box: Source.memory(raw), depth: depth)
+		return renderBox(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, box: Source.memory(raw), depth: depth)
 	end 'boxed'
 	if kindWord == mxdbg.MxdbgTypeKindUnionWord 'unionWord'
-		return renderUnionWord(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, raw: raw, depth: depth)
+		return renderUnionWord(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, kind: kind, raw: raw, depth: depth)
 	end 'unionWord'
 	if kindWord == mxdbg.MxdbgTypeKindUnionTagged 'unionTagged'
-		return renderUnionTagged(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, raw: raw, depth: depth)
+		return renderUnionTagged(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, kind: kind, raw: raw, depth: depth)
 	end 'unionTagged'
 	if kindWord == mxdbg.MxdbgTypeKindArray 'array'
-		return renderArray(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, box: raw, depth: depth)
+		return renderArray(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, kind: kind, box: raw, depth: depth)
 	end 'array'
 	if kindWord == mxdbg.MxdbgTypeKindManagedRecord 'record'
 		if raw == 0 then return rendered(tree, name: name, typeName: typeName, kind: kind, display: nullDisplay)
@@ -541,42 +657,42 @@ end 'renderTyped'
 
 // renderInPlace is a record held among the words of its holder: its fields are at its place, which the holder's field or
 // element gives.
-function renderInPlace(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, source Source, depth Count) uses M returns Count where M implements ProgramMemory
+function renderInPlace(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeId Count, source Source, depth Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	let kind = mxdbg.mxdbgTypeKindName(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord))
 	return match source 'source'
 		words or
 		byte gives missing(tree, name: name, typeName: typeName, kind: kind, reason: layoutNotDescribedReason)
 		memory or
-		split gives renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: source, depth: depth)
-		nowhere gives missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
+		split gives renderFields(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, at: source, depth: depth)
+		unavailable(reason) gives missing(tree, name: name, typeName: typeName, kind: kind, reason: reason.clone())
 	end 'source'
 end 'renderInPlace'
 
 // renderBox is a record or a union from its box, which is at the place box: in the program's memory, at a constant address,
 // or a split aggregate's live field words.
-function renderBox(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, box Source, depth Count) uses M returns Count where M implements ProgramMemory
+function renderBox(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeId Count, box Source, depth Count) uses M returns Count where M implements ProgramMemory
 	let kindWord = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
-	if kindWord == mxdbg.MxdbgTypeKindStruct or mxdbg.mxdbgTypeKindIsInPlace(kindWord) then return renderFields(tree, host: host, reader: reader, name: name, typeId: typeId, at: box, depth: depth)
-	if kindWord == mxdbg.MxdbgTypeKindUnion then return renderUnion(tree, host: host, reader: reader, name: name, typeId: typeId, kind: mxdbg.mxdbgTypeKindName(kindWord), box: box, depth: depth)
+	if kindWord == mxdbg.MxdbgTypeKindStruct or mxdbg.mxdbgTypeKindIsInPlace(kindWord) then return renderFields(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, at: box, depth: depth)
+	if kindWord == mxdbg.MxdbgTypeKindUnion then return renderUnion(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, kind: mxdbg.mxdbgTypeKindName(kindWord), box: box, depth: depth)
 	return missing(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: mxdbg.mxdbgTypeKindName(kindWord), reason: layoutNotDescribedReason)
 end 'renderBox'
 
 // renderFields is a record whose fields are at the place at, each at its offset.
-function renderFields(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, at Source, depth Count) uses M returns Count where M implements ProgramMemory
+function renderFields(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeId Count, at Source, depth Count) uses M returns Count where M implements ProgramMemory
 	var parts = Array.create(0) as Array with Part
-	let held = reader.windowOf(reader.types, i: typeId, firstField: mxdbg.MxdbgTypeFieldFirst, countField: mxdbg.MxdbgTypeFieldCount)
-	for k in held.first upto held.stop 'fields'
+	let fields = reader.windowOf(reader.types, i: typeId, firstField: mxdbg.MxdbgTypeFieldFirst, countField: mxdbg.MxdbgTypeFieldCount)
+	for k in fields.first upto fields.stop 'fields'
 		parts.push(Part.make(reader.nameOf(reader.fields, i: k), typeId: fieldType(reader, field: k), source: shifted(at, by: reader.word(reader.fields, i: k, field: mxdbg.MxdbgFieldOffset) as Count)))
 	end 'fields'
-	return renderHolder(tree, host: host, reader: reader, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: mxdbg.mxdbgTypeKindName(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)), display: structDisplay, parts: parts, depth: depth)
+	return renderHolder(tree, host: host, reader: reader, held: held, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: mxdbg.mxdbgTypeKindName(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)), display: structDisplay, parts: parts, depth: depth)
 end 'renderFields'
 
 // renderString is a String's text, as maxon's display has it: quoted, with its length.
-function renderString(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeName String, kind String, source Source) uses M returns Count where M implements ProgramMemory
-	return match consumes stringText(host, reader: reader, source: source, most: mostTextBytes + mostContinuationBytes) 'text'
-		some(text) gives rendered(tree, name: name, typeName: typeName, kind: kind, display: "\"{wellFormedText(wholeCharacters(text.bytes, most: mostTextBytes))}\" (len={text.length})")
-		none gives missing(tree, name: name, typeName: typeName, kind: kind, reason: unreadStringReason(source))
+function renderString(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeName String, kind String, source Source) uses M returns Count where M implements ProgramMemory
+	return match consumes stringText(host, reader: reader, held: held, source: source, most: mostTextBytes + mostContinuationBytes) 'text'
+		text(text) gives rendered(tree, name: name, typeName: typeName, kind: kind, display: "\"{wellFormedText(wholeCharacters(text.bytes, most: mostTextBytes))}\" (len={text.length})")
+		unread(reason) gives missing(tree, name: name, typeName: typeName, kind: kind, reason: reason)
 	end 'text'
 end 'renderString'
 
@@ -603,24 +719,30 @@ type StringText
 	end 'make'
 end 'StringText'
 
-// stringText is the String at a source: its length and its first bytes, at most most of them, or none where they cannot be
-// read.
-function stringText(host M, reader mxdbg.MxdbgReader, source Source, most Count) uses M returns Option with StringText where M implements ProgramMemory
-	let words = stringWords(host, reader: reader, source: source)
-	if not words.isSome() then return Option.none
-	let held = words.unwrap()
-	if ir.holdsInlineWord(held.lengthWord) 'inline'
-		let count = ir.stringLengthOfWord(held.lengthWord)
-		return Option.some(StringText.make(count, bytes: inlineBytes(held, count: count if count < most else most)))
-	end 'inline'
-	let length = ir.stringLengthOfWord(held.lengthWord)
-	let shown = length if length < most else most
-	if shown == 0 then return Option.some(StringText.make(length, bytes: ByteArray.create(0)))
-	return match consumes recordedBytes(host, reader: reader, address: held.bytesAt, count: shown) 'read'
-		some(bytes) gives Option.some(StringText.make(length, bytes: bytes))
-		none gives Option.none
-	end 'read'
+// TextRead is a String's text, or why it cannot be read.
+union TextRead
+	text(text StringText)
+	unread(reason String)
+end 'TextRead'
+
+// stringText is the String at a source: its length and its first bytes, at most most of them.
+function stringText(host M, reader mxdbg.MxdbgReader, held HeldElements, source Source, most Count) uses M returns TextRead where M implements ProgramMemory
+	return match consumes stringWords(host, reader: reader, held: held, source: source) 'words'
+		words(words) gives textOfWords(host, reader: reader, held: held, words: words, most: most)
+		unread(reason) gives TextRead.unread(reason)
+	end 'words'
 end 'stringText'
+
+function textOfWords(host M, reader mxdbg.MxdbgReader, held HeldElements, words StringWords, most Count) uses M returns TextRead where M implements ProgramMemory
+	let length = ir.stringLengthOfWord(words.lengthWord)
+	let shown = length if length < most else most
+	if ir.holdsInlineWord(words.lengthWord) then return TextRead.text(StringText.make(length, bytes: inlineBytes(words, count: shown)))
+	if shown == 0 then return TextRead.text(StringText.make(length, bytes: ByteArray.create(0)))
+	return match consumes recordedBytes(host, reader: reader, held: held, address: words.bytesAt, count: shown) 'read'
+		read(bytes) gives TextRead.text(StringText.make(length, bytes: bytes))
+		unread(reason) gives TextRead.unread(reason)
+	end 'read'
+end 'textOfWords'
 
 // inlineBytes are the count bytes of a String that holds them in its two words.
 function inlineBytes(held StringWords, count Count) returns ByteArray
@@ -641,43 +763,55 @@ type StringWords
 	end 'make'
 end 'StringWords'
 
-function stringWords(host M, reader mxdbg.MxdbgReader, source Source) uses M returns Option with StringWords where M implements ProgramMemory
+// StringRead is a String's two words, or why they cannot be read.
+union StringRead
+	words(words StringWords)
+	unread(reason String)
+end 'StringRead'
+
+function stringWords(host M, reader mxdbg.MxdbgReader, held HeldElements, source Source) uses M returns StringRead where M implements ProgramMemory
 	return match source 'source'
-		words(first, second) gives Option.some(StringWords.make(first, lengthWord: second))
+		words(first, second) gives StringRead.words(StringWords.make(first, lengthWord: second))
 		memory or
-		split gives stringWordsAt(host, reader: reader, place: source)
+		split gives stringWordsAt(host, reader: reader, held: held, place: source)
 		byte(_) gives panic("debugger: a packed element's byte holds no String")
-		nowhere gives Option.none
+		unavailable(reason) gives StringRead.unread(reason.clone())
 	end 'source'
 end 'stringWords'
 
-function stringWordsAt(host M, reader mxdbg.MxdbgReader, place Source) uses M returns Option with StringWords where M implements ProgramMemory
-	let first = firstWord(host, reader: reader, source: place)
-	let second = firstWord(host, reader: reader, source: shifted(place, by: wordBytes))
-	if not first.isSome() or not second.isSome() then return Option.none
-	return Option.some(StringWords.make(first.unwrap(), lengthWord: second.unwrap()))
+function stringWordsAt(host M, reader mxdbg.MxdbgReader, held HeldElements, place Source) uses M returns StringRead where M implements ProgramMemory
+	var first as Count
+	match firstWord(host, reader: reader, held: held, source: place) 'first'
+		known(w) then first = w
+		unread(reason) then return StringRead.unread(reason.clone())
+	end 'first'
+	return match firstWord(host, reader: reader, held: held, source: shifted(place, by: wordBytes)) 'second'
+		known(second) gives StringRead.words(StringWords.make(first, lengthWord: second))
+		unread(reason) gives StringRead.unread(reason.clone())
+	end 'second'
 end 'stringWordsAt'
 
 // renderUnion is the case a union's box, at the place box, holds, with its payload as a child.
-function renderUnion(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, box Source, depth Count) uses M returns Count where M implements ProgramMemory
-	let read = firstWord(host, reader: reader, source: box)
-	if not read.isSome() then return missing(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: kind, reason: unreadWordReason(box))
-	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(read.unwrap()), payload: shifted(box, by: unionPayloadAt), depth: depth)
+function renderUnion(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeId Count, kind String, box Source, depth Count) uses M returns Count where M implements ProgramMemory
+	return match firstWord(host, reader: reader, held: held, source: box) 'read'
+		known(tag) gives renderChosenCase(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(tag), payload: shifted(box, by: unionPayloadAt), depth: depth)
+		unread(reason) gives missing(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: kind, reason: reason.clone())
+	end 'read'
 end 'renderUnion'
 
 // renderUnionString is the case a union held as its payload's String words holds (UnionString): the case with no payload
 // where the words are the String niche, and else the case that carries the String, which the words are.
-function renderUnionString(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, source Source, depth Count) uses M returns Count where M implements ProgramMemory
+function renderUnionString(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeId Count, kind String, source Source, depth Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
-	let words = stringWords(host, reader: reader, source: source)
-	if not words.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: unreadStringReason(source))
-	let held = words.unwrap()
-	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: stringCaseChoice(held), payload: Source.words(held.bytesAt, second: held.lengthWord), depth: depth)
+	return match consumes stringWords(host, reader: reader, held: held, source: source) 'read'
+		words(words) gives renderChosenCase(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, kind: kind, chosen: stringCaseChoice(words), payload: Source.words(words.bytesAt, second: words.lengthWord), depth: depth)
+		unread(reason) gives missing(tree, name: name, typeName: typeName, kind: kind, reason: reason)
+	end 'read'
 end 'renderUnionString'
 
 // stringCaseChoice is the case a union's String words hold: the one with no payload where they are the String niche.
-function stringCaseChoice(held StringWords) returns CaseChoice
-	return CaseChoice.carrying(not (held.bytesAt == 0 and held.lengthWord == ast.stringNiche))
+function stringCaseChoice(words StringWords) returns CaseChoice
+	return CaseChoice.carrying(not (words.bytesAt == 0 and words.lengthWord == ast.stringNiche))
 end 'stringCaseChoice'
 
 // CaseChoice is how a union's value names its case: by the offset the debug info gives the case (a box's case index), or by
@@ -696,10 +830,10 @@ end 'CaseChoice'
 
 // renderChosenCase is the case of the union typeId that chosen names, with its payload, read from payload, as a child where
 // it has one: an offset that no case has is shown as the tag it is.
-function renderChosenCase(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, chosen CaseChoice, payload Source, depth Count) uses M returns Count where M implements ProgramMemory
+function renderChosenCase(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeId Count, kind String, chosen CaseChoice, payload Source, depth Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	return match chosenCase(reader, typeId: typeId, chosen: chosen) 'case'
-		some(k) gives renderCase(tree, host: host, reader: reader, name: name, typeName: typeName, kind: kind, field: k, payload: payload, depth: depth)
+		some(k) gives renderCase(tree, host: host, reader: reader, held: held, name: name, typeName: typeName, kind: kind, field: k, payload: payload, depth: depth)
 		none gives match chosen 'choice'
 			atOffset(word) gives rendered(tree, name: name, typeName: typeName, kind: kind, display: "<tag {word}>")
 			carrying(_) gives missing(tree, name: name, typeName: typeName, kind: kind, reason: layoutNotDescribedReason)
@@ -708,10 +842,10 @@ function renderChosenCase(mutates tree ValueTree, host M, reader mxdbg.MxdbgRead
 end 'renderChosenCase'
 
 // renderCase is a union's case at a field, with its payload as a child where it carries one.
-function renderCase(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeName String, kind String, field Count, payload Source, depth Count) uses M returns Count where M implements ProgramMemory
+function renderCase(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeName String, kind String, field Count, payload Source, depth Count) uses M returns Count where M implements ProgramMemory
 	var parts = Array.create(0) as Array with Part
 	if not isVoidCase(reader, field: field) then parts.push(casePart(reader, field: field, source: payload))
-	return renderHolder(tree, host: host, reader: reader, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: field), parts: parts, depth: depth)
+	return renderHolder(tree, host: host, reader: reader, held: held, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: field), parts: parts, depth: depth)
 end 'renderCase'
 
 // casePart is the payload of a union's case at a field, from where it is.
@@ -748,11 +882,11 @@ let offsetSignBit = 0x80000000 as Count
 
 // renderUnionWord is the case a union held as a word holds (UnionWord): a case with no payload where the word is the one its
 // field's offset gives, and else the case that carries a payload, which is the word itself.
-function renderUnionWord(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, raw Count, depth Count) uses M returns Count where M implements ProgramMemory
+function renderUnionWord(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeId Count, kind String, raw Count, depth Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	return match wordCase(reader, typeId: typeId, raw: raw) 'case'
 		bare(k) gives rendered(tree, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: k))
-		carried(k) gives renderHolder(tree, host: host, reader: reader, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: k), parts: [casePart(reader, field: k, source: Source.words(raw, second: 0))], depth: depth)
+		carried(k) gives renderHolder(tree, host: host, reader: reader, held: held, name: name, typeName: typeName, kind: kind, display: reader.nameOf(reader.fields, i: k), parts: [casePart(reader, field: k, source: Source.words(raw, second: 0))], depth: depth)
 		unnamed gives rendered(tree, name: name, typeName: typeName, kind: kind, display: "<tag {raw}>")
 	end 'case'
 end 'renderUnionWord'
@@ -760,9 +894,9 @@ end 'renderUnionWord'
 // renderUnionTagged is the case a union held as a tagged word holds (UnionTagged): the case at the key the word's low bits
 // are, its payload, where the case carries one, the box the rest of the word addresses. The word 0 is a place no case was put
 // in.
-function renderUnionTagged(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, raw Count, depth Count) uses M returns Count where M implements ProgramMemory
+function renderUnionTagged(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeId Count, kind String, raw Count, depth Count) uses M returns Count where M implements ProgramMemory
 	if raw == 0 then return rendered(tree, name: name, typeName: reader.nameOf(reader.types, i: typeId), kind: kind, display: nullDisplay)
-	return renderChosenCase(tree, host: host, reader: reader, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(keyOfWord(raw)), payload: payloadOfWord(raw), depth: depth)
+	return renderChosenCase(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, kind: kind, chosen: CaseChoice.atOffset(keyOfWord(raw)), payload: payloadOfWord(raw), depth: depth)
 end 'renderUnionTagged'
 
 // keyOfWord is the key a tagged word holds: its bits below the alignment of a box.
@@ -817,21 +951,23 @@ function caseWord(reader mxdbg.MxdbgReader, field Count) returns Count
 end 'caseWord'
 
 // renderArray is an array's length and its first elements as children.
-function renderArray(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, name String, typeId Count, kind String, box Count, depth Count) uses M returns Count where M implements ProgramMemory
+function renderArray(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeId Count, kind String, box Count, depth Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	if box == 0 then return rendered(tree, name: name, typeName: typeName, kind: kind, display: nullDisplay)
-	let read = arrayBuffer(host, reader: reader, box: box)
-	if not read.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: readFailedReason)
+	var buffer as ArrayBuffer
+	match consumes arrayBuffer(host, reader: reader, held: held, box: box) 'read'
+		buffer(found) then buffer = found
+		unread(reason) then return missing(tree, name: name, typeName: typeName, kind: kind, reason: reason)
+	end 'read'
 	let element = elementType(reader, typeId: typeId)
 	if not element.isSome() then return missing(tree, name: name, typeName: typeName, kind: kind, reason: layoutNotDescribedReason)
 	let e = element.unwrap()
-	let buffer = read.unwrap()
 	let stride = strideOf(reader, typeId: typeId)
 	var parts = Array.create(0) as Array with Part
 	for i in 0 upto buffer.shown() 'elements'
-		parts.push(Part.make(elementName(i), typeId: e, source: buffer.element(i, stride: stride)))
+		parts.push(Part.make(elementName(i), typeId: e, source: buffer.element(i, stride: stride, held: held)))
 	end 'elements'
-	return renderHolder(tree, host: host, reader: reader, name: name, typeName: typeName, kind: kind, display: "[{buffer.count}]", parts: parts, depth: depth)
+	return renderHolder(tree, host: host, reader: reader, held: held, name: name, typeName: typeName, kind: kind, display: "[{buffer.count}]", parts: parts, depth: depth)
 end 'renderArray'
 
 // strideOf is the bytes between an array's elements: its type's size, from the layout table.
@@ -854,18 +990,31 @@ type ArrayBuffer
 	end 'shown'
 
 	// element is where the element at an index is: the byte a packed buffer holds in place of a word, or its place in a buffer
-	// that keeps each element's words.
-	function element(index Count, stride Count) returns Source
-		let at = plus(data, by: try index * stride otherwise panic("debugger: an element past the address space"))
+	// that keeps each element's words. It is nowhere where the view holds a word at its offset of a buffer it cannot name.
+	function element(index Count, stride Count, held HeldElements) returns Source
+		let offset = try index * stride otherwise panic("debugger: an element past the address space")
+		if held.hides(offset) then return Source.unavailable(optimizedOutReason.clone())
+		let at = plus(data, by: offset)
 		return Source.byte(at) if stride == packedElementBytes else Source.memory(at)
 	end 'element'
 end 'ArrayBuffer'
 
-function arrayBuffer(host M, reader mxdbg.MxdbgReader, box Count) uses M returns Option with ArrayBuffer where M implements ProgramMemory
-	let length = recordedWord(host, reader: reader, address: plus(box, by: arrayLengthAt))
-	let data = recordedWord(host, reader: reader, address: plus(box, by: arrayDataAt))
-	if not length.isSome() or not data.isSome() then return Option.none
-	return Option.some(ArrayBuffer.make(length.unwrap(), data: data.unwrap()))
+// BufferRead is an array's buffer, or why its box cannot be read.
+union BufferRead
+	buffer(found ArrayBuffer)
+	unread(reason String)
+end 'BufferRead'
+
+function arrayBuffer(host M, reader mxdbg.MxdbgReader, held HeldElements, box Count) uses M returns BufferRead where M implements ProgramMemory
+	var length as Count
+	match recordedWord(host, reader: reader, held: held, address: plus(box, by: arrayLengthAt)) 'length'
+		known(w) then length = w
+		unread(reason) then return BufferRead.unread(reason.clone())
+	end 'length'
+	return match recordedWord(host, reader: reader, held: held, address: plus(box, by: arrayDataAt)) 'data'
+		known(data) gives BufferRead.buffer(ArrayBuffer.make(length, data: data))
+		unread(reason) gives BufferRead.unread(reason.clone())
+	end 'data'
 end 'arrayBuffer'
 
 // elementType is the type of an array's elements, none where the debug info does not describe it.
@@ -950,7 +1099,7 @@ function renderResolved(host M, reader mxdbg.MxdbgReader, scope LocalScope, read
 	end 'local' else 'steps'
 		let place = pathPlace(host, reader: reader, scope: scope, reading: reading, path: path)
 		if not place.isSome() then return Option.none
-		root = renderPlace(tree, host: host, reader: reader, name: spelled, typeId: path.leaf, place: place.unwrap())
+		root = renderPlace(tree, host: host, reader: reader, held: reading.held, name: spelled, typeId: path.leaf, place: place.unwrap())
 	end 'steps'
 	tree.roots.push(root)
 	return Option.some(tree)
@@ -1070,7 +1219,7 @@ function pathPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading R
 	var typeId = path.localType
 	for step in path.steps 'steps'
 		if not at.isSome() then return Option.none
-		let next = stepPlace(host, reader: reader, typeId: typeId, place: at.unwrap(), step: step)
+		let next = stepPlace(host, reader: reader, held: reading.held, typeId: typeId, place: at.unwrap(), step: step)
 		at = next
 		typeId = step.typeId
 	end 'steps'
@@ -1078,27 +1227,27 @@ function pathPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading R
 end 'pathPlace'
 
 // stepPlace is the place a step goes to from the place of a value of a type.
-function stepPlace(host M, reader mxdbg.MxdbgReader, typeId Count, place Place, step PathStep) uses M returns Option with Place where M implements ProgramMemory
+function stepPlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, step PathStep) uses M returns Option with Place where M implements ProgramMemory
 	return match step.kind 'kind'
-		field gives fieldPlace(host, reader: reader, typeId: typeId, place: place, field: step.index)
-		unionCase gives casePlace(host, reader: reader, typeId: typeId, place: place, field: step.index)
-		element gives elementPlace(host, reader: reader, typeId: typeId, place: place, index: step.index)
+		field gives fieldPlace(host, reader: reader, held: held, typeId: typeId, place: place, field: step.index)
+		unionCase gives casePlace(host, reader: reader, held: held, typeId: typeId, place: place, field: step.index)
+		element gives elementPlace(host, reader: reader, held: held, typeId: typeId, place: place, index: step.index)
 	end 'kind'
 end 'stepPlace'
 
-function fieldPlace(host M, reader mxdbg.MxdbgReader, typeId Count, place Place, field Count) uses M returns Option with Place where M implements ProgramMemory
-	let at = fieldsAt(host, reader: reader, typeId: typeId, place: place)
+function fieldPlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, field Count) uses M returns Option with Place where M implements ProgramMemory
+	let at = fieldsAt(host, reader: reader, held: held, typeId: typeId, place: place)
 	if not at.isSome() then return Option.none
 	return Option.some(Place.value(shifted(at.unwrap(), by: reader.word(reader.fields, i: field, field: mxdbg.MxdbgFieldOffset) as Count)))
 end 'fieldPlace'
 
 // fieldsAt is where the fields of a record, or the case word and payload of a union held in a box, are: its box, which a
 // boxed value's word points at, or the place of a record held in place; none for a null box or one that cannot be read.
-function fieldsAt(host M, reader mxdbg.MxdbgReader, typeId Count, place Place) uses M returns Option with Source where M implements ProgramMemory
+function fieldsAt(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place) uses M returns Option with Source where M implements ProgramMemory
 	let kind = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
 	return match place 'place'
 		box(source) gives Option.some(source.clone()) if kind == mxdbg.MxdbgTypeKindStruct or mxdbg.mxdbgTypeKindIsInPlace(kind) or kind == mxdbg.MxdbgTypeKindUnion else Option.none
-		value(source) gives (inPlaceAt(source) if mxdbg.mxdbgTypeKindIsInPlace(kind) else boxAt(host, reader: reader, source: source))
+		value(source) gives (inPlaceAt(source) if mxdbg.mxdbgTypeKindIsInPlace(kind) else boxAt(host, reader: reader, held: held, source: source))
 	end 'place'
 end 'fieldsAt'
 
@@ -1109,40 +1258,47 @@ function inPlaceAt(source Source) returns Option with Source
 		split gives Option.some(source.clone())
 		words or
 		byte or
-		nowhere gives Option.none
+		unavailable gives Option.none
 	end 'source'
 end 'inPlaceAt'
 
 // boxAt is the box a boxed value's word points at, none for a null word or one that cannot be read.
-function boxAt(host M, reader mxdbg.MxdbgReader, source Source) uses M returns Option with Source where M implements ProgramMemory
-	let box = boxWord(host, reader: reader, source: source)
+function boxAt(host M, reader mxdbg.MxdbgReader, held HeldElements, source Source) uses M returns Option with Source where M implements ProgramMemory
+	let box = boxWord(host, reader: reader, held: held, source: source)
 	if not box.isSome() then return Option.none
 	return Option.some(Source.memory(box.unwrap()))
 end 'boxAt'
 
-function boxWord(host M, reader mxdbg.MxdbgReader, source Source) uses M returns Option with Count where M implements ProgramMemory
-	let raw = firstWord(host, reader: reader, source: source)
-	if not raw.isSome() then return Option.none
-	let box = raw.unwrap()
-	if box == 0 then return Option.none
-	return Option.some(box)
+function boxWord(host M, reader mxdbg.MxdbgReader, held HeldElements, source Source) uses M returns Option with Count where M implements ProgramMemory
+	return match consumes knownFirstWord(host, reader: reader, held: held, source: source) 'word'
+		some(box) gives Option.some(box) if box != 0 else Option.none
+		none gives Option.none
+	end 'word'
 end 'boxWord'
 
+// knownFirstWord is the word a value is, none where it cannot be read: a step of a path cannot be taken past it.
+function knownFirstWord(host M, reader mxdbg.MxdbgReader, held HeldElements, source Source) uses M returns Option with Count where M implements ProgramMemory
+	return match firstWord(host, reader: reader, held: held, source: source) 'read'
+		known(w) gives Option.some(w)
+		unread(_) gives Option.none
+	end 'read'
+end 'knownFirstWord'
+
 // casePlace is the place of the payload of the union's case at a field, none where the union holds another case.
-function casePlace(host M, reader mxdbg.MxdbgReader, typeId Count, place Place, field Count) uses M returns Option with Place where M implements ProgramMemory
+function casePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, field Count) uses M returns Option with Place where M implements ProgramMemory
 	let kind = reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)
-	if kind == mxdbg.MxdbgTypeKindUnion then return boxedCasePlace(host, reader: reader, typeId: typeId, place: place, field: field)
+	if kind == mxdbg.MxdbgTypeKindUnion then return boxedCasePlace(host, reader: reader, held: held, typeId: typeId, place: place, field: field)
 	return match place 'place'
-		value(source) gives heldCasePlace(host, reader: reader, typeId: typeId, kind: kind, source: source, field: field)
+		value(source) gives heldCasePlace(host, reader: reader, held: held, typeId: typeId, kind: kind, source: source, field: field)
 		box(_) gives Option.none
 	end 'place'
 end 'casePlace'
 
-function boxedCasePlace(host M, reader mxdbg.MxdbgReader, typeId Count, place Place, field Count) uses M returns Option with Place where M implements ProgramMemory
-	let found = fieldsAt(host, reader: reader, typeId: typeId, place: place)
+function boxedCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, field Count) uses M returns Option with Place where M implements ProgramMemory
+	let found = fieldsAt(host, reader: reader, held: held, typeId: typeId, place: place)
 	if not found.isSome() then return Option.none
 	let box = found.unwrap()
-	let word = firstWord(host, reader: reader, source: box)
+	let word = knownFirstWord(host, reader: reader, held: held, source: box)
 	if not word.isSome() then return Option.none
 	if not isChosenCase(reader, typeId: typeId, chosen: CaseChoice.atOffset(word.unwrap()), field: field) then return Option.none
 	return Option.some(Place.value(shifted(box, by: unionPayloadAt)))
@@ -1150,32 +1306,36 @@ end 'boxedCasePlace'
 
 // heldCasePlace is the payload of a union held as its payload's String words, as a tagged word or as a word, at the place
 // source, which the words or the word are.
-function heldCasePlace(host M, reader mxdbg.MxdbgReader, typeId Count, kind mxdbg.MxdbgIndex, source Source, field Count) uses M returns Option with Place where M implements ProgramMemory
-	if kind == mxdbg.MxdbgTypeKindUnionString then return stringCasePlace(host, reader: reader, typeId: typeId, source: source, field: field)
-	if kind == mxdbg.MxdbgTypeKindUnionTagged then return taggedCasePlace(host, reader: reader, typeId: typeId, source: source, field: field)
+function heldCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, kind mxdbg.MxdbgIndex, source Source, field Count) uses M returns Option with Place where M implements ProgramMemory
+	if kind == mxdbg.MxdbgTypeKindUnionString then return stringCasePlace(host, reader: reader, held: held, typeId: typeId, source: source, field: field)
+	if kind == mxdbg.MxdbgTypeKindUnionTagged then return taggedCasePlace(host, reader: reader, held: held, typeId: typeId, source: source, field: field)
 	if kind != mxdbg.MxdbgTypeKindUnionWord then panic("debugger: a step into a case of a type that is no union")
-	let read = firstWord(host, reader: reader, source: source)
+	let read = knownFirstWord(host, reader: reader, held: held, source: source)
 	if not read.isSome() then return Option.none
 	let raw = read.unwrap()
 	if not isCarriedCase(wordCase(reader, typeId: typeId, raw: raw), field: field) then return Option.none
 	return Option.some(Place.value(Source.words(raw, second: 0)))
 end 'heldCasePlace'
 
-function taggedCasePlace(host M, reader mxdbg.MxdbgReader, typeId Count, source Source, field Count) uses M returns Option with Place where M implements ProgramMemory
-	let read = firstWord(host, reader: reader, source: source)
+function taggedCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, source Source, field Count) uses M returns Option with Place where M implements ProgramMemory
+	let read = knownFirstWord(host, reader: reader, held: held, source: source)
 	if not read.isSome() then return Option.none
 	let raw = read.unwrap()
 	if raw == 0 or not isChosenCase(reader, typeId: typeId, chosen: CaseChoice.atOffset(keyOfWord(raw)), field: field) then return Option.none
 	return Option.some(Place.value(payloadOfWord(raw)))
 end 'taggedCasePlace'
 
-function stringCasePlace(host M, reader mxdbg.MxdbgReader, typeId Count, source Source, field Count) uses M returns Option with Place where M implements ProgramMemory
-	let words = stringWords(host, reader: reader, source: source)
-	if not words.isSome() then return Option.none
-	let held = words.unwrap()
-	if not isChosenCase(reader, typeId: typeId, chosen: stringCaseChoice(held), field: field) then return Option.none
-	return Option.some(Place.value(Source.words(held.bytesAt, second: held.lengthWord)))
+function stringCasePlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, source Source, field Count) uses M returns Option with Place where M implements ProgramMemory
+	return match consumes stringWords(host, reader: reader, held: held, source: source) 'read'
+		words(words) gives casePlaceOfWords(reader, typeId: typeId, words: words, field: field)
+		unread(_) gives Option.none
+	end 'read'
 end 'stringCasePlace'
+
+function casePlaceOfWords(reader mxdbg.MxdbgReader, typeId Count, words StringWords, field Count) returns Option with Place
+	if not isChosenCase(reader, typeId: typeId, chosen: stringCaseChoice(words), field: field) then return Option.none
+	return Option.some(Place.value(Source.words(words.bytesAt, second: words.lengthWord)))
+end 'casePlaceOfWords'
 
 function isCarriedCase(held WordCase, field Count) returns bool
 	return match held 'case'
@@ -1185,22 +1345,24 @@ function isCarriedCase(held WordCase, field Count) returns bool
 	end 'case'
 end 'isCarriedCase'
 
-function elementPlace(host M, reader mxdbg.MxdbgReader, typeId Count, place Place, index Count) uses M returns Option with Place where M implements ProgramMemory
+function elementPlace(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, place Place, index Count) uses M returns Option with Place where M implements ProgramMemory
 	return match place 'place'
-		value(source) gives elementAt(host, reader: reader, typeId: typeId, source: source, index: index)
+		value(source) gives elementAt(host, reader: reader, held: held, typeId: typeId, source: source, index: index)
 		box(_) gives Option.none
 	end 'place'
 end 'elementPlace'
 
 // elementAt is the place of an array's element by its index, none past the elements the array's value shows.
-function elementAt(host M, reader mxdbg.MxdbgReader, typeId Count, source Source, index Count) uses M returns Option with Place where M implements ProgramMemory
-	let box = boxWord(host, reader: reader, source: source)
+function elementAt(host M, reader mxdbg.MxdbgReader, held HeldElements, typeId Count, source Source, index Count) uses M returns Option with Place where M implements ProgramMemory
+	let box = boxWord(host, reader: reader, held: held, source: source)
 	if not box.isSome() then return Option.none
-	let read = arrayBuffer(host, reader: reader, box: box.unwrap())
-	if not read.isSome() then return Option.none
-	let buffer = read.unwrap()
+	var buffer as ArrayBuffer
+	match consumes arrayBuffer(host, reader: reader, held: held, box: box.unwrap()) 'read'
+		buffer(found) then buffer = found
+		unread(_) then return Option.none
+	end 'read'
 	if index >= buffer.shown() then return Option.none
-	return Option.some(Place.value(buffer.element(index, stride: strideOf(reader, typeId: typeId))))
+	return Option.some(Place.value(buffer.element(index, stride: strideOf(reader, typeId: typeId), held: held)))
 end 'elementAt'
 
 let dotByte = 46 as Byte

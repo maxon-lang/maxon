@@ -10,7 +10,10 @@
 // holdings program is built for every target too, its dump held to holdingsExpected, and on a served host a batch session reads
 // back the values that every holder keeps in every way the layout table has. The constants program's dump, on every target, must
 // hold its constant locals, their constant words and the globals (constantsExpected), and on a served host a batch session
-// reads back the constants that are known addresses, and on each pass of a loop its own values (constantsSteps). The programs are the corpus's
+// reads back the constants that are known addresses, and on each pass of a loop its own values (constantsSteps). The elements program's dump must
+// hold, on every target, the records of the array elements that its loops keep in registers (elementsExpected), and on a
+// served host a batch session reads those elements on each pass of each loop, in the frame that owns the array and in a
+// caller's, and after the loop (elementsSteps). The programs are the corpus's
 // tests/check/debug-info-*.maxon, which the step builds under the names its expectations give them. On a served host the
 // batch sessions of a program that writes to both streams and reads its input are held to their output events, a detached
 // one fed its commands while it runs to writing nothing between a ready line and its next command, and those of
@@ -22,14 +25,15 @@ let overflowLine = "overflow.maxon:3:2  (in export::down)"
 // function, the run to it, its locals, a step over a line, a field, the backtrace and a word that is no command.
 let conversationInput = "break named\nrun\nlocals\nnext\nprint pair.left\nbt\nbogus\n"
 
-let debugPrograms = ["overflow", "locals", "holdings", "params", "constants", "split"]
+let debugPrograms = ["overflow", "locals", "holdings", "params", "constants", "split", "elements"]
 
 let debugProgramPrefix = "debug-info-"
 
 // Expect is what a dump or a session's output must hold.
 union Expect
-	// contains is text anywhere in the output.
+	// contains is text anywhere in the output, lacks text that is nowhere in it.
 	contains(text String)
+	lacks(text String)
 	// lineStarts and lineEnds are a line that starts or ends with the text.
 	lineStarts(prefix String)
 	lineEnds(suffix String)
@@ -66,6 +70,7 @@ union Expect
 		let all = text.lines()
 		return match self 'expect'
 			contains(t) gives text.contains(t)
+			lacks(t) gives not text.contains(t)
 			lineStarts or
 			lineEnds or
 			line or
@@ -91,6 +96,7 @@ union Expect
 			lineEnds(suffix) gives text.endsWith(suffix)
 			line(parts, ends) gives partsMatch(text, parts: parts, ends: ends)
 			lineThen(parts, choices) gives anyChoiceMatches(text, parts: parts, choices: choices)
+			lacks or
 			block or
 			endsBefore or
 			heldAt or
@@ -108,6 +114,7 @@ union Expect
 	function text() returns String
 		return match self 'expect'
 			contains(t) gives "text {t}"
+			lacks(t) gives "no text {t}"
 			lineStarts(prefix) gives "a line that starts {prefix}"
 			lineEnds(suffix) gives "a line that ends {suffix}"
 			line(parts, ends) gives "a line {parts.joined(separator: " … ")}{" (end)" if ends else ""}"
@@ -1003,6 +1010,116 @@ function splitSteps(source String) returns SessionSteps
 	return all
 end 'splitSteps'
 
+let elementsFile = "elements.maxon"
+
+// elementRecord is a line of the dump's held elements of the function owner: an element offset bytes into its buffer, whose
+// address is in base and whose value in the element.
+function elementRecord(offset String, base String, element String, owner String) returns Expect
+	return wholeLine(["    [0x", ")  {base}", " +{offset} = {element}", "  in export::{owner}"])
+end 'elementRecord'
+
+// elementsExpected is what the dump of the elements program built for t must hold. An x64 target's registers do not hold
+// every value of crowded's loop, so the address of its buffer is spilled to a slot of its frame.
+function elementsExpected(t String) returns Expects
+	var all = Expects.create(0)
+	all.push(elementRecord("0x0010", base: "", element: "", owner: "spun"))
+	all.push(elementRecord("0x0008", base: "", element: "", owner: "deepened"))
+	all.push(elementRecord("0x0008", base: "", element: "constant 7", owner: "stamped"))
+	all.push(elementRecord("0x0008", base: "", element: "", owner: "boxing"))
+	all.push(elementRecord("0x0000", base: "[" if t.startsWith("x64-") else "", element: "", owner: "crowded"))
+	return all
+end 'elementsExpected'
+
+// pushElementReads pushes the reads of the leading elements of the array named name.
+function pushElementReads(mutates all SessionSteps, name String, displays StringArray)
+	for (i, display) in displays.enumerated() 'elements'
+		all.push(countOf("{name}.[{i}]", display: display.clone()))
+	end 'elements'
+end 'pushElementReads'
+
+// pushElementPass pushes the run to the next pass of the loop of owner, which stops at line, and the reads there of the
+// elements it keeps in registers.
+function pushElementPass(mutates all SessionSteps, owner String, line Count, displays StringArray)
+	all.push(stopAt("continue", reason: "breakpoint", owner: owner, line: line, file: elementsFile))
+	pushElementReads(all, name: "crew", displays: displays)
+end 'pushElementPass'
+
+// Passes are what an array's leading elements read on each pass of a loop, in the order of the passes.
+typealias Passes = Array with StringArray
+
+// pushCallerPasses pushes, for each pass, the run to it, which stops at loopLine in loopOwner, and the reads in the frame
+// of its caller, which calls at callLine, of the leading elements of its array named name.
+function pushCallerPasses(mutates all SessionSteps, loopOwner String, loopLine Count, frame Count, caller String, callLine Count, name String, passes Passes)
+	for displays in passes 'passes'
+		all.push(stopAt("continue", reason: "breakpoint", owner: loopOwner, line: loopLine, file: elementsFile))
+		all.push(frameSelected(frame, owner: caller, file: elementsFile, line: callLine))
+		pushElementReads(all, name: name, displays: displays)
+	end 'passes'
+end 'pushCallerPasses'
+
+// elementsSteps drive the elements program: the elements that the loops keep in registers, on each of their passes, as the
+// frame that holds the loop or a caller of it reads them, a caller three frames up among them, and past a loop, where memory
+// holds them again. A loop keeps no address of an array lent to it unless it reads it again, so a caller reads those.
+function elementsSteps(source String) returns SessionSteps
+	let spunLine = lineOf(source, marker: "turn = turn + 1")
+	let spunAfter = lineOf(source, marker: "print(\"spun ")
+	let deepLine = lineOf(source, marker: "deep = deep + 1")
+	let stampLine = lineOf(source, marker: "stamp = stamp + 1")
+	let boxedLine = lineOf(source, marker: "boxed = boxed + 1")
+	let boxingCall = lineOf(source, marker: "boxing(crew")
+	let crowdLine = lineOf(source, marker: "crowd = crowd + 1")
+	var all = SessionSteps.create(0)
+	all.push(breakAt(spunLine, owner: "spun", file: elementsFile))
+	all.push(breakAt(spunAfter, owner: "spun", file: elementsFile))
+	all.push(breakAt(deepLine, owner: "deepened", file: elementsFile))
+	all.push(breakAt(stampLine, owner: "stamped", file: elementsFile))
+	all.push(breakAt(boxedLine, owner: "boxing", file: elementsFile))
+	all.push(breakAt(crowdLine, owner: "crowded", file: elementsFile))
+	all.push(stopAt("run", reason: "breakpoint", owner: "spun", line: spunLine, file: elementsFile))
+	pushElementReads(all, name: "crew", displays: ["17", "19", "16", "4"])
+	pushElementPass(all, owner: "spun", line: spunLine, displays: ["1", "18", "2", "4"])
+	pushElementPass(all, owner: "spun", line: spunLine, displays: ["17", "3", "1", "4"])
+	pushElementPass(all, owner: "spun", line: spunAfter, displays: ["17", "3", "1", "4"])
+	pushCallerPasses(all, loopOwner: "deepened", loopLine: deepLine, frame: 3, caller: "main", callLine: lineOf(source, marker: "deepened(depths, depth: 2"), name: "depths", passes: [["17", "19"], ["1", "18"], ["17", "3"]])
+	// An element that the loop stores a constant to.
+	pushCallerPasses(all, loopOwner: "stamped", loopLine: stampLine, frame: 1, caller: "main", callLine: lineOf(source, marker: "stamped(stamps"), name: "stamps", passes: [["6", "7", "3"], ["1", "7", "3"], ["6", "7", "3"]])
+	// An array made a frame area of the caller, through the callee's parameter and through the caller's variable.
+	let boxedPasses = [("37", "35"), ("5", "38"), ("37", "3")]
+	for (first, second) in boxedPasses 'boxed'
+		all.push(stopAt("continue", reason: "breakpoint", owner: "boxing", line: boxedLine, file: elementsFile))
+		pushElementReads(all, name: "words", displays: [first.clone(), second.clone()])
+		all.push(frameSelected(1, owner: "framed", file: elementsFile, line: boxingCall))
+		pushElementReads(all, name: "crew", displays: [first.clone(), second.clone()])
+	end 'boxed'
+	// A buffer whose address is spilled.
+	pushCallerPasses(all, loopOwner: "crowded", loopLine: crowdLine, frame: 1, caller: "main", callLine: lineOf(source, marker: "crowded(crowds"), name: "crowds", passes: [["2", "0"], ["0", "0"], ["4", "4"]])
+	all.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	return all
+end 'elementsSteps'
+
+// nestedProgram and nestedModule are a program whose module's loop, which holds elements, is copied and unrolled into a
+// loop of main, which then holds the same elements: one record of each then names a word, where main's loop would have it
+// held nowhere.
+let nestedProgram = "typealias Small = int(0 to 100)\n\nfunction rounds(a lib.Counts) returns Small\n\treturn 2 if a.count() > 0 else 0\nend 'rounds'\n\nfunction main() returns ExitCode\n\tvar a = [1, 2, 3, 4] as lib.Counts\n\tlet n = rounds(a)\n\tif a.count() > 2 'n'\n\t\tvar j = 0 as Small\n\t\twhile j < n 'outer'\n\t\t\tlib.work(a, rounds: 2)\n\t\t\tj = j + 1\n\t\tend 'outer'\n\tend 'n'\n\tif a.count() > 2 'p'\n\t\tprint(\"\{a.get(0)\} \{a.get(1)\} \{a.get(2)\}\\n\")\n\tend 'p'\n\treturn 0\nend 'main'\n"
+
+let nestedModule = "export typealias Counts = Array with Count\n\nexport function work(mutates a Counts, rounds Count)\n\tif a.count() > 2 'sized'\n\t\tvar i = 0 as Count\n\t\twhile i < rounds 'spin'\n\t\t\ta.set(0, value: a.get(0) xor 16)\n\t\t\ta.set(1, value: a.get(1) xor a.get(0))\n\t\t\ti = i + 1\n\t\tend 'spin'\n\tend 'sized'\nend 'work'\n"
+
+// nestedHeld holds the dump of the nested program, built for t with and without debug info, to records that each say where
+// an element is.
+function nestedHeld(suite Suite, root String, t String) throws sys.Failure
+	let project = FilePath.joinedSpelling(root, name: "nested")
+	let module = FilePath.joinedSpelling(project, name: "lib")
+	try sys.makeDirectories(module)
+	try sys.writeText(FilePath.joinedSpelling(project, name: "main.maxon"), text: nestedProgram)
+	try sys.writeText(FilePath.joinedSpelling(module, name: "spin.maxon"), text: nestedModule)
+	let name = "nested-{t}"
+	var flags = StringArray.create(0)
+	flags.push("--target={t}")
+	try sameExecutable(suite, root: root, source: project, flags: flags, name: name)
+	let expected = [wholeLine(["    [0x", ")  ", " +0x0008 = ", "  in export::main"]), Expect.lacks(" = optimized-out")]
+	try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "{name}.exe"), expected: expected, what: "the held elements of the nested program built for {t}")
+end 'nestedHeld'
+
 let hexDigits = "0123456789abcdef"
 
 // hexText is the number as 0x and its lowercase hexadecimal digits.
@@ -1062,12 +1179,15 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "holdings-{t}.exe"), expected: holdingsExpected(), what: "the holdings of the program built for {t}")
 			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "constants-{t}.exe"), expected: constantsExpected(), what: "the constants of the program built for {t}")
 			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "split-{t}.exe"), expected: splitExpected(), what: "the split aggregates of the program built for {t}")
+			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "elements-{t}.exe"), expected: elementsExpected(t), what: "the held elements of the program built for {t}")
+			try nestedHeld(suite, root: root, t: t)
 		end 'targets'
 		if debugServedTargets.contains(suite.host.target) 'session'
 			try debuggerSession(suite, session: hostBuilt(suite, root: root, stem: "locals"), lines: localsLines)
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "holdings"), steps: holdingsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "holdings.maxon"))))
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "constants"), steps: constantsSteps(try sys.readText(FilePath.joinedSpelling(root, name: constantsFile))))
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "split"), steps: splitSteps(try sys.readText(FilePath.joinedSpelling(root, name: "split.maxon"))))
+			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "elements"), steps: elementsSteps(try sys.readText(FilePath.joinedSpelling(root, name: elementsFile))))
 			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "params"), steps: paramsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "params.maxon"))))
 			try outputSessions(suite, root: root)
 			try launchSessions(suite, root: root)
@@ -2854,7 +2974,7 @@ end 'dumpedPart'
 // requireDumpHolds fails where the dump of the functions, types, constant words and globals of exe does not hold what is expected,
 // or cannot be made.
 function requireDumpHolds(suite Suite, exe String, expected Expects, what String) throws sys.Failure
-	let dump = try dumpedPart(suite, exe: exe, parts: ["functions", "types", "consts", "globals"])
+	let dump = try dumpedPart(suite, exe: exe, parts: ["functions", "types", "consts", "globals", "held"])
 	for e in expected 'expected'
 		if not e.holds(dump) then throw Difference.make(what, expected: e.text(), actual: noLineHoldsIt).failure(dump)
 	end 'expected'

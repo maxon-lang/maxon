@@ -1,6 +1,6 @@
 // The lines of a linked executable's code, which a build that writes debug info describes in its sidecar (docs/COMPILER.md, "Debug
 // info"): the functions the link kept, with where each starts and ends in the code and its frame, the rows of their units' line
-// tables (CodeUnit.lineOffsets) and their locals (CodeUnit.debugLocals) at their places in it, with the inline sites the rows
+// tables (CodeUnit.lineOffsets), their locals (CodeUnit.debugLocals) and held elements (CodeUnit.debugHeld) at their places in it, with the inline sites the rows
 // name and the types the locals have, merged from their units'. Like the map of the code's symbols it observes the layout and
 // changes nothing of it, so the executable is the same with it or without.
 
@@ -27,10 +27,12 @@ type CodeLines
 	var siteCalls as ir.SpanList
 	// frames are each function's frame, all 0 for one that no frame describes (code that no IR made); locals are the locals
 	// of the functions at their places in the code, a function's after those of the ones before it, and localFunctions the
-	// function of each, whose ty is its type's place among types, those of the units' locals merged.
+	// function of each, whose ty is its type's place among types, those of the units' locals merged; held are their held
+	// elements at their places, in the order of the code.
 	var frames as DebugFrameList
 	var locals as DebugLocalList
 	var localFunctions as project.CountList
+	var held as DebugHeldList
 	var types as DebugTypeMerge
 	// constData are the pieces of the units' debugData that the locals kept name, one after another, which the value of a
 	// local that is inData is then an offset of. Each starts on a word boundary, as in its unit, so a tagged word's key
@@ -43,7 +45,7 @@ type CodeLines
 	var globalBytes as project.CountList
 
 	static function new(base Count, textRva Count, codeSize Count, consumes buildId ByteArray) returns CodeLines
-		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), rowContinues: Array.create(0), origins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0), types: DebugTypeMerge.new(), constData: ByteArray.create(0), globalNames: ast.StringList.create(0), globalOffsets: project.CountList.create(0), globalBytes: project.CountList.create(0)}
+		return CodeLines{base: base, textRva: textRva, codeSize: codeSize, buildId: buildId, functions: ast.StringList.create(0), starts: project.CountList.create(0), ends: project.CountList.create(0), rowOffsets: project.CountList.create(0), rowSpans: ir.SpanList.create(0), rowContinues: Array.create(0), origins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), frames: DebugFrameList.create(0), locals: DebugLocalList.create(0), localFunctions: project.CountList.create(0), held: DebugHeldList.create(0), types: DebugTypeMerge.new(), constData: ByteArray.create(0), globalNames: ast.StringList.create(0), globalOffsets: project.CountList.create(0), globalBytes: project.CountList.create(0)}
 	end 'new'
 
 	static function none() returns CodeLines
@@ -129,6 +131,7 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 	var symbol = 0 as Count
 	var frame = 0 as Count
 	var local = 0 as Count
+	var held = 0 as Count
 	if u.debugTypeRoots.count() > 0 then panic("backend: a unit whose locals' types closeUnitTypes did not describe")
 	var merged = project.CountList.filled(u.debugTypes.count(), value: unmerged)
 	var rebased = table.IntMap.new() as table.IntMap with Count
@@ -184,12 +187,22 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 				placed.stop = placedIn(at, offset: placed.stop, begin: begin)
 				placed.ty = lines.types.placeOf(u.debugTypes, at: placed.ty, merged: merged)
 				placed.body = body.unwrap()
-				if placed.inData then placed.value = keptPiece(lines, rebased: rebased, u: u, local: placed)
+				if placed.inData then placed.value = keptPiece(lines, rebased: rebased, u: u, value: placed.value)
 				lines.locals.push(placed)
 				lines.localFunctions.push(table.predecessor(lines.functions.count()))
 			end 'kept'
 			local = local + 1
 		end 'locals'
+		while held < u.debugHeld.count() and u.debugHeld.get(held).start < finish 'held'
+			if named and u.debugHeld.get(held).start >= begin 'kept'
+				var placed = u.debugHeld.get(held).clone()
+				placed.start = placedIn(at, offset: placed.start, begin: begin)
+				placed.stop = placedIn(at, offset: placed.stop, begin: begin)
+				if placed.element.inData then placed.element.value = keptPiece(lines, rebased: rebased, u: u, value: placed.element.value)
+				lines.held.push(placed)
+			end 'kept'
+			held = held + 1
+		end 'held'
 	end 'sections'
 	pointConstants(lines, rebased: rebased, u: u)
 	for r in 0 upto u.lineOffsets.count() 'rows'
@@ -203,10 +216,10 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 	end 'rows'
 end 'describeUnit'
 
-// keptPiece is where the description holds what local names in u's debugData. The piece that holds it is copied there the
-// first time a local of u names it, to where rebased then says for the rest.
-function keptPiece(mutates lines CodeLines, mutates rebased table.IntMap with Count, u CodeUnit, local DebugLocal) returns mxdbg.MxdbgRecordFigure
-	let offset = try local.value as Count otherwise panic("backend: a local's constant data before the unit's first")
+// keptPiece is where the description holds what a record names by value in u's debugData. The piece that holds it is
+// copied there the first time a record of u names it, to where rebased then says for the rest.
+function keptPiece(mutates lines CodeLines, mutates rebased table.IntMap with Count, u CodeUnit, value mxdbg.MxdbgRecordFigure) returns mxdbg.MxdbgRecordFigure
+	let offset = try value as Count otherwise panic("backend: a local's constant data before the unit's first")
 	let (piece, start, stop) = u.debugData.pieceHolding(offset)
 	var at = lines.constData.count()
 	var slot as Count

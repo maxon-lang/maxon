@@ -3519,6 +3519,14 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   there, a word passed on the stack among them, which a record that it is optimized out from the function's entry names as
   a parameter; on arm64 it checks that no branch of the params program's loop goes to that address, and on x64-windows that a
   breakpoint on the loop's function stops once. The code after a jump table opens a row of its own (`CodeUnit.noteTableEnd`).
+- **Array elements held by a loop** (`opt/elements.maxon`) are not in memory while the loop runs: it reads each from the
+  array's buffer as it is entered and stores the ones it writes back on every way out. Under debug info the pass says so in
+  the function's debug list (`ir.DebugKind.debugHeld`): the address of the buffer, and each word the loop writes, from the
+  slot it is kept in, up to the write back past which memory holds it again. The harvest places them by the rules that place
+  a local (`backend/heldwords.maxon`), so a record says where the address and the word are over each stretch of code, or
+  `optimized-out` where neither a register nor a slot holds it. An element the loop only reads stays as memory holds it, so
+  no record names it, and where a copy of a callee whose loop held an element stands in a loop that holds it too, the
+  callee's record is the one over its code. The pass adds no record to code without debug info.
 - **Types** (`maxon-bin/backend/debugtypes.maxon`, maxon's `MxdbgTypeTable`) are every type a local has, closed over their
   fields, cases and elements, numbered in the order of their names. Each unit closes the types of its locals at its emit, while
   its module's tables hold every type its code names (`closeUnitTypes`), into plain records under their link names
@@ -3546,7 +3554,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   words of a record held in place, one byte for a packed byte or small enum). A local is `indirect` when `ir.holding` says a
   variable of its type holds an address, and `byRef` (minimaxon's flag) when it is a parameter taken by `mutates` or `sets`,
   whose location holds the address of the caller's place that holds the value, or of the box that the place is a piece offset past.
-- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`), format version 16: a 160-byte header (the target, the
+- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`), format version 16: a 168-byte header (the target, the
   build id, the root as an absolute path whatever its spelling on the command line, the image base, the compiler), the files (each named by `mxdbg.MxdbgSourcePlaces.recordedName` and read back by its
   `sourcePath`, one pair over `mxdbg.rootDirectory`: a file of a tier of the library by the tier's directory and its path below it,
   `runtime/<file>`, `stdlib/<path>` or `scriptlib/<path>` as maxon names them, read from that tier of the compiler that reads the
@@ -3561,7 +3569,11 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   displacement from the frame pointer, `indirect` for the address of a box, a constant by its value or, with the flag
   `constantWords` (8, minimaxon's), by the offset of its two constant words, a constant address by its offset in the constant
   data, a tagged word's key added, and `MxdbgWholeLocal` for a whole local or the 8-byte-aligned byte offset of one 64-bit word of a split aggregate—including a
-  split String field's two words at `off` and `off + 8`, with none of `indirect`, `secondWord` or `byRef` set; with `byRef`, how far the place is past the address in the register or the slot), the inline
+  split String field's two words at `off` and `off + 8`, with none of `indirect`, `secondWord` or `byRef` set; with `byRef`, how far the place is past the address in the register or the slot), the held
+  elements (32-byte records in the order of the code, none across a function's end: the code each covers, the register or the
+  slot that holds the address of the array's buffer, or that it is optimized out, the byte offset of one 8-byte word of an
+  element in that buffer, and the register, slot or constant that holds the word, as a local's record says it, or that it is
+  optimized out), the inline
   sites and the disjoint code ranges under each, the constant words (4 bytes each and little-endian: the constant data, which
   holds each word past its record's figure and what each constant address names, laid out as the executable's data would
   hold it, with each address in it a constant address), the coverage points of a `--coverage` build (one 36-byte record each, in the order
@@ -3583,7 +3595,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
 - **`debug --dump-info`** prints the sections as maxon's does: each function with its frame, `  as <display name>` where that is not its link name, and its locals (a register by
   its name, a slot as `[rbp-0x18]` or `[x29+0x20]`, an indirect value marked `*`, a String's second word as such, a
   constant as `constant 7`, and with the constant words that hold it, `words [first, end) = ...`, one past its figure, a
-  constant address as `constant-address +0x<offset>`, and a split piece marked `+<hex>` before any inline-site mark by `localLine`), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the constant words
+  constant address as `constant-address +0x<offset>`, and a split piece marked `+<hex>` before any inline-site mark by `localLine`), the held elements (`held`, each
+  `[start, end)  <address of the buffer> +0x<offset> = <word>  in <function>`), the types with their fields, the line table (`lines`, with each row's code offset; `statements`, the same rows without it), the constant words
   (`consts`, each `[i] word=<n>`) and the globals (`globals`, each `[i] <name>  imageOffset=0x<hex>  slotBytes=<n>`). A spec test with `<!-- DebugInfo -->` is built with debug info and its sidecar walked as
   maxon's runner walks it: it loads, names some type, and gives the functions windows of locals with no gap or overlap.
 - **`debug --symbolize`** takes code offsets, the `image=0x<offset>` of a sampler that counts from the image's start (macOS's
@@ -3803,7 +3816,10 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     deep (`mostDepth`, as Delve's `MaxVariableRecurse` bounds a load): a value 8 values below the one asked for that has
     parts (a record with fields, a union's case with a payload, an array with elements) is `unavailable` (`too-deep`) and
     its parts are not read, so a chain of any length gives a bounded tree, and `print` of the path to it shows it from
-    depth 0. When a local has
+    depth 0. An array's element that a held record of the stopped code covers is read from where the record says, never from
+    the buffer's memory, which the loop has not written yet: a record that says optimized out makes the element
+    `optimized-out`, and where the record cannot tell the buffer's address, so is every element at that offset of any array,
+    since none can be told from the one the loop holds. When a local has
     live piece records instead of a whole-local record, the debugger assembles a `SplitBox` (`Source.split`) from the live
     word pieces and reconstructs split records, nested in-place structs, two-word Strings, boxed unions, dotted paths and
     breakpoint conditions, reporting per-field unavailability (`optimized-out` for a dead or missing piece, `in-register` for
@@ -3834,7 +3850,10 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   passed for it, have no value before the store; and no parameter by reference of that program on any target, or of `maxon-bin`, is at a constant address. The values are asserted, so a change of how a
   holder keeps a value that the debug info does not follow fails the step. There it also reads back, in the constants program
   (`tests/check/debug-info-constants.maxon`), the constants that are known addresses and, on each pass of a loop, its own
-  values. The sidecar of a target the host does not run is held by the dump alone. The
+  values. The elements program (`tests/check/debug-info-elements.maxon`) and a two-module program written by the step hold
+  the held elements: the dump on each target holds their records, and on a served host a batch session reads, on each pass of
+  each loop and past it, the elements that the loops keep in registers, in the frame that holds the loop and in a caller's.
+  The sidecar of a target the host does not run is held by the dump alone. The
   sidecar is the only debug info any target writes (no PDB or CodeView, no DWARF); a closure's capture is not described. The parameters and locals of a function copied into its
   caller are described at each copy, each naming the inline site whose body declares it (`ir.carryLocals`), so a stop
   in a copy reads the callee's and the frame of the function it was copied into reads that one's. A record whose box `BoxSlots`

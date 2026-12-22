@@ -370,6 +370,27 @@ function walkGreen(engine DebugEngine with H, id Count) uses H returns DebugRepl
 	end 'lookup'
 end 'walkGreen'
 
+// frameReading is what the values of a physical frame of a walk are read with: the walk's registers at its top frame where
+// an OS thread holds them, and else its frame pointer alone.
+function frameReading(frame PhysicalFrame, physical Count, registers Option with RegisterFile) returns Reading
+	if physical == 0 and frame.top and registers.isSome() then return readingOf(registers.clone())
+	return Reading.framed(frame.fp)
+end 'frameReading'
+
+// heldAtStop is what a thread holds out of memory, by its walk: the held elements over the place of each frame the thread
+// was interrupted in, rather than left by a call, each read as that frame's values are. A loop that keeps elements out of
+// memory makes no call, so only such a frame stands in one, and its words hold for every frame's values.
+function heldAtStop(engine DebugEngine with H, walk FocusWalk) uses H returns HeldElements where H implements DebugHost
+	var held = HeldElements.none()
+	for i in 0 upto walk.physical.count() 'frames'
+		let frame = walk.physical.get(i).clone()
+		if not frame.top then continue 'frames'
+		let reading = frameReading(frame, physical: i, registers: walk.registers)
+		reading.hold(engine.host, reader: engine.reader, offset: lookupOffset(frame, textBase: engine.frameWalk.textBase), view: held)
+	end 'frames'
+	return held
+end 'heldAtStop'
+
 // FrameFocus is the frame print and locals read values at: the locals it reads, the name a backtrace gives it, and what its
 // values are read with.
 type FrameFocus
@@ -445,8 +466,8 @@ function frameFocus(engine DebugEngine with H, walk FocusWalk, number Count) use
 	let frame = (try walk.physical.get(logical.physical) otherwise panic("debugger: a logical frame past the walk")).clone()
 	let offset = lookupOffset(frame, textBase: engine.frameWalk.textBase)
 	let f = engine.reader.functionAt(offset).unwrap()
-	let atTop = logical.physical == 0 and frame.top and walk.registers.isSome()
-	let reading = readingOf(walk.registers.clone()) if atTop else Reading.framed(frame.fp)
+	var reading = frameReading(frame, physical: logical.physical, registers: walk.registers)
+	reading.held = heldAtStop(engine, walk: walk)
 	return Option.some(FrameFocus.make(LocalScope.make(f, offset: offset, site: logical.site.clone()), functionName: logical.frame.functionName.clone(), reading: reading))
 end 'frameFocus'
 

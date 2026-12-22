@@ -530,6 +530,7 @@ enum DumpSection
 	header
 	files
 	functions
+	held
 	types
 	lines
 	statements
@@ -572,6 +573,7 @@ function dumpSection(reader mxdbg.MxdbgReader, section DumpSection) returns Stri
 		header gives "  target:   {reader.target()}\n  build-id: {reader.buildIdHex()}\n  root:     {reader.sourceRoot()}\n  compiler: {reader.compiler()}\n"
 		files gives filesDump(reader)
 		functions gives functionsDump(reader)
+		held gives heldDump(reader)
 		types gives typesDump(reader)
 		lines gives linesDump(reader, offsets: true)
 		statements gives linesDump(reader, offsets: false)
@@ -604,6 +606,34 @@ function functionsDump(reader mxdbg.MxdbgReader) returns String
 	end 'each'
 	return String.from(out)
 end 'functionsDump'
+
+// heldDump is the held elements, each with the code it holds over, the address of its buffer and its offset in it, where its
+// value is, and the function whose code it is.
+function heldDump(reader mxdbg.MxdbgReader) returns String
+	var out = ByteArray.create(0)
+	out.append("  held elements ({reader.heldCount()}):\n".toByteArray())
+	let arch = debugger.programTarget(reader).arch
+	for i in 0 upto reader.heldCount() 'each'
+		let start = reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldCodeStart) as Count
+		let base = placeText(reader.heldBaseKind(i), value: reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldBaseValue), arch: arch)
+		let element = heldElementText(reader, i: i, arch: arch)
+		let owner = match consumes reader.functionAt(start) 'owner'
+			some(f) gives reader.nameOf(reader.funcs, i: f)
+			none gives "<no function>"
+		end 'owner'
+		out.append("    [{hexOffset(start)}, {hexOffset(reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldCodeEnd) as Count)})  {base} +{hexOffset(reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldOffset) as Count)} = {element}  in {owner}\n".toByteArray())
+	end 'each'
+	return String.from(out)
+end 'heldDump'
+
+function heldElementText(reader mxdbg.MxdbgReader, i Count, arch ast.TargetArch) returns String
+	let kind = reader.heldElementKind(i)
+	if kind != mxdbg.MxdbgLocKind.constant then return placeText(kind, value: reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldElementValue), arch: arch)
+	return match consumes reader.heldConstant(i) 'value'
+		some(word) gives "{mxdbg.mxdbgLocKindName(kind)} {debugger.signedText(word)}"
+		none gives "{mxdbg.mxdbgLocKindName(kind)} <past the constant words>"
+	end 'value'
+end 'heldElementText'
 
 // shownAs is maxon's mark of a function whose display name is not its link name, `  as <display name>`.
 function shownAs(reader mxdbg.MxdbgReader, f Count) returns String
@@ -705,13 +735,24 @@ function localPlace(reader mxdbg.MxdbgReader, k Count, arch ast.TargetArch) retu
 	var words = ""
 	if mxdbg.mxdbgHoldsConstantWords(reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalLocKind), flags: reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalFlags)) then words = " {wordsText(reader, window: reader.constantWindow(k))}"
 	return match kind 'kind'
-		stackSlot gives "[{backend.registerName(arch, number: target.framePointerNumber(arch))}{signedOffset(value)}]"
-		register gives backend.registerName(arch, number: try value as Count otherwise panic("debug: a register below 0"))
-		optimizedOut gives name
+		stackSlot or
+		register or
+		optimizedOut gives placeText(kind, value: value, arch: arch)
 		constant gives "{name} {constantText(reader, k: k)}{words}"
 		constantAddress gives "{name} +{hexOffset(reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalLocValue) as Count)}"
 	end 'kind'
 end 'localPlace'
+
+// placeText is a slot by its displacement from the frame pointer, a register by its name, or the name of a kind with no place.
+function placeText(kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, arch ast.TargetArch) returns String
+	return match kind 'kind'
+		stackSlot gives "[{backend.registerName(arch, number: target.framePointerNumber(arch))}{signedOffset(value)}]"
+		register gives backend.registerName(arch, number: try value as Count otherwise panic("debug: a register below 0"))
+		optimizedOut gives mxdbg.mxdbgLocKindName(kind)
+		constant or
+		constantAddress gives panic("debug: a constant has no place to name")
+	end 'kind'
+end 'placeText'
 
 function signedOffset(value mxdbg.MxdbgRecordFigure) returns String
 	if value >= 0 then return "+{hexOffset(value as Count)}"
