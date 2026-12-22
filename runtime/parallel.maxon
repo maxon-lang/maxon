@@ -115,12 +115,18 @@ function partOf(job Count, index Count) returns Count
 end 'partOf'
 
 // parallelHelper is the run of a helper's part, which a processor gives a green thread when it takes the part from a run
-// queue: it takes chunks until none is left, and the last part to finish readies the caller. The job may be freed once
-// the count is stepped, so nothing of it is read after.
+// queue: it takes chunks until none is left, and the last part to finish readies the caller. While it takes them its green
+// thread is the caller's cancel child (attachChild), so a cancel of the caller ends the waits of the chunks it runs as it ends
+// the caller's own, as Go's errgroup.WithContext gives its goroutines the context of the code that waits for them; the chunks
+// are all run all the same, as the caller's are. It is detached before its step: the caller may return and finish once the
+// count is stepped, and the job be freed, so nothing of it is read after.
 function parallelHelper(part Count) returns Count
 	let job = __Raw.loadWord(part, offset: partJobOffset)
-	takeChunks(job, part: part)
 	let waiter = __Raw.loadWord(job, offset: jobWaiterOffset)
+	let g = greenCurrent()
+	attachChild(waiter, child: g)
+	takeChunks(job, part: part)
+	detachChild(g)
 	if __Raw.atomicAdd(job, offset: jobPendingOffset, value: stepDown) == 1 then greenReady(waiter)
 	return 0
 end 'parallelHelper'

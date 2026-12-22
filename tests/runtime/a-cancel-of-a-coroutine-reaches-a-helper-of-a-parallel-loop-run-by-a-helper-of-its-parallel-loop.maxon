@@ -1,0 +1,35 @@
+// A cancel of a coroutine reaches the helpers of a parallel loop that one of its own helpers runs: the coroutine's loop has a
+// helper whose chunk runs a loop of its own, and that loop's helper sleeps until a cancel ends it. The cancel of the coroutine
+// ends the first helper's waits, and through it the second's, which hangs below it, so the cascade goes down into the first
+// helper's children and comes back up. Both loops run every index and return. One processor makes no helper, so it cannot hold
+// the case.
+// with: runtime/cancelledloops
+//> a cancel of a coroutine ended the sleep of a helper of a loop that a helper of its loop ran
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	if procCount(scheduler) >= 2 'helped'
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+		let inner = newLoop(__Raw.codeAddress("napUntilCancelled"), argument: 0, reason: sleepWaitReason)
+		let outer = newLoop(__Raw.codeAddress("runInnerLoop"), argument: inner, reason: joinsWaitReason)
+		let canceller = startCanceller(inner, target: outer)
+		let looping = async runLoop(outer)
+		let word = await looping
+		_ = greenAwait(canceller)
+		checkLoop(outer, word: word)
+		checkLoop(inner, word: noError)
+		free(inner)
+		free(outer)
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+	end 'helped'
+	print("a cancel of a coroutine ended the sleep of a helper of a loop that a helper of its loop ran\n")
+	return 0
+end 'main'
+
+// runInnerLoop is the outer loop's helper's wait: the run of the inner loop, on the helper, which gives set where it returned
+// with every index run and none failed.
+function runInnerLoop(inner Count) returns Count
+	return set if runLoop(inner) == noError else unset
+end 'runInnerLoop'
+
+// unsupported-targets: wasm32-wasi

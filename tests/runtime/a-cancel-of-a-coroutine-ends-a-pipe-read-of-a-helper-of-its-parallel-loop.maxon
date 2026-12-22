@@ -1,0 +1,43 @@
+// A cancel of a coroutine ends a wait on the event queue of a helper of the parallel loop it runs: a helper's chunk reads a pipe
+// that nothing writes, parks, and its read ends cancelled once the coroutine is cancelled, as the coroutine's own read would. The
+// loop runs every index and returns. One processor makes no helper, so it cannot hold the case.
+// with: runtime/cancelledloops
+// model-gap: files
+//> a helper's read of a pipe ended with its coroutine's cancel
+
+let readBytes = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let ends = alloc(pipeEndBytes)
+	if not eventPipe(ends) then panic("cannot make a pipe")
+	let reader = eventRegister(__Raw.loadWord(ends, offset: 0), kind: entryKindHandle)
+	if reader == noEntry then panic("the event queue refused a pipe's end")
+	if procCount(scheduler) >= 2 'helped'
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+		let env = newLoop(__Raw.codeAddress("readUntilCancelled"), argument: reader, reason: eventWaitReason)
+		let canceller = startCanceller(env, target: env)
+		let looping = async runLoop(env)
+		let word = await looping
+		_ = greenAwait(canceller)
+		checkLoop(env, word: word)
+		free(env)
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+	end 'helped'
+	eventForget(reader)
+	closeSystemHandle(__Raw.loadWord(ends, offset: 0))
+	closeSystemHandle(__Raw.loadWord(ends, offset: wordBytes))
+	free(ends)
+	print("a helper's read of a pipe ended with its coroutine's cancel\n")
+	return 0
+end 'main'
+
+// readUntilCancelled is a helper's wait of a read of the pipe's entry, which nothing writes: it gives set where the read ended cancelled.
+function readUntilCancelled(reader Count) returns Count
+	let buffer = alloc(readBytes)
+	let result = eventTransfer(reader, mode: eventRead, buffer: buffer, length: readBytes, deadline: eventNoDeadline)
+	free(buffer)
+	return set if result == transferCancelled else unset
+end 'readUntilCancelled'
+
+// unsupported-targets: wasm32-wasi

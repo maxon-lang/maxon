@@ -2979,6 +2979,12 @@ What the body may do is proved by the checker from the borrow rules, with no run
   a type with the iteration protocol).
 - It may await, sleep, send to a service and nest another parallel loop; a parallel loop in a service's handler waits only
   for its own iterations, and a body that awaits a reply makes the handler `E3221` as any wait in it does.
+- A cancel of the coroutine that runs the loop reaches every iteration, on whichever processor it runs, and the iterations of a
+  loop that one of them runs: every cancellation point of the coroutine's own code (see `p.cancel()`) ends as it does there. A
+  sleep or a wait on the event queue that one is in or makes ends at once, an await or an awaitAny in one asks what it waits on
+  to end early, a send that backpressure would slow fails with `SendError.cancelled`, and `Scheduler.quiesce()` returns at once
+  with the count as it stands. The cancel skips no iteration, and the loop returns, or throws what an iteration throws, as any
+  loop does; the loop's wait for its iterations is no wait that a cancel ends.
 
 **Lowering** (`maxon-bin/ir/parallel.maxon`). The body becomes a chunk, a body of the function that the runtime's fork-join
 (`rt.parallelRun`, see "The runtime" in COMPILER.md) calls with a part naming its indices, `[low, high)`, and runs those iterations in
@@ -2989,13 +2995,17 @@ array is such a slot, from which each element is lent to its iteration. A failur
 error's word and stores its index in the part; the runtime keeps the lowest index's error, which the loop then fails
 with where it stands, and drops the others by a second body of the function. A loop of 0 or 1 indices, one run off a
 green thread or with one processor (`MAXON_MAX_PROCS=1`) makes no job and allocates nothing: it is one call of the
-chunk, in a part area of the caller's frame. A function with no parallel loop is lowered as before, to the same IR.
+chunk, in a part area of the caller's frame. A function with no parallel loop is lowered as before, to the same IR. A helper's
+green thread is the caller's cancel child while it takes chunks (`attachChild` and `detachChild` in `runtime/strand.maxon`, Go's
+`propagateCancel` and `removeChild`), so a cancel of the caller marks it and ends its waits (`cancelChildren`), and one that joins
+a loop whose caller is cancelled already is marked as it joins.
 
 Under the interpreter the loop is a seeded model of the runtime's: `rt.parallelRun` cuts the indices into 1 to 8 chunks
 and makes 1 to 4 workers, each a thread that takes the next chunk in index order and runs it, which the scheduler
 interleaves as any threads, so iterations of different chunks run in an order the seed decides and a body whose result
-depended on the order would print another result under some seed. A worker belongs to the caller for the race rule
-and for the state its message holds. The lowest index's error wins and a chunk taken past it is not run, as natively.
+depended on the order would print another result under some seed. A worker belongs to the caller for the race rule,
+for the state its message holds and for a cancel, which marks every worker that has not finished, and every worker of a
+caller cancelled already as it is made. The lowest index's error wins and a chunk taken past it is not run, as natively.
 
 ### Services
 

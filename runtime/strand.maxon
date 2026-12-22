@@ -204,20 +204,89 @@ function asyncRequestCancel(promise Count)
 	endCoroutineWaits(promise)
 end 'asyncRequestCancel'
 
-// endCoroutineWaits marks a promise's coroutine cancelled: a sleep or a wait on an event entry it is in ends at once, as do the ones it
-// makes after, and so do its wait in quiesce and its wait at a send to a service that slows it (cancelSendWait), whose
-// send then fails, as do its later sends that would be slowed (serviceReserve); and its wait in an await or an awaitAny,
-// whose selector the exchange takes from the cancel word, wakes for it to ask what it waits on to end early (awaitPromises). A second cancel of a promise finds
-// the word cancelled and every wait ended already.
+// endCoroutineWaits marks a promise's coroutine cancelled (cancelWaits), and then its cancel children and theirs (cancelChildren),
+// as Go's cancelCtx.cancel cancels a context's children after it has closed its own done channel. A second cancel of a promise
+// finds the word cancelled and every wait ended already, its children's among them.
 function endCoroutineWaits(promise Count)
 	let context = __Raw.threadContext()
-	let waiter = __Raw.atomicExchange(promise, offset: greenCancelOffset, value: cancelled)
-	if isSelector(waiter) then wakeWaiter(context, waiter: waiter)
-	expireSleep(context, g: promise)
-	cancelEventWait(context, g: promise)
-	cancelQuiesce(context, g: promise)
-	cancelSendWait(promise)
+	if cancelWaits(context, g: promise) then cancelChildren(context, root: promise)
 end 'endCoroutineWaits'
+
+// cancelWaits marks the green thread g cancelled: a sleep or a wait on an event entry it is in ends at once, as do the ones it
+// makes after, and so do its wait in quiesce and its wait at a send to a service that slows it (cancelSendWait), whose
+// send then fails, as do its later sends that would be slowed (serviceReserve); and its wait in an await or an awaitAny,
+// whose selector the exchange takes from the cancel word, wakes for it to ask what it waits on to end early (awaitPromises). It
+// says whether g was not cancelled before.
+function cancelWaits(context Count, g Count) returns bool
+	let waiter = __Raw.atomicExchange(g, offset: greenCancelOffset, value: cancelled)
+	if isSelector(waiter) then wakeWaiter(context, waiter: waiter)
+	expireSleep(context, g: g)
+	cancelEventWait(context, g: g)
+	cancelQuiesce(context, g: g)
+	cancelSendWait(g)
+	return waiter != cancelled
+end 'cancelWaits'
+
+// The cancel tree, Go's context.go: a green thread that the runtime runs on behalf of the running green thread, which waits for
+// it, is that green thread's cancel child while it works for it (a parallel loop's helper, parallelHelper), so that a cancel of
+// the parent ends the child's waits as it ends its own (cancelChildren), and a child that is attached to a parent cancelled
+// already is cancelled at once (attachChild). Only the cancel word is inherited: every wait reads it of the green thread that
+// waits. A parent waits for each of its children until it is detached (detachChild), so a parent with children never finishes,
+// and a child's record is reused only after its detach.
+
+// attachChild makes child a cancel child of parent, as Go's propagateCancel adds a context to its parent's children, or cancels it
+// at once when the parent is done already: the look at the parent's mark is under the children lock, which a cascade takes after
+// the mark (cancelChildren), so the cascade finds the child or the attach finds the mark. Go leaves a child of a done parent off
+// the list; here it is listed all the same, so that its detach is one path.
+function attachChild(parent Count, child Count)
+	lock(parent, offset: greenChildrenLockOffset)
+	__Raw.storeWord(child, offset: greenCancelParentOffset, value: parent)
+	dlistPush(parent, head: greenChildrenOffset, item: child, prev: greenSiblingPrevOffset, next: greenSiblingNextOffset)
+	if isCancelled(parent) then _ = cancelWaits(__Raw.threadContext(), g: child)
+	unlock(parent, offset: greenChildrenLockOffset)
+end 'attachChild'
+
+// detachChild takes child off its parent's cancel children, as Go's removeChild. The child's cancel word stays as it is: the child
+// finishes with the helper's run, and a green thread's record is made again (carvedRecord) before another run uses it. A child
+// has no children of its own once it is detached, since it waits for each first.
+function detachChild(child Count)
+	let parent = __Raw.loadWord(child, offset: greenCancelParentOffset)
+	if parent == noGreen then panic("a green thread that is no cancel child is detached")
+	if __Raw.loadWord(child, offset: greenChildrenOffset) != noGreen then panic("a cancel child is detached with children of its own")
+	lock(parent, offset: greenChildrenLockOffset)
+	dlistRemove(parent, head: greenChildrenOffset, item: child, prev: greenSiblingPrevOffset, next: greenSiblingNextOffset)
+	__Raw.storeWord(child, offset: greenCancelParentOffset, value: noGreen)
+	unlock(parent, offset: greenChildrenLockOffset)
+end 'detachChild'
+
+// cancelChildren cancels the cancel children of root, and theirs, as Go's cancelCtx.cancel cancels each child while it holds its
+// own mutex: a list is walked under its children lock, held until the walk has left it, so that no child at or below the walk is
+// detached and its record reused meanwhile. The walk keeps no stack: it goes down into a child's list and back up through each
+// child's parent word, holding the lock of every list on its path, a parent's before its child's. A child that was cancelled
+// already is not walked into, since the cancel that marked it walked its children then, and one attached after finds its mark.
+function cancelChildren(context Count, root Count)
+	lock(root, offset: greenChildrenLockOffset)
+	var list = root
+	var at = __Raw.loadWord(root, offset: greenChildrenOffset)
+	while true 'walk'
+		if at == noGreen 'ended'
+			unlock(list, offset: greenChildrenLockOffset)
+			if list == root then return
+			// The list's own place in its parent's list is held by the parent's lock, which the walk still holds.
+			at = __Raw.loadWord(list, offset: greenSiblingNextOffset)
+			list = __Raw.loadWord(list, offset: greenCancelParentOffset)
+			continue 'walk'
+		end 'ended'
+		if cancelWaits(context, g: at) 'down'
+			lock(at, offset: greenChildrenLockOffset)
+			list = at
+			at = __Raw.loadWord(at, offset: greenChildrenOffset)
+			continue 'walk'
+		end 'down'
+		at = __Raw.loadWord(at, offset: greenSiblingNextOffset)
+	end 'walk'
+	panic("cancelChildren's walk left without a return")
+end 'cancelChildren'
 
 // asyncComplete is whether the coroutine or the reply of a promise has finished, which its finish publishes by the exchange
 // of greenFinished into its waiter.

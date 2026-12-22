@@ -5397,8 +5397,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   take about four minutes (34,490 runs, ten million messages); the gate runs 200 graphs spread evenly over them
   (`--count=200`).
 - **`fuzz --scheduler [--seed=N] [--count=M]`** runs the tests of the runtime that exercise the scheduler (`tests/runtime`:
-  `green-timers`, `scheduler`, `green-events`, `a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one`
-  and `a-deadline-on-an-event-wait-is-never-lost`, the lane's fixed set, `schedulerHarnesses`) on the machine model (see "The
+  `green-timers`, `scheduler`, `green-events`, `a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one`,
+  `a-deadline-on-an-event-wait-is-never-lost` and
+  `a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop`, the lane's fixed set,
+  `schedulerHarnesses`) on the machine model (see "The
   machine model") under the search of each seed from N up, M of them (`maxon-bin/driver/fuzzscheduler.maxon`). A harness decides
   its verdict from the runtime's own state, such as the state word of an event entry, and never from an upper bound on elapsed
   time: a search's clock jumps and its starved threads make any bound on the model's clock fail a run in which nothing was

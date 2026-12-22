@@ -3,8 +3,9 @@
 // processor is idle nor asks a sleep between two rounds past its short bound, monitorLongestMicros: the lift is seen by the next
 // round, which begins at most that long a sleep after it, not at the page heap's next release pass.
 // main runs a held worker (runHeld) with nothing else to run and nothing to wake the monitor. A thread that is no part of the
-// scheduler waits until every processor is idle, lets the monitor make rounds for liftAfterMicros, and then, with the monitor held
-// between two rounds, fails if any of them found nothing left to watch (schedMonitorIdleLapsOffset) or the monitor has asked a sleep
+// scheduler holds the monitor between two rounds, so that none of its rounds takes a processor again, and waits until every processor
+// is idle, which is then the state the hold froze; it lets the monitor make rounds for liftAfterMicros, and then, with the monitor
+// held between two rounds again, fails if any of them found nothing left to watch (schedMonitorIdleLapsOffset) or the monitor has asked a sleep
 // past its short bound (monitorSleptWithin); it then lifts the hold as a debugger does, lets the monitor run one whole round, and
 // fails if the worker is still held (liftJudged). Every verdict is the runtime's state, the sleep the monitor asked and not how long
 // it slept, so no load of the host moves them; whether a sleep lasts what it was asked is the timers' tests'. The holds' lock that the
@@ -41,9 +42,8 @@ function lifter(context Count) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
 	let scheduler = schedulerOf(context)
-	if not lookUntil(UnsignalledState.everyProcessorIdle, withinNanos: idleWithinNanos) then panic("a processor was not idle {idleWhere} within the bound")
 	holdMonitor(scheduler)
-	if not allProcsIdle(scheduler) then panic("a processor ran again while the worker was held, at the monitor's round")
+	if not lookUntil(UnsignalledState.everyProcessorIdle, withinNanos: idleWithinNanos) then panic("a processor was still running after {idleWithinNanos / nanosPerMilli} ms, the worker held and the monitor held between two rounds")
 	let rests = __Raw.loadAcquire(scheduler, offset: schedMonitorIdleLapsOffset)
 	releaseMonitor(scheduler)
 	sleepMicros(context, micros: liftAfterMicros)

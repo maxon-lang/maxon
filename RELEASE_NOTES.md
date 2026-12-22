@@ -84,6 +84,14 @@ release's version as its heading when the release is cut.
   which could still run, and the program exits with 99. A program built without `--count-allocations` exits as `main` returns, as before.
   Fix: before `main` returns, end what the call waits for (close the child's input, release the lock) and await the green thread, and
   call `wait()` on a service whose messages are to run.
+- A cancel of a coroutine reaches the iterations of a `parallel` loop it runs on every processor, as it reaches the coroutine's
+  own code, where 0.6.0 reached only the iterations that ran on the coroutine's own green thread and let the others wait to their
+  end. In such an iteration a `sleep` or a wait on the event queue ends early; an `await` or an `awaitAny` cancels the coroutines
+  it waits on, which end their own waits early; a send that backpressure would slow fails with `SendError.cancelled`; and
+  `Scheduler.quiesce()` returns at once with the count as it stands. The cancel skips no iteration, and the loop returns, or
+  throws what an iteration throws, as any loop does.
+  Fix: run a loop whose iterations must wait whatever happens outside the coroutine that may be cancelled, where nothing cancels
+  it: a coroutine that the cancelled one awaits, or one that an iteration awaits, is cancelled with it.
 - A value assigned to the element that a `for mutates` or a `parallel` loop lends is held to the element's type, as one assigned
   to a `var` is, where 0.6.0 stored the word of any value: `x = 98` over an `Array with int(0 to 3)` stored 98, and an index it
   proved read out of bounds; a record of another type was stored as the element, and a value of a type that implements the

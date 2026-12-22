@@ -3,7 +3,9 @@
 // the next chunk in index order, runs the chunk code over it, and takes the next until none is left, as the runtime's parts
 // do, and the scheduler interleaves the workers as it does any other threads, so the iterations of different chunks run in
 // an order the seed decides. The caller waits until every worker has finished. A worker belongs to the caller (familyRoot), so
-// it reads what the caller's iterations may read, and touches a service only as the caller's behaviour could. A chunk that
+// it reads what the caller's iterations may read, and touches a service only as the caller's behaviour could, and it is
+// cancelled with the caller, as the runtime's helper is the caller's cancel child: a worker made for a cancelled caller starts
+// cancelled, and a cancel of the caller marks every worker that has not finished (endCoroutineWaits). A chunk that
 // fails keeps its error when its index is the lowest that has failed, which drops the error it replaces, and a chunk taken
 // past that index is not run: so a body that the checker should have refused shows another result under some seed, and the
 // lowest index's error and the chunks it abandons are the runtime's.
@@ -157,6 +159,7 @@ function startJob(mutates vm Vm, f ir.IrFunction, x ir.Instr, count Count, cap C
 	let chunks = try (count + (size - 1)) / size otherwise panic("interp: a chunk past memory")
 	let workers = try 1 + vm.rng.intN(fewer(fewer(chunks, b: mostWorkers), b: cap)) otherwise panic("interp: workers past memory")
 	let job = vm.parallels.add(vm.cur, chunkCode: code, indices: count, chunkSize: size, chunkCount: chunks)
+	let cancelled = isCancelled(vm)
 	for k in 0 upto workers 'workers'
 		let part = newBox(vm, words: (ir.partBytes / wordBytes) as Count)
 		try vm.h.oFrameArea.set(part, value: true) otherwise panic("Heap.oFrameArea: an index past the end")
@@ -169,6 +172,7 @@ function startJob(mutates vm Vm, f ir.IrFunction, x ir.Instr, count Count, cap C
 		let t = vm.addThread(thread)
 		let row = vm.promises.add(t)
 		vm.threadAt(t).promise = row
+		if cancelled then try vm.promises.cancelled.set(row, value: true) otherwise panic("Promises.cancelled: an index past the end")
 		raceFork(vm, k: t, row: row)
 		vm.parallels.rowAt(job).push(row)
 		vm.parallels.partAt(job).push(part)

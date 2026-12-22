@@ -1,0 +1,113 @@
+// The parallel loop of a test of the cancel tree: a loop of two indices, run by a coroutine, whose chunk run on the coroutine waits
+// until a helper has named itself, and whose chunk run on a helper names it and waits, by the code the loop is made with, for what
+// only a cancel ends. A canceller green thread waits until the helper is parked in that wait and cancels the coroutine. A chunk is
+// told apart by the green thread that runs it, so the loop holds however its chunks fall to its parts. A test whose helper's wait
+// takes what no word holds writes the same loop itself, on the same record, with no code to wait by.
+
+export let loopCallerOffset = 0 as Count
+
+export let loopHelperOffset = 8 as Count
+
+export let loopWaitOffset = 16 as Count
+
+export let loopArgumentOffset = 24 as Count
+
+export let loopReasonOffset = 32 as Count
+
+export let loopWokeOffset = 40 as Count
+
+export let loopRanOffset = 48 as Count
+
+export let loopBytes = 56 as Count
+
+export let loopIndices = 2 as Count
+
+// newLoop is the record of a loop whose helper waits by the code at wait, called with argument, which gives set where the wait
+// ended as a cancel ends it, and parks with reason while it waits. The caller frees it.
+export function newLoop(wait Count, argument Count, reason Count) returns Count
+	let env = alloc(loopBytes)
+	__Raw.storeWord(env, offset: loopCallerOffset, value: noGreen)
+	__Raw.storeWord(env, offset: loopHelperOffset, value: noGreen)
+	__Raw.storeWord(env, offset: loopWaitOffset, value: wait)
+	__Raw.storeWord(env, offset: loopArgumentOffset, value: argument)
+	__Raw.storeWord(env, offset: loopReasonOffset, value: reason)
+	__Raw.storeWord(env, offset: loopWokeOffset, value: 0)
+	__Raw.storeWord(env, offset: loopRanOffset, value: 0)
+	return env
+end 'newLoop'
+
+// runLoop is the coroutine's run of the loop, which gives the loop's word: noError where every index succeeded.
+export function runLoop(env Count) returns Count
+	__Raw.storeRelease(env, offset: loopCallerOffset, value: greenCurrent())
+	let part = alloc(partBytes)
+	let word = parallelRun(__Raw.codeAddress("loopChunk"), env: env, count: loopIndices, drop: noDrop, part: part)
+	free(part)
+	return word
+end 'runLoop'
+
+function loopChunk(part Count) returns Count
+	let env = __Raw.loadWord(part, offset: partEnvOffset)
+	for _ in __Raw.loadWord(part, offset: partLowOffset) upto __Raw.loadWord(part, offset: partHighOffset) 'indices'
+		let g = greenCurrent()
+		if g == __Raw.loadAcquire(env, offset: loopCallerOffset) 'caller'
+			watchUntil(__Raw.codeAddress("helperNamed"), argument: env)
+		end 'caller' else 'helper'
+			__Raw.storeRelease(env, offset: loopHelperOffset, value: g)
+			testStateChanged(schedulerOf(__Raw.threadContext()))
+			let ended = __Raw.callCode1(__Raw.loadWord(env, offset: loopWaitOffset), arg1: __Raw.loadWord(env, offset: loopArgumentOffset))
+			if ended == set and isCancelled(g) then _ = __Raw.atomicAdd(env, offset: loopWokeOffset, value: 1)
+		end 'helper'
+		_ = __Raw.atomicAdd(env, offset: loopRanOffset, value: 1)
+	end 'indices'
+	return noError
+end 'loopChunk'
+
+export function helperNamed(env Count) returns Count
+	return set if __Raw.loadAcquire(env, offset: loopHelperOffset) != noGreen else unset
+end 'helperNamed'
+
+// parkedFor is whether a green thread waits with a park's reason, which is stored before its status turns to waiting.
+export function parkedFor(g Count, reason Count) returns bool
+	if __Raw.loadAcquire(g, offset: greenStatusOffset) != greenWaiting then return false
+	return __Raw.loadWord(g, offset: greenParkReasonOffset) == reason
+end 'parkedFor'
+
+// helperParked is whether the helper waits in its wait.
+function helperParked(env Count) returns Count
+	let helper = __Raw.loadAcquire(env, offset: loopHelperOffset)
+	if helper == noGreen then return unset
+	return set if parkedFor(helper, reason: __Raw.loadWord(env, offset: loopReasonOffset)) else unset
+end 'helperParked'
+
+// startCanceller starts the green thread that cancels the coroutine of the loop of target once the helper of the loop of
+// watched is parked in its wait, as a cancel of its promise asks it to end early, and gives it for the test to await.
+export function startCanceller(watched Count, target Count) returns Count
+	let g = greenSpawn(__Raw.codeAddress("cancelAtHelperPark"))
+	greenSetArgument(g, index: 0, value: watched)
+	greenSetArgument(g, index: 1, value: target)
+	greenReady(g)
+	return g
+end 'startCanceller'
+
+function cancelAtHelperPark(g Count) returns Count
+	watchUntil(__Raw.codeAddress("helperParked"), argument: greenArgument(g, index: 0))
+	asyncRequestCancel(__Raw.loadAcquire(greenArgument(g, index: 1), offset: loopCallerOffset))
+	return 0
+end 'cancelAtHelperPark'
+
+// checkLoop holds a loop whose coroutine was cancelled to what a cancel does to a parallel loop: every index ran and none failed,
+// and the helper's wait ended as a cancel ends it. The loop has returned.
+export function checkLoop(env Count, word Count)
+	if word != noError then panic("the loop of a cancelled coroutine failed")
+	if __Raw.loadWord(env, offset: loopRanOffset) != loopIndices then panic("the loop of a cancelled coroutine left an index unrun")
+	if __Raw.loadWord(env, offset: loopWokeOffset) == 0 then panic("the helper's wait did not end as a cancel ends it")
+end 'checkLoop'
+
+// foreverMs is a sleep that only a cancel ends (sleepNanos makes it the longest sleep).
+let foreverMs = 0xFFFFFFFFFFFFFFFF as Count
+
+// napUntilCancelled is a helper's wait of a sleep that only a cancel ends; it takes no argument but the loop's.
+export function napUntilCancelled(argument Count) returns Count
+	sleepMs(foreverMs)
+	return set
+end 'napUntilCancelled'

@@ -1,0 +1,129 @@
+// A cancel of a coroutine fails the send that a helper of its parallel loop is parked at: a chunk on a helper sends to a receiver
+// that is held until a turn's worth is queued, parks at the send after it, and that send fails with SendError.cancelled once the
+// coroutine is cancelled. Its place is given back before the cancel returns, and a later send, of main's, which nothing cancels,
+// parks behind the same receiver and is let go once it runs. The loop runs every index and returns. The loop is the language's,
+// whose body sends through the receiver's handle, so it takes only the words of the support's record that the canceller reads.
+// One processor makes no helper, so it cannot hold the case.
+// with: runtime/calls
+// with: runtime/cancelledloops
+//> a helper's slowed send failed with its coroutine's cancel, and its place was given back to a later send
+
+// flood is more sends than a receiver that slows its senders takes from one of them.
+let flood = 200 as Count
+
+service HeldReceiver
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	// hold names the service's record in the word at record, and keeps the receiver from the messages behind it until goes is set.
+	export function hold(record Count, called Count, goes Count)
+		__Raw.storeWord(record, offset: 0, value: runningService())
+		inCallUntilSet(called, goes: goes)
+	end 'hold'
+
+	export function step(ran Count)
+		_ = __Raw.atomicAdd(ran, offset: 0, value: 1)
+	end 'step'
+
+	export function placesLeft() returns Count
+		return places(runningService())
+	end 'placesLeft'
+end 'HeldReceiver'
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	if procCount(scheduler) >= 2 'helped'
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+		let record = newWord()
+		let called = newWord()
+		let goes = newWord()
+		let ran = newWord()
+		let sent = newWord()
+		let receiver = spawn HeldReceiver.create()
+		try receiver.handle.hold(record, called: called, goes: goes) otherwise panic("an open mailbox takes the send")
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+		let env = newLoop(0, argument: 0, reason: sendWaitReason)
+		let canceller = startCanceller(env, target: env)
+		let looping = async sendInLoop(receiver.handle, env: env, ran: ran, sent: sent)
+		_ = greenAwait(canceller)
+		if places(__Raw.loadWord(record, offset: 0)) != turnBehaviours then panic("the cancel of the coroutine left the helper's slowed send parked, or kept its place")
+		await looping
+		checkLoop(env, word: noError)
+		if __Raw.loadWord(sent, offset: 0) != turnBehaviours then panic("the helper's sends were not refused at the first that was slowed")
+		let releaser = startReleaser(greenCurrent(), goes: goes)
+		try receiver.handle.step(ran) otherwise panic("a send that nothing cancelled was refused")
+		_ = greenAwait(releaser)
+		if (try await receiver.handle.placesLeft() otherwise flood) != 0 then panic("a place was not given back")
+		if __Raw.loadAcquire(ran, offset: 0) != turnBehaviours + 1 then panic("the receiver did not run the messages that were sent")
+		receiver.handle.shutdown()
+		receiver.wait()
+		free(env)
+		free(record)
+		free(called)
+		free(goes)
+		free(ran)
+		free(sent)
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+	end 'helped'
+	print("a helper's slowed send failed with its coroutine's cancel, and its place was given back to a later send\n")
+	return 0
+end 'main'
+
+// sendInLoop is the coroutine's run of the loop: the chunk on the coroutine waits until a helper has named itself, and the chunk
+// on a helper names it and sends until a send fails.
+function sendInLoop(r HeldReceiver.handle, env Count, ran Count, sent Count)
+	__Raw.storeRelease(env, offset: loopCallerOffset, value: greenCurrent())
+	parallel _ in 0 upto loopIndices 'indices'
+		let g = greenCurrent()
+		if g == __Raw.loadAcquire(env, offset: loopCallerOffset) 'caller'
+			watchUntil(__Raw.codeAddress("helperNamed"), argument: env)
+		end 'caller' else 'helper'
+			__Raw.storeRelease(env, offset: loopHelperOffset, value: g)
+			testStateChanged(schedulerOf(__Raw.threadContext()))
+			__Raw.storeWord(sent, offset: 0, value: sendUntilRefused(r, ran: ran))
+			if isCancelled(g) then _ = __Raw.atomicAdd(env, offset: loopWokeOffset, value: 1)
+		end 'helper'
+		_ = __Raw.atomicAdd(env, offset: loopRanOffset, value: 1)
+	end 'indices'
+end 'sendInLoop'
+
+// sendUntilRefused sends until a send fails, which only a cancel can fail, and gives how many it sent.
+function sendUntilRefused(r HeldReceiver.handle, ran Count) returns Count
+	for i in 0 upto flood 'fill'
+		try r.step(ran) otherwise (e) 'refused'
+			match e 'why'
+				cancelled then return i
+				serviceStopped then panic("the receiver stopped while it was held")
+			end 'why'
+		end 'refused'
+	end 'fill'
+	panic("no send of a receiver that is held failed")
+end 'sendUntilRefused'
+
+// places is the places that a service's gate counts, those of the parked senders among them.
+function places(record Count) returns Count
+	return __Raw.loadAcquire(record, offset: serviceGateOffset) and (serviceQueued or serviceParked)
+end 'places'
+
+// startReleaser starts the green thread that lets the receiver go once the green thread sender is parked at a send.
+function startReleaser(sender Count, goes Count) returns Count
+	let g = greenSpawn(__Raw.codeAddress("releaseAtSendPark"))
+	greenSetArgument(g, index: 0, value: sender)
+	greenSetArgument(g, index: 1, value: goes)
+	greenReady(g)
+	return g
+end 'startReleaser'
+
+function releaseAtSendPark(g Count) returns Count
+	watchUntil(__Raw.codeAddress("parkedAtSend"), argument: greenArgument(g, index: 0))
+	__Raw.storeRelease(greenArgument(g, index: 1), offset: 0, value: set)
+	testStateChanged(schedulerOf(__Raw.threadContext()))
+	return 0
+end 'releaseAtSendPark'
+
+function parkedAtSend(g Count) returns Count
+	return set if parkedFor(g, reason: sendWaitReason) else unset
+end 'parkedAtSend'
+
+// unsupported-targets: wasm32-wasi

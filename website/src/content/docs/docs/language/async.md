@@ -238,6 +238,13 @@ gives those bounds (`extension Promise implements Stops where T implements Dropp
   what it gives. The `await` returns that coroutine's result, and the `awaitAny`
   gives the index of one that finished, as each does without a cancel. A coroutine that must finish whatever happens is
   awaited outside the coroutine that may be cancelled. A service's message runs on whatever cancels its reply's awaiter.
+- The cancel reaches the iterations of a parallel loop the coroutine runs, on every processor, as it reaches the coroutine's own
+  code: a `sleep` or a wait on the event queue in one ends early, an `await` or an `awaitAny` in one cancels what it waits on, a
+  send that backpressure would slow fails with `SendError.cancelled`, and `Scheduler.quiesce()` returns at once with the count as
+  it stands. The cancel skips no iteration, and the loop returns, or throws what an iteration throws, as any loop does. A loop
+  whose iterations must wait whatever
+  happens runs outside the coroutine that may be cancelled, where nothing cancels it: a coroutine that the cancelled one awaits, or
+  that an iteration awaits, is cancelled with it.
 - The cancel then drops what the coroutine returned, a value or an error.
 
 ## Yielding
@@ -292,7 +299,12 @@ Output: `35`. The checker proves the body safe from the borrow rules, with no ru
   past it starts.
 - It walks a range of integers or an `Array`; anything else (a String's characters, `drain()`, a type with the
   iteration protocol) is **E3960**.
-- It may await, sleep, send to a service and nest another parallel loop.
+- It may await, sleep, send to a service and nest another parallel loop. A cancel of the coroutine that runs the loop
+  reaches every iteration, on whichever processor it runs, and the iterations of a loop nested in one: every wait in it that a
+  cancel ends (a `sleep`, a wait on the event queue, an `await` or `awaitAny`, a send that backpressure would slow,
+  `Scheduler.quiesce()`) ends as the coroutine's own does (see [Cancellation and Dropped
+  Promises](#cancellation-and-dropped-promises)). The cancel skips no iteration, and the loop returns, or throws what an
+  iteration throws, as any loop does.
 
 `@workers n`, on the line above the loop, caps how many of its chunks run at once, the caller's among them. `n` is a
 `WorkerCount`, a count from 1, which `Scheduler.processorCount()` returns, so `@workers Scheduler.processorCount()`

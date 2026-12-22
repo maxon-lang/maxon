@@ -1,0 +1,76 @@
+// A cancel of a coroutine reaches the helpers of the parallel loop it runs: a helper's chunk that sleeps until a cancel ends it
+// wakes once the coroutine is cancelled, as the coroutine's own sleep does, and the loop runs every index and returns. A loop
+// after it, whose caller nothing cancels, runs no chunk cancelled, and a record that held a cancelled green thread, kept for
+// reuse, is not cancelled when it is made a green thread again: a helper's cancel stays on its record until then. One processor
+// makes no helper, so it cannot hold the case.
+// with: runtime/cancelledloops
+//> a helper's sleep ended with its coroutine's cancel, and no green thread of a loop after it was cancelled
+
+let laterIndices = 64 as Count
+
+// recordTries is the most times a record is kept and taken again before the thread is held to have moved to other processors every time.
+let recordTries = 1000 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	if procCount(scheduler) >= 2 'helped'
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+		let env = newLoop(__Raw.codeAddress("napUntilCancelled"), argument: 0, reason: sleepWaitReason)
+		let canceller = startCanceller(env, target: env)
+		let looping = async runLoop(env)
+		let word = await looping
+		_ = greenAwait(canceller)
+		checkLoop(env, word: word)
+		free(env)
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+		if cancelledChunks() != 0 then panic("a chunk of a loop whose caller nothing cancelled ran cancelled")
+		cancelledRecordMadeAgain()
+	end 'helped'
+	print("a helper's sleep ended with its coroutine's cancel, and no green thread of a loop after it was cancelled\n")
+	return 0
+end 'main'
+
+// cancelledRecordMadeAgain keeps the record of a cancelled green thread on the processor and takes it again (carvedRecord): the
+// processor gives back the record it kept last, so a thread that stayed on its processor between the two gets the same one, and
+// that record is not cancelled. A thread that moved gets another, and tries again.
+function cancelledRecordMadeAgain()
+	let context = __Raw.threadContext()
+	let scheduler = schedulerOf(context)
+	for _ in 0 upto recordTries 'tries'
+		let kept = newCell(context)
+		__Raw.storeWord(kept, offset: greenCancelOffset, value: cancelled)
+		putFreeGreen(scheduler, proc: __Raw.loadWord(context, offset: contextProcOffset), g: kept)
+		let again = newCell(context)
+		let cancelledAgain = isCancelled(again)
+		putFreeGreen(scheduler, proc: __Raw.loadWord(context, offset: contextProcOffset), g: again)
+		if again == kept 'same'
+			if cancelledAgain then panic("a record that held a cancelled green thread is cancelled when it is made again")
+			return
+		end 'same'
+	end 'tries'
+	panic("a record kept on a processor was never taken again from it")
+end 'cancelledRecordMadeAgain'
+
+// cancelledChunks runs a loop from main and gives how many of its indices ran on a green thread that reads as cancelled.
+function cancelledChunks() returns Count
+	let seen = alloc(wordBytes)
+	__Raw.storeWord(seen, offset: 0, value: 0)
+	let part = alloc(partBytes)
+	if parallelRun(__Raw.codeAddress("countCancelled"), env: seen, count: laterIndices, drop: noDrop, part: part) != noError 'failed'
+		panic("a loop whose chunks never fail failed")
+	end 'failed'
+	free(part)
+	let count = __Raw.loadWord(seen, offset: 0)
+	free(seen)
+	return count
+end 'cancelledChunks'
+
+function countCancelled(part Count) returns Count
+	let seen = __Raw.loadWord(part, offset: partEnvOffset)
+	for _ in __Raw.loadWord(part, offset: partLowOffset) upto __Raw.loadWord(part, offset: partHighOffset) 'indices'
+		if isCancelled(greenCurrent()) then _ = __Raw.atomicAdd(seen, offset: 0, value: 1)
+	end 'indices'
+	return noError
+end 'countCancelled'
+
+// unsupported-targets: wasm32-wasi

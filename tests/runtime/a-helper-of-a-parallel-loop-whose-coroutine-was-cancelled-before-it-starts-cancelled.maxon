@@ -1,0 +1,27 @@
+// A helper that joins the parallel loop of a coroutine cancelled already is cancelled as it joins: the coroutine is cancelled before
+// it starts the loop, so every helper attaches after the cancel, and a helper's chunk that sleeps until a cancel ends it wakes at
+// once. The loop runs every index and returns. One processor makes no helper, so it cannot hold the case.
+// with: runtime/cancelledloops
+//> a helper that joined a cancelled coroutine's loop was cancelled at once
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	if procCount(scheduler) >= 2 'helped'
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+		let env = newLoop(__Raw.codeAddress("napUntilCancelled"), argument: 0, reason: sleepWaitReason)
+		let looping = async runCancelledLoop(env)
+		checkLoop(env, word: await looping)
+		free(env)
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+	end 'helped'
+	print("a helper that joined a cancelled coroutine's loop was cancelled at once\n")
+	return 0
+end 'main'
+
+// runCancelledLoop asks its own coroutine to end early, as a cancel of its promise does, and then runs the loop.
+function runCancelledLoop(env Count) returns Count
+	asyncRequestCancel(greenCurrent())
+	return runLoop(env)
+end 'runCancelledLoop'
+
+// unsupported-targets: wasm32-wasi
