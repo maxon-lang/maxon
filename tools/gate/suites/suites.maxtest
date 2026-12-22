@@ -134,8 +134,8 @@ test 'a cross-built host reaches what only it runs'
 end 'a cross-built host reaches what only it runs'
 
 // The parts of the gate (--part) are the whole of it, each lane in exactly one, and the steps that make CI's jobs long are where
-// the parts put them: the fuzz steps in `fuzz`, the compiles for the other targets in `cross`, the spec tests in `specs`, the corpus and
-// the behaviours, compiled and run, in `run`, everything else in `main`.
+// the parts put them: the fuzz steps in `fuzz`, the compiles for the other targets in `cross`, the spec tests with what is compiled
+// and not run in `specs`, the corpus and the behaviours, compiled and run, in `run`, everything else in `main`.
 test 'the parts of the gate are the whole of it'
 	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
 		let suite = Suite.make(repositoryRoot, host: h.clone(), compiler: "maxon")
@@ -156,7 +156,7 @@ test 'the parts of the gate are the whole of it'
 			wantCross.push("{stdlibCompilesStep}{t}")
 		end 'library'
 		if inPart(suite, part: partCross) != wantCross then panic("{h.target}: the cross part is {inPart(suite, part: partCross).joined(separator: ",")}")
-		let wantSpecs = ["specs", specsUnsharedStep.clone()]
+		let wantSpecs = [scriptProgramsStep.clone(), "lint tools/scripts", "benchmarks compile", examplesStep.clone(), "self compiles for arm64", "cache", cacheRerunStep.clone(), "specs", specsUnsharedStep.clone()]
 		if inPart(suite, part: partSpecs) != wantSpecs then panic("{h.target}: the specs part is {inPart(suite, part: partSpecs).joined(separator: ",")}")
 		var wantRun = words("corpus behaviours")
 		for t in otherRunTargets(h) 'others'
@@ -172,7 +172,7 @@ test 'the parts of the gate are the whole of it'
 		let wantWasm = "{corpusCompilesForWasmStep},{specsOnWasmStep}" if h.runsLane(wasmLane) else ""
 		if inPart(suite, part: partWasm).joined(separator: ",") != wantWasm then panic("{h.target}: the wasm part is {inPart(suite, part: partWasm).joined(separator: ",")}")
 		let rest = inPart(suite, part: partMain)
-		for want in ["selftest", serverTestsStep, "self compiles for arm64", "benchmarks compile", "debug info", "cache"] 'wanted'
+		for want in ["selftest", serverTestsStep, "debug info"] 'wanted'
 			if not rest.contains(want) then panic("{h.target}: the main part has no step {want}")
 		end 'wanted'
 		for name in rest 'names'
@@ -208,10 +208,12 @@ test 'a lane is in the part the table names'
 		expectPart(h, lane: fuzzLane, part: partFuzz)
 		expectPart(h, lane: crossLane, part: partCross)
 		expectPart(h, lane: libraryLane, part: partCross)
-		for lane in [checksLane, serversLane, buildsLane, debugInfoLane] 'main'
+		for lane in [checksLane, serversLane, debugInfoLane] 'main'
 			expectPart(h, lane: lane, part: partMain)
 		end 'main'
-		expectPart(h, lane: specsLane, part: partSpecs)
+		for lane in [specsLane, buildsLane] 'specs'
+			expectPart(h, lane: lane, part: partSpecs)
+		end 'specs'
 		for lane in [nativeLane, "{nativeLane}{behavioursSuffix}"] 'run'
 			expectPart(h, lane: lane, part: partRun)
 		end 'run'
