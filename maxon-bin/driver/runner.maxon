@@ -345,14 +345,53 @@ type StartQueue
 	end 'take'
 end 'StartQueue'
 
-// Tally is what the results of a run add up to, which its Ledger takes them into. A worker of a run of the corpus (reported)
-// adds up nothing: it reports each result to the run that started it (CaseReports).
+// Tally is what the results of a run add up to, which its Ledger takes them into. A worker (reported) adds up nothing: it
+// reports each result to the run that started it (CaseReports).
 union Tally
 	none
 	corpus(value CorpusTally)
 	spec(value SpecRun)
 	reported
 end 'Tally'
+
+// CompilerDeaths are the deaths of the compiler in the workers of a run: those that no case repeats alone, how many cases they
+// left unrun, and whether any case failed with one.
+type CompilerDeaths
+	var notes as ast.StringList
+	var unrun as Count
+	var caseDied as bool
+
+	static function none() returns CompilerDeaths
+		return CompilerDeaths{notes: ast.StringList.create(0), unrun: 0, caseDied: false}
+	end 'none'
+
+	function note(mutates self, consumes death String)
+		notes.push(death)
+	end 'note'
+
+	function noteCaseDied(mutates self)
+		caseDied = true
+	end 'noteCaseDied'
+
+	// happened is whether the compiler died at all.
+	function happened() returns bool
+		return caseDied or notes.count() > 0
+	end 'happened'
+
+	function printNotes()
+		for i in 0 upto notes.count() 'notes'
+			print("{notes.get(i)}\n")
+		end 'notes'
+	end 'printNotes'
+
+	// summary is what the line of the run's counts says of the deaths that no case repeats.
+	function summary() returns String
+		var said = ""
+		if notes.count() > 0 then said = ", {counted(notes.count(), one: "death", many: "deaths")} of the compiler that no case repeats"
+		if unrun > 0 then said = "{said}, {unrun} not run"
+		return said
+	end 'summary'
+end 'CompilerDeaths'
 
 // CorpusTally is the tally of a run of the corpus: the failures, to list at the end, the tests unsupported on the target, skipped
 // for a capability the host lacks (honours) and left out, which do not count as passed, and the tests that are run by hand and
@@ -372,12 +411,9 @@ type CorpusTally
 	var copies as Count
 	// compilerRerun is the command and flags that run a case again on which the compiler died.
 	var compilerRerun as String
-	// deaths are the deaths of the compiler that no case of the run repeats alone, and unrun how many cases they left unrun.
-	var deaths as ast.StringList
-	var unrun as Count
 
 	static function make(tests Count, slowest Count, copies Count, consumes honours RunHonours, consumes pins HashPins) returns CorpusTally
-		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forHost: ast.StringList.create(0), honours: honours, pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: commandline.corpusCommandName.clone(), deaths: ast.StringList.create(0), unrun: 0}
+		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forHost: ast.StringList.create(0), honours: honours, pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: commandline.corpusCommandName.clone()}
 	end 'make'
 
 	// take counts the result of the test of job and prints its line, unless the run left it out.
@@ -407,27 +443,37 @@ type CorpusTally
 		slowest.note(job.name, result: result)
 	end 'take'
 
-	// finish prints the failures and the counts, and gives the code the run exits with.
-	function finish() returns ExitCode
+	// expecting is the tally of a run of that many tests.
+	function expecting(consumes self, cases Count) returns CorpusTally
+		var held = self
+		held.tests = cases
+		return held
+	end 'expecting'
+
+	// presented is the tally of a run a worker of which found the capability on the host.
+	function presented(consumes self, capability HostCapability) returns CorpusTally
+		var held = self
+		held.honours.found(capability)
+		return held
+	end 'presented'
+
+	// finish prints the failures and the counts, and gives the code the run exits with: deaths are those of the compiler in the
+	// run's workers.
+	function finish(deaths CompilerDeaths) returns ExitCode
 		print("\n")
 		for i in 0 upto failures.count() 'failures'
 			print("{failures.get(i)}\n")
 		end 'failures'
-		for i in 0 upto deaths.count() 'deaths'
-			print("{deaths.get(i)}\n")
-		end 'deaths'
-		let passed = try tests - failures.count() - unsupported - leftOut - byHand.count() - forHost.count() - unrun otherwise panic("test: more failures than tests")
+		deaths.printNotes()
+		let passed = try tests - failures.count() - unsupported - leftOut - byHand.count() - forHost.count() - deaths.unrun otherwise panic("test: more failures than tests")
 		var manual = ""
 		if byHand.count() > 0 then manual = ", {byHand.count()} manual, left out: {byHand.joined(separator: ", ")}"
 		var host = ""
 		if forHost.count() > 0 then host = ", {forHost.count()} skipped for this host: {forHost.joined(separator: ", ")}"
-		var died = ""
-		if deaths.count() > 0 then died = ", {counted(deaths.count(), one: "death", many: "deaths")} of the compiler that no case repeats"
-		if unrun > 0 then died = "{died}, {unrun} not run"
-		print("{passed} passed, {failures.count()} failed, {unsupported} unsupported on this target{host}{manual}{died}\n")
+		print("{passed} passed, {failures.count()} failed, {unsupported} unsupported on this target{host}{manual}{deaths.summary()}\n")
 		if copies > 1 then print("{copies} runs of each, {failures.count()} failed runs\n")
 		slowest.report()
-		if failures.count() == 0 and deaths.count() == 0 then return 0
+		if failures.count() == 0 and not deaths.happened() then return 0
 		return diagnosticsExitCode
 	end 'finish'
 end 'CorpusTally'
@@ -549,13 +595,15 @@ type Ledger
 	var results as ResultSlots
 	var taken as Count
 	var tally as Tally
+	// deaths are the deaths of the compiler in the run's workers, which its summary names.
+	var deaths as CompilerDeaths
 
 	static function make(tests Count, consumes tally Tally) returns Ledger
 		var results = ResultSlots.create(0)
 		for _ in 0 upto tests 'slots'
 			results.push(Option.none)
 		end 'slots'
-		return Ledger{results: results, taken: 0, tally: tally}
+		return Ledger{results: results, taken: 0, tally: tally, deaths: CompilerDeaths.none()}
 	end 'make'
 
 	function tests() returns Count
@@ -564,6 +612,7 @@ type Ledger
 
 	// store keeps the result of the test at index until it is taken in.
 	function store(mutates self, index Count, consumes result TestResult)
+		if result.failedRun == FailedRun.compiler then deaths.noteCaseDied()
 		try results.set(index, value: Option.some(result)) otherwise panic("results: index out of range")
 	end 'store'
 
@@ -583,14 +632,14 @@ type Ledger
 		return taken == results.count()
 	end 'isComplete'
 
-	// takeAll takes in every result that is in, past the tests that have none, and is how many those are.
-	function takeAll(mutates self, jobs Jobs) returns Count
-		var missing = 0 as Count
+	// takeAll takes in every result that is in, past the tests that have none, and gives their places.
+	function takeAll(mutates self, jobs Jobs) returns project.CountList
+		var missing = project.CountList.create(0)
 		while taken < results.count() 'each'
 			if results.get(taken).isSome() 'in'
 				self.takeNext(jobs)
 			end 'in' else 'missing'
-				missing = offsetBy(missing, by: 1)
+				missing.push(taken)
 				taken = offsetBy(taken, by: 1)
 			end 'missing'
 		end 'each'
@@ -609,30 +658,66 @@ type Ledger
 		end 'tally'
 	end 'takeNext'
 
-	// takeCorpusTally takes the tally of a run of the corpus out, for a change that one of its cases does not make.
-	function takeCorpusTally(mutates self) returns CorpusTally
-		return match consumes exchange(tally, value: Tally.none) 'tally'
-			corpus(value) gives value
-			none or
-			spec or
-			reported gives panic("test: the tally is not of a run of the corpus")
-		end 'tally'
-	end 'takeCorpusTally'
+	// noteDeath keeps a death that no case repeats alone for the run's summary.
+	function noteDeath(mutates self, consumes death String)
+		deaths.note(death)
+	end 'noteDeath'
 
-	function keepCorpusTally(mutates self, consumes held CorpusTally)
-		tally = Tally.corpus(held)
-	end 'keepCorpusTally'
+	// noteUnrun keeps the tests at the places of missing, which the run did not run, in its summary and its list.
+	function noteUnrun(mutates self, missing project.CountList, jobs Jobs)
+		deaths.unrun = missing.count()
+		match consumes exchange(tally, value: Tally.none) 'tally'
+			spec(value) then tally = Tally.spec(keptUnrun(value, missing: missing, jobs: jobs))
+			corpus(value) then tally = Tally.corpus(value)
+			none or
+			reported then panic("test: a run with no tally has tests that did not run")
+		end 'tally'
+	end 'noteUnrun'
+
+	// notePresent keeps a capability of the host that a worker's probes found.
+	function notePresent(mutates self, capability HostCapability)
+		match consumes exchange(tally, value: Tally.none) 'tally'
+			corpus(value) then tally = Tally.corpus(value.presented(capability))
+			spec(value) then tally = Tally.spec(value.presented(capability))
+			none or
+			reported then panic("test: a capability is noted in a run with no tally")
+		end 'tally'
+	end 'notePresent'
+
+	// abandon ends a run that has no summary, removing what its tally made.
+	function abandon(mutates self)
+		abandonTally(exchange(tally, value: Tally.none))
+	end 'abandon'
 
 	// finish prints the summary and gives the code the run exits with.
 	function finish(mutates self) returns ExitCode
 		return match consumes exchange(tally, value: Tally.none) 'tally'
 			none gives panic("test: the run ends with its tally out")
-			corpus(value) gives value.finish()
-			spec(value) gives specsEnded(value)
+			corpus(value) gives value.finish(deaths)
+			spec(value) gives specsEnded(value, deaths: deaths)
 			reported gives 0
 		end 'tally'
 	end 'finish'
 end 'Ledger'
+
+// abandonTally removes what a run that ends with no summary made.
+function abandonTally(consumes tally Tally)
+	match consumes tally 'tally'
+		spec(value) then value.abandon()
+		none or
+		corpus or
+		reported then break
+	end 'tally'
+end 'abandonTally'
+
+// keptUnrun is the tally of a run of the spec tests that did not run the tests at the places of missing.
+function keptUnrun(consumes tally SpecRun, missing project.CountList, jobs Jobs) returns SpecRun
+	var held = tally
+	for index in missing 'unrun'
+		held.noteUnrun(specJobKey(try jobs.get(index) otherwise panic("jobs: index out of range")))
+	end 'unrun'
+	return held
+end 'keptUnrun'
 
 // Board is the service of a run of tests: its state is the ledger of their results, the next test to start, how many are
 // under way and how many of their executables run, the tests that run alone and wait for the rest to end, the started tests
@@ -686,12 +771,12 @@ service Board
 			let last = try waiting.pop() otherwise panic("test: a run is taken that does not wait")
 			var pending = last
 			if at < waiting.count() then pending = exchange(waiting.get(at), value: pending)
-			reportBegun(bench, index: pending.index())
+			reportBegun(pending.index())
 			return Work.run(pending)
 		end 'run'
 		if starts.waits() 'compile'
 			let index = starts.take()
-			reportBegun(bench, index: index)
+			reportBegun(index)
 			return Work.compile(index)
 		end 'compile'
 		if ended then return Work.done
@@ -789,16 +874,13 @@ service Board
 
 	// store keeps the result of the test at index until it is taken in, and a worker reports it.
 	function store(mutates self, bench frozen with Bench, index Count, consumes result TestResult)
-		if reports.isReporting() then reports.hold(WorkerMessage.ended(corpusJobAt(bench.jobs, index: index).serial, result: result.clone()))
+		if reports.isReporting() then reports.holdEnded(index, fields: resultFields(result))
 		ledger.store(index, result: result)
 	end 'store'
 
-	// reportBegun says, in a worker, that a lane begins work on the case at index, and dies where a death is planted in it.
-	function reportBegun(bench frozen with Bench, index Count)
-		if not reports.isReporting() then return
-		let job = corpusJobAt(bench.jobs, index: index)
-		reports.say(WorkerMessage.began(job.serial))
-		reports.dieIfPlanted(job.name)
+	// reportBegun says, in a worker, that a lane begins work on the case at index.
+	function reportBegun(index Count)
+		if reports.isReporting() then reports.began(index)
 	end 'reportBegun'
 
 	// startCopy starts the copy at index of a repeated program, which compiles nothing: it ends with the result of the first
@@ -868,7 +950,7 @@ service Board
 	function sayStart(bench frozen with Bench, index Count)
 		if not bench.verbose then return
 		if reports.isReporting() 'worker'
-			reports.say(WorkerMessage.said(corpusJobAt(bench.jobs, index: index).serial))
+			reports.said(index)
 			return
 		end 'worker'
 		print(startLine(try bench.jobs.get(index) otherwise panic("jobs: index out of range")))
@@ -882,7 +964,7 @@ service Board
 
 	// stagedRun queues the run of a compiled test, and with it the runs of the copies of its program after the first.
 	function stagedRun(mutates self, bench frozen with Bench, index Count, consumes pending PendingRun)
-		if reports.isReporting() then reports.hold(WorkerMessage.waiting(corpusJobAt(bench.jobs, index: index).serial))
+		if reports.isReporting() then reports.holdWaiting(index)
 		self.shareRun(bench, index: index, pending: pending)
 		queueRun(bench, pending: pending)
 		self.startCopies(bench, first: index)
@@ -962,6 +1044,14 @@ function takenBySpecs(consumes tally SpecRun, job Job, result TestResult) return
 	return held
 end 'takenBySpecs'
 
+// jobName is the name of a test: a program's name in the run, or a spec test's key.
+function jobName(job Job) returns String
+	return match job 'job'
+		corpus(value) gives value.name.clone()
+		spec(value) gives value.key.clone()
+	end 'job'
+end 'jobName'
+
 // startLine is the line a verbose run prints when it reaches a test, so that a crash of the compiler names the tests that
 // were under way.
 function startLine(job Job) returns String
@@ -1037,10 +1127,8 @@ end 'probedHonours'
 // runJobs runs the jobs on the lanes of a parallel loop, files being the spec files they are tests of, and gives the code the
 // process exits with, which the last result the board took in left, once every lane and the board have ended, and which a run
 // that could not remove its own scratch directory ends with an error.
-function runJobs(consumes runtimes RunRuntimes, consumes jobs Jobs, consumes files SpecFiles, consumes corpus CorpusOptions, verbose bool, consumes scratch Scratch, width RunWidth, consumes tally Tally) returns ExitCode
+function runJobs(consumes runtimes RunRuntimes, consumes jobs Jobs, consumes files SpecFiles, consumes corpus CorpusOptions, verbose bool, consumes scratch Scratch, width RunWidth, consumes reports CaseReports, consumes tally Tally) returns ExitCode
 	let run = scratch.clone()
-	var reports = CaseReports.none()
-	if corpus.worker.isSome() then reports = CaseReports.ofWorker(jobs)
 	let board = spawn Board.create(Ledger.make(jobs.count(), tally: tally), reports: reports, scratch: scratch.clone())
 	let lanes = width.window
 	let bench = freeze(Bench.make(runtimes, jobs: jobs, files: files, corpus: corpus, verbose: verbose, scratch: scratch, width: width, board: board.handle))

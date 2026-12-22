@@ -1,10 +1,11 @@
-// A run of the corpus compiles and runs no case itself: a worker does, a child of this process that runs the same compiler on
-// the same command line (corpusworker.maxon), and this run takes the worker's reports into its ledger and prints them. A death of
-// the compiler, which is any end of a worker with no verdict, then ends the worker and not the run. The cases that a dead worker
-// had open each run alone in a worker of their own, the one whose worker dies too is the failure, and the cases that are left go on
-// in a new worker. Every death takes at least one case from those left or ends the run, so the run ends.
+// A run whose cases workers run runs none itself: a worker does, a child of this process that runs the same compiler on the same
+// command line, told its cases by a file (workerreports.maxon), and this run takes the worker's reports into a run of its kind
+// (SupervisedRun) and prints them. A death of the compiler, which is any end of a worker with no verdict, then ends the worker
+// and not the run. The cases that a dead worker had open each run alone in a worker of their own, the one whose worker dies too
+// is the failure, and the cases that are left go on in a new worker. Every death takes at least one case from those left or ends
+// the run, so the run ends.
 //
-// This run reads none of its paths. The first worker reads them, lists the cases to the run and runs them all.
+// This run reads no case itself: the first worker reads them, lists them to the run and runs them all.
 
 let selectionFileName = "selection"
 
@@ -18,6 +19,38 @@ let fatalLead = "fatal error: "
 
 typealias SaidCases = Array with bool
 
+// SupervisedRun is a run whose cases workers run, as its supervisor (Supervisor) takes it. A case has the number of its place in
+// the list that the first worker gives, from 0.
+interface SupervisedRun
+	// command is the word of the run's command, which leads what the supervisor says of it.
+	function command() returns String
+	// settings are what every worker of the run is told besides its cases (WorkerSelection.setting).
+	function settings() returns WorkerSettings
+	// took takes in a report of the run's own kind, of word and fields, and is whether it was one.
+	function took(mutates self, word String, mutates fields FieldReader) returns bool
+	// listed says that the first worker has reported every case of the run, cases of them.
+	function listed(mutates self, cases Count)
+	// startCase says that a verbose run reaches the case, which a worker says of each at least once.
+	function startCase(serial Count)
+	// tookResult takes in the result of a case that the fields hold, and is whether they hold one.
+	function tookResult(mutates self, serial Count, mutates fields FieldReader) returns bool
+	// holds is whether the result of the case is in.
+	function holds(serial Count) returns bool
+	// caseName is the name of the case, which the selection of a worker says it by.
+	function caseName(serial Count) returns String
+	// takeDeath fails the case with the death of the worker that ran it alone.
+	function takeDeath(mutates self, serial Count, death WorkerDeath)
+	// noteDeath keeps a death that no case repeats alone, for the run's summary.
+	function noteDeath(mutates self, consumes note String)
+	// takeReady takes in the results that nothing before them waits on.
+	function takeReady(mutates self)
+	// finish ends a run whose workers have all ended: a case with no result by now was not run. It prints the summary and gives
+	// the run's code.
+	function finish(mutates self) returns ExitCode
+	// abandon ends a run that is refused, or whose first worker never listed it, with no summary.
+	function abandon(mutates self)
+end 'SupervisedRun'
+
 // WorkerDeath is a worker that ended with no verdict: how it ended, what the runtime wrote of its death, and the cases that it
 // had open, which are those that a lane had begun and that had neither a result nor an executable that waited to run.
 type WorkerDeath
@@ -29,10 +62,10 @@ type WorkerDeath
 		return WorkerDeath{ending: ending, text: text, open: open}
 	end 'make'
 
-	// described is the death as a failure says it.
-	function described() returns String
-		if text == "" then return "the compiler died ({ending})"
-		return "the compiler died ({ending})\n{text}"
+	// described is the death as a failure says it, with note after its first line.
+	function described(note String) returns String
+		if text == "" then return "the compiler died ({ending}){note}"
+		return "the compiler died ({ending}){note}\n{text}"
 	end 'described'
 end 'WorkerDeath'
 
@@ -51,7 +84,7 @@ type WorkerCommand
 
 	function start(selection String) returns WorkerStarted
 		var arguments = words.clone()
-		arguments.push("{commandline.corpusWorkerFlag}{selection}")
+		arguments.push("{commandline.runWorkerFlag}{selection}")
 		var child = try toolchild.ToolChild.spawnEndingTree(compiler, arguments: arguments, environment: environment) otherwise (e) 'unspawned'
 			return WorkerStarted.unstarted("cannot start the compiler {compiler.path}: {e.displayReason()}")
 		end 'unspawned'
@@ -80,66 +113,86 @@ union RunNext
 	refused(code ExitCode)
 end 'RunNext'
 
-type CorpusSupervisor
-	// jobs are the cases as the first worker listed them, of which this run knows what it prints: each one's name, file and the
-	// host capabilities it needs.
-	var jobs as Jobs
-	var ledger as Ledger
-	// listed is whether the first worker has listed every case.
-	var listed as bool
-	var options as CorpusOptions
-	// said are the cases whose line of a verbose run was printed, which a case that runs again does not print again.
+type Supervisor uses R where R implements SupervisedRun
+	var run as R
+	// cases is how many cases the first worker listed, or none until it has.
+	var cases as Option with Count
+	// said are the cases that were started (startCase), which a case that runs again is not again.
 	var said as SaidCases
 	var command as WorkerCommand
-	// selection is the file that lists the cases of a worker that has not every case.
+	// selection is the file that tells a worker its cases.
 	var selection as FilePath
 	// workerCode is the code of a worker that ended with every case reported and failed all the same, or 0.
 	var workerCode as ExitCode
 
-	static function make(consumes options CorpusOptions, consumes command WorkerCommand, scratch FilePath) returns CorpusSupervisor
-		let none = Ledger.make(0, tally: Tally.corpus(runTally(options, cases: 0)))
-		return CorpusSupervisor{jobs: Jobs.create(0), ledger: none, listed: false, options: options, said: SaidCases.create(0), command: command, selection: scratch.join(selectionFileName), workerCode: 0}
+	static function make(consumes run R, consumes command WorkerCommand, scratch FilePath) returns Self
+		return Self{run: run, cases: Option.none, said: SaidCases.create(0), command: command, selection: scratch.join(selectionFileName), workerCode: 0}
 	end 'make'
 
-	// run gives every case a result, over first, the worker that has every case, and as many more as deaths call for, prints the
-	// run's summary and gives its code.
-	function run(mutates self, consumes first WorkerStarted) returns ExitCode
-		var ended = self.workerEnd(first)
-		if not listed then return unlistedRun(ended)
+	// runAll gives every case a result, over as many workers as deaths call for, ends the run and gives its code.
+	function runAll(mutates self) returns ExitCode
+		let abandoned = self.runWorkers()
+		if abandoned.isSome() 'abandoned'
+			run.abandon()
+			return abandoned.unwrap()
+		end 'abandoned'
+		let code = run.finish()
+		if code == 0 then return workerCode
+		return code
+	end 'runAll'
+
+	// runWorkers runs the cases in workers, and is the code of a run that ends here, with no summary, or none where its summary
+	// is due.
+	function runWorkers(mutates self) returns Option with ExitCode
+		var ended = self.workerEnd(self.start(everySelectionText(run.settings())))
+		if not cases.isSome() then return Option.some(self.unlisted(ended))
 		var left = project.CountList.create(0)
-		for serial in 0 upto jobs.count() 'cases'
+		for serial in 0 upto cases.clone().unwrap() 'cases'
 			left.push(serial)
 		end 'cases'
 		while true 'workers'
 			var next = RunNext.goesOn
 			match consumes ended 'batch'
 				judged(code) then next = self.afterVerdict(code, left: left)
-				refused(reason) then return refusedCorpus(reason)
+				refused(reason) then return Option.some(self.refusedRun(reason))
 				died(death) then next = self.afterDeath(death, left: left)
 			end 'batch'
 			match consumes next 'next'
 				goesOn then left = self.unreportedOf(left)
 				stops then break 'workers'
-				refused(code) then return code
+				refused(code) then return Option.some(code)
 			end 'next'
 			if left.count() == 0 then break 'workers'
 			ended = self.workerEnd(self.startOver(left))
 		end 'workers'
-		// What is left was not run, after a death that no case could be held to.
-		let unrun = ledger.takeAll(jobs)
-		var tally = ledger.takeCorpusTally()
-		tally.unrun = unrun
-		ledger.keepCorpusTally(tally)
-		let code = ledger.finish()
-		if code == 0 then return workerCode
-		return code
-	end 'run'
+		return Option.none
+	end 'runWorkers'
+
+	function refusedRun(reason String) returns ExitCode
+		printError("{run.command()}: {reason}\n")
+		return commandline.refusedExitCodeOf(run.command())
+	end 'refusedRun'
+
+	// unlisted is the code of a run whose first worker ended before it listed the cases: it has refused the run and said why, or
+	// the compiler died as it read them.
+	function unlisted(consumes ended WorkerEnd) returns ExitCode
+		match consumes ended 'ended'
+			judged(code) then return refusalByWorker(code, command: run.command())
+			refused(reason) then return self.refusedRun(reason)
+			died(death) then return self.diedUnlisted(death)
+		end 'ended'
+	end 'unlisted'
+
+	function diedUnlisted(death WorkerDeath) returns ExitCode
+		printError("{run.command()}: {death.described("")}\n")
+		return diagnosticsExitCode
+	end 'diedUnlisted'
 
 	function afterVerdict(mutates self, code ExitCode, left project.CountList) returns RunNext
 		if code != 0 then workerCode = code
 		let unreported = self.unreportedOf(left).count()
 		if unreported == 0 then return RunNext.goesOn
-		return RunNext.refused(codeOfUnreported(code, unreported: unreported))
+		return RunNext.refused(codeOfUnreported(code, unreported: unreported, command: run.command()))
 	end 'afterVerdict'
 
 	// afterDeath runs each case that the death had open in a worker of its own: one whose worker dies with no result for it
@@ -151,7 +204,7 @@ type CorpusSupervisor
 			if self.unreportedOf(left).count() == left.count() then return RunNext.stops
 			return RunNext.goesOn
 		end 'noneOpen'
-		printError("{commandline.corpusCommandName}: the compiler died with {counted(death.open.count(), one: "case", many: "cases")} open; running each alone\n")
+		printError("{run.command()}: the compiler died with {counted(death.open.count(), one: "case", many: "cases")} open; running each alone\n")
 		var repeated = false
 		for serial in death.open 'alone'
 			var one = project.CountList.create(0)
@@ -159,12 +212,12 @@ type CorpusSupervisor
 			var code = 0 as ExitCode
 			match consumes self.workerEnd(self.startOver(one)) 'worker'
 				judged(judgedCode) then code = judgedCode
-				refused(reason) then return RunNext.refused(refusedCorpus(reason))
+				refused(reason) then return RunNext.refused(self.refusedRun(reason))
 				died(single) then repeated = self.diedAlone(single, serial: serial) or repeated
 			end 'worker'
 			// A worker that refused the run has not reported its case.
-			if not ledger.holds(serial) then return RunNext.refused(codeOfUnreported(code, unreported: 1))
-			ledger.takeReady(jobs)
+			if not run.holds(serial) then return RunNext.refused(codeOfUnreported(code, unreported: 1, command: run.command()))
+			run.takeReady()
 		end 'alone'
 		if not repeated then self.noteUnrepeated(death)
 		return RunNext.goesOn
@@ -172,18 +225,18 @@ type CorpusSupervisor
 
 	// diedAlone takes in the death of the worker that ran the case of serial alone, and is whether the case fails with it.
 	function diedAlone(mutates self, death WorkerDeath, serial Count) returns bool
-		if ledger.holds(serial) 'reported'
+		if run.holds(serial) 'reported'
 			self.noteUnrepeated(death)
 			return false
 		end 'reported'
-		ledger.store(serial, result: TestResult.failedIn(FailedRun.compiler, detail: death.described()))
+		run.takeDeath(serial, death: death)
 		return true
 	end 'diedAlone'
 
 	function unreportedOf(serials project.CountList) returns project.CountList
 		var unreported = project.CountList.create(0)
 		for serial in serials 'cases'
-			if not ledger.holds(serial) then unreported.push(serial)
+			if not run.holds(serial) then unreported.push(serial)
 		end 'cases'
 		return unreported
 	end 'unreportedOf'
@@ -192,20 +245,26 @@ type CorpusSupervisor
 	function noteUnrepeated(mutates self, death WorkerDeath)
 		var names = ast.StringList.create(0)
 		for serial in death.open 'open'
-			names.push(corpusJobAt(jobs, index: serial).name.clone())
+			names.push(run.caseName(serial))
 		end 'open'
 		var lead = "a death of the compiler with no case open"
 		if names.count() > 0 then lead = "a death of the compiler that no case repeats alone, with these open: {names.joined(separator: ", ")}"
-		var tally = ledger.takeCorpusTally()
-		tally.deaths.push("{lead}: {death.described()}")
-		ledger.keepCorpusTally(tally)
+		run.noteDeath("{lead}: {death.described("")}")
 	end 'noteUnrepeated'
 
 	// startOver starts a worker over the cases of serials.
 	function startOver(serials project.CountList) returns WorkerStarted
-		try File.writeText(selection, content: selectionText(jobs, selection: serials)) otherwise return WorkerStarted.unstarted("cannot write the selection of cases {selection.path}")
-		return command.start(selection.path)
+		var names = ast.StringList.create(0)
+		for serial in serials 'cases'
+			names.push(run.caseName(serial))
+		end 'cases'
+		return self.start(selectionText(run.settings(), total: cases.clone().unwrap(), serials: serials, names: names))
 	end 'startOver'
+
+	function start(text String) returns WorkerStarted
+		try File.writeText(selection, content: text) otherwise return WorkerStarted.unstarted("cannot write the selection of cases {selection.path}")
+		return command.start(selection.path)
+	end 'start'
 
 	// workerEnd takes in what a worker reports until it ends.
 	function workerEnd(mutates self, consumes worker WorkerStarted) returns WorkerEnd
@@ -217,8 +276,8 @@ type CorpusSupervisor
 
 	function reportsOf(mutates self, consumes started toolchild.ToolChild) returns WorkerEnd
 		var child = started
-		var output = try child.process.takeStdout() otherwise panic("corpus: the output of a worker just started is not taken yet")
-		let errors = try child.process.takeStderr() otherwise panic("corpus: the error output of a worker just started is not taken yet")
+		var output = try child.process.takeStdout() otherwise panic("{run.command()}: the output of a worker just started is not taken yet")
+		let errors = try child.process.takeStderr() otherwise panic("{run.command()}: the error output of a worker just started is not taken yet")
 		let heldText = async passedErrors(errors)
 		var open = project.CountList.create(0)
 		var verdict = Option.none as Option with ExitCode
@@ -241,88 +300,61 @@ type CorpusSupervisor
 		return WorkerEnd.judged(verdict.unwrap())
 	end 'reportsOf'
 
+	// takeLine takes in a line of a worker's standard output, and passes on one that is no report.
 	function takeLine(mutates self, line String, mutates open project.CountList, mutates verdict Option with ExitCode)
 		let parsed = parsedWorkerLine(line)
-		if not parsed.isSome() 'passed'
-			print("{line}{newlineText}")
-			return
-		end 'passed'
-		match consumes parsed.unwrap() 'message'
-			listedCase(name, file, hosts) then self.takeCase(name, file: file, hosts: hosts)
-			listed(cases) then self.takeListed(cases)
-			said(serial) then self.takeSaid(serial)
-			began(serial) then markOpen(open, serial: serial)
-			waiting(serial) then closeCase(open, serial: serial)
-			ended(serial, result) then self.takeEnded(serial, result: result, open: open)
-			present(capability) then self.notePresent(capability)
-			verdict(code) then verdict = Option.some(code)
-		end 'message'
+		var taken = parsed.isSome()
+		if taken 'report'
+			match consumes parsed.unwrap() 'message'
+				listed(total) then self.takeListed(total)
+				said(serial) then self.takeSaid(serial)
+				began(serial) then markOpen(open, serial: serial)
+				waiting(serial) then closeCase(open, serial: serial)
+				ended(serial, fields) then taken = self.takeEnded(serial, fields: fields, open: open)
+				verdict(code) then verdict = Option.some(code)
+				told(word, fields) then taken = self.takeTold(word, fields: fields)
+			end 'message'
+		end 'report'
+		if not taken then print("{line}{newlineText}")
 	end 'takeLine'
 
-	function takeCase(mutates self, consumes name String, consumes file String, consumes hosts HostCapabilities)
-		var expect = Expectation.new()
-		expect.hosts = hosts
-		let serial = jobs.count()
-		jobs.push(Job.corpus(CorpusJob.make(file, name: name, expect: expect, leftOut: false, byHand: false, copying: Copies.single(serial))))
-		said.push(false)
-	end 'takeCase'
-
-	function takeListed(mutates self, cases Count)
-		if cases != jobs.count() then panic("corpus: a worker lists {jobs.count()} cases and says they are {cases}")
-		ledger = Ledger.make(cases, tally: Tally.corpus(runTally(options, cases: cases)))
-		listed = true
-	end 'takeListed'
-
-	function takeEnded(mutates self, serial Count, consumes result TestResult, mutates open project.CountList)
+	function takeEnded(mutates self, serial Count, fields StringArray, mutates open project.CountList) returns bool
+		var reader = FieldReader.make(fields)
+		if not run.tookResult(serial, fields: reader) then return false
 		closeCase(open, serial: serial)
-		ledger.store(serial, result: result)
-		ledger.takeReady(jobs)
+		return true
 	end 'takeEnded'
 
+	function takeTold(mutates self, word String, fields StringArray) returns bool
+		var reader = FieldReader.make(fields)
+		return run.took(word, fields: reader)
+	end 'takeTold'
+
+	function takeListed(mutates self, total Count)
+		run.listed(total)
+		cases = Option.some(total)
+		for _ in 0 upto total 'cases'
+			said.push(false)
+		end 'cases'
+	end 'takeListed'
+
 	function takeSaid(mutates self, serial Count)
-		if (try said.get(serial) otherwise panic("corpus: a worker reports a case past the run's")) then return
-		try said.set(serial, value: true) otherwise panic("corpus: a worker reports a case past the run's")
-		if options.verbose then print(startLine(try jobs.get(serial) otherwise panic("jobs: index out of range")))
+		if (try said.get(serial) otherwise panic("{run.command()}: a worker reports a case past the run's")) then return
+		try said.set(serial, value: true) otherwise panic("{run.command()}: a worker reports a case past the run's")
+		run.startCase(serial)
 	end 'takeSaid'
+end 'Supervisor'
 
-	function notePresent(mutates self, capability HostCapability)
-		var tally = ledger.takeCorpusTally()
-		if not tally.honours.present.contains(capability) then tally.honours.present.push(capability)
-		ledger.keepCorpusTally(tally)
-	end 'notePresent'
-end 'CorpusSupervisor'
-
-// runTally is the tally of a run of cases cases, before any result.
-function runTally(options CorpusOptions, cases Count) returns CorpusTally
-	var tally = CorpusTally.make(cases, slowest: options.slowest, copies: options.copies, honours: options.honours.clone(), pins: options.pins.clone())
-	tally.compilerRerun = rerunWords(options.base.commandLine)
-	return tally
-end 'runTally'
-
-// unlistedRun is the code of a run whose first worker ended before it listed the cases: it has refused the paths and said why,
-// or the compiler died as it read them.
-function unlistedRun(consumes ended WorkerEnd) returns ExitCode
-	match consumes ended 'ended'
-		judged(code) then return refusalOfPaths(code)
-		refused(reason) then return refusedCorpus(reason)
-		died(death) then return diedUnlisted(death)
-	end 'ended'
-end 'unlistedRun'
-
-function refusalOfPaths(code ExitCode) returns ExitCode
-	if code == 0 then panic("corpus: a worker ended with no failure and no list of cases")
+// refusalByWorker is the code of a run whose first worker listed no case and gave a verdict: it refused the run.
+function refusalByWorker(code ExitCode, command String) returns ExitCode
+	if code == 0 then panic("{command}: a worker ended with no failure and no list of cases")
 	return code
-end 'refusalOfPaths'
-
-function diedUnlisted(death WorkerDeath) returns ExitCode
-	printError("{commandline.corpusCommandName}: {death.described()}\n")
-	return diagnosticsExitCode
-end 'diedUnlisted'
+end 'refusalByWorker'
 
 // codeOfUnreported is the code of a worker that ended with unreported cases, which has refused the run and said why on its standard
 // error.
-function codeOfUnreported(code ExitCode, unreported Count) returns ExitCode
-	if code == 0 then panic("corpus: a worker ended with no failure and {unreported} cases unreported")
+function codeOfUnreported(code ExitCode, unreported Count, command String) returns ExitCode
+	if code == 0 then panic("{command}: a worker ended with no failure and {unreported} cases unreported")
 	return code
 end 'codeOfUnreported'
 
@@ -339,8 +371,8 @@ end 'markOpen'
 
 function closeCase(mutates open project.CountList, serial Count)
 	for i in 0 upto open.count() 'open'
-		if (try open.get(i) otherwise panic("corpus: an open case past the list")) != serial then continue 'open'
-		_ = try open.remove(i) otherwise panic("corpus: an open case past the list")
+		if (try open.get(i) otherwise panic("driver: an open case past the list")) != serial then continue 'open'
+		_ = try open.remove(i) otherwise panic("driver: an open case past the list")
 		return
 	end 'open'
 end 'closeCase'
@@ -382,13 +414,20 @@ function givenWords(commandLine StringArray) returns StringArray
 end 'givenWords'
 
 // rerunWords are the command and flags that run one case of this run again: the run's own words, without its paths and without
-// the directory of kept executables, which a run of one case is not given.
-function rerunWords(commandLine StringArray) returns String
+// the flags of dropped, which choose what a run takes or writes and a run of one case is not given.
+function rerunWords(commandLine StringArray, command String, dropped StringArray) returns String
 	var words = ast.StringList.create(0)
 	for word in givenWords(commandLine) 'words'
-		if word == commandline.corpusCommandName or (word.startsWith(flagLead) and not word.startsWith(commandline.scheduledDirFlag)) then words.push(word.clone())
+		if word == command or (word.startsWith(flagLead) and not startsWithAny(word, leads: dropped)) then words.push(word.clone())
 	end 'words'
 	return words.joined(separator: " ")
 end 'rerunWords'
+
+function startsWithAny(word String, leads StringArray) returns bool
+	for lead in leads 'leads'
+		if word.startsWith(lead) then return true
+	end 'leads'
+	return false
+end 'startsWithAny'
 
 let flagLead = "-"

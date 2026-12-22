@@ -1,0 +1,81 @@
+let GoingOnSpecName = "deaths"
+
+let SpecDeathVariable = "MAXON_WORKER_DEATH"
+
+let SpecPanicText = "the death of a case that MAXON_WORKER_DEATH plants"
+
+let GoingOnListFile = "passed.txt"
+
+let GoingOnResultsFile = "results.txt"
+
+// ranSpecTestWithDeaths is a spec-test run over the staged specs on one lane, by a compiler that dies as deaths says.
+function ranSpecTestWithDeaths(staged harness.StagedSpecs, arguments StringArray, deaths String) returns MxCollectedOutput
+	var overrides = harness.pinnedHashOverrides()
+	overrides.upsert(SpecDeathVariable, value: deaths.clone())
+	overrides.upsert("MAXON_MAX_PROCS", value: "1")
+	return harness.ranSpecTest(staged, arguments: arguments, environment: Environment.inheritUpdating(overrides))
+end 'ranSpecTestWithDeaths'
+
+function threeCases() returns StringArray
+	var cases = StringArray.create(0)
+	for name in ["first", "second", "third"] 'names'
+		cases.push(harness.printingCase("{GoingOnSpecName}.{name}", text: name, code: 0))
+	end 'names'
+	return cases
+end 'threeCases'
+
+test 'a spec test on which the compiler dies fails with the death and its rerun line, and the tests around it have their results'
+	let staged = harness.StagedSpecs.stage("cli-spec-test-goes-on-past-a-death", files: [harness.specFile(GoingOnSpecName, cases: threeCases())])
+	let results = staged.dir.join(GoingOnResultsFile)
+	let ran = ranSpecTestWithDeaths(staged, arguments: ["--record-passed", "--save-results={results.path}"], deaths: "{GoingOnSpecName}.md: {GoingOnSpecName}.second=panic")
+	let said = "It exited {ran.exitCode()}, wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	if ran.exitCode() != 1 then panic("a run on which the compiler died did not fail. {said}")
+	let pins = "{harness.HashSeedVariable}={harness.PinnedHashSeed} {harness.HashTierVariable}={harness.PinnedHashTier}"
+	let file = FilePath.toSlash(staged.specs.join("{GoingOnSpecName}.md").path)
+	let failed = "FAIL {GoingOnSpecName}.md: {GoingOnSpecName}.second: the compiler died (exit 2) ({pins}; rerun: {pins} maxon spec-test --filter={GoingOnSpecName}/{GoingOnSpecName}.second {file})\n    panic at "
+	let output = FilePath.toSlash(ran.stdout)
+	if not output.startsWith(failed) or not output.contains(SpecPanicText) then panic("the failure is not the death of the second test with its rerun line. {said}")
+	if not output.endsWith("\n2 passed, 1 failed, 0 skipped\n") or output.split("FAIL ").count() != 2 then panic("the other two tests do not pass. {said}")
+	if ran.stderr != "spec-test: the compiler died with 1 case open; running each alone\n" then panic("the run does not say what it runs alone, and no more. {said}")
+	let listed = harness.fileText(staged.specs.join(GoingOnListFile))
+	if not listed.contains("{GoingOnSpecName}.first") or not listed.contains("{GoingOnSpecName}.third") or listed.contains("{GoingOnSpecName}.second") then panic("the list does not hold the two tests that passed alone: {listed}")
+	let saved = harness.fileText(results)
+	for name in ["first", "second", "third"] 'names'
+		if not saved.contains("{GoingOnSpecName}.{name}") then panic("the saved results lack the test {name}: {saved}")
+	end 'names'
+	staged.discard()
+end 'a spec test on which the compiler dies fails with the death and its rerun line, and the tests around it have their results'
+
+test 'a death as the spec files are read fails the spec-test run with its text and leaves nothing'
+	let staged = harness.StagedSpecs.stage("cli-spec-test-death-reading", files: [harness.specFile(GoingOnSpecName, cases: threeCases())])
+	let ran = ranSpecTestWithDeaths(staged, arguments: StringArray.create(0), deaths: "=panic")
+	let said = "It exited {ran.exitCode()}, wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	if ran.exitCode() != 1 or not ran.stdout.isEmpty() then panic("the run did not fail with nothing run. {said}")
+	if not ran.stderr.startsWith("spec-test: the compiler died (exit 2)\npanic at ") or not ran.stderr.contains(SpecPanicText) then panic("the run does not say what died. {said}")
+	harness.expectSpecRun(staged, ran: ran, exitCode: 1, stdout: "", stderr: harness.normalizedOutput(ran.stderr, staged: staged.dir))
+	staged.discard()
+end 'a death as the spec files are read fails the spec-test run with its text and leaves nothing'
+
+// ranSpecTestHeld is such a run over the three tests, which the compiler's death finds all open.
+function ranSpecTestHeld(caseDirName String, deaths String) returns MxCollectedOutput
+	let staged = harness.StagedSpecs.stage(caseDirName, files: [harness.specFile(GoingOnSpecName, cases: threeCases())])
+	let ran = ranSpecTestWithDeaths(staged, arguments: StringArray.create(0), deaths: deaths)
+	staged.discard()
+	return ran
+end 'ranSpecTestHeld'
+
+test 'a death with several spec tests open runs each of them alone'
+	let ran = ranSpecTestHeld("cli-spec-test-death-open", deaths: "{GoingOnSpecName}.md: {GoingOnSpecName}.third=panic+held")
+	let said = "It exited {ran.exitCode()}, wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	if ran.exitCode() != 1 or ran.stderr != "spec-test: the compiler died with 3 cases open; running each alone\n" then panic("the run does not run the three tests alone. {said}")
+	if not ran.stdout.startsWith("FAIL {GoingOnSpecName}.md: {GoingOnSpecName}.third: the compiler died (exit 2) (") or not ran.stdout.endsWith("\n2 passed, 1 failed, 0 skipped\n") then panic("the third test does not fail alone. {said}")
+end 'a death with several spec tests open runs each of them alone'
+
+test 'a death that no spec test repeats alone fails the run, with its text and the tests that were open'
+	let ran = ranSpecTestHeld("cli-spec-test-death-unrepeated", deaths: "{GoingOnSpecName}.md: {GoingOnSpecName}.third=panic+held+crowded")
+	let said = "It exited {ran.exitCode()}, wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	let open = "{GoingOnSpecName}.md: {GoingOnSpecName}.first, {GoingOnSpecName}.md: {GoingOnSpecName}.second, {GoingOnSpecName}.md: {GoingOnSpecName}.third"
+	if ran.exitCode() != 1 then panic("a run on which the compiler died did not fail. {said}")
+	if not ran.stdout.contains("a death of the compiler that no case repeats alone, with these open: {open}: the compiler died (exit 2)\npanic at ") then panic("the run does not name the death and what was open. {said}")
+	if not ran.stdout.endsWith("\n3 passed, 0 failed, 0 skipped, 1 death of the compiler that no case repeats\n") then panic("the tests do not all pass alone. {said}")
+end 'a death that no spec test repeats alone fails the run, with its text and the tests that were open'

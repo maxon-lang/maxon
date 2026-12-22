@@ -276,7 +276,7 @@ type TestResult
 end 'TestResult'
 
 // FailedRun is which run of a program failed: its executable's, the sanitized build's (--sanitize), the interpreter's or the
-// machine model's; or the compiler's own, which died on the program (corpusrun.maxon).
+// machine model's; or the compiler's own, which died on the program (workers.maxon).
 enum FailedRun
 	native
 	sanitized
@@ -784,7 +784,7 @@ type CorpusOptions
 	var compiler as Option with String
 	// scheduled is the directory of commandline.scheduledDirFlag, and whether the run keeps executables there or runs those it holds.
 	var scheduled as ScheduledDir
-	// worker is the file of commandline.corpusWorkerFlag, which makes the run the worker of another (corpusrun.maxon).
+	// worker is the file of commandline.corpusWorkerFlag, which makes the run the worker of another (workers.maxon).
 	var worker as Option with String
 
 	static function new(consumes base Options) returns CorpusOptions
@@ -833,9 +833,9 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			end 'unnamed'
 			scheduledDir = Option.some(dir.clone())
 			corpusFlags = true
-		end 'scheduledDir' else if rest.get(i).startsWith(commandline.corpusWorkerFlag) 'corpusWorker'
-			corpus.worker = Option.some(afterPrefix(rest.get(i), prefix: commandline.corpusWorkerFlag).clone())
-		end 'corpusWorker' else if rest.get(i).startsWith(commandline.workerCountsFlag) 'workerCounts'
+		end 'scheduledDir' else if rest.get(i).startsWith(commandline.runWorkerFlag) 'runWorker'
+			corpus.worker = Option.some(afterPrefix(rest.get(i), prefix: commandline.runWorkerFlag).clone())
+		end 'runWorker' else if rest.get(i).startsWith(commandline.workerCountsFlag) 'workerCounts'
 			let words = afterPrefix(rest.get(i), prefix: commandline.workerCountsFlag).split(commaText)
 			for w in 0 upto words.count() 'counts'
 				let count = match consumes parseCount(words.get(w)) 'count'
@@ -1011,7 +1011,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'compileOnlyList'
 		// maxon's spec runner builds every case with --poison-freed, which the spec files' cases of a use after a free expect.
 		corpus.runtimeSwitches.poisonsFreed = true
-		return try runSpecs(try paths.get(0) otherwise panic("spec-test: a run has the one path it was given or found"), options: options, compiling: corpus, width: width)
+		return try runAsked(mode, paths: paths, specs: options, corpus: corpus, width: width)
 	end 'specs'
 	corpus.verbose = options.verbose
 	if scheduledDir.isSome() 'scheduled'
@@ -1030,21 +1030,27 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'none'
 		paths.push(nearest.unwrap())
 	end 'nearest'
-	if corpus.worker.isSome() then return workerRun(paths, options: corpus, width: width)
-	return try runTests(paths, options: corpus, width: width)
+	return try runAsked(mode, paths: paths, specs: options, corpus: corpus, width: width)
 end 'testCommand'
 
-// workerRun is runTests in the worker of another run, which ends with the line of its verdict: without one, that run takes the
-// worker's end for a death of the compiler.
-function workerRun(paths ast.StringList, options CorpusOptions, width RunWidth) returns ExitCode
-	let code = try runTests(paths, options: options, width: width) otherwise (refusal) 'refused'
+// runAsked runs what the command line asks: the spec tests at the one path, or the programs of the corpus that the paths take.
+// The worker of another run ends with the line of its verdict: without one, that run takes the worker's end for a death of the
+// compiler.
+function runAsked(mode TestMode, paths ast.StringList, specs SpecOptions, corpus CorpusOptions, width RunWidth) returns ExitCode throws ast.OutputRefusal
+	if not corpus.worker.isSome() then return try runMode(mode, paths: paths, specs: specs, corpus: corpus, width: width)
+	let code = try runMode(mode, paths: paths, specs: specs, corpus: corpus, width: width) otherwise (refusal) 'refused'
 		return workerJudged(refusedOutput(refusal))
 	end 'refused'
 	return workerJudged(code)
-end 'workerRun'
+end 'runAsked'
+
+function runMode(mode TestMode, paths ast.StringList, specs SpecOptions, corpus CorpusOptions, width RunWidth) returns ExitCode throws ast.OutputRefusal
+	if mode == TestMode.corpus then return try runTests(paths, options: corpus, width: width)
+	return try runSpecs(try paths.get(0) otherwise panic("spec-test: a run has the one path it was given or found"), options: specs, compiling: corpus, width: width)
+end 'runMode'
 
 function workerJudged(code ExitCode) returns ExitCode
-	print("{workerLine(WorkerMessage.verdict(code))}{newlineText}")
+	sendReport(WorkerMessage.verdict(code))
 	return code
 end 'workerJudged'
 
@@ -1274,7 +1280,7 @@ function corpusScratch(options CorpusOptions) returns Scratch throws ast.OutputR
 	return try Scratch.make(options.base.scratches, store: options.base.store, kind: "test", suffix: executableExtension(options.target))
 end 'corpusScratch'
 
-// superviseCorpus runs the corpus in workers (CorpusSupervisor), which read, compile and run it, so this run prepares nothing
+// superviseCorpus runs the corpus in workers (supervised), which read, compile and run it, so this run prepares nothing
 // that a compile needs.
 function superviseCorpus(options CorpusOptions) returns ExitCode throws ast.OutputRefusal
 	// The directory is emptied before a worker writes in it.
@@ -1285,44 +1291,29 @@ function superviseCorpus(options CorpusOptions) returns ExitCode throws ast.Outp
 		runs then break
 	end 'scheduled'
 	if unready.isSome() then return refusedCorpus(unready.unwrap())
-	let runScratch = try corpusScratch(options)
-	let compiler = try checkout.compilerOfRun(FilePath.init(runScratch.directory)) otherwise (e) 'uncopied'
-		_ = runScratch.finish()
-		return refusedCorpus("could not copy the compiler into the run's scratch directory {runScratch.directory}: {ast.replaceRefusal(e)}")
-	end 'uncopied'
-	let command = WorkerCommand.make(compiler, seed: options.pins.seed, commandLine: options.base.commandLine)
-	let first = command.start(everyCaseSelection)
-	var supervisor = CorpusSupervisor.make(options.clone(), command: command, scratch: FilePath.init(runScratch.directory))
-	var code = supervisor.run(first)
-	if runScratch.finish() > 0 then code = diagnosticsExitCode
+	let code = supervised(TestRun.corpus(options), runScratch: try corpusScratch(options), seed: options.pins.seed, commandLine: options.base.commandLine)
 	let unrecorded = writeScheduledRecord(options)
 	if unrecorded.isSome() then return refusedCorpus(unrecorded.unwrap())
 	return code
 end 'superviseCorpus'
 
-// runSelected compiles and runs the jobs that the selection of a worker takes (selectedJobs), of the jobs of the whole run, and
-// reports each to the run that started it.
+// runSelected compiles and runs the jobs that the selection of a worker takes, of the jobs of the whole run, and reports each to
+// the run that started it.
 function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) returns ExitCode throws ast.OutputRefusal
-	let selection = match options.worker.clone() 'worker'
-		some(given) gives given.clone()
-		none gives panic("corpus: a run that no command line made has no worker to run its programs")
-	end 'worker'
-	let wholeRun = selection == everyCaseSelection
-	if wholeRun 'first'
-		dieIfPlantedAtReading()
-		reportCases(jobs)
-	end 'first'
-	var selected as Jobs
-	match consumes selectedJobs(jobs, selection: selection) 'selection'
-		jobs(value) then selected = value
+	if not options.worker.isSome() then panic("corpus: a run that no command line made has no worker to run its programs")
+	let selection = options.worker.clone().unwrap()
+	var told = WorkerSelection.new()
+	match consumes workerSelection(selection, jobs: jobs, changed: corpusChanged) 'selection'
+		read(value) then told = value
 		refused(reason) then return refusedCorpus(reason)
 	end 'selection'
+	let wholeRun = told.takesEvery()
+	if wholeRun then reportCorpusCases(jobs)
+	let selected = selectedJobs(jobs, serials: told.serials)
 	let shared = runtimeSwitched(options, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: false)
 	var corpus = options.clone()
 	corpus.honours = try probedHonours(options, jobs: selected, shared: shared)
-	for capability in corpus.honours.present 'present'
-		print("{workerLine(WorkerMessage.present(capability))}{newlineText}")
-	end 'present'
+	reportPresent(corpus.honours)
 	let unready = takeScheduled(corpus, jobs: selected, wholeRun: wholeRun)
 	if unready.isSome() then return refusedCorpus(unready.unwrap())
 	let runScratch = try corpusScratch(options)
@@ -1331,7 +1322,8 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	var sanitized = SharedRuntime.none(options.base.scratches)
 	if options.sanitizes or holdsFreeLog(selected) then sanitized = runtimeSwitched(options, cacheDir: "", sharesLibrary: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), traces: false, sanitizes: true)
 	let runtimes = RunRuntimes.make(shared, host: SharedRuntime.none(options.base.scratches), traced: SharedRuntime.none(options.base.scratches), sanitized: sanitized, sanitizedTraced: SharedRuntime.none(options.base.scratches))
-	return runJobs(runtimes, jobs: selected, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.reported)
+	let reports = corpusReports(selected)
+	return runJobs(runtimes, jobs: selected, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, reports: reports, tally: Tally.reported)
 end 'runSelected'
 
 // takeScheduled readies a worker that runs the executables of a directory, or is why it cannot. wholeRun is whether the worker

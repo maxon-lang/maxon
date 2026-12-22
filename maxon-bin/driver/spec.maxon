@@ -1231,6 +1231,33 @@ type SpecRun
 		end 'passed'
 	end 'take'
 
+	// abandon removes the directories of a run that ends with no summary.
+	function abandon()
+		match made 'made'
+			some(directories) then directories.discard()
+			none then break
+		end 'made'
+	end 'abandon'
+
+	// holdingFiles is the tally of a run that does not read its spec files itself, whose paths are those of files.
+	function holdingFiles(consumes self, files ast.StringList) returns SpecRun
+		var changed = self
+		changed.paths = files.clone()
+		return changed
+	end 'holdingFiles'
+
+	// presented is the tally of a run a worker of which found the capability on the host.
+	function presented(consumes self, capability HostCapability) returns SpecRun
+		var changed = self
+		changed.honours.found(capability)
+		return changed
+	end 'presented'
+
+	// noteUnrun keeps the row of a test that the run did not run, which the next list holds as this one did.
+	function noteUnrun(mutates self, key String)
+		if listed.has(key) then keptKeys.push(key.clone())
+	end 'noteUnrun'
+
 	function countAt(at Count) returns borrowed Count
 		return try counts.get(at) otherwise panic("SpecRun.counts: an index past the end")
 	end 'countAt'
@@ -1242,11 +1269,12 @@ end 'SpecRun'
 
 // finishSpecs prints the counts of a run over spec files, then what its cases left in the run's directory, writes the list of the
 // tests that passed when the run renews it, and gives the code the run exits with: a run that requires the list fails when a
-// test of it did not pass, any other that does not record fails when a test failed, and any fails when a case left an entry
-// in the run's directory, which is removed once named, or when what a directory of the run held could not be removed.
-function finishSpecs(tally SpecRun) returns ExitCode throws ast.OutputRefusal
+// test of it did not pass, any other that does not record fails when a test failed, and any fails when the compiler died on it,
+// when a case left an entry in the run's directory, which is removed once named, or when what a directory of the run held could
+// not be removed.
+function finishSpecs(tally SpecRun, deaths CompilerDeaths) returns ExitCode throws ast.OutputRefusal
 	print("\n")
-	printSummary(tally)
+	printSummary(tally, deaths: deaths)
 	if tally.toolRuns.count() > 0 then print("{toolRunsPrefix}{tally.toolRuns.joined(separator: "; ")}\n")
 	tally.slowest.report()
 	var left = ast.StringList.create(0)
@@ -1270,7 +1298,7 @@ function finishSpecs(tally SpecRun) returns ExitCode throws ast.OutputRefusal
 		code = diagnosticsExitCode
 	end 'lost'
 	if not tally.options.requirePassed and tally.failed > 0 and not tally.options.record then code = diagnosticsExitCode
-	if left.count() > 0 or stuck.count() > 0 then code = diagnosticsExitCode
+	if left.count() > 0 or stuck.count() > 0 or deaths.happened() then code = diagnosticsExitCode
 	return code
 end 'finishSpecs'
 
@@ -1289,8 +1317,8 @@ end 'writeMints'
 
 // specsEnded is finishSpecs for a run whose board ends it on a service, which must not end the process: a list or a file of
 // results it cannot write is printed as the run's error, and is the code the run exits with.
-function specsEnded(tally SpecRun) returns ExitCode
-	return try finishSpecs(tally) otherwise (refusal) 'refused'
+function specsEnded(tally SpecRun, deaths CompilerDeaths) returns ExitCode
+	return try finishSpecs(tally, deaths: deaths) otherwise (refusal) 'refused'
 		return refusedOutput(refusal)
 	end 'refused'
 end 'specsEnded'
@@ -1305,6 +1333,12 @@ type RunDirectories
 	static function make(consumes scratches scratch.Registry.handle, consumes executables String, consumes sanitized Option with String) returns RunDirectories
 		return RunDirectories{scratches: scratches, executables: executables, sanitized: sanitized}
 	end 'make'
+
+	// discard removes what was made, naming nothing of what the tests left.
+	function discard()
+		var left = ast.StringList.create(0)
+		_ = self.removed(left)
+	end 'discard'
 
 	// removed removes what was made, adding what the executables' directory held to left, and is the entries that stayed.
 	function removed(mutates left ast.StringList) returns FilePathArray
@@ -1329,6 +1363,29 @@ function madeRunDirectory(scratches scratch.Registry.handle, root String, prefix
 	let parent = try FilePath.from(specRunsParent(root)) otherwise panic("test: the directory of the specs {root} is not a path")
 	return madeAfterSweep(scratches, area: parent, prefix: prefix, command: commandline.specTestCommandName, made: made)
 end 'madeRunDirectory'
+
+// MadeDirectories are the directories that a run of the spec tests made to run its tests in, or why it could not make them.
+union MadeDirectories
+	made(value RunDirectories)
+	unmade(problem String)
+end 'MadeDirectories'
+
+function madeRunDirectories(compiling CorpusOptions, root String) returns MadeDirectories
+	var runDirectory as String
+	let unmade = madeRunDirectory(compiling.base.scratches, root: root, prefix: specRunPrefix, made: runDirectory)
+	if unmade.isSome() then return MadeDirectories.unmade(unmade.unwrap())
+	var sanitizedDirectory = Option.none as Option with String
+	if compiling.sanitizes 'sanitizing'
+		var made as String
+		let unmadeSanitized = madeRunDirectory(compiling.base.scratches, root: root, prefix: specSanitizedPrefix, made: made)
+		if unmadeSanitized.isSome() 'unmadeSanitized'
+			_ = removeNamingStuck(compiling.base.scratches, directory: FilePath.init(runDirectory), command: commandline.specTestCommandName, where: "in the run's directory")
+			return MadeDirectories.unmade(unmadeSanitized.unwrap())
+		end 'unmadeSanitized'
+		sanitizedDirectory = Option.some(made.clone())
+	end 'sanitizing'
+	return MadeDirectories.made(RunDirectories.make(compiling.base.scratches.clone(), executables: runDirectory.clone(), sanitized: sanitizedDirectory.clone()))
+end 'madeRunDirectories'
 
 // specRunsParent is the directory that holds the run directories of the spec tests at root, the ended runs' among them.
 function specRunsParent(root String) returns String
@@ -1387,12 +1444,13 @@ end 'writePassedList'
 
 // printSummary prints the counts, and the skipped tests by reason, the most first; the reasons past the first ones are
 // counted together unless the run is verbose.
-function printSummary(tally SpecRun)
+function printSummary(tally SpecRun, deaths CompilerDeaths)
 	var manual = ""
 	if tally.byHand.count() > 0 'byHand'
 		manual = ", {tally.byHand.count()} manual, left out: {tally.byHand.joined(separator: ", ")}"
 	end 'byHand'
-	print("{tally.passed} passed, {tally.failed} failed, {tally.skipped} skipped{manual}\n")
+	deaths.printNotes()
+	print("{tally.passed} passed, {tally.failed} failed, {tally.skipped} skipped{manual}{deaths.summary()}\n")
 	if tally.skipped == 0 then return
 	var order = table.placesUpTo(tally.reasons.count())
 	for i in 1 upto order.count() 'each'
@@ -1465,6 +1523,54 @@ function refusedList(path String, reason String) returns ExitCode
 	return diagnosticsExitCode
 end 'refusedList'
 
+// SpecSurvey is what a run of the spec tests knows before it reads a spec file: its tally and the spec files at its path, or the
+// code of a run that is refused.
+union SpecSurvey
+	surveyed(tally SpecRun)
+	refused(code ExitCode)
+end 'SpecSurvey'
+
+function surveySpecs(path String, root String, options SpecOptions, compiling CorpusOptions, sets paths ast.StringList) returns SpecSurvey
+	paths = ast.StringList.create(0)
+	let listName = passedListNameFor(compiling.target)
+	let listPath = FilePath.joinedSpelling(root, name: listName)
+	var before = PassedRows.create(0)
+	let listedFor = compiling.target.name()
+	if options.record and not recordsList(listedFor) 'unrecording'
+		printError("test: {commandline.recordPassedFlag} writes the list for a target that records ({recordingHosts().joined(separator: scopeSeparator)}), and {listedFor} holds the unscoped rows of {listName} and records none\n")
+		return SpecSurvey.refused(commandline.refusedExitCodeOf(commandline.specTestCommandName))
+	end 'unrecording'
+	var walk = project.Walk.new()
+	paths = specFiles(root, walk: walk)
+	let onlyFault = onlyNameFault(options, root: root, paths: paths)
+	if onlyFault.isSome() 'only'
+		printError("{commandline.specTestCommandName}: {onlyFault.unwrap()}\n")
+		return SpecSurvey.refused(commandline.refusedExitCodeOf(commandline.specTestCommandName))
+	end 'only'
+	if options.needsList() 'list'
+		if not project.isDirectoryPath(root) 'file'
+			printError("test: {commandline.recordPassedFlag}, {commandline.skipPassedFlag} and {commandline.requirePassedFlag} take the directory of the specs, which holds {listName}\n")
+			return SpecSurvey.refused(commandline.refusedExitCodeOf(commandline.specTestCommandName))
+		end 'file'
+		if options.skipPassed and options.requirePassed 'both'
+			printError("test: {commandline.skipPassedFlag} leaves out the tests that {commandline.requirePassedFlag} requires to pass: give one of them\n")
+			return SpecSurvey.refused(commandline.refusedExitCodeOf(commandline.specTestCommandName))
+		end 'both'
+		let text = project.readTextFile(listPath)
+		if text.isSome() 'read'
+			match consumes passedRowsOf(text.unwrap()) 'rows'
+				refused(reason) then return SpecSurvey.refused(refusedList(listPath, reason: reason))
+				rows(value) then before = value
+			end 'rows'
+		end 'read' else if not options.record 'missing'
+			printError("test: {listPath} does not exist: run `test {path} {commandline.recordPassedFlag}` to write it\n")
+			return SpecSurvey.refused(diagnosticsExitCode)
+		end 'missing'
+	end 'list'
+	let tally = SpecRun.make(options.clone(), before: before, listPath: listPath, includesManual: compiling.includesManual or compiling.compilesOnly, slowest: compiling.slowest, host: listedFor.clone(), honours: compiling.honours.clone())
+	return SpecSurvey.surveyed(tally)
+end 'surveySpecs'
+
 // runSpecs runs the tests of the spec files at path on the lanes of a run (runJobs), which report the failures in the order
 // of the tests as they go and the counts at the end, and gives the code the process exits with. A run that skips the passed tests
 // leaves out those the list has; one that requires them fails when one of them does not pass; one that records writes the
@@ -1472,44 +1578,19 @@ end 'refusedList'
 // files (SpecOptions.selects) holds the host to the rows of that part alone and writes every other row back. A run that leaves no
 // test to compile compiles nothing, not even the runtime. compiling says the target the tests
 // are compiled for and whether they are only compiled; a run that runs them is for the host.
+// A run of a command line runs its tests in workers (superviseSpecs), and only a worker reads the spec files and runs what they
+// take (runSpecWorker). Options that no command line made give a worker no words, so a call with those reads and runs itself, as
+// a listing does.
 function runSpecs(path String, options SpecOptions, compiling CorpusOptions, width RunWidth) returns ExitCode throws ast.OutputRefusal
 	let root = project.absolutePath(path)
-	let listName = passedListNameFor(compiling.target)
-	let listPath = FilePath.joinedSpelling(root, name: listName)
-	var before = PassedRows.create(0)
-	let listedFor = compiling.target.name()
-	if options.record and not recordsList(listedFor) 'unrecording'
-		printError("test: {commandline.recordPassedFlag} writes the list for a target that records ({recordingHosts().joined(separator: scopeSeparator)}), and {listedFor} holds the unscoped rows of {listName} and records none\n")
-		return commandline.refusedExitCodeOf(commandline.specTestCommandName)
-	end 'unrecording'
-	var walk = project.Walk.new()
-	let paths = specFiles(root, walk: walk)
-	let onlyFault = onlyNameFault(options, root: root, paths: paths)
-	if onlyFault.isSome() 'only'
-		printError("{commandline.specTestCommandName}: {onlyFault.unwrap()}\n")
-		return commandline.refusedExitCodeOf(commandline.specTestCommandName)
-	end 'only'
-	if options.needsList() 'list'
-		if not project.isDirectoryPath(root) 'file'
-			printError("test: {commandline.recordPassedFlag}, {commandline.skipPassedFlag} and {commandline.requirePassedFlag} take the directory of the specs, which holds {listName}\n")
-			return commandline.refusedExitCodeOf(commandline.specTestCommandName)
-		end 'file'
-		if options.skipPassed and options.requirePassed 'both'
-			printError("test: {commandline.skipPassedFlag} leaves out the tests that {commandline.requirePassedFlag} requires to pass: give one of them\n")
-			return commandline.refusedExitCodeOf(commandline.specTestCommandName)
-		end 'both'
-		let text = project.readTextFile(listPath)
-		if text.isSome() 'read'
-			match consumes passedRowsOf(text.unwrap()) 'rows'
-				refused(reason) then return refusedList(listPath, reason: reason)
-				rows(value) then before = value
-			end 'rows'
-		end 'read' else if not options.record 'missing'
-			printError("test: {listPath} does not exist: run `test {path} {commandline.recordPassedFlag}` to write it\n")
-			return diagnosticsExitCode
-		end 'missing'
-	end 'list'
-	var tally = SpecRun.make(options.clone(), before: before, listPath: listPath, includesManual: compiling.includesManual or compiling.compilesOnly, slowest: compiling.slowest, host: listedFor.clone(), honours: compiling.honours.clone())
+	var tally as SpecRun
+	var paths as ast.StringList
+	match consumes surveySpecs(path, root: root, options: options, compiling: compiling, paths: paths) 'survey'
+		surveyed(value) then tally = value
+		refused(code) then return code
+	end 'survey'
+	let selection = compiling.worker.clone()
+	if not options.lists and not selection.isSome() and compiling.base.commandLine.count() > 0 then return try superviseSpecs(tally, root: root, compiling: compiling)
 	var kept = ReplayedResults.make(ast.StringList.create(0), results: ResultList.create(0))
 	if options.replays() 'replay'
 		match consumes readReplayedResults(options.replayPath) 'read'
@@ -1543,38 +1624,46 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 		if refusal.isSome() then return refusedReplay(refusal.unwrap())
 	end 'replayed'
 	if options.lists then return listSpecs(specsDirectory(root), jobs: jobs, files: files, tally: tally)
+	if selection.isSome() then return try runSpecWorker(selection.unwrap(), jobs: jobs, files: files, paths: tally.paths.clone(), options: options, compiling: compiling, width: width)
 	if leavesNoneToRun(jobs) then return try takenWithoutRun(tally, jobs: jobs)
-	var runDirectory as String
-	let unmade = madeRunDirectory(compiling.base.scratches, root: root, prefix: specRunPrefix, made: runDirectory)
-	if unmade.isSome() 'unmade'
-		printError("{commandline.specTestCommandName}: {unmade.unwrap()}\n")
-		return diagnosticsExitCode
-	end 'unmade'
-	var sanitizedDirectory = Option.none as Option with String
-	if compiling.sanitizes 'sanitizing'
-		var made as String
-		let unmadeSanitized = madeRunDirectory(compiling.base.scratches, root: root, prefix: specSanitizedPrefix, made: made)
-		if unmadeSanitized.isSome() 'unmadeSanitized'
-			printError("{commandline.specTestCommandName}: {unmadeSanitized.unwrap()}\n")
-			_ = removeNamingStuck(compiling.base.scratches, directory: FilePath.init(runDirectory), command: commandline.specTestCommandName, where: "in the run's directory")
-			return diagnosticsExitCode
-		end 'unmadeSanitized'
-		sanitizedDirectory = Option.some(made.clone())
-	end 'sanitizing'
+	var directories as RunDirectories
+	match consumes madeRunDirectories(compiling, root: root) 'directories'
+		made(value) then directories = value
+		unmade(problem) then return refusedDirectories(problem)
+	end 'directories'
 	var corpus = compiling.clone()
-	corpus.workingDirectory = runDirectory.clone()
-	match sanitizedDirectory.clone() 'sanitized'
+	corpus.workingDirectory = directories.executables.clone()
+	match directories.sanitized 'sanitized'
 		some(directory) then corpus.sanitizedDirectory = directory.clone()
 		none then break
 	end 'sanitized'
-	tally.made = Option.some(RunDirectories.make(compiling.base.scratches.clone(), executables: runDirectory.clone(), sanitized: sanitizedDirectory.clone()))
-	let runScratch = try Scratch.make(corpus.base.scratches, store: corpus.base.store, kind: "spec", suffix: executableExtension(corpus.target))
-	let cacheDir = specCacheDirectory(runScratch)
+	tally.made = Option.some(directories)
+	let runScratch = try specScratch(corpus)
+	let runtimes = specRuntimes(corpus, options: options, jobs: jobs, total: jobs.count(), cacheDir: specCacheDirectory(runScratch))
+	corpus.honours = try probedHonours(compiling, jobs: jobs, shared: runtimes.shared)
+	tally.honours = corpus.honours.clone()
+	return runJobs(runtimes, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, reports: CaseReports.none(), tally: Tally.spec(tally))
+end 'runSpecs'
+
+// refusedDirectories is the end of a run of the spec tests that could not make a directory to run them in.
+function refusedDirectories(problem String) returns ExitCode
+	printError("{commandline.specTestCommandName}: {problem}\n")
+	return diagnosticsExitCode
+end 'refusedDirectories'
+
+// specScratch is a new scratch directory of a run of the spec tests: its own, or that of one of its workers.
+function specScratch(corpus CorpusOptions) returns Scratch throws ast.OutputRefusal
+	return try Scratch.make(corpus.base.scratches, store: corpus.base.store, kind: "spec", suffix: executableExtension(corpus.target))
+end 'specScratch'
+
+// specRuntimes are the runtimes that the compiles of jobs are made on, in a run of total tests with the build cache at cacheDir.
+// corpus has the run's directories and switches.
+function specRuntimes(corpus CorpusOptions, options SpecOptions, jobs Jobs, total Count, cacheDir String) returns RunRuntimes
 	var host = SharedRuntime.none(corpus.base.scratches)
 	if corpus.target.name() != hostTarget().name() 'foreign'
 		host = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: corpus.runtimeSwitches, given: corpus.base)
 	end 'foreign'
-	let sharesLibrary = options.sharesLibraryFor(jobs.count())
+	let sharesLibrary = options.sharesLibraryFor(total)
 	let staging = stagedModulesOf(jobs)
 	let traces = tracesAsyncIn(jobs)
 	let shared = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: sharesLibrary, tier: diag.CodeTier.lint, staging: staging, traces: false, sanitizes: false)
@@ -1582,10 +1671,8 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	if traces then runtimes.traced = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: staging, traces: true, sanitizes: false)
 	if corpus.sanitizes then runtimes.sanitized = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: sharesLibrary, tier: diag.CodeTier.lint, staging: staging, traces: false, sanitizes: true)
 	if traces and corpus.sanitizes then runtimes.sanitizedTraced = runtimeSwitched(corpus, cacheDir: cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: staging, traces: true, sanitizes: true)
-	corpus.honours = try probedHonours(compiling, jobs: jobs, shared: runtimes.shared)
-	tally.honours = corpus.honours.clone()
-	return runJobs(runtimes, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.spec(tally))
-end 'runSpecs'
+	return runtimes
+end 'specRuntimes'
 
 // onlyNameFault is why the spec files that the run names (SpecOptions.only) are no files of the directory root, whose spec files
 // are paths, or nothing when they are: each is the name of a spec file that the directory holds, or, in a run that records, of
@@ -1802,7 +1889,7 @@ function takenWithoutRun(consumes tally SpecRun, jobs Jobs) returns ExitCode thr
 	for job in jobs 'each'
 		held = takenBySpecs(held, job: job, result: leftOutResult(job))
 	end 'each'
-	return try finishSpecs(held)
+	return try finishSpecs(held, deaths: CompilerDeaths.none())
 end 'takenWithoutRun'
 
 // specJobKey is the key of a test of the spec files.

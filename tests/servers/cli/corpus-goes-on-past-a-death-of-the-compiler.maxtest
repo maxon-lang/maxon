@@ -1,0 +1,28 @@
+// Every compiler that a run starts compiles the runtime, so these runs only compile, for wasm32-wasi, on one lane.
+
+let WasmCompileFlags = ["--target=wasm32-wasi", "--compile-only"]
+
+function compiledWithDeaths(caseDirName String, programs StringArray, deaths String) returns MxCollectedOutput
+	return ranWithDeaths(caseDirName, tier: "run", programs: programs, flags: WasmCompileFlags, deaths: deaths, lanes: "1")
+end 'compiledWithDeaths'
+
+test 'a case on which the compiler panics fails with the panic and its rerun line, and every other case is run and reported'
+	let ran = compiledWithDeaths("cli-corpus-death-panic", programs: ["a", "b", "c"], deaths: "run/b.maxon=panic")
+	expectRun(ran, verdicts: "PASS  run/a.maxon, FAIL  run/b.maxon, PASS  run/c.maxon", holding: ["maxon corpus --target=wasm32-wasi --compile-only ", "run/b.maxon): {PanicDeath}", PanicText, "\n2 passed, 1 failed, 0 unsupported on this target\n"])
+end 'a case on which the compiler panics fails with the panic and its rerun line, and every other case is run and reported'
+
+test 'a case on which the compiler overflows its stack fails with the trace'
+	let ran = compiledWithDeaths("cli-corpus-death-overflow", programs: ["a", "b", "c"], deaths: "run/b.maxon=overflow")
+	expectRun(ran, verdicts: "PASS  run/a.maxon, FAIL  run/b.maxon, PASS  run/c.maxon", holding: ["panic: stack overflow", "\n2 passed, 1 failed, 0 unsupported on this target\n"])
+end 'a case on which the compiler overflows its stack fails with the trace'
+
+test 'a death with several cases open runs each of them alone'
+	let ran = compiledWithDeaths("cli-corpus-death-open", programs: ["a", "b"], deaths: "run/b.maxon=panic+held")
+	expectRun(ran, verdicts: "PASS  run/a.maxon, FAIL  run/b.maxon", holding: ["\n1 passed, 1 failed, 0 unsupported on this target\n"])
+	if not ran.stderr.contains("corpus: the compiler died with 2 cases open; running each alone\n") then panic("the run does not say how many cases it runs alone: {ran.stderr}")
+end 'a death with several cases open runs each of them alone'
+
+test 'a death that no case repeats alone fails the run, with its text and the cases that were open'
+	let ran = compiledWithDeaths("cli-corpus-death-unrepeated", programs: ["a", "b"], deaths: "run/b.maxon=panic+held+crowded")
+	expectRun(ran, verdicts: "PASS  run/a.maxon, PASS  run/b.maxon", holding: ["a death of the compiler that no case repeats alone, with these open: run/a.maxon, run/b.maxon: {PanicDeath}", PanicText, "\n2 passed, 0 failed, 0 unsupported on this target, 1 death of the compiler that no case repeats\n"])
+end 'a death that no case repeats alone fails the run, with its text and the cases that were open'

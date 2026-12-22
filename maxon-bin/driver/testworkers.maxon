@@ -1,0 +1,313 @@
+// A run of tests, of the corpus or of the spec files, whose cases workers run (workers.maxon): what the run takes of a worker's
+// reports, and what a worker of the corpus reads and says. The spec files' side of it is specworkers.maxon.
+
+// The reports of a run of tests: a case of the corpus, and a capability of the host that a worker's probes found.
+let corpusCaseWord = "case"
+
+let presentWord = "present"
+
+// TestRun is such a run, as its supervisor takes it: its cases as the first worker lists them, of each of which the run knows
+// what it prints, and the ledger that takes their results into the run's tally.
+type TestRun implements SupervisedRun
+	var jobs as Jobs
+	// unlisted is the run's tally until the first worker has listed the cases, when the ledger takes it.
+	var unlisted as Tally
+	var ledger as Ledger
+	var commandWord as String
+	var carried as WorkerSettings
+	// rerun are the words that run one case of the run again, pins the run's hash pins, and paths the spec files by the number
+	// that a case gives its file, which a death of the compiler on a spec test names them by.
+	var rerun as String
+	var pins as HashPins
+	var paths as ast.StringList
+
+	static function corpus(options CorpusOptions) returns TestRun
+		var tally = CorpusTally.make(0, slowest: options.slowest, copies: options.copies, honours: options.honours.clone(), pins: options.pins.clone())
+		tally.compilerRerun = rerunWords(options.base.commandLine, command: commandline.corpusCommandName, dropped: [commandline.scheduledDirFlag])
+		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: WorkerSettings.create(0), rerun: "", pins: options.pins.clone(), paths: ast.StringList.create(0)}
+	end 'corpus'
+
+	static function specs(consumes tally SpecRun, consumes settings WorkerSettings, consumes rerun String, pins HashPins) returns TestRun
+		return TestRun{jobs: Jobs.create(0), unlisted: Tally.spec(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.specTestCommandName.clone(), carried: settings, rerun: rerun, pins: pins.clone(), paths: ast.StringList.create(0)}
+	end 'specs'
+
+	function command() returns String
+		return commandWord.clone()
+	end 'command'
+
+	function settings() returns WorkerSettings
+		return carried.clone()
+	end 'settings'
+
+	function took(mutates self, word String, mutates fields FieldReader) returns bool
+		try self.takeReport(word, fields: fields) otherwise return false
+		return true
+	end 'took'
+
+	function takeReport(mutates self, word String, mutates fields FieldReader) throws FieldFault
+		if word == corpusCaseWord 'corpus'
+			jobs.push(try parsedCorpusCase(fields, serial: jobs.count()))
+			return
+		end 'corpus'
+		if word == specCaseWord 'spec'
+			jobs.push(try parsedSpecCase(fields))
+			return
+		end 'spec'
+		if word == specFileWord 'file'
+			paths.push(try fields.text())
+			return
+		end 'file'
+		if word != presentWord then throw FieldFault.unread
+		match consumes hostCapabilityNamed(try fields.word()) 'named'
+			some(capability) then ledger.notePresent(capability)
+			none then throw FieldFault.unread
+		end 'named'
+	end 'takeReport'
+
+	function listed(mutates self, cases Count)
+		if cases != jobs.count() then panic("{commandWord}: a worker lists {jobs.count()} cases and says they are {cases}")
+		ledger = listedLedger(exchange(unlisted, value: Tally.none), cases: cases, paths: paths)
+	end 'listed'
+
+	function startCase(serial Count)
+		print(startLine(try jobs.get(serial) otherwise panic("jobs: index out of range")))
+	end 'startCase'
+
+	function tookResult(mutates self, serial Count, mutates fields FieldReader) returns bool
+		let result = try parsedResult(fields) otherwise return false
+		ledger.store(serial, result: result)
+		ledger.takeReady(jobs)
+		return true
+	end 'tookResult'
+
+	function holds(serial Count) returns bool
+		return ledger.holds(serial)
+	end 'holds'
+
+	function caseName(serial Count) returns String
+		return jobName(try jobs.get(serial) otherwise panic("jobs: index out of range"))
+	end 'caseName'
+
+	// takeDeath fails the case with the death. A case of the corpus is given the command that runs it again where its failure is
+	// listed (CorpusTally.take); a spec test is given it here.
+	function takeDeath(mutates self, serial Count, death WorkerDeath)
+		let note = match (try jobs.get(serial) otherwise panic("jobs: index out of range")) 'job'
+			corpus(_) gives ""
+			spec(value) gives specRerunNote(value, rerun: rerun, pins: pins, path: try paths.get(value.file) otherwise panic("spec-test: a case of no spec file"))
+		end 'job'
+		ledger.store(serial, result: TestResult.failedIn(FailedRun.compiler, detail: death.described(note)))
+	end 'takeDeath'
+
+	function noteDeath(mutates self, consumes note String)
+		ledger.noteDeath(note)
+	end 'noteDeath'
+
+	function takeReady(mutates self)
+		ledger.takeReady(jobs)
+	end 'takeReady'
+
+	function finish(mutates self) returns ExitCode
+		let unrun = ledger.takeAll(jobs)
+		ledger.noteUnrun(unrun, jobs: jobs)
+		return ledger.finish()
+	end 'finish'
+
+	function abandon(mutates self)
+		abandonTally(exchange(unlisted, value: Tally.none))
+		ledger.abandon()
+	end 'abandon'
+end 'TestRun'
+
+// listedLedger is the ledger of a run whose first worker has listed its cases, whose tally takes their results. paths are the
+// spec files that a run over spec files writes its minted blocks in.
+function listedLedger(consumes tally Tally, cases Count, paths ast.StringList) returns Ledger
+	return match consumes tally 'tally'
+		corpus(value) gives Ledger.make(cases, tally: Tally.corpus(value.expecting(cases)))
+		spec(value) gives Ledger.make(cases, tally: Tally.spec(value.holdingFiles(paths)))
+		none or
+		reported gives panic("test: cases are listed twice")
+	end 'tally'
+end 'listedLedger'
+
+typealias TestSupervisor = Supervisor with TestRun
+
+// supervised runs the cases of run in workers, which run a copy of the compiler made in runScratch, finishes runScratch and
+// gives the run's code.
+function supervised(consumes run TestRun, consumes runScratch Scratch, seed String, commandLine StringArray) returns ExitCode
+	var held = run
+	let compiler = try checkout.compilerOfRun(FilePath.init(runScratch.directory)) otherwise (e) 'uncopied'
+		_ = runScratch.finish()
+		held.abandon()
+		printError("{held.command()}: could not copy the compiler into the run's scratch directory {runScratch.directory}: {ast.replaceRefusal(e)}\n")
+		return commandline.refusedExitCodeOf(held.command())
+	end 'uncopied'
+	let command = WorkerCommand.make(compiler, seed: seed, commandLine: commandLine)
+	var supervisor = TestSupervisor.make(held, command: command, scratch: FilePath.init(runScratch.directory))
+	var code = supervisor.runAll()
+	if runScratch.finish() > 0 then code = diagnosticsExitCode
+	return code
+end 'supervised'
+
+function reportPresent(honours RunHonours)
+	for capability in honours.present 'present'
+		var fields = FieldWriter.new()
+		fields.text(capability.directiveValue())
+		sendReport(WorkerMessage.told(presentWord.clone(), fields: fields.fields.clone()))
+	end 'present'
+end 'reportPresent'
+
+// workerSelection is the selection of the file at path, of a worker that has read jobs, the cases of the whole run: changed is
+// why it refuses the run where they are not the cases that the selection was made of. The first worker dies here where a death is
+// planted in no case.
+function workerSelection(path String, jobs Jobs, changed String) returns SelectionRead
+	var told = WorkerSelection.new()
+	match consumes readSelection(path) 'selection'
+		read(value) then told = value
+		refused(reason) then return SelectionRead.refused(reason.clone())
+	end 'selection'
+	if told.takesEvery() then dieIfPlantedAtReading()
+	if not told.takes(jobNames(jobs)) then return SelectionRead.refused(changed.clone())
+	return SelectionRead.read(told)
+end 'workerSelection'
+
+function jobNames(jobs Jobs) returns ast.StringList
+	var names = ast.StringList.create(0)
+	for job in jobs 'jobs'
+		names.push(jobName(job))
+	end 'jobs'
+	return names
+end 'jobNames'
+
+// reportCorpusCases lists to the run the cases that its first worker read of its paths.
+function reportCorpusCases(jobs Jobs)
+	var lines = StringArray.create(0)
+	for serial in 0 upto jobs.count() 'cases'
+		let job = corpusJobAt(jobs, index: serial)
+		var fields = FieldWriter.new()
+		fields.text(job.name)
+		fields.text(job.file)
+		var hosts = ast.StringList.create(0)
+		for capability in job.expect.hosts 'hosts'
+			hosts.push(capability.directiveValue())
+		end 'hosts'
+		fields.texts(hosts)
+		lines.push(workerLine(WorkerMessage.told(corpusCaseWord.clone(), fields: fields.fields.clone())))
+	end 'cases'
+	reportListed(lines, cases: jobs.count())
+end 'reportCorpusCases'
+
+// reportListed writes the lines that say what each case of a run is, and then how many they are.
+function reportListed(mutates lines StringArray, cases Count)
+	lines.push(workerLine(WorkerMessage.listed(cases)))
+	print("{lines.joined(separator: newlineText)}{newlineText}")
+end 'reportListed'
+
+// parsedCorpusCase is the case of the corpus that the fields of its line hold, which is the serial-th that the worker lists.
+function parsedCorpusCase(mutates fields FieldReader, serial Count) returns Job throws FieldFault
+	let name = try fields.text()
+	let file = try fields.text()
+	var hosts = HostCapabilities.create(0)
+	for word in try fields.texts() 'hosts'
+		let capability = hostCapabilityNamed(word)
+		if not capability.isSome() then throw FieldFault.unread
+		hosts.push(capability.unwrap())
+	end 'hosts'
+	var expect = Expectation.new()
+	expect.hosts = hosts
+	return Job.corpus(CorpusJob.make(file, name: name, expect: expect, leftOut: false, byHand: false, copying: Copies.single(serial)))
+end 'parsedCorpusCase'
+
+// resultFields are the fields that hold a result, which parsedResult takes back.
+function resultFields(result TestResult) returns StringArray
+	var fields = FieldWriter.new()
+	fields.text("{result.outcome}")
+	fields.text("{result.failedRun}")
+	fields.count(result.runNanos)
+	fields.count(result.runs)
+	fields.count(result.interpretedNanos)
+	fields.flag(result.startsHostProcess)
+	fields.text(result.detail)
+	fields.count(result.mint.count())
+	for edit in result.mint 'mint'
+		fields.count(edit.begin)
+		fields.count(edit.until)
+		fields.text(edit.replacement)
+	end 'mint'
+	return fields.fields.clone()
+end 'resultFields'
+
+function parsedResult(mutates fields FieldReader) returns TestResult throws FieldFault
+	let outcome = try outcomeNamed(try fields.word())
+	var result = TestResult.of(outcome)
+	result.failedRun = try failedRunNamed(try fields.word())
+	result.runNanos = try fields.count()
+	result.runs = try fields.count()
+	result.interpretedNanos = try fields.count()
+	result.startsHostProcess = try fields.flag()
+	result.detail = try fields.text()
+	let edits = try fields.count()
+	for _ in 0 upto edits 'mint'
+		let begin = try fields.count()
+		let until = try fields.count()
+		result.mint.push(syntax.Edit.make(begin, until: until, replacement: try fields.text()))
+	end 'mint'
+	return result
+end 'parsedResult'
+
+function outcomeNamed(name String) returns TestOutcome throws FieldFault
+	for outcome in TestOutcome.allCases 'outcomes'
+		if name == "{outcome}" then return outcome
+	end 'outcomes'
+	throw FieldFault.unread
+end 'outcomeNamed'
+
+function failedRunNamed(name String) returns FailedRun throws FieldFault
+	for run in FailedRun.allCases 'runs'
+		if name == "{run}" then return run
+	end 'runs'
+	throw FieldFault.unread
+end 'failedRunNamed'
+
+let corpusChanged = "the corpus changed while the run went on: run it again"
+
+// selectedJobs are the jobs that the worker runs, of the jobs of the whole run: those of serials, in their order. The copies of a
+// program that are among them are the copies the worker has of it, the first of which compiles.
+function selectedJobs(jobs Jobs, serials project.CountList) returns Jobs
+	var selected = Jobs.create(0)
+	var at = 0 as Count
+	while at < serials.count() 'programs'
+		let program = corpusJobAt(jobs, index: serials.get(at)).copying.first
+		var past = at
+		while past < serials.count() and corpusJobAt(jobs, index: serials.get(past)).copying.first == program 'copies'
+			past = offsetBy(past, by: 1)
+		end 'copies'
+		let first = selected.count()
+		let copies = try past - at otherwise panic("corpus: a program of no copies")
+		for copy in 0 upto copies 'each'
+			let job = corpusJobAt(jobs, index: try serials.get(offsetBy(at, by: copy)) otherwise panic("corpus: a copy past the selection"))
+			selected.push(Job.corpus(job.renumbered(Copies.of(offsetBy(copy, by: 1), copies: copies, first: first))))
+		end 'each'
+		at = past
+	end 'programs'
+	return selected
+end 'selectedJobs'
+
+// corpusReports are the reports of a worker of the corpus that runs jobs.
+function corpusReports(jobs Jobs) returns CaseReports
+	var names = ast.StringList.create(0)
+	var serials = project.CountList.create(0)
+	for i in 0 upto jobs.count() 'jobs'
+		let job = corpusJobAt(jobs, index: i)
+		names.push(job.name.clone())
+		serials.push(job.serial)
+	end 'jobs'
+	return CaseReports.ofWorker(names, serials: serials)
+end 'corpusReports'
+
+// corpusJobAt is a copy of the job at index of a run of the corpus.
+function corpusJobAt(jobs Jobs, index Count) returns CorpusJob
+	return match (try jobs.get(index) otherwise panic("jobs: index out of range")) 'job'
+		corpus(value) gives value.clone()
+		spec(_) gives panic("corpus: a spec test in a run of the corpus")
+	end 'job'
+end 'corpusJobAt'

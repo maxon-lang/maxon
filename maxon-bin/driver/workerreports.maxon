@@ -1,0 +1,486 @@
+// The worker's side of a run whose cases workers run (workers.maxon), and what passes between the two. The run gives a worker a
+// file that tells it the run's settings and its cases, which are every one or some, and the worker writes on its standard output
+// a line for each thing the run prints or waits on; any other line of its standard output is passed on as it is.
+
+// workerLinePrefix starts every line of a worker's report, and workerLineEnd ends it, so that a line cut short by the worker's
+// death is no report. Its fields are apart by workerFieldSeparator, and text in one is escaped (specresults.escapedField).
+let workerLinePrefix = "@run-worker\t"
+
+let workerLineEnd = "\t."
+
+let workerFieldSeparator = "\t"
+
+let saidWord = "said"
+
+let beganWord = "began"
+
+let awaitingRunWord = "waiting"
+
+let endedWord = "ended"
+
+let listedWord = "listed"
+
+let verdictWord = "verdict"
+
+// The words that start the lines of a selection file.
+let settingWord = "setting"
+
+let totalWord = "total"
+
+let selectedWord = "case"
+
+// WorkerMessage is what a line of a worker's report says of the case that the run numbers serial: a verbose run reaches it, a
+// lane begins work on it, it waits for its executable's run, or its result is in, which the fields hold. The first worker says
+// how many cases the run has once it has said what each is (told), and every worker says last the code that it exits with: a
+// worker that exits with no verdict has died. told is a report of the run's own kind.
+union WorkerMessage
+	said(serial Count)
+	began(serial Count)
+	waiting(serial Count)
+	ended(serial Count, fields StringArray)
+	listed(cases Count)
+	verdict(code ExitCode)
+	told(word String, fields StringArray)
+end 'WorkerMessage'
+
+function workerLine(message WorkerMessage) returns String
+	var fields = StringArray.create(0)
+	match message 'message'
+		said(serial) then fields = numberedFields(saidWord, number: serial, rest: StringArray.create(0))
+		began(serial) then fields = numberedFields(beganWord, number: serial, rest: StringArray.create(0))
+		waiting(serial) then fields = numberedFields(awaitingRunWord, number: serial, rest: StringArray.create(0))
+		ended(serial, result) then fields = numberedFields(endedWord, number: serial, rest: result)
+		listed(cases) then fields = numberedFields(listedWord, number: cases, rest: StringArray.create(0))
+		verdict(code) then fields = numberedFields(verdictWord, number: code as Count, rest: StringArray.create(0))
+		told(word, kindFields) then fields = ledBy(word, rest: kindFields)
+	end 'message'
+	return "{workerLinePrefix}{fields.joined(separator: workerFieldSeparator)}{workerLineEnd}"
+end 'workerLine'
+
+// ledBy is the fields of a line that word starts, then those of rest.
+function ledBy(word String, rest StringArray) returns StringArray
+	var fields = StringArray.create(0)
+	fields.push(word.clone())
+	fields.append(rest.clone())
+	return fields
+end 'ledBy'
+
+function numberedFields(word String, number Count, rest StringArray) returns StringArray
+	var numbered = StringArray.create(0)
+	numbered.push("{number}")
+	numbered.append(rest.clone())
+	return ledBy(word, rest: numbered)
+end 'numberedFields'
+
+// parsedWorkerLine is what a line of a worker's standard output reports, or none for a line that is no whole report.
+function parsedWorkerLine(line String) returns Option with WorkerMessage
+	if not line.startsWith(workerLinePrefix) or not line.endsWith(workerLineEnd) then return Option.none
+	let fields = line.sliceBytes(workerLinePrefix.byteLength(), endPos: try line.byteLength() - workerLineEnd.byteLength() otherwise return Option.none).split(workerFieldSeparator)
+	var rest = StringArray.create(0)
+	for i in 1 upto fields.count() 'fields'
+		rest.push(fields.get(i).clone())
+	end 'fields'
+	let word = try fields.get(0) otherwise return Option.none
+	if word != saidWord and word != beganWord and word != awaitingRunWord and word != endedWord and word != listedWord and word != verdictWord then return Option.some(WorkerMessage.told(word.clone(), fields: rest))
+	let parsed = parseCount(try rest.get(0) otherwise return Option.none)
+	if not parsed.isSome() then return Option.none
+	let number = parsed.unwrap()
+	if word == endedWord 'ended'
+		_ = try rest.remove(0) otherwise panic("driver: a report with no number")
+		return Option.some(WorkerMessage.ended(number, fields: rest))
+	end 'ended'
+	if word == listedWord then return Option.some(WorkerMessage.listed(number))
+	if word == saidWord then return Option.some(WorkerMessage.said(number))
+	if word == beganWord then return Option.some(WorkerMessage.began(number))
+	if word == awaitingRunWord then return Option.some(WorkerMessage.waiting(number))
+	return Option.some(WorkerMessage.verdict(try number as ExitCode otherwise return Option.none))
+end 'parsedWorkerLine'
+
+// sendReport writes the line of message at once.
+function sendReport(message WorkerMessage)
+	print("{workerLine(message)}{newlineText}")
+end 'sendReport'
+
+// FieldWriter makes the fields of a line of a report or of a selection file, each of which FieldReader takes back in the order
+// they were given.
+type FieldWriter
+	var fields as StringArray
+
+	static function new() returns FieldWriter
+		return FieldWriter{fields: StringArray.create(0)}
+	end 'new'
+
+	function text(mutates self, value String)
+		fields.push(specresults.escapedField(value))
+	end 'text'
+
+	function count(mutates self, value Count)
+		fields.push("{value}")
+	end 'count'
+
+	function flag(mutates self, value bool)
+		fields.push("{value}")
+	end 'flag'
+
+	// texts gives how many there are and then each.
+	function texts(mutates self, values ast.StringList)
+		self.count(values.count())
+		for value in values 'values'
+			self.text(value)
+		end 'values'
+	end 'texts'
+end 'FieldWriter'
+
+// FieldFault is a field that is not there, or that is not what was asked for.
+enum FieldFault implements Error
+	unread
+end 'FieldFault'
+
+// FieldReader takes the fields of a line one after another.
+type FieldReader
+	var fields as StringArray
+	var at as Count
+
+	static function make(fields StringArray) returns FieldReader
+		return FieldReader{fields: fields.clone(), at: 0}
+	end 'make'
+
+	function word(mutates self) returns String throws FieldFault
+		let value = try fields.get(at) otherwise throw FieldFault.unread
+		at = offsetBy(at, by: 1)
+		return value.clone()
+	end 'word'
+
+	function text(mutates self) returns String throws FieldFault
+		let decoded = specresults.unescapedField(try self.word())
+		if not decoded.isSome() then throw FieldFault.unread
+		return decoded.unwrap()
+	end 'text'
+
+	function count(mutates self) returns Count throws FieldFault
+		let parsed = parseCount(try self.word())
+		if not parsed.isSome() then throw FieldFault.unread
+		return parsed.unwrap()
+	end 'count'
+
+	function flag(mutates self) returns bool throws FieldFault
+		let given = try self.word()
+		if given == "{true}" then return true
+		if given == "{false}" then return false
+		throw FieldFault.unread
+	end 'flag'
+
+	function texts(mutates self) returns ast.StringList throws FieldFault
+		let total = try self.count()
+		var values = ast.StringList.create(0)
+		for _ in 0 upto total 'values'
+			values.push(try self.text())
+		end 'values'
+		return values
+	end 'texts'
+end 'FieldReader'
+
+// WorkerSetting is what a run tells each of its workers besides their cases, under a name.
+type WorkerSetting
+	var name as String
+	var value as String
+
+	static function make(consumes name String, consumes value String) returns WorkerSetting
+		return WorkerSetting{name: name, value: value}
+	end 'make'
+end 'WorkerSetting'
+
+typealias WorkerSettings = Array with WorkerSetting
+
+function settingLines(settings WorkerSettings) returns StringArray
+	var lines = StringArray.create(0)
+	for setting in settings 'settings'
+		var fields = FieldWriter.new()
+		fields.text(setting.name)
+		fields.text(setting.value)
+		lines.push("{settingWord}{workerFieldSeparator}{fields.fields.joined(separator: workerFieldSeparator)}")
+	end 'settings'
+	return lines
+end 'settingLines'
+
+// everySelectionText is the selection file of the first worker of a run, which reads the run's cases for both.
+function everySelectionText(settings WorkerSettings) returns String
+	return selectionLines(settingLines(settings))
+end 'everySelectionText'
+
+// selectionText is the selection file of a worker that runs the cases of serials, whose names are names, of the total cases that
+// the run has.
+function selectionText(settings WorkerSettings, total Count, serials project.CountList, names ast.StringList) returns String
+	var lines = settingLines(settings)
+	lines.push("{totalWord}{workerFieldSeparator}{total}")
+	for i in 0 upto serials.count() 'cases'
+		var fields = FieldWriter.new()
+		fields.count(serials.get(i))
+		fields.text(try names.get(i) otherwise panic("driver: a selected case with no name"))
+		lines.push("{selectedWord}{workerFieldSeparator}{fields.fields.joined(separator: workerFieldSeparator)}")
+	end 'cases'
+	return selectionLines(lines)
+end 'selectionText'
+
+function selectionLines(lines StringArray) returns String
+	if lines.count() == 0 then return ""
+	return "{lines.joined(separator: newlineText)}{newlineText}"
+end 'selectionLines'
+
+// WorkerSelection is what a worker's selection file holds: the run's settings, and the cases it runs, which are every one of the
+// run's (total is none) or those of serials and names.
+type WorkerSelection
+	var settings as WorkerSettings
+	var total as Option with Count
+	var serials as project.CountList
+	var names as ast.StringList
+
+	static function new() returns WorkerSelection
+		return WorkerSelection{settings: WorkerSettings.create(0), total: Option.none, serials: project.CountList.create(0), names: ast.StringList.create(0)}
+	end 'new'
+
+	function takesEvery() returns bool
+		return not total.isSome()
+	end 'takesEvery'
+
+	function setting(name String) returns Option with String
+		for given in settings 'settings'
+			if given.name == name then return Option.some(given.value.clone())
+		end 'settings'
+		return Option.none
+	end 'setting'
+
+	// takes is whether the cases that the worker read itself, whose names are caseNames, are those that the selection was made
+	// of, and numbers every one of them in serials where the selection takes every one.
+	function takes(mutates self, caseNames ast.StringList) returns bool
+		if self.takesEvery() 'every'
+			for serial in 0 upto caseNames.count() 'cases'
+				serials.push(serial)
+			end 'cases'
+			return true
+		end 'every'
+		if total.clone().unwrap() != caseNames.count() then return false
+		for i in 0 upto serials.count() 'selected'
+			let name = try caseNames.get(serials.get(i)) otherwise return false
+			if name != (try names.get(i) otherwise panic("driver: a selected case with no name")) then return false
+		end 'selected'
+		return true
+	end 'takes'
+
+	// takeLine takes in a line of a selection file, or throws where it is none.
+	function takeLine(mutates self, line String) throws FieldFault
+		var fields = FieldReader.make(line.split(workerFieldSeparator))
+		let word = try fields.word()
+		if word == settingWord 'setting'
+			let name = try fields.text()
+			let value = try fields.text()
+			settings.push(WorkerSetting.make(name, value: value))
+			return
+		end 'setting'
+		if word == totalWord 'total'
+			total = Option.some(try fields.count())
+			return
+		end 'total'
+		if word != selectedWord then throw FieldFault.unread
+		let serial = try fields.count()
+		names.push(try fields.text())
+		serials.push(serial)
+	end 'takeLine'
+end 'WorkerSelection'
+
+// SelectionRead is a worker's selection, or why the worker refuses the run.
+union SelectionRead
+	read(value WorkerSelection)
+	refused(reason String)
+end 'SelectionRead'
+
+function readSelection(path String) returns SelectionRead
+	let held = project.readTextFile(path)
+	if not held.isSome() then return SelectionRead.refused("cannot read the selection of cases {path}")
+	var selection = WorkerSelection.new()
+	for line in held.unwrap().split(newlineText) 'lines'
+		if line.isEmpty() then continue 'lines'
+		try selection.takeLine(line) otherwise return SelectionRead.refused("the selection of cases {path} is not one")
+	end 'lines'
+	return SelectionRead.read(selection)
+end 'readSelection'
+
+// plantedDeathVariable is a testing aid (CLI_REFERENCE.md, "Environment Variables"), which makes a worker die as it takes a case
+// up: entries apart by commas, `<case>=<how>`, where case is the name the run prints, with `/` between its parts, how is a
+// DeathKind's word, and marks may follow it: plantedCrowdedMark keeps the death to a worker that has more cases than the one, and
+// plantedHeldMark has a worker with that death to come hold back what became of its cases until its end. An entry of no case is a
+// death of the first worker as it has read the run's cases.
+let plantedDeathVariable = "MAXON_WORKER_DEATH"
+
+let plantedCrowdedMark = "+crowded"
+
+let plantedHeldMark = "+held"
+
+let plantedEntrySeparator = ","
+
+let plantedExitCode = 3 as ExitCode
+
+// plantedDepth is a recursion that no stack holds.
+let plantedDepth = 0x4000000000000000 as Count
+
+enum DeathKind
+	panics
+	overflows
+	exits
+
+	function word() returns String
+		return match self 'kind'
+			panics gives "panic"
+			overflows gives "overflow"
+			exits gives "exit"
+		end 'kind'
+	end 'word'
+end 'DeathKind'
+
+type PlantedDeath
+	var name as String
+	var kind as DeathKind
+	var crowded as bool
+	var held as bool
+
+	static function make(consumes name String, kind DeathKind, crowded bool, held bool) returns PlantedDeath
+		return PlantedDeath{name: name, kind: kind, crowded: crowded, held: held}
+	end 'make'
+
+	// names is whether the death is planted in the case that a run prints as caseName.
+	function names(caseName String) returns bool
+		return FilePath.toSlash(caseName) == name
+	end 'names'
+end 'PlantedDeath'
+
+typealias PlantedDeaths = Array with PlantedDeath
+
+function plantedDeaths() returns PlantedDeaths
+	var deaths = PlantedDeaths.create(0)
+	let asked = try Process.environmentVariable(plantedDeathVariable) otherwise return deaths
+	if asked.isEmpty() then return deaths
+	for entry in asked.split(plantedEntrySeparator) 'entries'
+		var stated = entry.clone()
+		var crowded = false
+		var held = false
+		while true 'marks'
+			if stated.endsWith(plantedCrowdedMark) 'crowded'
+				crowded = true
+				stated = withoutSuffix(stated, suffix: plantedCrowdedMark).clone()
+			end 'crowded' else if stated.endsWith(plantedHeldMark) 'held'
+				held = true
+				stated = withoutSuffix(stated, suffix: plantedHeldMark).clone()
+			end 'held' else 'bare'
+				break 'marks'
+			end 'bare'
+		end 'marks'
+		var planted = false
+		for kind in DeathKind.allCases 'kinds'
+			let suffix = "{assignedValueSeparator}{kind.word()}"
+			if not stated.endsWith(suffix) then continue 'kinds'
+			deaths.push(PlantedDeath.make(withoutSuffix(stated, suffix: suffix).clone(), kind: kind, crowded: crowded, held: held))
+			planted = true
+		end 'kinds'
+		if not planted then panic("driver: {plantedDeathVariable} holds '{entry}', which is no `<case>=<how>`")
+	end 'entries'
+	return deaths
+end 'plantedDeaths'
+
+// dieIfPlantedAtReading dies the death that is planted in no case.
+function dieIfPlantedAtReading()
+	for death in plantedDeaths() 'deaths'
+		if death.names("") then die(death.kind)
+	end 'deaths'
+end 'dieIfPlantedAtReading'
+
+function die(kind DeathKind)
+	match kind 'kind'
+		panics then panic("the death of a case that {plantedDeathVariable} plants")
+		overflows then print("{recursedPast(0)}\n")
+		exits then Process.exit(plantedExitCode)
+	end 'kind'
+end 'die'
+
+// recursedPast outgrows the stack of the green thread that calls it.
+function recursedPast(depth Count) returns Count
+	if depth == plantedDepth then return depth
+	let below = recursedPast(offsetBy(depth, by: 1))
+	return offsetBy(below, by: 1)
+end 'recursedPast'
+
+// CaseReports is what the board of a worker writes of its cases, and nothing for the board of any other run. The board names a
+// case by its place among the worker's, and a report by the run's number of it. What became of a case is written at the end of
+// the board's message, after the line of every case that the message started, so that the run prints them in the order one
+// process would.
+type CaseReports
+	var reports as bool
+	// names and serials are, of each case of the worker by its place, its name and the run's number of it.
+	var names as ast.StringList
+	var serials as project.CountList
+	// planted are the deaths that the worker is to die, each of one of its cases.
+	var planted as PlantedDeaths
+	// waiting are the lines of the cases that wait to run or have ended, until the message ends.
+	var waiting as ast.StringList
+
+	static function none() returns CaseReports
+		return CaseReports{reports: false, names: ast.StringList.create(0), serials: project.CountList.create(0), planted: PlantedDeaths.create(0), waiting: ast.StringList.create(0)}
+	end 'none'
+
+	static function ofWorker(consumes names ast.StringList, consumes serials project.CountList) returns CaseReports
+		var planted = PlantedDeaths.create(0)
+		for death in plantedDeaths() 'deaths'
+			if death.crowded and names.count() < 2 then continue 'deaths'
+			for name in names 'cases'
+				if death.names(name) then planted.push(death.clone())
+			end 'cases'
+		end 'deaths'
+		return CaseReports{reports: true, names: names, serials: serials, planted: planted, waiting: ast.StringList.create(0)}
+	end 'ofWorker'
+
+	function isReporting() returns bool
+		return reports
+	end 'isReporting'
+
+	function serialOf(index Count) returns Count
+		return try serials.get(index) otherwise panic("driver: a report of a case past the worker's")
+	end 'serialOf'
+
+	// said reports that a verbose run reaches the case.
+	function said(index Count)
+		sendReport(WorkerMessage.said(self.serialOf(index)))
+	end 'said'
+
+	// began reports that a lane begins work on the case, and dies where a death is planted in it.
+	function began(index Count)
+		sendReport(WorkerMessage.began(self.serialOf(index)))
+		let name = try names.get(index) otherwise panic("driver: a report of a case past the worker's")
+		for death in planted 'deaths'
+			if death.names(name) then die(death.kind)
+		end 'deaths'
+	end 'began'
+
+	// holdWaiting keeps the report that the case waits for its run until the board's message ends (flush).
+	function holdWaiting(mutates self, index Count)
+		waiting.push(workerLine(WorkerMessage.waiting(self.serialOf(index))))
+	end 'holdWaiting'
+
+	// holdEnded keeps the report of the case's result, whose fields are fields, until the board's message ends (flush).
+	function holdEnded(mutates self, index Count, consumes fields StringArray)
+		waiting.push(workerLine(WorkerMessage.ended(self.serialOf(index), fields: fields)))
+	end 'holdEnded'
+
+	// flush writes the lines that are held, but for a worker with a death to come that holds them back, which keeps every case
+	// that it began open until then.
+	function flush(mutates self)
+		for death in planted 'deaths'
+			if death.held then return
+		end 'deaths'
+		self.writeHeld()
+	end 'flush'
+
+	function writeHeld(mutates self)
+		if waiting.count() == 0 then return
+		print("{waiting.joined(separator: newlineText)}{newlineText}")
+		waiting = ast.StringList.create(0)
+	end 'writeHeld'
+end 'CaseReports'
