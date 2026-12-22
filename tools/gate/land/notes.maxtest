@@ -1,0 +1,126 @@
+// The merge of the release notes that both sides of a rebase added bullets to, on small documents.
+
+let notesIntro = "# Release notes\n\nIntro.\n\n"
+
+let olderRelease = "## 0.1.0 — 2026-01-01\n\n### Breaking changes\n\n- A shipped change.\n  Fix: the shipped fix.\n"
+
+let oldBreaking = "- An old change\n  that wraps.\n  Fix: the old fix.\n"
+
+let mainBreaking = "- A change of main\n  that wraps.\n  Fix: what main's users do,\n  and then more.\n"
+
+let landingBreaking = "- A change of the landing.\n  Fix: what its users do.\n"
+
+// released is notes whose section under `## Unreleased` is the text.
+function released(unreleased String) returns String
+	return "{notesIntro}{unreleased}{olderRelease}"
+end 'released'
+
+// breaking is notes whose breaking changes are the bullets.
+function breaking(bullets String) returns String
+	return released("## Unreleased\n\n### Breaking changes\n\n{bullets}\n")
+end 'breaking'
+
+function expectText(got String, want String)
+	if got != want then panic("merged as\n{got}\nwant\n{want}")
+end 'expectText'
+
+function expectUnited(base String, onMain String, landing String, want String)
+	match unitedNotes(base, onMain: onMain, landing: landing) 'merged'
+		some(got) then expectText(got, want: want)
+		none then panic("merged by hand:\n{landing}\nover\n{onMain}")
+	end 'merged'
+end 'expectUnited'
+
+// expectByHand holds the merge to refusing the sides, whichever of them is main's.
+function expectByHand(base String, one String, other String)
+	if unitedNotes(base, onMain: one, landing: other).isSome() or unitedNotes(base, onMain: other, landing: one).isSome() then panic("merged by tool:\n{one}\nand\n{other}")
+end 'expectByHand'
+
+test 'the bullets both sides add are united, main\'s first, and every other byte is as it was'
+	let base = breaking(oldBreaking)
+	expectUnited(base, onMain: breaking("{mainBreaking}{oldBreaking}"), landing: breaking("{landingBreaking}{oldBreaking}"), want: breaking("{mainBreaking}{landingBreaking}{oldBreaking}"))
+	expectUnited(base, onMain: breaking("{oldBreaking}{mainBreaking}"), landing: breaking("{oldBreaking}{landingBreaking}"), want: breaking("{oldBreaking}{mainBreaking}{landingBreaking}"))
+end 'the bullets both sides add are united, main\'s first, and every other byte is as it was'
+
+test 'a bullet of several lines keeps them and its fix together'
+	let paragraphs = "- A change in paragraphs.\n\n  The second paragraph.\n  Fix:\n  the fix.\n"
+	expectUnited(breaking(oldBreaking), onMain: breaking("{mainBreaking}{oldBreaking}"), landing: breaking("{paragraphs}{oldBreaking}"), want: breaking("{mainBreaking}{paragraphs}{oldBreaking}"))
+end 'a bullet of several lines keeps them and its fix together'
+
+// additions is notes whose additions are the bullets.
+function additions(bullets String) returns String
+	return released("## Unreleased\n\n### Added\n\n{bullets}\n")
+end 'additions'
+
+// Bullets that blank lines part, as those of a list of additions may be, stay parted.
+test 'the bullets of a list whose bullets are parted by blank lines stay parted'
+	let base = additions("- Old.\n")
+	expectUnited(base, onMain: additions("- Main.\n\n- Old.\n"), landing: additions("- Landing.\n\n- Old.\n"), want: additions("- Main.\n\n- Landing.\n\n- Old.\n"))
+	expectUnited(base, onMain: additions("- Old.\n\n- Main.\n"), landing: additions("- Old.\n\n- Landing.\n"), want: additions("- Old.\n\n- Main.\n\n- Landing.\n"))
+end 'the bullets of a list whose bullets are parted by blank lines stay parted'
+
+test 'a heading both sides add is there once, with main\'s bullets and then the landing\'s'
+	let bare = released("")
+	expectUnited(bare, onMain: breaking(mainBreaking), landing: breaking(landingBreaking), want: breaking("{mainBreaking}{landingBreaking}"))
+	let fixes = released("## Unreleased\n\n### Breaking changes\n\n{oldBreaking}\n")
+	let withMain = released("## Unreleased\n\n### Breaking changes\n\n{oldBreaking}\n### Fixed\n\n- Main's fix.\n\n")
+	let withLanding = released("## Unreleased\n\n### Breaking changes\n\n{oldBreaking}\n### Fixed\n\n- The landing's fix.\n\n")
+	expectUnited(fixes, onMain: withMain, landing: withLanding, want: released("## Unreleased\n\n### Breaking changes\n\n{oldBreaking}\n### Fixed\n\n- Main's fix.\n- The landing's fix.\n\n"))
+end 'a heading both sides add is there once, with main\'s bullets and then the landing\'s'
+
+// A heading that one side adds does not take in the bullet that the other added above it.
+test 'a bullet stays under the heading its side put it'
+	let base = released("## Unreleased\n\n### Breaking changes\n\n{oldBreaking}\n")
+	let heading = released("## Unreleased\n\n### Breaking changes\n\n{oldBreaking}\n### Added\n\n- New.\n\n")
+	let bullet = breaking("{oldBreaking}{landingBreaking}")
+	let want = released("## Unreleased\n\n### Breaking changes\n\n{oldBreaking}{landingBreaking}\n### Added\n\n- New.\n\n")
+	expectUnited(base, onMain: heading, landing: bullet, want: want)
+	expectUnited(base, onMain: bullet, landing: heading, want: want)
+end 'a bullet stays under the heading its side put it'
+
+test 'a bullet both sides add word for word is there once'
+	let base = breaking(oldBreaking)
+	expectUnited(base, onMain: breaking("{mainBreaking}{oldBreaking}"), landing: breaking("{landingBreaking}{mainBreaking}{oldBreaking}"), want: breaking("{landingBreaking}{mainBreaking}{oldBreaking}"))
+	expectUnited(base, onMain: breaking("{mainBreaking}{oldBreaking}"), landing: breaking("{mainBreaking}{oldBreaking}"), want: breaking("{mainBreaking}{oldBreaking}"))
+	let added = released("## Unreleased\n\n### Breaking changes\n\n{oldBreaking}\n### Added\n\n{mainBreaking}\n")
+	expectByHand(base, one: breaking("{mainBreaking}{oldBreaking}"), other: added)
+end 'a bullet both sides add word for word is there once'
+
+test 'an edit, a removal or a new order of what was there is merged by hand'
+	let second = "- A second old change.\n  Fix: the second fix.\n"
+	let base = breaking("{oldBreaking}{second}")
+	let beside = breaking("{landingBreaking}{oldBreaking}{second}")
+	let edited = breaking("- An old change, reworded.\n  Fix: the old fix.\n{second}")
+	let extended = breaking("{oldBreaking}  More of the old fix.\n{second}")
+	let removed = breaking(second)
+	let reordered = breaking("{second}{oldBreaking}")
+	for changed in [edited, extended, removed, reordered] 'changes'
+		expectByHand(base, one: changed, other: beside)
+	end 'changes'
+	let gone = released("## Unreleased\n\n### Breaking changes\n{oldBreaking}{second}\n")
+	expectByHand(base, one: gone, other: beside)
+	let regrouped = breaking("{oldBreaking}\n### Added\n\n{second}")
+	expectByHand(base, one: regrouped, other: beside)
+end 'an edit, a removal or a new order of what was there is merged by hand'
+
+test 'a change outside the section under Unreleased is merged by hand'
+	let base = breaking(oldBreaking)
+	let beside = breaking("{landingBreaking}{oldBreaking}")
+	let older = base.replace("the shipped fix.", with: "another fix.")
+	let olderAdded = "{base}- A change added to a release that shipped.\n  Fix: none.\n"
+	let intro = base.replace("Intro.", with: "Another intro.")
+	let cut = base.replace("## Unreleased", with: "## 0.2.0 — 2026-02-01")
+	for changed in [older, olderAdded, intro, cut] 'changes'
+		expectByHand(base, one: changed, other: beside)
+	end 'changes'
+end 'a change outside the section under Unreleased is merged by hand'
+
+test 'what is added that is no whole bullet is merged by hand'
+	let base = breaking(oldBreaking)
+	let beside = breaking("{landingBreaking}{oldBreaking}")
+	let paragraph = breaking("A paragraph.\n\n{oldBreaking}")
+	let lazy = breaking("- A new change\nwhose second line is not indented.\n  Fix: it.\n{oldBreaking}")
+	for changed in [paragraph, lazy] 'changes'
+		expectByHand(base, one: changed, other: beside)
+	end 'changes'
+end 'what is added that is no whole bullet is merged by hand'

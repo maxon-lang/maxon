@@ -1,0 +1,386 @@
+// The release notes in a landing's rebase. A change that breaks a released program adds a bullet under `## Unreleased`, so two
+// landings meet there; where each side only added whole bullets and headings under it, the merge holds both sides'. Anything else
+// that either side did to the file is merged by hand.
+
+let unreleasedLine = "## Unreleased"
+
+let releaseHeadingMark = "## "
+
+let sectionHeadingMark = "### "
+
+let groupHeadingMark = "#### "
+
+let bulletMark = "- "
+
+let continuationIndent = "  "
+
+let notesLineEnd = "\n"
+
+// ItemKind is what an item of the section under `## Unreleased` is.
+enum ItemKind
+	heading
+	// bullet is a `- ` line with the indented lines below it.
+	bullet
+	prose
+	// sectionEnd stands for what follows the section, so that the blank lines before that are an item's too.
+	sectionEnd
+
+	// mayBeAdded is whether a side that adds such an item leaves the file one that the merge takes.
+	function mayBeAdded() returns bool
+		return match self 'kind'
+			heading or
+			bullet gives true
+			prose or
+			sectionEnd gives false
+		end 'kind'
+	end 'mayBeAdded'
+end 'ItemKind'
+
+// NotesItem is a run of the section's lines and the count of the blank lines before it. section and group are the `### ` and
+// `#### ` headings it is under, "" for none.
+type NotesItem
+	export var section as String
+	export var group as String
+	export var lines as StringArray
+	export var kind as ItemKind
+	export var blanks as Count
+
+	static function make(section String, group String, consumes lines StringArray, kind ItemKind, blanks Count) returns NotesItem
+		return NotesItem{section: section.clone(), group: group.clone(), lines: lines, kind: kind, blanks: blanks}
+	end 'make'
+
+	// key names the item within a version of the file, by its headings and its own lines.
+	function key() returns String
+		return "{section}{notesLineEnd}{group}{notesLineEnd}{lines.joined(separator: notesLineEnd)}"
+	end 'key'
+end 'NotesItem'
+
+typealias NotesItems = Array with NotesItem
+
+typealias ItemPlaces = Map with String, Count
+
+// SectionReader reads the lines of the section into its items.
+type SectionReader
+	export var items as NotesItems
+	var section as String
+	var group as String
+	// blanks counts the blank lines since the last line that was not one.
+	var blanks as Count
+
+	static function create() returns SectionReader
+		return SectionReader{items: NotesItems.create(0), section: "", group: "", blanks: 0}
+	end 'create'
+
+	// read takes the next line of the section, and is false for a line that no item holds whole: a plain line directly below a
+	// bullet, which markdown takes as part of it.
+	function read(mutates self, line String) returns bool
+		if line == "" 'blank'
+			blanks = try blanks + 1 otherwise panic("land: more blank lines than a count")
+			return true
+		end 'blank'
+		if line.startsWith(releaseHeadingMark) 'release'
+			self.add(line, kind: ItemKind.heading)
+		end 'release' else if line.startsWith(sectionHeadingMark) 'section'
+			section = line.clone()
+			group = ""
+			self.add(line, kind: ItemKind.heading)
+		end 'section' else if line.startsWith(groupHeadingMark) 'group'
+			group = line.clone()
+			self.add(line, kind: ItemKind.heading)
+		end 'group' else if line.startsWith(bulletMark) 'bullet'
+			self.add(line, kind: ItemKind.bullet)
+		end 'bullet' else 'other'
+			return self.readOther(line)
+		end 'other'
+		return true
+	end 'read'
+
+	// readOther takes a line that is no heading and opens no bullet.
+	function readOther(mutates self, line String) returns bool
+		if items.count() == 0 'first'
+			self.add(line, kind: ItemKind.prose)
+			return true
+		end 'first'
+		let lastKind = items.get(items.count() - 1).kind
+		if lastKind == ItemKind.bullet and line.startsWith(continuationIndent) 'continues'
+			self.extend(line)
+			return true
+		end 'continues'
+		if blanks == 0 and lastKind == ItemKind.bullet then return false
+		if blanks == 0 and lastKind == ItemKind.prose 'wraps'
+			self.extend(line)
+			return true
+		end 'wraps'
+		self.add(line, kind: ItemKind.prose)
+		return true
+	end 'readOther'
+
+	function add(mutates self, line String, kind ItemKind)
+		var lines = StringArray.create(0)
+		lines.push(line.clone())
+		items.push(NotesItem.make(section, group: group, lines: lines, kind: kind, blanks: blanks))
+		blanks = 0
+	end 'add'
+
+	// extend adds the line, and the blank lines before it, to the last item.
+	function extend(mutates self, line String)
+		var last = try items.pop() otherwise panic("land: no item to extend")
+		for _ in 0 upto blanks 'gap'
+			last.lines.push("")
+		end 'gap'
+		last.lines.push(line.clone())
+		items.push(last)
+		blanks = 0
+	end 'extend'
+
+	// finish ends the items with the section's end, which the blank lines at the end are before.
+	function finish(mutates self)
+		items.push(NotesItem.make("", group: "", lines: StringArray.create(0), kind: ItemKind.sectionEnd, blanks: blanks))
+		blanks = 0
+	end 'finish'
+end 'SectionReader'
+
+// NotesPart is where a line of the release notes stands.
+enum NotesPart
+	before
+	unreleased
+	after
+end 'NotesPart'
+
+// NotesVersion is one side's release notes: the lines before the section under `## Unreleased`, the section's items, ended by its
+// end, and the lines from the next release's heading on. places is where each item's key stands in items.
+type NotesVersion
+	export var before as StringArray
+	export var items as NotesItems
+	export var after as StringArray
+	var places as ItemPlaces
+
+	static function make(consumes before StringArray, consumes items NotesItems, consumes after StringArray, consumes places ItemPlaces) returns NotesVersion
+		return NotesVersion{before: before, items: items, after: after, places: places}
+	end 'make'
+
+	function holds(key String) returns bool
+		return places.contains(key)
+	end 'holds'
+
+	function placeOf(key String) returns Count
+		return try places.get(key) otherwise panic("land: the release notes hold no such item")
+	end 'placeOf'
+
+	function itemAt(at Count) returns borrowed NotesItem
+		return try items.get(at) otherwise panic("land: a place past the release notes' items")
+	end 'itemAt'
+
+	function endKey() returns String
+		return self.itemAt(try items.count() - 1 otherwise panic("land: release notes with no end of the section")).key()
+	end 'endKey'
+
+	// neighbourBlanks is the blank lines between the two items where the version holds them next to each other, above first.
+	function neighbourBlanks(above String, below String) returns Option with Count
+		if not places.contains(above) or not places.contains(below) then return Option.none
+		let at = self.placeOf(below)
+		let previous = try at - 1 otherwise return Option.none
+		if self.placeOf(above) != previous then return Option.none
+		return Option.some(self.itemAt(at).blanks)
+	end 'neighbourBlanks'
+
+	// besideBullet is the blank lines between the bullet with the key and a bullet next to it, the one below first.
+	function besideBullet(key String) returns Option with Count
+		let at = self.placeOf(key)
+		if self.itemAt(at).kind != ItemKind.bullet then return Option.none
+		let below = try at + 1 otherwise panic("land: a place past a count")
+		if self.itemAt(below).kind == ItemKind.bullet then return Option.some(self.itemAt(below).blanks)
+		let above = try at - 1 otherwise return Option.none
+		if self.itemAt(above).kind == ItemKind.bullet then return Option.some(self.itemAt(at).blanks)
+		return Option.none
+	end 'besideBullet'
+end 'NotesVersion'
+
+// UnreadNotes is why a version of the release notes is not held as items that a merge can tell apart.
+enum UnreadNotes implements Error
+	// unheld is a line that no item holds whole.
+	unheld
+	// repeated is two items of the same lines under the same headings.
+	repeated
+end 'UnreadNotes'
+
+function parsedNotes(text String) returns NotesVersion throws UnreadNotes
+	var before = StringArray.create(0)
+	var after = StringArray.create(0)
+	var reader = SectionReader.create()
+	var part = NotesPart.before
+	var readable = true
+	for line in text.split(notesLineEnd) 'lines'
+		if part != NotesPart.after and line.startsWith(releaseHeadingMark) 'heading'
+			part = NotesPart.unreleased if part == NotesPart.before and line == unreleasedLine else NotesPart.after
+		end 'heading'
+		match part 'part'
+			before then before.push(line.clone())
+			unreleased then readable = reader.read(line)
+			after then after.push(line.clone())
+		end 'part'
+		if not readable then throw UnreadNotes.unheld
+	end 'lines'
+	reader.finish()
+	var places = ItemPlaces.create()
+	for (i, item) in reader.items.enumerated() 'items'
+		let key = item.key()
+		if places.contains(key) then throw UnreadNotes.repeated
+		places.upsert(key, value: i as Count)
+	end 'items'
+	return NotesVersion.make(before, items: reader.items.clone(), after: after, places: places)
+end 'parsedNotes'
+
+function sameLines(a StringArray, b StringArray) returns bool
+	return a.count() == b.count() and a.joined(separator: notesLineEnd) == b.joined(separator: notesLineEnd)
+end 'sameLines'
+
+// onlyAdds is whether side did nothing to base but add bullets and headings to the section: every item of base is in side, in order
+// and with its lines as they were, none of the blank lines before them is gone, and what base lacks is a heading or a bullet.
+function onlyAdds(side NotesVersion, base NotesVersion) returns bool
+	if not sameLines(side.before, b: base.before) or not sameLines(side.after, b: base.after) then return false
+	// next is the place in side after the item of base that came before.
+	var next = 0 as Count
+	for (i, item) in base.items.enumerated() 'base'
+		let key = item.key()
+		if not side.holds(key) then return false
+		let found = side.placeOf(key)
+		if found < next then return false
+		for added in next upto found 'added'
+			if not side.itemAt(added).kind.mayBeAdded() then return false
+		end 'added'
+		if i > 0 'spaced'
+			let last = side.itemAt(found).blanks
+			// Two items that stay neighbours keep the blank lines between them; where items came between, those lines are at one end.
+			if found == next 'neighbours'
+				if last != item.blanks then return false
+			end 'neighbours' else 'parted'
+				if last < item.blanks and side.itemAt(next).blanks < item.blanks then return false
+			end 'parted'
+		end 'spaced'
+		next = try found + 1 otherwise panic("land: a place past a count")
+	end 'base'
+	return true
+end 'onlyAdds'
+
+// addedApart is whether both sides added one bullet under different headings, where neither place is the merge's to choose.
+function addedApart(base NotesVersion, onMain NotesVersion, landing NotesVersion) returns bool
+	for item in landing.items 'landing'
+		let key = item.key()
+		if item.kind != ItemKind.bullet or base.holds(key) or onMain.holds(key) then continue 'landing'
+		for other in onMain.items 'main'
+			if other.kind == ItemKind.bullet and not base.holds(other.key()) and sameLines(other.lines, b: item.lines) then return true
+		end 'main'
+	end 'landing'
+	return false
+end 'addedApart'
+
+// isUnder is whether the item stands under the `### ` heading, or true where none is given.
+function isUnder(item NotesItem, section Option with String) returns bool
+	return match section 'within'
+		some(heading) gives item.section == heading
+		none gives true
+	end 'within'
+end 'isUnder'
+
+// headingsOf are the headings that the version's items stand under, each once and in order, "" for none: their `### ` headings, or
+// the `#### ` headings of the items under the one given.
+function headingsOf(version NotesVersion, under Option with String) returns StringArray
+	var headings = StringArray.create(0)
+	for item in version.items 'items'
+		if item.kind == ItemKind.sectionEnd or not isUnder(item, section: under) then continue 'items'
+		let heading = item.group.clone() if under.isSome() else item.section.clone()
+		if not headings.contains(heading) then headings.push(heading)
+	end 'items'
+	return headings
+end 'headingsOf'
+
+// keysOfGroup are the keys of the items under the headings, the heading's own first.
+function keysOfGroup(version NotesVersion, section String, group String) returns StringArray
+	var keys = StringArray.create(0)
+	for item in version.items 'items'
+		if item.kind != ItemKind.sectionEnd and item.section == section and item.group == group then keys.push(item.key())
+	end 'items'
+	return keys
+end 'keysOfGroup'
+
+// mergedKeys are the keys of the merged section's items: the headings of both sides, each once, and under each the items of main
+// and then those that the landing added.
+function mergedKeys(base NotesVersion, onMain NotesVersion, landing NotesVersion) returns StringArray
+	var keys = StringArray.create(0)
+	for section in rows.unionRows(headingsOf(base, under: Option.none), ours: headingsOf(onMain, under: Option.none), theirs: headingsOf(landing, under: Option.none)) 'sections'
+		let under = Option.some(section.clone())
+		for group in rows.unionRows(headingsOf(base, under: under), ours: headingsOf(onMain, under: under), theirs: headingsOf(landing, under: under)) 'groups'
+			keys.append(rows.unionRows(keysOfGroup(base, section: section, group: group), ours: keysOfGroup(onMain, section: section, group: group), theirs: keysOfGroup(landing, section: section, group: group)))
+		end 'groups'
+	end 'sections'
+	keys.push(onMain.endKey())
+	return keys
+end 'mergedKeys'
+
+// holderOf is the version that the merge takes the item from: main's, which every item of the common ancestor is in, or else the
+// landing's.
+function holderOf(key String, onMain NotesVersion, landing NotesVersion) returns borrowed NotesVersion
+	if onMain.holds(key) then return onMain
+	return landing
+end 'holderOf'
+
+// blanksBetween is the blank lines of the merged file between two items that stand next to each other in it: those of a side where
+// the two are neighbours, main's first. Otherwise a heading keeps its own and the section's end those after the item above; two
+// bullets are spaced as either is from a bullet of its own side, and not at all where neither has one.
+function blanksBetween(above String, below String, onMain NotesVersion, landing NotesVersion) returns Count
+	match onMain.neighbourBlanks(above, below: below) 'main'
+		some(blanks) then return blanks
+		none then break
+	end 'main'
+	match landing.neighbourBlanks(above, below: below) 'landing'
+		some(blanks) then return blanks
+		none then break
+	end 'landing'
+	let upper = holderOf(above, onMain: onMain, landing: landing)
+	let lower = holderOf(below, onMain: onMain, landing: landing)
+	let item = lower.itemAt(lower.placeOf(below))
+	return match item.kind 'kind'
+		heading gives item.blanks
+		sectionEnd gives upper.itemAt(try upper.placeOf(above) + 1 otherwise panic("land: a place past a count")).blanks
+		bullet or
+		prose gives spacingOfBullets(upper.besideBullet(above), other: lower.besideBullet(below))
+	end 'kind'
+end 'blanksBetween'
+
+function spacingOfBullets(one Option with Count, other Option with Count) returns Count
+	match one 'one'
+		some(blanks) then return blanks
+		none then break
+	end 'one'
+	return match other 'other'
+		some(blanks) gives blanks
+		none gives 0
+	end 'other'
+end 'spacingOfBullets'
+
+// unitedNotes merges the two sides of the release notes that both changed from base, where each side only added whole bullets and
+// headings under `## Unreleased`: the bullets of both under each heading, main's first, a bullet both added once, and every other
+// byte as it was. Anything else is none, which is a conflict by hand.
+function unitedNotes(base String, onMain String, landing String) returns Option with String
+	let baseNotes = try parsedNotes(base) otherwise return Option.none
+	let mainNotes = try parsedNotes(onMain) otherwise return Option.none
+	let landingNotes = try parsedNotes(landing) otherwise return Option.none
+	if not onlyAdds(mainNotes, base: baseNotes) or not onlyAdds(landingNotes, base: baseNotes) then return Option.none
+	if addedApart(baseNotes, onMain: mainNotes, landing: landingNotes) then return Option.none
+	var lines = mainNotes.before.clone()
+	var above = ""
+	for (i, key) in mergedKeys(baseNotes, onMain: mainNotes, landing: landingNotes).enumerated() 'keys'
+		let side = holderOf(key, onMain: mainNotes, landing: landingNotes)
+		let item = side.itemAt(side.placeOf(key))
+		var blanks = 0 as Count
+		if i > 0 then blanks = blanksBetween(above, below: key, onMain: mainNotes, landing: landingNotes)
+		for _ in 0 upto blanks 'gap'
+			lines.push("")
+		end 'gap'
+		lines.append(item.lines.clone())
+		above = key.clone()
+	end 'keys'
+	lines.append(mainNotes.after.clone())
+	return Option.some(lines.joined(separator: notesLineEnd))
+end 'unitedNotes'

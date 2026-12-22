@@ -10,7 +10,7 @@ let exitUsage = 2 as ExitCode
 // runRoot is the repository's root as the gate names it: the directory it runs in, which atRoot holds it to.
 let runRoot = "."
 
-let usage = "usage: gate locked -- <program> [args...] | gate selfab [flags] | gate stdlib [--check] | gate selftime [--tree=<dir>] [--commit=<rev>] [--note=<text>] [--table=<file>] | gate selftime --follow | gate selftime union <base> <ours> <theirs> <out> | gate scale [--rungs=<n>] [--knob=<name>] [--compiler=<path>] | gate build | gate generate | gate preempt [--runs=<n>] | gate program <source> [<compiler>] | gate selfargs <compiler> <path> [flags] | gate digest [--exclude=<file>] [--exclude-suffix=<suffix>] <path>... | gate cache <compiler> | gate specs --record [<file.md>...] | gate specstep [--record] [--sanitize] [--names-scoped] <compiler> | gate passedrows union <base> <ours> <theirs> <out> | gate chain | gate dupes | gate suites <compiler> [flags] [corpus args] | gate check [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args] | gate check --focused [--since=<rev>] | gate land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>]"
+let usage = "usage: gate locked -- <program> [args...] | gate selfab [flags] | gate stdlib [--check] | gate selftime [--tree=<dir>] [--commit=<rev>] [--note=<text>] [--table=<file>] | gate selftime --follow | gate selftime union <base> <ours> <theirs> <out> | gate scale [--rungs=<n>] [--knob=<name>] [--compiler=<path>] | gate build | gate generate | gate preempt [--runs=<n>] | gate program <source> [<compiler>] | gate selfargs <compiler> <path> [flags] | gate digest [--exclude=<file>] [--exclude-suffix=<suffix>] <path>... | gate cache <compiler> | gate specs --record [<file.md>...] | gate specstep [--record] [--sanitize] [--names-scoped] <compiler> | gate passedrows union <base> <ours> <theirs> <out> | gate chain | gate dupes | gate waits | gate suites <compiler> [flags] [corpus args] | gate check [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args] | gate check --focused [--since=<rev>] | gate land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>]"
 
 let lockedCommand = "locked"
 
@@ -48,6 +48,8 @@ let suitesCommand = "suites"
 
 let dupesCommand = "dupes"
 
+let waitsCommand = "waits"
+
 let checkCommand = "check"
 
 let landCommand = land.command
@@ -58,7 +60,7 @@ let excludeSuffixFlag = "--exclude-suffix="
 
 // commands are the commands of the gate in Maxon.
 function commands() returns StringArray
-	return [lockedCommand, selfabCommand, selfTimeCommand, scaleCommand, stdlibCommand, buildCommand, generateCommand, preemptCommand, programCommand, selfArgsCommand, digestCommand, cacheCommand, specsCommand, specStepCommand, passedRowsCommand, chainCommand, dupesCommand, suitesCommand, checkCommand, landCommand]
+	return [lockedCommand, selfabCommand, selfTimeCommand, scaleCommand, stdlibCommand, buildCommand, generateCommand, preemptCommand, programCommand, selfArgsCommand, digestCommand, cacheCommand, specsCommand, specStepCommand, passedRowsCommand, chainCommand, dupesCommand, waitsCommand, suitesCommand, checkCommand, landCommand]
 end 'commands'
 
 function main() returns ExitCode
@@ -276,11 +278,10 @@ function runCommand(root String, command String, args StringArray, table hosts.T
 	end 'digest' else if command == cacheCommand 'cache'
 		try requireArgs(args, count: 1)
 		try cachetest.run(root, compiler: try sys.absolute(root, path: try args.get(0) otherwise throw sys.fail(usage)))
-	end 'cache' else if command == dupesCommand 'dupes'
+	end 'cache' else if command == dupesCommand or command == waitsCommand 'ledger'
 		try requireArgs(args, count: 0)
-		try dupes.check(root, compiler: try compilers.Builder.make(root).current(table), env: specs.environment(), change: Option.none)
-		print("dupes: the duplication ledger holds what the scan found\n")
-	end 'dupes' else if command == passedRowsCommand 'passedRows'
+		try ledgerStep(root, command: command, table: table)
+	end 'ledger' else if command == passedRowsCommand 'passedRows'
 		try passedRows(args)
 	end 'passedRows' else 'unknown'
 		panic("gate: a command that main took is not run")
@@ -290,6 +291,20 @@ end 'runCommand'
 function requireArgs(args StringArray, count Count) throws sys.Failure
 	if args.count() != count then throw sys.fail(usage)
 end 'requireArgs'
+
+// ledgerStep runs the step of one ledger alone, on the compiler built from the sources as they are.
+function ledgerStep(root String, command String, table hosts.Targets) throws sys.Failure
+	let compiler = try compilers.Builder.make(root).current(table)
+	let env = specs.environment()
+	var ledger = "waits"
+	if command == dupesCommand 'duplication'
+		try dupes.check(root, compiler: compiler, env: env, change: Option.none)
+		ledger = "duplication"
+	end 'duplication' else 'waiting'
+		try waits.check(root, compiler: compiler, env: env)
+	end 'waiting'
+	print("{command}: the {ledger} ledger holds what the scan found\n")
+end 'ledgerStep'
 
 // passedRows merges the three sides of specs/passed.txt in conflict, read from the files base, ours and theirs, and writes the
 // merge to out (passedrows.union): the landing's resolution of a conflict in the list.

@@ -27,6 +27,17 @@ function generatorInputs() returns StringArray
 	return suites.words("maxon-bin/diag/codes.tsv maxon-bin/diag/messages.tsv maxon-bin/syntax/Maxon.g4 maxon-bin/syntax/keywords.tsv runtime/hashfold.maxon runtime/growth.maxon runtime/textops.maxon stdlib/files.txt maxon-bin/backend/targets.tsv maxon-bin/backend/x64.tsv maxon-bin/backend/arm64.tsv maxon-bin/ir/ops.tsv maxon-bin/ir/commutative.tsv maxon-bin/driver/cache.tsv runtime/unicode.tsv runtime/ucd/GraphemeBreakProperty.txt runtime/ucd/emoji-data.txt runtime/ucd/DerivedGeneralCategory.txt maxon-bin/backend/abi.tsv maxon-bin/opt/generic.rules maxon-bin/opt/pressure.rules maxon-bin/backend/x64.rules maxon-bin/backend/arm64.rules maxon-bin/ast/builtins_types.tsv runtime/ucd.maxon maxon-bin/ir/runtime_entries.tsv maxon-bin/ast/builtins_functions.tsv maxon-bin/ast/builtins_library.tsv maxon-bin/ast/builtins_raw.tsv docs/WRITING_MAXON_CODE.md RELEASE_NOTES.md")
 end 'generatorInputs'
 
+// isDocument is whether the file is Markdown that no step runs as a test: a spec file and a file of the corpus are not.
+function isDocument(path String) returns bool
+	return path.endsWith(documentExtension) and not path.startsWith(specsPrefix) and not path.startsWith(suites.corpusDirectory)
+end 'isDocument'
+
+// isDocumentation is whether a change of the file changes documentation alone: a document, or a file that is only text of one
+// (textReader), which `gate generate` writes again from the merged document and `generators` holds.
+function isDocumentation(root String, path String) returns bool
+	return isDocument(path) or textReader(root, path: path).isSome()
+end 'isDocumentation'
+
 // Match is a set of paths, the repository's from its root with slashes, that a step reads.
 union Match
 	// prefixed are the paths that begin with one of the prefixes: the paths below a directory, or the files of a name.
@@ -133,20 +144,22 @@ end 'generatorChange'
 
 // Rebased is what a landing's focused gate runs over on a tip it rebased onto a main that moved: the paths that both the landing and
 // main changed and those whose conflict a tool resolved, and the paths of either side that are a generator, one's input or a file one
-// writes, which call for the step `generators`. A tip whose sides share no path and change no generator is held by the steps that
-// always run.
+// writes, which call for the step `generators`. Of the shared paths, documentation (isDocumentation) is in documentPaths, which the
+// checks of documents read, and of the tests only the reader of a file of text: each side's tests ran on its own copy. A tip whose
+// sides share no path and change no generator is held by the steps that always run.
 export type Rebased
 	export var paths as StringArray
+	export var documentPaths as StringArray
 	export var generatorPaths as StringArray
 	var resolved as bool
 
-	static function make(consumes paths StringArray, consumes generatorPaths StringArray, resolved bool) returns Rebased
-		return Rebased{paths: paths, generatorPaths: generatorPaths, resolved: resolved}
+	static function make(consumes paths StringArray, consumes documentPaths StringArray, consumes generatorPaths StringArray, resolved bool) returns Rebased
+		return Rebased{paths: paths, documentPaths: documentPaths, generatorPaths: generatorPaths, resolved: resolved}
 	end 'make'
 
 	// disjoint is whether the sides share no path and neither changes a generator.
 	export function disjoint() returns bool
-		return paths.count() == 0 and generatorPaths.count() == 0
+		return paths.count() == 0 and documentPaths.count() == 0 and generatorPaths.count() == 0
 	end 'disjoint'
 
 	// regenerates is whether the landing writes the generated files again before its recheck: when a tool resolved a conflict, or a
@@ -159,30 +172,42 @@ export type Rebased
 	export function words() returns String
 		if self.disjoint() then return "disjoint"
 		var parts = StringArray.create(0)
-		if paths.count() > 0 then parts.push("overlap: {summarize(paths)}")
+		var shared = paths.clone()
+		shared.append(documentPaths.clone())
+		shared.sort()
+		if shared.count() > 0 then parts.push("overlap: {summarize(shared)}")
 		if generatorPaths.count() > 0 then parts.push("a generator change: {summarize(generatorPaths)}")
 		return parts.joined(separator: "; ")
 	end 'words'
 end 'Rebased'
 
 // rebasedPaths is what the rebase of a landing whose commits change own over main's commits that change over calls for, a tool having
-// resolved the conflicts of resolved: the paths that both sides change, by their exact paths, and those resolved, sorted, and the
-// generator paths of either side, sorted.
+// resolved the conflicts of resolved: the paths that both sides change, by their exact paths, and those resolved, sorted, the
+// documentation among them apart, and the generator paths of either side, sorted.
 export function rebasedPaths(root String, own StringArray, over StringArray, resolved StringArray) returns Rebased
-	var paths = StringArray.create(0)
+	var shared = StringArray.create(0)
 	for path in own 'own'
-		if over.contains(path) then once(paths, path: path)
+		if over.contains(path) then once(shared, path: path)
 	end 'own'
 	for path in resolved 'resolved'
-		once(paths, path: path)
+		once(shared, path: path)
 	end 'resolved'
-	paths.sort()
+	shared.sort()
+	var paths = StringArray.create(0)
+	var documents = StringArray.create(0)
+	for path in shared 'shared'
+		if isDocumentation(root, path: path) 'documentation'
+			documents.push(path.clone())
+		end 'documentation' else 'tested'
+			paths.push(path.clone())
+		end 'tested'
+	end 'shared'
 	var generators = generatorChange().matching(root, changed: own)
 	for path in generatorChange().matching(root, changed: over) 'over'
 		once(generators, path: path)
 	end 'over'
 	generators.sort()
-	return Rebased.make(paths, generatorPaths: generators, resolved: resolved.count() > 0)
+	return Rebased.make(paths, documentPaths: documents, generatorPaths: generators, resolved: resolved.count() > 0)
 end 'rebasedPaths'
 
 // waitsLedgerChange is a change to what the waits ledger holds: a source below tests/, a spec file, a file of tests of another tree, a
@@ -200,6 +225,9 @@ end 'waitsLedgerChange'
 union Rule
 	always
 	when(trigger Trigger)
+	// documentCheck is a check of documents, which also reads the documentation that both sides of a rebase changed
+	// (Focused.documentPaths).
+	documentCheck(trigger Trigger)
 	onGeneratorChange
 	none
 end 'Rule'
@@ -251,13 +279,13 @@ function ruleOf(c Candidate) returns Rule
 	if name == suites.scriptProgramsStep then return Rule.when(Trigger.under("tools/scripts/"))
 	// sync-docs checks every backticked repository path in docs/ and messages.tsv against the tracked tree,
 	// so a rename or deletion in any cited top-level directory must trigger it too.
-	if name == suites.sitePagesStep then return Rule.when(Trigger.under("docs/ website/ maxon-bin/ runtime/ stdlib/ tools/ specs/ tests/ vscode-extension/ RELEASE_NOTES.md"))
+	if name == suites.sitePagesStep then return Rule.documentCheck(Trigger.under("docs/ website/ maxon-bin/ runtime/ stdlib/ tools/ specs/ tests/ vscode-extension/ RELEASE_NOTES.md"))
 	// No other step compiles the extension's TypeScript; CI type-checks it only inside the extension's end-to-end suite.
 	if name == suites.extensionTypesStep then return Rule.when(Trigger.under("vscode-extension/"))
 	// The tasks start the launchers, which fetch the seed with tools/scripts/ and run the gate, and package and install the extension; a
 	// change of the compiler, its runtime or its library is held by the chain, which builds them as the task `build` does.
 	if name == suites.driverTasksStep then return Rule.when(Trigger.of("a driver file the repository ships", kind: Match.driverFile).plus(Trigger.under("tools/gate.ps1 tools/gate.sh tools/scripts/ tools/gate/ vscode-extension/")))
-	if name == suites.samplesStep then return Rule.when(Trigger.of("a document of {sampleDocumentsPrefix}", kind: Match.sampleDocument))
+	if name == suites.samplesStep then return Rule.documentCheck(Trigger.of("a document of {sampleDocumentsPrefix}", kind: Match.sampleDocument))
 	if name == "debug info" then return Rule.when(Trigger.of("its programs or its step", kind: Match.classedAs(PathKind.debugInfo)))
 	// The curves' tables are computed by the library's curve code, which is all the generation reads besides the gate's own.
 	if name == curveTablesStep then return Rule.when(Trigger.under("stdlib/crypto/ tools/gate/library/"))
@@ -302,20 +330,26 @@ export type Focused
 	var selection as Selection
 	// generatorPaths are the paths of a generator change that the run is for, which call for the step `generators`.
 	var generatorPaths as StringArray
+	// documentPaths is the documentation that both sides of a rebase changed, which no rule but a check of documents reads. A run of
+	// a branch's own changes has none: they are all in changed.
+	var documentPaths as StringArray
 	// root is the root of the repository whose change the run is for.
 	var root as String
 	// skip is the step that the command line leaves out of the run, which the run proves nothing of: a run that skips one is no pass
 	// that `gate land --gated` may stand on (failureRecorded).
 	export var skip as Option with String
 
-	// make is the run for the paths, changed since the revision, the cases they select and the generator change. The other targets'
+	// make is the run for the paths, changed since the revision, the cases they select, the generator change and the documentation
+	// of a rebase. The other targets'
 	// lanes are CI's: of their executables the focused gate runs only a selected case that the host skips, on a target the host runs
 	// (CaseStep.otherTargets).
-	export static function make(root String, consumes changed StringArray, since String, selection Selection, generatorPaths StringArray, table hosts.Targets) returns Focused throws sys.Failure
+	export static function make(root String, consumes changed StringArray, since String, selection Selection, generatorPaths StringArray, documentPaths StringArray, table hosts.Targets) returns Focused throws sys.Failure
 		let host = suites.Host.of(hosts.target(), table: table, hostOnly: true, part: Option.none)
 		var suite = suites.Suite.make(root, host: host.clone(), compiler: try sys.absolute(root, path: compilers.compilerPath()))
 		var documents = StringArray.create(0)
-		for path in changed 'documents'
+		var read = changed.clone()
+		read.append(documentPaths.clone())
+		for path in read 'documents'
 			if isSampleDocument(root, path: path) then documents.push(path.clone())
 		end 'documents'
 		suite.samples = suites.Documents.only(documents)
@@ -327,7 +361,7 @@ export type Focused
 		suite.checkedFiles = suites.CheckedFiles.only(present)
 		suite.libraryModules = suites.LibraryModules.only(testedLibraryModules(root, paths: changed))
 		suite.change = Option.some(dupes.Change.of(changed, base: since))
-		return Focused{gate: Gate.make(root, host: host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), root: root.clone(), skip: Option.none}
+		return Focused{gate: Gate.make(root, host: host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone(), documentPaths: documentPaths.clone(), root: root.clone(), skip: Option.none}
 	end 'make'
 
 	// candidates are every step of the gate, in the order the focused gate runs them: the steps of `gate check` before the
@@ -357,11 +391,19 @@ export type Focused
 				none then leftOut.push(c.name.clone())
 				always then run.push(Planned.make(c, why: "always{self.alwaysWhy(c)}"))
 				when(t) then choose(c, hit: t.matching(root, changed: changed), needs: t.about, run: run, notNeeded: notNeeded)
+				documentCheck(t) then choose(c, hit: t.matching(root, changed: self.allPaths()), needs: t.about, run: run, notNeeded: notNeeded)
 				onGeneratorChange then choose(c, hit: generatorPaths, needs: generatorChange().about, run: run, notNeeded: notNeeded)
 			end 'rule'
 		end 'candidates'
 		return run
 	end 'plan'
+
+	// allPaths are the paths the run is over, the documentation of a rebase among them.
+	function allPaths() returns StringArray
+		var all = changed.clone()
+		all.append(documentPaths.clone())
+		return all
+	end 'allPaths'
 
 	// alwaysWhy is what the line of a step that always runs adds: the cases of a case step.
 	function alwaysWhy(c Candidate) returns String
@@ -474,20 +516,23 @@ end 'runFocused'
 export function changedRun(root String, mutates since String, table hosts.Targets) returns Focused throws sys.Failure
 	let changed = try changedPaths(root, since: since)
 	let generators = generatorChange().matching(root, changed: changed)
-	return try pathsRun(root, paths: changed, since: since, generatorPaths: generators, table: table)
+	return try pathsRun(root, paths: changed, since: since, generatorPaths: generators, documentPaths: StringArray.create(0), table: table)
 end 'changedRun'
 
 // rebasedRun is the focused gate of a rebased tip over the paths that its rebase calls for (rebasedPaths), since the revision (the
 // merge base with origin/main for "", which since is set to).
 export function rebasedRun(root String, r Rebased, mutates since String, table hosts.Targets) returns Focused throws sys.Failure
 	try resolveSince(root, since: since)
-	return try pathsRun(root, paths: r.paths.clone(), since: since, generatorPaths: r.generatorPaths, table: table)
+	return try pathsRun(root, paths: r.paths.clone(), since: since, generatorPaths: r.generatorPaths, documentPaths: r.documentPaths, table: table)
 end 'rebasedRun'
 
-// pathsRun is the focused gate of the paths, the cases they select and the generator change.
-function pathsRun(root String, consumes paths StringArray, since String, generatorPaths StringArray, table hosts.Targets) returns Focused throws sys.Failure
-	let selection = try Selection.make(root, changed: paths, since: since)
-	return try Focused.make(root, changed: paths, since: since, selection: selection, generatorPaths: generatorPaths, table: table)
+// pathsRun is the focused gate of the paths, the generator change and the documentation of a rebase, and the cases that the paths
+// and the documentation select.
+function pathsRun(root String, consumes paths StringArray, since String, generatorPaths StringArray, documentPaths StringArray, table hosts.Targets) returns Focused throws sys.Failure
+	var selecting = paths.clone()
+	selecting.append(documentPaths.clone())
+	let selection = try Selection.make(root, changed: selecting, since: since)
+	return try Focused.make(root, changed: paths, since: since, selection: selection, generatorPaths: generatorPaths, documentPaths: documentPaths, table: table)
 end 'pathsRun'
 
 // requireSkippable fails, naming the steps the plan runs, unless the step that skip names is one of them. A name that is none of
@@ -520,7 +565,7 @@ export function planned(run Focused, since String) returns Candidates throws sys
 	var leftOut = StringArray.create(0)
 	let chosen = run.plan(notNeeded, leftOut: leftOut)
 	try requireSkippable(chosen, skip: run.skip)
-	print("focused gate on {head(run.root)} since {shortRevision(since)}: {run.changed.count()} changed paths\n")
+	print("focused gate on {head(run.root)} since {shortRevision(since)}: {run.allPaths().count()} changed paths\n")
 	let width = nameWidth(run.candidates())
 	var steps = Candidates.create(0)
 	for p in chosen 'chosen'

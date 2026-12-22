@@ -2,7 +2,8 @@
 
 A test waits for an event. A loop that sleeps or yields and looks again is either the subject of its test or a wait for which no
 event was found, and this ledger says which, for every such loop. The gate's step `waits ledger` (`tools/gate/waits/`) holds it to
-the tree both ways: a loop with no row fails, and so does a row with no loop.
+the tree both ways: a loop with no row fails, and so does a row with no loop. `./tools/gate.sh waits` (`.\tools\gate.ps1 waits`)
+runs that step alone, on the compiler built from the sources.
 
 ## What is held
 

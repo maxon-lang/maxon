@@ -341,6 +341,43 @@ test 'a conflict in a generated file is resolved by writing it again'
 	r.remove()
 end 'a conflict in a generated file is resolved by writing it again'
 
+// releaseNotes are release notes whose section of breaking changes holds the bullets.
+function releaseNotes(bullets String) returns String
+	return "# Release notes\n\n## Unreleased\n\n### Breaking changes\n\n{bullets}\n## 0.1.0 — 2026-01-01\n\n- First.\n"
+end 'releaseNotes'
+
+let oldBullet = "- An old change.\n  Fix: the old fix.\n"
+
+// notesInConflict is the repositories of a test whose branch and main both changed the release notes of main, the branch to the
+// landing's bullets.
+function notesInConflict(landingBullets String, mainBullets String) returns Repos
+	let r = Repos.make()
+	commitFile(r.work, path: check.releaseNotesPath, text: releaseNotes(oldBullet), message: "the notes")
+	git(r.work, args: ["push", "--quiet", "origin", "HEAD:main"])
+	commitFile(r.work, path: check.releaseNotesPath, text: releaseNotes(landingBullets), message: "the landing")
+	recordPassed(r)
+	r.pushOther(check.releaseNotesPath, text: releaseNotes(mainBullets))
+	return r
+end 'notesInConflict'
+
+test 'a conflict in the release notes where both sides added a bullet is resolved to both, main\'s first'
+	let mine = "- A change of the landing.\n  Fix: its fix.\n"
+	let theirs = "- A change of main.\n  Fix: the other fix.\n"
+	let r = notesInConflict("{mine}{oldBullet}", mainBullets: "{theirs}{oldBullet}")
+	var l = landing(r, gated: true, failing: "")
+	expectLands(r, l: l, ran: "regenerate, rebased (overlap: RELEASE_NOTES.md; a generator change: RELEASE_NOTES.md)")
+	let merged = try sys.readText(FilePath.joinedSpelling(r.work.dir, name: check.releaseNotesPath)) otherwise panic("no notes")
+	if merged != releaseNotes("{theirs}{mine}{oldBullet}") then panic("the notes were merged as {merged}")
+	r.remove()
+end 'a conflict in the release notes where both sides added a bullet is resolved to both, main\'s first'
+
+test 'a conflict in the release notes where a side edited a bullet stops the landing, naming the file'
+	let r = notesInConflict("- A change of the landing.\n  Fix: its fix.\n{oldBullet}", mainBullets: "- An old change, reworded.\n  Fix: the old fix.\n")
+	var l = landing(r, gated: true, failing: "")
+	expectStops(r, l: l, saying: "which conflicts in RELEASE_NOTES.md and is aborted")
+	r.remove()
+end 'a conflict in the release notes where a side edited a bullet stops the landing, naming the file'
+
 test 'a failing step pushes nothing'
 	let r = branch()
 	recordPassed(r)

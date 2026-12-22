@@ -468,6 +468,10 @@ line that is malformed or out of its sorted place, and a text that the scan coul
 parse together; a program that claims a compile error is not read. The step gathers them into one failure, which names the event of
 each kind of party first and the row second: a loop that polls for a state with an event is converted, and gets no row.
 
+`.\tools\gate.ps1 waits` (`./tools/gate.sh waits`) runs exactly this step, on the compiler built from the sources as they are (built
+first when it is stale): the check an author of a test runs before the focused gate. It refuses what the step refuses, with the
+same text, since both are one function of `tools/gate/waits/`.
+
 `--focused` (`.\tools\gate.ps1 check --focused [--since=<rev>] [--skip=<step>]`, or `tools/gate.ps1 check --focused`,
 `tools/gate.sh check --focused`) is the gate of a landing, the one every machine and script calls: CI runs the full gate on main and
 its red is fixed forward, and a landing runs the tests the change touches: each rule names its step's subject, what the step tests,
@@ -507,7 +511,7 @@ the verdict it gives one, is CI's:
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that file (`spec cases`) |
 | `maxon-bin/driver/spec*.maxon`, the spec runner | every `tests/servers/cli/spec-test-*.maxtest` but a manual one, as files of tests (`test files`) |
 | a deleted case of any other kind; any other path | no case |
-| besides: a `.maxon` file outside `tests/` and `stdlib/`, a deleted one too | the files of tests of its own directory but the manual ones (`test files`), as a package's tests are run for a change of it; a directory with none adds nothing |
+| besides: a `.maxon` file outside `tests/` and `stdlib/`, a deleted one too | the files of tests of its own directory but the manual ones (`test files`), as a package's tests are run for a change of it; a directory with none adds nothing. `maxon-bin/driver/releases_gen.maxon`, which holds the text of the release notes alone, runs `maxon-bin/driver/releases.maxtest`, which reads it, in their place |
 
 Each case step runs its cases in one run however many there are (`test files` in one for each directory, and a run of the corpus split
 only where its paths would pass a command line's length on Windows): `corpus cases` is `corpus <cases> --verify-ir` on the host, then
@@ -716,7 +720,13 @@ takes a fraction of `gate scale`'s time: the jobs are partitioned over four lane
   The generated files are written again (`gate generate`) and put into the tip's commit when a tool resolved a conflict or a side
   changed a generator (`Rebased.regenerates`); then the focused gate runs on the rebased tip over that set alone, and `generators`
   when a side changed a generator. A **disjoint** rebase, which shares no path and changes no generator, so runs the steps that always
-  run and no other: the compiler through C1, the chain, `layout` and `single-line ifs`. The round's line says which, `tier rebased
+  run and no other: the compiler through C1, `layout`, `single-line ifs` and the case steps, which run no case. **Documentation** in that
+  set (a `.md` file outside `specs/` and `tests/`, or `maxon-bin/driver/releases_gen.maxon`, whose first line says it is written from
+  the release notes and which holds their text alone) is read by the checks of documents, `site pages` and `samples`, and of the
+  tests only by `maxon-bin/driver/releases.maxtest`, which reads that text: no other test, lint or proof runs for it, since each
+  side's ran on its own copy and `generators` holds what is written from the merged one. A generated file of code or tables of the
+  compiler is a source like any other.
+  The round's line says which, `tier rebased
   (disjoint)` or `tier rebased (overlap: <paths>)`, with `a generator change: <paths>` after the shared paths, or in their place. What
   the recheck wrote again (a generator's file, the rows its spec cases recorded) is put into the tip's commit the same way (amended,
   and the files are printed), and any other tracked file the checks left changed stops the landing, so nothing is pushed after a
@@ -726,13 +736,20 @@ takes a fraction of `gate scale`'s time: the jobs are partitioned over four lane
   the generators, of `generatorChange` and of the landing: `gate generate` writes them), and `specs/passed.txt`. A spec file is written by hand, as any test is, and merged as one. A conflict in a `_gen.` file takes main's copy for the regeneration to overwrite,
   and one in `specs/passed.txt` is the union of the rows of the two sides (`passedrows.union`): every row that either added, none that either deleted; the list
   of passes is sorted again as the spec runner sorts it (by test), a test both sides hold having the union of their scopes ("Tests", scoped rows). A
-  rebase that resolved a conflict regenerates. A conflict in any other file (`specs/README.md`, a generator's input) aborts the
-  rebase and names the files that conflicted.
+  rebase that resolved a conflict regenerates. A conflict in any other file (`specs/README.md`, a generator's input but the release
+  notes) aborts the rebase and names the files that conflicted.
+- **The release notes** are merged by tool too (`unitedNotes` in `tools/gate/land/notes.maxon`), and are no file a landing amends: no
+  step of the gate writes them. Every change that breaks a released program adds a bullet under `## Unreleased`, so a conflict in
+  `RELEASE_NOTES.md` is united where, against the common ancestor, each side only added whole bullets (a `- ` line with its indented
+  lines, its `Fix:` among them) and headings under it: under each heading the bullets of both, main's first, a heading or a bullet that
+  both added once, and every other byte as it was. Anything else is a conflict by hand, which aborts the rebase and names the file: an
+  edit, removal or new order of an existing line by either side, a change outside `## Unreleased`, text that is no whole bullet, one
+  bullet added by both under different headings, a file that a side deleted and one that both added.
 - **The rounds** (`tools/gate/land/land.maxon`) are one loop with one bound and one classifier of refusals, of the landing: a round fetches and rebases, runs what its tier calls for, holds the tip to a gated one and pushes. An accepted push ends the landing, and so does one that git says failed while main, fetched again, is the tip (origin took it); a push refused while main is no longer an ancestor of the tip (main moved) starts the next round, which rebases over the new main and runs the tier those commits call for: none when they are rows of the self compile times alone, rebased otherwise; a push refused while main is still an ancestor of the tip (main unmoved) ends the landing at once. No round is special: the last is the first's equal, and runs out as `--rounds` says. The follow's rounds (above) rebase and push through the same code (`tools/gate/land/mainpush.maxon`), with no check.
 - **`--dry-run`** is how to try it on the real origin: it runs the first round up to the push and stops, pushing nothing to main.
-- **The tests** of the landing's choices (the tier, what a round's recheck ran over, the resolutions, the arguments) are `tools/gate/land/land.maxtest`, with what a rebase calls for and when it regenerates in `tools/gate/check/focused.maxtest`, and `tools/gate/land/landing.manual.maxtest` runs whole
+- **The tests** of the landing's choices (the tier, what a round's recheck ran over, the resolutions, the arguments) are `tools/gate/land/land.maxtest`, the merge of the release notes in `tools/gate/land/notes.maxtest`, with what a rebase calls for and when it regenerates in `tools/gate/check/focused.maxtest`, and `tools/gate/land/landing.manual.maxtest` runs whole
   landings with real git on a bare repository as origin, a checkout that lands and another that pushes to main meanwhile, the checks scripted: a clean
-  landing, a main moved by a row of the self compile times (tier none), by the compiler (the focused gate on the rebased tip over no path, a disjoint rebase) and by a generator's input (written again first), a conflict in a generated file written again, and a failing step that pushes nothing; and the race for the push, with a pre-push hook in the landing's checkout that has the other checkout commit and push to main the first time it sees a push to main: main moved by a compiler file (round 2 runs tier rebased and pushes), main moved by a row of the self compile times alone (round 2 runs tier none and pushes), main moving before every push (the landing fails after `--rounds` rounds with the out-of-rounds message, nothing pushed, ` with --gated` exactly when the tip's pass is recorded), and an update hook of origin that refuses for another reason (the landing fails at once, with no second round); a post-receive hook of origin that never ends, so that origin takes the push and git's deadline ends it (the landing pushed, and prints its `Landed:` line). `tools/gate/land/follow.manual.maxtest` runs the follow on the same repositories with each timing scripted, so no test times the compiler: the commits it takes and skips, a pending row pushed at its start, a checkout ahead by more than rows refused, a confirmed and an unconfirmed WATCH, a failed measurement, a refused push rebased with the table's union, rounds that run out, a failed fetch, and a gate whose sources moved, which a new start gets past. Their origin refuses what the cloud session's does, a deleted ref and a move
+  landing, a main moved by a row of the self compile times (tier none), by the compiler (the focused gate on the rebased tip over no path, a disjoint rebase) and by a generator's input (written again first), a conflict in a generated file written again, a conflict in the release notes united and one left by hand, and a failing step that pushes nothing; and the race for the push, with a pre-push hook in the landing's checkout that has the other checkout commit and push to main the first time it sees a push to main: main moved by a compiler file (round 2 runs tier rebased and pushes), main moved by a row of the self compile times alone (round 2 runs tier none and pushes), main moving before every push (the landing fails after `--rounds` rounds with the out-of-rounds message, nothing pushed, ` with --gated` exactly when the tip's pass is recorded), and an update hook of origin that refuses for another reason (the landing fails at once, with no second round); a post-receive hook of origin that never ends, so that origin takes the push and git's deadline ends it (the landing pushed, and prints its `Landed:` line). `tools/gate/land/follow.manual.maxtest` runs the follow on the same repositories with each timing scripted, so no test times the compiler: the commits it takes and skips, a pending row pushed at its start, a checkout ahead by more than rows refused, a confirmed and an unconfirmed WATCH, a failed measurement, a refused push rebased with the table's union, rounds that run out, a failed fetch, and a gate whose sources moved, which a new start gets past. Their origin refuses what the cloud session's does, a deleted ref and a move
   that is no fast-forward, and their checkouts negotiate every push (`push.negotiate`), as the cloud session's git does. The gate's step `real git tests` runs those files in every full gate and in CI,
   and in the focused gate when a source of `tools/gate/land/` or of what it merges and regenerates is changed, or a file itself (a case of `test files`).
 

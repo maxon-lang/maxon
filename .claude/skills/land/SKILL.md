@@ -22,7 +22,8 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
    the compiler built from your sources, and refuses a row as the step does (an unsorted one, a stale one): run it after editing
    `tools/dupes/` and before the focused gate, whose run reaches the step late. **A change to a test is held to the waits ledger**
    (the step `waits ledger`, `tools/waits/README.md`): a loop that sleeps or yields to look again for a state with an event waits
-   for that event instead, and any other such loop gets its row. Squash a task's commits into one before you rebase, and keep
+   for that event instead, and any other such loop gets its row. `./tools/gate.sh waits` (`.\tools\gate.ps1 waits`) runs that step
+   alone, on the compiler built from your sources. Squash a task's commits into one before you rebase, and keep
    `git rerere` off in a task's worktree: a replayed resolution from an earlier rebase is stale. A red variant (the
    tree with the fix undone, to show a test fails before it) is built as its own binary under `temp/<task>/`, from a
    tree of its own, never by editing the tree you land.
@@ -77,12 +78,17 @@ Run it in the worktree of the branch to land, with the work committed (a changed
       rechecked over what the rebase calls for (`check.rebasedPaths`): the exact paths that both your commits and main's
       change, the files whose conflict a tool resolved, and whether either side changed a generator, a file one reads or a
       `*_gen.*` file. **Disjoint**, no shared path and no generator change: the focused gate runs over no path, so the compiler
-      through C1, the chain, `layout` and `single-line ifs`, and the case steps say they ran no case. **Overlap**: the
-      focused gate runs over that set alone, plus `generators` for a generator change. The generated files are written again
+      through C1, `layout` and `single-line ifs`, and the case steps say they ran no case. **Overlap**: the
+      focused gate runs over that set alone, plus `generators` for a generator change. Of the set, documentation (a `.md`
+      file outside `specs/` and `tests/`, or `releases_gen.maxon`, which holds the text of the release notes alone) is read
+      by the checks of documents, `site pages` and `samples`, and of the tests only by `releases.maxtest`, which reads that
+      text: no other test and no lint runs for it. The generated files are written again
       (`gate generate`) and amended into your commit first when a tool resolved a conflict or a side changed a generator, and
       what the recheck writes again is amended in as in 1. A rebase conflict in a file a tool merges is resolved by it
       (`specs/passed.txt`: the union of the rows, none that a side deleted, the scopes of a row both sides hold
-      united; the self compile times: the rows of both sides; a `*_gen.*` file: main's copy, written again);
+      united; the self compile times: the rows of both sides; `RELEASE_NOTES.md`, where both sides only added whole bullets and
+      headings under `## Unreleased`: the bullets of both, main's first, a bullet both added once, and any other change of it
+      by hand; a `*_gen.*` file: main's copy, written again);
    2. holds the tip to a gated one (1 above) and pushes, `git push origin HEAD:main`, fast-forward only. **The push is what
       decides which landing goes first**: origin refuses it unless main is still the commit that 2.1 rebased onto, so
       landings that race are serialised by it alone;
@@ -163,7 +169,7 @@ corpus.
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that spec file (`spec cases`) |
 | `maxon-bin/driver/spec*.maxon`, the spec runner, which decides what a spec-test run reads, skips and refuses | every `tests/servers/cli/spec-test-*.maxtest` but a manual one, as files of tests (`test files`, one `test tests/servers --filter=...`) |
 | a deleted case of any other kind; any other path | no case |
-| besides: a `.maxon` file outside `tests/` and `stdlib/`, a deleted one too | the files of tests of its own directory but the manual ones (`test files`), as Go runs a package's tests; a directory with none adds nothing |
+| besides: a `.maxon` file outside `tests/` and `stdlib/`, a deleted one too | the files of tests of its own directory but the manual ones (`test files`), as Go runs a package's tests; a directory with none adds nothing. `releases_gen.maxon`, the text of the release notes, runs `releases.maxtest`, which reads it, in their place |
 
 `corpus cases` is one `corpus <cases> --verify-ir` on the host (split where its paths would pass a command line's length on Windows) and
 one `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule). A program that names the host in
@@ -238,9 +244,8 @@ Main's last decided CI verdict (the newest commit of main whose status `ci/main-
 `.\tools\gate.ps1 specs --record <file.md>...` (the rows of those files alone, every other row as it was) and commits the list;
 `.\tools\gate.ps1 specs --record` with no file records the whole directory.
 
-**When the full gate is required:** code whose effect only another lane shows and CI has no job for. Otherwise push
-the branch as `cloud/<name>` or `<machine>/<name>`, which CI runs on every job, and land when the job that matters is
-green: a Mac change to the Windows timed wait is the example.
+**When the full gate is required:** code whose effect only another lane shows and CI has no job for. A lane that CI has a
+job for is checked by main's CI once the change has landed, and a red there is fixed forward.
 
 ## On the Mac
 
@@ -253,8 +258,7 @@ green: a Mac change to the Windows timed wait is the example.
   which is read-only: name its files by absolute path from elsewhere.
 - **No Rosetta.** x64 targets are compiled (`build maxon-bin --target=x64-windows`), never run.
 - **Which lanes are CI's.** macOS runs no Linux or Windows executable: the arm64-linux, x64-linux and x64-windows
-  lanes are CI's (`cloud/<name>` for a change only they can see, such as one to the Windows timed wait). The OrbStack
-  VM `ubuntu` is there for a Linux reproduction, never `maxon-linux`.
+  lanes are CI's, on main. The OrbStack VM `ubuntu` is there for a Linux reproduction, never `maxon-linux`.
 
 ## Tests
 

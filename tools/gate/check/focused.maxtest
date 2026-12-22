@@ -18,7 +18,7 @@ end 'focusedOn'
 // focusedOver is the focused gate over the paths, with the generator change of generatorPaths.
 function focusedOver(paths StringArray, generatorPaths StringArray) returns Focused
 	let selection = try Selection.of(repositoryRoot, changed: paths, host: hosts.target(), passedBefore: "", passedAfter: "") otherwise panic("no selection")
-	return try Focused.make(repositoryRoot, changed: paths.clone(), since: "HEAD", selection: selection, generatorPaths: generatorPaths, table: hosts.fixtureTargets()) otherwise panic("no focused gate")
+	return try Focused.make(repositoryRoot, changed: paths.clone(), since: "HEAD", selection: selection, generatorPaths: generatorPaths, documentPaths: StringArray.create(0), table: hosts.fixtureTargets()) otherwise panic("no focused gate")
 end 'focusedOver'
 
 // chosen are the names of the steps that a change of the paths, separated by spaces, has the focused gate run.
@@ -533,10 +533,95 @@ test 'a rebase calls for the paths both sides change and a generator change of e
 	expectRebased("tools/gen/main.maxon maxon-bin/ir/ops_gen.maxon", over: "maxon-bin/ir/ops_gen.maxon", resolved: "maxon-bin/ir/ops_gen.maxon", words: "overlap: maxon-bin/ir/ops_gen.maxon; a generator change: maxon-bin/ir/ops_gen.maxon, tools/gen/main.maxon", regenerates: true)
 end 'a rebase calls for the paths both sides change and a generator change of either'
 
+// focusedRebased is the focused gate of a tip whose rebase calls for r.
+function focusedRebased(r Rebased) returns Focused
+	var since = "HEAD"
+	return try rebasedRun(repositoryRoot, r: r, since: since, table: hosts.fixtureTargets()) otherwise (error) 'refused'
+		panic("no focused gate of the rebase: {error.text()}")
+	end 'refused'
+end 'focusedRebased'
+
 // chosenRebased are the names of the steps that the focused gate runs on a tip whose rebase calls for r.
 function chosenRebased(r Rebased) returns String
-	return plannedNames(focusedOver(r.paths, generatorPaths: r.generatorPaths)).joined(separator: ", ")
+	return plannedNames(focusedRebased(r)).joined(separator: ", ")
 end 'chosenRebased'
+
+// casesRebased are the cases that the focused gate runs on a tip whose rebase calls for r, each as its kind and its path.
+function casesRebased(r Rebased) returns String
+	return focusedRebased(r).selection.lines().joined(separator: "; ")
+end 'casesRebased'
+
+// sharedRebase is what the rebase calls for of sides that share the paths, separated by spaces, and each change a source of its own.
+function sharedRebase(shared String) returns Rebased
+	return rebasedPaths(repositoryRoot, own: changedOf("{shared} maxon-bin/check/access.maxon"), over: changedOf("{shared} runtime/sched.maxon"), resolved: StringArray.create(0))
+end 'sharedRebase'
+
+// expectDocumentation holds a rebase whose sides share the paths, separated by spaces, to the words of the round and to the steps.
+function expectDocumentation(shared String, words String, steps String)
+	let r = sharedRebase(shared)
+	if r.words() != words then panic("{shared}: \"{r.words()}\", want \"{words}\"")
+	let got = chosenRebased(r)
+	if got != steps then panic("a rebase that both sides change {shared} in chose {got}")
+end 'expectDocumentation'
+
+// releaseNote is what a change that adds a release note changes: the notes, and the file of their text.
+let releaseNote = "RELEASE_NOTES.md maxon-bin/driver/releases_gen.maxon"
+
+// Each side's tests ran on its own copy of the notes, so a rebase whose sides share them checks the merged ones: the generators
+// hold their text, the checks of documents read them, and the one file of tests that reads the text runs.
+test 'a rebase that both sides add a release note in checks the notes and runs the one file of tests that reads them'
+	expectDocumentation(releaseNote, words: "overlap: {releaseNote.replace(" ", with: ", ")}; a generator change: {releaseNote.replace(" ", with: ", ")}", steps: "compiler through C1, generators, layout, single-line ifs, site pages, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases")
+	let cases = casesRebased(sharedRebase(releaseNote))
+	if cases != "test maxon-bin/driver/releases.maxtest" then panic("a rebase of a release note runs {cases}")
+	if not testFilesBeside("maxon-bin/driver").contains(cases) then panic("there is no {cases}")
+end 'a rebase that both sides add a release note in checks the notes and runs the one file of tests that reads them'
+
+test 'a branch that adds a release note runs the one file of tests that reads it beside the steps of a generator change'
+	let cases = casesOf(releaseNote, host: "x64-windows")
+	if cases != "test maxon-bin/driver/releases.maxtest" then panic("a release note runs {cases}")
+	let steps = chosen(releaseNote).joined(separator: ", ")
+	if steps != "compiler through C1, generators, lint maxon-bin, generators' tests, layout, single-line ifs, duplication ledger, site pages, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases, compiler reproduces itself" then panic("a release note chose {steps}")
+end 'a branch that adds a release note runs the one file of tests that reads it beside the steps of a generator change'
+
+test 'a source that both sides change beside the text of the release notes runs the files of tests of its directory'
+	let r = sharedRebase("{releaseNote} maxon-bin/driver/releases.maxon")
+	if not chosenRebased(r).contains("lint maxon-bin") then panic("a shared source chose {chosenRebased(r)}")
+	let cases = casesRebased(r)
+	if cases != testFilesBeside("maxon-bin/driver") then panic("a shared source beside the notes runs {cases}")
+end 'a source that both sides change beside the text of the release notes runs the files of tests of its directory'
+
+// What a generator writes from a table or from another document is code or tables of the compiler: a source like any other.
+test 'a generated file that is not the text of the release notes is a source to a rebase'
+	for path in ["maxon-bin/ir/ops_gen.maxon", "maxon-bin/mcp/instructions_gen.maxon"] 'generated'
+		let r = sharedRebase(path)
+		if r.paths.joined(separator: " ") != path or r.documentPaths.count() != 0 then panic("{path} is taken as documentation")
+		let steps = chosenRebased(r)
+		for step in ["generators", "generators' tests", "lint maxon-bin", suites.duplicationLedgerStep, chainStep().name.clone()] 'steps'
+			if not steps.contains(step) then panic("{path} chose no {step}: {steps}")
+		end 'steps'
+		let cases = casesRebased(r)
+		let wanted = testFilesBeside(suites.directoryOfFile(path))
+		if cases != wanted then panic("{path} runs {cases}, not {wanted}")
+	end 'generated'
+end 'a generated file that is not the text of the release notes is a source to a rebase'
+
+test 'a rebase that both sides change documents in runs no test'
+	let rules = "docs/WRITING_MAXON_CODE.md"
+	expectDocumentation(rules, words: "overlap: {rules}; a generator change: {rules}", steps: "compiler through C1, generators, layout, samples, single-line ifs, site pages, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases")
+	expectDocumentation("docs/COMPILER.md tools/gate/README.md", words: "overlap: docs/COMPILER.md, tools/gate/README.md", steps: "compiler through C1, layout, samples, single-line ifs, site pages, corpus cases, benchmark cases, test files, spec cases, other targets, wasm cases")
+	for shared in [rules, "docs/COMPILER.md"] 'unread'
+		let cases = casesRebased(sharedRebase(shared))
+		if cases != "" then panic("a rebase of {shared} runs {cases}")
+	end 'unread'
+end 'a rebase that both sides change documents in runs no test'
+
+// A spec file and a file of the corpus are tests.
+test 'a test and a source are not documentation'
+	for path in suites.words("specs/abs.md tests/run/generics.maxon maxon-bin/check/access.maxon") 'paths'
+		let r = rebasedPaths(repositoryRoot, own: changedOf(path), over: changedOf(path), resolved: StringArray.create(0))
+		if r.paths.joined(separator: " ") != path or r.documentPaths.count() != 0 then panic("{path} is taken as documentation")
+	end 'paths'
+end 'a test and a source are not documentation'
 
 // A disjoint rebase runs the steps that always run, over no path; one that changes a generator on either side adds the generators
 // alone, and one that both sides change runs what that path calls for.

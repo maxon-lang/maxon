@@ -186,8 +186,8 @@ type Repo
 		return Rebased.clean(resolved)
 	end 'rebase'
 
-	// resolveConflicts resolves each file and stages it, and tells whether it could: a file that one side deleted has no rows to
-	// unite.
+	// resolveConflicts resolves each file and stages it, and tells whether it could: false is a conflict by hand, as for a file
+	// that one side deleted, which has nothing to unite, and for release notes that a side did more to than add bullets.
 	function resolveConflicts(files StringArray) returns bool throws sys.Failure
 		for path in files 'files'
 			if not try self.resolveConflict(path) then return false
@@ -214,15 +214,22 @@ type Repo
 			if fields.count() >= 3 then stages.push(fields.get(2).clone())
 		end 'lines'
 		if not stages.contains(mainStage) or not stages.contains(landingStage) then return false
-		// A file that both sides added has no common ancestor.
+		// A file that both sides added has no common ancestor: rows are united over none, and bullets are merged by hand.
 		var base = ""
-		if stages.contains(baseStage) then base = try self.outRaw(words("show", then: ":{baseStage}:{path}"))
-		let ours = try self.outRaw(words("show", then: ":{mainStage}:{path}"))
-		let theirs = try self.outRaw(words("show", then: ":{landingStage}:{path}"))
-		let merged = try mergedRows(resolution, path: path, base: base, ours: ours, theirs: theirs) otherwise (error) 'refused'
+		if stages.contains(baseStage) 'ancestor'
+			base = try self.outRaw(words("show", then: ":{baseStage}:{path}"))
+		end 'ancestor' else if resolution == Resolution.bulletsUnited 'bothAdded'
+			return false
+		end 'bothAdded'
+		let onMain = try self.outRaw(words("show", then: ":{mainStage}:{path}"))
+		let landing = try self.outRaw(words("show", then: ":{landingStage}:{path}"))
+		let merged = try mergedSides(resolution, path: path, base: base, onMain: onMain, landing: landing) otherwise (error) 'refused'
 			throw sys.fail("{path}: {error.text()}")
 		end 'refused'
-		try sys.writeText(sys.inRoot(dir, path: path), text: merged)
+		match merged 'merged'
+			some(text) then try sys.writeText(sys.inRoot(dir, path: path), text: text)
+			none then return false
+		end 'merged'
 		_ = try self.out(words("add --", then: path))
 		return true
 	end 'resolveConflict'

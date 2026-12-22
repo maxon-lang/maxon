@@ -89,6 +89,9 @@ enum Resolution
 	selfTimes
 	// regenerate is a file that a generator writes: main's copy stays and the landing writes it again from the merged inputs.
 	regenerate
+	// bulletsUnited is the release notes: the bullets that both sides added under `## Unreleased` (unitedNotes). Any other change
+	// of them by either side is merged by hand.
+	bulletsUnited
 
 	// text says how a conflict in the file was resolved.
 	export function text() returns String
@@ -97,6 +100,7 @@ enum Resolution
 			rowsSorted gives "the rows of both sides, sorted, with the scopes of a row both hold united"
 			selfTimes gives "the rows of both sides, in the order of the dates of their commits, one for each commit and machine"
 			regenerate gives "written again from the merged inputs"
+			bulletsUnited gives "the bullets that both sides added under {unreleasedLine}, main's first"
 		end 'resolution'
 	end 'text'
 end 'Resolution'
@@ -108,30 +112,38 @@ let specsPassedPath = "specs/passed.txt"
 let specsPassedWasmPath = "specs/passed.wasm32-wasi.txt"
 
 // resolutionOf says how a conflict in the file is resolved. The files that a generator writes are written again; the lists of
-// passes (each target's) and the table of the self compile times are the union of the rows of the two sides. A spec file is
-// written by hand, as any test is.
+// passes (each target's) and the table of the self compile times are the union of the rows of the two sides, and the release notes
+// of the bullets the two sides added. A spec file is written by hand, as any test is.
 function resolutionOf(path String) returns Resolution
 	if path == specsPassedPath or path == specsPassedWasmPath then return Resolution.rowsSorted
 	if path == selftime.tablePath then return Resolution.selfTimes
+	if path == check.releaseNotesPath then return Resolution.bulletsUnited
 	if sys.isGeneratedPath(path) then return Resolution.regenerate
 	return Resolution.byHand
 end 'resolutionOf'
 
-// regeneratedFile is whether a file is one that a landing merges by tool or writes again, which is what stops it from being a common
-// file.
+// regeneratedFile is whether a file is one that the gate's own steps write, which a landing puts into its tip: the lists of
+// passes, which the spec step records, and what a generator writes.
 function regeneratedFile(path String) returns bool
-	return resolutionOf(path) != Resolution.byHand
+	return match resolutionOf(path) 'resolution'
+		rowsSorted or
+		regenerate gives true
+		byHand or
+		selfTimes or
+		bulletsUnited gives false
+	end 'resolution'
 end 'regeneratedFile'
 
-// mergedRows is the union of the three sides of a file of rows by its resolution.
-function mergedRows(resolution Resolution, path String, base String, ours String, theirs String) returns String throws sys.Failure
+// mergedSides is the merge of the three sides of a file by its resolution, none for sides that are merged by hand.
+function mergedSides(resolution Resolution, path String, base String, onMain String, landing String) returns Option with String throws sys.Failure
 	return match resolution 'resolution'
-		rowsSorted gives try passedrows.union(base, ours: ours, theirs: theirs)
-		selfTimes gives try selftime.union(base, ours: ours, theirs: theirs)
+		rowsSorted gives Option.some(try passedrows.union(base, ours: onMain, theirs: landing))
+		selfTimes gives Option.some(try selftime.union(base, ours: onMain, theirs: landing))
+		bulletsUnited gives unitedNotes(base, onMain: onMain, landing: landing)
 		byHand gives panic("land: {path} is merged by hand")
 		regenerate gives panic("land: {path} is written again, not merged")
 	end 'resolution'
-end 'mergedRows'
+end 'mergedSides'
 
 // porcelainPaths are the files that the lines of `git status --porcelain` name, the new name of a renamed one.
 function porcelainPaths(porcelain String) returns StringArray
