@@ -332,11 +332,15 @@ release's version as its heading when the release is cut.
   on another green thread than the message's, the two stopped nothing and `self.handle` panicked.
   Fix: where the service is to go on, take the call, or the call of the method that makes it, out of the coroutine or the
   loop.
-- `self.handle`, `self.stop()` and `self.stopNow()` panic, naming both types, on a state that no spawn made where a message
-  of a service of another type calls the method that has them. In 0.6.0 such a program stopped the service whose message
-  ran, or got its handle typed as one of the state's type, and a send through it read wrong memory.
-  Fix: spawn the state's type and send that service a message, or move what the method does without its service into a
-  function that has none of the three.
+- A service's state is made only by its factory and stays with its service. Refused are a record literal of a service's type
+  outside the body of a factory that returns that type, a `static let` of one among them, a call of a factory through any door
+  but `spawn` (`T from "..."` among them), a state that holds a state (`E3972`), a copy of a state (`E3918`, `E3017`), and a
+  state passed to a message or a factory, replied, put in an interface value (`E3217`), thrown by a message (`E3140`), thrown
+  out of a `parallel` loop (`E3963`), frozen (`E3171`) or owned by a closure (`E3141`). 0.6.0 compiled these, and a method of
+  such a state that used `self.handle`, `self.stop()` or `self.stopNow()` answered for whichever service ran it: a wrong
+  service stopped, or a send through a handle of the wrong type read wrong memory.
+  Fix: build `Self{...}` in the factory, or keep the value in a `type` that the service holds; send a message the fields it
+  needs, or the service's handle, not the state.
 - A type parameter that an interface passes to one it extends has the bound that the extended interface's `where` states for
   it: `interface Walkable uses E, I extends Iterable with (E, I)` bounds `I` by `Iterator with E`. An instance that binds it to
   a type that breaks the bound is `E3017`, and a `where` of the interface or of an extension of it that binds the bound's

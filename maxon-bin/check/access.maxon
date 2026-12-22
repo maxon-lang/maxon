@@ -49,12 +49,36 @@ function checkStructLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		checkFail(c.modID, off: restrictionOffset(c, p: p, ms: ms, literal: e), code: diag.errBuiltinTypeConstruction, msg: diag.builtinTypeConstruction(tName), errs: errs)
 		return ast.noType
 	end 'builtin'
+	if ast.isServiceType(ms.types, reads: p.types, t: target) and refusesStateLiteral(c, p: p, ms: ms, e: e, state: target, errs: errs) then return ast.noType
 	if not c.inRawValue and (c.owner != target or (c.fn == ast.noFunc and c.constName == "")) 'restricted'
 		checkFail(c.modID, off: restrictionOffset(c, p: p, ms: ms, literal: e), code: diag.errConstructorRestriction, msg: diag.constructorRestricted(tName), errs: errs)
 		return ast.noType
 	end 'restricted'
 	return checkLiteralFields(c, p: p, ms: ms, e: e, rt: target, errs: errs)
 end 'checkStructLit'
+
+// refusesStateLiteral refuses the literal e of state, the state of a service, anywhere but in the body of a factory that returns
+// that very type, its type arguments included, and is whether it did. A factory of another instance runs on a service of that
+// instance, where the methods of this state would act on a service of another type. A closure in a factory is a function of its
+// own, which may run once the factory has returned.
+function refusesStateLiteral(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, state ast.TypeID, mutates errs diag.ErrorList) returns bool
+	let declared = declaredNameOfType(p, ms: ms, t: state)
+	var msg = "'{declared}\{...\}' makes a state of the service '{declared}' outside its factory: only a static function of '{declared}' that returns it, which a spawn alone calls, makes a state; build it in that factory, or keep this value in a 'type'"
+	if c.fn != ast.noFunc 'inFunction'
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.rootFn)
+		if ast.isServiceFactory(ms.types, reads: p.types, f: entry) and ast.originOf(ms.types, reads: p.types, t: entry.retTy) == ast.originOf(ms.types, reads: p.types, t: state) 'factory'
+			if entry.retTy == state and c.fn == c.rootFn then return false
+			let made = nameOfType(p, ms: ms, t: state)
+			if entry.retTy == state 'closure'
+				msg = "'{declared}\{...\}' makes a state of the service '{made}' in a closure, which may run once the factory '{entry.name}' has returned: build it in the body of '{entry.name}' itself, or keep this value in a 'type'"
+			end 'closure' else 'otherInstance'
+				msg = "'{declared}\{...\}' makes a state of the service '{made}' in '{entry.name}', which returns '{nameOfType(p, ms: ms, t: entry.retTy)}': a factory makes states of the type it returns alone, the type of the service its spawn starts; build it in a factory that returns '{made}', or keep this value in a 'type'"
+			end 'otherInstance'
+		end 'factory'
+	end 'inFunction'
+	checkFail(c.modID, off: restrictionOffset(c, p: p, ms: ms, literal: e), code: diag.errServiceFactoryCalled, msg: msg, errs: errs)
+	return true
+end 'refusesStateLiteral'
 
 // namesEnclosingGeneric is whether the type t, the one a name is declared as, is the generic type whose code is checked: its
 // bare name there is the instance over its own parameters, as `Self` is.
@@ -348,13 +372,13 @@ function interfaceNoun(p ast.Project, ms ast.ModuleState, consumes ref ast.DeclR
 end 'interfaceNoun'
 
 // checkFactoryHandle types `self.handle` in a static function, which has no `self`: in a factory of a service that throws
-// nothing it is the handle of the service the factory's spawn starts, since the factory runs as that service's first
-// behaviour, before any message, and only a spawn calls it (E3972). A factory that throws runs where the spawn is, before
+// nothing it is the handle of the service the factory's spawn starts, of the instance the factory returns, since the factory runs
+// as that service's first behaviour, before any message, and only a spawn calls it (E3972). A factory that throws runs where the spawn is, before
 // its service exists, and any other static function runs on no service of its own, so either is E3953.
 function checkFactoryHandle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn)
 	let name = entry.name.clone()
-	let state = entry.ownerTy
+	let state = entry.retTy
 	let throwing = entry.errTy != ast.noType
 	if not ast.isServiceFactory(ms.types, reads: p.types, f: entry) 'notFactory'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service whose message or factory runs, and the static function '{name}' is neither: a message of a service, an export or public instance method, and a factory of one that throws nothing have it", errs: errs)
@@ -401,7 +425,9 @@ function failMethodRead(mutates c Checker, p ast.Project, ms ast.ModuleState, e 
 		checkFail(c.modID, off: off, code: diag.errAssignToImmutable, msg: diag.methodAssigned(spelled), errs: errs)
 		return
 	end 'assigned'
-	let words = diag.methodAsFunctionValue(spelled) if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic else diag.instanceMethodAsFunctionValue(spelled, method: member)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
+	var words = diag.methodAsFunctionValue(spelled) if entry.isStatic else diag.instanceMethodAsFunctionValue(spelled, method: member)
+	if ast.isServiceFactory(ms.types, reads: p.types, f: entry) then words = "'{spelled}' is a factory of a service, which only a spawn calls, and is not a function value: wrap the spawn in a closure, such as 'function(...) gives spawn {spelled}(...)', which gives the service's owner"
 	checkFail(c.modID, off: off, code: diag.errMethodAsFunctionValue, msg: words, errs: errs)
 end 'failMethodRead'
 

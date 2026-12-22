@@ -6905,10 +6905,9 @@ green thread the row of the code its current behaviour's record runs (the record
 behaviour of a turn replaces), so the thread is named for the message it waits in and not the one that started its turn.
 The runtime's own
 threads (`mainBody`, the interrupt hub, a child's waiter and its watchers and stream threads) are named by
-`ir.runtimeStartName`. A service's creation (`rt.service.new`, `rt.service.newPending`) is given the name of its type as
-a datum of two Strings (`ir.serviceTypeDatum`), which the service's record keeps (`serviceNameOffset`): the type's name, the
-prefix of its handlers' names, and its link name (`serviceTypeLinkOffset`). The link keeps one datum for each link name, so
-`self.handle`, `self.stop()` and `self.stopNow()` compare its address with that of their own type's.
+`ir.runtimeStartName`. A service's creation (`rt.service.new`, `rt.service.newPending`) is given the name of its type, the
+prefix of its handlers' names, as a datum of one String (`ir.serviceNameDatum`), which the service's record keeps
+(`serviceNameOffset`).
 
 Every wait of a green thread goes through one door, `park(context, reason, subject)` (Go's `gopark`, whose `waitreason` it
 records): `parkGreen` stores the reason, a `waitReason` row of `maxon-bin/backend/abi.tsv`, and the subject, the one word the

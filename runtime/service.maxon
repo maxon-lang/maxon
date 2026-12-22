@@ -196,7 +196,7 @@ function serviceCreate(state Count, name Count) returns Count
 end 'serviceCreate'
 
 // newServiceRecord is a record of the service table for a new service, with the box of its pending words or 0, and the datum
-// of its type (serviceNameOffset).
+// of its type's name (serviceNameOffset).
 function newServiceRecord(state Count, pending Count, name Count) returns Count
 	let svc = tableTake()
 	initServiceRecord(svc, state: state, pending: pending, name: name)
@@ -205,7 +205,7 @@ end 'newServiceRecord'
 
 // initServiceRecord writes every word of a service's record but its handle: one owner, the life hold, no message, and its
 // own end to come. The name is written before the record is reachable by a message or the factory's behaviour, so a report of a
-// deadlock that finds a behaviour on the service reads it, and so does the code that runs for the service (ownService).
+// deadlock that finds a behaviour on the service reads it.
 function initServiceRecord(svc Count, state Count, pending Count, name Count)
 	__Raw.storeWord(svc, offset: serviceNameOffset, value: name)
 	__Raw.storeWord(svc, offset: serviceCountOffset, value: firstOwner)
@@ -752,52 +752,24 @@ function serviceEnding(given Count, ending Count)
 	__Raw.storeWord(handle, offset: serviceEndingOffset, value: ending)
 end 'serviceEnding'
 
-// ownService is the service that the running green thread works for, or noService, for code that acts on it as a service of the
-// type stateType, the datum of the type of the state it runs on (serviceNameOffset). A program can hold a state that no spawn
-// made, and a method of it called in a message of a service of another type would read that service's state as one of its own
-// type, so it panics here, before the service is read, stopped or handed out. The check is of the type and not of the state's
-// address, since a factory runs before the state is stored and a finish after it is moved out, and both act on their service.
-function ownService(stateType Count, act String) returns Count
+// stopSelfCloses, stopNowSelfCloses and serviceSelfHandle are `self.stop()`, `self.stopNow()` and `self.handle`. They take the
+// service whose code runs for the state's own without a check: the compiler lets a state into no other service's code
+// (docs/SUBSET.md, "Services"). Off any service's code runs a state that a throwing factory made, in the task that spawns it: a stop
+// of it stops nothing.
+function stopSelfCloses() returns bool
 	let svc = runningService()
-	if svc == noService then return noService
-	let running = __Raw.loadWord(svc, offset: serviceNameOffset)
-	if running != stateType then panicForeignState(act, stateType: stateType, running: running)
-	return svc
-end 'ownService'
-
-// panicForeignState is the panic of act, on a state of the type stateType, in a message of a service of the type running, each
-// the datum of its type: it names the two by their link names where their names are one.
-function panicForeignState(act String, stateType Count, running Count)
-	let at = serviceTypeLinkOffset if sameTypeName(stateType, other: running) else 0 as Count
-	fatalClaim()
-	let slot = standardError()
-	writeText(slot, text: panicPrefix)
-	writeText(slot, text: act)
-	writeText(slot, text: foreignStateStart)
-	writeTextAt(slot, box: stateType, offset: at)
-	writeText(slot, text: foreignStateMiddle)
-	writeTextAt(slot, box: running, offset: at)
-	writeText(slot, text: foreignStateEnd)
-	writeText(slot, text: panicEnd)
-	fatalEnd(noRegisters)
-end 'panicForeignState'
-
-// stopSelfCloses, stopNowSelfCloses and serviceSelfHandle are `self.stop()`, `self.stopNow()` and `self.handle` on a state of the
-// type stateType. Off any service's code, where only a state that no spawn made calls them, a stop stops nothing.
-function stopSelfCloses(stateType Count) returns bool
-	let svc = ownService(stateType, act: selfStopAct)
 	if svc == noService then return false
 	return shutdownRecord(svc)
 end 'stopSelfCloses'
 
-function stopNowSelfCloses(stateType Count) returns bool
-	let svc = ownService(stateType, act: selfStopNowAct)
+function stopNowSelfCloses() returns bool
+	let svc = runningService()
 	if svc == noService then return false
 	return stopNowRecord(svc)
 end 'stopNowSelfCloses'
 
-function serviceSelfHandle(stateType Count) returns Count
-	let svc = ownService(stateType, act: selfHandleAct)
+function serviceSelfHandle() returns Count
+	let svc = runningService()
 	if svc == noService then panicWith(selfHandleOffMessage)
 	return handleOf(svc)
 end 'serviceSelfHandle'

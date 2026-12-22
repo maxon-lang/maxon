@@ -144,11 +144,10 @@ muting never stops the program; in short:
 drops what it holds and fails its reply's await with `serviceStopped` instead of running the handler, and the senders it
 slows are let go at once. A state type that implements `Ends` has its finish called in place of the state's drop.
 
-`self.stop()`, `self.stopNow()` and `self.handle` act on the service that the running thread works for, and take the datum of
-the type of the state they are called on. A program can hold a state that no spawn made and call its methods in a message of a
-service of another type, so `ownService` first compares that datum with the one the running service's record keeps
-(`serviceNameOffset`), by its address, since the link keeps one datum for each type's link name. It panics where the types differ,
-before anything of the service is read, stopped or handed out.
+`self.stop()`, `self.stopNow()` and `self.handle` act on the service that the running thread works for, with no check that the
+state they are called on is that service's: the compiler refuses every program in which it is not (E3972 and its companions,
+"A service's state" in `docs/SUBSET.md`). A state that a throwing factory makes, and may throw, is in the task that spawns it,
+where no service works: `self.handle` panics there and the two stops do nothing.
 
 ## Posted messages
 

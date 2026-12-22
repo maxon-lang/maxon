@@ -1,0 +1,79 @@
+// The state a factory makes stays in it until it returns it: it is not sent to another service, boxed as an interface value, which may be
+// sent, frozen, which may be shared, or held by a closure, whose type says nothing of what it owns.
+
+typealias Leave = function() returns bool
+
+interface Asker requires service
+	function ask() returns bool
+end 'Asker'
+
+service Inner implements Asker
+	var name as String
+
+	static function sends(sink Outer.handle) returns Self
+		let spare = Self{name: "spare"}
+		try sink.take(spare) otherwise ignore
+		return Self{name: "kept"}
+	end 'sends'
+
+	static function boxes(sink Outer.handle) returns Self
+		let spare = Self{name: "spare"}
+		try sink.asks(spare) otherwise ignore
+		return Self{name: "kept"}
+	end 'boxes'
+
+	static function freezes() returns Self
+		let spare = freeze(Self{name: "spare"})
+		print("{spare.name}\n")
+		return Self{name: "kept"}
+	end 'freezes'
+
+	static function captures() returns Self
+		let spare = Self{name: "spare"}
+		let leaves = kept(function() gives spare.ask())
+		return Self{name: "kept {leaves.count()}"}
+	end 'captures'
+
+	static function captured() returns Self
+		let spares = [Self{name: "spare"}]
+		let leaves = kept(function() gives spares.count() > 0)
+		return Self{name: "kept {leaves.count()}"}
+	end 'captured'
+
+	export function ask() returns bool
+		self.stop()
+		return true
+	end 'ask'
+end 'Inner'
+
+function kept(consumes leave Leave) returns Array with Leave
+	return [leave]
+end 'kept'
+
+service Outer
+	var name as String
+
+	static function create() returns Self
+		return Self{name: "outer"}
+	end 'create'
+
+	export function take(consumes one Inner)
+		_ = one.ask()
+	end 'take'
+
+	export function asks(consumes one Asker)
+		_ = one.ask()
+	end 'asks'
+end 'Outer'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3217 at 21:12
+// expect-error: E3171 at 26:22
+// expect-error: E3141 at 33:38
+// expect-error: E3141 at 39:38
+// expect-error: E3217 at 60:18
+
+// unsupported-targets: wasm32-wasi

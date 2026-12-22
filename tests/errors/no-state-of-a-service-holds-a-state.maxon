@@ -1,0 +1,87 @@
+// A state that holds a state would let a message of the one call a method of the other, whose self.stop() stops the wrong service: of
+// its own type, of another service, of another instance of its own, however deep, and of a type argument, where the instance is spawned.
+
+typealias Number = int(0 to 1000)
+
+typealias Inners = Array with Inner
+
+typealias InnerBox = Box with Inner
+
+service Inner
+	var name as String
+	var spares as Inners
+
+	static function create() returns Self
+		return Self{name: "kept", spares: Inners.create(0)}
+	end 'create'
+
+	export function viaSpare()
+		for one in self.spares 'each'
+			one.leaves()
+		end 'each'
+	end 'viaSpare'
+
+	export function leaves()
+		self.stop()
+	end 'leaves'
+end 'Inner'
+
+type Holder
+	export var one as Option with Inner
+
+	static function make() returns Self
+		return Self{one: Option.none}
+	end 'make'
+end 'Holder'
+
+service Outer
+	var name as String
+	var held as Holder
+
+	static function create() returns Self
+		return Self{name: "outer", held: Holder.make()}
+	end 'create'
+
+	export function label() returns String
+		return self.name.clone()
+	end 'label'
+end 'Outer'
+
+service Box uses T
+	var last as Option with T
+
+	static function create() returns Self
+		return Self{last: Option.none}
+	end 'create'
+
+	export function leaves()
+		self.stop()
+	end 'leaves'
+end 'Box'
+
+service Chain uses T
+	var last as Option with T
+	var next as Option with (Chain with Number)
+
+	static function create() returns Self
+		return Self{last: Option.none, next: Option.none}
+	end 'create'
+
+	export function leaves()
+		self.stop()
+	end 'leaves'
+end 'Chain'
+
+function main() returns ExitCode
+	let box = spawn InnerBox.create()
+	box.handle.shutdown()
+	box.wait()
+	return 0
+end 'main'
+
+// expect-error: E3972 at 12:6
+// expect-error: E3972 at 39:6
+// expect-error: E3972 at 64:6
+// expect-error: E3972 at 76:12
+
+// unsupported-targets: wasm32-wasi

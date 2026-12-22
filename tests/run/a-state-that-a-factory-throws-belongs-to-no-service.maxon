@@ -1,0 +1,42 @@
+// A throwing factory runs in the task that spawns it, so a state it throws reaches that task alone, off any service's code: a stop on
+// it stops nothing, and its fields are read.
+// expect-scheduler: used
+//> stopped thrown
+//> read thrown
+
+union Carry implements Error
+	state(one Inner)
+end 'Carry'
+
+service Inner
+	var name as String
+
+	static function make() returns Self throws Carry
+		throw Carry.state(Self{name: "thrown"})
+	end 'make'
+
+	export function leaves()
+		self.stop()
+		print("stopped {self.name}\n")
+	end 'leaves'
+end 'Inner'
+
+function main() returns ExitCode
+	try 'made'
+		let inner = spawn Inner.make()
+		inner.handle.shutdown()
+		inner.wait()
+	end 'made' otherwise (e) 'failed'
+		match e 'e'
+			state(one) then reads(one)
+		end 'e'
+	end 'failed'
+	return 0
+end 'main'
+
+function reads(one Inner)
+	one.leaves()
+	print("read {one.name}\n")
+end 'reads'
+
+// unsupported-targets: wasm32-wasi

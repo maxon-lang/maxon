@@ -1,0 +1,63 @@
+// A state that a throwing factory throws reaches the code that spawned it, whose own service the state's self.stop() would stop: so no
+// service's code spawns one, in a message's coroutine, in its parallel loop or in a coroutine that its factory awaits.
+
+union Carry implements Error
+	state(one Inner)
+end 'Carry'
+
+service Inner
+	var name as String
+
+	static function make() returns Self throws Carry
+		throw Carry.state(Self{name: "thrown"})
+	end 'make'
+
+	export function leaves()
+		self.stop()
+	end 'leaves'
+end 'Inner'
+
+function takeOne() returns bool
+	try 'made'
+		let inner = spawn Inner.make()
+		inner.shutdown()
+	end 'made' otherwise (e) 'failed'
+		match e 'e'
+			state(one) then one.leaves()
+		end 'e'
+	end 'failed'
+	return true
+end 'takeOne'
+
+service Outer
+	var name as String
+
+	static function create() returns Self
+		return Self{name: "outer"}
+	end 'create'
+
+	static function waits() returns Self
+		_ = await async takeOne()
+		return Self{name: "waited"}
+	end 'waits'
+
+	export function inCoroutine()
+		_ = await async takeOne()
+	end 'inCoroutine'
+
+	export function inParallel()
+		parallel i in 0 upto 2 'each'
+			_ = takeOne()
+		end 'each'
+	end 'inParallel'
+end 'Outer'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3221 at 39:2
+// expect-error: E3221 at 44:2
+// expect-error: E3221 at 48:2
+
+// unsupported-targets: wasm32-wasi

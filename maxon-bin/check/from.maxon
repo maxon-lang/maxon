@@ -211,7 +211,7 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 		return ast.noType
 	end 'otherElement'
 	if checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs) == ast.noType then return ast.noType
-	recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: given, value: value, errs: errs)
+	if not recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: given, value: value, errs: errs) then return ast.noType
 	return made
 end 'checkFromArrayLiteral'
 
@@ -266,8 +266,8 @@ function failLiteralParameter(c Checker, p ast.Project, ms ast.ModuleState, head
 end 'failLiteralParameter'
 
 // recordInitCall records `Type from value` as the static call of the type's init that it is, with the literal as its
-// argument. An init of a generic type is an instance that the function being checked needs.
-function recordInitCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, init ast.FuncID, args ast.TypeIDList, specs ast.ParamSpecList, value ast.NodeID, mutates errs diag.ErrorList)
+// argument. An init of a generic type is an instance that the function being checked needs. It is recordCall's answer.
+function recordInitCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, init ast.FuncID, args ast.TypeIDList, specs ast.ParamSpecList, value ast.NodeID, mutates errs diag.ErrorList) returns bool
 	var info = ast.CallInfo.make(ast.CallKind.callStatic, fn: init, receiverTy: ast.noType)
 	var ordered = ast.NodeIDList.create(0)
 	ordered.push(value)
@@ -277,7 +277,7 @@ function recordInitCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	info.selfConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).selfConv
 	info.intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).intrinsic
 	info.result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).result
-	recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(info))
+	if not recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(info), errs: errs) then return false
 	recordCallFailure(c, p: p, ms: ms, call: e, errs: errs)
 	if args.count() > 0 'generic'
 		queueInstanceBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), method: init, args: args)
@@ -285,6 +285,7 @@ function recordInitCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'generic' else 'plain'
 		recordExpandedCall(c, p: p, ms: ms, call: e, fn: init)
 	end 'plain'
+	return true
 end 'recordInitCall'
 
 // checkFromString types a type written from a string literal, which is a call of its `init` with the literal. The `init`
@@ -327,6 +328,6 @@ function checkFromString(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'bare'
 	if literalBinding(c, p: p, ms: ms, head: head, made: made, declared: declared, errs: errs) == ast.noType then return ast.noType
 	let specs = ast.substituteSpecs(ms.types, reads: p.types, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params, params: generics, args: args)
-	recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: specs, value: value, errs: errs)
+	if not recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: specs, value: value, errs: errs) then return ast.noType
 	return made
 end 'checkFromString'

@@ -1,0 +1,96 @@
+// Two instances of a service over two instances of one interface are two types, and a message of the one gets no state of the other.
+
+interface Actor requires service
+	function act()
+end 'Actor'
+
+interface Source uses T
+	function next() returns T
+end 'Source'
+
+type Texts implements Source with String
+	var text as String
+
+	static function make() returns Self
+		return Self{text: "a text long enough for the heap"}
+	end 'make'
+
+	function next() returns String
+		return self.text.clone()
+	end 'next'
+end 'Texts'
+
+type Numbers implements Source with Count
+	var n as Count
+
+	static function make() returns Self
+		return Self{n: 4919}
+	end 'make'
+
+	function next() returns Count
+		return self.n
+	end 'next'
+end 'Numbers'
+
+typealias TextSource = Source with String
+
+typealias NumberSource = Source with Count
+
+typealias NumberSources = Array with NumberSource
+
+typealias TextSources = Array with TextSource
+
+typealias FrozenNumbers = frozen with NumberSources
+
+typealias NumberCell = Cell with FrozenNumbers
+
+service Cell uses T where T implements sendable
+	typealias Items = Array with T
+	var items as Items
+
+	static function create(consumes first T) returns Self
+		return Self{items: [first]}
+	end 'create'
+
+	static function several(consumes first T) returns Array with Self
+		return [Self{items: [first]}]
+	end 'several'
+
+	export function acts()
+		self.stop()
+	end 'acts'
+
+	export function works(actor Actor)
+		actor.act()
+	end 'works'
+end 'Cell'
+
+type Mixer implements Actor
+	var tag as Count
+
+	static function make() returns Self
+		return Self{tag: 1}
+	end 'make'
+
+	function act()
+		var numbers = NumberSources.create(0)
+		numbers.push(Numbers.make())
+		for one in NumberCell.several(freeze(numbers)) 'each'
+			one.acts()
+		end 'each'
+	end 'act'
+end 'Mixer'
+
+function main() returns ExitCode
+	var texts = TextSources.create(0)
+	texts.push(Texts.make())
+	let cell = spawn Cell.create(freeze(texts))
+	try cell.works(Mixer.make()) otherwise panic("a live service takes the send")
+	cell.wait()
+	print("the panic never came\n")
+	return 0
+end 'main'
+
+// expect-error: E3972 at 56:16
+
+// unsupported-targets: wasm32-wasi

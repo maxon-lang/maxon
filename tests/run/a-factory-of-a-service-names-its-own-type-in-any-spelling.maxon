@@ -1,0 +1,84 @@
+// A factory makes the state of the very type it returns, however the result and the literal are written: Self, the type's name, the
+// instance over its own parameters, an alias of it, and the result of a factory that throws.
+// expect-scheduler: used
+//> plain thrown
+//> self written aliased thrown
+
+typealias Number = int(0 to 1000)
+
+typealias NumberBox = Box with Number
+
+union Bad implements Error
+	bad
+end 'Bad'
+
+service Inner
+	var name as String
+
+	static function plain() returns Inner
+		return Self{name: "plain"}
+	end 'plain'
+
+	static function throwing(fails bool) returns Self throws Bad
+		if fails then throw Bad.bad
+		return Inner{name: "thrown"}
+	end 'throwing'
+
+	export function label() returns String
+		return self.name.clone()
+	end 'label'
+end 'Inner'
+
+service Box uses T
+	typealias Own = Box with T
+	var last as Option with T
+	var name as String
+
+	static function create(consumes name String) returns Self
+		return Box{last: Option.none, name: name}
+	end 'create'
+
+	static function written(consumes name String) returns Box with T
+		return Self{last: Option.none, name: name}
+	end 'written'
+
+	static function aliased(consumes name String) returns Own
+		return Own{last: Option.none, name: name}
+	end 'aliased'
+
+	static function throwing(consumes name String) returns Own throws Bad
+		return Self{last: Option.none, name: name}
+	end 'throwing'
+
+	export function label() returns String
+		return self.name.clone()
+	end 'label'
+end 'Box'
+
+function ended(consumes box Box.owner with Number) returns String
+	let label = try await box.label() otherwise "gone"
+	box.handle.shutdown()
+	box.wait()
+	return label
+end 'ended'
+
+function endedInner(consumes inner Inner.owner) returns String
+	let label = try await inner.label() otherwise "gone"
+	inner.handle.shutdown()
+	inner.wait()
+	return label
+end 'endedInner'
+
+function main() returns ExitCode
+	let plain = endedInner(spawn Inner.plain())
+	let thrown = endedInner(try spawn Inner.throwing(false) otherwise panic("thrown"))
+	print("{plain} {thrown}\n")
+	let first = ended(spawn NumberBox.create("self"))
+	let second = ended(spawn NumberBox.written("written"))
+	let third = ended(spawn NumberBox.aliased("aliased"))
+	let last = ended(try spawn NumberBox.throwing("thrown") otherwise panic("thrown"))
+	print("{first} {second} {third} {last}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

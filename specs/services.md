@@ -43,7 +43,9 @@ let c = spawn Calc.create()    // a `Calc.owner`; `c.handle` is a `Calc.handle`,
    can only ever be a direct call. A message reaches its own service as a handle through `self.handle`.
 
 `static function` is excluded from the roster structurally: it has no `self`. A static factory of a service is
-called by a `spawn` alone (**E3972**): what it makes is the state of the service its `spawn` starts.
+called by a `spawn` alone, and only its body writes a record literal of the service's type (**E3972**): the state
+it returns is the one the service its `spawn` starts runs on. A state is never copied, sent, frozen, boxed or held by
+another state.
 
 ### `spawn` is for services only
 
@@ -11769,7 +11771,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: error.a-reply-may-not-alias-service-state -->
-A message may not return `self`: the state is borrowed while the message runs, so the caller would alias the one record the service still names. The return is refused where it is written.
+A message may not reply with its service's type: the reply would be a state, which stays with its service, and `self` the one record the service still names. The message is refused at its name.
 ```maxon
 service Store
 	var n as Integer
@@ -11793,7 +11795,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3900: <fragment>:10:10: 'self' is borrowed, not owned, so it cannot be moved into the return value; use 'self.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3217: <fragment>:9:18: the message 'itself' replies with a 'Store', which cannot cross back to the sender: 'Store' is the state of a service, which stays with its service: send the fields it needs in a 'type', or its handle
 ```
 
 <!-- test: a-reply-swapped-out-of-a-field-is-sole -->
@@ -15163,7 +15165,113 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3972: <fragment>:19:14: 'Worker.prepare' is a factory of the service 'Worker', which only a spawn calls: write 'spawn Worker.prepare(...)' for its handle, or move what the call makes into a static function that returns another type
+error E3972: <fragment>:19:14: 'Worker.prepare' is a factory of the service 'Worker', which only a spawn calls: write 'spawn Worker.prepare(...)' for its owner, or move what the call makes into a static function that returns another type
+```
+
+<!-- test: error.a-factory-of-a-service-is-not-a-function-value -->
+A factory of a service is not a function value, since a call of it through one would make a state with no service. The refusal (E2078) names what gives the service instead: a closure that spawns it.
+```maxon
+typealias Tally = int(0 to u64.max)
+
+service Worker
+	var scale as Tally
+
+	static function create(scale Tally) returns Self
+		return Self{scale: scale}
+	end 'create'
+end 'Worker'
+
+function main() returns ExitCode
+	let make = Worker.create
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2078: <fragment>:13:20: 'Worker.create' is a factory of a service, which only a spawn calls, and is not a function value: wrap the spawn in a closure, such as 'function(...) gives spawn Worker.create(...)', which gives the service's owner
+```
+
+<!-- test: error.a-state-made-in-a-closure-of-its-factory-names-the-closure -->
+A closure in a factory may run once the factory has returned, so it makes no state (E3972): the factory's own body does.
+```maxon
+typealias Tally = int(0 to u64.max)
+typealias Tallies = Array with Tally
+
+service Worker
+	var scale as Tally
+
+	static function create(scales Tallies) returns Self
+		let sums = scales.clone().map(function(scale Tally) gives Self{scale: scale}.scale)
+		return Self{scale: sums.count()}
+	end 'create'
+end 'Worker'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3972: <fragment>:9:66: 'Worker{...}' makes a state of the service 'Worker' in a closure, which may run once the factory 'create' has returned: build it in the body of 'create' itself, or keep this value in a 'type'
+```
+
+<!-- test: error.the-state-of-a-service-is-not-frozen -->
+A frozen value is shared, and the state of a service is its service's alone (E3171): a `type` with the fields is frozen instead.
+```maxon
+typealias Tally = int(0 to u64.max)
+
+service Worker
+	var scale as Tally
+
+	static function create() returns Self
+		return Self{scale: 1}
+	end 'create'
+
+	export function shares() returns Tally
+		let shared = freeze(self)
+		return shared.scale
+	end 'shares'
+end 'Worker'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3171: <fragment>:12:23: 'Worker' cannot be frozen: 'Worker' is the state of a service, which stays with its service: send the fields it needs in a 'type', or its handle; a frozen value is read by every thread at once, so it may hold only what crosses between threads. Freeze a 'type' that holds those fields
+```
+
+<!-- test: error.the-state-of-a-service-is-not-put-in-an-interface-value -->
+An interface value may go to another thread, so no state is put in one, not where a call only borrows it either (E3217). A helper of any type that implements the interface takes the state at a type parameter.
+```maxon
+interface Named requires service
+	function label() returns String
+end 'Named'
+
+function describe(one Named) returns String
+	return "<{one.label()}>"
+end 'describe'
+
+service Worker implements Named
+	var name as String
+
+	static function create() returns Self
+		return Self{name: "worker"}
+	end 'create'
+
+	export function label() returns String
+		return self.name.clone()
+	end 'label'
+
+	export function shown() returns String
+		return describe(self)
+	end 'shown'
+end 'Worker'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3217: <fragment>:22:10: a value of 'Worker' cannot be put in a 'Named' value, which crosses between threads with what it holds: 'Worker' is the state of a service, which stays with its service: send the fields it needs in a 'type', or its handle; keep it at 'Worker', or lend it to a function that takes any 'Named' at a type parameter, 'uses T where T implements Named'
 ```
 
 <!-- test: error.reply-forwarded-from-a-sibling-that-returns-state-refused -->
@@ -16966,7 +17074,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3217: specs/services/services.a-conformer-no-walk-reaches-is-refused-when-sent-at-its-interface-type.maxon:21:2: a value of 'Port' cannot be put in a 'Shape' value, which crosses between threads with what it holds: its graph reaches the OS handle '__ManagedPin', which cannot cross to another green thread; keep it at 'Port'
+error E3217: specs/services/services.a-conformer-no-walk-reaches-is-refused-when-sent-at-its-interface-type.maxon:21:2: a value of 'Port' cannot be put in a 'Shape' value, which crosses between threads with what it holds: its graph reaches the OS handle '__ManagedPin', which cannot cross to another green thread; keep it at 'Port', or lend it to a function that takes any 'Shape' at a type parameter, 'uses T where T implements Shape'
 ```
 
 <!-- test: error.a-conformer-no-walk-reaches-sent-at-its-own-type-is-refused -->
@@ -17010,7 +17118,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3217: specs/services/error.a-conformer-no-walk-reaches-sent-at-its-own-type-is-refused.maxon:34:8: a value of 'Port' cannot be put in a 'Shape' value, which crosses between threads with what it holds: its graph reaches the OS handle '__ManagedPin', which cannot cross to another green thread; keep it at 'Port'
+error E3217: specs/services/error.a-conformer-no-walk-reaches-sent-at-its-own-type-is-refused.maxon:34:8: a value of 'Port' cannot be put in a 'Shape' value, which crosses between threads with what it holds: its graph reaches the OS handle '__ManagedPin', which cannot cross to another green thread; keep it at 'Port', or lend it to a function that takes any 'Shape' at a type parameter, 'uses T where T implements Shape'
 ```
 
 <!-- test: error.a-reply-may-not-alias-an-interface-value-the-state-holds -->
@@ -17098,7 +17206,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3972: <fragment>:21:10: 'Surveyor.prepare' is a factory of the service 'Surveyor', which only a spawn calls: write 'spawn Surveyor.prepare(...)' for its handle, or move what the call makes into a static function that returns another type
+error E3972: <fragment>:21:10: 'Surveyor.prepare' is a factory of the service 'Surveyor', which only a spawn calls: write 'spawn Surveyor.prepare(...)' for its owner, or move what the call makes into a static function that returns another type
 ```
 
 <!-- test: services.a-message-argument-built-by-a-delegating-factory-crosses-once -->

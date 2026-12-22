@@ -762,32 +762,24 @@ end 'entryYield'
 // empty mailbox, and gives its handle.
 function entryServiceNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = try newShared(vm, f: f, x: x, kind: kindService, what: "the new service")
-	vm.h.sharedAt(vm.h.oDataAt(svc)).typeDatum = typeDatumArg(vm, f: f, x: x, i: serviceTypeArgument)
+	vm.h.sharedAt(vm.h.oDataAt(svc)).nameDatum = nameDatumArg(vm, f: f, x: x, i: serviceNameArgument)
 	let handle = tableService(vm, svc: svc)
 	giveNum(vm, x: x, n: handle)
 end 'entryServiceNew'
 
-// serviceTypeArgument is where the entry of a new service is given the datum of its type: after the state.
-let serviceTypeArgument = 1 as Count
+// serviceNameArgument is where the entry of a new service is given the datum of its type's name: after the state.
+let serviceNameArgument = 1 as Count
 
-// pendingTypeArgument is where the entry of a new service of kinds with a policy is given it: after the state and the count of
+// pendingNameArgument is where the entry of a new service of kinds with a policy is given it: after the state and the count of
 // pending words.
-let pendingTypeArgument = 2 as Count
+let pendingNameArgument = 2 as Count
 
-// typeDatumArg is the datum of a service's type that an entry's argument i holds.
-function typeDatumArg(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns Count
+// nameDatumArg is the datum of the name of a service's type that an entry's argument i holds.
+function nameDatumArg(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns Count
 	let datum = argRef(vm, f: f, x: x, i: i)
-	if datum == 0 then panic("interp: an entry of a service is given no datum of its type")
+	if datum == 0 then panic("interp: an entry of a service is given no datum of its type's name")
 	return datum
-end 'typeDatumArg'
-
-// typeDatumText is the String that the datum of a service's type holds at an offset in memory: its name at 0, and its link name at
-// serviceTypeLinkOffset.
-function typeDatumText(vm Vm, datum Count, offset Count) returns String
-	let text = vm.h.refOf(vm.h.field(datum, i: offset / ir.wordBytes))
-	if text == 0 or vm.h.oKindAt(text) != kindString then panic("interp: the datum of a service's type holds no string")
-	return vm.h.textAt(vm.h.oDataAt(text)).clone()
-end 'typeDatumText'
+end 'nameDatumArg'
 
 // Handles, as the runtime's (runtime/servicetable.maxon): a handle is a number that holds nothing, the index of its service
 // in the interpreter's table (Vm.services) and the generation it was made with above, a handleGenerationUnit each. An entry
@@ -951,7 +943,7 @@ function entryServiceNewPending(mutates vm Vm, f ir.IrFunction, x ir.Instr) thro
 	for i in 0 upto words 'words'
 		vm.h.sharedAt(at).pending.push(0)
 	end 'words'
-	vm.h.sharedAt(at).typeDatum = typeDatumArg(vm, f: f, x: x, i: pendingTypeArgument)
+	vm.h.sharedAt(at).nameDatum = nameDatumArg(vm, f: f, x: x, i: pendingNameArgument)
 	let handle = tableService(vm, svc: svc)
 	giveNum(vm, x: x, n: handle)
 end 'entryServiceNewPending'
@@ -1437,32 +1429,18 @@ function stopServiceNow(mutates vm Vm, svc Count) returns bool throws Halt
 	return try closeService(vm, svc: svc)
 end 'stopServiceNow'
 
-// ownService is the service whose message the thread runs, or 0, for the entry of act, whose first argument is the datum of the type
-// of the state it is on: a service of another type is the program's panic, as the runtime's ownService makes it.
-function ownService(mutates vm Vm, f ir.IrFunction, x ir.Instr, act String) returns Count throws Halt
-	let svc = messageOf(vm, t: vm.cur)
-	if svc == 0 then return 0
-	let stateType = typeDatumArg(vm, f: f, x: x, i: 0)
-	let running = vm.h.sharedAt(vm.h.oDataAt(svc)).typeDatum
-	if running == stateType then return svc
-	let sameName = typeDatumText(vm, datum: stateType, offset: 0) == typeDatumText(vm, datum: running, offset: 0)
-	let at = ir.serviceTypeLinkOffset if sameName else 0 as Count
-	throw trap(vm, message: "{act}{ir.foreignStateStart}{typeDatumText(vm, datum: stateType, offset: at)}{ir.foreignStateMiddle}{typeDatumText(vm, datum: running, offset: at)}{ir.foreignStateEnd}")
-end 'ownService'
-
 // entryServiceStopSelf and entryServiceStopNowSelf stop the service whose message the thread runs, and nothing off a message,
 // and say whether they closed its mailbox.
 function entryServiceStopSelf(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let svc = try ownService(vm, f: f, x: x, act: ir.selfStopAct)
-	try stopRunningService(vm, x: x, svc: svc, atOnce: false)
+	try stopRunningService(vm, x: x, atOnce: false)
 end 'entryServiceStopSelf'
 
 function entryServiceStopNowSelf(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let svc = try ownService(vm, f: f, x: x, act: ir.selfStopNowAct)
-	try stopRunningService(vm, x: x, svc: svc, atOnce: true)
+	try stopRunningService(vm, x: x, atOnce: true)
 end 'entryServiceStopNowSelf'
 
-function stopRunningService(mutates vm Vm, x ir.Instr, svc Count, atOnce bool) throws Halt
+function stopRunningService(mutates vm Vm, x ir.Instr, atOnce bool) throws Halt
+	let svc = messageOf(vm, t: vm.cur)
 	var closed = false
 	if svc != 0 and atOnce 'now'
 		closed = try stopServiceNow(vm, svc: svc)
@@ -1474,7 +1452,7 @@ end 'stopRunningService'
 
 // entryServiceSelfHandle is `self.handle`: the handle of the service whose message the thread runs.
 function entryServiceSelfHandle(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let svc = try ownService(vm, f: f, x: x, act: ir.selfHandleAct)
+	let svc = messageOf(vm, t: vm.cur)
 	if svc == 0 then throw trap(vm, message: ir.selfHandleOffMessage)
 	giveNum(vm, x: x, n: handleOf(vm, svc: svc))
 end 'entryServiceSelfHandle'

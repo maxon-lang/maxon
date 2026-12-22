@@ -1,4 +1,5 @@
-// The refusal of a closure's capture names the way to a promise that the value owns, which the walk that finds the promise gives.
+// The refusal of a closure's capture names the way to a promise that the value owns, which the walk that finds the promise gives, or
+// the state of a service that the value holds.
 
 // Wrapper is a way for one type to be built of another.
 enum Wrapper
@@ -108,6 +109,57 @@ test 'a capture is refused where the value may own a promise, through every kind
 	end 'outer'
 	giveBack(p, ms: ms)
 end 'a capture is refused where the value may own a promise, through every kind of type, with the way to it'
+
+// holdsState is whether a value of a type wrapped so holds the state of a service, where what is in it does or does not: a handle
+// and an owner name the service, and a view, a cursor and a reply slot hold no value.
+function holdsState(by Wrapper, inner bool) returns bool
+	return match by 'by'
+		record or
+		union or
+		array or
+		groups or
+		frozen or
+		promise gives inner
+		view or
+		cursor or
+		reply or
+		service or
+		owner gives false
+	end 'by'
+end 'holdsState'
+
+// expectState holds what heldServiceState answers of the type t to holds, and the refusal of a capture of t to naming the state.
+function expectState(mutates ms ModuleState, p Project, t TypeID, state TypeID, holds bool)
+	let name = typeName(ms.types, reads: p.types, t: t)
+	let found = heldServiceState(ms.types, reads: p.types, t: t)
+	if found.isSome() != holds then panic("{name} holds the state of a service: {found.isSome()}")
+	if not holds then return
+	if found.unwrap() != state then panic("{name} holds another state")
+	let refusal = promiseCaptureRefusal(ms.types, reads: p.types, name: "held", t: t)
+	if not refusal.isSome() or not refusal.unwrap().contains("the state of the service 'State'") then panic("the refusal of {name} names no state")
+end 'expectState'
+
+test 'a state of a service is found in every kind of type that holds it, and a capture of it is refused'
+	var p = moduleProject("promiseway")
+	var ms = lendProject(p)
+	let state = declared(ms, kind: TypeKind.record, name: "State")
+	ms.types.openEntry(state).isService = true
+	expectState(ms, p: p, t: state, state: state, holds: true)
+	expectState(ms, p: p, t: p.builtins.countTy, state: state, holds: false)
+	var at = 0 as Count
+	for outer in Wrapper.allCases 'outer'
+		for inner in Wrapper.allCases 'inner'
+			at = table.successor(at)
+			let once = wrapped(ms, p: p, by: inner, inner: state, at: at)
+			let holds = holdsState(inner, inner: true)
+			expectState(ms, p: p, t: once, state: state, holds: holds)
+			at = table.successor(at)
+			let twice = wrapped(ms, p: p, by: outer, inner: once, at: at)
+			expectState(ms, p: p, t: twice, state: state, holds: holdsState(outer, inner: holds))
+		end 'inner'
+	end 'outer'
+	giveBack(p, ms: ms)
+end 'a state of a service is found in every kind of type that holds it, and a capture of it is refused'
 
 test 'a capture of a type wrapped at random is refused as its wrappers say'
 	var draws = TypeDraws.new()

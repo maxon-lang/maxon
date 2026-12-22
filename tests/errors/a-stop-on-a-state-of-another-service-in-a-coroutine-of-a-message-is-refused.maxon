@@ -1,0 +1,57 @@
+// A coroutine of a message works for the message's service, so a stop on a state of another type there would stop that service:
+// no static function but a factory makes such a state.
+
+typealias Inners = Array with Inner
+
+typealias Number = int(0 to 1000000)
+
+service Inner
+	var name as String
+
+	static function create() returns Self
+		return Self{name: "a name that is long enough to be on the heap"}
+	end 'create'
+
+	static function several() returns Inners
+		var all = Inners.create(0)
+		all.push(Self{name: "a name that is long enough to be on the heap"})
+		return all
+	end 'several'
+
+	export function acts()
+		self.stop()
+	end 'acts'
+end 'Inner'
+
+service Outer
+	var first as Number
+	var second as Number
+
+	static function create() returns Self
+		return Self{first: 4919, second: 77}
+	end 'create'
+
+	export function works()
+		_ = await async actsOnInner()
+		self.stop()
+	end 'works'
+end 'Outer'
+
+function actsOnInner() returns bool
+	for one in Inner.several() 'each'
+		one.acts()
+	end 'each'
+	return true
+end 'actsOnInner'
+
+function main() returns ExitCode
+	let outer = spawn Outer.create()
+	try outer.works() otherwise panic("a live service takes the send")
+	outer.wait()
+	print("the panic never came\n")
+	return 0
+end 'main'
+
+// expect-error: E3972 at 17:17
+
+// unsupported-targets: wasm32-wasi

@@ -148,21 +148,21 @@ function checkMapLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		failAt(c, p: p, ms: ms, node: e, code: diag.errExpressionError, msg: "a map literal makes the standard library's '{ast.libraryMapName}' through its static '{LanguageMember.literalInit.written()}', which it does not declare", errs: errs)
 		return ast.noType
 	end 'noInit'
-	recordMapLitCall(c, p: p, ms: ms, e: e, init: init, args: args, off: off)
-	return t
+	return t if recordMapLitCall(c, p: p, ms: ms, e: e, init: init, args: args, off: off, errs: errs) else ast.noType
 end 'checkMapLit'
 
 // recordMapLitCall records at e the call of the static init of the library's map, which builds a map literal, with the type
-// arguments args; a bound the arguments miss is refused at off.
-function recordMapLitCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, init ast.FuncID, args ast.TypeIDList, off diag.U32)
+// arguments args; a bound the arguments miss is refused at off. It is recordCall's answer.
+function recordMapLitCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, init ast.FuncID, args ast.TypeIDList, off diag.U32, mutates errs diag.ErrorList) returns bool
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
 	var info = ast.CallInfo.make(ast.CallKind.callStatic, fn: init, receiverTy: ast.noType)
 	bindCallArguments(p, ms: ms, info: info, args: args.clone())
 	info.paramSpecs = ast.substituteSpecs(ms.types, reads: p.types, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params, params: generics, args: args)
 	info.result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).result
-	recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(info))
+	if not recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(info), errs: errs) then return false
 	queueInstanceBounds(c, p: p, ms: ms, off: off, method: init, args: args)
 	recordUse(c, call: e)
+	return true
 end 'recordMapLitCall'
 
 // rangeBounds is the number of bounds a range value gives its type's create, the first and the last or the end.
@@ -195,7 +195,7 @@ function checkRangeExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	info.paramSpecs = specs.clone()
 	info.ordered = bounds.clone()
 	info.result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: create).result
-	recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(info))
+	if not recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(info), errs: errs) then return ast.noType
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: create).retTy
 end 'checkRangeExpr'
 

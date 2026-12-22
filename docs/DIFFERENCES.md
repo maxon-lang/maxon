@@ -232,10 +232,14 @@
   handle's; here `wait`, `shutdown` and `stopNow` are the ends of the owner, which nothing else ends, so a method of one of
   those names is `E3973` at its declaration and is renamed. So is a message named as another built-in method of every handle,
   `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`; a method that is no message may have those names.
-- **A service's factory is called by a spawn alone.** A static function of a `service` that returns it is its factory, and
-  any call of it but the spawn's is `E3972`, where maxon calls it as a function too (a factory delegating to another
-  among them): it makes the state of the service its spawn starts, so a factory that throws nothing names that service's
-  handle as `self.handle`.
+- **A service's state is the service's alone.** maxon spawns any `type`, and its state is an ordinary value, which code
+  makes, copies and passes with no service. Here a static function of a `service` that returns it is its factory, a spawn
+  alone calls one, and only its body writes a record literal of the type (`E3972`): what it returns is the state of the service
+  its spawn starts, so a factory that throws nothing names that service's handle as `self.handle`. The state is never copied,
+  never crosses to another green thread, is owned by no closure and held by no other state (see "A service's state" in
+  SUBSET.md), as an actor's fields in Pony are never a value of their own, since `self.handle`, `self.stop()` and
+  `self.stopNow()`, which maxon does not have, act on the service whose code runs. What a program uses without a service, or
+  two services share, is a `type`.
 - **A type is written from a string literal with no interpolation.** `Type from "text"` takes a literal whose text the
   source states, which the type's `init` takes as valid with no check (`HttpFieldName from "X-Made-By"`); one with an
   interpolated part (`FilePath from "log-{n}.txt"`) is `E3971` at the literal, where maxon builds the text at run time and

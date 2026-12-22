@@ -1,0 +1,83 @@
+// self.handle is the service's own in every place that its state may be read: its factory, a message, a coroutine lent the state, a
+// parallel loop, a method that changes it, and its finish, whose sends the ended service takes no more. Each reply is awaited
+// before the count is asked for, so the hellos that the message queued are counted by then.
+// expect-scheduler: used
+//> coroutine true 2
+//> parallel true 5
+//> mutates 9 7
+//> finish 7
+//> ended
+
+typealias Count = int(0 to 1000)
+
+service Calc implements Ends
+	var hellos as Count
+	var tag as Count
+
+	static function create() returns Self
+		var s = Self{hellos: 0, tag: 2}
+		s.ping()
+		s.tag = 3
+		return s
+	end 'create'
+
+	export function ping()
+		try self.handle.hello() otherwise ignore
+	end 'ping'
+
+	export function hello(mutates self)
+		self.hellos = try self.hellos + 1 otherwise self.hellos
+	end 'hello'
+
+	export function heard() returns Count
+		return self.hellos
+	end 'heard'
+
+	export function viaCoroutine() returns bool
+		return await async pingOf(self)
+	end 'viaCoroutine'
+
+	export function viaParallel() returns bool
+		parallel i in 0 upto 3 'parts'
+			self.ping()
+		end 'parts'
+		return true
+	end 'viaParallel'
+
+	export function viaMutates(mutates self) returns Count
+		self.bumpTag()
+		self.ping()
+		return self.tag
+	end 'viaMutates'
+
+	function bumpTag(mutates self)
+		self.tag = 9
+		self.ping()
+	end 'bumpTag'
+
+	function finish(consumes self)
+		self.ping()
+		print("finish {self.hellos}\n")
+	end 'finish'
+end 'Calc'
+
+function pingOf(c Calc) returns bool
+	c.ping()
+	return true
+end 'pingOf'
+
+function main() returns ExitCode
+	let calc = spawn Calc.create()
+	let first = try await calc.viaCoroutine() otherwise panic("the service runs")
+	print("coroutine {first} {try await calc.heard() otherwise 0}\n")
+	let second = try await calc.viaParallel() otherwise panic("the service runs")
+	print("parallel {second} {try await calc.heard() otherwise 0}\n")
+	let tag = try await calc.viaMutates() otherwise panic("the service runs")
+	print("mutates {tag} {try await calc.heard() otherwise 0}\n")
+	calc.handle.shutdown()
+	calc.wait()
+	print("ended\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

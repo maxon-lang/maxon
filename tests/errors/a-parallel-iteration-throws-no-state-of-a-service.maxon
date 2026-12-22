@@ -1,0 +1,31 @@
+// An error leaves a parallel loop for another green thread than the iteration that throws it, and a state of a service stays on its own.
+
+union Carry implements Error
+	state(one Inner)
+end 'Carry'
+
+service Inner
+	var name as String
+
+	static function make() returns Self throws Carry
+		parallel i in 0 upto 2 'parts'
+			if i == 1 then throw Carry.state(Self{name: "thrown {i}"})
+		end 'parts'
+		return Self{name: "made"}
+	end 'make'
+
+	export function leaves()
+		self.stop()
+	end 'leaves'
+end 'Inner'
+
+function main() returns ExitCode
+	let inner = try spawn Inner.make() otherwise panic("failed")
+	inner.handle.shutdown()
+	inner.wait()
+	return 0
+end 'main'
+
+// expect-error: E3963 at 12:19
+
+// unsupported-targets: wasm32-wasi

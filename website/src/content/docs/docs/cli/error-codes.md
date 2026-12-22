@@ -499,7 +499,7 @@ The compiler reports it as:
 
 ### E2078 — `methodAsFunctionValue`
 
-A method or a requirement is named where a function value is needed.
+A method or a requirement is named where a function value is needed: write a closure that calls it, or, for the factory of a service, one that spawns it.
 
 The compiler reports it as:
 
@@ -1076,11 +1076,11 @@ A call through a service handle names no export or public instance method of the
 
 ### E3140 — `semanticServiceReplyNotCarriable`
 
-A message replies with what cannot cross back to the sender.
+A message replies with or throws what cannot cross back to the sender; the error of a message of a generic service is judged at each spawn, at the instance it starts.
 
 ### E3141 — `semanticPromiseCannotBeBorrowed`
 
-A promise is lent where it would have to be taken: an async call or an await that only borrows it. Or a closure would own a promise, or a value that holds one, which only the green thread that started the coroutine may end: copy the fields the closure reads into locals before it, or pass the value to its call as an argument.
+A promise is lent where it would have to be taken: an async call or an await that only borrows it. Or a closure would own a promise, which only the green thread that started the coroutine may end, or the state of a service, which stays with its service, or a value that holds one: copy the fields the closure reads into locals before it, or pass the value to its call as an argument.
 
 ### E3142 — `semanticPromiseAlreadyConsumed`
 
@@ -1520,7 +1520,7 @@ A parallel loop's body changes or moves what it did not declare, or names the ar
 
 ### E3963 — `parallelCapture`
 
-A value crosses between the code around a parallel loop and an iteration, which runs on another thread, and its type may not: a variable the body reads, an element of the array the loop walks, or the error of a failure that leaves the body and that a handler naming it or the function's caller takes, that is or may hold a promise or an OS handle (a pin, a trace, an open file), or, for an error, the owner of a service. In generic code each instance is checked. Read what crosses into a value before the loop, or handle the failure in the body. An error that a 'try' block whose handler names none drops, or a test, may hold a promise.
+A value crosses between the code around a parallel loop and an iteration, which runs on another thread, and its type may not: a variable the body reads, an element of the array the loop walks, or the error of a failure that leaves the body and that a handler naming it or the function's caller takes, that is or may hold a promise or an OS handle (a pin, a trace, an open file), or, for an error, the owner or the state of a service. In generic code each instance is checked. Read what crosses into a value before the loop, or handle the failure in the body. An error that a 'try' block whose handler names none drops, or a test, may hold a promise.
 
 ### E3964 — `ambiguousQualifier`
 
@@ -1556,7 +1556,7 @@ A string literal that a type is written from (`Type from` a literal) interpolate
 
 ### E3972 — `serviceFactoryCalled`
 
-A static factory of a service, a static function of a `service` that returns it, is called other than as the target of a spawn: a factory makes the state of the service the spawn starts, whose handle it may name as self.handle.
+A state of a service, a value of a `service` type, is made by the service's factory alone, a static function of the `service` that returns it, which a spawn alone calls, and held by its service alone: a record literal of the type outside the body of a factory that returns that very type, type arguments included (a `static let` of it among them), a call of a factory through any door but a spawn, and a state that holds a state are refused. Build the value in the factory, or keep what the code needs in a `type`.
 
 ### E3973 — `serviceReservedName`
 

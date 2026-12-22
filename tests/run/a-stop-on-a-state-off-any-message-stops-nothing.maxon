@@ -1,36 +1,38 @@
-// main calls a message on a state that no spawn made: no service's code runs, so its self.stop() finds none to stop, and the service
-// of the type that main started goes on.
+// A throwing factory's state, off any service's code: the factory runs in the task that spawns it, before its service exists, so the
+// self.stop() of a message it calls on the state finds no service to stop, and the service that the spawn starts runs.
+// expect-scheduler: used
 //> the state outlives its stop
+//> hello from inner
 //> stopped false
 
-typealias Inners = Array with Inner
-
-typealias Number = int(0 to 1000000)
+enum Refused implements Error
+	refused
+end 'Refused'
 
 service Inner
 	var name as String
 
-	static function create() returns Self
-		return Self{name: "a name that is long enough to be on the heap"}
+	static function create(fails bool) returns Self throws Refused
+		if fails then throw Refused.refused
+		var made = Self{name: "outer"}
+		made.acts()
+		print("the state outlives its stop\n")
+		made.name = "inner"
+		return made
 	end 'create'
-
-	static function several() returns Inners
-		var all = Inners.create(0)
-		all.push(Self{name: "a name that is long enough to be on the heap"})
-		return all
-	end 'several'
 
 	export function acts()
 		self.stop()
 	end 'acts'
+
+	export function hello() returns String
+		return "hello from {self.name}"
+	end 'hello'
 end 'Inner'
 
 function main() returns ExitCode
-	let inner = spawn Inner.create()
-	for one in Inner.several() 'each'
-		one.acts()
-		print("the state outlives its stop\n")
-	end 'each'
+	let inner = try spawn Inner.create(false) otherwise panic("refused")
+	print("{try await inner.hello() otherwise "gone"}\n")
 	print("stopped {inner.isStopRequested()}\n")
 	inner.handle.shutdown()
 	inner.wait()

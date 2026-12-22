@@ -233,11 +233,41 @@ export function holdsNesting(mutates tt TypeSlot, reads TypeTable, t TypeID) ret
 	return holdsKind(tt, reads: reads, t: t, held: Held.nesting)
 end 'holdsNesting'
 
-// Held is what holdsKindWithin looks for: a Reply, the owner of a service, a view, a promise, what releasesOnDrop does, what
-// copiesThroughTable does, what dropSettles does or what holdsNesting does.
+// heldServiceState is the state of a service that a value of the type t is or holds, by the parts holdsReply looks through, or
+// none where it holds none.
+function heldServiceState(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with TypeID
+	let way = wayToHeld(tt, reads: reads, t: t, held: Held.state)
+	if not way.isSome() then return Option.none
+	let parts = way.unwrap()
+	return Option.some(t if parts.isEmpty() else parts.get(0))
+end 'heldServiceState'
+
+// wayToHeld is the types of the parts that lead from a value of the type t, which has parts, to what held looks for, the last part
+// first and none where t is what it looks for, or no way where the value holds none.
+function wayToHeld(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held) returns Option with TypeIDList
+	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() then return Option.none
+	var visiting = TypesWalked.new()
+	var way = TypeIDList.create(0)
+	if not holdsKindWithin(tt, reads: reads, t: t, held: held, visiting: visiting, way: way) then return Option.none
+	return Option.some(way)
+end 'wayToHeld'
+
+// heldStateRefusal is the refusal of the field index of the state of a service, at state's type arguments, or none: a service
+// runs on the one state that its factory returned, so no state holds one, its own service's among them.
+export function heldStateRefusal(mutates tt TypeSlot, reads TypeTable, state TypeID, index Count) returns Option with CrossingRefusal
+	let fieldTy = fieldType(tt, reads: reads, owner: state, index: index)
+	let held = heldServiceState(tt, reads: reads, t: fieldTy)
+	if not held.isSome() then return Option.none
+	let field = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: state)).fieldAt(index).name.clone()
+	return Option.some(CrossingRefusal.make(diag.errServiceFactoryCalled, message: "the state of '{typeName(tt, reads: reads, t: state)}' holds a state of the service '{typeName(tt, reads: reads, t: held.unwrap())}' in '{field}': a service runs on the one state that its factory returned, which holds no other; keep what the field needs in a 'type', or the service's handle"))
+end 'heldStateRefusal'
+
+// Held is what holdsKindWithin looks for: a Reply, the owner of a service, the state of one, a view, a promise, what
+// releasesOnDrop does, what copiesThroughTable does, what dropSettles does or what holdsNesting does.
 enum Held
 	reply
 	owner
+	state
 	view
 	promise
 	release
@@ -251,6 +281,7 @@ function isHeld(tt TypeSlot, reads TypeTable, t TypeID, kind TypeKind, held Held
 	return match held 'held'
 		reply gives kind == TypeKind.builtinReply
 		owner gives kind == TypeKind.builtinOwner
+		state gives kind == TypeKind.record and isServiceType(tt, reads: reads, t: t)
 		view gives kind == TypeKind.builtinView
 		promise or
 		settles gives kind == TypeKind.builtinPromise
@@ -477,9 +508,11 @@ end 'parallelRefusal'
 
 // unthrowable is why the error of an iteration, of the type t, cannot leave it, or none when it can: what crosses (unsendable), and
 // borrows too, since how long one lasts is E3927's to judge, and the loop ends before what is around it does. The owner of a
-// service stays with the scope that holds it.
+// service stays with the scope that holds it, and the state of one, which a factory may make in the iteration, with its service.
 function unthrowable(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
 	if holdsOwner(tt, reads: reads, t: t) then return Option.some("'{typeName(tt, reads: reads, t: t)}' is or holds the owner of a service, which stays with the scope that holds it and gives a '.handle' to send instead")
+	let held = heldServiceState(tt, reads: reads, t: t)
+	if held.isSome() then return Option.some("'{typeName(tt, reads: reads, t: held.unwrap())}' {serviceStateReach}, which stays with its service: throw the fields it needs in a 'type'")
 	return unsharable(tt, reads: reads, t: t)
 end 'unthrowable'
 
@@ -626,10 +659,13 @@ function unsendableWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, functi
 	end 'k'
 end 'unsendableWithin'
 
-// recordUnsendable is why a record cannot cross: it is an OS handle that the library declares (libraryOsHandle, as maxon's walk
-// refuses what reaches one of its compiler-owned handles, a socket alone excepted), or else one of its fields cannot. This is
-// the one place the refusal of a handle is decided, for every send, share and box that asks what crosses.
+// recordUnsendable is why a record cannot cross: it is the state of a service, which only the service's own messages read, or
+// an OS handle that the library declares (libraryOsHandle, as maxon's walk refuses what reaches one of its compiler-owned
+// handles, a socket alone excepted), or else one of its fields cannot. This is the one place the refusal of a state and of a
+// handle is decided, for every send, share and box that asks what crosses. The iterations of a parallel loop of a message,
+// which only borrow (borrows), read its state as the message does.
 function recordUnsendable(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypesWalked) returns Option with String
+	if not borrows and isServiceType(tt, reads: reads, t: t) then return Option.some("'{typeName(tt, reads: reads, t: t)}' {serviceStateReach}, {serviceStateAdvice}")
 	let origin = originOf(tt, reads: reads, t: t)
 	if typeEntry(tt, reads: reads, t: origin).hasDecl and libraryOsHandle(typeEntry(tt, reads: reads, t: origin).name.clone()) 'handle'
 		return Option.some("{osHandleReach} '{typeName(tt, reads: reads, t: t)}', which cannot cross to another green thread")
@@ -639,14 +675,26 @@ end 'recordUnsendable'
 
 let osHandleReach = "its graph reaches the OS handle"
 
+let serviceStateReach = "is the state of a service"
+
+let serviceStateAdvice = "which stays with its service: send the fields it needs in a 'type', or its handle"
+
+// reachesServiceState is whether why, a refusal of unsendable, is of the state of a service, which already says what to send
+// instead: no other form of the state crosses, a frozen one among them.
+function reachesServiceState(why String) returns bool
+	return why.contains(serviceStateReach)
+end 'reachesServiceState'
+
 // promiseCaptureRefusal is the refusal of a capture that moves name, a value of the type t, into a closure where the value may own
-// a promise, and none where it owns none (dropSettles): a closure's type says nothing of what it owns, so nothing would stop
-// the promise at another green thread. A view or a cursor of such values owns none, and its borrow is refused as any is.
+// a promise or the state of a service, and none where it owns neither (dropSettles, heldServiceState): a closure's type says
+// nothing of what it owns, so nothing would stop either at another green thread. A view or a cursor of such values owns none, and
+// its borrow is refused as any is.
 export function promiseCaptureRefusal(mutates tt TypeSlot, reads TypeTable, name String, t TypeID) returns Option with String
-	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() then return Option.none
-	var visiting = TypesWalked.new()
-	var way = TypeIDList.create(0)
-	if not holdsKindWithin(tt, reads: reads, t: t, held: Held.settles, visiting: visiting, way: way) then return Option.none
+	let state = heldServiceState(tt, reads: reads, t: t)
+	if state.isSome() then return Option.some("the closure captures '{name}', which is or holds the state of the service '{typeName(tt, reads: reads, t: state.unwrap())}', which stays with its service: capture the fields the closure reads, or the service's handle")
+	let found = wayToHeld(tt, reads: reads, t: t, held: Held.settles)
+	if not found.isSome() then return Option.none
+	var way = found.unwrap()
 	if way.isEmpty() 'promise'
 		return Option.some("the closure captures the promise '{name}', and its body may run any number of times, so no run of it may give the promise away: await it in the function that started it, or hand the closure what it needs as a parameter")
 	end 'promise'
@@ -673,10 +721,10 @@ function heldPlace(mutates tt TypeSlot, reads TypeTable, holder TypeID, part Typ
 end 'heldPlace'
 
 // boxRefusalCode is the code of the refusal to put a value in an interface value for why, a refusal of unsendable: an OS handle
-// is E3217, the code of maxon's refusal at the send, which the box answers where the value would cross, and any other cause
-// stays E3919.
+// and the state of a service are E3217, the code of the refusal at the send, which the box answers where the value would cross,
+// and any other cause stays E3919.
 export function boxRefusalCode(why String) returns String
-	return diag.errNotSendable if why.startsWith(osHandleReach) else diag.errNotDroppable
+	return diag.errNotSendable if why.startsWith(osHandleReach) or reachesServiceState(why) else diag.errNotDroppable
 end 'boxRefusalCode'
 
 // partsUnsendable is why a record or a union cannot cross: the first of its fields or payloads that cannot, or none.
@@ -714,14 +762,18 @@ end 'argsUnsendable'
 // sharedCrossingText is the refusal of a value given to freeze whose type name cannot cross between threads, why being the
 // reason: a frozen value is read by every thread that holds it.
 export function sharedCrossingText(name String, why String) returns String
-	return "'{name}' cannot be frozen: {why}; a frozen value is read by every thread at once, so it may hold only what crosses between threads. Hold that part in a service, or freeze a value without it"
+	let refused = "'{name}' cannot be frozen: {why}; a frozen value is read by every thread at once, so it may hold only what crosses between threads."
+	if reachesServiceState(why) then return "{refused} Freeze a 'type' that holds those fields"
+	return "{refused} Hold that part in a service, or freeze a value without it"
 end 'sharedCrossingText'
 
 // boxCrossingText is the refusal of a value put in an interface value that cannot cross between threads, why being the
 // reason: the interface value is sent, frozen and read from several threads whole, so what its box holds is judged where it
 // goes in.
 export function boxCrossingText(name String, iface String, why String) returns String
-	return "a value of '{name}' cannot be put in a '{iface}' value, which crosses between threads with what it holds: {why}; keep it at '{name}'"
+	let refused = "a value of '{name}' cannot be put in a '{iface}' value, which crosses between threads with what it holds: {why}; keep it at '{name}'"
+	if boxRefusalCode(why) != diag.errNotSendable then return refused
+	return "{refused}, or lend it to a function that takes any '{iface}' at a type parameter, 'uses T where T implements {iface}'"
 end 'boxCrossingText'
 
 // frozenBoxWritesText is the refusal of a frozen value of the type name put in a value of iface that owns it, where the
@@ -805,7 +857,8 @@ export function isServiceType(tt TypeSlot, reads TypeTable, t TypeID) returns bo
 end 'isServiceType'
 
 // isServiceFactory is whether the function f is a factory of a service: a static function of a type declared `service` that
-// returns the type, at any type arguments, which a spawn alone calls (E3972).
+// returns the type, which a spawn alone calls (E3972). One of a generic service may return another instance than the one it is
+// called through: it makes no state of either (check.refusesStateLiteral).
 export function isServiceFactory(tt TypeSlot, reads TypeTable, f FuncEntry) returns bool
 	if not f.isStatic or f.retTy == noType or not isServiceType(tt, reads: reads, t: f.ownerTy) then return false
 	return typeEntry(tt, reads: reads, t: f.retTy).effectiveOrigin() == typeEntry(tt, reads: reads, t: f.ownerTy).effectiveOrigin()
@@ -872,19 +925,26 @@ export function heldPromiseRefusal(p Project, mutates ms ModuleState, state Type
 	return Option.some(CrossingRefusal.make(diag.errServiceStatePromise, message: "the state of the service '{name}' holds a promise, and each message may run on another green thread while a coroutine belongs to the strand that started it: await the coroutine in the message that starts it, and keep its result"))
 end 'heldPromiseRefusal'
 
-// instanceStateRefusal is why state, an instance of a generic service, may not be held by its service, or none: it holds a
-// promise (E3216), or cannot be dropped and its type does not implement Ends (E3956). Its declaration left both to the
-// instance. The check judges them at a spawn, in the code of the function boundedFn, and finding the instances at a spawn in
-// generic code, where the instance's arguments fix the state (ir.requireSpawnCrossing).
+// instanceStateRefusal is why state, an instance of a generic service, may not be held by its service, or none: it holds the
+// state of a service in a field that its declaration, which refuses its own, does not (E3972), or holds a promise (E3216), or
+// cannot be dropped and its type does not implement Ends (E3956). Its declaration left them to the instance. The check judges
+// them at a spawn, in the code of the function boundedFn, and finding the instances at a spawn in generic code, where the
+// instance's arguments fix the state (ir.requireSpawnCrossing).
 export function instanceStateRefusal(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn FuncID, state TypeID) returns Option with CrossingRefusal
 	if typeEntry(ms.types, reads: p.types, t: state).typeArgs.count() == 0 then return Option.none
+	let orig = originOf(ms.types, reads: p.types, t: state)
+	for i in 0 upto typeEntry(ms.types, reads: p.types, t: orig).fields.count() 'fields'
+		if heldStateRefusal(ms.types, reads: p.types, state: orig, index: i).isSome() then continue 'fields'
+		let holding = heldStateRefusal(ms.types, reads: p.types, state: state, index: i)
+		if holding.isSome() then return holding
+	end 'fields'
 	let held = heldPromiseRefusal(p, ms: ms, state: state)
 	if held.isSome() then return held
 	if ends(p, tt: ms.types, reads: p.types, nt: state) then return Option.none
 	let lacking = lacksCap(p, ms: ms, search: search, boundedFn: boundedFn, need: CapNeed.droppable, t: state)
 	if not lacking.missing then return Option.none
 	let why = lackWhyText(p, ms: ms, info: lacking, capName: "Droppable")
-	let name = unbrandedName(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: state))
+	let name = unbrandedName(ms.types, reads: p.types, t: orig)
 	let stateName = unbrandedName(ms.types, reads: p.types, t: state)
 	return Option.some(CrossingRefusal.make(diag.errServiceStateNotEnded, message: "the state of the service '{stateName}' cannot be dropped ({why}), so the service cannot end it when it stops: declare '{typeDeclKeyword(true)} {name} implements Ends' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there"))
 end 'instanceStateRefusal'
@@ -901,13 +961,17 @@ function instanceResultCrossing(mutates tt TypeSlot, reads TypeTable, t TypeID, 
 end 'instanceResultCrossing'
 
 // resultCrossingText is the refusal of what a service gives back, which what names and verb says how it gives it, a value of
-// typeName that cannot cross to the sender, for why; advice ends it.
+// typeName that cannot cross to the sender, for why; advice ends it, but where why is of the state of a service, which says
+// what to give instead.
 export function resultCrossingText(what String, verb String, typeName String, why String, advice String) returns String
-	return "{what} {verb} a '{typeName}', which cannot cross back to the sender: {why}{advice}"
+	let refused = "{what} {verb} a '{typeName}', which cannot cross back to the sender: {why}"
+	return refused if reachesServiceState(why) else "{refused}{advice}"
 end 'resultCrossingText'
 
 // paramCrossingText is the refusal of the parameter param of what, a factory or a message, which takes a value of typeName
 // that cannot cross into a service, for why.
 export function paramCrossingText(param String, what String, typeName String, why String) returns String
-	return "the parameter '{param}' of {what} takes a '{typeName}', which cannot cross into a service: {why}; send a value the service owns from then on, or share a 'frozen with T'"
+	let refused = "the parameter '{param}' of {what} takes a '{typeName}', which cannot cross into a service: {why}"
+	if reachesServiceState(why) then return refused
+	return "{refused}; send a value the service owns from then on, or share a 'frozen with T'"
 end 'paramCrossingText'

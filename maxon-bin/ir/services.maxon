@@ -44,13 +44,13 @@ function newService(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let applied = applyType(l, p: p, ms: ms, t: stateTy)
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: applied).effectiveOrigin()
 	let words = ast.serviceWords(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: decl)
-	let ofType = serviceTypeReg(l, p: p, ms: ms, stateTy: applied)
+	let name = datumReg(l, d: serviceNameDatum(ast.typeName(ms.types, reads: p.types, t: applied)))
 	var handle = noReg
 	if words == 0 'none'
-		handle = entry(l, p: p, site: site, symbol: Rt.rtServiceNew, kind: IrKind.kindScalar, args: argsOf2(state, b: ofType))
+		handle = entry(l, p: p, site: site, symbol: Rt.rtServiceNew, kind: IrKind.kindScalar, args: argsOf2(state, b: name))
 	end 'none' else 'pending'
 		let count = konst(l, value: try words as Word otherwise panic("ir: more pending words than a word"))
-		handle = entry(l, p: p, site: site, symbol: Rt.rtServiceNewPending, kind: IrKind.kindScalar, args: argsOf3(state, b: count, c: ofType))
+		handle = entry(l, p: p, site: site, symbol: Rt.rtServiceNewPending, kind: IrKind.kindScalar, args: argsOf3(state, b: count, c: name))
 	end 'pending'
 	let finish = stateFinish(p, ms: ms, stateTy: applied)
 	if finish != ast.noFunc 'ends'
@@ -58,13 +58,6 @@ function newService(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	end 'ends'
 	return handle
 end 'newService'
-
-// serviceTypeReg is the datum of the service type stateTy (serviceTypeDatum), which a new service is made with and code that
-// acts on the running service, through a state of that type, names its own type by.
-function serviceTypeReg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID) returns Reg
-	let applied = applyType(l, p: p, ms: ms, t: stateTy)
-	return datumReg(l, d: serviceTypeDatum(p, tt: ms.types, reads: p.types, state: applied))
-end 'serviceTypeReg'
 
 // lowerSend sends a message: the handle is read, the arguments move into the behaviour, and the send fails, dropping them,
 // where the reserve refuses its place (sendFailure). It gives the reply's promise where the sender keeps it.
@@ -908,11 +901,9 @@ function stopSelf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 end 'stopSelf'
 
 // stopOwn is a stop of the service whose code runs, by the entry symbol, and endStateIf for it, of the handle type handleTy,
-// by the behaviour of the function body. The entry checks that the service is of that type, so it comes before endStateIf, whose
-// behaviour ends the state as one of handleTy.
+// by the behaviour of the function body.
 function stopOwn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, body ast.FuncID, handleTy ast.TypeID, symbol Rt)
-	let ofType = serviceTypeReg(l, p: p, ms: ms, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy))
-	let closed = entry(l, p: p, site: site, symbol: symbol, kind: IrKind.kindScalar, args: argsOf1(ofType))
+	let closed = entry(l, p: p, site: site, symbol: symbol, kind: IrKind.kindScalar, args: RegList.create(0))
 	let handle = entry(l, p: p, site: site, symbol: Rt.rtServiceCurrent, kind: IrKind.kindScalar, args: RegList.create(0))
 	endStateIf(l, p: p, ms: ms, site: site, body: body, closed: closed, handle: handle, handleTy: handleTy)
 end 'stopOwn'

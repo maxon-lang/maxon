@@ -1537,7 +1537,10 @@ end 'main'
 ```
 
 - The owner is linear: end it on every path with `shutdown()` or `stopNow()` and `wait()` (E3919 otherwise); `o.handle` is a
-  copyable handle that owns nothing, and `spawn W.create()` as a statement `_ =` is the one-shot. A factory is called by a `spawn` alone (E3972).
+  copyable handle that owns nothing, and `spawn W.create()` as a statement `_ =` is the one-shot.
+- A service's state is made only in its factory (`return Self{...}`), which a `spawn` alone calls (E3972), and stays with the
+  service: it is not copied, passed in a message, replied, frozen, boxed in an interface value or held by another service's
+  state. Put what two services share, or what code uses without a service, in a `type`, and send the fields or the handle.
 - A message takes and gives only what crosses: scalars, `String`, enums, handles, owned values moved in with `consumes`, and
   frozen values; a promise, a function value or a closure that captured an owner cannot (E3217, E3140). A service's state
   holds no promise (E3216), and a message does not wait on another party (E3221). A service may not declare `wait`,

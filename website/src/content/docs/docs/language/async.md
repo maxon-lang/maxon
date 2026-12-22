@@ -391,8 +391,7 @@ end 'main'
 Output: `total=7`.
 
 - **`spawn` starts a `service` alone.** A spawn of a type declared with `type` is **E3134**, whose fix declares it
-  `service`; so is a spawn whose target is not a static factory returning the type. A factory is called by a spawn
-  alone (**E3972** elsewhere). A factory that cannot throw runs as the service's first message, and the spawn returns
+  `service`; so is a spawn whose target is not a static factory returning the type. A factory that cannot throw runs as the service's first message, and the spawn returns
   at once; one that throws runs where the spawn is, and the spawn fails with its error (`try spawn ...`). `spawn` is
   a contextual keyword, still usable as a name; `service` and `parallel` are reserved words.
 - **The rules of a service are checked at its declaration**, in its own module, whether or not anything spawns it.
@@ -415,13 +414,67 @@ Output: `total=7`.
   deeply the two are nested, as a direct call does: `self.handle` and `self.stop()` there are the service's,
   `underLoad()` gives its load, a send does not park for backpressure, and the service's own end waits for a service
   that an owner's `shutdown()` or `stopNow()` or a one-shot ends there.
-- **They act on a service of their own type.** Code may hold a state that no spawn made, such as one that a static
-  function of the type returned. Where a message of a service of another type, another instance of one generic service
-  among them, calls a method on it, `self.handle`, `self.stop()` and `self.stopNow()` there panic, naming both types,
-  before they act: the running service is not theirs. Two instances whose type arguments differ only in the module of an
-  integer typealias of one name and range count as one type here, as their values cast freely to each other. In `main`
-  or another task, which runs no service, `self.handle` panics and the two stops do nothing. Spawn the type, and send
-  the service a message.
+- **They act on the service whose state they are called on**, which is the one that runs, since
+  [a state stays with its service](#a-services-state). Only a throwing factory makes a state with no service: in the methods
+  that it calls on one, and in those that its caller calls on one that it threw, `self.handle` panics, and `self.stop()` and
+  `self.stopNow()` do nothing.
+
+### A Service's State
+
+A value of a service's type is a **state** of the service. The service that a spawn starts runs on the one that its factory
+returned, and nothing else has it: other code reaches it by messages, through a handle. A factory may make others while it
+works, which end with it.
+
+```maxon
+typealias Count = int(0 to 1000)
+
+service Tally
+	var count as Count
+
+	static function create(first Count) returns Self
+		var made = Self{count: 0}
+		made.add(first)
+		return made
+	end 'create'
+
+	function add(mutates self, n Count)
+		self.count = try self.count + n otherwise self.count
+	end 'add'
+
+	export function total() returns Count
+		return self.count
+	end 'total'
+end 'Tally'
+
+function main() returns ExitCode
+	let tally = spawn Tally.create(4)
+	let n = try await tally.total() otherwise 0
+	print("total={n}\n")
+	tally.handle.shutdown()
+	tally.wait()
+	return 0
+end 'main'
+```
+
+Output: `total=4`.
+
+- **Only a factory makes one.** The record literal of a service's type is written in the body of a factory that returns
+  that very type, and a factory is called by a `spawn` alone. A literal anywhere else, in a static function that returns
+  something else, in a closure or in a `static let`, is **E3972**, and so is any other call of a factory. A factory of
+  `Box` that returns a `Box with Number` returns another type than its own, so it makes no state. A factory is no
+  function value either (**E2078**): a closure that spawns it is one, `function(n Count) gives spawn Tally.create(n)`.
+- **It is never copied.** `clone()` of a state is **E3918**, and a service's type is no `Copyable` type argument
+  (**E3017**).
+- **It never leaves its service.** A state is no parameter of a message or a factory and no reply (**E3217**), no error of
+  a message (**E3140**), no error that leaves a `parallel` loop (**E3963**), no frozen value (**E3171**) and no interface
+  value (**E3217**), and no closure owns one (**E3141**). A closure that only reads `self` is legal, and a helper of every
+  type that implements `Named` takes a state at a type parameter, `uses T where T implements Named`.
+- **No state holds a state**, of its own service or of another: a field of a service whose type is or holds one is
+  **E3972**. A service that needs another holds its handle, or the owner that a spawn gives.
+
+Within the service a state is lent as any value is: a message calls its methods, passes it to a `let` or `mutates`
+parameter, and reads it in its coroutines and its `parallel` loops. What two services share, or a program uses with no
+service, goes in a `type`.
 
 ### Owners and Handles
 
@@ -584,6 +637,7 @@ the sender's variable afterwards is **E3102**. These are **E3217** (**E3140** fo
 - a promise, or anything that holds one: a coroutine belongs to the green thread that started it;
 - a function value, which a message could call only by waiting on what the check cannot see;
 - the contents of a frozen value, which are lent;
+- the [state of a service](#a-services-state), or anything that holds one;
 - a value bound to its thread, such as a `MachinePin`.
 
 ```maxon error

@@ -2,35 +2,41 @@
 function checkCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let t = typeCall(c, p: p, ms: ms, call: e, errs: errs)
 	if t == ast.noType then return ast.noType
-	if not refuseFactoryCall(c, p: p, ms: ms, call: e, errs: errs) then return ast.noType
+	if not recordTypedCall(c, p: p, ms: ms, call: e, errs: errs) then return ast.noType
 	recordCallFailure(c, p: p, ms: ms, call: e, errs: errs)
-	recordTypedCall(c, p: p, ms: ms, call: e)
 	return t
 end 'checkCall'
 
 // RecordedCall is a call the function being checked makes, by the table of the typing that keeps it: a call an expression
-// makes, an interpolation's call of a value's toString, and a for's calls of the iteration protocol.
+// makes, a spawn's call of a factory that runs where the spawn is, an interpolation's call of a value's toString, and a for's
+// calls of the iteration protocol.
 union RecordedCall
 	call(info ast.CallInfo)
+	spawned(info ast.CallInfo)
 	hook(info ast.CallInfo)
 	iteration(info ast.IterationInfo)
 end 'RecordedCall'
 
 // recordCall keeps record at the node at, and notes each call it holds among the calls of the function being checked
 // (noteCall), and the defaults of the parameters they leave out (noteStoredReads). The wait inference follows only the calls
-// noted, so a call kept without this is one that a message may wait through unrefused.
-function recordCall(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, consumes record RecordedCall)
+// noted, so a call kept without this is one that a message may wait through unrefused. It is false where the call is refused,
+// since it runs a service's factory (refusesFactoryCall), whatever form of the source makes it.
+function recordCall(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, consumes record RecordedCall, mutates errs diag.ErrorList) returns bool
+	if refusesFactoryCall(c, p: p, ms: ms, at: at, record: record, errs: errs) then return false
 	match record 'noted'
 		call(info) then noteCall(c, p: p, ms: ms, at: at, info: info)
+		spawned(info) then noteCall(c, p: p, ms: ms, at: at, info: info)
 		hook(info) then noteHook(c, p: p, ms: ms, at: at, info: info)
 		iteration(info) then noteIteration(c, p: p, ms: ms, at: at, info: info)
 	end 'noted'
 	match consumes record 'kept'
 		call(info) then c.typing.calls.insert(at as Count, value: info)
+		spawned(info) then c.typing.calls.insert(at as Count, value: info)
 		hook(info) then c.typing.hooks.insert(at as Count, value: info)
 		iteration(info) then c.typing.iterations.insert(at as Count, value: info)
 	end 'kept'
 	noteStoredReads(c, p: p, ms: ms, site: at)
+	return true
 end 'recordCall'
 
 // noteHook notes the call that the interpolation of at makes (noteCall), and counts it among the acts where it changes the value.
@@ -46,30 +52,39 @@ function noteIteration(mutates c Checker, p ast.Project, ms ast.ModuleState, at 
 	noteCall(c, p: p, ms: ms, at: at, info: info.advance)
 end 'noteIteration'
 
-// recordTypedCall records the call that typeCall typed and the entry that typed it keeps (a call, an async start, the spawn of
-// a factory that throws): typeCall writes its record in steps, and only the entry knows which call the function makes.
-function recordTypedCall(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID)
-	match consumes c.typing.calls.remove(call as Count) 'typed'
-		some(info) then recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.call(info))
-		none then panic("check: a call was typed without a record of what it calls")
+// recordTypedCall records the call that typeCall typed and the entry that typed it keeps (a call or an async start): typeCall
+// writes its record in steps, and only the entry knows which call the function makes. It is recordCall's answer.
+function recordTypedCall(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns bool
+	return match consumes c.typing.calls.remove(call as Count) 'typed'
+		some(info) gives recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.call(info), errs: errs)
+		none gives panic("check: a call was typed without a record of what it calls")
 	end 'typed'
 end 'recordTypedCall'
 
-// refuseFactoryCall refuses a call of a service's static factory, and says whether the call is none: a factory makes the
-// state of the service a spawn starts, and runs as its first behaviour where it throws nothing, so it is called only as the
-// target of a spawn (checkSpawn types that call itself), never as a function that would make a state no service holds.
-function refuseFactoryCall(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList) returns bool
-	var slot as Count
-	if not c.typing.calls.find(call as Count, slot: slot) then return true
-	let info = c.typing.calls.valueAt(slot)
-	if info.kind != ast.CallKind.callStatic then return true
+// refusesFactoryCall refuses record, the call that the node at makes, where it runs a service's static factory, and is whether it
+// did: a factory makes the state of the service a spawn starts, and runs as its first behaviour where it throws nothing, so it is
+// called only as the target of a spawn, never as a function that would make a state no service holds. The iteration protocol and
+// an interpolation call instance methods alone, and a factory is static.
+function refusesFactoryCall(c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, record RecordedCall, mutates errs diag.ErrorList) returns bool
+	match record 'record'
+		call(info) then return refusesFactory(c, p: p, ms: ms, at: at, info: info, errs: errs)
+		spawned(_) then return false
+		hook(_) then return false
+		iteration(_) then return false
+	end 'record'
+end 'refusesFactoryCall'
+
+function refusesFactory(c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, info ast.CallInfo, mutates errs diag.ErrorList) returns bool
+	if info.kind != ast.CallKind.callStatic then return false
 	let callee = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn)
-	if not ast.isServiceFactory(ms.types, reads: p.types, f: callee) then return true
-	let name = callee.name.clone()
-	let state = nameOfType(p, ms: ms, t: callee.ownerTy)
-	failAt(c, p: p, ms: ms, node: call, code: diag.errServiceFactoryCalled, msg: "'{state}.{name}' is a factory of the service '{state}', which only a spawn calls: write 'spawn {state}.{name}(...)' for its handle, or move what the call makes into a static function that returns another type", errs: errs)
-	return false
-end 'refuseFactoryCall'
+	if not ast.isServiceFactory(ms.types, reads: p.types, f: callee) then return false
+	let state = declaredNameOfType(p, ms: ms, t: callee.ownerTy)
+	let factory = "{state}.{callee.name}"
+	var msg = "'{factory}' is a factory of the service '{state}', which only a spawn calls: write 'spawn {factory}(...)' for its owner, or move what the call makes into a static function that returns another type"
+	if ms.tree().kindOf(at) == ast.NodeKind.fromExpr then msg = "'{state} from' calls '{factory}', a factory of the service '{state}', which only a spawn calls: write 'spawn {factory}(...)' for its owner, or keep what the literal makes in a 'type'"
+	failAt(c, p: p, ms: ms, node: at, code: diag.errServiceFactoryCalled, msg: msg, errs: errs)
+	return true
+end 'refusesFactory'
 
 // recordCallFailure notes that the function a call runs can fail, for the try that catches it.
 function recordCallFailure(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates errs diag.ErrorList)
@@ -1977,7 +1992,7 @@ function recordOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	if not requireHookReads(c, p: p, ms: ms, node: e, info: call, hook: HookKind.comparison, written: written, errs: errs) then return ast.noType
 	let intrinsic = call.intrinsic
 	let target = call.fn
-	recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(call))
+	if not recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(call), errs: errs) then return ast.noType
 	recordCallFailure(c, p: p, ms: ms, call: e, errs: errs)
 	if intrinsic != ast.Intrinsic.intrNone 'builtIn'
 		let mark = errs.count()

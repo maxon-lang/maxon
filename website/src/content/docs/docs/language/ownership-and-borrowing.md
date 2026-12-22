@@ -379,7 +379,7 @@ exchanges are such types: a file is ended by its `close()`, which throws.
 something takes them away, and no declaration implements them.
 
 - A type loses `Copyable` by `is noncopyable` after its name (`type Ticket is noncopyable`), or by a field or payload
-  that lacks it. A promise is not `Copyable`.
+  that lacks it. A promise, the owner of a service and the state of one are not `Copyable`.
 - A type loses `Droppable` by declaring a destructor, or by a field or payload that lacks it.
 
 A generic body is checked once, so it copies a value of its type parameter only under `where T implements Copyable`
@@ -539,7 +539,8 @@ An array or map literal bound by a local `let` is a fresh value like any other, 
 ## Shared Mutable State Lives in a Service
 
 There is no module-level mutable state: a top-level `var` is a syntax error. State that more than one thread changes
-is the state of a [service](/docs/language/async/#services--spawn), which owns it and changes it one message at a time; states that share
+is the state of a [service](/docs/language/async/#services--spawn), which owns it, lends it to no other code
+([A Service's State](/docs/language/async/#a-services-state)) and changes it one message at a time; states that share
 an invariant belong to one service, whose message changes them together. A message's argument moves to the service
 and its reply moves back; a frozen value is shared. A reader that needs a setting on a hot path keeps its own copy and
 takes changes by message. A `parallel` loop's iterations each change their own element (see

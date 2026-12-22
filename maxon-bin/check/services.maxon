@@ -31,7 +31,7 @@ function checkSpawn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if not requireService(c, p: p, ms: ms, e: e, state: result, info: info, errs: errs) then return ast.noType
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).errTy != ast.noType 'throws'
 		recordCallFailure(c, p: p, ms: ms, call: call, errs: errs)
-		recordTypedCall(c, p: p, ms: ms, call: call)
+		if not recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.spawned(info), errs: errs) then return ast.noType
 		c.partyWaitNow = true
 	end 'throws' else 'onService'
 		crossToService(info)
@@ -666,10 +666,10 @@ function refuseSpawnOfType(mutates c Checker, p ast.Project, mutates ms ast.Modu
 end 'refuseSpawnOfType'
 
 // checkServiceDecl checks a `service` once, at its declaration, in its own module, whether or not any module spawns it: its
-// state holds no promise (E3216) and can be dropped or implements Ends (E3956),
+// state holds no state of a service (E3972) and no promise (E3216) and can be dropped or implements Ends (E3956),
 // and each message carries only what can cross (E3217, E3140), at the message. The wait of its messages and its factories
-// (E3221) is judged with the module's other functions (verifyHolders). Of a generic service, what a message's parameter or
-// reply is at a type its parameters build is judged at each spawn, which fixes them (requireInstanceCrossing).
+// (E3221) is judged with the module's other functions (verifyHolders). Of a generic service, what a message's parameter,
+// reply or error is at a type its parameters build is judged at each spawn, which fixes them (requireInstanceCrossing).
 function checkServiceDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates errs diag.ErrorList)
 	c.services.push(tid)
 	c.serviceNodes.push(td.id)
@@ -770,9 +770,16 @@ function requireNoStopNowOfLinears(mutates c Checker, p ast.Project, mutates ms 
 	end 'roots'
 end 'requireNoStopNowOfLinears'
 
-// requireServiceState refuses a service whose state holds a promise (E3216), or cannot be dropped and does not implement Ends
-// (E3956), at its declaration td.
+// requireServiceState refuses a service whose state holds the state of a service (E3972), at the field, or holds a promise
+// (E3216), or cannot be dropped and does not implement Ends (E3956), at its declaration td.
 function requireServiceState(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: state).fields.count() 'fields'
+		let refusal = ast.heldStateRefusal(ms.types, reads: p.types, state: state, index: i)
+		if not refusal.isSome() then continue 'fields'
+		let refused = refusal.unwrap()
+		let field = declaredField(td, name: ast.typeEntry(ms.types, reads: p.types, t: state).fieldAt(i).name)
+		failAt(c, p: p, ms: ms, node: field.decl, code: refused.code.clone(), msg: refused.message.clone(), errs: errs)
+	end 'fields'
 	// What the state of a generic service holds is known at each instance, which its spawn judges (requireInstanceState).
 	if td.typeParams.count() > 0 then return
 	match consumes ast.heldPromiseRefusal(p, ms: ms, state: state) 'refusal'

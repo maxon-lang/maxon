@@ -953,8 +953,8 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			if not requireReadingWalk(c, p: p, ms: ms, s: s, call: current, name: currentMethod, errs: errs) then return ast.noType
 		end 'itself'
 	end 'frozen'
-	if lends then walkLentCursor(c, p: p, ms: ms, s: s, factory: factory)
-	recordCall(c, p: p, ms: ms, at: s, record: RecordedCall.iteration(info))
+	if lends and not walkLentCursor(c, p: p, ms: ms, s: s, factory: factory, errs: errs) then return ast.noType
+	if not recordCall(c, p: p, ms: ms, at: s, record: RecordedCall.iteration(info), errs: errs) then return ast.noType
 	let off = offsetOf(c, p: p, ms: ms, node: s)
 	queueProtocolBounds(c, p: p, ms: ms, off: off, call: factory)
 	queueProtocolBounds(c, p: p, ms: ms, off: off, call: current)
@@ -964,8 +964,8 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 end 'checkIteration'
 
 // walkLentCursor makes the call of factory on what the for s walks the source of the for, as if the source had written it, so
-// that every rule and the lowering take the cursor it lends as the place a written call lends.
-function walkLentCursor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, factory ProtocolCall)
+// that every rule and the lowering take the cursor it lends as the place a written call lends. It is recordCall's answer.
+function walkLentCursor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, factory ProtocolCall, mutates errs diag.ErrorList) returns bool
 	let source = ast.forStmtFrom(ms.tree(), id: s)
 	let start = ms.tree().reportStartOf(source)
 	let member = ast.newMemberExpr(ms.ownTree, start: start)
@@ -974,8 +974,9 @@ function walkLentCursor(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	ast.setCallExprCallee(ms.ownTree, id: call, value: member)
 	ast.setForStmtFrom(ms.ownTree, id: s, value: call)
 	ast.setNodeType(c.typing, node: call, ty: factory.result)
-	recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.call(factory.info.clone()))
+	if not recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.call(factory.info.clone()), errs: errs) then return false
 	if factory.generic then recordUse(c, call: call)
+	return true
 end 'walkLentCursor'
 
 // refusesSuppliedCursor refuses the for s whose cursor createIterator makes where call, the cursor's method name, states a

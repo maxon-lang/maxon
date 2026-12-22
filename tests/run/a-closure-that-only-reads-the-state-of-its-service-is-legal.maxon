@@ -1,0 +1,72 @@
+// A closure that borrows the state of a service owns none of it, so a message, a factory, a plain method and a parallel loop of a
+// message may each write one: kept in a local and called, or passed to a call that runs it.
+// expect-scheduler: used
+//> factory 7 1
+//> mapped 7
+//> parted 7
+//> stored true
+
+typealias Step = int(0 to 10)
+
+typealias Steps = Array with Step
+
+union Unmade implements Error
+	state(one Tally)
+end 'Unmade'
+
+service Tally
+	var step as Step
+
+	static function create(step Step) returns Self
+		let made = Self{step: step}
+		print("factory {made.mapped()} {lent(made)}\n")
+		return made
+	end 'create'
+
+	static function lent(one Tally) returns Step
+		let sums = (Steps from [1, 2]).map(function(n Step) gives one.step if n > 1 else n)
+		return try sums.get(0) otherwise 0
+	end 'lent'
+
+	static function refuse(step Step) returns Self throws Unmade
+		throw Unmade.state(Self{step: step})
+	end 'refuse'
+
+	export function mapped() returns Step
+		let sums = (Steps from [1, 2, 3]).map(function(n Step) gives self.step if n > 1 else n)
+		return try sums.get(2) otherwise 0
+	end 'mapped'
+
+	export function parted() returns Step
+		parallel i in 0 upto 2 'parts'
+			let sums = (Steps from [4]).map(function(n Step) gives self.step if n > 1 else n)
+			if (try sums.get(0) otherwise 0) != 7 then panic("part {i}")
+		end 'parts'
+		return self.step
+	end 'parted'
+
+	function stored() returns bool
+		let read = function() gives self.step
+		return read() == self.step
+	end 'stored'
+end 'Tally'
+
+function main() returns ExitCode
+	let tally = spawn Tally.create(7)
+	print("mapped {try await tally.mapped() otherwise panic("mapped")}\n")
+	print("parted {try await tally.parted() otherwise panic("parted")}\n")
+	tally.handle.shutdown()
+	tally.wait()
+	try 'refused'
+		let none = spawn Tally.refuse(5)
+		none.handle.shutdown()
+		none.wait()
+	end 'refused' otherwise (e) 'thrown'
+		match e 'e'
+			state(one) then print("stored {one.stored()}\n")
+		end 'e'
+	end 'thrown'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

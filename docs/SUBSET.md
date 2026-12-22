@@ -1720,7 +1720,8 @@ A `Txn` has no copy and no drop, so every path that makes one ends it with `comm
 `b.take().commit()`, and `Box with Count` may simply be dropped. `Box` itself is written once.
 
 `Copyable` and `Droppable` are structural: a type never says it has one (`implements Copyable` on a declaration is
-`E3921`), it says what removes it. `Copyable` is lost by `is noncopyable` or by a part that lacks it; a part is a field,
+`E3921`), it says what removes it. `Copyable` is lost by `is noncopyable`, by a declaration as a `service`, whose value is a state that
+stays with its service ("Services"), or by a part that lacks it; a part is a field,
 a union payload, an element of an `Array` or a `List`. A `frozen` and a
 `SlotKey` have both whatever they hold, so the loss stops there. A generic type is judged per instance (`Box with Socket`
 is not `Copyable`, `Box with Count` is), and a type parameter has a capability only by bound; `Copyable` includes
@@ -3172,7 +3173,9 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   closure that captures a promise, or that moves in a value that holds one at any depth, is `E3141` (once: neither its tie nor
   its drop is refused again), naming the way to the promise (`ast.promiseCaptureRefusal`): the coroutine belongs to its strand, and
   the closure's type says nothing of what it owns. A frozen value holds none whatever its type, since `freeze` refuses one that
-  does (`E3171`), and a view or a cursor owns none: it is `E3927`, as any borrow. A capture that borrows such a value (a `let` parameter, a `var` that a
+  does (`E3171`), and a view or a cursor owns none: it is `E3927`, as any borrow. A closure that moves in the state of a
+  service, or a value that holds one, is refused by the same rule and code, since a state stays with its service ("Services"
+  below); one that only borrows it, as a closure of a message that reads `self` does, is legal. A capture that borrows such a value (a `let` parameter, a `var` that a
   mutating closure changes) is legal, since `E3925` keeps the closure inside the borrow. A capture whose type mentions a type
   parameter is judged at each instance that is lowered (`ir.requireNoPromiseOwned`), as `freeze` and a box are.
 - **`p.cancel()`** consumes the promise as an await does, so it ends what a tied one borrows, and it takes nothing: the
@@ -3383,7 +3386,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   at the service's own parameters, and a `with` after a member of a service that is not generic is `E2055`. A sender takes a
   send error with `otherwise (e)` and ends it with `match consumes e`. The declaration is checked once with `T` opaque; what its state holds and what a message takes, replies
   or throws at a type `T` builds is judged at each spawn, at the instance it starts, and told there (`ast.instanceCrossings`,
-  `ast.instanceStateRefusal`: `E3217`, `E3140`, `E3216`, `E3956`), at a spawn in generic code at each instance of that
+  `ast.instanceStateRefusal`: `E3217`, `E3140`, `E3972`, `E3216`, `E3956`), at a spawn in generic code at each instance of that
   code (`ir.requireSpawnCrossing`); a message parameter that is `T` itself is refused at the spawn, as maxon's is, unless
   `T` is bounded `sendable`. What crosses at such a `T` is judged by the bound where the instance is written (`E3215`),
   and at a spawn in generic code by this rule too.
@@ -3399,11 +3402,28 @@ maxon's surface, on the records of the service table, behaviours and green threa
   declares as a type, `spawn Calc.create()` with no `Calc`, or a chain `a.b.f()` that names no type of a module and whose head `a` is a value in scope or names nothing,
   `check.requireSpawnHead`). A mailbox has no capacity. A factory
   that cannot throw runs as the service's first message; one that throws runs where the spawn is, and the spawn fails
-  with its error (`try spawn ...`). A static factory of a service (a static function of it that returns it) is called by a
-  spawn alone: any other call of it is `E3972`, since what it makes is the state of the service its spawn starts. So a
-  factory that throws nothing has the handle of that service as `self.handle` (below), and can arm what posts to it or send
-  the handle on before the service's first message runs; one that throws runs before its service exists and has none
-  (`E3953`).
+  with its error (`try spawn ...`). A factory that throws nothing has the handle of the service its spawn starts as `self.handle` (below), and can arm what
+  posts to it or send the handle on before the service's first message runs; one that throws runs before its service exists
+  and has none (`E3953`).
+- **A service's state** is a value of its type, and a service runs on the one that its factory returned. Only a static
+  factory of the service (a static function of it that returns it) makes one, and a spawn alone calls a factory: a call of one
+  through any other door, a call, an `async` start, `T from "..."`, is `E3972` (`refusesFactory` in
+  `maxon-bin/check/calls.maxon`), and so is a record literal of the type anywhere but in the body of a factory that returns that very type, its type arguments included (`refusesStateLiteral` in
+  `maxon-bin/check/access.maxon`): in another function, in a `static let`, in a closure of the factory, or in a factory of `Box with
+  T` that returns a `Box with Number`. A state is never copied (`E3918`; its type is not `Copyable`, `E3017` where a type argument
+  must be). It never crosses to another green thread: as a message's or a factory's parameter or a reply (`E3217`), a message's
+  error (`E3140`), a frozen value (`E3171`), an interface value (`E3217`), an error out of a parallel iteration (`E3963`), or a
+  capture that a closure owns (`E3141`). No state holds one, of its own service or of another (`E3972`, at the field, or at the
+  spawn where a type argument is the state). Generic code is judged at each instance. The state is lent: a message, a `finish` and
+  a factory call methods of it, pass it to `let` and `mutates` parameters, and the coroutines, the closures and the parallel
+  loops of a message read it.
+  A factory may make more states of its type than the one it returns, which end with it and which the code of its own service
+  alone uses. So the state a message reads as `self` is the one its factory returned, and
+  `self.handle`, `self.stop()` and `self.stopNow()` are its own service's on every state that a service's code reaches: the
+  runtime takes the service whose code runs, with no check. The states that are no service's are a throwing factory's, which
+  runs in the task that spawns it, before its service exists: `self.handle` panics in a method that it calls on one ("off a
+  message of its service"), and in one that the task calls on a state that the factory threw to it, and a stop there stops
+  nothing. A message, a factory or a `finish` starts no such factory (`E3221`), so its states meet no other service's code.
 - **The owner of a service** (`TypeKind.builtinOwner`; `callOwner` in `maxon-bin/check/services.maxon`, `ownerIntoHandle` in
   `maxon-bin/check/handles.maxon`) is what a spawn gives, `T.owner`: it sends as a handle does, and `o.handle` gives a new `T.handle`
   of its service. It is never copied: a `clone()` of it, or of a value that holds one, is `E3918`, whose fix writes `o.handle`.
@@ -3843,13 +3863,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   there too (`E3953` elsewhere, a factory that throws among them, which runs where the spawn is: pass the handle as a
   parameter), a type that declares a field named `handle` keeps the name, and the state may keep it, as any handle, since a
   handle keeps nothing alive.
-  **The type is checked as the program runs**: `self.handle`, `self.stop()` and `self.stopNow()` pass the datum of the
-  static type of `self`, the applied instance (`serviceTypeDatum` in `maxon-bin/ir/waitnames.maxon`), and where the service
-  that the code works for is of another type they panic, naming both, before it is read, stopped or handed out
-  (`ownService` in `runtime/service.maxon`, and in `maxon-bin/interp/strands.maxon`). A state that no spawn made reaches
-  them so. A type is known by its datum, one for each link name ("Link names" in COMPILER.md), and not by the state's address,
-  since a factory runs before the state is stored and a `finish` after it is moved out. Off any service's code `self.handle`
-  panics, and a stop stops nothing.
+  `self.handle`, `self.stop()` and `self.stopNow()` in a method act on the service that the running code works for, which is
+  the state's own ("A service's state" above). Off any service's code, in a method that a throwing factory calls on the state it
+  makes, `self.handle` panics, and a stop stops nothing.
   **A task watches a stop** with `let done = h.stopped()`, a promise of no value that the service's completion gives: once
   its mailbox is closed, its last message has ended, whichever stop closed it, and every service it ended as their owner has
   completed (`await done`). A watch of a service that has ended already completes at once, and its cancel or
@@ -4015,7 +4031,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
 - **What crosses** is one predicate, `ast.unsendable` (`maxon-bin/ast/crossing.maxon`), for every parameter of a message and of
   the factory, every reply and every error a message throws, at the message of a `service` and at the spawn of a `type`, and for what a behaviour takes: a scalar, a
   float, a `String`, an enum, a value that owns its parts and holds only what crosses, a `frozen with T` of such a value, a
-  handle, an interface value and a function value cross; a borrow, a promise, and anything that holds one do
+  handle, an interface value and a function value cross; a borrow, a promise, a state of a service, and anything that holds one do
   not (`E3217`, for a reply's value too, as maxon's, and `E3140` for an error a message throws that cannot cross back). A function value crosses as a frozen value does: its closure owns what it
   captured and only reads it, or has one owner where it changes it, its count is atomic, and a closure that borrows never
   escapes (`E3925`) nor owns what holds a promise (`E3141`). A service still refuses one, as maxon does (`E3217`,

@@ -1704,23 +1704,21 @@ function lackFixText(p ast.Project, ms ast.ModuleState, info ast.LackInfo, capNa
 	let lastIdx = try info.steps.count() - 1 otherwise 0 as Count
 	let oName = nameOfType(p, ms: ms, t: info.stepAt(lastIdx).owner)
 	let r = info.stepAt(lastIdx).reason
-	if info.nests() then return nestingAdvice(p, ms: ms, info: info)
-	if r == ast.LackReason.lackDeclared then return "remove 'is noncopyable' from '{oName}' if its values can be copied"
-	if r != ast.LackReason.lackUnbounded and lacksByPromise(p, ms: ms, info: info) then return awaitAdvice.clone()
-	if r == ast.LackReason.lackDestructor 'dtor'
-		return "a '{oName}' is ended only by calling one of its destructors; remove them if its values may be copied and dropped"
-	end 'dtor'
-	if r == ast.LackReason.lackUnbounded then return "add the bound 'where {oName} implements {capName}'"
-	if r == ast.LackReason.lackMutatesCaptures then return "pass it 'mutates' to share its use"
-	if r == ast.LackReason.lackInterface 'interface'
-		return "declare 'interface {oName} extends Copyable', so that only a Copyable type implements it"
-	end 'interface'
-	if r == ast.LackReason.lackPromise then return "'await' the promise, and copy or drop a value that holds its result"
-	if r == ast.LackReason.lackReply then return "answer the reply once, where it is held, with 'answer(value)'"
-	if r == ast.LackReason.lackOwner 'owner'
-		return "take a handle of the service with '.{ast.serviceHandleMember}' of the owner, which a handle sends to as the owner does"
-	end 'owner'
-	return ""
+	let byPromise = r != ast.LackReason.lackDeclared and r != ast.LackReason.lackUnbounded and not info.nests() and lacksByPromise(p, ms: ms, info: info)
+	if byPromise then return awaitAdvice.clone()
+	return match r 'reason'
+		lackNesting gives nestingAdvice(p, ms: ms, info: info)
+		lackDeclared gives "remove 'is noncopyable' from '{oName}' if its values can be copied"
+		lackDestructor gives "a '{oName}' is ended only by calling one of its destructors; remove them if its values may be copied and dropped"
+		lackUnbounded gives "add the bound 'where {oName} implements {capName}'"
+		lackMutatesCaptures gives "pass it 'mutates' to share its use"
+		lackInterface gives "declare 'interface {oName} extends Copyable', so that only a Copyable type implements it"
+		lackPromise gives "'await' the promise, and copy or drop a value that holds its result"
+		lackReply gives "answer the reply once, where it is held, with 'answer(value)'"
+		lackOwner gives "take a handle of the service with '.{ast.serviceHandleMember}' of the owner, which a handle sends to as the owner does"
+		lackServiceState gives "copy the fields it needs into a 'type', or send its service's handle"
+		lackNone gives panic("check: a lack whose last step names no reason")
+	end 'reason'
 end 'lackFixText'
 
 // lackBoundFix is the change that lackFixText names when a value lacks the capability only because a type parameter is not
@@ -2039,18 +2037,27 @@ end 'boundInstance'
 // the types its 'with' binds. All three bind every associated type, since a call through the interface is typed by them.
 function resolveBoundTypeRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, selfTy ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let off = ms.tree().startOf(tr)
+	if ast.typeRefIsTuple(ms.tree(), id: tr) 'tuple'
+		checkFail(c.modID, off: off, code: diag.errGenericDeclaration, msg: notAnInterface(ast.typeRefWritten(ms.tree(), tr: tr)), errs: errs)
+		return ast.noType
+	end 'tuple'
 	let tName = ast.typeRefName(ms.tree(), id: tr).clone()
 	match ast.nodeDecl(p, ms: ms, node: tr as Count) 'hit'
 		some(ref) then return checkInterfaceRef(c, p: p, ms: ms, tr: tr, off: off, tName: tName, ref: ref, selfTy: selfTy, errs: errs)
 		none then break
 	end 'hit'
 	if ast.resolutionOf(p, ms: ms).typeParamSlots.has(tr as Count) 'typeParameter'
-		checkFail(c.modID, off: off, code: diag.errGenericDeclaration, msg: "'{tName}' is not an interface, and only an interface can be a bound or be implemented", errs: errs)
+		checkFail(c.modID, off: off, code: diag.errGenericDeclaration, msg: notAnInterface(tName), errs: errs)
 		return ast.noType
 	end 'typeParameter'
 	failUnknownType(c, p: p, ms: ms, tr: tr, errs: errs)
 	return ast.noType
 end 'resolveBoundTypeRef'
+
+// notAnInterface is the refusal of the type called name where a bound, an 'implements' or an 'extends' names it.
+function notAnInterface(name String) returns String
+	return "'{name}' is not an interface, and only an interface can be a bound or be implemented"
+end 'notAnInterface'
 
 // failUnknownType reports a type reference that names no type, whether or not a 'with' follows the name. A bare name may name
 // a declaration of another module, which is always qualified, so the error is marked for locating to say how.
@@ -2099,7 +2106,7 @@ function checkInterfaceRef(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		some(tid) then return verifyInterfaceTarget(c, p: p, ms: ms, tr: tr, off: off, tName: tName, ref: ref, target: tid, selfTy: selfTy, errs: errs)
 		none then break
 	end 'dt'
-	failUnlessDeclRefused(c, p: p, ms: ms, ref: ref, off: off, code: diag.errGenericDeclaration, msg: "'{tName}' is not an interface, and only an interface can be a bound or be implemented", errs: errs)
+	failUnlessDeclRefused(c, p: p, ms: ms, ref: ref, off: off, code: diag.errGenericDeclaration, msg: notAnInterface(tName), errs: errs)
 	return ast.noType
 end 'checkInterfaceRef'
 
@@ -2107,7 +2114,7 @@ function verifyInterfaceTarget(mutates c Checker, p ast.Project, mutates ms ast.
 	let tid = writtenMemberType(c, p: p, ms: ms, tr: tr, off: off, ref: ref, target: target, errs: errs)
 	if tid == ast.noType then return ast.noType
 	if ast.typeKind(ms.types, reads: p.types, t: tid) != ast.TypeKind.interfaceTy 'notIface'
-		checkFail(c.modID, off: off, code: diag.errGenericDeclaration, msg: "'{tName}' is not an interface, and only an interface can be a bound or be implemented", errs: errs)
+		checkFail(c.modID, off: off, code: diag.errGenericDeclaration, msg: notAnInterface(tName), errs: errs)
 		return ast.noType
 	end 'notIface'
 	let argsRef = ast.typeRefTypeArgsRef(ms.tree(), id: tr)
