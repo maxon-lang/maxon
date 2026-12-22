@@ -1,0 +1,212 @@
+// The fallback of a try that lends a place ends with the innermost block around the try: a block of a handler, the body of a
+// loop, an arm of a match that takes its subject apart, or a condition. An error that a handler names borrows none that ends
+// before the handler runs, where the try it leaves is an expression as where it is a block, and no variable or value that
+// outlives the block borrows it.
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias Rows = Array with Nums
+
+typealias Walk = ArrayIterator with Num
+
+union Bad implements Error
+	plain
+	held(walk Walk)
+end 'Bad'
+
+union Row
+	nothing
+	some(items Nums)
+end 'Row'
+
+function numbers(n Num) returns Nums
+	return [n, 8, 9]
+end 'numbers'
+
+function walk(items Nums) returns Walk
+	return try items.createIterator() otherwise panic("no element")
+end 'walk'
+
+function check(items Nums) returns Num throws Bad
+	if items.count() > 1 then throw Bad.held(walk(items))
+	return 1
+end 'check'
+
+function maybe(n Num) returns Num throws Bad
+	if n == 7 then throw Bad.plain
+	return n
+end 'maybe'
+
+function read(e Bad) returns Num
+	return match e 'm'
+		plain gives 0
+		held(w) gives w.current()
+	end 'm'
+end 'read'
+
+function keep(mutates kept Walk, items Nums) returns bool
+	kept = walk(items)
+	return true
+end 'keep'
+
+function thrownInAHandlersBlock(rows Rows) returns Num
+	return try (try maybe(7) otherwise 'q'
+		throw Bad.held(walk(try rows.get(9) otherwise numbers(5)))
+	end 'q') otherwise (e) 'h'
+		return read(e)
+	end 'h'
+end 'thrownInAHandlersBlock'
+
+function thrownFromALetOfAHandlersBlock(rows Rows) returns Num
+	return try (try maybe(7) otherwise 'q'
+		let row = try rows.get(9) otherwise numbers(5)
+		throw Bad.held(walk(row))
+	end 'q') otherwise (e) 'h'
+		return read(e)
+	end 'h'
+end 'thrownFromALetOfAHandlersBlock'
+
+function thrownFromALoopOfAHandlersBlock(rows Rows) returns Num
+	return try (try maybe(7) otherwise 'q'
+		for i in 0 upto 3 'l'
+			if i == 1 then throw Bad.held(walk(try rows.get(9) otherwise numbers(i)))
+		end 'l'
+		return 0
+	end 'q') otherwise (e) 'h'
+		return read(e)
+	end 'h'
+end 'thrownFromALoopOfAHandlersBlock'
+
+function thrownFromAnArmInAHandlersBlock(rows Rows, row Row) returns Num
+	return try (try maybe(7) otherwise 'q'
+		match row 'm'
+			nothing then return 0
+			some(_) then throw Bad.held(walk(try rows.get(9) otherwise numbers(5)))
+		end 'm'
+	end 'q') otherwise (e) 'h'
+		return read(e)
+	end 'h'
+end 'thrownFromAnArmInAHandlersBlock'
+
+function thrownInACondition(rows Rows) returns Num
+	while (try (try maybe(7) otherwise 'q'
+		throw Bad.held(walk(try rows.get(9) otherwise numbers(5)))
+	end 'q') otherwise (e) 'h'
+		return read(e)
+	end 'h') == 1 'l'
+		print("a pass\n")
+	end 'l'
+	return 0
+end 'thrownInACondition'
+
+function calledInAHandlersBlock(rows Rows) returns Num
+	return try (try maybe(7) otherwise 'q'
+		return try check(try rows.get(9) otherwise numbers(5))
+	end 'q') otherwise (e) 'h'
+		return read(e)
+	end 'h'
+end 'calledInAHandlersBlock'
+
+// The try that fails is outside the condition, which has ended when its handler runs.
+function calledInAConditionOfATry(rows Rows) returns Num
+	try 'b'
+		if (try check(try rows.get(9) otherwise numbers(5))) == 1 then return 1
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then return 0
+			held(w) then return w.current()
+		end 'm'
+	end 'h'
+	return 0
+end 'calledInAConditionOfATry'
+
+function keptByALetOfAHandlersBlock(rows Rows) returns Num
+	return try (try maybe(7) otherwise 'q'
+		let row = try rows.get(9) otherwise (try [numbers(5)].get(0) otherwise panic("no row"))
+		throw Bad.held(walk(row))
+	end 'q') otherwise (e) 'h'
+		return read(e)
+	end 'h'
+end 'keptByALetOfAHandlersBlock'
+
+function thrownInAParallelBody(rows Rows)
+	parallel i in 0 upto 4 'l'
+		let n = try (try maybe(7) otherwise 'q'
+			throw Bad.held(walk(try rows.get(9) otherwise numbers(i)))
+		end 'q') otherwise (e) 'h'
+			print("{read(e)}\n")
+			continue 'l'
+		end 'h'
+		print("{n}\n")
+	end 'l'
+end 'thrownInAParallelBody'
+
+function calledInAnArmThatTakesApart(rows Rows, consumes row Row) returns Num
+	return try (match consumes row 'm'
+		nothing gives 1
+		some(_) gives check(try rows.get(9) otherwise numbers(5))
+	end 'm') otherwise (e) 'h'
+		return read(e)
+	end 'h'
+end 'calledInAnArmThatTakesApart'
+
+function givenByAnArmThatTakesApart(rows Rows, consumes row Row) returns Num
+	let own = numbers(4)
+	let w = match consumes row 'm'
+		nothing gives walk(own)
+		some(_) gives walk(try rows.get(9) otherwise numbers(5))
+	end 'm'
+	return w.current()
+end 'givenByAnArmThatTakesApart'
+
+function assignedByAnArmThatTakesApart(rows Rows, consumes row Row) returns Num
+	var items = try rows.get(0) otherwise numbers(4)
+	match consumes row 'm'
+		nothing then print("nothing\n")
+		some(_) then items = try rows.get(9) otherwise numbers(5)
+	end 'm'
+	return try items.get(0) otherwise 0
+end 'assignedByAnArmThatTakesApart'
+
+// The condition ends its fallback before the pass runs, so the pass reads nothing that lies in it.
+function keptFromAConditionForThePass(rows Rows) returns Num
+	let own = numbers(4)
+	var kept = walk(try rows.get(0) otherwise own)
+	while keep(kept, items: try rows.get(9) otherwise numbers(5)) 'l'
+		return kept.current()
+	end 'l'
+	return 0
+end 'keptFromAConditionForThePass'
+
+function assignedInAHandlerOfACondition(rows Rows) returns Num
+	var items = try rows.get(0) otherwise numbers(4)
+	while true 'l'
+		if (try maybe(7) otherwise 'h'
+			items = try rows.get(9) otherwise numbers(5)
+			break 'l'
+		end 'h') == 1 'then'
+			print("not failed\n")
+		end 'then'
+	end 'l'
+	return try items.get(0) otherwise 0
+end 'assignedInAHandlerOfACondition'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 55:13
+// expect-error: E3927 at 64:13
+// expect-error: E3927 at 73:29
+// expect-error: E3927 at 85:27
+// expect-error: E3927 at 94:13
+// expect-error: E3927 at 105:14
+// expect-error: E3927 at 114:11
+// expect-error: E3927 at 127:13
+// expect-error: E3927 at 136:14
+// expect-error: E3927 at 148:17
+// expect-error: E3927 at 158:17
+// expect-error: E3927 at 167:24
+// expect-error: E3927 at 176:8
+// expect-error: E3927 at 186:12

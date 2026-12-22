@@ -763,21 +763,33 @@ type OwnCatch
 	var propagates as bool
 	var entry as OwnState
 	var obliged as Count
-	// start is where the try is written: what is declared past it ends when a failure reaches the handler.
+	// start is where the try is written, and scopes how many scopes were open there (endsBeforeHandler).
 	var start as diag.U32
-	// block is whether the try is a block, whose body's own blocks, with the locals they keep for it, end before the handler.
-	var block as bool
+	var scopes as Count
 	// names is whether the handler names the error, the one way it can reach it.
 	var names as bool
 	// borrows is what the errors that reach the handler borrow, which the name it binds them to holds.
 	var borrows as OwnBorrows
 
-	static function make(propagates bool, obliged Count, start diag.U32, block bool, names bool) returns OwnCatch
-		return OwnCatch{propagates: propagates, entry: OwnState.unreachable(), obliged: obliged, start: start, block: block, names: names, borrows: OwnBorrows.new()}
+	static function make(propagates bool, obliged Count, start diag.U32, scopes Count, names bool) returns OwnCatch
+		return OwnCatch{propagates: propagates, entry: OwnState.unreachable(), obliged: obliged, start: start, scopes: scopes, names: names, borrows: OwnBorrows.new()}
 	end 'make'
 end 'OwnCatch'
 
 typealias OwnCatches = Array with OwnCatch
+
+// OwnScope is a scope that lowering opens around the code being checked (ir.pushScope), told by id from another at the
+// same depth. block is whether a local declared in it ends with it, where any other holds temporaries alone.
+type OwnScope
+	var id as Count
+	var block as bool
+
+	static function make(id Count, block bool) returns OwnScope
+		return OwnScope{id: id, block: block}
+	end 'make'
+end 'OwnScope'
+
+typealias OwnScopes = Array with OwnScope
 
 // OwnStandIn is a payload binding of a match or the variable of a for, which stands for a part of source for as long as
 // the match or the loop written at at runs. owns is whether it holds a value of its own instead, moved into it by a
@@ -795,6 +807,8 @@ type OwnStandIn
 end 'OwnStandIn'
 
 typealias OwnStandIns = table.IntMap with OwnStandIn
+
+typealias LocalScopes = table.IntMap with Count
 
 // Ownership is the pass over one module. It holds the module's checker, which answers which types can be copied and
 // dropped and where the pass marks what it finds consumed, and the errors, for the time it runs.
@@ -865,9 +879,12 @@ type Ownership
 	// leaves are written before the line that closes it (ownerEndsFix).
 	var scopeBody as diag.U32
 	var endsBlock as bool
-	// walking are the blocks being walked, the innermost last: a fallback that a lent try holds ends with the innermost block
-	// around it, where lowering declares its local (ir.lentTry).
-	var walking as ast.U32List
+	// scopes are the scopes open around the code being checked, innermost last, and opened counts those the function opened.
+	// homes holds by local the id of the block that ends it, for the local that holds a fallback and for one bound to a
+	// borrowed result (declareIn). A block walked again, as a loop's is, has another id, and its walk records them again.
+	var scopes as OwnScopes
+	var opened as Count
+	var homes as LocalScopes
 	// keeping is the binding whose statement the walk of its value keeps the values for (keepValue), and keeps are the values
 	// the bindings of the function keep, each named by a local.
 	var keeping as Option with OwnBinding
@@ -907,7 +924,7 @@ type Ownership
 	var mergeSteps as Count
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), guarded: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, walking: ast.U32List.create(0), keeping: Option.none, keeps: OwnKeeps.create(0), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: ast.LocalIDList.create(0), movesSaid: BoolIntMap.new(), mergeSteps: 0 as Count}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), guarded: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: ast.LocalIDList.create(0), movesSaid: BoolIntMap.new(), mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess
@@ -949,6 +966,10 @@ type Ownership
 	function projectionAt(at Count) returns borrowed OwnProjection
 		return try projections.get(at) otherwise panic("Ownership.projections: an index past the end")
 	end 'projectionAt'
+
+	function scopeAt(at Count) returns borrowed OwnScope
+		return try scopes.get(at) otherwise panic("Ownership.scopes: an index past the end")
+	end 'scopeAt'
 
 	function setParamAt(at Count) returns borrowed ast.LocalID
 		return try setParams.get(at) otherwise panic("Ownership.setParams: an index past the end")
@@ -1064,6 +1085,9 @@ function resetOwn(mutates o Ownership, fid ast.FuncID)
 	o.linearDrains = OwnDrains.create(0)
 	o.ownerFound = diag.ErrorList.create(0)
 	o.stale = OwnStales.create(0)
+	o.scopes = OwnScopes.create(0)
+	o.opened = 0 as Count
+	o.homes = LocalScopes.new()
 	o.keeping = Option.none
 	o.keeps = OwnKeeps.create(0)
 	o.destructuring = Option.none
