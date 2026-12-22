@@ -111,8 +111,17 @@ function fieldHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, owner 
 	if ast.typeKind(tt, reads: reads, t: field) == ast.TypeKind.record and ast.heldInPlace(tt, reads: reads, t: field) 'inline'
 		return Holding.heldInline(inPlaceWords(tt, reads: reads, t: field))
 	end 'inline'
-	return formHolding(tt, reads: reads, t: t)
+	return memberHolding(tt, reads: reads, t: t, owner: owner, declared: declaredFieldType(tt, reads: reads, owner: owner, index: index))
 end 'fieldHolding'
+
+// memberHolding is how a member of the record or the union owner, declared as declared, keeps its value of the type t: in its
+// form. The layout of owner asks it with t as far as boundType binds it, and the code that reads and writes the member with t
+// whole, so a String's two words are told by owner and declared alone (ast.memberHeldAsString), and the two answers agree on
+// every member's room.
+function memberHolding(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID, owner ast.TypeID, declared ast.TypeID) returns Holding
+	if ast.memberHeldAsString(tt, reads: reads, owner: owner, declared: declared) then return Holding.heldString
+	return formHolding(tt, reads: reads, t: t)
+end 'memberHolding'
 
 // holdingWords is how many words a value takes where it is held as h among a box's words or a frame area's.
 function holdingWords(h Holding) returns Count
@@ -155,8 +164,7 @@ end 'plainElementBytes'
 
 // valueWords is how many words a value of the type takes where it is held.
 export function valueWords(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns Count
-	if ast.heldAsString(tt, reads: reads, t: t) then return stringValueBytes / wordBytes
-	return 1
+	return holdingWords(formHolding(tt, reads: reads, t: t))
 end 'valueWords'
 
 // zeroIsEmpty is whether the value whose words are all 0 is no value of the type, so that an empty slot of an array,
@@ -327,9 +335,12 @@ end 'fieldWords'
 
 // boundFieldType is the type of the field at index of the record owner, its declared type bound to owner's type arguments.
 function boundFieldType(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, index Count) returns ast.TypeID
-	let declared = ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: owner)).fieldAt(index).ty
-	return ast.boundType(tt, reads: reads, owner: owner, declared: declared)
+	return ast.boundType(tt, reads: reads, owner: owner, declared: declaredFieldType(tt, reads: reads, owner: owner, index: index))
 end 'boundFieldType'
+
+function declaredFieldType(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID, index Count) returns ast.TypeID
+	return ast.typeEntry(tt, reads: reads, t: ast.originOf(tt, reads: reads, t: owner)).fieldAt(index).ty
+end 'declaredFieldType'
 
 // recordWords is how many words the fields of the record owner take.
 function recordWords(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) returns Count
@@ -391,8 +402,9 @@ function caseWordsEach(tt ast.TypeSlot, reads ast.TypeTable, owner ast.TypeID) r
 		var words = 0 as Count
 		each.push(words)
 		for i in 0 upto payloadsOf(tt, reads: reads, owner: owner, caseIndex: c) 'payloads'
-			let payload = ast.boundType(tt, reads: reads, owner: owner, declared: ast.typeEntry(tt, reads: reads, t: origin).caseAt(c).payloadAt(i).ty)
-			words = try words + valueWords(tt, reads: reads, t: payload) otherwise panic("ir: a box past memory")
+			let declared = ast.typeEntry(tt, reads: reads, t: origin).caseAt(c).payloadAt(i).ty
+			let payload = ast.boundType(tt, reads: reads, owner: owner, declared: declared)
+			words = try words + holdingWords(memberHolding(tt, reads: reads, t: payload, owner: owner, declared: declared)) otherwise panic("ir: a box past memory")
 			each.push(words)
 		end 'payloads'
 	end 'cases'
