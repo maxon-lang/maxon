@@ -165,6 +165,10 @@ end 'main'
 error E2008: <fragment>:5:1: Mismatched end label: expected 'Color', got 'Colour'
 error E3057: <fragment>:8:29: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
+```Maxoncstderr:x64-windows
+error E2008: specs/end-labels/error.an-enum-end-label-names-another-enum.maxon:5:1: Mismatched end label: expected 'Color', got 'Colour'
+error E3057: specs/end-labels/error.an-enum-end-label-names-another-enum.maxon:8:29: the value may not fit ExitCode (0 to 4294967295); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
 
 <!-- test: error.a-union-end-label-names-another-union -->
 ```maxon

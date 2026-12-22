@@ -724,6 +724,10 @@ end 'main'
 error E2008: <fragment>:12:1: Mismatched end label: expected 'Countable', got 'Countables'
 error E3057: <fragment>:28:18: the value may not fit ExitCode (0 to 255); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
+```Maxoncstderr:x64-windows
+error E2008: specs/interface-extensions/error.mismatched-extension-end-label.maxon:12:1: Mismatched end label: expected 'Countable', got 'Countables'
+error E3057: specs/interface-extensions/error.mismatched-extension-end-label.maxon:28:18: the value may not fit ExitCode (0 to 4294967295); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
 
 ### An extension on a BASE interface discharges a DERIVED interface's requirement
 

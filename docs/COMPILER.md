@@ -2133,6 +2133,11 @@ values, a `not`, the call of a value that is no function and a wrong argument am
 resolve refused is that error alone, and a function whose paths end in a call of a refused name or signature is not judged
 to come back, since whether it does is unknown.
 
+In an extension a bare name may reach a member of a library extension. If a syntax error left another extension's
+target unread in the same module, the resolve checks its lost member names before that fallback. A matching name
+or an unread member name makes the lookup a consequence of the syntax error. A declaration found locally keeps
+its meaning.
+
 `interp` runs the same stages from the parse through lower, with the defines of its root's settings and no runtime module (`interpAt` in
 `maxon-bin/driver/interp.maxon`), and
 gives the IR to the interpreter instead of the backend.
