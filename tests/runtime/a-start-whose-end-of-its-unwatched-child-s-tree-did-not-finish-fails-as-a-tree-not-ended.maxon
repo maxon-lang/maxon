@@ -1,13 +1,14 @@
 // A start on macOS whose child's exit the event queue refuses to watch ends the child's tree and fails. Where that end did not
 // finish, processes it started may still run, so the start fails as a tree not ended, never as a setup that failed. The test refuses
 // the watch (testRefuseWatch), shortens the end's bound (testShortTreeEnd) and holds the end after its first round's listing
-// (testHoldEndRound), where it reads the child's group, its anchor's, and then after its kills (testHoldEndKilled): it starts a sleeper
-// into the group there, which the anchor's zombie holds and no kill has reached, and keeps the end held past its deadline, so the last
-// round finds the newcomer and the end is not complete. That round's kill ends it. The start runs on a green thread of its own while
+// (testHoldEndRound), where it reads the child's group, its anchor's, and then once it has sent its kills (letKill): the test waits there
+// until every process of the group has ended, starts a sleeper into the group, which the anchor's zombie holds and no kill has reached,
+// and keeps the end held past its deadline, so the last round finds the newcomer and the end is not complete. That round's kill ends it. The start runs on a green thread of its own while
 // main answers the holds, and ends them as it returns. It does so for a start of a run (startRequest), whose failure is then a tree
 // not ended, and for __Builtins.runProcess (osRunCommandLine), whose error is then RunProcessError.treeNotEnded.
 // with: runtime/members
 // with: runtime/ends
+// with: runtime/looks
 // unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
 //> start: the newcomer entered the child's group: true
 //> start: the start failed as a tree not ended: true
@@ -23,8 +24,10 @@ let killNumber = 9 as Count
 // How long the hold after the kills keeps the end: past the deadline of a run's end.
 let pastDeadlineNanos = (shortTreeEndMs + 300) * nanosPerMilli
 
-// How long the end's kills, sent before the start returns, are given to land on the newcomer and on the anchor.
+// How long the end's kills are given to land.
 let killLandsMs = 2000 as Count
+
+let killLandsNanos = killLandsMs * nanosPerMilli
 
 // The record that the start's green thread shares with main: whether the start failed as a tree not ended.
 let startTreeOffset = 0 as Count
@@ -50,8 +53,8 @@ function trial(label String, runner Count)
 	greenReady(starter)
 	if not awaitHeld(testHoldEndRound) then panic("{label}: the end was never held after a round")
 	let group = startedGroup()
-	let anchorOpen = opened(group)
-	testHoldsChange(schedulerOfThread(), clear: testHoldEndRound or testEndHeld, add: testHoldEndKilled)
+	letKill()
+	if not lookUntil(UnsignalledState.groupOver(group), withinNanos: killLandsNanos) then panic("{label}: the kills did not end the child's group")
 	var newcomer = 0 as Count
 	var newcomerOpen = noNewcomer
 	var entered = false
@@ -73,8 +76,6 @@ function trial(label String, runner Count)
 		reaped(newcomer)
 		osProcessClose(newcomerOpen)
 	end 'reap'
-	if osProcessWait(anchorOpen, ms: killLandsMs) != processWaitEnded then panic("{label}: the anchor of the child's group did not end")
-	osProcessClose(anchorOpen)
 	print("{label}: the newcomer entered the child's group: {entered}\n")
 	print("{label}: the start failed as a tree not ended: {__Raw.loadWord(record, offset: startTreeOffset) == set}\n")
 	print("{label}: the end ended the newcomer: {entered and ended}\n")

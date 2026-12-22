@@ -2,15 +2,17 @@
 // as held and then ends the tree; where that end is cut short, the run answers that its tree was not ended, with the streams that were
 // held, as a deadline before the exit answers it. The child, a shell, starts a sleeper into the run's group and exits. The test shortens
 // the end's bound (testShortTreeEnd) and holds the end after its first round's listing (testHoldEndRound), where it reads the run's
-// group, and then after its kills (testHoldEndKilled): there it starts a newcomer into the group, which no kill has reached, and keeps
-// the end held past the bound that its first kills began, so the last round finds the newcomer, and the end is not complete. The event
-// queue does not watch the run's anchor (testRefuseDetachedWatch), whose zombie so holds the group for the newcomer until the run is let
-// go. The end still kills what it found. The run waits on a green thread of its own while main answers the holds. Linux counts an end
-// complete by what still runs after it, which the reaper's test makes (the end at a child's exit and the reaper), and Windows's end of a
-// job has no round to hold.
+// group, and then once it has sent its kills (letKill): there it waits until every process of the group has ended, starts a newcomer into
+// the group, which no kill has reached, and keeps the end held past the bound that its first kills began, so the last round finds the
+// newcomer, and the end is not complete. The event queue does not watch the run's anchor (testRefuseDetachedWatch), whose zombie so holds
+// the group for the newcomer until the run is let go. The end still kills what it found. The run waits on a green thread of its own while
+// main answers the holds, and begins its wait, from which its deadline counts, once the child has exited. Linux counts an end complete by
+// what still runs after it, which the reaper's test makes (the end at a child's exit and the reaper), and Windows's end of a job has no
+// round to hold.
 // with: runtime/members
 // with: runtime/ends
 // with: runtime/runs
+// with: runtime/looks
 // unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
 //> the run answers its tree not ended: true
 //> the run names its output and its error held: true
@@ -18,6 +20,8 @@
 let childScript = "sleep 60 & exit 0"
 
 let runDeadlineMs = 500 as Count
+
+let killLandsNanos = 5000 * nanosPerMilli
 
 // How long the first hold after the kills keeps the end: past its short bound.
 let pastBoundNanos = (shortTreeEndMs + 200) * nanosPerMilli
@@ -36,8 +40,8 @@ function main() returns ExitCode
 	let runner = startHelper(__Raw.codeAddress("runChildMain"), argument: record)
 	if not awaitHeld(testHoldEndRound) then panic("the end was never held after a round")
 	let group = startedGroup()
-	testHoldsChange(schedulerOfThread(), clear: testHoldEndRound or testEndHeld, add: testHoldEndKilled)
-	if not awaitHeld(testHoldEndKilled) then panic("the end was never held after its kills")
+	letKill()
+	if not lookUntil(UnsignalledState.groupOver(group), withinNanos: killLandsNanos) then panic("the kills did not end the run's group")
 	let newcomer = sleeperSpawn(group)
 	if failed(newcomer) then panic("the newcomer did not start")
 	greenSleep(pastBoundNanos)
@@ -58,6 +62,7 @@ end 'main'
 function runChildMain(g Count) returns Count
 	let record = greenArgument(g, index: 0)
 	let handle = scriptRun(childScript, port: "", output: spawnOutputCollect)
+	childExited(handle)
 	runEnded(handle, ms: runDeadlineMs, kindAddress: fieldAt(record, offset: runKindOffset), heldAddress: fieldAt(record, offset: runHeldOffset))
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	return 0

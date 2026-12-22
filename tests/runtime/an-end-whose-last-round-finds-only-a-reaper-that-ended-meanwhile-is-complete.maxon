@@ -1,9 +1,10 @@
 // The last round of an end on Linux, the one that begins past the bound, lists again where all it found is a child that had ended, and is
 // complete where nothing is left: that child is a run's reaper, which the end passes through and never waits for, and the run may let it
-// go at any moment. The child of a run is a held member. The test shortens the end's bound (testShortTreeEnd) and holds the end after its
-// kills (testHoldEndKilled), by which the member has ended, lets the run go there, waits until its reaper has ended, and keeps the end
-// held past the bound that its first kills began. The event queue does not watch the reaper (testRefuseDetachedWatch), so it is a zombie
-// for the round that follows, which finds it ended for the first time.
+// go at any moment. The run's child, a member, has ended by itself before the end begins, so the end finds the reaper alone and waits
+// for no process that it killed. The test shortens the end's bound (testShortTreeEnd) and holds the end after its kills
+// (testHoldEndKilled), lets the run go there, waits until its reaper has ended, and keeps the end held past the bound that its first kills
+// began. Neither the event queue (testRefuseDetachedWatch) nor the let go itself (runLetGo) reaps the reaper, so it is a zombie for the
+// round that follows, which finds it ended for the first time.
 // model-gap: processes
 // with: runtime/members
 // with: runtime/ends
@@ -25,11 +26,13 @@ function main() returns ExitCode
 	let rendezvous = rendezvousOpen()
 	let run = memberRun(memberLine, port: portOfRendezvous(rendezvous))
 	let member = heldMember(rendezvous, line: memberLine, step: "the child of the run")
-	let reaper = opened(parentOf(memberPid(member)))
+	let reaperPid = parentOf(memberPid(member))
+	let reaper = opened(reaperPid)
+	memberLetEnd(member)
 	let ending = endBegun(testShortTreeEnd or testHoldEndKilled)
 	testHoldsChange(schedulerOfThread(), clear: 0, add: testRefuseDetachedWatch)
 	if not awaitHeld(testHoldEndKilled) then panic("the end was never held after its kills")
-	subprocessReleaseHandle(run)
+	runLetGo(run, reaper: reaperPid)
 	if osProcessWait(reaper, ms: memberEndsWithinMs) != processWaitEnded then panic("the reaper of the run that was let go did not end")
 	greenSleep(pastBoundNanos)
 	let zombies = ownZombies()
@@ -42,7 +45,20 @@ function main() returns ExitCode
 	print("the end is complete: {completeOrSaid(ending)}\n")
 	endDropped(ending)
 	osProcessClose(reaper)
-	memberLetGo(member)
 	rendezvousClose(rendezvous)
 	return 0
 end 'main'
+
+// runLetGo lets a run go with its reaper stopped meanwhile. The let go ends the reaper and then looks at the children that nothing waits
+// for (strayChildrenReaped), where a reaper that has ended by then is reaped and leaves no zombie: a stopped one ends only after that look.
+function runLetGo(run Count, reaper Count)
+	_ = signalProcess(reaper, signal: stopSignal)
+	let info = alloc(linuxSiginfoBytes)
+	enterBlocking()
+	let stopped = childStopWait(reaper, info: info, options: linuxWaitStopped)
+	exitBlocking()
+	free(info)
+	if failed(stopped) then panic("the reaper of the run was not stopped")
+	subprocessReleaseHandle(run)
+	_ = signalProcess(reaper, signal: continueSignal)
+end 'runLetGo'

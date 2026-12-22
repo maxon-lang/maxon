@@ -45,10 +45,6 @@ let latestLine = "latest"
 
 	let trialBytes = 24 as Count
 
-	// How long the test waits for the root's end at a hold of the sweep: at one of the first listing the root has not been killed, and at
-	// any later one it has.
-	let rootEndsWithinMs = 1000 as Count
-
 	// member starts its successor once the test lets it go, and ends.
 	function member(port String) returns ExitCode
 		heldByTest(port, line: memberLine)
@@ -163,6 +159,20 @@ let latestLine = "latest"
 		return over
 	end 'jobTrial'
 
+	// listedBelow is how many processes a listing finds below the process of an id, as the sweep's does (sweepExtend).
+	function listedBelow(root Count) returns Count
+		var count = 0 as Count
+		let table = sweepListing(__Raw.addressOf(count))
+		if table == 0 then panic("the system lists no processes")
+		let holder = sweepHolder(table, count: count, pid: root)
+		if holder == 0 then panic("the root {root} is not listed")
+		let members = sweepExtend(sweepPush(sweepNew(), pid: root, created: __Raw.loadWord(holder, offset: sweepListedCreatedOffset)), table: table, count: count)
+		freeUncounted(table)
+		let below = __Raw.wrappingSub(sweepCount(members), right: 1)
+		freeUncounted(members)
+		return below
+	end 'listedBelow'
+
 	// sweepTrial ends the root's tree while the root starts a child that the first listing did not have, and that child, which the listing
 	// after the root's kill has, one more, with the sweep held there past the bound that the kill began.
 	function sweepTrial(rendezvous Count)
@@ -174,14 +184,17 @@ let latestLine = "latest"
 		let rootOpen = opened(memberPid(rootMember))
 		let ending = treeEndBegun(rootOpen, hold: testHoldListedOpen or testShortTreeEnd)
 		if not awaitHeld(testHoldListedOpen) then panic("the sweep opened no process")
+		// Each process that the first listing holds, console hosts that the system made for them among them, is a hold of its own before
+		// the root's kill. The root starts nothing until it is let go, so a listing made here finds the same ones.
+		let firstOpens = listedBelow(memberPid(rootMember))
 		memberLetGo(rootMember)
 		let later = heldMember(rendezvous, line: laterLine, step: "the child started after the listing")
 		let laterOpen = opened(memberPid(later))
-		// The first listing may hold console hosts that the system made for its processes, each a hold of its own.
-		while osProcessWait(rootOpen, ms: rootEndsWithinMs) != processWaitEnded 'firstListing'
+		for _ in 0 upto firstOpens 'firstListing'
 			letHeldGo()
 			if not awaitHeld(testHoldListedOpen) then panic("the sweep opened nothing after the root's kill")
 		end 'firstListing'
+		if osProcessWait(rootOpen, ms: memberEndsWithinMs) != processWaitEnded then panic("the sweep's kill did not end the root")
 		memberLetGo(later)
 		let latest = heldMember(rendezvous, line: latestLine, step: "the child of the child started after the listing")
 		let latestOpen = opened(memberPid(latest))

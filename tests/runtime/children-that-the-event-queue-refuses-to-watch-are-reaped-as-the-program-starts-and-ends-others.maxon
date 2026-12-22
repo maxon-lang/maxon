@@ -1,12 +1,13 @@
 // A child that no wait is made for is reaped by the event queue. Where the system refuses the watch (testRefuseDetachedWatch), the
 // program's later starts and ends of runs look at it instead, so that its zombies do not grow with the children it has started. The
 // children are detached ones, and then the ones the runtime itself starts for a run: on Linux the reaper of a run let go while its child
-// runs, and on macOS the anchor of a run. Each has ended before the next is started, so a count after each finds the last one's zombie
-// at most.
+// runs, and on macOS the anchor of a run. The exit of each is over before the next is started, so a count after each finds the last
+// one's zombie at most: a child whose exit has only begun is none that a start could reap.
 // model-gap: files
 // with: runtime/members
 // with: runtime/runs
 // with: runtime/ends
+// with: runtime/looks
 // unsupported-targets: x64-windows, wasm32-wasi
 // deadline-ms: 60000
 //> the detached children left at most the last one's zombie: true
@@ -15,6 +16,8 @@
 let children = 12 as Count
 
 let memberLine = "member"
+
+let endsWithinNanos = memberEndsWithinMs * nanosPerMilli
 
 function main() returns ExitCode
 	if servedAsMember() then return 0
@@ -54,12 +57,13 @@ end 'detachedEnded'
 
 // endAwaited waits for the end of the open process of a word and closes it.
 function endAwaited(open Count)
-	if osProcessWait(open, ms: memberEndsWithinMs) != processWaitEnded then panic("the process {osProcessIdentityPid(open)} did not end")
+	if not lookUntil(UnsignalledState.exitOver(open), withinNanos: endsWithinNanos) then panic("the process {osProcessIdentityPid(open)} did not end")
 	osProcessClose(open)
 end 'endAwaited'
 
 // runEndedUnwaited starts a run, lets it go while its child runs, lets the child end, and returns once the child that the runtime
-// started for the run has ended too: on Linux the reaper, the child's parent, and on macOS the anchor, which leads the child's group.
+// started for the run has ended too: on Linux the reaper, the child's parent, and on macOS the anchor, which leads the child's group. The
+// run's own child is reaped by then, on Linux by the reaper and on macOS by the event queue, so that no count finds its zombie.
 function runEndedUnwaited(rendezvous Count)
 	let run = memberRun(memberLine, port: portOfRendezvous(rendezvous))
 	let member = heldMember(rendezvous, line: memberLine, step: "the child of the run")
@@ -68,7 +72,9 @@ function runEndedUnwaited(rendezvous Count)
 	#else
 		let own = opened(groupOfPid(memberPid(member)))
 	#endif
+	let child = memberPid(member)
 	subprocessReleaseHandle(run)
 	memberLetEnd(member)
+	if not lookUntil(UnsignalledState.reapedByAnother(child), withinNanos: endsWithinNanos) then panic("the child {child} of the run was not reaped")
 	endAwaited(own)
 end 'runEndedUnwaited'

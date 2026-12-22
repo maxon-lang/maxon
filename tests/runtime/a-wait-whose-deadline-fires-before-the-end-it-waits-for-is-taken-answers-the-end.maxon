@@ -1,21 +1,25 @@
 // A wait whose deadline fires while the end it waits for has come and is not taken yet asks the system before it answers, and answers the
 // end: a process that did not run for a while finds its timers and its events due together. The test has every take of the event queue
-// find nothing (testHoldTake), so that the deadline always comes first. The waits are one for an open process's end, whose member is
-// killed once the wait is parked on it, and one for a run, whose child exits by itself.
+// find nothing (testHoldTake), so that no wait is woken but by its deadline, and holds each wait after a look that found the process
+// running (testHoldLooked) until the end has come, which so comes before the wait parks and its deadline fires. The waits are one for an
+// open process's end, which is killed, and one for a run, whose child, a member, exits by itself.
 // model-gap: files
 // with: runtime/members
 // with: runtime/ends
 // with: runtime/runs
-// with: runtime/watches
+// with: runtime/looks
 // unsupported-targets: x64-windows, wasm32-wasi
+// deadline-ms: 60000
 //> the wait for an open process answers its end: true
 //> the wait for a run answers its child's exit: true
 
 let sleeperScript = "sleep 60"
 
-let exitScript = "exit 0"
+let memberLine = "member"
 
-// How long a wait of the test may take: long enough for the kill and the exit to be over by it, however late the host runs them.
+let silencedLook = testHoldTake or testHoldLooked
+
+// The deadline of a wait of the test.
 let waitMs = 2000 as Count
 
 let exitWaitMs = 10000 as Count
@@ -28,6 +32,7 @@ let waitAnswerOffset = 8 as Count
 let waitRecordBytes = 16 as Count
 
 function main() returns ExitCode
+	if servedAsMember() then return 0
 	processTrial()
 	runTrial()
 	return 0
@@ -37,16 +42,13 @@ function processTrial()
 	let shell = scriptRun(sleeperScript, port: "", output: spawnOutputDiscard)
 	let pid = subprocessGetPid(shell)
 	let open = opened(pid)
-	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testHoldTake)
-	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
 	let record = alloc(waitRecordBytes)
 	__Raw.storeWord(record, offset: waitForOffset, value: open)
-	let waiter = startHelper(__Raw.codeAddress("processWaitMain"), argument: record)
-	awaitParked(waiter)
+	let waiter = startHeld(__Raw.codeAddress("processWaitMain"), argument: record, holds: silencedLook, step: "the wait for the open process")
 	_ = signalProcess(pid, signal: killSignal)
-	_ = greenAwait(waiter)
+	endComes(open)
+	waitLetGo(waiter)
 	print("the wait for an open process answers its end: {__Raw.loadWord(record, offset: waitAnswerOffset) == processWaitEnded}\n")
-	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	osProcessClose(open)
 	free(record)
 	_ = subprocessWaitExit(shell, ms: exitWaitMs)
@@ -60,10 +62,39 @@ function processWaitMain(g Count) returns Count
 end 'processWaitMain'
 
 function runTrial()
-	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testHoldTake)
-	var kind = 0 as Count
-	var held = 0 as Count
-	runEnded(scriptRun(exitScript, port: "", output: spawnOutputDiscard), ms: waitMs, kindAddress: __Raw.addressOf(kind), heldAddress: __Raw.addressOf(held))
-	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
-	print("the wait for a run answers its child's exit: {kind == resultExited}\n")
+	let rendezvous = rendezvousOpen()
+	let run = memberRun(memberLine, port: portOfRendezvous(rendezvous))
+	let member = heldMember(rendezvous, line: memberLine, step: "the child of the run")
+	let open = opened(memberPid(member))
+	let record = alloc(waitRecordBytes)
+	__Raw.storeWord(record, offset: waitForOffset, value: run)
+	let waiter = startHeld(__Raw.codeAddress("runWaitMain"), argument: record, holds: silencedLook, step: "the wait for the run")
+	memberLetGo(member)
+	endComes(open)
+	#if os(Linux)
+		if not lookUntil(UnsignalledState.statusRelayed(run), withinNanos: memberEndsWithinMs * nanosPerMilli) then panic("the reaper did not say that the run's child ended")
+	#endif
+	waitLetGo(waiter)
+	print("the wait for a run answers its child's exit: {__Raw.loadWord(record, offset: waitAnswerOffset) == resultExited}\n")
+	osProcessClose(open)
+	free(record)
+	rendezvousClose(rendezvous)
 end 'runTrial'
+
+function runWaitMain(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	var held = 0 as Count
+	runEnded(__Raw.loadWord(record, offset: waitForOffset), ms: waitMs, kindAddress: fieldAt(record, offset: waitAnswerOffset), heldAddress: __Raw.addressOf(held))
+	return 0
+end 'runWaitMain'
+
+// endComes returns once the open process has ended, by no wait of the runtime's, which the hold would keep.
+function endComes(open Count)
+	if not lookUntil(UnsignalledState.exitOver(open), withinNanos: memberEndsWithinMs * nanosPerMilli) then panic("the process that is waited for did not end")
+end 'endComes'
+
+// waitLetGo ends the hold of a wait's looks and returns once the wait is over, with the takes silenced until then.
+function waitLetGo(waiter Count)
+	testHoldsChange(schedulerOfThread(), clear: testHoldLooked, add: 0)
+	_ = greenAwait(waiter)
+end 'waitLetGo'

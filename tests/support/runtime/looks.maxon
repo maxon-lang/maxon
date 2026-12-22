@@ -22,6 +22,13 @@
 		leaderThreadLeft(pid Count)
 		// An ended process is waited for by its parent or by the runtime: an id that leaves the table of processes is told to nobody.
 		reapedByAnother(pid Count)
+		// The exit of an open process is over, so that it is a zombie or gone, as every end reads it: macOS tells that an exit has begun and
+		// of its end nothing, and a hold of the runtime's looks (testHoldLooked) keeps every wait of the runtime's own for it.
+		exitOver(open Count)
+		// Every process of a group on macOS has ended, each a zombie until it is waited for (exitOver).
+		groupOver(group Count)
+		// The reaper of a run on Linux has said that the run's child has ended: the event queue tells the wait for the run alone.
+		statusRelayed(run Count)
 		// This program has no console any more: the host of one ends without a word to its programs, and GetConsoleCP is all that says.
 		consoleGone
 		// This many threads sleep on the runtime's lock at an address: a sleeper is linked through the word that a wait for the lock of a
@@ -70,12 +77,23 @@
 			stoppedNotOurs(pid) gives isStopped(pid)
 			leaderThreadLeft(pid) gives leaderLeft(pid)
 			reapedByAnother(pid) gives isReaped(pid)
+			exitOver(open) gives exitIsOver(open)
+			groupOver(group) gives groupIsOver(group)
+			statusRelayed(run) gives statusIsRelayed(run)
 			consoleGone gives hasNoConsole()
 			asleepOnRuntimeLock(lockAddress, sleepers) gives lockSleepers(lockAddress) >= sleepers
 			unlistedByJob(job, pid) gives not jobLists(job, pid: pid)
 			everyProcessorIdle gives allProcsIdle(schedulerOfThread())
 		end 'state'
 	end 'hasCome'
+
+	function exitIsOver(open Count) returns bool
+		let record = processHold(open)
+		if record == 0 then panic("the open process of an exit that a test waits for was closed")
+		let over = hostEnded(record)
+		processDrop(record)
+		return over
+	end 'exitIsOver'
 
 	// lockSleepers counts the threads asleep on a lock, from the newest, which its word names, along their wait links.
 	function lockSleepers(lockAddress Count) returns Count
@@ -113,6 +131,39 @@
 			free(scratch)
 			return gone
 		end 'isReaped'
+
+		// statusIsRelayed is whether the relay of the run of a handle has bytes that no read has taken, after its START was read.
+		function statusIsRelayed(run Count) returns bool
+			let child = childHold(run)
+			if child == 0 then panic("the run whose status a test waits for was released")
+			let block = alloc(pollProbeBytes)
+			let ready = pollNow(relayFd(wordAt(child, offset: childRunOffset), reaperEnd: false), block: block)
+			free(block)
+			childDrop(child)
+			return not failed(ready) and ready > 0
+		end 'statusIsRelayed'
+	#else
+		function statusIsRelayed(run Count) returns bool
+			panic("the run {run} has a reaper on Linux alone")
+		end 'statusIsRelayed'
+	#endif
+
+	#if os(macOS)
+		function groupIsOver(group Count) returns bool
+			var count = 0 as Count
+			let block = kinfoListing(kernProcGroup, argument: group, countAddress: __Raw.addressOf(count))
+			if block == 0 then panic("the group {group} did not list")
+			var over = true
+			for i in 0 upto count 'members'
+				if __Raw.loadByte(kinfoAt(block, index: i), offset: kinfoStateOffset) != stateZombie then over = false
+			end 'members'
+			freeUncounted(block)
+			return over
+		end 'groupIsOver'
+	#else
+		function groupIsOver(group Count) returns bool
+			panic("the group {group} is a tree of macOS's alone")
+		end 'groupIsOver'
 	#endif
 
 	#if os(macOS)
