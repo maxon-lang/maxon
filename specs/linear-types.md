@@ -1289,7 +1289,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: <fragment>:22:30: 'r' has a destructor, so it must be ended by one, and a closure drops what it owns; end it before the closure, or pass it to the closure's call as an argument
+error E3919: <fragment>:22:30: a closure drops what it owns, 'r' among it, but 'Resp' cannot be dropped ('Resp' has a destructor); end it before the closure, or pass it to the closure's call as an argument
 ```
 
 <!-- test: a-tuple-holding-a-linear-value-cannot-be-dropped -->
@@ -1731,7 +1731,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: <fragment>:37:12: a failure at line 37 would drop this value before what takes it runs, but 'Resp' cannot be dropped; compute what can fail first, into a variable
+error E3919: <fragment>:37:12: a failure at line 37 would drop this value before what takes it runs, but 'Resp' cannot be dropped ('Resp' has a destructor); compute what can fail first, into a variable
 ```
 
 <!-- test: a-linear-temporary-nobody-consumes-is-refused -->

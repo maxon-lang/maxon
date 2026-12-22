@@ -27191,7 +27191,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/model-linear/error.a-closure-that-captures-a-holder-of-an-owner-is-refused.maxon:53:28: 'c' has a destructor, so it must be ended by one, and a closure drops what it owns; end it before the closure, or pass it to the closure's call as an argument
+error E3919: specs/model-linear/error.a-closure-that-captures-a-holder-of-an-owner-is-refused.maxon:53:28: a closure drops what it owns, 'c' among it, but 'Crew' cannot be dropped ('Crew' holds 'Quiet.owner' in its field 'worker'; 'Quiet.owner' is the owner of a service, the one value that ends it); end it before the closure, or pass it to the closure's call as an argument
 ```
 
 <!-- test: error.slots-of-values-with-a-destructor-left-at-a-return-say-to-empty-and-end-them -->

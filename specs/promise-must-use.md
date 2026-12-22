@@ -611,7 +611,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/promise-must-use/error.a-promise-argument-in-flight-is-dropped-by-a-return-in-a-later-argument.maxon:38:7: a failure at line 38 would drop this value before what takes it runs, but 'Promise with Resp' cannot be dropped; compute what can fail first, into a variable
+error E3919: specs/promise-must-use/error.a-promise-argument-in-flight-is-dropped-by-a-return-in-a-later-argument.maxon:38:7: a failure at line 38 would drop this value before what takes it runs, but 'Promise with Resp' cannot be dropped ('Promise with Resp' owns a coroutine, which exactly one owner awaits); compute what can fail first, into a variable
 ```
 
 <!-- test: error.a-promise-in-a-record-in-flight-is-dropped-by-a-later-field-that-throws -->
@@ -674,7 +674,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/promise-must-use/error.a-promise-in-a-record-in-flight-is-dropped-by-a-later-field-that-throws.maxon:47:18: a failure at line 47 would drop this value before what takes it runs, but 'Promise with Resp' cannot be dropped; compute what can fail first, into a variable
+error E3919: specs/promise-must-use/error.a-promise-in-a-record-in-flight-is-dropped-by-a-later-field-that-throws.maxon:47:18: a failure at line 47 would drop this value before what takes it runs, but 'Promise with Resp' cannot be dropped ('Promise with Resp' owns a coroutine, which exactly one owner awaits); compute what can fail first, into a variable
 ```
 
 <!-- test: error.a-promise-in-a-tuple-in-flight-is-dropped-by-a-later-element-that-throws -->
@@ -728,7 +728,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/promise-must-use/error.a-promise-in-a-tuple-in-flight-is-dropped-by-a-later-element-that-throws.maxon:38:16: a failure at line 38 would drop this value before what takes it runs, but 'Promise with Resp' cannot be dropped; compute what can fail first, into a variable
+error E3919: specs/promise-must-use/error.a-promise-in-a-tuple-in-flight-is-dropped-by-a-later-element-that-throws.maxon:38:16: a failure at line 38 would drop this value before what takes it runs, but 'Promise with Resp' cannot be dropped ('Promise with Resp' owns a coroutine, which exactly one owner awaits); compute what can fail first, into a variable
 ```
 
 <!-- test: error.a-promise-in-an-array-literal-in-flight-is-dropped-by-a-later-element-that-leaves-the-loop -->
@@ -777,7 +777,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/promise-must-use/error.a-promise-in-an-array-literal-in-flight-is-dropped-by-a-later-element-that-leaves-the-loop.maxon:32:13: a failure at line 32 would drop this value before what takes it runs, but 'Promise with Resp' cannot be dropped; compute what can fail first, into a variable
+error E3919: specs/promise-must-use/error.a-promise-in-an-array-literal-in-flight-is-dropped-by-a-later-element-that-leaves-the-loop.maxon:32:13: a failure at line 32 would drop this value before what takes it runs, but 'Promise with Resp' cannot be dropped ('Promise with Resp' owns a coroutine, which exactly one owner awaits); compute what can fail first, into a variable
 ```
 
 <!-- test: error.a-promise-in-flight-is-refused-whatever-its-result-is -->
@@ -818,7 +818,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/promise-must-use/error.a-promise-in-flight-is-refused-whatever-its-result-is.maxon:25:8: a failure at line 25 would drop this value before what takes it runs, but 'Promise with Digit' cannot be dropped; compute what can fail first, into a variable
+error E3919: specs/promise-must-use/error.a-promise-in-flight-is-refused-whatever-its-result-is.maxon:25:8: a failure at line 25 would drop this value before what takes it runs, but 'Promise with Digit' cannot be dropped ('Promise with Digit' owns a coroutine, which exactly one owner awaits); compute what can fail first, into a variable
 ```
 
 <!-- test: error.a-closure-that-takes-a-promise-and-drops-it-is-refused -->
@@ -940,7 +940,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/promise-must-use/error.a-closure-that-captures-an-array-of-promises-is-refused.maxon:29:28: 'ps' has a destructor, so it must be ended by one, and a closure drops what it owns; end it before the closure, or pass it to the closure's call as an argument
+error E3919: specs/promise-must-use/error.a-closure-that-captures-an-array-of-promises-is-refused.maxon:29:28: a closure drops what it owns, 'ps' among it, but 'Array with (Promise with Resp)' cannot be dropped ('Array with (Promise with Resp)' holds 'Promise with Resp' as its elements; 'Promise with Resp' holds 'Resp' as its result; 'Resp' has a destructor); end it before the closure, or pass it to the closure's call as an argument
 ```
 
 <!-- test: error.promises-chosen-by-a-conditional-expression-are-each-refused-where-the-other-is-dropped -->
