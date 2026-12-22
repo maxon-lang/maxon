@@ -157,7 +157,7 @@ let carriedSource = "function main() returns ExitCode\n\tfree(alloc(40))\n\tlet 
 
 // sanitizerSymbols are the heap layer's functions as the IR's calls name them: the hooks, their settled forms and the entries
 // that the code of a build given --sanitize calls.
-let sanitizerSymbols = ["sanitizeAtPages", "sanitizeMakeRoot", "sanitizeAllocated", "sanitizeRecordAlloc", "sanitizeKind", "sanitizeKindTag", "sanitizeFree", "sanitizeFreeTaken", "sanitizeResized", "sanitizeResize", "sanitizeRunFreed", "sanitizeClearRun", "sanitizeHold", "sanitizeHoldLive", "sanitizeAtStart", "sanitizeReadOptions", "sanitizeLeaks", "sanitizeLeakReport", "sanitizeLiveAtEnd", "sanitizeLiveReport", "sanitizeShare", "sanitizeRelease", "sanitizeFreeString", "allocTyped"]
+let sanitizerSymbols = ["sanitizeAtPages", "sanitizeMakeRoot", "sanitizeAllocated", "sanitizeRecordAlloc", "sanitizeKind", "sanitizeKindTag", "sanitizeFree", "sanitizeFreeTaken", "sanitizeResized", "sanitizeResize", "sanitizeRunFreed", "sanitizeClearRun", "sanitizeHold", "sanitizeHoldLive", "sanitizeAtStart", "sanitizeReadOptions", "sanitizeLeaks", "sanitizeLeakReport", "sanitizeLiveAtEnd", "sanitizeProgramRuns", "sanitizeFreeLog", "sanitizeLiveReport", "sanitizeShare", "sanitizeRelease", "sanitizeFreeString", "allocTyped"]
 
 test 'a plain build carries no call of the heap layer, and one given --sanitize calls the free door at each free'
 	var plainMade = TestDirectory.make("sanitizeheap", of: "carried-plain")
@@ -223,6 +223,60 @@ test 'every box the backend allocates in a sanitized build is recorded with its 
 	end 'logged'
 	if cells != 2 then panic("sanitize heap: the free log names {cells} boxes of Cell, not the record and its copy:\n{out.stderr}")
 end 'every box the backend allocates in a sanitized build is recorded with its kind and type, in the runtime tier and in a copy routine'
+
+// scheduledFreeSource frees one box of its own in a program that has the scheduler, which its start makes.
+let scheduledFreeSource = "function main() returns ExitCode\n\tsleepMs(0)\n\tfree(alloc(40))\n\treturn 0\nend 'main'\n"
+
+// startReads are assignments that have the start of a program read a variable's text, which it frees before main.
+let startReads = ["", "{ir.preemptVariable}{assignedValueSeparator}off", "{ir.maxProcsVariable}{assignedValueSeparator}2"]
+
+test 'the free log holds the frees of the program alone, whatever its start reads'
+	var made = TestDirectory.make("sanitizeheap", of: "scheduled")
+	var switches = ast.RuntimeSwitches.none()
+	switches.sanitizes = true
+	_ = switchedProbe(made, name: "scheduled", source: scheduledFreeSource, switches: switches, what: "sanitize heap")
+	for read in startReads 'reads'
+		var environment = StringArray.create(0)
+		environment.push("{ir.sanitizeVariable}{assignedValueSeparator}{freeLogOption}")
+		if not read.isEmpty() then environment.push(read.clone())
+		let out = ranProgram(stagedExecutable(made.path, name: "scheduled", target: hostTarget()), environment: environment, arguments: StringArray.create(0), what: "sanitize heap: scheduled")
+		if target.exitCodeOf(out.status) != 0 then panic("sanitize heap: the scheduled program ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+		table.assertEqStr(out.stderr, expected: "sanitizer free: record\n", label: "the free log with '{read}'")
+	end 'reads'
+	made.ended()
+end 'the free log holds the frees of the program alone, whatever its start reads'
+
+// firstQueued is the call that lets main's code run, which the free log opens right before.
+let firstQueued = "queueReady("
+
+let logOpened = "sanitizeFreeLog("
+
+test 'on every target with a scheduler the free log opens once the start has made all that it makes, right before main runs'
+	for at in ast.knownTargets() 'targets'
+		let name = at.name()
+		if at.isWasm() then continue 'targets'
+		var made = TestDirectory.make("sanitizeheap", of: "opens-{name}")
+		var switches = ast.RuntimeSwitches.none()
+		switches.sanitizes = true
+		let built = switchedProbe(made, name: "opens", source: scheduledFreeSource, switches: switches, what: "sanitize heap", target: at)
+		made.ended()
+		var calls = StringArray.create(0)
+		for f in irFunctionTexts(built.generated.irText) 'functions'
+			if f.name != "runMainGreen" then continue 'functions'
+			for line in f.lines 'lines'
+				if line.contains("call ") then calls.push(line.clone())
+			end 'lines'
+		end 'functions'
+		var opens = 0 as Count
+		for (i, line) in calls.enumerated() 'order'
+			if not line.contains(logOpened) then continue 'order'
+			opens = table.successor(opens)
+			let next = try calls.get(table.successor(i as Count)) otherwise ""
+			if not next.contains(firstQueued) then panic("sanitize heap: on {name} the free log opens before {next}")
+		end 'order'
+		if opens != 1 then panic("sanitize heap: on {name} the start of main opens the free log {opens} times")
+	end 'targets'
+end 'on every target with a scheduler the free log opens once the start has made all that it makes, right before main runs'
 
 // spreadStacksSource prints how many of the depot's buckets the hashes of 1024 stacks of 16 return addresses fall in, which differ
 // in one frame alone, by a call's few bytes, as two stacks of one caller do.

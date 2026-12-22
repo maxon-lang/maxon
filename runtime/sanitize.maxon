@@ -123,7 +123,10 @@ let rootSpareLockOffset = 80 as Count
 // change the page heap's code in every build with it.
 let rootSpareTablesOffset = 88 as Count
 
-let rootBytes = 96 as Count
+// rootLogOpenOffset is whether the free log is open (sanitizeFreeLog); rootFreesOffset is whether the options ask for it.
+let rootLogOpenOffset = 96 as Count
+
+let rootBytes = 104 as Count
 
 // noSpareEntry is an empty list of the root's spares.
 let noSpareEntry = 0 as Count
@@ -641,7 +644,7 @@ function freeThroughDoor(box Count, counted bool, logged bool)
 	end 'raced'
 	__Raw.storeWord(record, offset: recordFreeStackOffset, value: capturedStack(root))
 	if counted then countFree(heap)
-	if logged and __Raw.loadWord(root, offset: rootFreesOffset) != unset then writeFreeLog(record)
+	if logged and logsFrees(root) then writeFreeLog(record)
 	heapProfileFree(box)
 	poisonFreedFill(box)
 	quarantine(heap, root: root, record: record, site: site)
@@ -700,7 +703,7 @@ end 'drainQuarantine'
 function sanitizeFreeString(bytes Count, word Count)
 	if bytes == noBox then return
 	let root = sanitizerRoot(heapPages(runningHeap()))
-	if __Raw.loadWord(root, offset: rootFreesOffset) != unset 'logged'
+	if logsFrees(root) 'logged'
 		let slot = standardError()
 		writeText(slot, text: freeLogPrefix)
 		writeText(slot, text: freeLogStringText)
@@ -709,6 +712,11 @@ function sanitizeFreeString(bytes Count, word Count)
 	end 'logged'
 	freeThroughDoor(bytes, counted: true, logged: false)
 end 'sanitizeFreeString'
+
+// logsFrees is whether a free of the program's is written to the free log.
+function logsFrees(root Count) returns bool
+	return __Raw.loadWord(root, offset: rootFreesOffset) != unset and __Raw.loadWord(root, offset: rootLogOpenOffset) != unset
+end 'logsFrees'
 
 // writeFreeLog writes the free log's line of a record at the counted door.
 function writeFreeLog(record Count)
@@ -1041,6 +1049,19 @@ function sanitizeReadOptions()
 	end 'options'
 	__Raw.storeRelease(root, offset: rootStartedOffset, value: set)
 end 'sanitizeReadOptions'
+
+// sanitizeProgramRuns is the hook of the start and the end of the program's own code, before main and once all that main started has
+// ended: nothing, settled as sanitizeFreeLog.
+function sanitizeProgramRuns(runs bool)
+end 'sanitizeProgramRuns'
+
+// sanitizeFreeLog opens the free log where the program's code starts and closes it where it has ended, so that the log holds the
+// program's frees alone: what the runtime reads and makes at its start (a variable's text, a system's answer) and gives back at
+// its end differs by the system and the environment. Between the two a box of the runtime's own takes the uncounted doors
+// (heap.maxon), which the log leaves out.
+function sanitizeFreeLog(runs bool)
+	__Raw.storeRelease(sanitizerRoot(runningPages()), offset: rootLogOpenOffset, value: set if runs else unset)
+end 'sanitizeFreeLog'
 
 // bytePlace is the place of the first byte of a buffer from from up to until that is byte, or until where none is.
 function bytePlace(buffer Count, from Count, until Count, byte Byte) returns Count
