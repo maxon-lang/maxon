@@ -1427,7 +1427,7 @@ A function that returns a borrowed place returns something that is not a place r
 
 ### E3927 — `borrowEscapes`
 
-A value that holds a borrow, a buffer's cursor or a value of a type that holds one, escapes what it borrows: it is returned past it, stored where it may outlive it, captured, boxed, or given to a type parameter that stands only for types that hold none.
+A value that holds a borrow, a buffer's cursor or a value of a type that holds one, escapes what it borrows: it is returned past it, stored where it may outlive it, captured, boxed, or given to a type parameter that stands only for types that hold none. A conformance that binds a type parameter of an interface to such a type is refused where it binds it, unless the interface's `where` bounds the parameter and a requirement, its own or one it inherits, returns it by value.
 
 ### E3928 — `libraryRootFile`
 

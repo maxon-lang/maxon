@@ -906,11 +906,21 @@ and an index, and nothing counts references.
   data, which last the whole run: a value or a view made of it, a cursor, an iterator or a slice, borrows nothing, so it
   may be bound, kept and returned as freely as an owned value. An interpolated String is made by its statement, and is one.
 - **What it may not do** (`E3927`): borrow a temporary, which ends with its statement; be taken over by a closure or a
-  behaviour, be put in an interface value, be bound by `if try` or `match consumes`; or stand for a type parameter. A type
-  parameter stands only for a type that holds no borrow, so that code over it, checked once, may store and return its values,
-  except where that code is checked as code over a value that holds one: `Self` in an extension of an interface, and an
-  associated type that the interface's `where` bounds (`Iterable`'s `Iter`). The check of a type argument waits for the
-  verify stage, when every type's fields are declared.
+  behaviour, be put in an interface value, be bound by `if try` or `match consumes`; or stand for a type parameter that
+  may not borrow.
+- **Which type parameters may borrow.** A type parameter stands only for a type that holds no borrow, so that code over it,
+  checked once, may store and return its values, except where that code is checked as code over a value that holds one:
+  `Self` in an extension of an interface, and a type parameter of an interface that may borrow. One that the interface
+  declares with `uses` may borrow when a `where` bounds it, its own or that of an interface it extends, and (a) an instance
+  requirement of the interface returns it by value, alone or inside its result type, as `Iterable`'s
+  `createIterator() returns Iter` hands out a cursor, or (b) the interface passes it to a parameter, of an interface it
+  extends, that may borrow. A `returns borrowed` result and a parameter of a requirement do not count. So a bounded `T` with
+  a requirement `first() returns T` may borrow, since that signature cannot be told from `createIterator() returns Iter`.
+  Every other parameter is like any type parameter: an extension of
+  `interface Bag uses T where T implements Hashable and Copyable`, none of whose requirements returns a `T` by value, may
+  store and return a `T` and make a `FixedArray with T`, and a conformance that binds `T` to a type that holds a borrow,
+  such as a cursor or a view, is `E3927` at the conformance, naming the parameter. The check of a type argument waits for
+  the verify stage, when every type's fields are declared.
 
 ### Function values
 
@@ -1194,8 +1204,13 @@ end 'wrap'
   `I` the bound `Iterator with E` as well. A conformance that binds an associated type to a type that breaks the bound
   is refused at the conformance (`E3017` where the type does not implement the bound's interface, `E3133` where it binds
   it otherwise), so the bound holds wherever the conformance is used. The `where` of an interface that it extends bounds the
-  types it binds there as well, and a generic bound of it gives the parameters those bounds too. A parameter that these bounds,
-  and the ones its own `where` writes, reach at two bindings of one interface is `E3995`.
+  types it binds there as well, and a type parameter that it passes there has that bound in the interface itself, substituted
+  and transitively: in an extension of `interface Walkable uses E, I extends Iterable with (E, I)` a value of `I` has
+  `Iterator`'s methods, as if `Walkable`'s own `where` wrote the bound. A generic bound of the interface gives the parameters
+  those bounds too. A parameter that these bounds, and the ones its own `where` writes, reach at two bindings of one
+  interface is `E3995`. Which bounded ones may stand for a type that holds a borrow is in "Borrowing values". Where a type
+  parameter of an interface lacks a capability, the refusal (`E3017`) does not ask for the bound in the interface's `where`
+  if the bound would let the parameter borrow while a type argument of it in the module takes no borrow.
 - **Instances.** A type names an instance with `with`: `Box with Count`, `Map with (String, Count)`, `lib.Option
   with Count`, and a `FixedArray` its count before the element, `FixedArray with 3 Int`, which only it takes (`E2056`). One argument is written bare, several in parentheses, and an argument that is an instance itself is
   parenthesized by convention: `Option with (Box with T)`. Their number is checked (`E2056`), except that inside the

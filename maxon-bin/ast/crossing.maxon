@@ -13,21 +13,27 @@ typealias TypesWalked = table.IntMap with bool
 // from, and so does every value of a type that holds one, a record with a field of such a type, a union with such a payload,
 // a tuple or a collection of such elements. A type parameter holds one only where its code is checked as code over one.
 export function holdsBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	var visiting = TypesWalked.new()
-	return holdsBorrowWithin(tt, reads: reads, t: t, visiting: visiting)
+	let none = TypeIDList.create(0)
+	return holdsBorrowGiven(tt, reads: reads, t: t, borrowing: none)
 end 'holdsBorrow'
 
-function holdsBorrowWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns bool
+// holdsBorrowGiven is holdsBorrow where each type parameter of borrowing is also checked as code over a value that holds one.
+export function holdsBorrowGiven(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList) returns bool
+	var visiting = TypesWalked.new()
+	return holdsBorrowWithin(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
+end 'holdsBorrowGiven'
+
+function holdsBorrowWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked) returns bool
 	if t == noType then return false
 	return match typeKind(tt, reads: reads, t: t) 'k'
 		builtinCursor gives true
 		builtinView gives true
-		typeParam gives typeEntry(tt, reads: reads, t: t).mayBorrow
-		record gives nominalHoldsBorrow(tt, reads: reads, t: t, visiting: visiting)
-		unionTy gives nominalHoldsBorrow(tt, reads: reads, t: t, visiting: visiting)
-		builtinArray gives argsHoldBorrow(tt, reads: reads, t: t, visiting: visiting)
-		builtinGroups gives argsHoldBorrow(tt, reads: reads, t: t, visiting: visiting)
-		builtinFrozen gives argsHoldBorrow(tt, reads: reads, t: t, visiting: visiting)
+		typeParam gives typeEntry(tt, reads: reads, t: t).mayBorrow or borrowing.contains(t)
+		record gives nominalHoldsBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
+		unionTy gives nominalHoldsBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
+		builtinArray gives argsHoldBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
+		builtinGroups gives argsHoldBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
+		builtinFrozen gives argsHoldBorrow(tt, reads: reads, t: t, borrowing: borrowing, visiting: visiting)
 		builtinSlotKey gives false
 		builtinLogSink gives false
 		builtinVector128 gives false
@@ -55,28 +61,28 @@ end 'holdsBorrowWithin'
 
 // argsHoldBorrow is whether a type argument of a built-in instance holds a borrow: an element of a collection, or what a
 // frozen value holds.
-function argsHoldBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns bool
+function argsHoldBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked) returns bool
 	let args = typeArgsOf(tt, reads: reads, t: t)
 	for i in 0 upto args.count() 'each'
-		if holdsBorrowWithin(tt, reads: reads, t: args.get(i), visiting: visiting) then return true
+		if holdsBorrowWithin(tt, reads: reads, t: args.get(i), borrowing: borrowing, visiting: visiting) then return true
 	end 'each'
 	return false
 end 'argsHoldBorrow'
 
 // nominalHoldsBorrow is whether a field of a record, a tuple's element among them, or a payload of a union holds a borrow,
 // at the instance's type arguments. A type that contains itself is looked at once.
-function nominalHoldsBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypesWalked) returns bool
+function nominalHoldsBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, borrowing TypeIDList, mutates visiting TypesWalked) returns bool
 	if visiting.has(t as Count) then return false
 	visiting.insert(t as Count, value: true)
 	let orig = originOf(tt, reads: reads, t: t)
 	for fi in 0 upto typeEntry(tt, reads: reads, t: orig).fields.count() 'fields'
 		let field = fieldType(tt, reads: reads, owner: t, index: fi)
-		if holdsBorrowWithin(tt, reads: reads, t: field, visiting: visiting) then return true
+		if holdsBorrowWithin(tt, reads: reads, t: field, borrowing: borrowing, visiting: visiting) then return true
 	end 'fields'
 	for ci in 0 upto typeEntry(tt, reads: reads, t: orig).cases.count() 'cases'
 		for pi in 0 upto typeEntry(tt, reads: reads, t: orig).caseAt(ci).payload.count() 'payload'
 			let payload = payloadType(tt, reads: reads, owner: t, caseIndex: ci, index: pi)
-			if holdsBorrowWithin(tt, reads: reads, t: payload, visiting: visiting) then return true
+			if holdsBorrowWithin(tt, reads: reads, t: payload, borrowing: borrowing, visiting: visiting) then return true
 		end 'payload'
 	end 'cases'
 	return false

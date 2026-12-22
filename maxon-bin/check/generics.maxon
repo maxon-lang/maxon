@@ -967,7 +967,7 @@ function requireConforms(mutates c Checker, p ast.Project, mutates ms ast.Module
 		// there where what it gives is (partLacks), and a promise of its own in a local is must-use.
 		let copies = iface == p.builtins.copyableTy
 		let lacking = partLacks(c, p: p, ms: ms, need: ast.CapNeed.of(copies), t: arg)
-		if lacking.missing then failLackedCapability(c, p: p, ms: ms, off: off, names: names, param: param, lacking: lacking, capName: names.iface, extended: "", inFn: inFn, errs: errs)
+		if lacking.missing then failLackedCapability(c, p: p, ms: ms, off: off, names: names, arg: arg, param: param, lacking: lacking, capName: names.iface, extended: "", inFn: inFn, errs: errs)
 		return
 	end 'structural'
 	if not typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) and refusesLackedCapability(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, inFn: inFn, errs: errs) then return
@@ -1004,14 +1004,20 @@ function refusesLackedCapability(mutates c Checker, p ast.Project, mutates ms as
 	let lacking = partLacks(c, p: p, ms: ms, need: ast.CapNeed.of(copies), t: arg)
 	if not lacking.missing then return false
 	let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
-	failLackedCapability(c, p: p, ms: ms, off: off, names: names, param: param, lacking: lacking, capName: capabilityName(copies), extended: ", which {names.iface} extends", inFn: inFn, errs: errs)
+	failLackedCapability(c, p: p, ms: ms, off: off, names: names, arg: arg, param: param, lacking: lacking, capName: capabilityName(copies), extended: ", which {names.iface} extends", inFn: inFn, errs: errs)
 	return true
 end 'refusesLackedCapability'
 
-// failLackedCapability refuses the type argument that names names for param, which lacks capName as lacking says, where
-// extended says which interface asked it, if not the capability itself.
-function failLackedCapability(c Checker, p ast.Project, ms ast.ModuleState, off diag.U32, names BoundNames, param ast.TypeID, lacking LackInfo, capName String, extended String, inFn ast.FuncID, mutates errs diag.ErrorList)
+// failLackedCapability refuses the type argument arg, which names names, for param, which lacks capName as lacking says, where
+// extended says which interface asked it, if not the capability itself. Where a borrow keeps arg out whatever bound is added
+// (borrowKeepsOut), the refusal says so in place of the bound, and offers no change.
+function failLackedCapability(c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, names BoundNames, arg ast.TypeID, param ast.TypeID, lacking LackInfo, capName String, extended String, inFn ast.FuncID, mutates errs diag.ErrorList)
 	let why = lackWhyText(p, ms: ms, info: lacking, capName: capName)
+	let keptOut = borrowKeepsOut(c, p: p, ms: ms, arg: arg, param: param, lacking: lacking, inFn: inFn)
+	if keptOut.isSome() 'borrow'
+		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "{names.subject} must be {capName}{extended}, but {why}, and {keptOut.unwrap()}", errs: errs)
+		return
+	end 'borrow'
 	checkFailFixed(c.modID, off: off, code: diag.errBoundNotMet, msg: "{names.subject} must be {capName}{extended}, but {why}: {boundFixText(p, ms: ms, from: c.modID, param: param, info: lacking, capName: capName)}", fix: lackBoundFix(p, ms: ms, fn: inFn, info: lacking, capName: capName), errs: errs)
 end 'failLackedCapability'
 

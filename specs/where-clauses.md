@@ -6636,3 +6636,674 @@ end 'main'
 error E3017: specs/where-clauses/error.a-conformance-declared-in-another-module-is-held-to-the-same-bounds.maxon:41:6: the type argument 'Box with Tag' for 'T' must be Droppable, which Droppy extends, but 'Box with Tag' has a destructor: a 'Box with Tag' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
 error E3017: specs/where-clauses/error.a-conformance-declared-in-another-module-is-held-to-the-same-bounds.maxon:42:2: the type argument 'Box with Tag' for 'T' must be Droppable, but 'Box with Tag' has a destructor: a 'Box with Tag' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
 ```
+
+### Which bounded parameters of an interface may hold a borrow
+
+A type parameter of an interface that its `where` bounds may stand for a type that holds a borrow, such as a cursor or a view,
+only where an instance requirement returns it by value, alone or inside its result, or where the interface passes it to a
+parameter, of an interface it extends, that may borrow. Every other one stands only for types that hold none, so an extension
+may store and return its values, and a conformance that binds it to a type that holds a borrow is refused there (`E3927`).
+
+<!-- test: an-extension-stores-and-returns-a-bounded-parameter-that-no-requirement-returns -->
+No requirement of `Bag` returns an `Item`, so its extension makes a `FixedArray` of the values it is given and returns one
+of them: `5 + 7 + 2`.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+interface Bag uses Item where Item implements Hashable and Copyable
+	typealias Slots = FixedArray with 3 Item
+	function size() returns Int
+end 'Bag'
+
+extension Bag
+	function spread(consumes item Item) returns Slots
+		return Slots.create(value: item)
+	end 'spread'
+
+	function echo(item Item) returns Item
+		let slots = spread(item.clone())
+		return slots.get(2).clone()
+	end 'echo'
+end 'Bag'
+
+type Tally implements Bag with Int
+	typealias Slots = FixedArray with 3 Int
+	var n as Int
+
+	static function make(n Int) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function size() returns Int
+		return n
+	end 'size'
+end 'Tally'
+
+function main() returns ExitCode
+	let t = Tally.make(2)
+	let slots = t.spread(5)
+	let back = t.echo(7)
+	return try slots.get(0) + back + t.size() as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+14
+```
+
+<!-- test: error.a-conformance-binds-a-parameter-that-no-requirement-returns-to-a-cursor -->
+An array's iterator holds a cursor into the array, and no requirement of `Bag` returns an `Item`: the conformance is refused
+where it binds the parameter.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Walk = ArrayIterator with Int
+
+interface Bag uses Item where Item implements Copyable
+	function size() returns Int
+end 'Bag'
+
+type Lens implements Bag with Walk
+	var items as Ints
+
+	static function make() returns Self
+		return Self{items: [3, 4, 5]}
+	end 'make'
+
+	function size() returns Int
+		return items.count() as Int
+	end 'size'
+end 'Lens'
+
+function main() returns ExitCode
+	return try Lens.make().size() as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3927: specs/where-clauses/error.a-conformance-binds-a-parameter-that-no-requirement-returns-to-a-cursor.maxon:12:22: 'ArrayIterator with Int' holds a borrow, so it cannot stand for the type parameter 'Item' of 'Bag', which may hold a borrow only where a 'where' bounds it and a requirement of 'Bag', or of an interface it extends, returns it by value: bind 'Item' to a type that owns what it holds
+```
+
+<!-- test: error.a-conformance-binds-a-parameter-that-no-requirement-returns-to-a-view -->
+A view of an array borrows the array as a cursor does.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Part = ArrayView with Int
+
+interface Bag uses Item where Item implements Copyable
+	function size() returns Int
+end 'Bag'
+
+type Lens implements Bag with Part
+	var items as Ints
+
+	static function make() returns Self
+		return Self{items: [3, 4, 5]}
+	end 'make'
+
+	function size() returns Int
+		return items.count() as Int
+	end 'size'
+end 'Lens'
+
+function main() returns ExitCode
+	return try Lens.make().size() as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3927: specs/where-clauses/error.a-conformance-binds-a-parameter-that-no-requirement-returns-to-a-view.maxon:12:22: 'ArrayView with Int' holds a borrow, so it cannot stand for the type parameter 'Item' of 'Bag', which may hold a borrow only where a 'where' bounds it and a requirement of 'Bag', or of an interface it extends, returns it by value: bind 'Item' to a type that owns what it holds
+```
+
+<!-- test: error.a-borrowed-result-and-a-parameter-of-a-requirement-do-not-let-a-parameter-borrow -->
+A requirement that lends an `Item` with `returns borrowed`, or takes one, hands out no value of it, so `Item` still stands
+only for types that hold none.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Walk = ArrayIterator with Int
+
+interface Peeker uses Item where Item implements Copyable
+	function peek() returns borrowed Item
+	function take(item Item) returns Int
+end 'Peeker'
+
+type Row implements Peeker with Walk
+	var walk as Walk
+
+	static function over(items Ints) returns Self throws IterationError
+		return Self{walk: try items.createIterator()}
+	end 'over'
+
+	function peek() returns borrowed Walk
+		return walk
+	end 'peek'
+
+	function take(item Walk) returns Int
+		return item.current()
+	end 'take'
+end 'Row'
+
+function main() returns ExitCode
+	let items = [3, 4, 5] as Ints
+	let r = try Row.over(items) otherwise panic("empty")
+	return try r.take(r.peek()) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3927: specs/where-clauses/error.a-borrowed-result-and-a-parameter-of-a-requirement-do-not-let-a-parameter-borrow.maxon:13:21: 'ArrayIterator with Int' holds a borrow, so it cannot stand for the type parameter 'Item' of 'Peeker', which may hold a borrow only where a 'where' bounds it and a requirement of 'Peeker', or of an interface it extends, returns it by value: bind 'Item' to a type that owns what it holds
+```
+
+<!-- test: a-bounded-parameter-that-a-requirement-returns-may-be-bound-to-a-cursor -->
+`first()` returns an `Item` by value, which a signature cannot tell from `Iterable`'s `createIterator()`, so `Item` may stand
+for an array's iterator, and the extension's code over it is checked as code over a value that holds a borrow: `4 + 1`.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Walk = ArrayIterator with Int
+
+interface Opener uses Item where Item implements Copyable
+	function first() returns Item throws IterationError
+end 'Opener'
+
+extension Opener
+	function opens() returns bool
+		_ = try first() otherwise return false
+		return true
+	end 'opens'
+end 'Opener'
+
+type Row implements Opener with Walk
+	var items as Ints
+
+	static function make() returns Self
+		return Self{items: [3, 4, 5]}
+	end 'make'
+
+	function first() returns Walk throws IterationError
+		return try items.createIterator()
+	end 'first'
+end 'Row'
+
+function main() returns ExitCode
+	let r = Row.make()
+	var it = try r.first() otherwise panic("empty")
+	try it.advance() otherwise panic("short")
+	let n = it.current()
+	return try (n + (1 if r.opens() else 0)) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+5
+```
+
+<!-- test: an-iterables-iterator-may-borrow-directly-and-through-an-interface-that-extends-it -->
+`Iterable` returns its `Iter` from `createIterator()`, so `Line` binds it to an array's iterator, and `Walkable` passes its
+own bounded `I` to it, so `Row` binds that one to the same iterator: `3 + 3 + 1 + 2`.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Walk = ArrayIterator with Int
+
+interface Walkable uses E, I extends Iterable with (E, I) where I implements Iterator with E
+	function size() returns Int
+end 'Walkable'
+
+extension Walkable
+	function steps() returns Int
+		var n = 0 as Int
+		for _ in self 'walk'
+			n = try n + 1 otherwise panic("too many")
+		end 'walk'
+		return n
+	end 'steps'
+end 'Walkable'
+
+type Row implements Walkable with (Int, Walk)
+	var items as Ints
+
+	static function make() returns Self
+		return Self{items: [3, 4, 5]}
+	end 'make'
+
+	function createIterator() returns Walk throws IterationError
+		return try items.createIterator()
+	end 'createIterator'
+
+	function size() returns Int
+		return items.count() as Int
+	end 'size'
+end 'Row'
+
+type Line implements Iterable with (Int, Walk)
+	var items as Ints
+
+	static function make() returns Self
+		return Self{items: [1, 2]}
+	end 'make'
+
+	function createIterator() returns Walk throws IterationError
+		return try items.createIterator()
+	end 'createIterator'
+end 'Line'
+
+function main() returns ExitCode
+	let r = Row.make()
+	let l = Line.make()
+	var total = 0 as Int
+	for x in l 'each'
+		total = try total + x otherwise panic("out of range")
+	end 'each'
+	return try r.steps() + r.size() + total as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+9
+```
+
+<!-- test: error.a-copyable-bound-is-not-offered-where-it-would-let-the-parameter-borrow -->
+`Twin` asks for a `Copyable` element, which `Element` is not known to be, but a bound in the `where` of `Sized` would let
+`Element`, which `first()` returns by value, stand for a type that holds a borrow, which `Twin` refuses: the refusal says so
+in place of offering the bound.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+type Twin uses T where T implements Copyable
+	var a as T
+end 'Twin'
+
+interface Sized uses Element
+	typealias Pair = Twin with Element
+	function first() returns Element
+end 'Sized'
+
+type Bag implements Sized with Int
+	typealias Pair = Twin with Int
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function first() returns Int
+		return 1
+	end 'first'
+end 'Bag'
+
+function main() returns ExitCode
+	return try Bag.make().first() as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.a-copyable-bound-is-not-offered-where-it-would-let-the-parameter-borrow.maxon:9:12: the type argument 'Element' for 'T' must be Copyable, but the type parameter 'Element' is not known to be Copyable, and a bound in the 'where' of 'Sized' does not make it fit: a requirement of the interface 'Sized', or of one it extends, returns 'Element' by value, so the bound lets 'Element' stand for a type that holds a borrow, and 'Twin' stands only for types that hold none
+```
+
+<!-- test: error.no-copyable-bound-is-offered-for-a-parameter-that-may-borrow -->
+`Element` is `Hashable` and `first()` returns it by value, so it may stand for a type that holds a borrow: no bound makes it
+fit `Twin`, and the refusal says why in place of offering `Copyable`.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+type Twin uses T where T implements Copyable
+	var a as T
+end 'Twin'
+
+interface Sized uses Element where Element implements Hashable
+	typealias Pair = Twin with Element
+	function first() returns Element
+end 'Sized'
+
+type Bag implements Sized with Int
+	typealias Pair = Twin with Int
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function first() returns Int
+		return 1
+	end 'first'
+end 'Bag'
+
+function main() returns ExitCode
+	return try Bag.make().first() as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.no-copyable-bound-is-offered-for-a-parameter-that-may-borrow.maxon:9:12: the type argument 'Element' for 'T' must be Copyable, but the type parameter 'Element' is not known to be Copyable, and no bound makes it fit: 'Element' may stand for a type that holds a borrow, because a requirement of the interface 'Sized', or of one it extends, returns it by value, and 'Twin' stands only for types that hold none
+error E3927: specs/where-clauses/error.no-copyable-bound-is-offered-for-a-parameter-that-may-borrow.maxon:9:19: 'Element' may stand for a type that holds a borrow, because a requirement of the interface 'Sized', or of one it extends, returns it by value, and 'Twin' stands only for types that hold none, so it cannot stand for the type parameter 'T', whose code may store, return or box its values; keep the value in a local and pass it to the functions that use it, or walk the collection with 'for'
+```
+
+<!-- test: error.no-copyable-bound-is-offered-where-another-use-of-the-parameter-takes-no-borrow -->
+`Opener`'s `Item` may borrow, so a bound would make `Element` fit it, but the bound would let `Element` stand for a type that
+holds a borrow, which `GHold` refuses: the refusal names `GHold` in place of offering the bound.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+type GHold uses T
+	var t as T
+end 'GHold'
+
+interface Opener uses Item where Item implements Copyable
+	function first() returns Item
+end 'Opener'
+
+interface Sized uses Element
+	typealias Op = Opener with Element
+	typealias Held = GHold with Element
+	function first() returns Element
+end 'Sized'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: pending
+```
+```Maxoncstderr:x64-linux
+error E3017: specs/where-clauses/error.no-copyable-bound-is-offered-where-another-use-of-the-parameter-takes-no-borrow.maxon:13:12: the type argument 'Element' for 'Item' must be Copyable, but the type parameter 'Element' is not known to be Copyable, and a bound in the 'where' of 'Sized' does not make it fit: a requirement of the interface 'Sized', or of one it extends, returns 'Element' by value, so the bound lets 'Element' stand for a type that holds a borrow, and 'GHold' stands only for types that hold none
+```
+
+<!-- test: error.no-copyable-bound-is-offered-where-an-interface-that-takes-it-has-a-use-that-takes-no-borrow -->
+`Deeper` passes its `E` to `Sized`, so a bound in the `where` of `Sized` would bound `E` too, and `Deeper`'s `GHold` of it
+refuses a type that holds a borrow.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+type GHold uses T
+	var t as T
+end 'GHold'
+
+interface Opener uses Item where Item implements Copyable
+	function first() returns Item
+end 'Opener'
+
+interface Sized uses Element
+	typealias Op = Opener with Element
+	function first() returns Element
+end 'Sized'
+
+interface Deeper uses E extends Sized with E
+	typealias Held = GHold with E
+end 'Deeper'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: pending
+```
+```Maxoncstderr:x64-linux
+error E3017: specs/where-clauses/error.no-copyable-bound-is-offered-where-an-interface-that-takes-it-has-a-use-that-takes-no-borrow.maxon:13:12: the type argument 'Element' for 'Item' must be Copyable, but the type parameter 'Element' is not known to be Copyable, and a bound in the 'where' of 'Sized' does not make it fit: a requirement of the interface 'Sized', or of one it extends, returns 'Element' by value, so the bound lets 'Element' stand for a type that holds a borrow, and 'GHold' stands only for types that hold none
+```
+
+### An interface's parameters take the bounds of the interfaces it extends
+
+A type parameter that an interface passes to one it extends has the bound that the extended interface's `where` states for
+it, substituted and transitively, in the interface itself: code over it calls the bound's methods, and it may hold a borrow
+where the parameter it is passed to may.
+
+<!-- test: an-interfaces-parameter-has-the-bound-of-the-interface-it-extends -->
+Neither `Walkable` nor `Deeper`, which extends it, writes a `where`, and each passes its `I` on to `Iterable`, so `I` has
+`Iterator`'s methods in an extension of each, and in a generic type bounded by one, in whatever order the three are
+declared: `4 + 4 + 4`.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+type Reader uses S, E, I where S implements Deeper with (E, I), E implements Copyable
+	static function read(it I) returns E
+		return it.current().clone()
+	end 'read'
+end 'Reader'
+
+extension Deeper
+	function deeper(it I) returns E where E implements Copyable
+		return it.current().clone()
+	end 'deeper'
+end 'Deeper'
+
+interface Deeper uses E, I extends Walkable with (E, I)
+	function depth() returns Int
+end 'Deeper'
+
+interface Walkable uses E, I extends Iterable with (E, I)
+	function size() returns Int
+end 'Walkable'
+
+extension Walkable
+	function under(it I) returns E where E implements Copyable
+		return it.current().clone()
+	end 'under'
+end 'Walkable'
+
+type Counting implements Iterator with Int
+	var at as Int
+
+	static function from(at Int) returns Self
+		return Self{at: at}
+	end 'from'
+
+	function current() returns borrowed Int
+		return at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if at >= 9 then throw IterationError.exhausted
+		at = at + 1
+	end 'advance'
+end 'Counting'
+
+type Row implements Deeper with (Int, Counting)
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function createIterator() returns Counting throws IterationError
+		return Counting.from(3)
+	end 'createIterator'
+
+	function size() returns Int
+		return 6
+	end 'size'
+
+	function depth() returns Int
+		return 2
+	end 'depth'
+end 'Row'
+
+typealias Reads = Reader with (Row, Int, Counting)
+
+function main() returns ExitCode
+	let r = Row.make()
+	var it = try r.createIterator() otherwise panic("empty")
+	try it.advance() otherwise panic("short")
+	let total = try r.under(it) + r.deeper(it) + Reads.read(it) otherwise panic("out of range")
+	return try total as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+12
+```
+
+<!-- test: a-cursor-may-be-bound-to-a-parameter-that-takes-its-bound-from-an-extended-interface -->
+`Walkable`'s `I` is `Iterable`'s `Iter`, bounded and able to hold a borrow as that one is, so `Row` binds it to an array's
+iterator: `4 + 3`.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Walk = ArrayIterator with Int
+
+interface Walkable uses E, I extends Iterable with (E, I)
+	function size() returns Int
+end 'Walkable'
+
+extension Walkable
+	function under(it I) returns E where E implements Copyable
+		return it.current().clone()
+	end 'under'
+end 'Walkable'
+
+type Row implements Walkable with (Int, Walk)
+	var items as Ints
+
+	static function make() returns Self
+		return Self{items: [3, 4, 5]}
+	end 'make'
+
+	function createIterator() returns Walk throws IterationError
+		return try items.createIterator()
+	end 'createIterator'
+
+	function size() returns Int
+		return items.count() as Int
+	end 'size'
+end 'Row'
+
+function main() returns ExitCode
+	let r = Row.make()
+	var it = try r.createIterator() otherwise panic("empty")
+	try it.advance() otherwise panic("short")
+	let total = try r.under(it) + r.size() otherwise panic("out of range")
+	return try total as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+7
+```
+
+<!-- test: a-parameter-takes-the-bound-of-an-interface-of-another-module -->
+```maxon
+// --- file: shapes/walk.maxon
+export interface Walkable uses E, I extends Iterable with (E, I)
+	function cursor() returns I throws IterationError
+end 'Walkable'
+
+// --- file: main.maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Walk = ArrayIterator with Int
+
+interface Deeper uses E, I extends shapes.Walkable with (E, I)
+	function size() returns Int
+end 'Deeper'
+
+extension Deeper
+	function deeper(it I) returns E where E implements Copyable
+		return it.current().clone()
+	end 'deeper'
+end 'Deeper'
+
+extension shapes.Walkable
+	function under(it I) returns E where E implements Copyable
+		return it.current().clone()
+	end 'under'
+end 'Walkable'
+
+type Row implements Deeper with (Int, Walk)
+	var items as Ints
+
+	static function make() returns Self
+		return Self{items: [3, 4, 5]}
+	end 'make'
+
+	export function createIterator() returns Walk throws IterationError
+		return try items.createIterator()
+	end 'createIterator'
+
+	export function cursor() returns Walk throws IterationError
+		return try items.createIterator()
+	end 'cursor'
+
+	function size() returns Int
+		return items.count() as Int
+	end 'size'
+end 'Row'
+
+function main() returns ExitCode
+	let r = Row.make()
+	var it = try r.cursor() otherwise panic("empty")
+	try it.advance() otherwise panic("short")
+	let total = try r.deeper(it) + r.under(it) + r.size() otherwise panic("out of range")
+	return try total as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+11
+```
+
+<!-- test: error.an-inherited-bound-and-a-written-one-are-at-one-binding -->
+`Iterable`'s `where` binds `Iterator` to `E` for `I`, which `Walkable`'s own binds to `F`.
+```maxon
+interface Walkable uses E, F, I extends Iterable with (E, I) where I implements Iterator with F
+	function size() returns bool
+end 'Walkable'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3995: specs/where-clauses/error.an-inherited-bound-and-a-written-one-are-at-one-binding.maxon:2:41: 'I' is bound by 'stdlib.core.Iterator' twice, as 'stdlib.core.Iterator with F' directly and as 'stdlib.core.Iterator with E' through 'stdlib.core.Iterable's where, which no type meets, since a type implements an interface once, at one binding: bind it alike in both, or drop one of the bounds
+```
+
+<!-- test: error.an-instance-is-held-to-an-inherited-bound -->
+`I` takes `Iterable`'s bound in `Walkable`, so an instance that binds it to a type that is no iterator is refused.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+interface Walkable uses E, I extends Iterable with (E, I)
+	function size() returns Int
+end 'Walkable'
+
+typealias Numbers = Walkable with (Int, Int)
+
+function sizeOf(n Numbers) returns Int
+	return n.size()
+end 'sizeOf'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.an-instance-is-held-to-an-inherited-bound.maxon:8:11: 'Int' is built in and implements no interface, so it cannot be Iterator for 'I'; declare 'extension int implements stdlib.core.Iterator with Int', or wrap it in a type of your own that declares 'implements stdlib.core.Iterator with Int'
+```
+
+<!-- test: error.an-instance-is-held-to-a-bound-that-names-a-typealias -->
+`Holder`'s bound names a typealias, so it is given to `T` after the typealiases are declared, and the instance that one of
+them names is held to it all the same.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+type Holder uses T where T implements Iterator with Ints
+	var n as Int
+end 'Holder'
+
+typealias Numbers = Holder with Int
+
+function countOf(h Numbers) returns Int
+	return h.n
+end 'countOf'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: specs/where-clauses/error.an-instance-is-held-to-a-bound-that-names-a-typealias.maxon:10:11: 'Int' is built in and implements no interface, so it cannot be Iterator for 'T'; declare 'extension int implements stdlib.core.Iterator with (Array with Int)', or wrap it in a type of your own that declares 'implements stdlib.core.Iterator with (Array with Int)'
+```

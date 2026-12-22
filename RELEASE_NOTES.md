@@ -26,6 +26,23 @@ release's version as its heading when the release is cut.
   enum with a `cancelled` case of its own binds no merged error (`E3991`), as one with its own `serviceStopped` does.
   Fix: add a `cancelled` arm to each such `match`, ending the arguments it holds as the `serviceStopped` arm does; rename
   a reply's own `cancelled` case, or handle the send and the await apart.
+- A type parameter that an interface passes to one it extends has the bound that the extended interface's `where` states for
+  it: `interface Walkable uses E, I extends Iterable with (E, I)` bounds `I` by `Iterator with E`. An instance that binds it to
+  a type that breaks the bound is `E3017`, and a `where` of the interface or of an extension of it that binds the bound's
+  interface otherwise is `E3995`, where 0.6.0 compiled both. Where the parameter it is passed to may hold a borrow it may too,
+  so an extension that puts its values in an `Array`, a `FixedArray` or an `Option`, captures one in a closure or puts one in
+  an interface value is `E3927`.
+  Fix: bind a type that meets the bound, write the two bounds alike or drop one, and use each value where it is made.
+- An instance written in a typealias, a `where` or an `extends` is held to every bound of its generic type or interface, one
+  that names a typealias or is declared later included (`E3017`), where 0.6.0 compiled it.
+  Fix: give it a type argument that meets the bound.
+- A bounded type parameter of an interface may hold a borrow only where an instance requirement returns it by value, alone or
+  inside its result type (as `Iterable`'s `createIterator() returns Iter` does), or where the interface passes it to a
+  parameter, of an interface it extends, that may borrow. A `returns borrowed` result and a parameter of a requirement do not
+  count. A conformance that binds any other such parameter to a type that holds a borrow, such as a cursor or a view, is
+  `E3927` at the conformance, where 0.6.0 compiled it. Code over such a parameter may store and return its values.
+  Fix: bind an owned type, such as the array that a view's `toArray()` gives; or, where the conformer hands the borrowing value
+  out, declare a requirement of the interface that returns the parameter by value.
 - The HTTP server returns `400 Bad Request` before calling the handler for a malformed `Host` field, including
   an invalid IP literal, an incomplete percent escape or a port outside the range 0 to 65535.
   Fix: send a nonempty host, put IPv6 addresses in brackets and use decimal digits for the port, as in `Host: [::1]:8080`.

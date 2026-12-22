@@ -4,8 +4,110 @@
 // that holds a borrow lives in a local of the scope that made it and is lent to the functions it is passed to; it is not
 // returned past what it borrows, stored where it may outlive it, captured, boxed or frozen, and what it borrows is held
 // while it lives. A type parameter stands only for a type that holds no borrow, except where its code is checked as code
-// over one: the 'Self' of an extension of an interface and an associated type that the interface's 'where' bounds. It
+// over one: the 'Self' of an extension of an interface and an associated type that the interface hands out by value. It
 // never stands for a function value that holds a borrow (mayStandAt).
+
+// declareBorrowingParams decides which type parameters of the module's interfaces may hold a borrow (mayBorrow), once the
+// module's requirements are declared and before the bodies and the verify stage read it: a read before it finds none, which
+// only queueBorrowFree makes, and it leaves the check to the verify stage. A parameter of an interface that one of the module
+// extends is decided before it where that interface is another module's, whose declare stage this one waits on, and by the
+// settling loop where it is this module's.
+function declareBorrowingParams(c Checker, p ast.Project, mutates ms ast.ModuleState)
+	let params = moduleInterfaceParams(c, p: p, ms: ms)
+	var changed = true
+	while changed 'settle'
+		changed = false
+		for param in params 'params'
+			if ast.typeEntry(ms.types, reads: p.types, t: param).mayBorrow or not interfaceParamMayBorrow(p, ms: ms, param: param) then continue 'params'
+			ms.types.openEntry(param).mayBorrow = true
+			changed = true
+		end 'params'
+	end 'settle'
+end 'declareBorrowingParams'
+
+// moduleInterfaceParams are the type parameters that the module's interfaces declare.
+function moduleInterfaceParams(c Checker, p ast.Project, mutates ms ast.ModuleState) returns ast.TypeIDList
+	var params = ast.TypeIDList.create(0)
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+		let ref = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
+		if ast.declKindOf(p, ref: ref) != ast.DeclKind.interfaceDecl then continue 'decls'
+		for param in ast.typeEntry(ms.types, reads: p.types, t: declTypeOf(p, ms: ms, ref: ref)).typeParams 'params'
+			params.push(param)
+		end 'params'
+	end 'decls'
+	return params
+end 'moduleInterfaceParams'
+
+// interfaceParamMayBorrow is whether the type parameter param of an interface may stand for a type that holds a borrow
+// (docs/SUBSET.md, "Borrowing values"): a 'where' bounds it, and its interface hands it out by value. Code over any other
+// parameter may store and return its values, so a conformance may not bind it to a type that holds a borrow.
+function interfaceParamMayBorrow(p ast.Project, ms ast.ModuleState, param ast.TypeID) returns bool
+	return ast.typeEntry(ms.types, reads: p.types, t: param).bounds.count() > 0 and handsOut(p, ms: ms, iface: ast.typeEntry(ms.types, reads: p.types, t: param).paramOwner, param: param)
+end 'interfaceParamMayBorrow'
+
+// handsOut is whether the interface iface hands out values of its type parameter param: an instance requirement of iface
+// returns it by value, alone or inside its result, or iface passes it to a parameter, of an interface it extends, that may
+// borrow. A 'returns borrowed' result lends a place of the conformer and a parameter takes a value in, so neither counts.
+function handsOut(p ast.Project, ms ast.ModuleState, iface ast.TypeID, param ast.TypeID) returns bool
+	for sig in ast.typeEntry(ms.types, reads: p.types, t: iface).sigs 'sigs'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig.func).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig.func).result != ast.ResultConv.resultOwned then continue 'sigs'
+		if ast.mentionsType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig.func).retTy, target: param) then return true
+	end 'sigs'
+	let none = ast.TypeIDList.create(0)
+	return passesToBorrowing(p, ms: ms, iface: iface, param: param, widened: none)
+end 'handsOut'
+
+// passesToBorrowing is whether the interface iface passes param to a parameter, of an interface it extends, that may borrow or
+// is one of widened.
+function passesToBorrowing(p ast.Project, ms ast.ModuleState, iface ast.TypeID, param ast.TypeID, widened ast.TypeIDList) returns bool
+	for parent in ast.typeEntry(ms.types, reads: p.types, t: iface).conforms 'parents'
+		let origin = ast.originOf(ms.types, reads: p.types, t: parent)
+		for j in 0 upto ast.typeEntry(ms.types, reads: p.types, t: parent).typeArgs.count() 'args'
+			if not ast.mentionsType(ms.types, reads: p.types, t: ast.typeEntry(ms.types, reads: p.types, t: parent).typeArgAt(j), target: param) then continue 'args'
+			let taking = ast.typeEntry(ms.types, reads: p.types, t: origin).typeParamAt(j)
+			if ast.typeEntry(ms.types, reads: p.types, t: taking).mayBorrow or widened.contains(taking) then return true
+		end 'args'
+	end 'parents'
+	return false
+end 'passesToBorrowing'
+
+// borrowingOnceBounded are the parameters that may borrow once a 'where' bounds param, which its interface hands out: param,
+// and each parameter of an interface of the module that passes one of them to a parameter of an interface it extends, which
+// takes the bound with it (completeImpliedBounds).
+function borrowingOnceBounded(c Checker, p ast.Project, mutates ms ast.ModuleState, param ast.TypeID) returns ast.TypeIDList
+	let params = moduleInterfaceParams(c, p: p, ms: ms)
+	var widened = ast.TypeIDList.create(0)
+	widened.push(param)
+	var changed = true
+	while changed 'settle'
+		changed = false
+		for each in params 'params'
+			if widened.contains(each) or ast.typeEntry(ms.types, reads: p.types, t: each).mayBorrow then continue 'params'
+			if not passesToBorrowing(p, ms: ms, iface: ast.typeEntry(ms.types, reads: p.types, t: each).paramOwner, param: each, widened: widened) then continue 'params'
+			widened.push(each)
+			changed = true
+		end 'params'
+	end 'settle'
+	return widened
+end 'borrowingOnceBounded'
+
+// refusedOnceWidened is whether the type argument arg for param, which holds no borrow, is refused once each of widened may
+// borrow.
+function refusedOnceWidened(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, arg ast.TypeID, widened ast.TypeIDList) returns bool
+	if widened.contains(param) or holdsBorrow(p, ms: ms, t: arg) then return false
+	let holds = ast.holdsBorrowGiven(ms.types, reads: p.types, t: arg, borrowing: widened)
+	return not mayStandAt(p, ms: ms, param: param, typeBorrows: holds, valueBorrows: false)
+end 'refusedOnceWidened'
+
+// keptBorrowFree is the parameter whose type argument is refused once each of widened may borrow: param, given arg, or one of
+// a type argument that the module's check queued (queueBorrowFree), and none where every one still stands.
+function keptBorrowFree(c Checker, p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, arg ast.TypeID, widened ast.TypeIDList) returns Option with ast.TypeID
+	if refusedOnceWidened(p, ms: ms, param: param, arg: arg, widened: widened) then return Option.some(param)
+	for use in c.pendingBorrowFree 'uses'
+		if refusedOnceWidened(p, ms: ms, param: use.param, arg: use.arg, widened: widened) then return Option.some(use.param)
+	end 'uses'
+	return Option.none
+end 'keptBorrowFree'
 
 // holdsBorrow is whether a value of the type t holds a borrow (ast.holdsBorrow).
 function holdsBorrow(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
@@ -54,18 +156,56 @@ function mayHoldBorrow(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns 
 	return k == ast.TypeKind.record or k == ast.TypeKind.unionTy or k == ast.TypeKind.typeParam or k == ast.TypeKind.builtinCursor or k == ast.TypeKind.builtinView or k.isBuiltin()
 end 'mayHoldBorrow'
 
-// borrowHolderWords says why the type argument arg holds a borrow, for the refusal of its standing for param. A type parameter
-// holds none itself: it may stand for a type that does, since the interface's 'where' bounds it, or since the extension of an
-// interface is checked once for every type that implements it.
-function borrowHolderWords(p ast.Project, ms ast.ModuleState, arg ast.TypeID, param ast.TypeID) returns String
+// borrowHolderWords says why the type argument arg holds a borrow, for the refusal of its standing for a parameter that
+// stands only for types that hold none. A type parameter holds none itself: it may stand for a type that does, since the
+// interface hands it out by value (interfaceParamMayBorrow), or since the extension of an interface is checked once for every
+// type that implements it.
+function borrowHolderWords(p ast.Project, ms ast.ModuleState, arg ast.TypeID) returns String
 	let argName = nameOfType(p, ms: ms, t: arg)
 	if ast.typeKind(ms.types, reads: p.types, t: arg) != ast.TypeKind.typeParam then return "'{argName}' holds a borrow"
 	let owner = ast.typeEntry(ms.types, reads: p.types, t: arg).paramOwner
-	let because = "the interface '{nameOfType(p, ms: ms, t: owner)}' bounds it in its 'where'" if owner != ast.noType else "an extension of the interface '{nameOfType(p, ms: ms, t: ast.typeEntry(ms.types, reads: p.types, t: arg).boundAt(0).ifaceTy)}' is checked once for every type that implements it"
-	let paramOwner = ast.typeEntry(ms.types, reads: p.types, t: param).paramOwner
-	let paramWords = "'{nameOfType(p, ms: ms, t: paramOwner)}'" if paramOwner != ast.noType else "the type parameter '{nameOfType(p, ms: ms, t: param)}'"
-	return "'{argName}' may stand for a type that holds a borrow, because {because}, and {paramWords} stands only for types that hold none"
+	let because = "{handOutWords(p, ms: ms, iface: owner)} returns it by value" if owner != ast.noType else "an extension of the interface '{nameOfType(p, ms: ms, t: ast.typeEntry(ms.types, reads: p.types, t: arg).boundAt(0).ifaceTy)}' is checked once for every type that implements it"
+	return "'{argName}' may stand for a type that holds a borrow, because {because}"
 end 'borrowHolderWords'
+
+// holderAgainstWords is borrowHolderWords for a refusal that does not go on to name param's generic: a type parameter that
+// holds the borrow is set against it.
+function holderAgainstWords(p ast.Project, ms ast.ModuleState, arg ast.TypeID, param ast.TypeID) returns String
+	let why = borrowHolderWords(p, ms: ms, arg: arg)
+	if ast.typeKind(ms.types, reads: p.types, t: arg) != ast.TypeKind.typeParam then return why
+	return "{why}, and {borrowFreeWords(p, ms: ms, param: param)} stands only for types that hold none"
+end 'holderAgainstWords'
+
+// handOutWords names what hands out a type parameter of the interface iface (handsOut).
+function handOutWords(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns String
+	return "a requirement of the interface '{nameOfType(p, ms: ms, t: iface)}', or of one it extends,"
+end 'handOutWords'
+
+// borrowFreeWords names the type parameter param, which stands only for types that hold none, by its generic where it has one.
+function borrowFreeWords(p ast.Project, ms ast.ModuleState, param ast.TypeID) returns String
+	let owner = ast.typeEntry(ms.types, reads: p.types, t: param).paramOwner
+	if owner != ast.noType then return "'{nameOfType(p, ms: ms, t: owner)}'"
+	return "the type parameter '{nameOfType(p, ms: ms, t: param)}'"
+end 'borrowFreeWords'
+
+// borrowKeepsOut is why no bound lets the type argument arg, which lacks a capability as lacking says, stand for param, the
+// code of inFn asking it, or none where the bound that the refusal would ask for helps: arg may hold a borrow and param stands
+// only for types that hold none, or that bound lands in the 'where' of the interface whose type parameter lacks it, which
+// then may borrow, since the interface hands it out (interfaceParamMayBorrow), and a use of it takes no borrow.
+function borrowKeepsOut(c Checker, p ast.Project, mutates ms ast.ModuleState, arg ast.TypeID, param ast.TypeID, lacking LackInfo, inFn ast.FuncID) returns Option with String
+	if not ast.typeEntry(ms.types, reads: p.types, t: param).mayBorrow and holdsBorrow(p, ms: ms, t: arg) then return Option.some("no bound makes it fit: {holderAgainstWords(p, ms: ms, arg: arg, param: param)}")
+	if inFn != ast.noFunc or lacking.steps.isEmpty() then return Option.none
+	let last = lacking.stepAt(table.predecessor(lacking.steps.count())).clone()
+	if last.reason != ast.LackReason.lackUnbounded then return Option.none
+	let iface = ast.typeEntry(ms.types, reads: p.types, t: last.owner).paramOwner
+	if iface == ast.noType or ast.typeKind(ms.types, reads: p.types, t: iface) != ast.TypeKind.interfaceTy then return Option.none
+	if ast.typeEntry(ms.types, reads: p.types, t: last.owner).mayBorrow or not handsOut(p, ms: ms, iface: iface, param: last.owner) then return Option.none
+	let widened = borrowingOnceBounded(c, p: p, ms: ms, param: last.owner)
+	let kept = keptBorrowFree(c, p: p, ms: ms, param: param, arg: arg, widened: widened)
+	if not kept.isSome() then return Option.none
+	let lacker = nameOfType(p, ms: ms, t: last.owner)
+	return Option.some("a bound in the 'where' of '{nameOfType(p, ms: ms, t: iface)}' does not make it fit: {handOutWords(p, ms: ms, iface: iface)} returns '{lacker}' by value, so the bound lets '{lacker}' stand for a type that holds a borrow, and {borrowFreeWords(p, ms: ms, param: kept.unwrap())} stands only for types that hold none")
+end 'borrowKeepsOut'
 
 // verifyBorrowFree refuses a type argument that holds a borrow for a type parameter that stands only for types that hold
 // none: the code over the parameter, checked once, may store, return or box its values.
@@ -74,7 +214,14 @@ function verifyBorrowFree(c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		let holds = holdsBorrow(p, ms: ms, t: pending.get(i).arg)
 		if mayStandAt(p, ms: ms, param: pending.get(i).param, typeBorrows: holds, valueBorrows: false) then continue 'each'
 		let paramName = nameOfType(p, ms: ms, t: pending.get(i).param)
-		let holder = borrowHolderWords(p, ms: ms, arg: pending.get(i).arg, param: pending.get(i).param)
+		let owner = ast.typeEntry(ms.types, reads: p.types, t: pending.get(i).param).paramOwner
+		if owner != ast.noType and ast.typeKind(ms.types, reads: p.types, t: owner) == ast.TypeKind.interfaceTy 'binding'
+			let iface = nameOfType(p, ms: ms, t: owner)
+			let holder = borrowHolderWords(p, ms: ms, arg: pending.get(i).arg)
+			checkFail(c.modID, off: pending.get(i).off, code: diag.errBorrowEscapes, msg: "{holder}, so it cannot stand for the type parameter '{paramName}' of '{iface}', which may hold a borrow only where a 'where' bounds it and a requirement of '{iface}', or of an interface it extends, returns it by value: bind '{paramName}' to a type that owns what it holds", errs: errs)
+			continue 'each'
+		end 'binding'
+		let holder = holderAgainstWords(p, ms: ms, arg: pending.get(i).arg, param: pending.get(i).param)
 		checkFail(c.modID, off: pending.get(i).off, code: diag.errBorrowEscapes, msg: "{holder}, so it cannot stand for the type parameter '{paramName}', whose code may store, return or box its values; keep the value in a local and pass it to the functions that use it, or walk the collection with 'for'", errs: errs)
 	end 'each'
 end 'verifyBorrowFree'

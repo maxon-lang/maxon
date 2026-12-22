@@ -1623,29 +1623,29 @@ error E3106: specs/fixed-array/error.a-managed-instantiation-another-file-reache
 ```
 
 <!-- test: a-fixed-array-in-an-extension-body-over-an-associated-type -->
-<!-- skip: language difference: no program can make a fixed array of an interface's type parameter in an extension body: create() of it is refused and the Copyable bound that create(value:) asks for is refused too, until maxon-lang/maxon#796 settles which interface parameters may hold a borrow (docs/DIFFERENCES.md: `FixedArray`) -->
 The construct reached from its third position, which sources its layout
 descriptor differently from the other two: an `extension` body has no `uses` clause of its own and is
-scanned in its target's scope, so the descriptor a `Slot.create()` reads there is reserved through the
+scanned in its target's scope, so the descriptor a `Slot.create(value: seed)` reads there is reserved through the
 interface's parameter rather than a struct's. The refusal above is a REFUSAL, and a refusal that fires
 everywhere proves only that nothing works — this is the capability half, at the position the two cases
-above do not stand in.
+above do not stand in. `Element` is `Copyable`, which `create(value:)` asks for, and no requirement of `Sized`
+returns it by value, so it stands only for types that hold no borrow, as `FixedArray`'s element does: `4 + 1`.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
-interface Sized uses Element
+interface Sized uses Element where Element implements Copyable
 	typealias Slot = FixedArray with 4 Element
 	function tally() returns Int
 end 'Sized'
 
 extension Sized
-	function tallyTwice() returns Int
-		let v = Slot.create()
-		return (v.count() as Int) + tally()
+	function tallyTwice(seed Element) returns Int
+		let v = Slot.create(value: seed.clone())
+		return try (v.count() as Int) + tally() otherwise panic("out of range")
 	end 'tallyTwice'
 end 'Sized'
 
-type Bag uses Element implements Sized with Element
+type Bag uses Element implements Sized with Element where Element implements Copyable
 	typealias Slot = FixedArray with 4 Element
 	var n as Int
 
@@ -1662,7 +1662,7 @@ typealias IntBag = Bag with Int
 
 function main() returns ExitCode
 	let b = IntBag.create()
-	return b.tallyTwice()
+	return try b.tallyTwice(9) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -4972,24 +4972,31 @@ end 'main'
 error E3005: specs/fixed-array/error.a-negative-constant-length-is-one-diagnostic.maxon:7:16: Value -1 is outside the range of 'ElementIndex' (int(0 to 18446744073709551615))
 ```
 
-<!-- test: error.an-interface-parameter-its-where-bounds-is-refused-by-a-borrow-free-generic-for-the-reason -->
-A parameter that an interface's `where` bounds may be bound to a type that holds a borrow, so a `FixedArray` of it, which stands only
-for types that hold none, is refused, and the refusal says why: it is not the parameter that holds a borrow.
+<!-- test: error.an-interface-parameter-a-requirement-returns-is-refused-by-a-borrow-free-generic-for-the-reason -->
+A parameter that an interface's `where` bounds and a requirement returns by value may be bound to a type that holds a borrow,
+as `Iterable`'s iterator is, so a `FixedArray` of it, which stands only for types that hold none, is refused, and the refusal
+says why: it is not the parameter that holds a borrow.
 ```maxon
 typealias Int = int(i64.min to i64.max)
 
 interface Sized uses Element where Element implements Copyable
 	typealias Slot = FixedArray with 4 Element
 	function tally() returns Int
+	function first() returns Element
 end 'Sized'
 
 type Bag uses Element implements Sized with Element where Element implements Copyable
 	typealias Slot = FixedArray with 4 Element
 	var n as Int
+	var head as Element
 
 	function tally() returns Int
 		return n
 	end 'tally'
+
+	function first() returns Element
+		return head.clone()
+	end 'first'
 end 'Bag'
 
 function main() returns ExitCode
@@ -4997,7 +5004,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3927: <fragment>:5:19: 'Element' may stand for a type that holds a borrow, because the interface 'Sized' bounds it in its 'where', and 'FixedArray' stands only for types that hold none, so it cannot stand for the type parameter 'Element', whose code may store, return or box its values; keep the value in a local and pass it to the functions that use it, or walk the collection with 'for'
+error E3927: specs/fixed-array/error.an-interface-parameter-a-requirement-returns-is-refused-by-a-borrow-free-generic-for-the-reason.maxon:5:19: 'Element' may stand for a type that holds a borrow, because a requirement of the interface 'Sized', or of one it extends, returns it by value, and 'FixedArray' stands only for types that hold none, so it cannot stand for the type parameter 'Element', whose code may store, return or box its values; keep the value in a local and pass it to the functions that use it, or walk the collection with 'for'
 ```
 
 <!-- test: runtime-sized-reached-through-a-witness-table-that-also-holds-a-static-requirement -->

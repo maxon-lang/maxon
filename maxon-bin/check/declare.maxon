@@ -243,6 +243,87 @@ function refuseDeferredBoundReaches(mutates c Checker, p ast.Project, mutates ms
 	c.reachesJudged = arrivals.count()
 end 'refuseDeferredBoundReaches'
 
+// completeImpliedBounds gives the type parameters of the module's types, unions and interfaces the bounds that the parents of
+// interfaces, declared by now, add: to a parameter that an interface passes to one it extends, what that one's 'where' states
+// for it, and to one that a bound binds, what the chain of the bound's interface states, which whereBounds read before those
+// parents. It repeats until nothing arrives, since a bound may name an interface declared after it.
+function completeImpliedBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState)
+	var changed = true
+	while changed 'settle'
+		changed = false
+		for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+			if takesInheritedBounds(c, p: p, ms: ms, ord: i) then changed = true
+		end 'decls'
+		for reach in c.boundReaches.clone() 'reaches'
+			// A bound that reaches an interface at a second binding is left off its parameter, and implies nothing.
+			if not holdsBound(p, ms: ms, param: reach.bound.paramTy, iface: reach.bound.ifaceTy) then continue 'reaches'
+			let implied = impliedBounds(p, ms: ms, owner: reach.bound.paramTy, iface: reach.bound.ifaceTy, off: reach.off)
+			if takesArrivals(c, p: p, ms: ms, arrivals: implied) then changed = true
+		end 'reaches'
+	end 'settle'
+end 'completeImpliedBounds'
+
+// writtenParents is the list of the interfaces that the 'extends' clause of an interface names, and none for any other
+// declaration.
+function writtenParents(consumes decl ast.Decl) returns Option with diag.U32
+	return match decl 'k'
+		interfaceDecl(ifd) gives Option.some(ifd.parents)
+		funcDecl(_) gives Option.none
+		typeDecl(_) gives Option.none
+		enumDecl(_) gives Option.none
+		unionDecl(_) gives Option.none
+		constDecl(_) gives Option.none
+		aliasDecl(_) gives Option.none
+		extensionDecl(_) gives Option.none
+	end 'k'
+end 'writtenParents'
+
+// takesInheritedBounds gives the type parameters of the interface declared at ord the bounds that the interfaces it extends
+// state for what it passes them, and is whether one arrived. It is false for any other declaration.
+function takesInheritedBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord Count) returns bool
+	let written = writtenParents(p.moduleAt(c.modIdx).declAt(ord).clone())
+	if not written.isSome() then return false
+	let refs = written.unwrap()
+	let tid = declTypeOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: try ord as ast.DeclOrdinal otherwise panic("too many declarations")))
+	let parents = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: tid).conforms)
+	var took = false
+	for i in 0 upto parents.count() 'parents'
+		let tr = ms.tree().listAt(refs, index: i) as ast.NodeID
+		let off = offsetOf(c, p: p, ms: ms, node: tr)
+		let inherited = impliedBounds(p, ms: ms, owner: ast.noType, iface: parents.get(i), off: off)
+		if takesArrivals(c, p: p, ms: ms, arrivals: inherited) then took = true
+	end 'parents'
+	return took
+end 'takesInheritedBounds'
+
+// takesArrivals notes each of arrivals that is new for the judgement of two bindings (refuseDeferredBoundReaches), gives it to
+// its parameter where that has no bound to the same interface, and is whether one was new.
+function takesArrivals(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, arrivals BoundArrivals) returns bool
+	var took = false
+	for arrival in arrivals 'arrivals'
+		for reach in c.boundReaches 'reaches'
+			if reach.bound.paramTy == arrival.bound.paramTy and ast.sameType(ms.types, reads: p.types, a: reach.bound.ifaceTy, b: arrival.bound.ifaceTy) then continue 'arrivals'
+		end 'reaches'
+		c.boundReaches.push(arrival.clone())
+		took = true
+		let origin = ast.originOf(ms.types, reads: p.types, t: arrival.bound.ifaceTy)
+		var bound = false
+		for held in ast.typeEntry(ms.types, reads: p.types, t: arrival.bound.paramTy).bounds 'held'
+			if ast.originOf(ms.types, reads: p.types, t: held.ifaceTy) == origin then bound = true
+		end 'held'
+		if not bound then ms.types.openEntry(arrival.bound.paramTy).bounds.push(arrival.bound.clone())
+	end 'arrivals'
+	return took
+end 'takesArrivals'
+
+// holdsBound is whether the type parameter param has the bound iface.
+function holdsBound(p ast.Project, ms ast.ModuleState, param ast.TypeID, iface ast.TypeID) returns bool
+	for held in ast.typeEntry(ms.types, reads: p.types, t: param).bounds 'held'
+		if ast.sameType(ms.types, reads: p.types, a: held.ifaceTy, b: iface) then return true
+	end 'held'
+	return false
+end 'holdsBound'
+
 // WhereSite is the declaration whose 'where' is read.
 enum WhereSite
 	genericType
@@ -280,7 +361,7 @@ end 'declareBounds'
 
 // declareParamBound gives the type parameter param the bound iface, and the bounds that iface implies.
 function declareParamBound(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, iface ast.TypeID)
-	ms.types.openEntry(param).bounds.push(ast.ParamBound.make(param, ifaceTy: iface))
+	addBound(p, ms: ms, bound: ast.ParamBound.make(param, ifaceTy: iface))
 	declareImpliedBounds(p, ms: ms, owner: param, iface: iface)
 end 'declareParamBound'
 
@@ -288,9 +369,14 @@ end 'declareParamBound'
 // bounds that impliedBounds finds.
 function declareImpliedBounds(p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, iface ast.TypeID)
 	for implied in impliedBounds(p, ms: ms, owner: owner, iface: iface, off: 0 as diag.U32) 'each'
-		ms.types.openEntry(implied.bound.paramTy).bounds.push(implied.bound.clone())
+		addBound(p, ms: ms, bound: implied.bound.clone())
 	end 'each'
 end 'declareImpliedBounds'
+
+// addBound gives the parameter of bound that bound, once.
+function addBound(p ast.Project, mutates ms ast.ModuleState, consumes bound ast.ParamBound)
+	if not holdsBound(p, ms: ms, param: bound.paramTy, iface: bound.ifaceTy) then ms.types.openEntry(bound.paramTy).bounds.push(bound)
+end 'addBound'
 
 // impliedBounds are the bounds that the 'where' of the interface iface, and of each interface it extends, states for an
 // associated type, given to each type parameter that a bound of owner to iface binds to it, as an interface it extends binds it:
@@ -354,13 +440,6 @@ function allocFunctionTypeParams(mutates c Checker, p ast.Project, mutates ms as
 	end 'each'
 	return true
 end 'allocFunctionTypeParams'
-
-// declareNominalTypeParams registers the parameters of the shell of a type or a union as what their nodes declare, then
-// gives them their bounds. A parameter that repeats one is refused where the shell is made.
-function declareNominalTypeParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, params ast.TypeParamList, constraints ast.ConstraintList, mutates errs diag.ErrorList)
-	registerNominalTypeParams(c, p: p, ms: ms, owner: owner, params: params)
-	declareBounds(c, p: p, ms: ms, constraints: constraints, site: WhereSite.interface, errs: errs)
-end 'declareNominalTypeParams'
 
 function registerNominalTypeParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, params ast.TypeParamList)
 	for i in 0 upto params.count() 'each'
@@ -432,19 +511,6 @@ function refWaits(c Checker, p ast.Project, ms ast.ModuleState, tr ast.NodeID, w
 	if named then return true
 	return refsWait(c, p: p, ms: ms, refs: ast.typeRefTypeArgsRef(ms.tree(), id: tr), waiting: waiting)
 end 'refWaits'
-
-// declareInterfaceTypeParams declares the associated types of an interface and the bounds its 'where' states. One that the
-// 'where' bounds may be bound to a type that holds a borrow (docs/SUBSET.md, "Borrowing values"): an iterator that a collection
-// makes, whose code an extension of the interface reaches only through the bound.
-function declareInterfaceTypeParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, ifd ast.InterfaceDecl, mutates errs diag.ErrorList)
-	declareNominalTypeParams(c, p: p, ms: ms, owner: owner, params: ifd.typeParams, constraints: ifd.whereList, errs: errs)
-	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: owner).typeParams)
-	for i in 0 upto params.count() 'each'
-		if ast.typeEntry(ms.types, reads: p.types, t: params.get(i)).bounds.count() > 0 'bounded'
-			ms.types.openEntry(params.get(i)).mayBorrow = true
-		end 'bounded'
-	end 'each'
-end 'declareInterfaceTypeParams'
 
 // refusesUnknownInterface reports E3015 at the declaration's name for the first interface of its 'implements' clause that
 // names nothing, as maxon does, and is whether it did. A bare name keeps what the fix that qualifies it reads.
@@ -865,53 +931,42 @@ function declareFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.M
 	end 'each'
 end 'declareFieldDefaults'
 
-// declareDeclTypeParams declares the type parameters of a type, a union or an interface and their bounds, and tells whether it
-// did so without an error. Where they wait for the module's typealiases (waitingForAliases), it registers the parameters of a
-// type or a union alone, and declareDeclBoundsAfter declares the rest.
+// declareDeclTypeParams registers the type parameters of a type, a union or an interface as what their nodes declare, and gives
+// them the bounds of its 'where', and tells whether it did so without an error. Where they wait for the module's typealiases
+// (waitingForAliases), it registers them alone, and declareDeclBoundsAfter gives their bounds. A parameter that repeats one is
+// refused where the shell is made. Which parameters of an interface may hold a borrow waits for its requirements
+// (declareBorrowingParams).
 function declareDeclTypeParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, waits bool, mutates errs diag.ErrorList) returns bool
-	let ref = ast.DeclRef.make(c.modID, ordinal: ord)
+	let site = shellWhereSite(p.moduleAt(c.modIdx).declAt(ord as Count).kind())
+	if not site.isSome() then return true
 	let mark = errs.count()
-	match p.moduleAt(c.modIdx).declAt(ord as Count).clone() 'k'
-		typeDecl(td) then declareNominalParamsBefore(c, p: p, ms: ms, owner: declTypeOf(p, ms: ms, ref: ref), params: td.typeParams, constraints: td.whereList, waits: waits, errs: errs)
-		unionDecl(ud) then declareNominalParamsBefore(c, p: p, ms: ms, owner: declTypeOf(p, ms: ms, ref: ref), params: ud.typeParams, constraints: ud.whereList, waits: waits, errs: errs)
-		funcDecl(_) then break
-		constDecl(_) then break
-		enumDecl(_) then break
-		aliasDecl(_) then break
-		interfaceDecl(ifd) then declareInterfaceParamsBefore(c, p: p, ms: ms, owner: declTypeOf(p, ms: ms, ref: ref), ifd: ifd, waits: waits, errs: errs)
-		extensionDecl(_) then break
-	end 'k'
+	registerNominalTypeParams(c, p: p, ms: ms, owner: declTypeOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord)), params: p.moduleAt(c.modIdx).declAt(ord as Count).declaredTypeParams())
+	if not waits then declareBounds(c, p: p, ms: ms, constraints: p.moduleAt(c.modIdx).declAt(ord as Count).declaredWhere(), site: site.unwrap(), errs: errs)
 	return not failedSince(errs, mark: mark)
 end 'declareDeclTypeParams'
 
-// declareNominalParamsBefore registers the parameters of a type or a union and gives them their bounds, unless they wait for
-// the module's typealiases, when declareDeclBoundsAfter gives them.
-function declareNominalParamsBefore(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, params ast.TypeParamList, constraints ast.ConstraintList, waits bool, mutates errs diag.ErrorList)
-	registerNominalTypeParams(c, p: p, ms: ms, owner: owner, params: params)
-	if not waits then declareBounds(c, p: p, ms: ms, constraints: constraints, site: WhereSite.genericType, errs: errs)
-end 'declareNominalParamsBefore'
-
-// declareInterfaceParamsBefore declares the associated types of an interface and their bounds, unless they wait for the
-// module's typealiases, when declareDeclBoundsAfter declares them.
-function declareInterfaceParamsBefore(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, ifd ast.InterfaceDecl, waits bool, mutates errs diag.ErrorList)
-	if not waits then declareInterfaceTypeParams(c, p: p, ms: ms, owner: owner, ifd: ifd, errs: errs)
-end 'declareInterfaceParamsBefore'
-
-// declareDeclBoundsAfter gives the bounds of the parameters of a type or a union that wait for the module's typealiases, and
-// the parameters and their bounds of such an interface, once the typealiases are declared, and is false where that failed.
-function declareDeclBoundsAfter(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList) returns bool
-	let ref = ast.DeclRef.make(c.modID, ordinal: ord)
-	let mark = errs.count()
-	match p.moduleAt(c.modIdx).declAt(ord as Count).clone() 'k'
-		typeDecl(td) then declareBounds(c, p: p, ms: ms, constraints: td.whereList, site: WhereSite.genericType, errs: errs)
-		unionDecl(ud) then declareBounds(c, p: p, ms: ms, constraints: ud.whereList, site: WhereSite.genericType, errs: errs)
-		interfaceDecl(ifd) then declareInterfaceTypeParams(c, p: p, ms: ms, owner: declTypeOf(p, ms: ms, ref: ref), ifd: ifd, errs: errs)
-		funcDecl(_) then break
-		constDecl(_) then break
-		enumDecl(_) then break
-		aliasDecl(_) then break
-		extensionDecl(_) then break
+// shellWhereSite is the site whose rules the 'where' of a declaration of the kind is read by, for a type, a union and an
+// interface, which declare type parameters with their shells, and none for any other.
+function shellWhereSite(kind ast.DeclKind) returns Option with WhereSite
+	return match kind 'k'
+		typeDecl or
+		unionDecl gives Option.some(WhereSite.genericType)
+		interfaceDecl gives Option.some(WhereSite.interface)
+		funcDecl or
+		constDecl or
+		enumDecl or
+		aliasDecl or
+		extensionDecl gives Option.none
 	end 'k'
+end 'shellWhereSite'
+
+// declareDeclBoundsAfter gives the bounds of the parameters of a type, a union or an interface that wait for the module's
+// typealiases, once the typealiases are declared, and is false where that failed.
+function declareDeclBoundsAfter(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList) returns bool
+	let site = shellWhereSite(p.moduleAt(c.modIdx).declAt(ord as Count).kind())
+	if not site.isSome() then return true
+	let mark = errs.count()
+	declareBounds(c, p: p, ms: ms, constraints: p.moduleAt(c.modIdx).declAt(ord as Count).declaredWhere(), site: site.unwrap(), errs: errs)
 	return not failedSince(errs, mark: mark)
 end 'declareDeclBoundsAfter'
 
@@ -985,6 +1040,7 @@ function declareTypeParamBounds(mutates c Checker, p ast.Project, mutates ms ast
 		end 'declared'
 	end 'params'
 	declareParentInterfaces(c, p: p, ms: ms, waiting: waiting, after: false, errs: errs)
+	completeImpliedBounds(c, p: p, ms: ms)
 	return paramsOk
 end 'declareTypeParamBounds'
 
@@ -999,6 +1055,7 @@ function declareBoundsAfterAliases(mutates c Checker, p ast.Project, mutates ms 
 		end 'failed'
 	end 'params'
 	declareParentInterfaces(c, p: p, ms: ms, waiting: waiting, after: true, errs: errs)
+	completeImpliedBounds(c, p: p, ms: ms)
 	refuseDeferredBoundReaches(c, p: p, ms: ms, errs: errs)
 end 'declareBoundsAfterAliases'
 
@@ -1011,6 +1068,7 @@ function declareModule(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
 		declareDecl(c, p: p, ms: ms, ord: ord, paramsOk: (try paramsOk.get(i) otherwise panic("paramsOk: index out of range")) == 1, declared: declared, errs: errs)
 	end 'decls'
+	declareBorrowingParams(c, p: p, ms: ms)
 	refuseLibraryRequirementsMet(c, p: p, ms: ms, errs: errs)
 	declareCountParams(c, p: p, ms: ms)
 	declareSendErrors(c, p: p, ms: ms, errs: errs)

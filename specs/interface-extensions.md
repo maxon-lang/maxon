@@ -1405,3 +1405,104 @@ end 'main'
 ```exitcode
 7
 ```
+
+### A bare call of an inherited requirement
+
+<!-- test: interface-extensions.a-bare-call-of-a-requirement-inherited-from-iterable-runs -->
+`createIterator` is a requirement that `Walkable` inherits from the library's `Iterable`: in an extension of `Walkable`
+the bare call is the call on `self`, and needs no `export` of the requirement.
+```maxon
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Walk = ArrayIterator with Int
+
+interface Walkable uses E, I extends Iterable with (E, I) where I implements Iterator with E, I implements Droppable
+end 'Walkable'
+
+extension Walkable
+	function length() returns Int
+		var it = try createIterator() otherwise return 0
+		var n = 1 as Int
+		while true 'walk'
+			try it.advance() otherwise break
+			n = try n + 1 otherwise panic("too many")
+		end 'walk'
+		return n
+	end 'length'
+end 'Walkable'
+
+type Row implements Walkable with (Int, Walk)
+	var items as Ints
+
+	static function make() returns Self
+		return Self{items: [3, 4, 5]}
+	end 'make'
+
+	function createIterator() returns Walk throws IterationError
+		return try items.createIterator()
+	end 'createIterator'
+end 'Row'
+
+function main() returns ExitCode
+	return try Row.make().length() as ExitCode otherwise panic("small")
+end 'main'
+```
+```exitcode
+3
+```
+
+<!-- test: interface-extensions.a-bare-call-of-a-requirement-inherited-from-another-module-is-the-call-on-self -->
+`measure`'s extension of `shape.Solid` calls bare, directly and in a closure, the requirements that `Solid` inherits
+from `shape.Sized`, none of which is marked `export`.
+```maxon
+// --- file: shape/shape.maxon
+export typealias Total = int(0 to 1000)
+
+export interface Sized
+	function side() returns Total
+	function scaled(factor Total) returns Total
+end 'Sized'
+
+export interface Solid extends Sized
+	function depth() returns Total
+end 'Solid'
+
+// --- file: measure/measure.maxon
+export typealias Reading = int(0 to 1000)
+
+export extension shape.Solid
+	export function measured() returns Reading
+		let grow = function(n shape.Total) returns shape.Total gives scaled(n)
+		return try side() + scaled(2) + depth() + grow(3) otherwise panic("too large")
+	end 'measured'
+end 'Solid'
+
+// --- file: main.maxon
+type Cube implements shape.Solid
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function side() returns shape.Total
+		return 1
+	end 'side'
+
+	function scaled(factor shape.Total) returns shape.Total
+		return try factor * 10 otherwise panic("too large")
+	end 'scaled'
+
+	function depth() returns shape.Total
+		return 4
+	end 'depth'
+end 'Cube'
+
+function main() returns ExitCode
+	let measured = Cube.make().measured() as measure.Reading
+	return try measured as ExitCode otherwise panic("not an exit code")
+end 'main'
+```
+```exitcode
+55
+```
