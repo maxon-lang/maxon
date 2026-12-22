@@ -82,16 +82,18 @@ function dumpAsked(scheduler Count) returns bool
 	return __Raw.loadAcquire(scheduler, offset: schedDumpOffset) == set
 end 'dumpAsked'
 
-// noRegisters is fatalTraceback's registers of a failure that is no fault: the failing green thread's stack is listed from the
-// caller's own frame.
+// noRegisters is fatalTraceback's registers of a failure that is no fault: the failing green thread's stack is listed from
+// the function that called it, up.
 let noRegisters = 0 as Count
 
 // fatalTraceback is Go's tracebackothers in dopanic_m, on the thread that holds the exit claim: it freezes the world as the dump
 // does (freezeWorld, Go's freezetheworld in startpanic_m) and writes the stack of each green thread that has not finished, the failing
-// thread's own first, from the fault's registers or else from its own frame. A failure once the listing has begun on this thread, in
-// the listing or in an exit hook after it, writes no second one, as Go's startpanic_m lists none at a panic during a panic; a dump
-// under way ends the process itself, so the thread waits for that end. The door calls it through its address (fatalEnd), with the
-// word callCode1 passes, and takes no word back.
+// thread's own first, from the fault's registers or else from its caller, as Go's fatalpanic hands dopanic_m its getcallerpc and
+// getcallersp. The walk starts from the frame record of a function that has not returned: the calls made between here and the walk
+// write over the frame of one that has. A failure once the listing has begun on this thread, in the listing or in an exit hook after
+// it, writes no second one, as Go's startpanic_m lists none at a panic during a panic; a dump under way ends the process itself, so
+// the thread waits for that end. The door calls it through its address (fatalEnd), with the word callCode1 passes, and takes no
+// word back.
 function fatalTraceback(registers Count) returns Count
 	let context = __Raw.threadContext()
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
@@ -106,13 +108,17 @@ function fatalTraceback(registers Count) returns Count
 	var pc = 0 as Count
 	var fp = 0 as Count
 	if g != noGreen 'own'
-		// The switch onto the record it saves into is Go's gosave: the caller's own frame, and on Windows the TEB's bounds of the
-		// stack, which the listing reads its lowest address from.
-		let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
-		switchStacks(context, from: record, onto: record)
-		pc = __Raw.loadWord(__Raw.loadWord(record, offset: switchSpOffset), offset: 0)
-		fp = __Raw.loadWord(record, offset: switchRbpOffset)
-		if registers != noRegisters 'fault'
+		#if os(Windows)
+			// The switch onto the record it saves into is Go's gosave, for the TEB's bounds of the stack, which the listing reads
+			// its lowest address from.
+			let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+			switchStacks(context, from: record, onto: record)
+		#endif
+		if registers == noRegisters 'door'
+			let own = __Raw.framePointer()
+			pc = __Raw.loadWord(own, offset: frameReturnOffset)
+			fp = __Raw.loadWord(own, offset: 0)
+		end 'door' else 'fault'
 			pc = faultPc(registers)
 			fp = faultFp(registers)
 		end 'fault'

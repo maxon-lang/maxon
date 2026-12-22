@@ -378,8 +378,9 @@ end 'armedWordOf'
 			failWith(errorAddress, errorCase: socketConnectFailed)
 			return 0
 		end 'unregistered'
-		if errno == einprogress 'wait'
-			let failure = connectEnded(socket, deadline: deadline, attempt: attempt)
+		let held = not datagram and testHeld(schedulerOfThread(), bits: testHoldConnect)
+		if errno == einprogress or held 'wait'
+			let failure = connectEnded(socket, deadline: deadline, attempt: attempt, held: held)
 			connectAttemptEnd(fd, attempt: attempt)
 			if failure != 0 'ended'
 				var unclosed = 0 as Count
@@ -404,14 +405,17 @@ end 'armedWordOf'
 	end 'connectError'
 
 	// connectEnded waits for the connect of a socket that is in progress to end, until a deadline, and gives 0 once it is
-	// connected, or 1 plus the case it failed with: Go's netFD.connect after its first call.
-	function connectEnded(socket Count, deadline Count, attempt Count) returns Count
+	// connected, or 1 plus the case it failed with: Go's netFD.connect after its first call. A held connect (testHoldConnect) waits
+	// for the socket's data instead, which no peer sends before the connect has ended, and passes over what comes.
+	function connectEnded(socket Count, deadline Count, attempt Count, held bool) returns Count
 		let fd = __Raw.loadWord(socket, offset: socketFdOffset)
 		let entry = __Raw.loadWord(socket, offset: socketEntryOffset)
+		let mode = eventRead if held else eventWrite
 		while true 'wait'
-			let status = eventWait(entry, mode: eventWrite, deadline: deadline)
+			let status = eventWait(entry, mode: mode, deadline: deadline)
 			if status == eventExpired then return __Raw.wrappingAdd(socketTimedOutCase, right: 1)
 			if status != eventReady then return __Raw.wrappingAdd(socketConnectFailed, right: 1)
+			if held then continue 'wait'
 			let pending = connectError(connectOutcome(fd, attempt: attempt))
 			if pending == 0 then return 0
 			if pending != einprogress then return __Raw.wrappingAdd(socketConnectFailed, right: 1)

@@ -2277,7 +2277,7 @@ function makeScheduler(mainContext Count) returns Count
 		__Raw.storeWord(scheduler, offset: schedNextGreenIdOffset, value: __Raw.wrappingAdd(noGreenId, right: 1))
 		__Raw.storeWord(scheduler, offset: schedIdleProcCountOffset, value: __Raw.wrappingSub(procs, right: 1))
 		__Raw.storeWord(scheduler, offset: schedPreemptOffOffset, value: set if preemptSwitchedOff() else unset)
-		__Raw.storeWord(scheduler, offset: schedCountsSlowedOffset, value: set if countsSlowedSends() else unset)
+		__Raw.storeWord(scheduler, offset: schedCountsSlowedOffset, value: set if switchedOn(countSlowedVariable) else unset)
 		__Raw.storeWord(scheduler, offset: schedPreemptCountsOffset, value: newPreemptCounts())
 		#if os(Windows)
 			__Raw.storeWord(scheduler, offset: schedStackGuardBytesOffset, value: stackGuardBytesOfHost())
@@ -2309,6 +2309,7 @@ function makeScheduler(mainContext Count) returns Count
 			makeDumpEvent(scheduler)
 		#endif
 		scheduleHoldAtStart(scheduler)
+		if switchedOn(connectHoldVariable) then testHoldsChange(scheduler, clear: 0, add: testHoldConnect)
 		startMonitor(scheduler)
 		#if os(Linux) or os(macOS)
 			initDump(mainContext)
@@ -2586,12 +2587,12 @@ end 'preemptSwitchedOff'
 // slowed send reads one word more, and a send that is not slowed nothing.
 let slowedSendsMessage = "slowed sends: "
 
-// countsSlowedSends is whether MAXON_COUNT_SLOWED_SENDS is on.
-function countsSlowedSends() returns bool
+// switchedOn is whether an environment variable holds on, of a switch that any other value leaves off.
+function switchedOn(variable String) returns bool
 	var failed = 0 as Count
-	let text = osEnvironmentVariable(countSlowedVariable, errorAddress: __Raw.addressOf(failed))
+	let text = osEnvironmentVariable(variable, errorAddress: __Raw.addressOf(failed))
 	return failed == 0 and text == switchOn
-end 'countsSlowedSends'
+end 'switchedOn'
 
 // countSlowedSend counts a slowed send while the count is on.
 function countSlowedSend()
@@ -2615,9 +2616,7 @@ end 'writeSlowedSends'
 
 // newPreemptCounts is the record of the counts of preemption when MAXON_COUNT_PREEMPTS is on, and 0 when it is not.
 function newPreemptCounts() returns Count
-	var failed = 0 as Count
-	let text = osEnvironmentVariable(countPreemptsVariable, errorAddress: __Raw.addressOf(failed))
-	if failed != 0 or text != switchOn then return 0
+	if not switchedOn(countPreemptsVariable) then return 0
 	return keep(preemptCountsBytes)
 end 'newPreemptCounts'
 

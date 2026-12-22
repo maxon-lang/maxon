@@ -533,60 +533,29 @@ timedOut=true
 
 <!-- test: netpoll-socket.a-connect-deadline-ends-a-handshake-nobody-answers -->
 <!-- procs: 1 -->
-<!-- unsupported-targets: x64-windows -->
-**A CONNECT DEADLINE ANSWERS `timedOut`.** A listener that never accepts fills its backlog, and
-once the queue is full the kernel drops every further SYN, so the next handshake is never answered and a
-dial with no deadline waits out the kernel's own SYN retries — tens of seconds — and then fails as
-`connectFailed`. `timedOut` is only ever the 300 ms deadline's answer, so the name tells a deadline that
-fired from one the kernel eventually supplied, and no elapsed time is compared to a threshold.
+<!-- env: MAXON_TEST_HOLD_CONNECT=on -->
+**A CONNECT DEADLINE ANSWERS `timedOut`.** `MAXON_TEST_HOLD_CONNECT=on` has the connect's wait pass over the system's
+answer, so the dial of a listener of the loopback stays unanswered and only its 300 ms deadline can end it. `timedOut`
+is only ever the deadline's answer, so the name tells a deadline that fired from an answer the system supplied, and no
+elapsed time is compared to a threshold.
 
-⚠ **x64-windows IS MARKED BECAUSE WINDOWS ANSWERS A SYN ON A FULL BACKLOG WITH A REFUSAL.** The case rests on POSIX's
-rule that a full accept queue drops the SYN, so the handshake is never answered. Windows sends a reset for it, as it
-does for a port that nobody listens on, and the dial fails as `connectFailed` (`WSAECONNREFUSED`, 10061) at once, so the
-deadline never fires and `connectFailed` is the right answer there: no socket call tells a full backlog from a closed
-port. The dial is not retried until the deadline either, which would make every closed loopback port wait it out. The
-expiry of a connect's deadline on Windows, and the cancel of its ConnectEx, are held by
-`tests/runtime/a-connect-held-past-its-deadline-ends-timed-out-and-its-late-completion-is-consumed.maxon`, which holds the
-completion of a connect to a listener that answers back until the deadline's timer has fired, on every target.
+⚠ **THE HOLD STANDS IN FOR A PEER THAT ANSWERS NO HANDSHAKE, WHICH NO SOCKET CALL MAKES ON EVERY TARGET.** A listener
+whose accept queue is full drops the SYN on Linux, but macOS completes the handshake and resets the connection later,
+and Windows refuses it.
 ```maxon
-typealias Tally = int(0 to u64.max)
-
-typealias HeldClients = List with TcpClient
-
 let deadlineMs = 300
-
-let dialCap = 1000
-
-function dialUntilAnswered(mutates listener TcpListener, mutates held HeldClients) returns ExitCode
-	var dialled = 0 as Tally
-	while dialled < dialCap 'fill'
-		let client = try TcpClient.connect("127.0.0.1", port: listener.port(), deadlineMs: deadlineMs) otherwise (e) 'dialErr'
-			print("{e.name}\n")
-			return 0
-		end 'dialErr'
-		held.append(client)
-		dialled = dialled + 1
-	end 'fill'
-	print("the backlog never filled\n")
-	return 1
-end 'dialUntilAnswered'
-
-function closeAll(consumes clients HeldClients)
-	var held = clients
-	while not held.isEmpty() 'closing'
-		var client = try held.removeLast() otherwise panic("unreachable: the list is not empty")
-		try client.close() otherwise ignore
-	end 'closing'
-	held.dropEmpty()
-end 'closeAll'
 
 function main() returns ExitCode
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	var held = HeldClients.create()
-	let outcome = dialUntilAnswered(listener, held: held)
-	closeAll(held)
+	var client = try TcpClient.connect("127.0.0.1", port: listener.port(), deadlineMs: deadlineMs) otherwise (e) 'dialErr'
+		print("{e.name}\n")
+		try listener.close() otherwise ignore
+		return 0
+	end 'dialErr'
+	try client.close() otherwise ignore
 	try listener.close() otherwise ignore
-	return outcome
+	print("connected\n")
+	return 1
 end 'main'
 ```
 ```stdout
