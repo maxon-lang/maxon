@@ -496,9 +496,12 @@ function coerceArg(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		end 'keepsBoxed'
 		return boxInto(c, p: p, ms: ms, node: value, at: argumentOffset(c, p: p, ms: ms, call: call, spec: spec), src: t, iface: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), lent: spec.conv == ast.Convention.convLet, errs: errs)
 	end 'frozenBox'
-	if ast.lendsAsView(ms.types, reads: p.types, b: p.builtins, have: t, want: spec.ty) and spec.conv == ast.Convention.convLet 'view'
-		// An array given to a let parameter of a view of its elements lends a view of the whole array (ir.wholeView).
-		return true
+	if spec.conv == ast.Convention.convLet and typeHasKind(p, ms: ms, t: spec.ty, kind: ast.TypeKind.builtinView) 'view'
+		// An array given to a let parameter of a view of its elements lends a view of the whole array (ir.wholeView), and a
+		// constant of numbers of another range is built as that array first.
+		let given = constantGiven(c, p: p, ms: ms, node: value, t: t, expect: spec.ty, errs: errs)
+		if given == ast.noType then return false
+		if ast.lendsAsView(ms.types, reads: p.types, b: p.builtins, have: given, want: spec.ty) then return true
 	end 'view'
 	if arguments.ofCase() and ast.holdsView(ms.types, reads: p.types, t: spec.ty) 'viewPayload'
 		let msg = "the payload '{spec.name}' holds a view of an array, which a union case would keep in a box of its own that may outlive what it borrows; keep the view in a local or in a record's field"

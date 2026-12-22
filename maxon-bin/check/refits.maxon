@@ -31,6 +31,14 @@ function constantLetNamed(c Checker, p ast.Project, ms ast.ModuleState, node ast
 	return local
 end 'constantLetNamed'
 
+// carriesConstant is whether the local holds the value of a constant: a let bound to a literal of bare numbers, or a
+// closure's capture of one, which a take inside the closure copies.
+function carriesConstant(c Checker, p ast.Project, ms ast.ModuleState, local ast.LocalID) returns bool
+	let entry = try c.typing.locals.get(local as Count) otherwise panic("check: a name reads a local that is not declared")
+	if entry.isCapture then return c.constantCaptures.has(local as Count)
+	return letLiteral(c, p: p, ms: ms, local: local) != 0
+end 'carriesConstant'
+
 // letLiteral is the literal of bare numbers that the local is a let of, and 0 where it is no such let. A closure's capture
 // of such a let carries the constant: a use in the closure is a use of the let.
 function letLiteral(c Checker, p ast.Project, ms ast.ModuleState, local ast.LocalID) returns ast.NodeID
@@ -238,6 +246,23 @@ function recordMapInit(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	recordMapLitCall(c, p: p, ms: ms, e: ast.through(ms.tree(), e: node), init: init, args: args, off: at)
 	return true
 end 'recordMapInit'
+
+// constantGiven is the type of the value node, of type t, where expect is needed of it: a constant of another array, map or
+// tuple is built again as expect, as a literal there is, noType where a number of it does not fit, and any other value stays
+// t. Where a view is needed, the constant is built as the array that the view borrows.
+function constantGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID, expect ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if t == ast.noType or expect == ast.noType or t == expect or ast.lendsAsView(ms.types, reads: p.types, b: p.builtins, have: t, want: expect) then return t
+	let at = offsetOf(c, p: p, ms: ms, node: node)
+	var needed = expect
+	if ast.typeKind(ms.types, reads: p.types, t: expect) == ast.TypeKind.builtinView 'view'
+		needed = instantiateOver(c, p: p, ms: ms, off: at, orig: p.builtins.arrayOrigin, arg: expectedElement(p, ms: ms, want: expect), errs: errs)
+		if needed == ast.noType then return ast.noType
+	end 'view'
+	return match consumes refitConstant(c, p: p, ms: ms, node: node, at: at, src: t, target: needed, errs: errs) 'constant'
+		some(fits) gives needed if fits else ast.noType
+		none gives t
+	end 'constant'
+end 'constantGiven'
 
 // joinedConstants is the collection or the tuple that two constant lets, of types ta and tb, fit together where they meet
 // and nothing else names the type, of the range that each column of numbers spans in either, or noType where they are not of one

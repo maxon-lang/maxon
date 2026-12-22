@@ -60,8 +60,8 @@ end 'captureFrom'
 
 // captureLocal gives the closure's body b a local of its own for the variable outer of the function around it, which ref
 // names there. The closure reads it from itself each time it runs: a scalar is a value, one that owns its value moves it
-// into the closure, but a constant let's value, which is copied in, and one that borrows it is borrowed by the closure,
-// which then cannot outlive the borrow. Each is a let borrow in the body. A mutating closure
+// into the closure, a constant's value is owned by the closure too, moved in or copied as the ownership pass decides, and
+// one that borrows it is borrowed by the closure, which then cannot outlive the borrow. Each is a let borrow in the body. A mutating closure
 // borrows a mutable variable to change it instead: the closure holds its address, and its 'self' the receiver itself,
 // which a method cannot replace. What a mutating closure owns, it changes in place: the value lives in the closure, so
 // each call sees the writes of the one before.
@@ -70,8 +70,7 @@ function captureLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, fram
 	ast.setNodeType(c.typing, node: ref, ty: source.ty)
 	var conv = ast.Convention.convConsumes
 	var inner = ast.LocalEntry.make(source.name.clone(), ty: source.ty, isVar: false, isParam: true, conv: conv, definedAt: use)
-	// A closure inside the one that copied a constant borrows that copy, as it does any capture of a capture.
-	if not source.isCapture and letLiteral(c, p: p, ms: ms, local: outer) != 0 then c.typing.copiedConstants.insert(ref as Count, value: true)
+	let constant = carriesConstant(c, p: p, ms: ms, local: outer)
 	inner.conv = ast.Convention.convLet
 	inner.isCapture = true
 	inner.paramIndex = c.closureFrameAt(frame).captures.count()
@@ -80,13 +79,14 @@ function captureLocal(mutates c Checker, p ast.Project, ms ast.ModuleState, fram
 		inner.conv = ast.Convention.convMutates
 		inner.isSelf = source.isSelf
 		if not source.isSelf then inner.captureConv = ast.Convention.convMutates
-	end 'mutable' else if ast.isManagedType(ms.types, reads: p.types, t: source.ty) and borrowsValue(source) 'borrowed'
+	end 'mutable' else if not constant and ast.isManagedType(ms.types, reads: p.types, t: source.ty) and borrowsValue(source) 'borrowed'
 		conv = ast.Convention.convLet
 	end 'borrowed' else if c.closureFrameAt(frame).mutatesCaptures 'owned'
 		inner.conv = ast.Convention.convMutates
 		inner.captureConv = ast.Convention.convConsumes
 	end 'owned'
 	let innerLocal = c.typing.allocLocal(inner)
+	if constant then c.constantCaptures.insert(innerLocal as Count, value: true)
 	c.closureFrameAt(frame).captures.push(ast.Capture.make(source.name.clone(), refNode: ref, outerLocal: outer, innerLocal: innerLocal, conv: conv))
 	c.closureFrameAt(frame).capturedOuter.push(outer)
 	c.closureFrameAt(frame).capturedInner.push(innerLocal)

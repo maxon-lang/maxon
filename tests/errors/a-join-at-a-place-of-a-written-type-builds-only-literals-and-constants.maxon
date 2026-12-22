@@ -1,0 +1,70 @@
+// expect-error: E2028 at 19:14
+// expect-error: E3005 at 24:9
+// expect-error: E3005 at 32:9
+// expect-error: E2028 at 37:17
+// expect-error: E3059 at 43:9
+// expect-error: E3005 at 48:36
+// expect-error: E3005 at 54:52
+// Where a type is written, a constant is built as it, and a number the type does not hold is refused as a literal's is. A
+// variable is no constant: it keeps its element type and is refused.
+typealias Count = int(0 to 1000)
+
+typealias Numbers = Array with Count
+
+typealias Rows = Array with Numbers
+
+function variable(c bool) returns Numbers
+	let kept = [1, 2].clone()
+	let literal = [3]
+	return kept if c else literal
+end 'variable'
+
+function variableArm(c bool) returns Numbers
+	let kept = [1, 2].clone()
+	return match c 'c'
+		true gives kept
+		false gives [30]
+	end 'c'
+end 'variableArm'
+
+function tooLarge(c bool) returns Numbers
+	let large = [5000]
+	return large if c else [1]
+end 'tooLarge'
+
+function variableArgument(c bool) returns ExitCode
+	let kept = [1, 2].clone()
+	let xs = [kept if c else [3]] as Rows
+	return 0 if xs.count() > 0 else 1
+end 'variableArgument'
+
+function variableFallback(mutates rows Rows) returns Numbers
+	let kept = [1, 2].clone()
+	return try rows.pop() otherwise kept
+end 'variableFallback'
+
+function largeFallback(mutates rows Rows) returns ExitCode
+	let large = [5000]
+	let xs = try rows.pop() otherwise large
+	return 0 if xs.count() > 0 else 1
+end 'largeFallback'
+
+function largerThanTheCall(fail bool) returns ExitCode
+	let large = [300]
+	let xs = try passed([1, 2], fail: fail) otherwise large
+	return 0 if xs.count() > 0 else 1
+end 'largerThanTheCall'
+
+union Missed implements Error
+	missed
+end 'Missed'
+
+function passed(consumes x T, fail bool) uses T returns T throws Missed where T implements Cloneable
+	if fail then throw Missed.missed
+	return x.clone()
+end 'passed'
+
+function main() returns ExitCode
+	var rows = Rows.create(0)
+	return variableArgument(true) if tooLarge(true).count() == 0 else largeFallback(rows)
+end 'main'

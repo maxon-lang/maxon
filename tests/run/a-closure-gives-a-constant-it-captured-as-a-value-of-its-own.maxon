@@ -1,0 +1,187 @@
+// A closure owns a let of bare numbers that it captures, a constant. A use in the closure that gives the value away, which
+// it may not do with what it holds, since it runs again, gives a copy of it: alone, through a conditional, a match or a
+// try, into an element, a payload or a consuming parameter, and from a closure inside a closure.
+typealias Count = int(0 to 1000)
+
+typealias Numbers = Array with Count
+
+typealias Counted = function() returns Count
+
+union Missed implements Error
+	missed
+end 'Missed'
+
+type Kept
+	export var run as Counted
+
+	static function make(consumes run Counted) returns Self
+		return Self{run: run}
+	end 'make'
+end 'Kept'
+
+function passed(consumes x T, fail bool) uses T returns T throws Missed where T implements Cloneable
+	if fail then throw Missed.missed
+	return x.clone()
+end 'passed'
+
+function taken(consumes xs Numbers) returns Count
+	return try xs.get(0) otherwise 0
+end 'taken'
+
+function apply(f Counted) returns Count
+	return f()
+end 'apply'
+
+function alone() returns String
+	let a = [1, 2]
+	let f = function() gives a
+	let g = function() gives (a)
+	var out = ""
+	for xs in [f(), f(), g()] 'each'
+		for x in xs 'inner'
+			out = "{out} {x}"
+		end 'inner'
+		out = "{out};"
+	end 'each'
+	return out
+end 'alone'
+
+function branches(first bool) returns String
+	let a = [1, 2]
+	let b = [2, 1]
+	let same = function(d bool) gives a if d else [2]
+	let wider = function(d bool) gives a if d else [300]
+	let both = function(d bool) gives a if d else b
+	let inner = function(d bool) gives (a if d else b) if d else [2]
+	var out = ""
+	for x in same(first) 'same'
+		out = "{out} {x}"
+	end 'same'
+	out = "{out};"
+	for x in wider(first) 'wider'
+		out = "{out} {x}"
+	end 'wider'
+	out = "{out};"
+	for x in both(first) 'both'
+		out = "{out} {x}"
+	end 'both'
+	out = "{out};"
+	for x in inner(first) 'nested'
+		out = "{out} {x}"
+	end 'nested'
+	out = "{out}; {a.count()}"
+	return out
+end 'branches'
+
+function arms(first bool) returns String
+	let a = [1, 2]
+	let b = [2]
+	let literal = function(d bool) gives match d 'm'
+		true gives a
+		false gives [3]
+	end 'm'
+	let constants = function(d bool) gives match d 'm'
+		true gives a
+		false gives b
+	end 'm'
+	let merged = function(d bool) gives match d 'm'
+		true gives a if d else [3]
+		false gives [4]
+	end 'm'
+	var out = ""
+	for x in literal(first) 'literal'
+		out = "{out} {x}"
+	end 'literal'
+	out = "{out};"
+	for x in constants(first) 'constants'
+		out = "{out} {x}"
+	end 'constants'
+	out = "{out};"
+	for x in merged(first) 'merged'
+		out = "{out} {x}"
+	end 'merged'
+	return out
+end 'arms'
+
+function fallbacks(fail bool) returns String
+	let a = [1, 2]
+	let f = function(d bool) gives try passed([2, 1], fail: d) otherwise a
+	let g = function(d bool) gives try passed(a, fail: d) otherwise a
+	var out = ""
+	for x in f(fail) 'literal'
+		out = "{out} {x}"
+	end 'literal'
+	out = "{out};"
+	for x in g(fail) 'constant'
+		out = "{out} {x}"
+	end 'constant'
+	return out
+end 'fallbacks'
+
+function held() returns String
+	let a = [1, 2]
+	let rows = function() gives [a, [2]]
+	let tuple = function() gives (a, 3)
+	let payload = function() gives Option.some(a)
+	let consumed = function() gives taken(a)
+	let joined = function(d bool) gives taken(a if d else [5])
+	let inside = payload().unwrap()
+	var out = "{rows().count()} {rows().count()} {tuple().1} {tuple().1} {inside.count()}"
+	out = "{out} {consumed()} {consumed()} {joined(true)} {joined(false)} {a.count()}"
+	return out
+end 'held'
+
+function tuplesAndMaps() returns String
+	let t = (1, 2)
+	let m = [1: 2]
+	let pair = function() gives t
+	let table = function() gives m
+	return "{pair().0} {pair().1} {table().count()} {table().count()} {t.0} {m.count()}"
+end 'tuplesAndMaps'
+
+function deeper(first bool) returns String
+	let a = [1, 2]
+	let two = function() gives function() gives a
+	let three = function() gives function() gives function() gives a
+	let branch = function(d bool) gives function() gives a if d else [2]
+	let second = two()
+	let third = three()
+	let last = third()
+	let chosen = branch(first)
+	var out = ""
+	for xs in [second(), second(), last(), chosen()] 'each'
+		for x in xs 'inner'
+			out = "{out} {x}"
+		end 'inner'
+		out = "{out};"
+	end 'each'
+	return out
+end 'deeper'
+
+function made() returns Kept
+	let a = [1, 2]
+	let f = function() gives apply(function() gives try a.get(1) otherwise 0)
+	return Kept.make(f)
+end 'made'
+
+function main() returns ExitCode
+	print("{alone()}\n")
+	print("{branches(true)} | {branches(false)}\n")
+	print("{arms(true)} | {arms(false)}\n")
+	print("{fallbacks(false)} | {fallbacks(true)}\n")
+	print("{held()}\n")
+	print("{tuplesAndMaps()}\n")
+	print("{deeper(true)} | {deeper(false)}\n")
+	let kept = made()
+	print("{kept.run()} {kept.run()}\n")
+	return 0
+end 'main'
+
+//>  1 2; 1 2; 1 2;
+//>  1 2; 1 2; 1 2; 1 2; 2 |  2; 300; 2 1; 2; 2
+//>  1 2; 1 2; 1 2 |  3; 2; 4
+//>  2 1; 1 2 |  1 2; 1 2
+//> 2 2 3 3 2 1 1 1 5 2
+//> 1 2 1 1 1 1
+//>  1 2; 1 2; 1 2; 1 2; |  1 2; 1 2; 1 2; 2;
+//> 2 2

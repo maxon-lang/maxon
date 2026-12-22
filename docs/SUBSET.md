@@ -2205,10 +2205,13 @@ module-level `let` of a literal is a constant that each use builds again, so it 
 **A `let` of bare numbers is a constant**, as in maxon: a `let`, of a function or of the module, bound to an array, map or tuple
 literal of bare numbers acts like the literal it holds (`check/refits.maxon`). A `let` of a function bound to a conditional whose arms are
 such literals, or such conditionals, is one too, as maxon's merge of literals keeps their columns: a use builds again the arm
-that the condition took where the `let` ran (`let xs = [7] if k > 2 else [8, 9]` passes as an `Array with Integer`), and a
-closure's capture of it reads the `let` as it is. A use that needs an array, a map or a tuple of
-other integer types, an argument, a return, an assignment or a field, builds the literal again as that type, a new value,
-each column checked at compile time there: `let xs = [1, 2]` passes to a parameter of `Array with Count` and to one of
+that the condition took where the `let` ran (`let xs = [7] if k > 2 else [8, 9]` passes as an `Array with Integer`). A use
+that needs an array, a map or a tuple of other integer types, an argument, a return, an assignment, a field, an element or
+a parameter's default, builds the literal again as that type, a new value. A branch of a conditional and an arm of a `match`
+that stand at such a place are such uses (`return a if c else [300]`), and so is the `otherwise` value of a `try`, which
+needs the type of the call's value (`try rows.pop() otherwise a`). A `let` view parameter, `ArrayView with Count`, takes the
+constant built as the array it borrows, `Array with Count`, a value of that statement. Each column is checked at compile
+time there: `let xs = [1, 2]` passes to a parameter of `Array with Count` and to one of
 `Array with Small`, and its `.managed` (an array literal's too) where a `__ManagedMemory with Count` is needed, the buffer of
 the array it is built again as, and a number its type does not hold is maxon's `E3005`, "Value 200 is outside the range of 'Small'
 (int(0 to 100))", naming the bound of the column that does not fit. A fix of a refusal of an integer never casts to a
@@ -2217,17 +2220,12 @@ of the range its numbers span, so the range analysis knows its elements as befor
 nothing else names the type, the sides of `==` or `!=`, a method that reads its receiver given the other (`a.equals(b)`),
 or the elements of an array literal (`[p, q]` of two tuples), fit their joined range. A literal nested in the constant
 is fitted to the inner type the use needs (`let t = ((1, 2), 3)` passes as a `((Count, Count), Count)`, and a number
-there that the inner type does not hold is refused the same way). A closure's capture of such a `let` carries the
-constant: the closure gets a copy of the `let`'s value, the literal not built again, and a closure inside it borrows
-that copy, as it does any capture of a capture. The `let` stays where it is: one that was moved, whole or a part of it,
-before the capture is copied at that move instead. A use inside the closure fits as any other. A function given to a
-method of the constant is a use too: the type written for its first parameter, a
+there that the inner type does not hold is refused the same way). A function given to a method of the constant is a use too: the type written for its first parameter, a
 closure's (`arr.map(function(x Integer) gives x)`) or a named function's (`arr.map(double)` over `double(x Integer)`),
 fits the constant as an array of that alias, checked at compile time. A closure that leaves its first parameter's type
 out fits the constant, or an array literal of bare numbers it is given to (`[1, 2, 3].map(function(x) gives ...)`), as an
 array of the 64-bit word, so what it gives is not held to the range the numbers span, which maxon's unnamed range is
-not either; its arithmetic then needs a `try` where it may overflow the word. A `let` is never written, so every use sees the
-literal; a `var` is no constant and is unchanged. A `var` bound to arithmetic over an operand of an alias
+not either; its arithmetic then needs a `try` where it may overflow the word. A `var` is no constant and is unchanged. A `var` bound to arithmetic over an operand of an alias
 is of that alias where the range the arithmetic computes is inside it, as maxon's arithmetic keeps its operands' alias:
 `var w = i mod 7` over a `Count` `i` is a `Count`; arithmetic over bare numbers alone, or whose range leaves the alias
 (`var v = b * 2` over a `Byte` `b`), is still `E2004`. `Items{}` over an alias of an array is maxon's
@@ -2236,13 +2234,24 @@ written in the body of the type that declares the alias or of an extension that 
 declared in no body, it is `E3076` (a field it names is `E3011`), and over a fixed array that states no count `E3194`, since it has no
 length to build at.
 
-**Joined arrays of bare numbers.** The branches of a conditional, the arms of a `match`, or a call and the `otherwise`
-value of its `try`, that are arrays of bare numbers of different ranges join to an array of the range that all of them span,
-and every literal there and every `let` constant there is built as that array: `[1, 2] if c else [300]` is an
+**A use of a constant `let` at its own type** (a closure's capture, a move into an element, a field, a payload, a `consumes`
+argument or receiver, a `return`, another `let` or a branch) takes the `let`'s value as it is there: the literal is not built
+again, so what it computes runs once. It moves the `let` where no later use on any path reads it, as any `let` is moved, and
+where a later use does it copies the value at the move, as `.clone()` does, so the constant is never `E3102`. A part of a
+tuple constant (`t.0`) is taken so too. It copies as well where the `let` cannot be moved from: in a lazy argument, in the
+body of a parallel loop, while something holds it (an earlier part of the same literal), at a capture of a `let` that is
+borrowed, and inside a closure that captured it, since the closure keeps its capture for its next call. A closure inside
+that one takes a copy of its own, except where it is only lent, written as the argument of a `let` parameter or called
+where it is written, and borrows the capture as it does any capture of a capture.
+
+**Joined arrays of bare numbers.** The branches of a conditional or the arms of a `match` that are arrays of bare numbers
+of different ranges, where no written type is expected of them, join to an array of the range that all of them span, and
+every literal there and every `let` constant there is built as that array: `[1, 2] if c else [300]` is an
 `Array with int(1 to 300)`, whichever branch is taken. Any other value there, a variable, an element of a tuple or a call's
-result, keeps the element type it has (so the call of a `try` is never built again, and its fallback's range lies inside the
-call's); where that is not the joined range, the join is refused (`E2028` at a conditional, `E3005` at a `match`, `E3059` at
-a `try`), and each value is given one written type instead (`Nums from [300]`).
+result, keeps the element type it has; where that is not the joined range, the join is refused (`E2028` at a conditional,
+`E3005` at a `match`), and each value is given one written type instead (`Nums from [300]`). The call of a `try` is made
+already, so its `otherwise` value is built as the call's array: a literal or a constant with a number outside it is
+`E3005`, and any other value of another range is `E3059`.
 
 **`Type from value`.** `Alias from [a, b]` is the array literal written as the alias's array: its element type is the alias's
 (`Ages from [1, 2]` over `typealias Ages = Array with Age`), so each element must fit it, a `var` may hold it, and the

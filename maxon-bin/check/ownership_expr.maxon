@@ -51,18 +51,19 @@ end 'partlyMovedText'
 // readRoot is a use of a local's value at node, which needs one to exist.
 function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, l ast.LocalID, site diag.U32, consumes s OwnState) returns OwnState
 	if s.dead then return s
-	readNotes(o, p: p, ms: ms, node: node, l: l, site: site, s: s)
-	if not s.has(l) then return s
-	let fact = s.factOf(l)
-	if fact.said then return s
+	let state = rereadConstant(o, l: l, s: s)
+	readNotes(o, p: p, ms: ms, node: node, l: l, site: site, s: state)
+	if not state.has(l) then return state
+	let fact = state.factOf(l)
+	if fact.said then return state
 	if fact.kind == OwnFactKind.factLentChanged 'stale'
 		let refusal = staleRead(o, p: p, ms: ms, l: l, site: site, fact: fact)
-		keepRefusal(o, p: p, ms: ms, node: node, l: l, refusal: refusal, site: fact.site, s: s)
-		return saidOf(s, l: l)
+		keepRefusal(o, p: p, ms: ms, node: node, l: l, refusal: refusal, site: fact.site, s: state)
+		return saidOf(state, l: l)
 	end 'stale'
 	let name = o.c.typing.localAt(l as Count).name.clone()
 	if fact.kind == OwnFactKind.factMoved and promiseUsedAgain(o, p: p, site: site, fact: fact) 'awaited'
-		return without(s, l: l)
+		return without(state, l: l)
 	end 'awaited'
 	if fact.kind == OwnFactKind.factMoved 'moved'
 		// Either way the fix copies the value where it moved, which then stays where it was for the use.
@@ -78,14 +79,14 @@ function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 			end 'other'
 		end 'unsaid'
 		// A value that must be ended stays moved: given back, its scope's end would refuse to drop what the program moved.
-		if isObliged(o, l: l) then return saidOf(s, l: l)
+		if isObliged(o, l: l) then return saidOf(state, l: l)
 	end 'moved' else if fact.kind == OwnFactKind.factUninitialised 'uninitialised'
 		fail(o, p: p, site: site, code: diag.errUseBeforeInit, msg: uninitialisedText(name))
 	end 'uninitialised' else 'partly'
 		fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: partlyMovedText(o, p: p, ms: ms, name: name, root: l, fact: fact))
-		return s
+		return state
 	end 'partly'
-	return without(s, l: l)
+	return without(state, l: l)
 end 'readRoot'
 
 // readSelf is a read of 'self' at node, which names it or a field of it.
@@ -252,6 +253,11 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		return out
 	end 'fresh'
 	let text = pathText(o, p: p, ms: ms, path: path)
+	let constant = carriesConstant(o.c, p: p, ms: ms, local: path.root)
+	if constant and not path.crossesElement() and constantMustCopy(o, p: p, ms: ms, path: path, dest: dest, site: site, s: out) 'copied'
+		o.c.typing.copiedConstants.insert(e as Count, value: true)
+		return out
+	end 'copied'
 	if o.lazyArgs > 0 'lazy'
 		fail(o, p: p, site: site, code: diag.errLazyArgumentChanges, msg: lazyArgumentChange("moves '{text}' into {dest.text()}"))
 		return out
@@ -288,7 +294,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfField, lead: "'{text}' is, or lies inside, an element of a collection, which owns it, so it cannot be moved out of it into {dest.text()}", e: e, t: t, ifCopyable: "use '{text}.clone()'", fallback: diag.takeOutOfCollection())
 		return out
 	end 'element'
-	if letLiteral(o.c, p: p, ms: ms, local: path.root) != 0 then o.constantTakes.push(OwnTake.make(path.root, e: e))
+	if constant then o.constantTakes.push(OwnTake.make(path.root, e: e))
 	if path.steps.count() > 0 then return movePart(o, p: p, ms: ms, e: e, path: path, dest: dest, s: out)
 	if o.c.typing.localAt(path.root as Count).isSelf and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).isDestructor and dest.kind != OwnDestKind.destDestructor and dest.kind != OwnDestKind.destMatch 'destructor'
 		fail(o, p: p, site: site, code: diag.errDestructorMisuse, msg: "'self' is moved into {dest.text()}, but inside a destructor it may only be passed whole to another destructor of its type, which ends it there; move its fields out instead, or call a destructor")
@@ -308,6 +314,50 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	if o.arguing == 0 then return applyStale(o, p: p, ms: ms, mark: 0 as Count, args: ast.NodeIDList.create(0), s: moved)
 	return moved
 end 'consume'
+
+// constantMustCopy is whether a take of the constant at path cannot move it, and so copies it: a closure keeps what it
+// captured, a lazy argument and a parallel loop's iteration move nothing from around them, and a place that is held may not
+// be moved. A closure's capture moves nothing that is borrowed at all, since the borrow's next use would be refused.
+function constantMustCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, dest OwnDest, site diag.U32, s OwnState) returns bool
+	if o.c.typing.localAt(path.root as Count).isCapture or o.lazyArgs > 0 or not parallelAllows(o, place: path) then return true
+	if lendHolding(o, root: path.root, s: s).isSome() then return true
+	if dest.kind == OwnDestKind.destClosure 'capture'
+		for i in 0 upto o.projections.count() 'each'
+			if projectionOverlaps(o, p: p, ms: ms, index: i, path: path) then return true
+		end 'each'
+		return false
+	end 'capture'
+	let was = o.probing
+	o.probing = true
+	let held = refusedByHeld(o, p: p, ms: ms, path: path, since: 0, site: site, byChange: false, ofPart: false)
+	o.probing = was
+	return held
+end 'constantMustCopy'
+
+// rereadConstant is a use of the local l, which a take emptied, whole or in part: where it holds a constant, it keeps the
+// value for the use, and each take of it copies instead.
+function rereadConstant(mutates o Ownership, l ast.LocalID, consumes s OwnState) returns OwnState
+	if not s.has(l) then return s
+	var taken = false
+	for take in o.constantTakes 'takes'
+		if take.local != l then continue 'takes'
+		o.c.typing.copiedConstants.insert(take.e as Count, value: true)
+		taken = true
+	end 'takes'
+	if not taken then return s
+	return without(s, l: l)
+end 'rereadConstant'
+
+// rereadConstantPart is rereadConstant for a read of the field e, where a move took a part that the read overlaps.
+function rereadConstantPart(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let path = pathOf(o, p: p, ms: ms, e: e)
+	if not path.isPlace() or not s.hasPartial(path.root) then return s
+	let fact = s.factOf(path.root)
+	for i in 0 upto fact.moves.count() 'each'
+		if fact.moves.get(i).overlapsPath(path) then return rereadConstant(o, l: path.root, s: s)
+	end 'each'
+	return s
+end 'rereadConstantPart'
 
 // copiedOnConsume is whether consuming a value of type t copies it, leaving the place it was read from as it was: a
 // scalar, or a frozen value or a service, whose copy is another owner.
@@ -953,7 +1003,7 @@ function refusedByHeld(mutates o Ownership, p ast.Project, mutates ms ast.Module
 			continue 'each'
 		end 'lent'
 		if byChange and keepsItsPlace(o, pr: pr) then continue 'each'
-		projectionConflict(o, p: p, ms: ms, pr: pr, path: path, site: site)
+		if not o.probing then projectionConflict(o, p: p, ms: ms, pr: pr, path: path, site: site)
 		return true
 	end 'each'
 	return false
@@ -985,10 +1035,10 @@ function lentChanged(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		let local = stale.get(next)
 		let held = heldWhy(o, p: p, ms: ms, local: local)
 		if held.isSome() 'held'
-			failLentHeld(o, p: p, ms: ms, site: site, place: lender, holder: o.c.typing.localAt(local as Count).name.clone(), why: held.unwrap(), bound: bound)
+			if not o.probing then failLentHeld(o, p: p, ms: ms, site: site, place: lender, holder: o.c.typing.localAt(local as Count).name.clone(), why: held.unwrap(), bound: bound)
 			return true
 		end 'held'
-		o.stale.push(OwnStale.make(local, site: site, place: lender.clone(), bound: bound if local == holder else 0 as ast.NodeID, moves: moves))
+		if not o.probing then o.stale.push(OwnStale.make(local, site: site, place: lender.clone(), bound: bound if local == holder else 0 as ast.NodeID, moves: moves))
 		lendsOn(o, p: p, ms: ms, local: local, into: stale)
 		next = next + 1
 	end 'lets'
@@ -1560,6 +1610,7 @@ function callExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	end 'send'
 	if k == ast.CallKind.callValue 'value'
 		let callee = ast.callExprCallee(ms.tree(), id: e)
+		borrowNestedConstants(o, p: p, ms: ms, e: callee)
 		let held = o.projections.count()
 		let out = expr(o, p: p, ms: ms, e: callee, s: s)
 		requireCallable(o, p: p, ms: ms, callee: callee, s: out)
@@ -1574,8 +1625,42 @@ end 'callExprOwn'
 function userCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID, consumes s OwnState) returns OwnState
 	if call.intrinsic == ast.Intrinsic.intrServiceOwnerShutdown then ownerEndUnwaited(o, p: p, ms: ms, receiver: receiver, member: ownerShutdownMember)
 	if call.intrinsic == ast.Intrinsic.intrServiceOwnerStopNow then ownerEndUnwaited(o, p: p, ms: ms, receiver: receiver, member: stopNowMethod)
+	for i in 0 upto call.ordered.count() 'args'
+		let arg = call.ordered.get(i)
+		if arg != 0 and onlyLends(o, p: p, ms: ms, call: call, i: i) then borrowNestedConstants(o, p: p, ms: ms, e: arg)
+	end 'args'
 	return passArguments(o, p: p, ms: ms, site: site, e: e, call: call, receiver: receiver, fails: callErrorType(p, ms: ms, info: call) != ast.noType and not ast.isLentCursorCall(ms.tree(), call: e), s: s)
 end 'userCall'
+
+// onlyLends is whether the parameter at i only borrows a function value given to it: a let parameter whose declared type is
+// no type parameter, which a borrowed function value may not stand for (requireStandsAt).
+function onlyLends(o Ownership, p ast.Project, ms ast.ModuleState, call ast.CallInfo, i Count) returns bool
+	if call.paramSpecAt(i).conv != ast.Convention.convLet or call.paramSpecAt(i).has(ast.ParamFlag.lazy) then return false
+	let f = call.signature()
+	if f == ast.noFunc or i >= ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params.count() then return true
+	return ast.typeKind(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).paramAt(i).ty) != ast.TypeKind.typeParam
+end 'onlyLends'
+
+// borrowNestedConstants makes the closure written at e, which is only lent, borrow each constant that it captures from the
+// closure around it, as it borrows any capture of a capture: it cannot outlive that closure's call, so it needs no copy.
+function borrowNestedConstants(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID)
+	let closure = ast.through(ms.tree(), e: e)
+	var slot as Count
+	if not o.c.typing.closures.find(closure as Count, slot: slot) then return
+	var info = o.c.typing.closures.valueAt(slot).clone()
+	var changed = false
+	for i in 0 upto info.captures.count() 'captures'
+		var capture = info.captures.get(i).clone()
+		let outer = o.c.typing.localAt(capture.outerLocal as Count).isCapture
+		let owned = capture.conv == ast.Convention.convConsumes and o.c.typing.localAt(capture.innerLocal as Count).captureConv != ast.Convention.convConsumes
+		if outer and owned and o.c.constantCaptures.has(capture.outerLocal as Count) 'borrowed'
+			capture.conv = ast.Convention.convLet
+			info.captures.set(i, value: capture)
+			changed = true
+		end 'borrowed'
+	end 'captures'
+	if changed then o.c.typing.closures.insert(closure as Count, value: info)
+end 'borrowNestedConstants'
 
 // passArguments passes the call e its receiver and arguments, each as its parameter takes it, and fails at site where fails
 // says the callee can fail there.
@@ -1720,7 +1805,8 @@ end 'refuseChangeOfLazyReads'
 // from mark on.
 function refuseChangeOfLazyRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mark Count)
 	let path = pathOf(o, p: p, ms: ms, e: e)
-	if not path.isPlace() then return
+	// A constant that the argument copies is not changed.
+	if not path.isPlace() or o.c.typing.copiedConstants.has(ast.through(ms.tree(), e: e) as Count) then return
 	for i in mark upto o.lazyReads.count() 'reads'
 		if o.lazyReadAt(i) == path.root 'read'
 			let text = pathText(o, p: p, ms: ms, path: path)
@@ -1844,9 +1930,7 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		let ref = info.captures.get(i).refNode
 		let conv = info.captures.get(i).conv
 		let bound = refusesThreadBoundCapture(o, p: p, ms: ms, ref: ref, name: info.captures.get(i).name)
-		if o.c.typing.copiedConstants.has(ref as Count) 'constant'
-			out = copiedCapture(o, p: p, ms: ms, ref: ref, s: out)
-		end 'constant' else if conv == ast.Convention.convConsumes 'moved'
+		if conv == ast.Convention.convConsumes 'moved'
 			// What the closure may not own is refused once: it is taken as an await takes it, which ends what it
 			// borrows, so neither its tie (E3212) nor its drop (E3213) is refused again.
 			var dest = OwnDest.of(OwnDestKind.destClosure)
@@ -1867,18 +1951,6 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	runNested(o, p: p, ms: ms, fid: info.fn, body: ast.closureExprBodyRef(ms.tree(), id: e), site: e, closureTy: info.ty)
 	return out
 end 'closureCaptures'
-
-// copiedCapture is a closure's capture at ref of a constant let, which reads the let and gives the closure a copy. A let
-// that a take moved earlier, whole or a part of it, keeps its value for the capture: each take of it copies instead.
-function copiedCapture(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ref ast.NodeID, consumes s OwnState) returns OwnState
-	o.c.typing.consumed.insert(ref as Count, value: true)
-	let local = ownName(o, node: ref).local
-	if not s.has(local) then return expr(o, p: p, ms: ms, e: ref, s: s)
-	for take in o.constantTakes 'takes'
-		if take.local == local then o.c.typing.copiedConstants.insert(take.e as Count, value: true)
-	end 'takes'
-	return s
-end 'copiedCapture'
 
 // refusesThreadBoundCapture refuses a capture of a value bound to the green thread that made it (ast.threadBound): a closure
 // may be called by a coroutine or by the iterations of a parallel loop, each on a green thread or a processor of its own, and
@@ -2075,8 +2147,12 @@ end 'callAccessText'
 function memberExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let kind = ownMember(o, node: e).kind
 	if ast.memberOfType(kind) then return s
-	if o.partials > 0 and kind == ast.MemberKind.memberField and readPart(o, p: p, ms: ms, e: e, s: s) then return s
-	return expr(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e), s: s)
+	var out = s
+	if o.partials > 0 and kind == ast.MemberKind.memberField 'field'
+		out = rereadConstantPart(o, p: p, ms: ms, e: e, s: out)
+		if readPart(o, p: p, ms: ms, e: e, s: out) then return out
+	end 'field'
+	return expr(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e), s: out)
 end 'memberExprOwn'
 
 function structLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState

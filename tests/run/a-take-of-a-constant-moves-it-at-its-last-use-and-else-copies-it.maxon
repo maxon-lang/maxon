@@ -1,0 +1,150 @@
+// A let bound to a literal of bare numbers is a constant: a use that takes a value of its own moves it where it is the
+// last, and else copies it, so the let reads the same after. A view that a let parameter borrows of such a constant is of the
+// array the constant is built as there.
+typealias Count = int(0 to 1000)
+
+typealias Numbers = Array with Count
+
+typealias Rows = Array with Numbers
+
+typealias Seen = ArrayView with Count
+
+typealias Raw = ArrayView with Byte
+
+type Box
+	export var xs as Numbers
+
+	static function make(consumes xs Numbers) returns Self
+		return Self{xs: xs}
+	end 'make'
+end 'Box'
+
+extension Array where Element implements Droppable
+	function ended(consumes self) returns Count
+		return try self.count() as Count otherwise 0
+	end 'ended'
+end 'Array'
+
+function taken(consumes xs Numbers) returns Count
+	return try xs.get(0) otherwise 0
+end 'taken'
+
+function keep(consumes x T) uses T returns T
+	return x
+end 'keep'
+
+function later(lazy x Count) returns Count
+	return x
+end 'later'
+
+function second(xs Seen) returns Count
+	return try xs.get(1) otherwise 9
+end 'second'
+
+function given(xs Seen) returns Seen
+	return xs
+end 'given'
+
+function secondByte(xs Raw) returns Byte
+	return try xs.get(1) otherwise 0
+end 'secondByte'
+
+function inElements() returns String
+	let a = [1, 2]
+	let t = (1, 2)
+	let deep = [[1], [2]]
+	let pair = (a, 3)
+	let rows = [a, a]
+	let table = [1: a]
+	let twice = [t, t]
+	let nest = [deep, deep]
+	var out = "{pair.0.count()} {rows.count()} {table.count()} {twice.count()} {nest.count()}:"
+	out = "{out} {a.count()} {t.0} {deep.count()}"
+	return out
+end 'inElements'
+
+function inOwners() returns String
+	let a = [1, 2]
+	let box = Box.make(a)
+	var other = Box.make(Numbers.create(0))
+	other.xs = a
+	let held = Option.some(a)
+	var rows = Rows.create(0)
+	rows.push(a)
+	rows.push(a)
+	var xs = Numbers.create(0)
+	xs = a
+	let bound = a
+	let kept = keep(a)
+	return "{box.xs.count()} {other.xs.count()} {held.unwrap().count()} {rows.count()} {xs.count()} {bound.count()} {kept.count()} {a.count()}"
+end 'inOwners'
+
+function inCalls() returns String
+	let a = [1, 2]
+	var total = 0 as Count
+	for i in 0 upto 3 'each'
+		total = try total + taken(a) otherwise 0
+	end 'each'
+	parallel i in 0 upto 3 'spread'
+		_ = taken(a)
+	end 'spread'
+	return "{total} {later(taken(a))} {a.ended()} {a.ended()} {a.count()}"
+end 'inCalls'
+
+function inBranches(c bool) returns String
+	let a = [1, 2]
+	let same = a if c else [2]
+	let arm = match c 'c'
+		true gives a
+		false gives [2]
+	end 'c'
+	return "{same.count()} {arm.count()} {a.count()}"
+end 'inBranches'
+
+function merged(c bool) returns String
+	let a = [1, 2] if c else [3]
+	let pair = (a, 4)
+	let inside = later(taken(a))
+	parallel i in 0 upto 3 'spread'
+		_ = taken(a)
+	end 'spread'
+	return "{pair.0.count()} {inside} {taken(a)} {a.count()}"
+end 'merged'
+
+function borrowed() returns String
+	let a = [1, 2]
+	let v = try a.slice(0, endIndex: 1) otherwise panic("one element")
+	let pair = (a, 3)
+	return "{v.count()} {pair.1}"
+end 'borrowed'
+
+function viewed(c bool) returns String
+	let a = [1, 2]
+	let bytes = [4, 5, 6]
+	let one = second(a)
+	let two = second(a if c else [300])
+	let three = second(match c 'c'
+		true gives a
+		false gives [7]
+	end 'c')
+	return "{one} {two} {three} {given(a).count()} {secondByte(bytes)} {a.count()} {bytes.count()}"
+end 'viewed'
+
+function main() returns ExitCode
+	print("{inElements()}\n")
+	print("{inOwners()}\n")
+	print("{inCalls()}\n")
+	print("{inBranches(true)} | {inBranches(false)}\n")
+	print("{merged(true)} | {merged(false)}\n")
+	print("{borrowed()}\n")
+	print("{viewed(true)} | {viewed(false)}\n")
+	return 0
+end 'main'
+
+//> 2 2 1 2 2: 2 1 2
+//> 2 2 2 2 2 2 2 2
+//> 3 1 2 2 2
+//> 2 2 2 | 1 1 2
+//> 2 1 1 2 | 1 3 3 1
+//> 1 3
+//> 2 2 2 2 5 2 3 | 2 9 9 2 5 2 3

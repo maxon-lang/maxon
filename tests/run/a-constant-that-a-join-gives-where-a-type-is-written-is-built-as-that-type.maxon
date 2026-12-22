@@ -1,0 +1,179 @@
+// A let bound to a literal of bare numbers is built again where a use needs other integer types. A branch of a conditional,
+// an arm of a match and the fallback of a try that stand at a place of a written type are such uses, at every place: a
+// result, an argument, an assignment, a field, an element, a default and a cast. The let stays as it is.
+typealias Count = int(0 to 1000)
+
+typealias Numbers = Array with Count
+
+typealias Rows = Array with Numbers
+
+typealias Pair = (Count, Count)
+
+typealias Lookup = Map with (Count, Count)
+
+let low = [1, 2]
+
+type Held
+	export var xs as Numbers
+
+	static function make(consumes xs Numbers) returns Self
+		return Self{xs: xs}
+	end 'make'
+
+	static function chosen(c bool) returns Self
+		let a = [1, 2]
+		return Self{xs: a if c else [300]}
+	end 'chosen'
+end 'Held'
+
+function show(xs Numbers) returns String
+	var out = "{xs.count()}:"
+	for x in xs 'each'
+		out = "{out} {x}"
+	end 'each'
+	return out
+end 'show'
+
+function result(c bool) returns Numbers
+	let a = [1, 2]
+	return a if c else [300]
+end 'result'
+
+function twoConstants(c bool) returns Numbers
+	let a = [1, 2]
+	let b = [300]
+	return a if c else b
+end 'twoConstants'
+
+function nested(c bool) returns Numbers
+	let a = [1, 2]
+	let b = [300]
+	return (a if c else [3]) if c else (a if c else b)
+end 'nested'
+
+function matched(c bool) returns Numbers
+	let a = [1, 2]
+	return match c 'c'
+		true gives a
+		false gives [30]
+	end 'c'
+end 'matched'
+
+function defaulted(xs Numbers = low if true else [300]) returns String
+	return show(xs)
+end 'defaulted'
+
+function argument(c bool) returns String
+	let a = [1, 2]
+	let second = show(match c 'c'
+		true gives a
+		false gives [4]
+	end 'c')
+	return "{show(a if c else [300])} {second}"
+end 'argument'
+
+function assigned(c bool) returns String
+	let a = [1, 2]
+	var xs = Numbers.create(0)
+	xs = a if c else [300]
+	return "{show(xs)} {show(a)}"
+end 'assigned'
+
+function stored(c bool) returns String
+	let a = [4]
+	var held = Held.make(Numbers.create(0))
+	held.xs = a if c else [300]
+	return "{show(Held.chosen(c).xs)} {show(held.xs)}"
+end 'stored'
+
+function elements(c bool) returns String
+	let a = [1, 2]
+	let b = [3]
+	var rows = Rows.create(0)
+	rows.push(a if c else [300])
+	let written = [a if c else b, [7]] as Rows
+	let bare = [[300], a if c else b]
+	var out = ""
+	for row in rows 'pushed'
+		out = "{show(row)}"
+	end 'pushed'
+	for row in written 'written'
+		out = "{out} {show(row)}"
+	end 'written'
+	for row in bare 'bare'
+		for x in row 'inner'
+			out = "{out} {x}"
+		end 'inner'
+	end 'bare'
+	return out
+end 'elements'
+
+function cast(c bool) returns String
+	let a = [1, 2]
+	let xs = (a if c else [300]) as Numbers
+	return show(xs)
+end 'cast'
+
+function lentFallback(i ElementIndex, c bool) returns String
+	var rows = Rows.create(0)
+	rows.push([30])
+	let a = [1, 2]
+	let b = [3]
+	let constant = try rows.get(i) otherwise a
+	let either = try rows.get(i) otherwise (a if c else b)
+	let armed = try rows.get(i) otherwise match c 'c'
+		true gives a
+		false gives [300]
+	end 'c'
+	return "{show(constant)} {show(either)} {show(armed)} {show(a)}"
+end 'lentFallback'
+
+function sum(pair Pair) returns Count
+	return try pair.0 + pair.1 as Count otherwise 0
+end 'sum'
+
+function pairs(c bool) returns String
+	let a = (1, 2)
+	let b = (300, 2)
+	return "{sum(a if c else b)} {a.0}"
+end 'pairs'
+
+function found(table Lookup) returns Count
+	return try table.get(1) otherwise 0
+end 'found'
+
+function tables(c bool) returns String
+	let a = [1: 2]
+	return "{found(a if c else [1: 300])} {a.count()}"
+end 'tables'
+
+function main() returns ExitCode
+	print("{show(result(true))} | {show(result(false))}\n")
+	print("{show(twoConstants(true))} | {show(twoConstants(false))}\n")
+	print("{show(nested(true))} | {show(nested(false))}\n")
+	print("{show(matched(true))} | {show(matched(false))}\n")
+	print("{defaulted()}\n")
+	print("{argument(true)} | {argument(false)}\n")
+	print("{assigned(true)} | {assigned(false)}\n")
+	print("{stored(true)} | {stored(false)}\n")
+	print("{elements(true)} | {elements(false)}\n")
+	print("{cast(true)} | {cast(false)}\n")
+	print("{lentFallback(0, c: true)} | {lentFallback(1, c: true)} | {lentFallback(1, c: false)}\n")
+	print("{pairs(true)} | {pairs(false)}\n")
+	print("{tables(true)} | {tables(false)}\n")
+	return 0
+end 'main'
+
+//> 2: 1 2 | 1: 300
+//> 2: 1 2 | 1: 300
+//> 2: 1 2 | 1: 300
+//> 2: 1 2 | 1: 30
+//> 2: 1 2
+//> 2: 1 2 2: 1 2 | 1: 300 1: 4
+//> 2: 1 2 2: 1 2 | 1: 300 2: 1 2
+//> 2: 1 2 1: 4 | 1: 300 1: 300
+//> 2: 1 2 2: 1 2 1: 7 300 1 2 | 1: 300 1: 3 1: 7 300 3
+//> 2: 1 2 | 1: 300
+//> 1: 30 1: 30 1: 30 2: 1 2 | 2: 1 2 2: 1 2 2: 1 2 2: 1 2 | 2: 1 2 1: 3 1: 300 2: 1 2
+//> 3 1 | 302 1
+//> 2 1 | 300 1

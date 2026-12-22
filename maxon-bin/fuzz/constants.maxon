@@ -1,0 +1,274 @@
+// The door of the ownership lane that takes a constant, a let of bare numbers: its uses move it where no later use reads it
+// and copy it where one does (docs/SUBSET.md, "Array and map literals"). Every case is legal and breaks nothing. Each value
+// taken, and the let after it, is read back against the text the generator knows it holds, and a read of anything else panics.
+
+// ConstantShape is what the let is bound to a literal of.
+enum ConstantShape
+	flat
+	merged
+	computed
+	nested
+	tuple
+	mapped
+end 'ConstantShape'
+
+// ConstantTake is a use that takes the constant, or a part of it, as a value of its own.
+enum ConstantTake
+	eaten
+	kept
+	bound
+	drained
+	boxed
+	paired
+	rowed
+	optioned
+	closureRead
+	closureTaken
+	nestedEscaping
+	nestedLent
+	changing
+	awaited
+	lazily
+	parallelled
+	partTaken
+	takenApart
+end 'ConstantTake'
+
+typealias ConstantTakes = Array with ConstantTake
+
+// TakeWrap is the control flow a take stands in.
+enum TakeWrap
+	straight
+	twice
+	taken
+	untaken
+	leftLoop
+end 'TakeWrap'
+
+// constantSteps is the most takes of one case past the first.
+let constantSteps = 4 as Count
+
+// constantElements is the most elements of a flat literal past the two every array literal here has.
+let constantElements = 3 as Count
+
+// constantDigit keeps every element a single digit.
+let constantDigit = 10 as Count
+
+// computedModulus is what a computed element is the case's number modulo.
+let computedModulus = 7 as Count
+
+function constantShapeText(shape ConstantShape) returns String
+	return match shape 'shape'
+		flat gives "a flat literal"
+		merged gives "a conditional of literals"
+		computed gives "a literal that computes a number"
+		nested gives "a nested literal"
+		tuple gives "a tuple literal"
+		mapped gives "a map literal"
+	end 'shape'
+end 'constantShapeText'
+
+function constantTakeText(take ConstantTake) returns String
+	return match take 'take'
+		eaten gives "into a consumes parameter"
+		kept gives "into a consumes parameter that returns it"
+		bound gives "into another binding"
+		drained gives "into a consumes receiver that empties part of it"
+		boxed gives "into a generic record"
+		paired gives "into a tuple"
+		rowed gives "twice into one literal"
+		optioned gives "into a union case that is matched"
+		closureRead gives "captured by a closure"
+		closureTaken gives "captured by a closure that gives it away"
+		nestedEscaping gives "captured by a closure inside a closure, which returns it"
+		nestedLent gives "captured by a closure inside a closure, which lends it to a call"
+		changing gives "captured by a closure that changes its copy"
+		awaited gives "into a coroutine"
+		lazily gives "in the argument of a lazy parameter"
+		parallelled gives "in the body of a parallel loop"
+		partTaken gives "a part of it into a consumes parameter"
+		takenApart gives "into the names a tuple is taken apart into"
+	end 'take'
+end 'constantTakeText'
+
+// takesOf are the takes that a constant of the shape can be written with.
+function takesOf(shape ConstantShape) returns ConstantTakes
+	var takes = [ConstantTake.eaten, ConstantTake.kept, ConstantTake.bound, ConstantTake.boxed, ConstantTake.paired, ConstantTake.optioned, ConstantTake.closureRead, ConstantTake.closureTaken, ConstantTake.nestedEscaping, ConstantTake.nestedLent, ConstantTake.awaited, ConstantTake.lazily, ConstantTake.parallelled]
+	match shape 'shape'
+		flat or
+		merged or
+		computed or
+		nested then takes.append([ConstantTake.drained, ConstantTake.rowed, ConstantTake.changing])
+		tuple then takes.append([ConstantTake.partTaken, ConstantTake.takenApart])
+		mapped then break
+	end 'shape'
+	return takes
+end 'takesOf'
+
+// ConstantValue is the literal a case's let is bound to and what it holds where the case runs.
+type ConstantValue
+	var shape as ConstantShape
+	// written is the literal, and held the elements its value holds where the case runs.
+	var written as String
+	var held as StringList
+
+	static function draw(mutates rng Rand, shape ConstantShape, number Count) returns ConstantValue
+		var held = StringList.create(0)
+		for _ in 0 upto rng.atLeast(2 as Count, extra: constantElements) 'elements'
+			held.push("{rng.pick(constantDigit)}")
+		end 'elements'
+		let written = "[{held.joined(separator: ", ")}]"
+		let first = element(held, at: 0)
+		let second = element(held, at: 1)
+		let last = "{rng.pick(constantDigit)}"
+		let other = "{rng.pick(constantDigit)}"
+		// The arm of a merge that the case takes is the one its number picks.
+		let above = rng.pick(constantDigit)
+		return match shape 'shape'
+			flat gives ConstantValue{shape: shape, written: written, held: held}
+			merged gives ConstantValue{shape: shape, written: "{written} {kwIf} pick > {above} {kwElse} [{last}, {other}]", held: held if number > above else [last, other]}
+			computed gives ConstantValue{shape: shape, written: "[pick mod {computedModulus}, 9]", held: ["{number mod computedModulus}", "9"]}
+			nested gives ConstantValue{shape: shape, written: "[[{first}, {second}], [{last}]]", held: [first, second, last]}
+			tuple gives ConstantValue{shape: shape, written: "([{first}, {second}], {last})", held: [first, second, last]}
+			mapped gives ConstantValue{shape: shape, written: "[1: {first}, 2: {second}]", held: [first, second]}
+		end 'shape'
+	end 'draw'
+
+	// count is the count of the elements an array of the shape gives.
+	function count() returns Count
+		if shape == ConstantShape.nested then return 2
+		return held.count()
+	end 'count'
+
+	// reading is the text that reads every element of the value at the expression e.
+	function reading(e String) returns String
+		return match shape 'shape'
+			flat or
+			merged or
+			computed gives arrayReading(e, count: held.count())
+			nested gives quoted("{braced("{e}.count()")}:{elementRead("{e}.get(0)", at: 0)},{elementRead("{e}.get(0)", at: 1)},{elementRead("{e}.get(1)", at: 0)}")
+			tuple gives quoted("{braced("{e}.0.count()")}:{elementRead("{e}.0", at: 0)},{elementRead("{e}.0", at: 1)};{braced("{e}.1")}")
+			mapped gives quoted("{braced("{e}.count()")}:{elementRead(e, at: 1)},{elementRead(e, at: 2)}")
+		end 'shape'
+	end 'reading'
+
+	// wanted is what reading gives of the value the let holds.
+	function wanted() returns String
+		return match shape 'shape'
+			flat or
+			merged or
+			computed gives "{held.count()}:{held.joined(separator: ",")}"
+			nested gives "2:{held.joined(separator: ",")}"
+			tuple gives "2:{element(held, at: 0)},{element(held, at: 1)};{element(held, at: 2)}"
+			mapped gives "2:{held.joined(separator: ",")}"
+		end 'shape'
+	end 'wanted'
+
+	// mustHold is the statement that reads the value at e back.
+	function mustHold(e String) returns String
+		return mustRead(self.reading(e), want: self.wanted())
+	end 'mustHold'
+end 'ConstantValue'
+
+// elementRead is the part of a read that gives the element of the array or the map at e.
+function elementRead(e String, at Count) returns String
+	return braced("{kwTry} {e}.get({at}) {kwOtherwise} 99")
+end 'elementRead'
+
+function arrayReading(e String, count Count) returns String
+	var parts = StringList.create(0)
+	for i in 0 upto count 'each'
+		parts.push(elementRead(e, at: i))
+	end 'each'
+	return quoted("{braced("{e}.count()")}:{parts.joined(separator: ",")}")
+end 'arrayReading'
+
+function element(from StringList, at Count) returns String
+	let one = try from.get(at) otherwise panic("fuzz: a constant of too few elements")
+	return one.clone()
+end 'element'
+
+// fewer is how many elements are left of value's array after taking gone off its end.
+function fewer(value ConstantValue, gone Count) returns Count
+	return try value.count() - gone otherwise panic("fuzz: a constant of too few elements")
+end 'fewer'
+
+// mustRead is the statement that ends the program where the text read is not want.
+function mustRead(read String, want String) returns String
+	return "mustRead({read}, want: {quoted(want)})"
+end 'mustRead'
+
+// takeLines is the statements of the take numbered at of the constant k, and of the read of what it took.
+function takeLines(take ConstantTake, value ConstantValue, helper String, at Count) returns StringList
+	let eat = "{helper}Eat"
+	let keep = "{helper}Keep"
+	let got = "got{at}"
+	let read = value.reading("k")
+	return match take 'take'
+		eaten gives ["_ = {eat}(k)"]
+		kept gives ["{kwLet} {got} = {keep}(k)", value.mustHold(got)]
+		bound gives ["{kwLet} {got} = k", value.mustHold(got)]
+		drained gives [mustRead(quoted(braced("k.{helper}Drain()")), want: "{fewer(value, gone: 1)}")]
+		boxed gives ["{kwLet} {got} = Box.make(k)", value.mustHold("{got}.item")]
+		paired gives ["{kwLet} {got} = (k, {at})", value.mustHold("{got}.0")]
+		rowed gives ["{kwLet} {got} = [k, k]", mustRead(quoted(braced("{got}.count()")), want: "2")]
+		optioned gives ["{kwLet} {got} = Option.some(k)", "{kwMatch} {kwConsumes} {got} 'held{at}'", "\tsome(v) {kwThen} {value.mustHold("v")}", "\tnone {kwThen} {panicking("no value")}", "{kwEnd} 'held{at}'"]
+		closureRead gives ["{kwLet} {got} = {kwFunction}() {kwGives} {read}", mustRead("{got}()", want: value.wanted()), mustRead("{got}()", want: value.wanted())]
+		closureTaken gives ["{kwLet} {got} = {kwFunction}() {kwGives} {keep}(k)", "{kwLet} first{at} = {got}()", "{kwLet} second{at} = {got}()", value.mustHold("first{at}"), value.mustHold("second{at}")]
+		nestedEscaping gives ["{kwLet} {got} = {kwFunction}() {kwGives} {kwFunction}() {kwGives} {read}", "{kwLet} inner{at} = {got}()", mustRead("inner{at}()", want: value.wanted())]
+		nestedLent gives ["{kwLet} {got} = {kwFunction}() {kwGives} showing({kwFunction}() {kwGives} {read})", mustRead("{got}()", want: value.wanted()), mustRead("{got}()", want: value.wanted())]
+		changing gives [mustRead("{helper}Twice({kwFunction}() {kwGives} k.{helper}Shrink())", want: "{fewer(value, gone: 1)},{fewer(value, gone: 2)}")]
+		awaited gives ["{kwLet} {got} = {kwAsync} {eat}(k)", "_ = {kwAwait} {got}"]
+		lazily gives [mustRead(quoted(braced("{helper}Later({eat}(k))")), want: "1")]
+		parallelled gives ["{kwVar} marks{at} = Tags.create(2)", "{kwParallel} mark {kwIn} marks{at} 'spread{at}'", "\tmark = {eat}(k)", "{kwEnd} 'spread{at}'", mustRead(quoted(braced("{kwTry} marks{at}.get(1) {kwOtherwise} 9")), want: "1")]
+		partTaken gives ["_ = {eat}(k.0)"]
+		takenApart gives ["{kwLet} (part{at}, number{at}) = k", mustRead(quoted("{braced("part{at}.count()")};{braced("number{at}")}"), want: "2;{element(value.held, at: 2)}")]
+	end 'take'
+end 'takeLines'
+
+// wrapped is the lines of a take as the control flow wrap arranges them.
+function wrapped(wrap TakeWrap, lines StringList, at Count) returns StringList
+	return match wrap 'wrap'
+		straight gives lines.clone()
+		twice gives labelled("{kwFor} _ {kwIn} 0 {kwUpto} 2", label: "twice{at}", body: lines)
+		taken gives labelled("{kwIf} pick > 0", label: "taken{at}", body: lines)
+		untaken gives labelled("{kwIf} pick > neverBelow", label: "never{at}", body: lines)
+		leftLoop gives labelled("{kwFor} round{at} {kwIn} 0 {kwUpto} 3", label: "left{at}", body: joined(lines, after: labelled("{kwIf} round{at} == 1", label: "out{at}", body: ["{kwBreak} 'left{at}'"])))
+	end 'wrap'
+end 'wrapped'
+
+// constantHelpers are the functions a case's takes call.
+function constantHelpers(helper String) returns Blocks
+	let droppable = "{kwUses} T {kwReturns} Tag {kwWhere} T {kwImplements} Droppable"
+	let eat = method("{kwFunction} {helper}Eat({kwConsumes} x T) {droppable}", name: "{helper}Eat", body: ["{kwReturn} 1"])
+	let keep = method("{kwFunction} {helper}Keep({kwConsumes} x T) {kwUses} T {kwReturns} T", name: "{helper}Keep", body: ["{kwReturn} x"])
+	let popped = "_ = {kwTry} {kwSelf}.pop() {kwOtherwise} {kwReturn} 0"
+	let drain = method(signature("{helper}Drain", receiver: receiverWord(HookConv.consumes), parameters: "", result: "Tag"), name: "{helper}Drain", body: ["{kwVar} mine = {kwSelf}", "_ = {kwTry} mine.pop() {kwOtherwise} {kwReturn} 0", "{kwReturn} {kwTry} mine.count() {kwAs} Tag {kwOtherwise} 0"])
+	let shrink = method(signature("{helper}Shrink", receiver: receiverWord(HookConv.mutates), parameters: "", result: "Tag"), name: "{helper}Shrink", body: [popped, "{kwReturn} {kwTry} {kwSelf}.count() {kwAs} Tag {kwOtherwise} 0"])
+	let emptied = typeDeclaration("{kwExtension} Array {kwWhere} Element {kwImplements} Droppable", name: "Array", fields: StringList.create(0), methods: [drain, shrink])
+	let twice = method(signature("{helper}Twice", receiver: "", parameters: "{kwMutates} f Doer", result: "String"), name: "{helper}Twice", body: ["{kwLet} first = f()", "{kwLet} second = f()", "{kwReturn} {quoted("{braced("first")},{braced("second")}")}"])
+	let later = method("{kwFunction} {helper}Later({kwLazy} x Tag) {kwReturns} Tag", name: "{helper}Later", body: ["{kwReturn} x"])
+	return [eat, keep, emptied, twice, later]
+end 'constantHelpers'
+
+// constantTakenCase binds a constant and takes it in a few ways, each in a control flow of its own, reading it back after
+// each take where the draw says so.
+function constantTakenCase(d CaseDraw, helper String, number Count) returns CaseText
+	var rng = Rand.new(d.parts)
+	let shape = chosen(rng, from: ConstantShape.allCases)
+	let value = ConstantValue.draw(rng, shape: shape, number: number)
+	let takes = takesOf(shape)
+	var body = ["{kwLet} k = {value.written}"]
+	var names = StringList.create(0)
+	for at in 0 upto rng.atLeast(1 as Count, extra: constantSteps) 'steps'
+		let take = chosen(rng, from: takes)
+		let wrap = chosen(rng, from: TakeWrap.allCases)
+		body.append(wrapped(wrap, lines: takeLines(take, value: value, helper: helper, at: at), at: at))
+		if rng.chance(writtenPercent) then body.push(value.mustHold("k"))
+		names.push(constantTakeText(take))
+	end 'steps'
+	var out = CaseText.make(body, facts: "{constantShapeText(shape)}, taken {names.joined(separator: ", ")}")
+	out.helpers = constantHelpers(helper)
+	out.judged(false, broken: false, code: diag.errUseAfterMove, shown: movedKinds())
+	return out
+end 'constantTakenCase'
