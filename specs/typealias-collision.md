@@ -377,7 +377,7 @@ export typealias Byte = float(0.0 to 1.0)
 
 // --- file: app/main.maxon
 function main() returns ExitCode
-	let b = try 0.75 as legacy.Byte otherwise panic("out of range")
+	let b = 0.75 as legacy.Byte
 	return 3 if b > 0.5 else 4
 end 'main'
 ```
@@ -396,7 +396,7 @@ export typealias Byte = float(0.0 to 1.0)
 function main() returns ExitCode
 	let bytes = b"hi"
 	let h = try bytes.get(0) otherwise 0
-	let f = try 0.5 as legacy.Byte otherwise panic("out of range")
+	let f = 0.5 as legacy.Byte
 	return try (h - (7 as stdlib.Byte) + (1 if f > 0.25 else 0)) as ExitCode otherwise panic("out of range")
 end 'main'
 ```

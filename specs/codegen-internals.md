@@ -280,8 +280,8 @@ end 'main'
 typealias F = float(f32.min to f32.max)
 
 function main() returns ExitCode
-	let a = try 10.0 as F otherwise panic("out of range")
-	let b = try 3.0 as F otherwise panic("out of range")
+	let a = 10.0 as F
+	let b = 3.0 as F
 	return try trunc(a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -294,8 +294,8 @@ end 'main'
 typealias F = float(f32.min to f32.max)
 
 function main() returns ExitCode
-	let a = try 3.0 as F otherwise panic("out of range")
-	let b = try 5.0 as F otherwise panic("out of range")
+	let a = 3.0 as F
+	let b = 5.0 as F
 	if a < b 'less'
 		return 1
 	end 'less'
@@ -311,7 +311,7 @@ end 'main'
 typealias F = float(f32.min to f32.max)
 
 function main() returns ExitCode
-	let a = try 42.9 as F otherwise panic("out of range")
+	let a = 42.9 as F
 	return try trunc(a) as ExitCode otherwise panic("out of range")
 end 'main'
 ```

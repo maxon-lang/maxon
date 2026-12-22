@@ -98,7 +98,7 @@ function scale(mutates r Ratio) returns Ratio
 end 'scale'
 
 function main() returns ExitCode
-	var v = try 3.0 as Ratio otherwise panic("out of range")
+	var v = 3.0 as Ratio
 	let doubled = scale(v)
 	if doubled == 6.0 'exact'
 		return 6

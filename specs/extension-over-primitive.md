@@ -1647,7 +1647,7 @@ function viaStr(x Stringable) returns String
 end 'viaStr'
 
 function main() returns ExitCode
-	let r = try 2.5 as Real otherwise 0.0
+	let r = 2.5 as Real
 	let f = 0.0 - 7.25
 	let nz = 0.0 - 0.0
 	print("{F.twice()} {G.twice()} {1.25.twice()} {r.twice()} {f.twice()}\n")
@@ -2069,7 +2069,7 @@ end 'two'
 
 function main() returns ExitCode
 	let x = two()
-	let r = try 2.5 as Real otherwise 0.0
+	let r = 2.5 as Real
 	print("{viaIface(x)} {viaBound(x)} {viaIface(F)} {viaBound(F)} {viaIface(r)} {viaBound(r)}\n")
 	print("{x.scaled(1.0, b: 1.0, c: 1.0, d: 1.0, e: 1.0, f: 1.0, g: 1.0, h: 1.0, i: 1.0, j: 1.5)} {F.lerp(3.5, t: 0.5)}\n")
 	print("{x.mixed(7, x: 0.25, s: "hey", y: -1.5)} {F.mixed(8, x: 1.25, s: "yo", y: x)}\n")

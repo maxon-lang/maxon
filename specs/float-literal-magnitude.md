@@ -259,8 +259,8 @@ written in scientific notation has to scale correctly as well.
 typealias Astronomical = float(1.0e-30 to 1.0e30)
 
 function main() returns ExitCode
-	let x = try 1.0e20 as Astronomical otherwise panic("out of range")
-	let y = try 1.0e19 as Astronomical otherwise panic("out of range")
+	let x = 1.0e20 as Astronomical
+	let y = 1.0e19 as Astronomical
 	return try trunc(x / y) as ExitCode otherwise panic("out of range")
 end 'main'
 ```

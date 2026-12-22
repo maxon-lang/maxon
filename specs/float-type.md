@@ -508,7 +508,7 @@ function settle(mutates r Ratio)
 end 'settle'
 
 function main() returns ExitCode
-	var level = try 0.5 as Ratio otherwise panic("out of range")
+	var level = 0.5 as Ratio
 	settle(level)
 	return 0
 end 'main'
@@ -966,6 +966,142 @@ end 'main'
 ```
 ```maxoncstderr
 error E3005: <fragment>:9:10: Value 2 is outside the range of 'Unit' (float(0 to 1))
+```
+
+<!-- test: a-constant-that-a-float-alias-holds-is-cast-without-try -->
+A literal, a negated one, a named constant, constant arithmetic and an integer constant that a float alias holds are cast
+with no `try`, wherever a cast stands.
+```maxon
+typealias Ratio = float(0.0 to 1.0)
+
+typealias Signed = float(-1.0 to 1.0)
+
+typealias Positive = float(0.0 to f64.max)
+
+typealias Single = float(f32.min to f32.max)
+
+let Half = 0.5
+
+let Whole = 1
+
+let Quarter = 0.25 as Ratio
+
+let Shares = [0.125 as Ratio, Half as Ratio]
+
+type Mix
+	static let share = 0.75 as Ratio
+	export var level = 0.375 as Ratio
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Mix'
+
+function show(v Ratio = 0.0625 as Ratio)
+	print("{v}\n")
+end 'show'
+
+function held() returns Ratio
+	return 0.625 as Ratio
+end 'held'
+
+function main() returns ExitCode
+	let local = 0.1
+	let count = 1
+	print("{0.5 as Ratio} {-0.5 as Signed} {-0.0 as Ratio} {Half as Ratio} {(Half + 0.25) as Ratio}\n")
+	print("{1 as Ratio} {Whole as Ratio} {(0 + 1) as Ratio} {local as Ratio} {count as Ratio}\n")
+	print("{Quarter} {Mix.share} {Mix.create().level} {held()}\n")
+	for share in Shares 'top'
+		print("{share} ")
+	end 'top'
+	for share in [0.875 as Ratio, 1.0 as Ratio] 'local'
+		print("{share} ")
+	end 'local'
+	print("\n")
+	print("{1000000.0 as Positive} {3.4028234663852886e38 as Single} {0.1 as Single}\n")
+	show()
+	show(0.9375 as Ratio)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+0.5 -0.5 -0.0 0.5 0.75
+1.0 1.0 1.0 0.1 1.0
+0.25 0.75 0.375 0.625
+0.125 0.5 0.875 1.0 
+1000000.0 340282346638528860000000000000000000000.0 0.1
+0.0625
+0.9375
+```
+
+<!-- test: error.a-constant-that-a-float-alias-does-not-hold-is-refused-at-the-cast -->
+The bounds are doubles: a literal above `f32.max` is outside an `f32` range though it rounds to `f32.max` as an f32. A
+NaN and an infinity are outside every range but the full one.
+```maxon
+typealias Ratio = float(0.0 to 1.0)
+
+typealias Positive = float(0.0 to f64.max)
+
+typealias Single = float(f32.min to f32.max)
+
+function main() returns ExitCode
+	let above = 1.5 as Ratio
+	let whole = 2 as Ratio
+	let nan = (0.0 / 0.0) as Ratio
+	let infinite = (1.0 / 0.0) as Positive
+	let rounded = 3.4028235e38 as Single
+	print("{above} {whole} {nan} {infinite} {rounded}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:9:18: Value 1.5 is outside the range of 'Ratio' (float(0 to 1))
+error E3005: <fragment>:10:16: Value 2 is outside the range of 'Ratio' (float(0 to 1))
+error E3005: <fragment>:11:24: Value 0xfff8000000000000 is outside the range of 'Ratio' (float(0 to 1))
+error E3005: <fragment>:12:29: Value 0x7ff0000000000000 is outside the range of 'Positive' (float(0 to 1.7976931348623157E+308))
+error E3005: <fragment>:13:29: Value 3.4028235E+38 is outside the range of 'Single' (float(-3.4028234663852886E+38 to 3.4028234663852886E+38))
+```
+
+<!-- test: error.a-try-over-a-float-constant-cast-covers-nothing -->
+```maxon
+typealias Ratio = float(0.0 to 1.0)
+
+let Half = 0.5
+
+function main() returns ExitCode
+	let literal = try 0.5 as Ratio otherwise panic("out of range")
+	let named = try Half as Ratio otherwise 0.0
+	let whole = try 1 as Ratio otherwise return 1
+	print("{literal} {named} {whole}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3944: <fragment>:7:16: '0.5 as Ratio' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
+error E3944: <fragment>:8:14: 'Half as Ratio' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
+error E3944: <fragment>:9:14: '1 as Ratio' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
+```
+
+<!-- test: error.a-value-that-is-not-a-constant-needs-try-for-a-float-alias -->
+A conditional of two constants and a `var` are not constants.
+```maxon
+typealias Ratio = float(0.0 to 1.0)
+
+function main() returns ExitCode
+	var half = 0.5 as FullRangeFloat
+	half = 0.25
+	let either = (0.5 if half > 0.0 else 0.25) as Ratio
+	let held = half as Ratio
+	print("{either} {held}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: <fragment>:7:45: the value may not fit Ratio (0 to 1); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: <fragment>:8:18: the value may not fit Ratio (0 to 1); handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: float-builtins-accept-an-integer-alias -->

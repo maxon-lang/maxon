@@ -830,7 +830,7 @@ typealias FooId = int(0 to 1000)
 typealias Ratio = float(0.0 to 1.0) implements FooId
 
 function main() returns ExitCode
-	let r = try 0.5 as Ratio otherwise panic("out of range")
+	let r = 0.5 as Ratio
 	print("{r}")
 	return 0
 end 'main'

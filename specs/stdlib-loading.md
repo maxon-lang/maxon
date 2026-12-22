@@ -161,7 +161,7 @@ enum Marker
 end 'Marker'
 
 function main() returns ExitCode
-	let scale = try 12.5 as Weight otherwise panic("out of range")
+	let scale = 12.5 as Weight
 	let pick = Marker.gamma
 	let slot = match pick 'which'
 		alpha gives 0

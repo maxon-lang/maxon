@@ -114,6 +114,11 @@ release's version as its heading when the release is cut.
 - A `try` that covers nothing that can fail is refused (`E3944`) in the value of a constant or of a static `let` too, and in a
   raw value. 0.6.0 compiled `let Two = (try 5 mod 3 otherwise 8) as Tag`.
   Fix: remove the `try` and its handler, as `maxon fix` does.
+- A `try` that covers only a cast of a constant to a float alias that holds it, as `try 0.5 as Ratio otherwise 0.0`, is
+  `E3944`: such a cast cannot fail, as a cast of an integer constant to an integer alias cannot, and is now written without
+  `try`. A constant here is a literal, a `let` of one, arithmetic over them or an integer constant. 0.6.0 compiled these
+  programs, and refused the cast with no `try` (`E3057`).
+  Fix: remove the `try` and its handler, as `maxon fix` does.
 - A service declares no message (an `export` or `public` instance method) named `stopped`, `notifyStopped`, `post`,
   `mostQueued` or `isStopRequested` (`E3973`). Each names a built-in method of every handle, which a call through a handle
   finds in place of the message; `isStopRequested()` is new, and says whether a service was asked to stop. 0.6.0 compiled

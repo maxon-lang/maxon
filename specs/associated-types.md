@@ -3028,7 +3028,7 @@ end 'main'
 typealias Percent = float(0.0 to 1.0)
 
 export function smallOk() returns bool
-	let low = try 0.5 as Percent otherwise panic("out of range")
+	let low = 0.5 as Percent
 	return low < 1.0
 end 'smallOk'
 ```

@@ -558,10 +558,10 @@ end 'main'
 - `inf` and `NaN` produced by arithmetic are ordinary IEEE values; only division *by zero* is intercepted.
   There is no float `mod`.
 - A float alias bounded by `f32.min to f32.max` is still stored as a double; the bound is a range check.
-- A float whose range is known — a literal, a `let` constant, an element of a `let` literal, a merge of
-  such values, and arithmetic over them — carries that interval, and a use where the interval leaves the
-  float alias it reaches is **E3005** at compile time. A quotient whose divisor's interval holds zero, and
-  any float whose range is unknown, is a `FullRangeFloat`.
+- A float constant — a literal, a `let` constant, and arithmetic over them — fits any float alias whose range
+  holds it, and `as` of one that fits cannot fail, so it takes no `try`. One the alias does not hold is
+  **E3005** at compile time. There is no interval analysis: the result of any other float operation is a
+  `FullRangeFloat`.
 
 ### Booleans
 
@@ -718,8 +718,8 @@ Choose the rounding explicitly:
 `trunc` is the one that produces an integer; apply it to the result of `round`, `floor` or `ceil` to get
 an integer from those. Its result is a `FullRangeInt` (`int(i64.min to i64.max)`); cast it to reach a
 narrower alias. `round`, `floor`, `ceil`, `sqrt`, `abs` and the float `min` and `max` also accept a value of
-an integer alias, which they convert. A float result whose range the compiler knows carries that range and
-fits any float alias admitting it; any other is a `FullRangeFloat`. A function the file can see that shares
+an integer alias, which they convert. Their float result is a `FullRangeFloat`, which a narrower alias takes
+through `as`. A function the file can see that shares
 one of these names, a generic one included, is the function a bare call of that name runs.
 
 #### Implicit Conversions

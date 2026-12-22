@@ -252,8 +252,7 @@ character. A pipe or a file gets the bytes as they were written.
 | `max(a float, b float)` | `float` | The larger value. |
 | `min(a int, b int)`, `max(a int, b int)` | integer | Of two integers, an integer of the operands' alias, or of the exact range of the result, so the integers need no `trunc` and no cast back. A float on either side is the float function. |
 
-A float result whose range the compiler knows — from a literal, a `let` constant or another range-known
-value — carries that range and fits any float alias admitting it; any other is a `FullRangeFloat`.
+Their float result is a `FullRangeFloat`, which a narrower float alias takes through `as`.
 
 Trigonometry, logarithms and powers are in [Math](/docs/stdlib/runtime/#math).
 

@@ -246,7 +246,7 @@ type Box
 end 'Box'
 
 function main() returns ExitCode
-	var scale = try 1.0 as Weight otherwise panic("out of range")
+	var scale = 1.0 as Weight
 	var b = Box.create()
 	setTo99(b.w)
 	setTo99(scale)

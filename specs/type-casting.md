@@ -469,7 +469,7 @@ function half(x Real) returns Real
 end 'half'
 
 function main() returns ExitCode
-	if half(try 2.5 as Real otherwise panic("out of range")) == 1.25 'halved'
+	if half(2.5 as Real) == 1.25 'halved'
 		return 0
 	end 'halved'
 	return 1
@@ -489,7 +489,7 @@ function half(x Real) returns Real
 end 'half'
 
 function main() returns ExitCode
-	if half(try 5 as Real otherwise panic("out of range")) == 2.5 'halved'
+	if half(5 as Real) == 2.5 'halved'
 		return 0
 	end 'halved'
 	return 1

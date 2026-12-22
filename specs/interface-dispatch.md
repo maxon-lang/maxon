@@ -4373,7 +4373,7 @@ function viaBound(x T) uses T returns String where T implements Stringable
 end 'viaBound'
 
 function main() returns ExitCode
-	let r = try 2.5 as Real otherwise 0.0
+	let r = 2.5 as Real
 	let f = 0.0 - 7.25
 	print("{show(r)} {show(f)} {show(3.0)} {r}\n")
 	print("{viaBound(r)} {viaBound(f)}\n")

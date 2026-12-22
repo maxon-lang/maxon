@@ -459,7 +459,7 @@ end 'same'
 
 function main() returns ExitCode
 	let s = smaller(80 as Score, b: 35 as Score)
-	let r = smaller(try 0.75 as Ratio otherwise panic("out of range"), b: try 0.25 as Ratio otherwise panic("out of range"))
+	let r = smaller(0.75 as Ratio, b: 0.25 as Ratio)
 	let w = smaller("pear", b: "apple")
 	print("{s} {r} {w}\n")
 	print("{same(s, b: 35)} {same(r, b: 0.5)} {same(w, b: "apple")} {same(true, b: true)}\n")

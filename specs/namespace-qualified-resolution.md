@@ -2572,7 +2572,7 @@ export typealias Score = float(0.0 to 1.0)
 // --- file: app/main.maxon
 function main() returns ExitCode
 	let a = 50 as api.Score
-	let f = try 0.5 as legacy.Score otherwise panic("out of range")
+	let f = 0.5 as legacy.Score
 	return (a + (1 if f > 0.25 else 0)) as ExitCode
 end 'main'
 ```

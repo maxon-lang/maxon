@@ -1498,7 +1498,7 @@ function f(mutates r Ratio) returns Ratio
 end 'f'
 
 function main() returns ExitCode
-	var r = try 0.5 as Ratio otherwise panic("out of range")
+	var r = 0.5 as Ratio
 	print("{f(r)}")
 	return 0
 end 'main'

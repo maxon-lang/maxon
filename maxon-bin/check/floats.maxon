@@ -11,6 +11,11 @@ function isConstFloat(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns b
 	return t != ast.noType and kindOfType(p, ms: ms, t: t) == ast.TypeKind.constFloat
 end 'isConstFloat'
 
+// isNumberConstant is whether a value of the type is a constant: an integer's or a float's.
+function isNumberConstant(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return isConstInt(p, ms: ms, t: t) or isConstFloat(p, ms: ms, t: t)
+end 'isNumberConstant'
+
 function typeIsNamedFloat(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) returns bool
 	return t != ast.noType and ast.typeKind(tt, reads: reads, t: t) == ast.TypeKind.floatRange and ast.typeEntry(tt, reads: reads, t: t).name != ""
 end 'typeIsNamedFloat'
@@ -108,13 +113,15 @@ function constantBits(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns C
 	return ast.floatFromInt(heldLo(ms.types, reads: p.types, t: t))
 end 'constantBits'
 
+// floatHoldsConstant is whether the float range dst holds the double of the constant src.
+function floatHoldsConstant(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns bool
+	return ast.floatRangeHolds(ms.types, reads: p.types, t: dst, bits: constantBits(p, ms: ms, t: src))
+end 'floatHoldsConstant'
+
 // floatFits is whether a value of src goes where dst, a float range, is needed with no cast.
 function floatFits(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns bool
-	let sk = ast.typeKind(ms.types, reads: p.types, t: src)
-	if sk == ast.TypeKind.constFloat or sk == ast.TypeKind.constInt 'constant'
-		return ast.floatRangeHolds(ms.types, reads: p.types, t: dst, bits: constantBits(p, ms: ms, t: src))
-	end 'constant'
-	if sk == ast.TypeKind.floatRange 'range'
+	if isNumberConstant(p, ms: ms, t: src) then return floatHoldsConstant(p, ms: ms, src: src, dst: dst)
+	if ast.typeKind(ms.types, reads: p.types, t: src) == ast.TypeKind.floatRange 'range'
 		return (typeIsAnonFloat(ms.types, reads: p.types, t: src) or typeIsAnonFloat(ms.types, reads: p.types, t: dst)) and ast.floatRangeCovers(ms.types, reads: p.types, dst: dst, src: src)
 	end 'range'
 	return false
@@ -133,8 +140,7 @@ end 'floatOutOfRange'
 
 // floatMismatch is the error for a value of src where the float range target is needed, which it does not fit.
 function floatMismatch(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, target ast.TypeID, wrong Mismatch, mutates errs diag.ErrorList)
-	let sk = ast.typeKind(ms.types, reads: p.types, t: src)
-	if sk == ast.TypeKind.constFloat or sk == ast.TypeKind.constInt 'constant'
+	if isNumberConstant(p, ms: ms, t: src) 'constant'
 		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: floatOutOfRange(p, ms: ms, value: src, target: target), errs: errs)
 		return
 	end 'constant'
@@ -173,9 +179,7 @@ function checkFloatOp(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		return ast.noType
 	end 'notArithmetic'
 	if not requireFloatOperands(c, p: p, ms: ms, e: e, off: off, op: op, l: l, r: r, errs: errs) then return ast.noType
-	let lConst = isConstFloat(p, ms: ms, t: l) or isConstInt(p, ms: ms, t: l)
-	let rConst = isConstFloat(p, ms: ms, t: r) or isConstInt(p, ms: ms, t: r)
-	if lConst and rConst 'folded'
+	if isNumberConstant(p, ms: ms, t: l) and isNumberConstant(p, ms: ms, t: r) 'folded'
 		return ast.internConstFloat(ms.types, reads: p.types, bits: foldFloat(op, a: constantBits(p, ms: ms, t: l), b: constantBits(p, ms: ms, t: r)))
 	end 'folded'
 	return p.builtins.anonFloatTy
@@ -227,6 +231,7 @@ end 'convertsFloat'
 // outside it.
 function floatConversionFails(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID) returns Byte
 	if ast.isFullFloatRange(ms.types, reads: p.types, t: dst) then return ast.failNone
+	if isNumberConstant(p, ms: ms, t: src) and floatHoldsConstant(p, ms: ms, src: src, dst: dst) then return ast.failNone
 	let sk = ast.typeKind(ms.types, reads: p.types, t: src)
 	if sk == ast.TypeKind.floatRange and ast.floatRangeCovers(ms.types, reads: p.types, dst: dst, src: src) 'covered'
 		return ast.failNone

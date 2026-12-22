@@ -200,7 +200,7 @@ end 'main'
 typealias Pct = float(0.0 to 100.0)
 
 function main() returns ExitCode
-	let p = try 75.5 as Pct otherwise panic("out of range")
+	let p = 75.5 as Pct
 	return try trunc(p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -251,7 +251,7 @@ error E3005: specs/ranged-typealias/error.float-negative-bound-out-of-range.maxo
 typealias Neg = float(-100.0 to -1.0)
 
 function main() returns ExitCode
-	let p = try -50.0 as Neg otherwise panic("out of range")
+	let p = -50.0 as Neg
 	return try trunc(-p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -276,8 +276,14 @@ error E3005: specs/ranged-typealias/error.float-straddling-zero-out-of-range.max
 ```maxon
 typealias Unit = float(-1.0 to 1.0)
 
+typealias Wide = float(f64.min to f64.max)
+
+function scale(x Wide) returns Wide
+	return x * 2.0
+end 'scale'
+
 function main() returns ExitCode
-	let u = try -0.5 as Unit otherwise panic("out of range")
+	let u = try scale(-0.25) as Unit otherwise panic("out of range")
 	return try trunc(-u * 100.0) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -454,7 +460,7 @@ error E3005: specs/ranged-typealias/error.top-level-float-cast-out-of-range.maxo
 ```maxon
 typealias Pct = float(0.0 to 100.0)
 
-let GOOD = try 50.0 as Pct otherwise panic("out of range")
+let GOOD = 50.0 as Pct
 
 function main() returns ExitCode
 	return try trunc(GOOD) as ExitCode otherwise panic("out of range")
@@ -1264,8 +1270,8 @@ end 'main'
 typealias SmallFloat = float(f32.min to f32.max)
 
 function main() returns ExitCode
-	let x = try 3.5 as SmallFloat otherwise panic("out of range")
-	let y = try 1.5 as SmallFloat otherwise panic("out of range")
+	let x = 3.5 as SmallFloat
+	let y = 1.5 as SmallFloat
 	return try trunc(x + y) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
@@ -1280,8 +1286,8 @@ end 'main'
 typealias F = float(f32.min to f32.max)
 
 function main() returns ExitCode
-	let a = try 10.0 as F otherwise panic("out of range")
-	let b = try 3.0 as F otherwise panic("out of range")
+	let a = 10.0 as F
+	let b = 3.0 as F
 	let sum = a + b
 	let diff = a - b
 	let prod = a * b
@@ -1300,8 +1306,8 @@ end 'main'
 typealias F = float(f32.min to f32.max)
 
 function main() returns ExitCode
-	let a = try 3.0 as F otherwise panic("out of range")
-	let b = try 5.0 as F otherwise panic("out of range")
+	let a = 3.0 as F
+	let b = 5.0 as F
 	if a < b 'less'
 		return 1
 	end 'less'
@@ -1337,7 +1343,7 @@ end 'main'
 typealias F = float(f32.min to f32.max)
 
 function main() returns ExitCode
-	let x = try 42.9 as F otherwise panic("out of range")
+	let x = 42.9 as F
 	return try trunc(x) as ExitCode otherwise panic("out of range")
 end 'main'
 ```

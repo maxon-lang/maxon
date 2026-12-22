@@ -278,7 +278,8 @@ holds every double, the infinities and NaN among them. A float is an IEEE-754 do
 (`1.5`, `2.0`, `1.5e3`; `1e3` is an integer), and one past `f64.max` is `E2011`.
 
 - A float literal is a constant, and constant arithmetic folds as the hardware would compute it; a constant fits any float
-  alias whose range holds it (`E3005` names the value otherwise). An integer constant where a float is expected is its
+  alias whose range holds it (`E3005` names the value otherwise), and `as` of one that fits cannot fail, so it takes no
+  `try`. An integer constant where a float is expected is its
   double, and an integer beside a float in `+ - * /` or a comparison converts; two different float aliases are `E3005`.
 - Any other float operation gives `FullRangeFloat`, which fits any alias of the whole range; a narrower alias takes it
   through `as`, which fails with `overflow` where the value may lie outside (`try x as Ratio otherwise 0.0`), and so does a

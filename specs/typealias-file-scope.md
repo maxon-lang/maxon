@@ -2147,7 +2147,7 @@ end 'fromA'
 typealias Measure = float(0.0 to 1.0)
 
 export function fromB() returns ExitCode
-	let m = try 0.5 as Measure otherwise panic("out of range")
+	let m = 0.5 as Measure
 	return try trunc(m * 2.0) as ExitCode otherwise panic("out of range")
 end 'fromB'
 
@@ -2185,9 +2185,9 @@ typealias FloatMeasures = Array with Measure
 
 export function sumB() returns ExitCode
 	var xs = FloatMeasures.create(0)
-	xs.push(try 0.25 as Measure otherwise panic("out of range"))
-	xs.push(try 0.25 as Measure otherwise panic("out of range"))
-	var total = try 0.0 as Measure otherwise panic("out of range")
+	xs.push(0.25 as Measure)
+	xs.push(0.25 as Measure)
+	var total = 0.0 as Measure
 	for x in xs 'each'
 		total = try (total + x) as Measure otherwise panic("out of range")
 	end 'each'

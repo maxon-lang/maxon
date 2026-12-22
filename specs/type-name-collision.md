@@ -2896,7 +2896,7 @@ enum, and the float alias of `a` takes no part in it.
 typealias Level = float(0.0 to 5.0)
 
 export function scaledA() returns ExitCode
-	let v = try 2.5 as Level otherwise panic("out of range")
+	let v = 2.5 as Level
 	return try trunc(v * 2.0) as ExitCode otherwise panic("out of range")
 end 'scaledA'
 
