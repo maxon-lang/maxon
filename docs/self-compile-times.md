@@ -1196,6 +1196,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 08:36:17 | e25a3e3d | A send after a service owner's shutdown names the whole rewrite, and maxon fix offers it as a choice | 329543 | 5566 | 6202 | 6238 | 14516196 | 1324.1 | 1380.7 | eric-pc x64-windows | C2 +5.2% since 313895cd, Cached +16.0% since 42bc844c | 3994 | 88959 | 1.9 | 1.8 | 0.7 | 14706 | — |
 | 2026-12-22 08:44:41 | d8af0971 | A test that fails with an error that owns heap frees it | 329543 | 5604 | 6208 | 6180 | 14515684 | 1325.6 | 1383.5 | eric-pc x64-windows | C2 +4.2% since 313895cd, Cached +15.4% since 42bc844c | 3971 | 88959 | 0.8 | 2.1 | 1.7 | 14632 | — |
 | 2026-12-22 08:50:34 | 0d3d7f28 | Match the cached caller's diagnostic against the host path | 329543 | 5594 | 6257 | 6201 | 14515684 | 1331.5 | 1387.9 | eric-pc x64-windows | C2 +4.6% since 313895cd, Cached +15.5% since 42bc844c | 3976 | 88959 | 0.5 | 0.8 | 1.6 | 14534 | — |
+| 2026-12-22 09:04:18 | c8ba9a78 | maxon fix ends an owner by whether a message reaches the function, and E3221 names the function that waits | 329618 | 5506 | 6283 | 6222 | 14517732 | 1334.0 | 1388.1 | eric-pc x64-windows | C2 +4.9% since 313895cd, Cached +15.6% since 42bc844c | 3979 | 88959 | 1.1 | 1.6 | 0.5 | 14566 | — |
 
 ## Accepted rises
 
@@ -1564,6 +1565,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 08:36:17 | e25a3e3d | eric-pc x64-windows | 6 | 78136675 | 10764.7 | 12156 | 1149.3 | 2.022 | 2.04 | 1.84 | — | 58722936 | 2.027 |
 | 2026-12-22 08:44:41 | d8af0971 | eric-pc x64-windows | 6 | 78136675 | 10764.7 | 12390 | 1147.6 | 2.022 | 2.29 | 1.87 | — | 58722936 | 2.027 |
 | 2026-12-22 08:50:34 | 0d3d7f28 | eric-pc x64-windows | 6 | 78136675 | 10764.7 | 12953 | 1149.2 | 2.022 | 2.18 | 1.87 | — | 58722936 | 2.027 |
+| 2026-12-22 09:04:18 | c8ba9a78 | eric-pc x64-windows | 6 | 78138803 | 10764.8 | 12265 | 1149.3 | 2.022 | 2.09 | 1.86 | — | 58725056 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
