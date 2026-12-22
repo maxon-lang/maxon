@@ -1,0 +1,142 @@
+// What a generic type's method lends is a place of the instance's field, at any depth of instances, so replacing the table
+// there through the inner lend or the outer one, by 'exchange', a 'mutates' parameter or a method of the inner type, ends
+// what was known of the table's keys.
+// expect-error: E3057 at 73:27
+// expect-error: E3057 at 83:27
+// expect-error: E3057 at 91:27
+// expect-error: E3057 at 99:27
+// expect-error: E3057 at 107:27
+// expect-error: E3057 at 115:28
+// expect-error: E3057 at 125:22
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+type Part uses T where T implements Droppable
+	export var word as T
+
+	static function make(consumes word T) returns Self
+		return Self{word: word}
+	end 'make'
+
+	function lent() returns borrowed T
+		return self.word
+	end 'lent'
+
+	function replace(mutates self, consumes to T)
+		word = to
+	end 'replace'
+end 'Part'
+
+type Kept uses T where T implements Droppable
+	export var inner as Part with T
+
+	static function make(consumes word T) returns Self
+		return Self{inner: Part.make(word)}
+	end 'make'
+
+	function outer() returns borrowed T
+		return self.inner.word
+	end 'outer'
+
+	function part() returns borrowed Part with T
+		return self.inner
+	end 'part'
+end 'Kept'
+
+type Keyed uses V where V implements Droppable
+	export var nodes as Table with (NodeKey, V)
+
+	static function make(consumes nodes Table with (NodeKey, V)) returns Self
+		return Self{nodes: nodes}
+	end 'make'
+
+	function lent() returns borrowed Table with (NodeKey, V)
+		return self.nodes
+	end 'lent'
+end 'Keyed'
+
+typealias Shelf = Kept with Nodes
+
+typealias KeyedTags = Keyed with Tag
+
+function empty(mutates x Nodes)
+	x = Nodes.create()
+end 'empty'
+
+function throughTheInner(mutates s Shelf)
+	if 0 < s.inner.word.count() 'in'
+		let k = s.inner.word.push(3)
+		_ = exchange(s.inner.lent(), value: Nodes.create())
+		print("{s.inner.word.get(k)}\n")
+	end 'in'
+end 'throughTheInner'
+
+function throughTheOuter(mutates s Shelf)
+	if 0 < s.inner.word.count() 'in'
+		let k = s.inner.word.push(3)
+		_ = s.outer().push(4)
+		print("{s.inner.word.get(k)}\n")
+		_ = exchange(s.outer(), value: Nodes.create())
+		print("{s.inner.word.get(k)}\n")
+	end 'in'
+end 'throughTheOuter'
+
+function byAParameter(mutates s Shelf)
+	if 0 < s.inner.word.count() 'in'
+		let k = s.inner.word.push(3)
+		empty(s.outer())
+		print("{s.inner.word.get(k)}\n")
+	end 'in'
+end 'byAParameter'
+
+function byAMethod(mutates s Shelf)
+	if 0 < s.inner.word.count() 'in'
+		let k = s.inner.word.push(3)
+		s.inner.replace(Nodes.create())
+		print("{s.inner.word.get(k)}\n")
+	end 'in'
+end 'byAMethod'
+
+function byAMethodOfTheLentPart(mutates s Shelf)
+	if 0 < s.inner.word.count() 'in'
+		let k = s.inner.word.push(3)
+		s.part().replace(Nodes.create())
+		print("{s.inner.word.get(k)}\n")
+	end 'in'
+end 'byAMethodOfTheLentPart'
+
+function looped(mutates s Shelf)
+	if 0 < s.inner.word.count() 'in'
+		let k = s.inner.word.push(7)
+		for _ in 0 upto 2 'again'
+			print("{s.inner.word.get(k)}\n")
+			empty(s.outer())
+		end 'again'
+	end 'in'
+end 'looped'
+
+function argued(mutates s KeyedTags)
+	if 0 < s.nodes.count() 'in'
+		let k = s.nodes.push(10)
+		_ = exchange(s.lent(), value: Nodes.create())
+		print("{s.nodes.get(k)}\n")
+	end 'in'
+end 'argued'
+
+function main() returns ExitCode
+	var s = Shelf.make(Nodes.create())
+	_ = s.inner.word.push(1)
+	throughTheInner(s)
+	throughTheOuter(s)
+	byAParameter(s)
+	byAMethod(s)
+	byAMethodOfTheLentPart(s)
+	looped(s)
+	var t = KeyedTags.make(Nodes.create())
+	_ = t.nodes.push(1)
+	argued(t)
+	return 0
+end 'main'

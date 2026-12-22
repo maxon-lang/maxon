@@ -1805,7 +1805,8 @@ parameter or the receiver holds is named by the type its declaration gives that 
 bodies are typed (a function value, an interface's method, a method of a generic type), a function with no body, a `sets`
 parameter and, in the inference, a place whose type a type parameter decides all count as a replacement, which ends what was
 known, as for any place. Where the range analysis follows a change at a call, a field of an instance of a generic record has
-the type the instance gives it, so a growth through what such a type lends keeps the keys of its table; the inference does not
+the type the instance gives it, through every instance it lies in, so a growth through what such a type lends keeps the keys of
+its table; the inference does not
 follow a `mutates` parameter of such a type, whose call counts as replacing. A key stored in a record that does not own its
 table is not known to be the table's, and is converted with `check`.
 

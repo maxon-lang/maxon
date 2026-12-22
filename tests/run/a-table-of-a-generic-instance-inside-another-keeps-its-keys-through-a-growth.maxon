@@ -1,0 +1,199 @@
+// A field of an instance has the type that instance gives it through every instance it lies in: a table that a type parameter
+// names, or one whose arguments mention one, keeps its keys through a push or a reserve of the lend of any of them. A type
+// that holds itself through an Option is walked no further than the range analysis follows a place.
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+typealias Tags = Array with Tag
+
+type Part uses T where T implements Droppable
+	export var word as T
+
+	static function make(consumes word T) returns Self
+		return Self{word: word}
+	end 'make'
+
+	function lent() returns borrowed T
+		return self.word
+	end 'lent'
+end 'Part'
+
+type Kept uses T where T implements Droppable
+	export var inner as Part with T
+
+	static function make(consumes word T) returns Self
+		return Self{inner: Part.make(word)}
+	end 'make'
+
+	function outer() returns borrowed T
+		return self.inner.word
+	end 'outer'
+
+	function part() returns borrowed Part with T
+		return self.inner
+	end 'part'
+end 'Kept'
+
+type Duo uses A, B where A implements Droppable, B implements Droppable
+	export var left as Part with B
+	export var right as Part with A
+
+	static function make(consumes left B, consumes right A) returns Self
+		return Self{left: Part.make(left), right: Part.make(right)}
+	end 'make'
+
+	function outer() returns borrowed B
+		return self.left.word
+	end 'outer'
+end 'Duo'
+
+type Keyed uses V where V implements Droppable
+	export var nodes as Table with (NodeKey, V)
+
+	static function make(consumes nodes Table with (NodeKey, V)) returns Self
+		return Self{nodes: nodes}
+	end 'make'
+
+	function lent() returns borrowed Table with (NodeKey, V)
+		return self.nodes
+	end 'lent'
+end 'Keyed'
+
+type Both uses T where T implements Droppable
+	export var both as (T, Tag)
+
+	static function make(consumes word T) returns Self
+		return Self{both: (word, 0)}
+	end 'make'
+
+	function lent() returns borrowed T
+		return self.both.0
+	end 'lent'
+end 'Both'
+
+type Chain uses T where T implements Droppable
+	export var word as T
+	export var next as Option with Chain with T
+
+	static function make(consumes word T) returns Self
+		return Self{word: word, next: Option.none}
+	end 'make'
+
+	function lent() returns borrowed T
+		return self.word
+	end 'lent'
+end 'Chain'
+
+typealias Shelf = Kept with Nodes
+
+typealias Swapped = Duo with (Tags, Nodes)
+
+typealias KeyedTags = Keyed with Tag
+
+typealias Tupled = Both with Nodes
+
+typealias Chained = Chain with Nodes
+
+type Holder
+	export var kept as KeyedTags
+
+	static function make() returns Self
+		return Self{kept: KeyedTags.make(Nodes.create())}
+	end 'make'
+end 'Holder'
+
+function nested(mutates s Shelf)
+	if 0 < s.inner.word.count() 'in'
+		let k = s.inner.word.push(3)
+		_ = s.outer().push(4)
+		s.outer().reserve(8)
+		_ = s.part().lent().push(5)
+		_ = s.inner.lent().push(6)
+		print("{s.inner.word.get(k)}\n")
+	end 'in'
+end 'nested'
+
+function looped(mutates s Shelf)
+	if 0 < s.inner.word.count() 'in'
+		let k = s.inner.word.push(7)
+		for i in 0 upto 2 'grow'
+			_ = s.outer().push(i as Tag)
+			print("{s.inner.word.get(k)}\n")
+		end 'grow'
+	end 'in'
+end 'looped'
+
+function swapped(mutates s Swapped)
+	if 0 < s.left.word.count() 'in'
+		let k = s.left.word.push(8)
+		_ = s.outer().push(9)
+		print("{s.left.word.get(k)}\n")
+	end 'in'
+end 'swapped'
+
+function arguments(mutates s KeyedTags)
+	if 0 < s.nodes.count() 'in'
+		let k = s.nodes.push(10)
+		_ = s.lent().push(11)
+		print("{s.nodes.get(k)}\n")
+	end 'in'
+end 'arguments'
+
+function held(mutates h Holder)
+	if 0 < h.kept.nodes.count() 'in'
+		let k = h.kept.nodes.push(12)
+		_ = h.kept.lent().push(13)
+		print("{h.kept.nodes.get(k)}\n")
+	end 'in'
+end 'held'
+
+function tupled(mutates s Tupled)
+	if 0 < s.both.0.count() 'in'
+		let k = s.both.0.push(14)
+		_ = s.lent().push(15)
+		print("{s.both.0.get(k)}\n")
+	end 'in'
+end 'tupled'
+
+function chained(mutates s Chained)
+	if 0 < s.word.count() 'in'
+		let k = s.word.push(16)
+		_ = s.lent().push(17)
+		print("{s.word.get(k)}\n")
+	end 'in'
+end 'chained'
+
+function main() returns ExitCode
+	var s = Shelf.make(Nodes.create())
+	_ = s.inner.word.push(1)
+	nested(s)
+	looped(s)
+	var w = Swapped.make(Nodes.create(), right: Tags.create(0))
+	_ = w.left.word.push(1)
+	swapped(w)
+	var t = KeyedTags.make(Nodes.create())
+	_ = t.nodes.push(1)
+	arguments(t)
+	var h = Holder.make()
+	_ = h.kept.nodes.push(1)
+	held(h)
+	var b = Tupled.make(Nodes.create())
+	_ = b.both.0.push(1)
+	tupled(b)
+	var c = Chained.make(Nodes.create())
+	_ = c.word.push(1)
+	chained(c)
+	return 0
+end 'main'
+
+//> 3
+//> 7
+//> 7
+//> 8
+//> 10
+//> 12
+//> 14
+//> 16

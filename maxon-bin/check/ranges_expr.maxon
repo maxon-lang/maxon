@@ -1094,31 +1094,46 @@ function rangeChangedKeeping(mutates r Ranges, p ast.Project, ms ast.ModuleState
 end 'rangeChangedKeeping'
 
 // tablesWithin are the places of the tables that the place of the type t is or holds in its fields, to the depth the analysis
-// follows. A field of an instance of a generic record has the type the instance gives it; one that still names a type
-// parameter holds no table the analysis follows.
+// follows. A field of an instance of a generic record has the type the instance gives it, through every instance it lies in.
 function tablesWithin(p ast.Project, ms ast.ModuleState, place Place, t ast.TypeID) returns PlaceList
 	var tables = PlaceList.create(0)
-	addTablesWithin(p, ms: ms, place: place, t: t, tables: tables)
+	var records = ast.TypeIDList.create(0)
+	addTablesWithin(p, ms: ms, place: place, t: t, records: records, tables: tables)
 	return tables
 end 'tablesWithin'
 
-function addTablesWithin(p ast.Project, ms ast.ModuleState, place Place, t ast.TypeID, mutates tables PlaceList)
+// addTablesWithin is tablesWithin below records, the outermost first, t being written in the declaration of the last one. It
+// makes no type, and it ends at the depth of a place, whatever a type holds of itself.
+function addTablesWithin(p ast.Project, ms ast.ModuleState, place Place, t ast.TypeID, mutates records ast.TypeIDList, mutates tables PlaceList)
 	if t == ast.noType then return
-	let content = ast.contentType(ms.types, reads: p.types, t: t)
+	let content = contentWithin(p, ms: ms, t: t, records: records)
 	if isGrowOnlyTable(p, ms: ms, t: content) 'table'
 		tables.push(place.clone())
 		return
 	end 'table'
 	if ast.typeKind(ms.types, reads: p.types, t: content) != ast.TypeKind.record then return
+	records.push(content)
 	for (f, field) in ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: content)).fields.enumerated() 'fields'
-		let held = ast.boundType(ms.types, reads: p.types, owner: content, declared: field.ty)
-		if ast.mentionsTypeParam(ms.types, reads: p.types, t: held) then continue 'fields'
 		match consumes placeField(place, field: f as Count) 'field'
-			some(inner) then addTablesWithin(p, ms: ms, place: inner, t: held, tables: tables)
-			none then return
+			some(inner) then addTablesWithin(p, ms: ms, place: inner, t: field.ty, records: records, tables: tables)
+			none then break 'fields'
 		end 'field'
 	end 'fields'
+	_ = try records.pop() otherwise panic("ranges: no record to leave")
 end 'addTablesWithin'
+
+// contentWithin is the content of t, written in the declaration of the last of records: a type parameter there has the
+// argument that record gives it, which is written in the declaration of the one before.
+function contentWithin(p ast.Project, ms ast.ModuleState, t ast.TypeID, records ast.TypeIDList) returns ast.TypeID
+	var content = ast.contentType(ms.types, reads: p.types, t: t)
+	var within = records.count()
+	while within > 0 and ast.typeKind(ms.types, reads: p.types, t: content) == ast.TypeKind.typeParam 'parameter'
+		within = table.predecessor(within)
+		let owner = try records.get(within) otherwise panic("ranges: a record past those walked")
+		content = ast.contentType(ms.types, reads: p.types, t: ast.boundType(ms.types, reads: p.types, owner: owner, declared: content))
+	end 'parameter'
+	return content
+end 'contentWithin'
 
 function rangeCondExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
 	return rangeCondValue(r, p: p, ms: ms, e: e, target: Option.none, t: typeOf(r, e: e))
