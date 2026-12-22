@@ -81,6 +81,12 @@ release's version as its heading when the release is cut.
   its operand as anything but `let`. 0.6.0 compiled these programs: they changed a `let`, freed a value twice or read
   freed memory.
   Fix: declare no convention, or write the call, `a.equals(b)`, which is judged as any call is.
+- `resize(n)` on an array that holds keys of a table beside it, in the record that owns both, is `E3057`: it fills the array
+  with zeros, keys that the table never gave. 0.6.0 compiled these programs, and an access by such a key read past the table.
+  Fix: shorten the array with `truncate(n)`, or push keys that the table gave.
+- `Type from "text"` where the type's `init` takes a parameter of another type than `String` is `E3005`. 0.6.0 compiled
+  these programs, and `init` was given the address of the text as its value.
+  Fix: declare `static function init(value String) returns Self`, and make the value from the text there.
 - An interpolation of a value whose `toString` returns a borrowed place (`returns borrowed String`) is `E9000`, and so is
   a `for` through a bound whose `createIterator()` requirement returns a borrowed cursor. 0.6.0 compiled these programs,
   which freed memory that was still in use where what was borrowed owned heap memory.
@@ -1145,6 +1151,22 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- A comparison whose `equals` or `compare` returns a borrowed value (`returns borrowed bool`) reads the value: it tested the
+  address of the place, so `a == b` was true whatever the method said.
+- A `for` over a collection whose `createIterator()` takes `consumes self` gives the collection up to it: a failure that left
+  the loop through a `try` freed the collection a second time.
+- A comparison whose `equals` or `compare` throws, and a `Type from` a literal whose `init` throws, need a `try` as the written
+  call does (`E3057`), and an `init` with no parameter or several is `E3004` at a `Type from "text"`: each crashed the
+  compiler, as did a `Type from` a literal whose `init` takes a `lazy` parameter, which runs now.
+- `for x in value` finds a `createIterator()`, and a cursor's `current()` and `advance()`, that an extension of the type adds;
+  it was `E2015`.
+- Two values of one `frozen with T` type compare by their contents, as `a.equals(b)` does; `a == b` was `E3005`.
+- `Type from` a literal finds an `init` that an extension of the type declares, and a conformance that one states; they were
+  `E3004` and `E3005`. `Alias from "text"` of a generic
+  type's instance links; it was `E3104`.
+- `"{x:format}"` calls the `toString(format)` that a type parameter's bound or an interface value requires; it was `E3016`.
+- A `for` over a value of a type parameter with no `Droppable` bound, whose `createIterator()` takes `consumes self`, may fail
+  in its body; it was `E3919`, though the factory had taken the value.
 - On Linux, `File.writeText` and `File.writeBinary` of a FIFO whose reader is a child the program starts meanwhile no longer
   hang: the write held the lock that every start of a child waits for across its open, its write and its close, so a reader
   that opens the FIFO once started, or one whose standard input is the FIFO (`InputSource.file`) and which is written more

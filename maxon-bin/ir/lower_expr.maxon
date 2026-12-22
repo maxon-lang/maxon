@@ -53,7 +53,11 @@ function exprValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let mark = l.pending.count()
 	var v = visitExpr(l, p: p, ms: ms, e: e)
 	popPending(l, n: mark)
-	if p.typingAt(l.mi).rawReads.has(e as Count) then return rawValueOf(l, p: p, ms: ms, t: applied, index: v)
+	if p.typingAt(l.mi).rawReads.has(e as Count) 'raw'
+		let content = ast.contentType(ms.types, reads: p.types, t: applied)
+		let index = contentsLent(l, p: p, ms: ms, e: e, v: v, have: applied, want: content)
+		return rawValueOf(l, p: p, ms: ms, t: content, index: index)
+	end 'raw'
 	let ownerHandle = p.typingAt(l.mi).ownerHandles.getOr(e as Count, fallback: ast.noType)
 	if ownerHandle != ast.noType 'ownerHandle'
 		return lentHandle(l, p: p, ms: ms, e: e, owner: v, handle: ownerHandle, iface: iface)
@@ -933,10 +937,7 @@ function lowerOperatorCall(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	let ordering = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.signature()).retTy
 	let ordered = info.ordered.clone()
 	let c = CallSite.make(e, info: info.clone(), receiver: ast.binaryExprL(p.moduleAt(l.mi).tree, id: e), ordered: ordered)
-	// A frozen left operand lends its contents, as the receiver of a call does (lowerRead).
-	let leftTy = appliedTypeOf(l, p: p, ms: ms, node: c.receiver)
-	let lentLeft = contentsLent(l, p: p, ms: ms, e: c.receiver, v: left, have: leftTy, want: ast.contentType(ms.types, reads: p.types, t: leftTy))
-	let result = operatorCallResult(l, p: p, ms: ms, c: c, left: lentLeft)
+	let result = operatorCallResult(l, p: p, ms: ms, c: c, left: left)
 	if op == "==" then return result
 	if op == "!=" then return compareWith(l, op: CmpOp.cmpEq, a: result, value: 0 as Word, unsigned: true)
 	// a < b is lessThan and a <= b is not greaterThan, and so on.
@@ -956,15 +957,23 @@ function operatorCallResult(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 		if ownsOperands(op) then panic("lower: the built-in {op.name} that a comparison calls lowers its own operands")
 		let mark = l.pending.count()
 		var args = RegList.create(0)
-		args.push(lowerExpr(l, p: p, ms: ms, e: c.orderedAt(0)))
+		args.push(lowerRead(l, p: p, ms: ms, e: c.orderedAt(0)))
 		let result = recordedIntrinsic(l, p: p, ms: ms, op: op, c: c, recv: left, args: args)
 		popPending(l, n: mark)
 		return result
 	end 'builtIn'
 	let mark = l.pending.count()
 	let places = l.writeBacks.count()
-	return callOn(l, p: p, ms: ms, c: c, recv: left, mark: mark, places: places)
+	let result = callOn(l, p: p, ms: ms, c: c, recv: left, mark: mark, places: places)
+	return lentRead(l, p: p, ms: ms, c: c, result: result, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.signature()).retTy)
 end 'operatorCallResult'
+
+// lentRead is the value that a read of the call c takes of result, what callOn gave: the value at the address of the place
+// of the type t where the call lends one by address, and the result itself where it does not.
+function lentRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, result Reg, t ast.TypeID) returns Reg
+	if not lendsByAddressAt(l, p: p, ms: ms, node: c.node) then return result
+	return lentValueAt(l, p: p, ms: ms, addr: result, t: t)
+end 'lentRead'
 
 // lowerBuiltinWitness lowers a call through a bound that a built-in method meets (instances.witnessFor), as a call of that
 // method lowers: in place, on the receiver and the arguments already lowered from base on.
@@ -987,6 +996,14 @@ function lowerBuiltinWitness(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 	return result
 end 'lowerBuiltinWitness'
 
+// givenReceiver is the receiver recv, the value of e (0 for none), as a method that takes it as conv gets it: a method that consumes it
+// drops it, so a value held in place is given in a box of its own. iface is the interface of a receiver whose method its table
+// names, which holds a box already, or none.
+function givenReceiver(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, recv Reg, e ast.NodeID, conv ast.Convention, iface ast.TypeID) returns Reg
+	if e == 0 or conv != ast.Convention.convConsumes or iface != ast.noType then return recv
+	return boxed(l, p: p, ms: ms, v: recv, t: exprType(p, module: l.module, node: e))
+end 'givenReceiver'
+
 // callOn lowers the call c on the receiver recv, already lowered (noReg for a call that has none). mark and places are
 // the pending drops and the write-backs from before the receiver was lowered.
 function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, mark Count, places Count) returns Reg
@@ -996,11 +1013,9 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 	var target = ast.noFunc
 	if iface == ast.noType then target = callee(l, p: p, ms: ms, node: node, info: c.info, receiver: c.receiver)
 	let base = l.args.count()
-	if recv != noReg and c.receiver != 0 and c.info.selfConv == ast.Convention.convConsumes and iface == ast.noType 'consumedReceiver'
-		let held = boxed(l, p: p, ms: ms, v: recv, t: exprType(p, module: l.module, node: c.receiver))
-		pushArg(l, v: held)
-	end 'consumedReceiver' else if recv != noReg 'receiver'
-		pushArg(l, v: recv)
+	if recv != noReg 'receiver'
+		let given = givenReceiver(l, p: p, ms: ms, recv: recv, e: c.receiver, conv: c.info.selfConv, iface: iface)
+		pushArg(l, v: given)
 	end 'receiver'
 	pushCountAndArgs(l, p: p, ms: ms, c: c, target: target)
 	if target != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic != ast.Intrinsic.intrNone 'builtin'
@@ -1059,7 +1074,7 @@ function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		let result = appliedTypeOf(l, p: p, ms: ms, node: c.node)
 		pushWitnessArea(l, p: p, ms: ms, args: rest, lends: lends, t: result)
 		let sig = requirementSignature(l, p: p, ms: ms, c: c, lends: lends, result: result)
-		let owns = requirementOwnership(l, c: c)
+		let owns = requirementOwnership(l, info: c.info)
 		let instr = l.b.callWitness(dst, conv: receiverConv(c.info.selfConv), slot: slot, recv: argAt(args, index: 0), args: rest, err: err, sig: sig, owns: owns, lends: lends)
 		emit(l, i: instr)
 		return
@@ -1082,7 +1097,7 @@ end 'pushWitnessArea'
 // by their place; the parameters are those of the requirement, as the call sees them.
 function argumentFloats(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns table.ArgSet
 	var floats = table.noArgs
-	let places = requirementPlaces(c)
+	let places = requirementPlaces(c.info)
 	for i in 0 upto c.info.paramSpecs.count() 'params'
 		let t = applyType(l, p: p, ms: ms, t: c.info.paramSpecs.get(i).ty)
 		if passesFloat(p, ms: ms, conv: c.info.paramSpecs.get(i).conv, t: t) then floats = table.withArg(floats, place: i + 1, places: places, wide: l.b.f.wideArgs)
@@ -1092,17 +1107,17 @@ end 'argumentFloats'
 
 // requirementPlaces is how many arguments of a call through a table say something: the value the box holds, then the
 // parameters. The area of a result, which follows them, is a word that the callee only writes.
-function requirementPlaces(c CallSite) returns Count
-	return c.info.paramSpecs.count() + 1
+function requirementPlaces(info ast.CallInfo) returns Count
+	return info.paramSpecs.count() + 1
 end 'requirementPlaces'
 
 // requirementOwnership is what a call through the table of an interface value says of ownership, the value the box holds
 // being its first argument, by the requirement's conventions, which every method that meets it has.
-function requirementOwnership(mutates l Lowerer, c CallSite) returns table.ArgSet
-	let places = requirementPlaces(c)
-	var owns = ownershipOf(c.info.selfConv, places: places, wide: l.b.f.wideArgs)
-	for i in 0 upto c.info.paramSpecs.count() 'params'
-		owns = withArgument(owns, place: i + 1, places: places, conv: c.info.paramSpecs.get(i).conv, wide: l.b.f.wideArgs)
+function requirementOwnership(mutates l Lowerer, info ast.CallInfo) returns table.ArgSet
+	let places = requirementPlaces(info)
+	var owns = ownershipOf(info.selfConv, places: places, wide: l.b.f.wideArgs)
+	for i in 0 upto info.paramSpecs.count() 'params'
+		owns = withArgument(owns, place: i + 1, places: places, conv: info.paramSpecs.get(i).conv, wide: l.b.f.wideArgs)
 	end 'params'
 	return owns
 end 'requirementOwnership'
@@ -1150,8 +1165,7 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 			seal(l, t: newTrap())
 			return konst(l, value: 0 as Word)
 		end 'never'
-		if not lendsByAddressAt(l, p: p, ms: ms, node: node) then return result
-		return lentValueAt(l, p: p, ms: ms, addr: result, t: exprType(p, module: l.module, node: node))
+		return lentRead(l, p: p, ms: ms, c: c, result: result, t: exprType(p, module: l.module, node: node))
 	end 'call'
 	if kind == ast.CallKind.callSend then return lowerSend(l, p: p, ms: ms, c: c)
 	if kind == ast.CallKind.callValue 'value'
@@ -2054,9 +2068,9 @@ function strPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, p
 	panic("lower: cannot interpolate {ast.typeName(ms.types, reads: p.types, t: exprType(p, module: l.module, node: e))}")
 end 'strPart'
 
-// hookTakesText is whether the call an interpolation makes is of a type's own `toString(format)`, which takes the specifier.
+// hookTakesText is whether the call an interpolation makes is of a `toString(format)`, which takes the specifier.
 function hookTakesText(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns bool
-	return info.kind == ast.CallKind.callMethod and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).params.count() == 1
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.signature()).params.count() == 1
 end 'hookTakesText'
 
 // rawText is the text of an enum value whose cases write raw values, which is its raw value as the type of the raw value
@@ -2171,35 +2185,37 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		endArm(l, p: p, ms: ms, join: frame.join)
 		return load(l, slot: frame.result)
 	end 'logical'
-	if p.typingAt(l.mi).calls.has(e as Count) then return lowerOperatorCall(l, p: p, ms: ms, e: e, op: op, left: left)
+	// Frozen values that are compared lend their contents, as the receiver of a call does (lowerRead).
+	let lent = readContents(l, p: p, ms: ms, e: ast.binaryExprL(p.moduleAt(l.mi).tree, id: e), v: left)
+	if p.typingAt(l.mi).calls.has(e as Count) then return lowerOperatorCall(l, p: p, ms: ms, e: e, op: op, left: lent)
 	let arith = arithInfoAt(p, module: l.module, node: e)
 	if arith.operand == p.builtins.stringTy or arith.operand == p.builtins.cStringTy 'text'
-		let b = lowerExpr(l, p: p, ms: ms, e: right)
+		let b = lowerRead(l, p: p, ms: ms, e: right)
 		let equals = Rt.rtStreq if arith.operand == p.builtins.stringTy else Rt.rtCStrEq
-		let eq = runtime(l, symbol: equals, kind: IrKind.kindScalar, args: argsOf2(left, b: b))
+		let eq = runtime(l, symbol: equals, kind: IrKind.kindScalar, args: argsOf2(lent, b: b))
 		if op == "!=" then return negatedTruth(l, v: eq)
 		return eq
 	end 'text'
 	if arith.operand == p.builtins.characterTy 'character'
-		let other = lowerExpr(l, p: p, ms: ms, e: right)
-		if op == "==" then return characterEquals(l, left: left, right: other)
+		let other = lowerRead(l, p: p, ms: ms, e: right)
+		if op == "==" then return characterEquals(l, left: lent, right: other)
 		if op == "!=" 'ne'
-			let eq = characterEquals(l, left: left, right: other)
+			let eq = characterEquals(l, left: lent, right: other)
 			return negatedTruth(l, v: eq)
 		end 'ne'
-		return characterOrder(l, op: cmpOpOfText(op), left: left, right: other)
+		return characterOrder(l, op: cmpOpOfText(op), left: lent, right: other)
 	end 'character'
-	let c = lowerExpr(l, p: p, ms: ms, e: right)
+	let c = lowerRead(l, p: p, ms: ms, e: right)
 	if ast.isFloatType(ms.types, reads: p.types, t: arith.operand) 'float'
-		return floatOperator(l, p: p, ms: ms, e: e, op: op, left: left, right: c)
+		return floatOperator(l, p: p, ms: ms, e: e, op: op, left: lent, right: c)
 	end 'float'
 	if ast.isIntegerSelf(ms.types, reads: p.types, t: arith.operand) 'self'
 		let leftTy = appliedLeft(l, p: p, ms: ms, e: e)
 		let rightTy = appliedRight(l, p: p, ms: ms, e: e)
-		return compareInstance(l, p: p, ms: ms, op: op, leftTy: leftTy, rightTy: rightTy, left: left, right: c)
+		return compareInstance(l, p: p, ms: ms, op: op, leftTy: leftTy, rightTy: rightTy, left: lent, right: c)
 	end 'self'
 	let unsigned = ast.isUnsignedInt(ms.types, reads: p.types, t: arith.operand)
-	if ast.isComparisonOp(op) then return compare(l, op: cmpOpOfText(op), a: left, b: c, unsigned: unsigned)
+	if ast.isComparisonOp(op) then return compare(l, op: cmpOpOfText(op), a: lent, b: c, unsigned: unsigned)
 	let d = newReg(l, kind: IrKind.kindScalar)
 	let binOp = binOpOfText(op)
 	let fails = arith.fails
@@ -2262,13 +2278,14 @@ function signFree(l Lowerer, p ast.Project, mutates ms ast.ModuleState, op BinOp
 	return neverNegative(p, ms: ms, t: left) and neverNegative(p, ms: ms, t: right)
 end 'signFree'
 
-// appliedLeft and appliedRight are the types of the operands of the binary expression e at the instance being lowered.
+// appliedLeft and appliedRight are the types that the operands of the binary expression e are read at, at the instance
+// being lowered.
 function appliedLeft(l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
-	return appliedTypeOf(l, p: p, ms: ms, node: ast.binaryExprL(p.moduleAt(l.mi).tree, id: e))
+	return appliedContent(l, p: p, ms: ms, node: ast.binaryExprL(p.moduleAt(l.mi).tree, id: e))
 end 'appliedLeft'
 
 function appliedRight(l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
-	return appliedTypeOf(l, p: p, ms: ms, node: ast.binaryExprR(p.moduleAt(l.mi).tree, id: e))
+	return appliedContent(l, p: p, ms: ms, node: ast.binaryExprR(p.moduleAt(l.mi).tree, id: e))
 end 'appliedRight'
 
 // neverNegative is whether every value of the integer type t, a range or a constant, is at least 0.

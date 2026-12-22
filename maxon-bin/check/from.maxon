@@ -152,41 +152,40 @@ function checkFromFixedArray(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	return ast.countedType(ms.types, reads: p.types, unsized: unsized, count: written)
 end 'checkFromFixedArray'
 
-// conformedNamed is the interface of that name that the declaration of t says it implements, as it is written there,
-// whichever declaration of the name that is: Maxon finds a type's conformance to the literal interfaces by their names.
-function conformedNamed(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.TypeID
-	let conforms = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).conforms)
+// conformedNamed is the interface of that name that the declaration of t, or an extension that this module sees, says it
+// implements, as it is written there, whichever declaration of the name that is: Maxon finds a type's conformance to the
+// literal interfaces by their names.
+function conformedNamed(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.TypeID
+	let conforms = ast.seenInterfaces(p, ms: ms, from: c.modID, t: t)
 	for i in 0 upto conforms.count() 'each'
 		if ast.typeEntry(ms.types, reads: p.types, t: conforms.get(i)).name == name then return conforms.get(i)
 	end 'each'
 	return ast.noType
 end 'conformedNamed'
 
-// implementsNamed is whether the declaration of t says it implements an interface of that name.
-function implementsNamed(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
-	return conformedNamed(p, ms: ms, t: t, name: name) != ast.noType
+// implementsNamed is whether t implements an interface of that name (conformedNamed).
+function implementsNamed(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
+	return conformedNamed(c, p: p, ms: ms, t: t, name: name) != ast.noType
 end 'implementsNamed'
+
+// requireConformed is conformedNamed for the type t written at head before 'from', which it refuses where that is none.
+function requireConformed(c Checker, p ast.Project, ms ast.ModuleState, head ast.NodeID, t ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
+	let declared = conformedNamed(c, p: p, ms: ms, t: t, name: name)
+	if declared == ast.noType then failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: diag.typeDoesNotConform(nameOfType(p, ms: ms, t: t), interfaceName: name), errs: errs)
+	return declared
+end 'requireConformed'
 
 // checkFromArrayLiteral types a type written from an array literal, which is a call of its `init` with the literal as the
 // array it takes. The type says `implements InitableFromArrayLiteral with Element` and its `init` takes `Array with
 // Element`. A head that is an instance states the element, which each of the literal's elements must fit; the bare name
-// of a generic type takes its type arguments from the literal's elements through `init`'s parameter.
+// of a generic type takes its type arguments from the literal's elements through `init`'s parameter (instanceOfBareHead).
 function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, e ast.NodeID, ty ast.TypeID, value ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = nameOfType(p, ms: ms, t: ty)
-	let declared = conformedNamed(p, ms: ms, t: ty, name: arrayLiteralInterface)
-	if declared == ast.noType 'doesNotConform'
-		failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: diag.typeDoesNotConform(name, interfaceName: arrayLiteralInterface), errs: errs)
-		return ast.noType
-	end 'doesNotConform'
+	let declared = requireConformed(c, p: p, ms: ms, head: head, t: ty, name: arrayLiteralInterface, errs: errs)
+	if declared == ast.noType then return ast.noType
 	if refusesKeyedLiteral(c, p: p, ms: ms, value: value, name: name, errs: errs) then return ast.noType
-	let init = languageMethod(p, ms: ms, t: ty, member: LanguageMember.literalInit)
-	if init == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.count() != 1 'missing'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnknownFunction, msg: diag.undefinedFunction("{name}.{LanguageMember.literalInit.written()}"), errs: errs)
-		return ast.noType
-	end 'missing'
-	if not requireOwnedResult(c, p: p, ms: ms, node: e, target: init, use: "'{name} from'", errs: errs) 'borrowed'
-		return ast.noType
-	end 'borrowed'
+	let init = literalInit(c, p: p, ms: ms, e: e, ty: ty, declared: declared, errs: errs)
+	if init == ast.noFunc then return ast.noType
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
 	let specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.clone()
 	let off = offsetOf(c, p: p, ms: ms, node: e)
@@ -200,28 +199,70 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 			some(i) then try args.set(i, value: element) otherwise panic("args: index out of range")
 			none then break
 		end 'elementParam'
-		let mark = errs.count()
-		unifyExpected(c, p: p, ms: ms, params: generics, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).retTy, args: args)
-		args = inferRest(c, p: p, ms: ms, node: e, callee: "{name}.{LanguageMember.literalInit.written()}", params: generics, args: args, advice: openArgumentHow, spans: openArgs(generics.count()), undecided: Undecideds.create(0), erasable: ast.TypeIDList.create(0), code: diag.errCannotInfer, errs: errs)
-		if failedSince(errs, mark: mark) then return ast.noType
-		made = instantiateGeneric(c, p: p, ms: ms, off: off, orig: ty, args: args, errs: errs)
+		made = instanceOfBareHead(c, p: p, ms: ms, e: e, ty: ty, init: init, args: args, errs: errs)
 		if made == ast.noType then return ast.noType
 	end 'bare'
 	let given = ast.substituteSpecs(ms.types, reads: p.types, specs: specs, params: generics, args: args)
-	let conformance = match consumes ast.settledBinding(ast.seenBindings(p, ms: ms, from: c.modID, t: made, origin: ast.originOf(ms.types, reads: p.types, t: declared))) 'binding'
-		found(only) gives only.reached
-		absent gives panic("check: a type that implements the array-literal interface binds none of its associated types")
-		ambiguous(_, _) gives panic("check: a type that implements the array-literal interface at two bindings was refused (E3995)")
-	end 'binding'
+	let conformance = literalBinding(c, p: p, ms: ms, head: head, made: made, declared: declared, errs: errs)
+	if conformance == ast.noType then return ast.noType
 	let want = instantiateOver(c, p: p, ms: ms, off: off, orig: p.builtins.arrayOrigin, arg: ast.typeArgAt(ms.types, reads: p.types, t: conformance, index: 0), errs: errs)
 	if (try given.get(0) otherwise panic("given: index out of range")).ty != want 'otherElement'
-		failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: "'{name}.{LanguageMember.literalInit.written()}' takes '{nameOfType(p, ms: ms, t: (try given.get(0) otherwise panic("given: index out of range")).ty)}', where 'implements {arrayLiteralInterface}' states '{nameOfType(p, ms: ms, t: want)}'", errs: errs)
+		failLiteralParameter(c, p: p, ms: ms, head: head, taken: (try given.get(0) otherwise panic("given: index out of range")).ty, name: name, stated: "'implements {arrayLiteralInterface}' states '{nameOfType(p, ms: ms, t: want)}'", errs: errs)
 		return ast.noType
 	end 'otherElement'
 	if checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs) == ast.noType then return ast.noType
 	recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: given, value: value)
 	return made
 end 'checkFromArrayLiteral'
+
+// literalBinding is the instance of the literal interface declared that the type made, written at head, implements where this
+// module sees it, or none, with an error: an extension's conformance holds only where its conditions do, and two modules'
+// extensions may bind the interface at two types.
+function literalBinding(c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, made ast.TypeID, declared ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let origin = ast.originOf(ms.types, reads: p.types, t: declared)
+	let name = nameOfType(p, ms: ms, t: made)
+	let interfaceName = nameOfType(p, ms: ms, t: origin)
+	match consumes ast.settledBinding(ast.seenBindings(p, ms: ms, from: c.modID, t: made, origin: origin)) 'binding'
+		found(only) then return only.reached
+		absent then failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: diag.typeDoesNotConform(name, interfaceName: interfaceName), errs: errs)
+		ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: head), subject: name, ifaceName: interfaceName, first: first, second: second, what: "'{name} from'", fix: "remove one of the two", errs: errs)
+	end 'binding'
+	return ast.noType
+end 'literalBinding'
+
+// instanceOfBareHead is the instance of the generic type ty, written bare before 'from', that its init makes here
+// (instantiateExpected), where args holds the type arguments that the literal decided.
+function instanceOfBareHead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID, init ast.FuncID, mutates args ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
+	let callee = "{nameOfType(p, ms: ms, t: ty)}.{LanguageMember.literalInit.written()}"
+	return instantiateExpected(c, p: p, ms: ms, node: e, orig: ty, callee: callee, params: generics, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).retTy, args: args, errs: errs)
+end 'instanceOfBareHead'
+
+// literalInit is the init that `Type from literal` calls, written at e, for the type ty, which implements the literal interface
+// declared: the static function of one parameter that the module stating the conformance finds, whose result is a value of its
+// own. It is none, with an error, where ty has no such function.
+function literalInit(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID, declared ast.TypeID, mutates errs diag.ErrorList) returns ast.FuncID
+	let name = nameOfType(p, ms: ms, t: ty)
+	// A conformance with a condition holds of no bare generic type yet, and only an extension that this module sees states one.
+	let from = match consumes ast.settledBinding(ast.seenBindings(p, ms: ms, from: c.modID, t: ty, origin: ast.originOf(ms.types, reads: p.types, t: declared))) 'source'
+		found(only) gives only.module
+		absent gives c.modID
+		ambiguous(first, _) gives first.module
+	end 'source'
+	let init = languageMethod(p, ms: ms, t: ty, member: LanguageMember.literalInit, from: from)
+	if init == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.count() != 1 'missing'
+		failAt(c, p: p, ms: ms, node: e, code: diag.errUnknownFunction, msg: diag.undefinedFunction("{name}.{LanguageMember.literalInit.written()}"), errs: errs)
+		return ast.noFunc
+	end 'missing'
+	if not requireOwnedResult(c, p: p, ms: ms, node: e, target: init, use: "'{name} from'", errs: errs) then return ast.noFunc
+	return init
+end 'literalInit'
+
+// failLiteralParameter refuses the init of the type name whose parameter is of the type taken, where stated says what the
+// literal gives it.
+function failLiteralParameter(c Checker, p ast.Project, ms ast.ModuleState, head ast.NodeID, taken ast.TypeID, name String, stated String, mutates errs diag.ErrorList)
+	failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: "'{name}.{LanguageMember.literalInit.written()}' takes '{nameOfType(p, ms: ms, t: taken)}', where {stated}", errs: errs)
+end 'failLiteralParameter'
 
 // recordInitCall records `Type from value` as the static call of the type's init that it is, with the literal as its
 // argument. An init of a generic type is an instance that the function being checked needs.
@@ -236,10 +277,13 @@ function recordInitCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	info.intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).intrinsic
 	info.result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).result
 	recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(info))
+	recordCallFailure(c, p: p, ms: ms, call: e)
 	if args.count() > 0 'generic'
 		queueInstanceBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), method: init, args: args)
 		recordUse(c, call: e)
-	end 'generic'
+	end 'generic' else 'plain'
+		recordExpandedCall(c, p: p, ms: ms, call: e, fn: init)
+	end 'plain'
 end 'recordInitCall'
 
 // checkFromString types a type written from a string literal, which is a call of its `init` with the literal. The `init`
@@ -250,7 +294,7 @@ function checkFromString(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let name = nameOfType(p, ms: ms, t: ty)
 	if ms.tree().kindOf(value) != ast.NodeKind.strLit 'notLiteral'
 		var expected = "a string literal: '{name} from \"text\"'"
-		if implementsNamed(p, ms: ms, t: ty, name: arrayLiteralInterface) and not implementsNamed(p, ms: ms, t: ty, name: stringLiteralInterface) 'array'
+		if implementsNamed(c, p: p, ms: ms, t: ty, name: arrayLiteralInterface) and not implementsNamed(c, p: p, ms: ms, t: ty, name: stringLiteralInterface) 'array'
 			expected = "an array literal: '{name} from [a, b]'"
 		end 'array'
 		failAt(c, p: p, ms: ms, node: value, code: diag.errTypeMismatch, msg: "'{name} from' takes {expected}", errs: errs)
@@ -262,21 +306,26 @@ function checkFromString(mutates c Checker, p ast.Project, mutates ms ast.Module
 		failAt(c, p: p, ms: ms, node: value, code: diag.errFromInterpolated, msg: "'{name} from' takes a string literal with no interpolation: the text a type is written from is the source's, which its 'init' takes as valid; build text made at run time with the type's own constructor", errs: errs)
 		return ast.noType
 	end 'interpolated'
-	if not implementsNamed(p, ms: ms, t: ty, name: stringLiteralInterface) 'doesNotConform'
-		failAt(c, p: p, ms: ms, node: head, code: diag.errTypeMismatch, msg: diag.typeDoesNotConform(name, interfaceName: stringLiteralInterface), errs: errs)
-		return ast.noType
-	end 'doesNotConform'
-	let init = languageMethod(p, ms: ms, t: ty, member: LanguageMember.literalInit)
-	if init == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).isStatic 'missing'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnknownFunction, msg: diag.undefinedFunction("{name}.{LanguageMember.literalInit.written()}"), errs: errs)
-		return ast.noType
-	end 'missing'
-	if not requireOwnedResult(c, p: p, ms: ms, node: e, target: init, use: "'{name} from'", errs: errs) 'borrowed'
-		return ast.noType
-	end 'borrowed'
+	let declared = requireConformed(c, p: p, ms: ms, head: head, t: ty, name: stringLiteralInterface, errs: errs)
+	if declared == ast.noType then return ast.noType
+	let init = literalInit(c, p: p, ms: ms, e: e, ty: ty, declared: declared, errs: errs)
+	if init == ast.noFunc then return ast.noType
 	let stringTy = p.builtins.stringTy
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).paramTypeAt(0) != stringTy 'otherText'
+		failLiteralParameter(c, p: p, ms: ms, head: head, taken: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).paramTypeAt(0), name: name, stated: "'{name} from \"text\"' passes it a 'String'", errs: errs)
+		return ast.noType
+	end 'otherText'
 	if checkExpecting(c, p: p, ms: ms, e: value, want: stringTy, errs: errs) == ast.noType then return ast.noType
-	let specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.clone()
-	recordInitCall(c, p: p, ms: ms, e: e, init: init, args: ast.TypeIDList.create(0), specs: specs, value: value)
-	return ty
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
+	var made = ty
+	var args = ast.cloneTypeArgs(ast.typeArgsOf(ms.types, reads: p.types, t: ty))
+	if ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0 'bare'
+		args = openArgs(generics.count())
+		made = instanceOfBareHead(c, p: p, ms: ms, e: e, ty: ty, init: init, args: args, errs: errs)
+		if made == ast.noType then return ast.noType
+	end 'bare'
+	if literalBinding(c, p: p, ms: ms, head: head, made: made, declared: declared, errs: errs) == ast.noType then return ast.noType
+	let specs = ast.substituteSpecs(ms.types, reads: p.types, specs: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params, params: generics, args: args)
+	recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: specs, value: value)
+	return made
 end 'checkFromString'

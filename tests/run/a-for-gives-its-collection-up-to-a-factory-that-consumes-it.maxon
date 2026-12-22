@@ -1,0 +1,171 @@
+// A 'createIterator' that consumes its receiver is given the collection, which the loop drops no second time however it is
+// left; a record held in place is given to it in a box.
+typealias Step = int(0 to 3)
+
+enum Ending
+	runsOut
+	breaks
+	returns
+	fails
+end 'Ending'
+
+enum Stop implements Error
+	early
+end 'Stop'
+
+type Cursor
+	var at as Step
+	let label as String
+
+	static function over(consumes label String) returns Self
+		return Self{at: 1, label: label}
+	end 'over'
+
+	function current() returns Step
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at == 3 then throw IterationError.exhausted
+		self.at = self.at + 1
+	end 'advance'
+end 'Cursor'
+
+interface Walked
+	function createIterator(consumes self) returns Cursor
+end 'Walked'
+
+// Named is a box, whose String its factory moves into the cursor.
+type Named implements Walked
+	var name as String
+
+	static function make(n Step) returns Self
+		return Self{name: "a name long enough for the heap, number {n}"}
+	end 'make'
+
+	function createIterator(consumes self) returns Cursor
+		return Cursor.over(self.name)
+	end 'createIterator'
+end 'Named'
+
+// Span is held in place, its one field a number.
+type Span implements Walked
+	let number as Step
+
+	static function make(number Step) returns Self
+		return Self{number: number}
+	end 'make'
+
+	function createIterator(consumes self) returns Cursor
+		return Cursor.over("span number {self.number} of a text long enough for the heap")
+	end 'createIterator'
+end 'Span'
+
+function stopsAt(at Step, ending Ending) throws Stop
+	if at == 2 and ending == Ending.fails then throw Stop.early
+end 'stopsAt'
+
+function namedLet(ending Ending) throws Stop
+	let named = Named.make(1)
+	for x in named 'each'
+		if x == 2 and ending == Ending.breaks then break 'each'
+		if x == 2 and ending == Ending.returns then return
+		try stopsAt(x, ending: ending)
+		print("{x}")
+	end 'each'
+	print(".")
+end 'namedLet'
+
+function namedTemporary(ending Ending) throws Stop
+	for x in Named.make(2) 'each'
+		if x == 2 and ending == Ending.breaks then break 'each'
+		if x == 2 and ending == Ending.returns then return
+		try stopsAt(x, ending: ending)
+		print("{x}")
+	end 'each'
+	print(".")
+end 'namedTemporary'
+
+function spanLet(ending Ending) throws Stop
+	let span = Span.make(1)
+	for x in span 'each'
+		if x == 2 and ending == Ending.breaks then break 'each'
+		if x == 2 and ending == Ending.returns then return
+		try stopsAt(x, ending: ending)
+		print("{x}")
+	end 'each'
+	print(".")
+end 'spanLet'
+
+function spanTemporary(ending Ending) throws Stop
+	for x in Span.make(2) 'each'
+		if x == 2 and ending == Ending.breaks then break 'each'
+		if x == 2 and ending == Ending.returns then return
+		try stopsAt(x, ending: ending)
+		print("{x}")
+	end 'each'
+	print(".")
+end 'spanTemporary'
+
+function throughBound(consumes walked T, ending Ending) uses T throws Stop where T implements Walked
+	for x in walked 'each'
+		if x == 2 and ending == Ending.breaks then break 'each'
+		if x == 2 and ending == Ending.returns then return
+		try stopsAt(x, ending: ending)
+		print("{x}")
+	end 'each'
+	print(".")
+end 'throughBound'
+
+function throughValue(consumes walked Walked, ending Ending) throws Stop
+	for x in walked 'each'
+		if x == 2 and ending == Ending.breaks then break 'each'
+		if x == 2 and ending == Ending.returns then return
+		try stopsAt(x, ending: ending)
+		print("{x}")
+	end 'each'
+	print(".")
+end 'throughValue'
+
+function main() returns ExitCode
+	for ending in Ending.allCases 'endings'
+		try namedLet(ending) otherwise 'failed1'
+			print("!")
+		end 'failed1'
+		print(" ")
+		try namedTemporary(ending) otherwise 'failed2'
+			print("!")
+		end 'failed2'
+		print(" ")
+		try spanLet(ending) otherwise 'failed3'
+			print("!")
+		end 'failed3'
+		print(" ")
+		try spanTemporary(ending) otherwise 'failed4'
+			print("!")
+		end 'failed4'
+		print(" ")
+		try throughBound(Named.make(3), ending: ending) otherwise 'failed5'
+			print("!")
+		end 'failed5'
+		print(" ")
+		try throughBound(Span.make(3), ending: ending) otherwise 'failed6'
+			print("!")
+		end 'failed6'
+		print(" ")
+		try throughValue(Named.make(3), ending: ending) otherwise 'failed7'
+			print("!")
+		end 'failed7'
+		print(" ")
+		try throughValue(Span.make(3), ending: ending) otherwise 'failed8'
+			print("!")
+		end 'failed8'
+		print("\n")
+	end 'endings'
+	return 0
+end 'main'
+
+//> 123. 123. 123. 123. 123. 123. 123. 123.
+//> 1. 1. 1. 1. 1. 1. 1. 1.
+//> 1 1 1 1 1 1 1 1
+//> 1! 1! 1! 1! 1! 1! 1! 1!

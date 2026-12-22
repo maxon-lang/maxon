@@ -456,7 +456,8 @@ A `fromString` that does not throw `ParseError` is **E3016**.
 ### Initializing From Literals
 
 A type can be written from a string literal with `Type from "…"`, which calls its
-`static function init(value String) returns Self`. The type must declare the conformance:
+`static function init(value String) returns Self`. The type must declare the conformance, in its
+declaration or in an extension that the module sees, and either may declare the `init`:
 
 | Interface | Literal | Requirement |
 |-----------|---------|-------------|
@@ -482,7 +483,8 @@ end 'main'
 ```
 
 `Type from "…"` is also allowed as a module-level initializer. Using it on a type without the conformance is
-**E3005** (`Type 'Wrapper' does not conform to InitableFromStringLiteral`).
+**E3005** (`Type 'Wrapper' does not conform to InitableFromStringLiteral`), and so is an `init` that takes anything but
+a `String`. An `init` that throws makes `Type from "…"` throw, as the written call would: it needs a `try` (**E3057**).
 
 The standard collections accept bracketed literals: a plain `[1, 2, 3]` is an `Array`, `["a": 1]` is a
 `Map`, and `Array`, `Set`, `List` and `FixedArray` aliases take `Alias from [ ... ]`, for example

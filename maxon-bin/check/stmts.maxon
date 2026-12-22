@@ -899,8 +899,10 @@ end 'checkEnumerated'
 function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, t ast.TypeID, typed ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	var cursor = t
 	var factory = ProtocolCall.none()
-	if not declaresCursor(c, p: p, ms: ms, t: t) 'factory'
-		factory = protocolCall(c, p: p, ms: ms, t: t, name: createIteratorMethod)
+	// What the type declares outranks what its extensions add: its own factory is called though an extension makes it a cursor.
+	let own = protocolCallTaking(c, p: p, ms: ms, t: t, name: createIteratorMethod, takesText: false)
+	if not isCursor(c, p: p, ms: ms, t: t, extended: false) and (own.found or not isCursor(c, p: p, ms: ms, t: t, extended: true)) 'factory'
+		factory = own if own.found else extendedProtocolCall(c, p: p, ms: ms, t: t, name: createIteratorMethod, takesText: false)
 		if not factory.found 'none'
 			failNotIterable(c, p: p, ms: ms, s: s, t: typed, errs: errs)
 			return ast.noType
@@ -911,13 +913,13 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		end 'otherError'
 		if refuseUnclaimed(c, p: p, ms: ms, s: s, t: t, call: factory, name: createIteratorMethod, errs: errs) then return ast.noType
 		cursor = ast.contentType(ms.types, reads: p.types, t: factory.result)
-		if not declaresCursor(c, p: p, ms: ms, t: cursor) 'notCursor'
+		if not isCursor(c, p: p, ms: ms, t: cursor, extended: true) 'notCursor'
 			failNotIterable(c, p: p, ms: ms, s: s, t: cursor, errs: errs)
 			return ast.noType
 		end 'notCursor'
 	end 'factory'
-	let current = protocolCall(c, p: p, ms: ms, t: cursor, name: currentMethod)
-	let advance = protocolCall(c, p: p, ms: ms, t: cursor, name: advanceMethod)
+	let current = extendedProtocolCall(c, p: p, ms: ms, t: cursor, name: currentMethod, takesText: false)
+	let advance = extendedProtocolCall(c, p: p, ms: ms, t: cursor, name: advanceMethod, takesText: false)
 	if refuseUnclaimed(c, p: p, ms: ms, s: s, t: cursor, call: current, name: currentMethod, errs: errs) or refuseUnclaimed(c, p: p, ms: ms, s: s, t: cursor, call: advance, name: advanceMethod, errs: errs) 'unclaimed'
 		return ast.noType
 	end 'unclaimed'
@@ -992,22 +994,38 @@ end 'iterationOf'
 // and where two of them require a method of the protocol the loop is refused as a written call of it is (E3114).
 function failNotIterable(c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList)
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
-	let k = ast.typeKind(ms.types, reads: p.types, t: content)
-	if k == ast.TypeKind.typeParam or k == ast.TypeKind.interfaceTy 'dispatched'
-		let ifaces = boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: content) if k == ast.TypeKind.typeParam else ast.oneType(content)
-		let through = "the constraints on type parameter '{nameOfType(p, ms: ms, t: content)}'" if k == ast.TypeKind.typeParam else "interface '{nameOfType(p, ms: ms, t: content)}'"
-		for name in [currentMethod, advanceMethod, createIteratorMethod] 'names'
-			let found = fittingRequirements(p, ms: ms, ifaces: ifaces, name: name)
-			if found.count() > 1 'twice'
-				failAt(c, p: p, ms: ms, node: s, code: diag.errAmbiguousBound, msg: "'{name}' taking 0 argument(s) is provided by both {requirementText(p, ms: ms, req: found.get(0))} and {requirementText(p, ms: ms, req: found.get(1))} through {through} — a witness dispatch binds ONE table slot, and these are two, so there is nothing to choose by. Rename one requirement, or drop one of the constraints", errs: errs)
-				return
-			end 'twice'
-		end 'names'
+	for name in [currentMethod, advanceMethod, createIteratorMethod] 'names'
+		if refusesAmbiguous(c, p: p, ms: ms, node: s, t: content, name: name, takesText: false, errs: errs) then return
+	end 'names'
+	if isDispatched(p, ms: ms, t: content) 'dispatched'
 		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: `for … in` over a value dispatched through `{nameOfType(p, ms: ms, t: t)}`, which supplies neither the cursor protocol `{currentMethod}()` + `{advanceMethod}() throws IterationError` nor a `{createIteratorMethod}()` factory as a zero-argument requirement — the traversal goes through what the interface requires, so add the requirement; a conformer declaring it is not enough", errs: errs)
 		return
 	end 'dispatched'
 	failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: `for … in` over a `{nameOfType(p, ms: ms, t: t)}` value — the compiler iterates an `Array`, a `FixedArray`, a `List`, a `Map`'s `(key, value)` entries, a `String`'s grapheme clusters, the counted ranges `<lo> to <hi>` / `<lo> upto <hi>`, and any type declaring the cursor protocol `{currentMethod}()` + `{advanceMethod}() throws IterationError`", errs: errs)
 end 'failNotIterable'
+
+// isDispatched is whether the methods of a value of the type t are reached through interfaces: t is a type parameter or an
+// interface.
+function isDispatched(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	let k = ast.typeKind(ms.types, reads: p.types, t: t)
+	return k == ast.TypeKind.typeParam or k == ast.TypeKind.interfaceTy
+end 'isDispatched'
+
+// refusesAmbiguous refuses at node the method name that a protocol calls on a value of the type t, where two requirements or two
+// extensions give it, as a written call of it is refused (E3114, E3942), and says whether it did.
+function refusesAmbiguous(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, t ast.TypeID, name String, takesText bool, mutates errs diag.ErrorList) returns bool
+	if not isDispatched(p, ms: ms, t: t) 'nominal'
+		var method as ast.FuncID
+		return typeIsNominal(ms.types, reads: p.types, t: t) and not requiredMethodOf(c, p: p, ms: ms, t: t, name: name, node: node, method: method, errs: errs)
+	end 'nominal'
+	let bounded = ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam
+	let ifaces = boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: t) if bounded else ast.oneType(t)
+	let found = fittingRequirements(p, ms: ms, ifaces: ifaces, name: name, takesText: takesText)
+	if found.count() < 2 then return false
+	let through = "the constraints on type parameter '{nameOfType(p, ms: ms, t: t)}'" if bounded else "interface '{nameOfType(p, ms: ms, t: t)}'"
+	failAt(c, p: p, ms: ms, node: node, code: diag.errAmbiguousBound, msg: "'{name}' taking {1 if takesText else 0} argument(s) is provided by both {requirementText(p, ms: ms, req: found.get(0))} and {requirementText(p, ms: ms, req: found.get(1))} through {through} — a witness dispatch binds ONE table slot, and these are two, so there is nothing to choose by. Rename one requirement, or drop one of the constraints", errs: errs)
+	return true
+end 'refusesAmbiguous'
 
 // refuseUnclaimed refuses a for over a value of the bare interface t whose call of the protocol method name, through the
 // requirement that call runs, names an associated type that the value does not say, as a written call of it is refused
@@ -1031,13 +1049,13 @@ function requireProtocolVisible(c Checker, p ast.Project, ms ast.ModuleState, s 
 	return requireVisible(c, p: p, ms: ms, node: s, target: call.fn, errs: errs)
 end 'requireProtocolVisible'
 
-// declaresCursor is whether a type is a cursor: its current() gives a value and cannot fail, and its advance() throws
-// IterationError.
-function declaresCursor(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
-	let current = protocolCall(c, p: p, ms: ms, t: t, name: currentMethod)
-	let advance = protocolCall(c, p: p, ms: ms, t: t, name: advanceMethod)
+// isCursor is whether a type is a cursor, by its own methods, or, where extended says so, by those that its extensions add too:
+// its current() gives a value and cannot fail, and its advance() throws IterationError.
+function isCursor(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, extended bool) returns bool
+	let current = extendedProtocolCall(c, p: p, ms: ms, t: t, name: currentMethod, takesText: false) if extended else protocolCallTaking(c, p: p, ms: ms, t: t, name: currentMethod, takesText: false)
+	let advance = extendedProtocolCall(c, p: p, ms: ms, t: t, name: advanceMethod, takesText: false) if extended else protocolCallTaking(c, p: p, ms: ms, t: t, name: advanceMethod, takesText: false)
 	return current.found and advance.found and current.result != p.builtins.voidTy and current.thrown == ast.noType and advance.thrown == p.builtins.iterationErrorTy
-end 'declaresCursor'
+end 'isCursor'
 
 // ProtocolCall is how a for calls a method of the iteration protocol, which takes no arguments, on a value of a type: the
 // call, the type it gives and the error it throws. fn is the method, or none for a requirement of a type parameter's
@@ -1057,23 +1075,18 @@ type ProtocolCall
 	end 'none'
 end 'ProtocolCall'
 
-// protocolCall is the call of the method of that name that takes no arguments on a value of type t: the type's own, or
-// for a type parameter the requirement of its one bound that declares it; not found where there is none.
-function protocolCall(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name String) returns ProtocolCall
-	return protocolCallTaking(c, p: p, ms: ms, t: t, name: name, takesText: false)
-end 'protocolCall'
-
-// protocolCallTaking is protocolCall for a method that takes no arguments, or, where takesText says so, of a type's own method
-// that takes one String, as an interpolation with a specifier calls `toString(format)` of a FormattedStringable.
+// protocolCallTaking is the call of the method of that name on a value of type t, the type's own, or for a type parameter the
+// requirement of its one bound that declares it; not found where there is none. The method takes no arguments, or, where
+// takesText says so, one String, as an interpolation with a specifier calls `toString(format)` of a FormattedStringable.
 function protocolCallTaking(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name String, takesText bool) returns ProtocolCall
-	if takesText then return ownProtocolCall(p, ms: ms, t: t, method: textArgumentMethod(p, ms: ms, t: t, name: name))
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam 'bound'
-		return requirementProtocolCall(p, ms: ms, receiver: t, ifaces: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: t), name: name, generic: true)
+		return requirementProtocolCall(p, ms: ms, receiver: t, ifaces: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: t), name: name, takesText: takesText, generic: true)
 	end 'bound'
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy 'interface'
-		return requirementProtocolCall(p, ms: ms, receiver: t, ifaces: ast.oneType(t), name: name, generic: false)
+		return requirementProtocolCall(p, ms: ms, receiver: t, ifaces: ast.oneType(t), name: name, takesText: takesText, generic: false)
 	end 'interface'
-	return ownProtocolCall(p, ms: ms, t: t, method: instanceMethodTaking(p, ms: ms, t: t, name: name, count: 0))
+	let method = textArgumentMethod(p, ms: ms, t: t, name: name) if takesText else instanceMethodTaking(p, ms: ms, t: t, name: name, count: 0)
+	return ownProtocolCall(p, ms: ms, t: t, method: method)
 end 'protocolCallTaking'
 
 // ownProtocolCall is the call of a type's own method on a value of type t, or not found where method is none.
@@ -1089,17 +1102,17 @@ function ownProtocolCall(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID
 	return out
 end 'ownProtocolCall'
 
-// requirementProtocolCall is protocolCall for a value whose methods are reached through interfaces: a type parameter
+// requirementProtocolCall is protocolCallTaking for a value whose methods are reached through interfaces: a type parameter
 // through its bounds, called as a call written in the source is (boundCall), and an interface value through the table it
 // carries (witnessCall). The method is the requirement of one of ifaces that declares it; two that declare it leave the
 // loop without a protocol.
-function requirementProtocolCall(p ast.Project, mutates ms ast.ModuleState, receiver ast.TypeID, ifaces ast.TypeIDList, name String, generic bool) returns ProtocolCall
+function requirementProtocolCall(p ast.Project, mutates ms ast.ModuleState, receiver ast.TypeID, ifaces ast.TypeIDList, name String, takesText bool, generic bool) returns ProtocolCall
 	var out = ProtocolCall.none()
-	let found = fittingRequirements(p, ms: ms, ifaces: ifaces, name: name)
+	let found = fittingRequirements(p, ms: ms, ifaces: ifaces, name: name, takesText: takesText)
 	if found.count() != 1 then return out
 	let sig = found.get(0).sig
 	let at = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: receiver, req: found.get(0))
-	var info = requirementCall(p, ms: ms, sig: sig, receiver: receiver, specs: ast.ParamSpecList.create(0))
+	var info = requirementCall(p, ms: ms, sig: sig, receiver: receiver, specs: at.specs.clone())
 	out.found = true
 	out.info = info
 	out.result = at.result
@@ -1109,25 +1122,37 @@ function requirementProtocolCall(p ast.Project, mutates ms ast.ModuleState, rece
 	return out
 end 'requirementProtocolCall'
 
-// fittingRequirements is the requirements of that name of ifaces that a call of the iteration protocol may run: those that
-// take no arguments and are not static. Two of them leave the loop without a protocol, as a written call through them is
+// fittingRequirements is the requirements of that name of ifaces that a protocol's call may run: those that are not static and
+// take no arguments, or, where takesText says so, one String. Two of them leave the loop without a protocol, as a written call through them is
 // refused (E3114).
-function fittingRequirements(p ast.Project, ms ast.ModuleState, ifaces ast.TypeIDList, name String) returns ast.RequirementList
+function fittingRequirements(p ast.Project, ms ast.ModuleState, ifaces ast.TypeIDList, name String, takesText bool) returns ast.RequirementList
 	var found = ast.RequirementList.create(0)
 	for i in 0 upto ifaces.count() 'each'
 		let named = ast.requirementsNamed(ms.types, reads: p.types, iface: ifaces.get(i), name: name)
 		for j in 0 upto named.count() 'named'
 			let sig = named.get(j).sig
-			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params.count() != 0 then continue 'named'
-			found.push(named.get(j).clone())
+			let fits = takesOneText(p, ms: ms, f: sig) if takesText else takesArguments(p, ms: ms, f: sig, count: 0)
+			if not fits then continue 'named'
+			addRequirement(found, req: named.get(j))
 		end 'named'
 	end 'each'
 	return found
 end 'fittingRequirements'
 
+// addRequirement adds req to found, which holds each requirement once: two bounds reach one where the first's interface extends
+// the second's, and the bound that binds the associated types of the interface that declares it says what they are.
+function addRequirement(mutates found ast.RequirementList, req ast.Requirement)
+	for i in 0 upto found.count() 'found'
+		if found.get(i).sig != req.sig then continue 'found'
+		if found.get(i).bindings.count() == 0 then found.set(i, value: req.clone())
+		return
+	end 'found'
+	found.push(req.clone())
+end 'addRequirement'
+
 // extendedProtocolCall is protocolCallTaking where a method that takes no arguments may also be one that an extension adds to
-// the type, as a written call finds it: an interpolation calls the `toString()` that a library's extension gives a built-in
-// record, which declares none of its own.
+// the type, as a written call finds it: a for walks through the protocol that an extension gives a type, and an interpolation
+// calls the `toString()` that a library's extension gives a built-in record, which declares none of its own.
 function extendedProtocolCall(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name String, takesText bool) returns ProtocolCall
 	let own = protocolCallTaking(c, p: p, ms: ms, t: t, name: name, takesText: takesText)
 	if own.found or takesText or not typeIsNominal(ms.types, reads: p.types, t: t) then return own
@@ -1160,9 +1185,14 @@ end 'instanceMethodTaking'
 // textArgumentMethod is the instance method of that name of the nominal type t that takes one String, or none.
 function textArgumentMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
 	let method = instanceMethodTaking(p, ms: ms, t: t, name: name, count: 1)
-	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).paramAt(0).ty != p.builtins.stringTy then return ast.noFunc
+	if method == ast.noFunc or not takesOneText(p, ms: ms, f: method) then return ast.noFunc
 	return method
 end 'textArgumentMethod'
+
+// takesOneText is whether the method f is an instance method that takes one String.
+function takesOneText(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	return takesArguments(p, ms: ms, f: f, count: 1) and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).paramAt(0).ty == p.builtins.stringTy
+end 'takesOneText'
 
 // queueProtocolBounds queues what a for or an interpolation holds where it is written for its call of a protocol method: a
 // type's own method on an instance of its generic type holds what a written call of it does (queueInstanceBounds).

@@ -109,13 +109,15 @@ All produce `bool`. Numbers, `Character` and `String` support every comparison, 
 `bool` supports only `==` and `!=`. A `cstring` (library tiers only) supports only `==` and `!=`, which compare its text byte for byte up to
 its NUL terminator, never its address. Comparing two records with `==` calls the type's `equals` method (see
 [Equality and Copying](/docs/language/composite-types/#equality-and-copying)); unions cannot be compared
-(**E3066**). Comparing values of different types is **E3005**, two brands of one instance included.
+(**E3066**). Comparing values of different types is **E3005**, two brands of one instance included. A `frozen with T`
+operand is compared by its contents with another of its type.
 
 `==` and `!=` call `equals`, and `<`, `<=`, `>` and `>=` call `compare`. A method of either name that takes
 one operand besides its receiver may not write that operand or its receiver, directly or through a
 function it calls (**E3187**, reported at the method). Operands are only read, so a `let`, a
 `var`, a field or an expression compares alike; where an interface requires such a method with a receiver or an operand
-that is not `let`, the operator is **E3187** and the method is called by name.
+that is not `let`, the operator is **E3187** and the method is called by name. Where the method throws, the comparison
+throws as the written call does: it needs a `try` (**E3057**), as in `try a == b otherwise false`.
 
 ## Reference Identity Operators
 

@@ -100,6 +100,14 @@ function bindCallArguments(p ast.Project, mutates ms ast.ModuleState, mutates in
 	info.typeArgs = args
 end 'bindCallArguments'
 
+// recordedErrorType is the error that the call recorded at the node e throws, a written one or one made with no call syntax, or
+// none where e records no call.
+function recordedErrorType(p ast.Project, ms ast.ModuleState, typing ast.Typing, e ast.NodeID) returns ast.TypeID
+	var slot as Count
+	if not typing.calls.find(e as Count, slot: slot) then return ast.noType
+	return callErrorType(p, ms: ms, info: typing.calls.valueAt(slot))
+end 'recordedErrorType'
+
 // callTargetName is the name of the function that a call that throws runs.
 function callTargetName(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns String
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.signature()).name.clone()
@@ -573,12 +581,17 @@ end 'probedMethod'
 // module may name it: it is asked by a name of the language's or of a requirement, whose methods every surface shows. A caller
 // that asks by a name its text writes asks methodOf, or probedMethod.
 function uniqueMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
-	return match consumes ast.methodLookup(p, ms: ms, from: c.modID, t: t, name: name) 'lookup'
+	return onlyFound(ast.methodLookup(p, ms: ms, from: c.modID, t: t, name: name))
+end 'uniqueMethod'
+
+// onlyFound is the one method that a lookup found, or none where it found none or two.
+function onlyFound(consumes lookup ast.MethodLookup) returns ast.FuncID
+	return match consumes lookup 'lookup'
 		found(fid) gives fid
 		absent or
 		ambiguous gives ast.noFunc
 	end 'lookup'
-end 'uniqueMethod'
+end 'onlyFound'
 
 // lookedUp sets method to the method that a lookup of the name on a value of type t found, or none, and is false where it
 // refused the name at node: the lookup is ambiguous, or it found a method of another module that this one may not name. Every
@@ -1814,6 +1827,7 @@ function recordOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let intrinsic = call.intrinsic
 	let target = call.fn
 	recordCall(c, p: p, ms: ms, at: e, record: RecordedCall.call(call))
+	recordCallFailure(c, p: p, ms: ms, call: e)
 	if intrinsic != ast.Intrinsic.intrNone 'builtIn'
 		let mark = errs.count()
 		checkIntrinsicArgs(c, p: p, ms: ms, call: e, target: target, ordered: ordered, errs: errs)

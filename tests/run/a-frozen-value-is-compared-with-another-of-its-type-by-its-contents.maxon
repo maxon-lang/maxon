@@ -1,0 +1,110 @@
+// A comparison of two values of one `frozen with T` compares what they hold, as the comparison of two values of T does, and
+// lends both sides' contents, whatever T is: a record, a String, an array, a number, an enum or a type parameter.
+typealias Size = int(0 to 1000)
+
+typealias Sizes = Array with Size
+
+enum Bad implements Error
+	refused
+end 'Bad'
+
+enum Weight
+	light = 40
+	heavy = 7
+end 'Weight'
+
+type Word
+	let text as String
+	let size as Size
+
+	static function make(size Size) returns Self
+		return Self{text: "a word long enough for the heap, {size}", size: size}
+	end 'make'
+
+	function equals(other Word) returns bool
+		return self.text == other.text
+	end 'equals'
+
+	function compare(other Word) returns Ordering
+		return self.size.compare(other.size)
+	end 'compare'
+end 'Word'
+
+type Picky
+	let size as Size
+
+	static function make(size Size) returns Self
+		return Self{size: size}
+	end 'make'
+
+	function equals(other Picky) returns bool throws Bad
+		if other.size == 0 then throw Bad.refused
+		return self.size == other.size
+	end 'equals'
+end 'Picky'
+
+type Ice uses T where T implements Droppable
+	var held as T
+
+	static function make(consumes held T) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function frozenHeld(consumes self) returns frozen with T
+		return freeze(self.held)
+	end 'frozenHeld'
+end 'Ice'
+
+typealias IceSize = Ice with Size
+
+typealias IceWeight = Ice with Weight
+
+function words(one frozen with Word, two frozen with Word)
+	print("{one == two} {one != two} {one < two} {one <= two} {one > two} {one >= two}\n")
+end 'words'
+
+function underBound(one frozen with T, two frozen with T) uses T where T implements Equatable and Comparable
+	print("{one == two} {one != two} {one < two} {one <= two} {one > two} {one >= two}\n")
+end 'underBound'
+
+function main() returns ExitCode
+	let one = freeze(Word.make(1))
+	let two = freeze(Word.make(2))
+	words(one, two: two)
+	words(two, two: two)
+	print("{one == freeze(Word.make(1))} {freeze(Word.make(3)) > freeze(Word.make(2))}\n")
+	var sizes = Sizes.create(0)
+	sizes.push(1)
+	let first = freeze("first text that is long enough for the heap {sizes.count()}")
+	let second = freeze("second text that is long enough for the heap {sizes.count()}")
+	print("{first == second} {first != second} {first < second} {first <= second} {first > second} {first >= second}\n")
+	print("{first == freeze("first text that is long enough for the heap 1")}\n")
+	underBound(freeze("alpha {sizes.count()}"), two: freeze("beta {sizes.count()}"))
+	let short = freeze(sizes.clone())
+	sizes.push(2)
+	let long = freeze(sizes.clone())
+	print("{short == long} {short != long} {short == short}\n")
+	let few = IceSize.make(3).frozenHeld()
+	let many = IceSize.make(4).frozenHeld()
+	print("{few == many} {few < many} {few >= many}\n")
+	let light = IceWeight.make(Weight.light).frozenHeld()
+	let heavy = IceWeight.make(Weight.heavy).frozenHeld()
+	print("{light == heavy} {light != heavy} {light < heavy} {light >= heavy}\n")
+	let kept = freeze(Picky.make(1))
+	let zero = freeze(Picky.make(0))
+	let same = try kept == kept otherwise false
+	let refused = try kept == zero otherwise true
+	print("{same} {refused}\n")
+	return 0
+end 'main'
+
+//> false true true true false false
+//> true false false true false true
+//> true true
+//> false true true true false false
+//> true
+//> false true true true false false
+//> false true true
+//> false true false
+//> false true false true
+//> true true

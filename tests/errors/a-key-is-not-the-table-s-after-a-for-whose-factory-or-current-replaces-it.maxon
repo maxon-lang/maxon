@@ -1,0 +1,84 @@
+// expect-error: E3057 at 46:27
+// expect-error: E3057 at 53:29
+// A 'for' calls 'createIterator' on what it walks and 'current' on its cursor, so a function that walks what may change
+// keeps its table only where those keep it.
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Weights = Table with (NodeKey, Count)
+
+type Cursor
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function current() returns Count
+		return 1
+	end 'current'
+
+	function advance() throws IterationError
+		throw IterationError.exhausted
+	end 'advance'
+end 'Cursor'
+
+type Shelf
+	export var weights as Weights
+
+	static function make() returns Self
+		return Self{weights: Weights.create()}
+	end 'make'
+
+	function createIterator(mutates self) returns Cursor
+		self.weights = Weights.create()
+		return Cursor.make()
+	end 'createIterator'
+
+	function walkSelf(mutates self)
+		for x in self 'each'
+			print("{x}")
+		end 'each'
+	end 'walkSelf'
+end 'Shelf'
+
+function replacedByFactory()
+	var shelf = Shelf.make()
+	let k = shelf.weights.push(4)
+	shelf.walkSelf()
+	print("{shelf.weights.get(k)}\n")
+end 'replacedByFactory'
+
+function replacedByCurrent()
+	var counted = Counted.make()
+	let k = counted.weights.push(5)
+	walk(counted)
+	print("{counted.weights.get(k)}\n")
+end 'replacedByCurrent'
+
+function main() returns ExitCode
+	replacedByFactory()
+	replacedByCurrent()
+	return 0
+end 'main'
+
+// Counted is its own cursor, whose 'current' replaces its table.
+type Counted
+	export var weights as Weights
+
+	static function make() returns Self
+		return Self{weights: Weights.create()}
+	end 'make'
+
+	function current(mutates self) returns Count
+		self.weights = Weights.create()
+		return 1
+	end 'current'
+
+	function advance() throws IterationError
+		throw IterationError.exhausted
+	end 'advance'
+end 'Counted'
+
+function walk(mutates counted Counted)
+	for x in counted 'each'
+		print("{x}")
+	end 'each'
+end 'walk'

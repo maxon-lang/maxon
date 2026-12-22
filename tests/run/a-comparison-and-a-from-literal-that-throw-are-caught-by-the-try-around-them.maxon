@@ -1,0 +1,137 @@
+// The 'equals' or 'compare' of a comparison and the 'init' of a 'Type from' literal throw as the written call does: to the
+// 'try' around them, which drops the temporaries the statement made.
+typealias Size = int(0 to 1000)
+
+typealias Names = Array with String
+
+enum Bad implements Error
+	empty
+	tooLong
+end 'Bad'
+
+interface Checked
+	function equals(other Self) returns bool throws Bad
+	function compare(other Self) returns Ordering throws Bad
+end 'Checked'
+
+type Word implements Checked
+	let text as String
+	let size as Size
+
+	static function make(size Size) returns Self
+		return Self{text: "a word long enough for the heap, {size}", size: size}
+	end 'make'
+
+	function equals(other Word) returns bool throws Bad
+		if other.size == 0 then throw Bad.empty
+		return self.text == other.text
+	end 'equals'
+
+	function compare(other Word) returns Ordering throws Bad
+		if other.size == 0 then throw Bad.empty
+		if self.size < other.size then return Ordering.lessThan
+		if self.size > other.size then return Ordering.greaterThan
+		return Ordering.equalTo
+	end 'compare'
+end 'Word'
+
+type Short implements InitableFromStringLiteral
+	export let text as String
+
+	static function init(consumes text String) returns Self throws Bad
+		if text.count() > 5 then throw Bad.tooLong
+		return Self{text: text}
+	end 'init'
+end 'Short'
+
+type Few implements InitableFromArrayLiteral with String
+	export let count as Count
+
+	static function init(consumes names Names) returns Self throws Bad
+		if names.count() > 2 then throw Bad.tooLong
+		return Self{count: names.count()}
+	end 'init'
+end 'Few'
+
+function compared(size Size)
+	let same = try Word.make(1) == Word.make(size) otherwise false
+	let differ = try Word.make(1) != Word.make(size) otherwise false
+	let less = try Word.make(1) < Word.make(size) otherwise false
+	let atLeast = try Word.make(1) >= Word.make(size) otherwise false
+	print("{same} {differ} {less} {atLeast}\n")
+end 'compared'
+
+function underBound(a T, b T) uses T where T implements Checked
+	let same = try a == b otherwise false
+	let greater = try a > b otherwise false
+	print("{same} {greater}\n")
+end 'underBound'
+
+function passedOn(size Size) returns bool throws Bad
+	let less = try Word.make(1) < Word.make(size)
+	let same = try Word.make(1) == Word.make(size)
+	return less or same
+end 'passedOn'
+
+function shortText() returns String throws Bad
+	let made = try Short from "short"
+	return made.text.clone()
+end 'shortText'
+
+function longText() returns String throws Bad
+	let made = try Short from "much too long"
+	return made.text.clone()
+end 'longText'
+
+function few(n Size) returns Count throws Bad
+	let made = try Few from ["name {n}", "name {n + 1}"]
+	return made.count
+end 'few'
+
+function many(n Size) returns Count throws Bad
+	let made = try Few from ["name {n}", "name {n + 1}", "name {n + 2}"]
+	return made.count
+end 'many'
+
+// A 'try' block holds the calls in it without a 'try' of their own.
+function inBlock(size Size)
+	try 'all'
+		print("{Word.make(2) > Word.make(size)} ")
+		let made = Short from "block"
+		print("{made.text} ")
+		let names = Few from ["name {size}"]
+		print("{names.count} ")
+		let long = Short from "much too long"
+		print("{long.text}")
+	end 'all' otherwise (e) 'failed'
+		match e 'kind'
+			empty then print("empty\n")
+			tooLong then print("too long\n")
+		end 'kind'
+	end 'failed'
+end 'inBlock'
+
+function main() returns ExitCode
+	compared(1)
+	compared(2)
+	compared(0)
+	underBound(Word.make(2), b: Word.make(1))
+	underBound(Word.make(2), b: Word.make(0))
+	print("{try passedOn(2) otherwise false} {try passedOn(0) otherwise true}\n")
+	print("{try shortText() otherwise "caught"} {try longText() otherwise "caught"}\n")
+	print("{try few(1) otherwise 0} {try many(1) otherwise 0}\n")
+	inBlock(1)
+	inBlock(0)
+	return 0
+end 'main'
+
+//> true false false true
+//> false true true false
+//> false false false false
+//> false true
+//> false false
+//> true true
+//> short caught
+//> 2 0
+//> true block 1 too long
+//> empty

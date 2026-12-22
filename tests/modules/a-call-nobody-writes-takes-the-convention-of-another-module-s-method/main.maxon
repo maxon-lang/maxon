@@ -1,0 +1,54 @@
+// Each call the compiler makes that nobody writes here is of a method of another module, and takes its receiver and gives
+// its result as that method says: an interpolation, a comparison, a 'for', a 'Type from' literal and a service's policy.
+service Api
+	var shedder as load.Shedder with Api.Message
+	var handled as shapes.Size
+
+	static function create() returns Self
+		return Self{shedder: load.Shedder.create(), handled: 0}
+	end 'create'
+
+	@policy self.shedder
+	export function take(mutates self, n shapes.Size)
+		self.handled = try self.handled + 1 otherwise 0
+	end 'take'
+
+	export function total() returns shapes.Size
+		return try self.handled + self.shedder.count() otherwise 0
+	end 'total'
+end 'Api'
+
+function main() returns ExitCode
+	var counter = shapes.Counter.make()
+	print("{counter} {counter} {counter.n}\n")
+	let flag = shapes.Flag.make(false, order: Ordering.greaterThan)
+	print("{flag == flag} {flag != flag} {flag < flag} {flag > flag}\n")
+	let named = shapes.Named.make(1)
+	for x in named 'let'
+		print("{x}")
+	end 'let'
+	for x in shapes.Named.make(2) 'temporary'
+		print("{x}")
+	end 'temporary'
+	let word = shapes.Word from "text"
+	print(" {word.text}\n")
+	let ticket = shapes.Ticket.make(7)
+	print("{ticket.spend()}\n")
+	let api = spawn Api.create()
+	for i in 1 to 100 'send'
+		try api.take(i) otherwise ignore
+	end 'send'
+	let total = try await api.total() otherwise 0
+	print("handled or shed: {total}\n")
+	api.handle.shutdown()
+	api.wait()
+	return 0
+end 'main'
+
+//> counter2 counter3 3
+//> false true false true
+//> 123123 text
+//> ticket number 7 of a text long enough for the heap
+//> handled or shed: 100
+
+// unsupported-targets: wasm32-wasi

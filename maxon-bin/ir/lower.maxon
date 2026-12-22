@@ -1151,8 +1151,13 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let body = l.b.newBlock()
 	let cont = l.b.newBlock()
 	let exit = l.b.newBlock()
-	let collection = lowerRead(l, p: p, ms: ms, e: source)
+	let mark = l.pending.count()
+	var collection = lowerRead(l, p: p, ms: ms, e: source)
 	if info.hasFactory 'factory'
+		let iface = dispatchedInterface(p, ms: ms, info: info.factory, bindParams: l.bindParams, bindArgs: l.bindArgs)
+		collection = givenReceiver(l, p: p, ms: ms, recv: collection, e: source, conv: info.factory.selfConv, iface: iface)
+		// The factory has a collection it consumes now, and drops it itself.
+		popPending(l, n: mark)
 		// A cursor held in place lives in the slot's frame area, which drops nothing.
 		if placed then placeLocal(l, slot: cursor, words: words)
 		let fresh = newReg(l, kind: kind)
@@ -1226,8 +1231,9 @@ function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		let sig = FloatSignature.make(table.noArgs, result: not lends and ast.isFloatType(ms.types, reads: p.types, t: given))
 		let slot = ast.requirementSlot(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, iface: iface, sig: info.method)
 		var rest = RegList.create(0)
+		if text != noReg then rest.push(text)
 		pushWitnessArea(l, p: p, ms: ms, args: rest, lends: lends, t: given)
-		let owns = ownershipOf(info.selfConv, places: 1, wide: l.b.f.wideArgs)
+		let owns = requirementOwnership(l, info: info)
 		let call = l.b.callWitness(dst, conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err, sig: sig, owns: owns, lends: lends)
 		emit(l, i: call)
 	end 'table' else 'direct'

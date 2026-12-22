@@ -236,6 +236,7 @@ function checkInterpolation(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		if hook.generic then recordUse(c, call: part)
 		return true
 	end 'text'
+	if refusesAmbiguous(c, p: p, ms: ms, node: part, t: t, name: toStringMethod, takesText: takesText, errs: errs) then return false
 	var change = diag.Fix.none()
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then change = paramBoundFix(p, ms: ms, fn: c.rootFn, param: t, bound: stringableBound)
 	checkFailFixed(c.modID, off: off, code: diag.errConformance, msg: diag.interpolatedWithoutText(nameOfType(p, ms: ms, t: t)), fix: change, errs: errs)
@@ -583,8 +584,12 @@ function checkOperator(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	if refuseVoidOperand(c, p: p, ms: ms, operand: lNode, t: checkedL, errs: errs) or refuseVoidOperand(c, p: p, ms: ms, operand: rNode, t: checkedR, errs: errs) 'void'
 		return ast.noType
 	end 'void'
-	let integerL = integerized(c, p: p, ms: ms, e: lNode, t: checkedL, other: checkedR)
-	let integerR = integerized(c, p: p, ms: ms, e: rNode, t: checkedR, other: integerL)
+	// Two frozen values of one type are compared by their contents, in the form the comparison of those takes.
+	let alike = ast.isComparisonOp(op) and checkedL == checkedR
+	let readL = ast.contentType(ms.types, reads: p.types, t: checkedL) if alike else checkedL
+	let readR = readL if alike else checkedR
+	let integerL = integerized(c, p: p, ms: ms, e: lNode, t: readL, other: readR)
+	let integerR = integerized(c, p: p, ms: ms, e: rNode, t: readR, other: integerL)
 	let l = numberRead(c, p: p, ms: ms, e: lNode, t: integerL, other: integerR, op: op, errs: errs)
 	let r = numberRead(c, p: p, ms: ms, e: rNode, t: integerR, other: integerL, op: op, errs: errs)
 	if l == ast.noType or r == ast.noType then return ast.noType

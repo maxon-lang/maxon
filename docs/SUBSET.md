@@ -2221,8 +2221,10 @@ full range is `E3005`): a `let` is never written, and the library's `Set` and `L
 every other use of it is as before, and over a `var`, an element the head states by an alias or a literal of other expressions the variable is of
 the collection's element. The empty literal gives no element, here as for an array
 (`E2015`). A type is written from a string literal, `Type from "text"`, which is `Type.init("text")`:
-the type says `implements InitableFromStringLiteral` (`E3005`, "Type 'T' does not conform to InitableFromStringLiteral",
-at the type's name, when it does not) and declares `static function init(value String) returns Self`. `FilePath` is one:
+the type, or an extension of it that the module sees, says `implements InitableFromStringLiteral` (`E3005`, "Type 'T' does not conform to InitableFromStringLiteral",
+at the type's name, when it does not) and declares `static function init(value String) returns Self`, itself or in an
+extension of it, which is called as the written call is, a `lazy` parameter and a `try` for an `init` that throws included.
+`FilePath` is one:
 `FilePath from "a/b"` is `FilePath.from` that stops the program with "FilePath: invalid path" where `FilePath.from` would
 throw. The `init` need not be visible where the literal is written, as in maxon, whose `from` names no function
 the author wrote (an array literal's `init` neither): so a type whose `init` is its own keeps every other caller out of it,
@@ -2402,7 +2404,10 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   requirements the loop calls through the table the value carries, one indirect call each for `current()` and `advance()`
   per pass and one for `createIterator()`, with no box made. A cursor declares `current()`, which gives
   the element and cannot fail, and `advance(mutates self) throws IterationError`, which fails past the last one; a
-  collection declares `createIterator()`, which returns a cursor and may throw `IterationError` where it is empty. The
+  collection declares `createIterator()`, which returns a cursor and may throw `IterationError` where it is empty. An extension
+  that the loop's module sees may add any of the three, and what the type declares itself outranks it: a type with its own
+  `createIterator()` is walked through that, though an extension adds `current()` and `advance()`. A value of a type parameter or
+  of an interface is walked only through what its bounds or the interface require. The
   loop calls `current()` and then `advance()` on its one cursor at every pass, so either one taking its receiver
   (`consumes self` or `destructs self`) is `E3996`, since it would leave the next call no cursor. A
   loop over a cursor moves it on in place (a place it is must be mutable, and is held while the body runs); a loop

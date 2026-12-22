@@ -213,6 +213,7 @@ end 'loop'
   or storing into a field of it is **E2013**. `for mutates x in xs` lends each element to change in place, and needs
   a source that is a `var`, a `mutates` parameter or a field of a mutable `self`.
 - The loop holds its source while the body runs, so a body that changes the collection itself is **E3186**.
+- The type's own `createIterator()` or one that an extension of it adds makes the iterator.
 - Each loop obtains a fresh iterator (`createIterator()`), so a collection can be re-iterated and nested
   loops over one collection are safe.
 - Write `_` for a variable you do not need: `for _ in items 'loop'`, `for (key, _) in pairs 'loop'`.

@@ -1693,7 +1693,8 @@ A `fromString` that does not throw `ParseError` is **E3016**.
 ### Initializing From Literals
 
 A type can be written from a string literal with `Type from "…"`, which calls its
-`static function init(value String) returns Self`. The type must declare the conformance:
+`static function init(value String) returns Self`. The type must declare the conformance, in its
+declaration or in an extension that the module sees, and either may declare the `init`:
 
 | Interface | Literal | Requirement |
 |-----------|---------|-------------|
@@ -1719,7 +1720,8 @@ end 'main'
 ```
 
 `Type from "…"` is also allowed as a module-level initializer. Using it on a type without the conformance is
-**E3005** (`Type 'Wrapper' does not conform to InitableFromStringLiteral`).
+**E3005** (`Type 'Wrapper' does not conform to InitableFromStringLiteral`), and so is an `init` that takes anything but
+a `String`. An `init` that throws makes `Type from "…"` throw, as the written call would: it needs a `try` (**E3057**).
 
 The standard collections accept bracketed literals: a plain `[1, 2, 3]` is an `Array`, `["a": 1]` is a
 `Map`, and `Array`, `Set`, `List` and `FixedArray` aliases take `Alias from [ ... ]`, for example
@@ -3780,13 +3782,15 @@ All produce `bool`. Numbers, `Character` and `String` support every comparison, 
 `bool` supports only `==` and `!=`. A `cstring` (library tiers only) supports only `==` and `!=`, which compare its text byte for byte up to
 its NUL terminator, never its address. Comparing two records with `==` calls the type's `equals` method (see
 [Equality and Copying](#equality-and-copying)); unions cannot be compared
-(**E3066**). Comparing values of different types is **E3005**, two brands of one instance included.
+(**E3066**). Comparing values of different types is **E3005**, two brands of one instance included. A `frozen with T`
+operand is compared by its contents with another of its type.
 
 `==` and `!=` call `equals`, and `<`, `<=`, `>` and `>=` call `compare`. A method of either name that takes
 one operand besides its receiver may not write that operand or its receiver, directly or through a
 function it calls (**E3187**, reported at the method). Operands are only read, so a `let`, a
 `var`, a field or an expression compares alike; where an interface requires such a method with a receiver or an operand
-that is not `let`, the operator is **E3187** and the method is called by name.
+that is not `let`, the operator is **E3187** and the method is called by name. Where the method throws, the comparison
+throws as the written call does: it needs a `try` (**E3057**), as in `try a == b otherwise false`.
 
 ### Reference Identity Operators
 
@@ -4292,6 +4296,7 @@ end 'loop'
   or storing into a field of it is **E2013**. `for mutates x in xs` lends each element to change in place, and needs
   a source that is a `var`, a `mutates` parameter or a field of a mutable `self`.
 - The loop holds its source while the body runs, so a body that changes the collection itself is **E3186**.
+- The type's own `createIterator()` or one that an extension of it adds makes the iterator.
 - Each loop obtains a fresh iterator (`createIterator()`), so a collection can be re-iterated and nested
   loops over one collection are safe.
 - Write `_` for a variable you do not need: `for _ in items 'loop'`, `for (key, _) in pairs 'loop'`.

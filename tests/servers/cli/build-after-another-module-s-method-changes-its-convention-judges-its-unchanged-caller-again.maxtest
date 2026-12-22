@@ -1,0 +1,74 @@
+let ConventionCaseDirName = "cli-build-after-a-method-changes-its-convention"
+
+// A case of the corpus whose main calls methods of its other modules with no call written.
+let ConventionProgram = "tests/modules/a-call-nobody-writes-takes-the-convention-of-another-module-s-method"
+
+let ConventionMain = "main.maxon"
+
+let ConventionShapes = "shapes/shapes.maxon"
+
+let ConventionLoad = "load/load.maxon"
+
+let ConventionOutput = "counter2 counter3 3\nfalse true false true\n123123 text\nticket number 7 of a text long enough for the heap\nhandled or shed: 100\n"
+
+// A build whose caller was not judged or compiled again fails here by its exit code where it leaks.
+let CountAllocationsFlag = "--count-allocations"
+
+function conventionSource(file String) returns String
+	return harness.checkoutDocumentText("{ConventionProgram}/{file}")
+end 'conventionSource'
+
+function conventionEdit(text String, before String, after String) returns String
+	if not text.contains(before) then panic("the gate could not run — a source of {ConventionProgram} does not hold `{before}`")
+	return text.replace(before, with: after)
+end 'conventionEdit'
+
+// buildConventionEdit builds the program with changed at file over the cache of the builds before it, and puts original back.
+function buildConventionEdit(program BuildCase, file String, original String, changed String) returns MxCollectedOutput
+	let path = program.programDir.join(FilePath.fromSlash(file))
+	harness.writeStagedFile(path, content: changed)
+	let built = program.build([CountAllocationsFlag])
+	harness.writeStagedFile(path, content: original)
+	return built
+end 'buildConventionEdit'
+
+function expectCallerRefused(program BuildCase, file String, original String, changed String, code String, at String) throws TestFailure
+	let built = buildConventionEdit(program, file: file, original: original, changed: changed)
+	try Expect.equal(built.exitCode(), expected: 1, message: "over the cache, the build of the edit of {file} that gives {code} did not fail. It wrote to stderr: {built.stderr}")
+	try Expect.isTrue(built.stderr.contains("error {code}: ") and built.stderr.contains("{at}:"), message: "over the cache, the build of the edit of {file} did not report {code} in {at}. It wrote to stderr: {built.stderr}")
+end 'expectCallerRefused'
+
+function expectCallerRuns(program BuildCase, file String, original String, changed String) throws TestFailure
+	let built = buildConventionEdit(program, file: file, original: original, changed: changed)
+	try Expect.equal(built.exitCode(), expected: 0, message: "over the cache, the build of the edit of {file} failed. It wrote to stderr: {built.stderr}")
+	let ran = harness.spawnIn(Executable.path(program.output.clone()), arguments: StringArray.create(0), staged: program.caseDir, what: "the program {program.output.path}")
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the program built over the cache after an edit of {file} failed. It wrote to stderr: {ran.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: ConventionOutput, message: "the program built over the cache after an edit of {file} printed other than it should.")
+end 'expectCallerRuns'
+
+test 'a build after an edit of another module that changes how a method takes its receiver or gives its result judges the unchanged module that calls it again'
+	let program = BuildCase.stagedIn(ConventionCaseDirName)
+	_ = harness.stagingDir("{program.programDir.join("shapes").path}")
+	_ = harness.stagingDir("{program.programDir.join("load").path}")
+	harness.writeStagedFile(program.programDir.join(ConventionMain), content: conventionSource(ConventionMain))
+	let load = conventionSource(ConventionLoad)
+	harness.writeStagedFile(program.programDir.join(FilePath.fromSlash(ConventionLoad)), content: load)
+	// 'createIterator' starts by reading its receiver, so that an edit can make it consume it.
+	let consuming = conventionSource(ConventionShapes)
+	let shapes = conventionEdit(consuming, before: "createIterator(consumes self) returns Cursor\n\t\treturn Cursor.over(self.name)", after: "createIterator() returns Cursor\n\t\treturn Cursor.over(self.name.clone())")
+	harness.writeStagedFile(program.programDir.join(FilePath.fromSlash(ConventionShapes)), content: shapes)
+	let first = program.build([CountAllocationsFlag])
+	try Expect.equal(first.exitCode(), expected: 0, message: "the first build of the program failed. It wrote to stderr: {first.stderr}")
+	try expectCallerRuns(program, file: ConventionShapes, original: shapes, changed: consuming)
+	let given = conventionEdit(conventionEdit(shapes, before: "returns borrowed bool", after: "returns bool"), before: "returns borrowed Ordering", after: "returns Ordering")
+	try expectCallerRuns(program, file: ConventionShapes, original: shapes, changed: given)
+	let consumingText = conventionEdit(shapes, before: "toString(mutates self) returns String\n\t\tif self.n < 10 then self.n = self.n + 1\n", after: "toString(consumes self) returns String\n")
+	try expectCallerRefused(program, file: ConventionShapes, original: shapes, changed: consumingText, code: "E3187", at: ConventionMain)
+	let throwingEquals = conventionEdit(shapes, before: "returns borrowed bool\n", after: "returns borrowed bool throws IterationError\n\t\tif not other.yes then throw IterationError.exhausted\n")
+	try expectCallerRefused(program, file: ConventionShapes, original: shapes, changed: throwingEquals, code: "E3057", at: ConventionMain)
+	let throwingInit = conventionEdit(shapes, before: "init(consumes text String) returns Self\n", after: "init(consumes text String) returns Self throws IterationError\n\t\tif text == \"\" then throw IterationError.exhausted\n")
+	try expectCallerRefused(program, file: ConventionShapes, original: shapes, changed: throwingInit, code: "E3057", at: ConventionMain)
+	let readingShed = conventionEdit(conventionEdit(load, before: "shed(mutates self, ", after: "shed("), before: "\t\t\tself.dropped = try self.dropped + 1 otherwise 0\n", after: "")
+	try expectCallerRefused(program, file: ConventionLoad, original: load, changed: readingShed, code: "E3016", at: ConventionLoad)
+	program.discard()
+end 'a build after an edit of another module that changes how a method takes its receiver or gives its result judges the unchanged module that calls it again'

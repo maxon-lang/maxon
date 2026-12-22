@@ -207,12 +207,14 @@ type Holder
 end 'Holder'
 
 // holderOf is what the expression part is a part of, where it is one the analysis follows: the record of a field, the collection
-// or receiver a call lends a place of (ast.lendsByAddress), the value a let bound to a lend was lent from, and, where reads
+// or receiver a call lends a place of (ast.lendsByAddress), of a view of a value what the value is a part of (viewedValue), the value a let bound to a lend was lent from, and, where reads
 // says the part is only read, the value a copy or an Option's unwrap is taken from.
 function holderOf(r Ranges, p ast.Project, ms ast.ModuleState, part ast.NodeID, reads bool) returns Holder
 	if r.fn == ast.noFunc then return Holder.none()
 	let t = ms.tree()
 	let e = ast.throughPlace(t, typing: r.typing, e: part)
+	let viewed = viewedValue(r, ms: ms, e: e)
+	if viewed != e then return holderOf(r, p: p, ms: ms, part: viewed, reads: reads)
 	let k = t.kindOf(e)
 	if k == ast.NodeKind.memberExpr 'member'
 		if rangeMemberKind(r, e: e) == ast.MemberKind.memberField then return Holder.at(ast.memberExprObj(t, id: e))
@@ -376,6 +378,8 @@ end 'StoreProof'
 // Anything else that holds a key, a var of a record among them, is unproven.
 function unprovenStored(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, proof StoreProof) returns ast.NodeID
 	if e == 0 then return e
+	let viewed = viewedValue(r, ms: ms, e: e)
+	if viewed != e then return unprovenStored(r, p: p, ms: ms, e: viewed, proof: proof)
 	let t = typeOf(r, e: e)
 	if not holdsKey(p, ms: ms, t: t, key: proof.key) then return 0 as ast.NodeID
 	let current = not proof.followed or isLetName(r, ms: ms, e: uncast(ms.tree(), e: e))
@@ -670,6 +674,8 @@ end 'KeyHolders'
 // partField is the field of its record that the expression part names, or the count of no field where it names none.
 function partField(r Ranges, ms ast.ModuleState, part ast.NodeID) returns Count
 	let e = ast.throughPlace(ms.tree(), typing: r.typing, e: part)
+	let viewed = viewedValue(r, ms: ms, e: e)
+	if viewed != e then return partField(r, ms: ms, part: viewed)
 	let k = ms.tree().kindOf(e)
 	if k == ast.NodeKind.memberExpr and rangeMemberKind(r, e: e) == ast.MemberKind.memberField then return memberInfoOf(r, e: e).fieldIndex
 	if k == ast.NodeKind.nameExpr 'name'
@@ -794,6 +800,10 @@ function rangeCheckGiven(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 			return
 		end 'replaced'
 		if not holdsKey(p, ms: ms, t: ty, key: w.key) then continue 'keys'
+		if builtin and index == ast.selfIndex and info.intrinsic == ast.Intrinsic.intrArrayResize 'zeros'
+			rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: zeroKeysText(r, p: p, ms: ms, e: e, given: given, w: w))
+			return
+		end 'zeros'
 		if builtin 'builtin'
 			let inclusive = isTable and info.intrinsic == ast.Intrinsic.intrTablePush
 			let proof = StoreProof.make(w.key, table: tablePlaceOf(r, p: p, ms: ms, h: w.h, f: w.table), inclusive: inclusive, since: since)
@@ -853,6 +863,15 @@ function rangeRaiseReplaced(mutates r Ranges, p ast.Project, ms ast.ModuleState,
 	let holding = ownerFieldName(p, ms: ms, t: w.holderTy, f: w.keysElsewhere(p, ms: ms).unwrap())
 	rangeRaise(r, p: p, ms: ms, node: node, code: diag.errUncheckedFailure, msg: "{what} the table '{owner}.{tableName}' while '{owner}' holds keys of it in '{holding}', which would name elements of a table it no longer holds: replace '{owner}' whole, with a value made from its parts")
 end 'rangeRaiseReplaced'
+
+// zeroKeysText is the error of a call that gives a part of the owner w is at a length, whose new elements are zeros: keys that
+// no store proves.
+function zeroKeysText(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, given ast.NodeID, w KeyHolders) returns String
+	let owner = holderText(r, ms: ms, h: w.h)
+	let t = ms.tree()
+	let part = exprText(t, e: given)
+	return "'{exprText(t, e: e)}' may fill '{part}' with zeros, and '{part}' holds keys of the table '{owner}.{ownerFieldName(p, ms: ms, t: w.holderTy, f: w.table)}', of which 0 need not be one: shorten it with 'truncate', or push keys that the table gave"
+end 'zeroKeysText'
 
 // partGivenText is the error of a call that gives a part of the owner w is at, which holds keys of its table, to a function that
 // may store a key in it.
