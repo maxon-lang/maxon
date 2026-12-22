@@ -675,6 +675,20 @@ function resultText(dst Reg) returns String
 	return "%{dst} = "
 end 'resultText'
 
+// A pass without the declaration tables can still locate the function by an instruction of its own.
+// A copy of an inlined callee would point at the wrong source. Invalid spans must not mask the panic.
+export function panicName(f IrFunction) returns String
+	if f.name != "" then return f.name.clone()
+	for span in f.spans 'spans'
+		if span < 0 then continue 'spans'
+		let origin = try f.origins.get(spanOrigin(span)) otherwise continue 'spans'
+		if origin.site == ownBody then return "module {origin.module}, body at byte offset {spanOffset(span)}"
+	end 'spans'
+	let slot = ast.funcSlotOf(f.decl)
+	if ast.isModuleSlot(slot) then return "module {ast.slotModuleIndex(slot)}, declaration ID {f.decl}"
+	return "declaration ID {f.decl}"
+end 'panicName'
+
 // symbol is the name of the function in the IR text and in a report.
 export function irSymbol(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction) returns String
 	if f.name != "" then return f.name.clone()
