@@ -1183,6 +1183,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 07:19:54 | b2a41ce3 | Main compiles again what lends through a call from self, and what changes an array through its managed buffer | 324723 | 5436 | 6418 | 6195 | 14303652 | 1301.4 | 1356.8 | eric-pc x64-windows | busy machine | 3875 | 88957 | 3.8 | 2.6 | 1.0 | 14458 | — |
 | 2026-12-22 07:25:03 | c813ba04 | The gate's behaviours run the executables that its corpus step kept | 324999 | 5758 | 6458 | 6445 | 14322916 | 1309.9 | 1364.6 | eric-pc x64-windows | C2 +9.9% since 42bc844c, Cached +15.0% since 42bc844c, Lint +18.5% since 42bc844c | 3916 | 88957 | 1.7 | 3.3 | 0.9 | 14683 | — |
 | 2026-12-22 07:25:03 | 7d5109fb | The corpus runner starts the programs that say they run long before the others | 325032 | 5580 | 6291 | 6128 | 14323492 | 1313.2 | 1370.1 | eric-pc x64-windows | C2 +4.5% since dfee80f1, Cached +14.2% since 42bc844c | 3889 | 88957 | 0.9 | 2.2 | 1.2 | 14148 | — |
+| 2026-12-22 07:35:19 | b60d00a8 | Every call that nobody writes is held to its method as the written call is, in the ownership pass and across modules too | 325201 | 5487 | 6130 | 6138 | 14329380 | 1303.3 | 1356.8 | eric-pc x64-windows | C2 +4.6% since dfee80f1, Cached +13.9% since 42bc844c | 3878 | 88957 | 0.9 | 1.4 | 0.7 | 14145 | — |
 
 ## Accepted rises
 
@@ -1538,6 +1539,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 07:19:54 | b2a41ce3 | eric-pc x64-windows | 6 | 77458544 | 10742.4 | 13203 | 1134.3 | 2.023 | 2.13 | 1.84 | — | 58041433 | 2.028 |
 | 2026-12-22 07:25:03 | c813ba04 | eric-pc x64-windows | 6 | 77458572 | 10742.4 | 13000 | 1133.9 | 2.023 | 2.08 | 1.85 | — | 58041449 | 2.028 |
 | 2026-12-22 07:25:03 | 7d5109fb | eric-pc x64-windows | 6 | 77458572 | 10742.4 | 13734 | 1132.4 | 2.023 | 1.53 | 1.75 | — | 58041449 | 2.028 |
+| 2026-12-22 07:35:19 | b60d00a8 | eric-pc x64-windows | 6 | 77459089 | 10742.4 | 12281 | 1132.5 | 2.023 | 2.09 | 1.85 | — | 58041966 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
