@@ -1268,7 +1268,7 @@ The compiler reports it as:
 
 ### E3212 — `semanticTiedPromiseRefused`
 
-The promise of an async call that was lent the caller's data is used for more than an await in its scope, or an exit leaves it unawaited.
+The promise of an async call that was lent the caller's data is used for more than an await in its scope, or an exit leaves it unawaited. A failure that no handler catches in a test's body ends the test and is no such exit.
 
 The compiler reports it as:
 
@@ -1277,7 +1277,7 @@ The compiler reports it as:
 
 ### E3213 — `semanticPromiseDropped`
 
-A promise is dropped without being awaited.
+A promise is dropped without being awaited. A failure that no handler catches in a test's body ends the test and may leave one.
 
 The compiler reports it as:
 
@@ -1400,7 +1400,7 @@ A value of a type that is not Copyable is copied.
 
 ### E3919 — `notDroppable`
 
-A value of a type that is not Droppable is dropped without a destructor, or a promise whose result or error is not Droppable is dropped or assigned over as a part of a value that holds it, or discarded as a reply: await it and end the value it gives. Such a promise in a local is E3213, and a cancel of one E3017, the bounds of cancel().
+A value of a type that is not Droppable is dropped without a destructor, or a promise whose result or error is not Droppable is dropped or assigned over as a part of a value that holds it, or discarded as a reply: await it and end the value it gives. Such a promise in a local is E3213, and a cancel of one E3017, the bounds of cancel(). In a test's body, a failure that no handler catches, a bare call's, a try's or a throw's, ends the test and may leave such a value.
 
 ### E3920 — `destructorMisuse`
 

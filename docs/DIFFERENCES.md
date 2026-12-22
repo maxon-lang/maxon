@@ -217,7 +217,8 @@
   through closures and generic instances). Here `spawn` gives a `T.owner` (see "Services" in SUBSET.md), a linear value as an open file
   is: never copied (`clone()` is `E3918`, naming `o.handle`), never crossing to another thread, never captured by a closure
   or boxed in an interface value, and never dropped: the scope that holds it ends it by `o.wait()` (until the service ends),
-  `o.shutdown()` (the queued messages run, then `finish`) or `o.stopNow()`, or moves it on, else `E3919`, whose fix writes
+  `o.shutdown()` (the queued messages run, then `finish`) or `o.stopNow()`, or moves it on, else `E3919` (a failure that
+  ends a test aside), whose fix writes
   the end; a state that holds owners ends them in its `finish`. A spawn written where a handle is expected is `E3919` too,
   fixed by binding the owner, and so is a bare `spawn W.f()` statement. The one-shot is a discard of the owner,
   `_ = spawn W.f()`: its service is shut down once it has run what it was sent; a discard of a value that holds an owner is
@@ -641,7 +642,7 @@
   green thread, when the running green thread is not the one that took the pin, and when that thread holds no pin any longer
   (an `unpinFromMachine()` lifted it). Differences: a `MachinePin` has the destructors `release(destructs self)` and
   `surrender(destructs self)`, so it has no copy and no drop, as a file does, and where maxon's drop unpins and its `release()`
-  finds a released pin released, here a pin that is left is `E3919`, a second release or a surrender after a release is a use of
+  finds a released pin released, here a pin that is left is `E3919` (but by a failure that ends a test), a second release or a surrender after a release is a use of
   a moved value, `clone()` is `E3918`, and `held()` is read before the
   release. A file or a directory is not bound to its green thread (it has
   no `threadBound` row): as in maxon, it passes an `async` call and a closure, and is refused where it would cross to a service

@@ -5158,6 +5158,10 @@ declares is reported as `stdlib.ParseError.invalidFormat`.
 - A bare `try` means the same thing, and an `otherwise` clause you write always takes precedence. An
   explicit `try` covers its whole expression, a throwing argument or operand inside it included, and a failure
   outside any `try` is handled by the test. A [`try` block](#try-blocks) inside the test handles its own body's errors first.
+- A failure that no handler catches ends the test, so a bare failing call, a `try` and a `throw` alike may leave there a
+  value that must be ended (**E3919** anywhere else) or a live promise (**E3213**, or **E3212** for a tied one), since a
+  failed test is the last that its process runs; a `return`, a scope's end, an overwrite and a failure that a handler
+  catches are checked as in any function.
 - The rule applies to the test body only. In an ordinary function a throwing call without `try` is still
   **E3057** and a bare `try` on another error type is still **E3059**, and a closure written inside a test
   is an ordinary function.
@@ -5652,7 +5656,8 @@ of one that also throws `E`, a `Promise with (T, E)`.
 
 **A promise in a local is linear.** It is never copied and never dropped there: on every path out of its scope it is
 awaited, cancelled with `.cancel()`, returned, or passed to a `consumes` parameter. Dropping it at the end of its
-scope, overwriting it, or leaving on a path that does none of these is **E3213**:
+scope, overwriting it, or leaving on a path that does none of these is **E3213** (a failure that ends a test aside:
+[Uncaught Errors in Tests](#uncaught-errors-in-tests)):
 
 ```text
 error E3213: this drops 'later', which was never awaited, cancelled, stored or returned: `await later`, call `later.cancel()`, store it or return it
@@ -5680,7 +5685,7 @@ end 'namer'
 
 **A promise whose call lent anything is tied** to what it borrows. It is bound by the declaration of a local, and it
 is awaited or cancelled there, on every way out of the function, an early `return`, a `throw` and a propagating `try`
-included. Returning it, storing it, passing it on, assigning it to a variable declared before it, or leaving it
+included (a failure that ends a test aside: [Uncaught Errors in Tests](#uncaught-errors-in-tests)). Returning it, storing it, passing it on, assigning it to a variable declared before it, or leaving it
 unawaited is **E3212**:
 
 ```text

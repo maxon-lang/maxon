@@ -148,6 +148,10 @@ declares is reported as `stdlib.ParseError.invalidFormat`.
 - A bare `try` means the same thing, and an `otherwise` clause you write always takes precedence. An
   explicit `try` covers its whole expression, a throwing argument or operand inside it included, and a failure
   outside any `try` is handled by the test. A [`try` block](/docs/language/error-handling/#try-blocks) inside the test handles its own body's errors first.
+- A failure that no handler catches ends the test, so a bare failing call, a `try` and a `throw` alike may leave there a
+  value that must be ended (**E3919** anywhere else) or a live promise (**E3213**, or **E3212** for a tied one), since a
+  failed test is the last that its process runs; a `return`, a scope's end, an overwrite and a failure that a handler
+  catches are checked as in any function.
 - The rule applies to the test body only. In an ordinary function a throwing call without `try` is still
   **E3057** and a bare `try` on another error type is still **E3059**, and a closure written inside a test
   is an ordinary function.

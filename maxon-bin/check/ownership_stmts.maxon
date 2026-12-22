@@ -470,7 +470,7 @@ function assignStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	let written = ast.assignStmtTarget(ms.tree(), id: st)
 	if ms.tree().kindOf(written) == ast.NodeKind.tryExpr 'try'
 		// `try p.get(k).n = v` passes the target's failure on (check.checkAssign), before anything is written.
-		let added = enterTry(o, handles: false, start: offsetOfOwn(o, p: p, ms: ms, node: written), binds: 0 as ast.NodeID)
+		let added = enterTry(o, p: p, ms: ms, handles: false, start: offsetOfOwn(o, p: p, ms: ms, node: written), binds: 0 as ast.NodeID)
 		let out = assignToOwn(o, p: p, ms: ms, st: st, target: ast.tryExprE(ms.tree(), id: written), s: s)
 		_ = leaveTryCaught(o, added: added)
 		return out
@@ -625,7 +625,7 @@ end 'walkHandler'
 function tryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
 	let handles = ast.tryStmtHasOtherwise(ms.tree(), id: st)
 	let body = ast.tryStmtBodyRef(ms.tree(), id: st)
-	if not enterTry(o, handles: handles, start: offsetOfOwn(o, p: p, ms: ms, node: st), binds: st) then return walk(o, p: p, ms: ms, body: body, s: s)
+	if not enterTry(o, p: p, ms: ms, handles: handles, start: offsetOfOwn(o, p: p, ms: ms, node: st), binds: st) then return walk(o, p: p, ms: ms, body: body, s: s)
 	let after = walk(o, p: p, ms: ms, body: body, s: s)
 	let c = leaveTry(o)
 	if not handles then return after
@@ -640,7 +640,7 @@ function ifTryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let name = ast.ifTryStmtName(ms.tree(), id: st).clone()
 	let binds = ast.ifTryStmtBinds(ms.tree(), id: st)
 	let mark = o.inFlight.count()
-	let added = enterTry(o, handles: true, start: offsetOfOwn(o, p: p, ms: ms, node: st), binds: call)
+	let added = enterTry(o, p: p, ms: ms, handles: true, start: offsetOfOwn(o, p: p, ms: ms, node: st), binds: call)
 	var after = s
 	if binds 'binds'
 		if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: call)) 'borrows'
@@ -670,8 +670,10 @@ end 'ifTryStmtOwn'
 // enterTry starts the try written at start: one with a handler catches what it covers, and one without passes it to the
 // try around it, or with none around it to the caller. binds is the node that binds the name a handler gives the error, or 0
 // for a try with no handler. It gives whether the try added a catch.
-function enterTry(mutates o Ownership, handles bool, start diag.U32, binds ast.NodeID) returns bool
-	if not handles and o.catches.count() > 0 then return false
+// With no try around it in a test's body, a try with no handler adds none, so its failure is judged as a bare call's:
+// it ends the test, and a failed test is the last that its process runs, so what it leaves need not be ended.
+function enterTry(mutates o Ownership, p ast.Project, ms ast.ModuleState, handles bool, start diag.U32, binds ast.NodeID) returns bool
+	if not handles and (o.catches.count() > 0 or inTestBody(o, p: p, ms: ms)) then return false
 	let obliged = o.obliged.count()
 	let names = handles and o.c.typing.nodeLocals.has(binds as Count)
 	let scopes = o.scopes.count()
@@ -681,8 +683,13 @@ end 'enterTry'
 
 // enterTryExpr is enterTry for the try expression e, which does failure where its expression fails.
 function enterTryExpr(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, failure ast.TryFailure) returns bool
-	return enterTry(o, handles: failure.handles(), start: offsetOfOwn(o, p: p, ms: ms, node: e), binds: e)
+	return enterTry(o, p: p, ms: ms, handles: failure.handles(), start: offsetOfOwn(o, p: p, ms: ms, node: e), binds: e)
 end 'enterTryExpr'
+
+// inTestBody is whether the pass checks a test's body, which a closure written in one is not.
+function inTestBody(o Ownership, p ast.Project, ms ast.ModuleState) returns bool
+	return o.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).isTest
+end 'inTestBody'
 
 // leaveTry ends a try that enterTry added a catch for, and gives the catch.
 function leaveTry(mutates o Ownership) returns OwnCatch
@@ -1106,7 +1113,7 @@ function throwStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let mark = o.inFlight.count()
 	let out = consume(o, p: p, ms: ms, e: ast.throwStmtValue(ms.tree(), id: st), dest: OwnDest.of(OwnDestKind.destThrow), s: s)
 	land(o, mark: mark)
-	let added = enterTry(o, handles: false, start: offsetOfOwn(o, p: p, ms: ms, node: st), binds: 0 as ast.NodeID)
+	let added = enterTry(o, p: p, ms: ms, handles: false, start: offsetOfOwn(o, p: p, ms: ms, node: st), binds: 0 as ast.NodeID)
 	failure(o, p: p, ms: ms, e: st, s: out)
 	_ = leaveTryCaught(o, added: added)
 	return OwnState.unreachable()

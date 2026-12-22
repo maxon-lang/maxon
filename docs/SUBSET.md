@@ -541,6 +541,9 @@ end 'sums'
   (`E3919`). A handler runs where its expression failed, so what that expression would have given is not in flight there,
   and the arms of a `match consumes` take its subject apart, so the subject is not in flight in them: the handler of
   `let b = try open(2) otherwise ...` may end an `a` opened before it with a destructor that can fail.
+  In a `test`'s body, a failure that no handler catches, a bare call's, a `try`'s or a `throw`'s, ends the test and
+  asks nothing of what it leaves, no `E3919`, `E3212` or `E3213`, since a failed test is the last that its process runs
+  (`check.enterTry`).
 
 **Guards.** The range analysis (`maxon-bin/check/ranges*.maxon`, with `spans.maxon` and `accumulators.maxon`) proves most operations safe, and those need no `try` and
 compile to no check at all: lowering emits only the checks it leaves (`ArithInfo.fails`). It is one walk over each function,
@@ -3101,10 +3104,10 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
     and a function value that lives on and borrows what is lent is `E3186`;
   - a promise is taken only by a `consumes` parameter (`E3141` at a `let` one).
 - **A promise in a local is linear.** It is never copied, and never dropped there: on every path out of its scope it is awaited, cancelled,
-  returned or passed to a `consumes` parameter, else `E3213`. Awaiting or cancelling it again is `E3142`, and awaiting
+  returned or passed to a `consumes` parameter, else `E3213` (a failure that ends a test aside). Awaiting or cancelling it again is `E3142`, and awaiting
   inside a loop one started outside it `E3100` (the loop's paths meeting refuse it no second time). Where paths meet and an await, a cancel, a store or a move spent it on only some of them, it is spent for what comes after, as maxon's is: a use of it then is `E3142` after an await or a cancel and `E3102` after a store or a move, said once, and an exit of its scope that the other paths would take holding it is `E3213` (`E3212` for a tied one), reported at the exit itself, a `return` for one, and at the `let` that bound it where the path falls off the end of the function or its block ends. A promise whose call lent anything is **tied** to what it borrows: it is bound by the declaration
   of a local, which ends inside the scope of everything it borrows, and awaited there; returning it, storing it, passing
-  it on or assigning it to a variable declared before it is `E3212`, and so is any drop of it unawaited (an exit, an assignment over it), as maxon's. A
+  it on or assigning it to a variable declared before it is `E3212`, and so is any drop of it unawaited (an exit, but a failure that ends a test, or an assignment over it), as maxon's. A
   closure that captures a promise, or that moves in a value that holds one at any depth, is `E3141` (once: neither its tie nor
   its drop is refused again), naming the way to the promise (`ast.promiseCaptureRefusal`): the coroutine belongs to its strand, and
   the closure's type says nothing of what it owns. A frozen value holds none whatever its type, since `freeze` refuses one that
@@ -3350,7 +3353,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   one-shot; `_ =` of any other value that is or holds an owner, not a place, is `E3919`. An owner may be held by a local, a
   field of an owned value, an element, a union's payload and a service's state, and returned. The owner is linear, as an
   open file is: a scope that holds one ends it on every path out (a block's end, a `return`, a `break` or `continue`, a
-  `throw`, a handler that leaves), returns it or moves it on, else `E3919`, whose fix writes the ends (`maxon fix`, the
+  `throw`, a handler that leaves; a failure that ends a test aside), returns it or moves it on, else `E3919`, whose fix writes the ends (`maxon fix`, the
   same fix as `rewrite --owners`); a bare `spawn W.f()` statement is an owner left unended, and a value that holds one (a
   record, a union, an array) is ended part by part, never dropped. A state that holds owners implements `Ends`, and its
   `finish` ends them (`E3956`), which runs however the service ends, `stopNow()` included. The library is held to it as a

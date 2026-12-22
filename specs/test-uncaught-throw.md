@@ -32,6 +32,16 @@ The test author writes neither `try` nor `otherwise`, no conversion to `TestFail
 type repeated in a place it adds nothing — a test that meets an unexpected error has exactly one
 correct outcome, and the language supplies it. An explicit `try` stays legal and means the same.
 
+### What a failure that ends the test may leave
+
+A failure of a test's body that no handler catches ends the test, and a bare call, a `try`, a `throw` and a `try` block
+with no handler are checked alike: each may leave a value that only a destructor or an end takes (E3919 anywhere else:
+a linear value, a service's owner, a pin) or a live promise (E3213, or E3212 for a tied one, whose coroutine is
+cancelled and waited for before what it was lent is dropped). A failed test is the last that its process runs, so no later test meets what such a value
+holds. A `return`, a scope's end and an overwrite run in a test that passes, and a failure that a handler
+catches leaves the test running, so these are checked as in any function, as are the `try` and `throw` of a function
+that a test calls.
+
 ### What it compiles to
 
 For each throwing operation, the compiler substitutes the handler the author would otherwise have
@@ -1057,4 +1067,486 @@ end 'main'
 ```
 ```exitcode
 0
+```
+
+<!-- test: a-test-s-try-and-throw-may-leave-a-value-that-must-be-ended -->
+Each test holds a value that only its destructor ends where a failure can end the test: a `try`, a `throw`
+and a `try` block outside any handler, as a bare call.
+```maxon
+// --- file: suite.maxtest
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Token
+	var id as Count
+
+	static function make() returns Self
+		return Self{id: 1}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+type Row
+	export var count as Count
+
+	static function make() returns Self
+		return Self{count: 0}
+	end 'make'
+end 'Row'
+
+typealias Rows = Array with Row
+
+function risky(fail bool) returns Count throws Boom
+	if fail then throw Boom.bang
+	return 1
+end 'risky'
+
+function nothing(fail bool) throws Boom
+	if fail then throw Boom.bang
+end 'nothing'
+
+function take(consumes t Token, n Count)
+	print("{n}\n")
+	t.end()
+end 'take'
+
+test 'a bare call'
+	let t = Token.make()
+	nothing(true)
+	t.end()
+end 'a bare call'
+
+test 'a try'
+	let t = Token.make()
+	let n = try risky(true)
+	print("{n}\n")
+	t.end()
+end 'a try'
+
+test 'a throw'
+	let t = Token.make()
+	let fail = true
+	if fail then throw Boom.bang
+	t.end()
+end 'a throw'
+
+test 'a try block with no handler'
+	let t = Token.make()
+	try 'body'
+		nothing(true)
+	end 'body'
+	t.end()
+end 'a try block with no handler'
+
+test 'a try in a loop, a branch and a match arm'
+	let t = Token.make()
+	var laps = 0 as Count
+	while laps < 3 'laps'
+		for k in 0 upto 2 'each'
+			if k == 1 'second'
+				match laps 'lap'
+					2 then try nothing(true)
+					default then try nothing(false)
+				end 'lap'
+			end 'second'
+		end 'each'
+		laps = laps + 1
+	end 'laps'
+	t.end()
+end 'a try in a loop, a branch and a match arm'
+
+test 'a try of an argument after one that takes the value'
+	take(Token.make(), n: try risky(true))
+end 'a try of an argument after one that takes the value'
+
+test 'a try before an assignment'
+	let t = Token.make()
+	var rows = Rows.create(0)
+	try rows.get(0).count = 5
+	t.end()
+end 'a try before an assignment'
+
+test 'a try in a parallel loop'
+	parallel i in 0 upto 8 'each'
+		let t = Token.make()
+		try nothing(i == 3)
+		t.end()
+	end 'each'
+end 'a try in a parallel loop'
+
+test 'a throw in a parallel loop'
+	parallel i in 0 upto 8 'each'
+		let t = Token.make()
+		if i == 3 then throw Boom.bang
+		t.end()
+	end 'each'
+end 'a throw in a parallel loop'
+
+test 'a try in a handler'
+	let t = Token.make()
+	try nothing(true) otherwise 'failed'
+		try nothing(true)
+	end 'failed'
+	t.end()
+end 'a try in a handler'
+
+test 'a handler that throws'
+	let t = Token.make()
+	try nothing(true) otherwise throw Boom.bang
+	t.end()
+end 'a handler that throws'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+
+<!-- test: a-test-s-try-and-throw-may-leave-a-service-s-owner-or-a-pin -->
+The owner of a service is never dropped and a pin is never dropped, except where a failure ends the test.
+```maxon
+// --- file: suite.maxtest
+enum Boom implements Error
+	bang
+end 'Boom'
+
+service Meter
+	var count as Count
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	export function total() returns Count
+		return self.count
+	end 'total'
+end 'Meter'
+
+typealias Meters = Array with Meter.owner
+
+union Held implements Error
+	pinned(pin MachinePin)
+	owned(meter Meter.owner)
+end 'Held'
+
+function risky(fail bool) throws Boom
+	if fail then throw Boom.bang
+end 'risky'
+
+test 'a try with an owner and a pin'
+	let meter = spawn Meter.create()
+	let pin = MachinePin.acquire()
+	try risky(true)
+	pin.release()
+	meter.shutdown()
+end 'a try with an owner and a pin'
+
+test 'a throw with an owner and a pin'
+	let meter = spawn Meter.create()
+	let pin = MachinePin.acquire()
+	let fail = true
+	if fail then throw Boom.bang
+	pin.release()
+	meter.shutdown()
+end 'a throw with an owner and a pin'
+
+test 'a try with an array of owners'
+	var meters = Meters.create(0)
+	meters.push(spawn Meter.create())
+	try risky(true)
+	for meter in meters.drain() 'each'
+		meter.shutdown()
+	end 'each'
+end 'a try with an array of owners'
+
+test 'a throw of an error that holds a pin'
+	let fail = true
+	if fail then throw Held.pinned(MachinePin.acquire())
+end 'a throw of an error that holds a pin'
+
+test 'a throw of an error that holds an owner'
+	let meter = spawn Meter.create()
+	let fail = true
+	if fail then throw Held.owned(spawn Meter.create())
+	meter.shutdown()
+end 'a throw of an error that holds an owner'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+
+<!-- test: a-test-s-try-and-throw-may-leave-a-promise -->
+A failure that ends the test may leave a live promise: one that holds the data its coroutine was lent, which the
+test cancels and waits for before it drops the data, and one that holds none.
+```maxon
+// --- file: suite.maxtest
+typealias Words = Array with String
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+function length(words Words) returns Count
+	return words.count()
+end 'length'
+
+function failing(fail bool) returns Count throws Boom
+	Scheduler.yield()
+	if fail then throw Boom.bang
+	return 1
+end 'failing'
+
+test 'a try'
+	var words = Words.create(0)
+	words.push("lent")
+	let pending = async length(words)
+	let n = try failing(true)
+	print("{n} {await pending}\n")
+end 'a try'
+
+test 'a try await'
+	var words = Words.create(0)
+	words.push("lent")
+	let pending = async length(words)
+	let other = async failing(true)
+	let n = try await other
+	print("{n} {await pending}\n")
+end 'a try await'
+
+test 'a throw'
+	var words = Words.create(0)
+	words.push("lent")
+	let pending = async length(words)
+	let fail = true
+	if fail then throw Boom.bang
+	print("{await pending}\n")
+end 'a throw'
+
+test 'a try past a promise that holds nothing lent'
+	let pending = async failing(false)
+	let n = try failing(true)
+	let m = await pending
+	print("{n} {m}\n")
+end 'a try past a promise that holds nothing lent'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+
+<!-- test: error.a-test-ends-what-it-holds-on-every-way-out-that-is-no-failure -->
+A `return`, the end of a scope and an overwrite lose the value in a test that passes, so they are judged.
+```maxon
+// --- file: suite.maxtest
+typealias Words = Array with String
+
+type Token
+	var id as Count
+
+	static function make() returns Self
+		return Self{id: 1}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+function length(words Words) returns Count
+	return words.count()
+end 'length'
+
+function one() returns Count
+	Scheduler.yield()
+	return 1
+end 'one'
+
+test 'a return'
+	let t = Token.make()
+	let early = true
+	if early then return
+	t.end()
+end 'a return'
+
+test 'the end of a scope'
+	let t = Token.make()
+end 'the end of a scope'
+
+test 'an overwrite'
+	var t = Token.make()
+	t = Token.make()
+	t.end()
+end 'an overwrite'
+
+test 'a return past a promise'
+	var words = Words.create(0)
+	words.push("lent")
+	let pending = async length(words)
+	let early = true
+	if early then return
+	print("{await pending}\n")
+end 'a return past a promise'
+
+test 'a return past a promise that holds nothing lent'
+	let pending = async one()
+	let early = true
+	if early then return
+	print("{await pending}\n")
+end 'a return past a promise that holds nothing lent'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/test-uncaught-throw/error.a-test-ends-what-it-holds-on-every-way-out-that-is-no-failure.maxon:29:16: 't' still holds its value at this 'return', which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-test-ends-what-it-holds-on-every-way-out-that-is-no-failure.maxon:34:2: 't' still holds its value when its scope ends, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-test-ends-what-it-holds-on-every-way-out-that-is-no-failure.maxon:39:2: this assignment drops the value that 't' holds, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3212: specs/test-uncaught-throw/error.a-test-ends-what-it-holds-on-every-way-out-that-is-no-failure.maxon:48:16: this exit leaves 'pending' neither awaited nor cancelled, and the coroutine of the `async` call at 44:16 still holds the data it was given: `await pending` or call `pending.cancel()` before this exit
+error E3213: specs/test-uncaught-throw/error.a-test-ends-what-it-holds-on-every-way-out-that-is-no-failure.maxon:55:16: this drops 'pending', which was never awaited, cancelled, stored or returned: `await pending`, call `pending.cancel()`, store it or return it
+```
+
+<!-- test: error.a-test-ends-what-a-failure-that-it-handles-would-lose -->
+A failure that a handler of the test catches does not end the test, so what it loses is judged: a value
+declared in the `try` block, also where a `try` block with no handler stands inside it, and a promise.
+```maxon
+// --- file: suite.maxtest
+typealias Words = Array with String
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Token
+	var id as Count
+
+	static function make() returns Self
+		return Self{id: 1}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+function risky(fail bool) throws Boom
+	if fail then throw Boom.bang
+end 'risky'
+
+function length(words Words) returns Count
+	return words.count()
+end 'length'
+
+test 'a try inside a handled try'
+	try 'body'
+		let t = Token.make()
+		try risky(true)
+		t.end()
+	end 'body' otherwise 'failed'
+		print("caught\n")
+	end 'failed'
+end 'a try inside a handled try'
+
+test 'a throw inside a try block with no handler inside a handled one'
+	try 'outer'
+		let t = Token.make()
+		try 'inner'
+			let fail = true
+			if fail then throw Boom.bang
+		end 'inner'
+		t.end()
+	end 'outer' otherwise 'failed'
+		print("caught\n")
+	end 'failed'
+end 'a throw inside a try block with no handler inside a handled one'
+
+test 'a promise'
+	var words = Words.create(0)
+	words.push("lent")
+	try 'body'
+		let pending = async length(words)
+		try risky(true)
+		print("{await pending}\n")
+	end 'body' otherwise 'failed'
+		print("caught\n")
+	end 'failed'
+end 'a promise'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/test-uncaught-throw/error.a-test-ends-what-a-failure-that-it-handles-would-lose.maxon:32:7: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-test-ends-what-a-failure-that-it-handles-would-lose.maxon:44:17: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3212: specs/test-uncaught-throw/error.a-test-ends-what-a-failure-that-it-handles-would-lose.maxon:57:7: this exit leaves 'pending' neither awaited nor cancelled, and the coroutine of the `async` call at 54:17 still holds the data it was given: `await pending` or call `pending.cancel()` before this exit
+```
+
+<!-- test: error.a-function-that-a-test-calls-ends-what-its-try-and-throw-leave -->
+The rule is of a `test`'s body alone: a failure that leaves a function leaves it to a caller that goes on.
+```maxon
+// --- file: suite.maxtest
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Token
+	var id as Count
+
+	static function make() returns Self
+		return Self{id: 1}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+function risky(fail bool) throws Boom
+	if fail then throw Boom.bang
+end 'risky'
+
+function passesOn() throws Boom
+	let t = Token.make()
+	try risky(true)
+	t.end()
+end 'passesOn'
+
+function throwsIt(fail bool) throws Boom
+	let t = Token.make()
+	if fail then throw Boom.bang
+	t.end()
+end 'throwsIt'
+
+test 'calls them'
+	passesOn()
+	throwsIt(true)
+end 'calls them'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/test-uncaught-throw/error.a-function-that-a-test-calls-ends-what-its-try-and-throw-leave.maxon:25:6: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/test-uncaught-throw/error.a-function-that-a-test-calls-ends-what-its-try-and-throw-leave.maxon:31:15: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
