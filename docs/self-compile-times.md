@@ -1200,6 +1200,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 09:09:01 | 16685db8 | Keep the types of duplicate declarations when judging their uses | 329627 | 5619 | 6217 | 6195 | 14517988 | 1339.1 | 1398.7 | eric-pc x64-windows | C2 +4.5% since 313895cd, Cached +15.4% since 42bc844c | 3972 | 88959 | 0.1 | 1.7 | 0.9 | 14637 | — |
 | 2026-12-22 09:41:21 | f55553b7 | The profiler's cases run until the profile has captured enough, whatever the machine's load | 329748 | 5699 | 6464 | 6229 | 14523300 | 1329.4 | 1387.1 | eric-pc x64-windows | C2 +5.0% since 313895cd, Cached +14.8% since 42bc844c | 3954 | 88968 | 3.3 | 2.5 | 0.8 | 14705 | — |
 | 2026-12-22 10:12:49 | 0365c3dd | gate: say who holds the machine's lock, and let others in between a timing's runs | 329748 | 5516 | 6217 | 6209 | 14523300 | 1319.2 | 1374.8 | eric-pc x64-windows | C2 +4.7% since 313895cd, Cached +15.6% since 42bc844c | 3982 | 88968 | 1.2 | 1.5 | 1.5 | 14715 | — |
+| 2026-12-22 10:12:49 | 8b1d7a62 | gate: a rebase stopped by a held file is put back and tried again, and no failed abort is said as one | 329748 | 5836 | 6343 | 6225 | 14523300 | 1326.2 | 1383.1 | eric-pc x64-windows | C2 +5.0% since 313895cd, Cached +15.5% since 42bc844c | 3977 | 88968 | 1.0 | 2.0 | 0.4 | 14521 | — |
 
 ## Accepted rises
 
@@ -1572,6 +1573,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 09:09:01 | 16685db8 | eric-pc x64-windows | 6 | 78138803 | 10764.8 | 12203 | 1149.2 | 2.022 | 2.36 | 1.87 | — | 58725056 | 2.027 |
 | 2026-12-22 09:41:21 | f55553b7 | eric-pc x64-windows | 6 | 78138839 | 10764.8 | 12234 | 1149.3 | 2.022 | 1.98 | 1.83 | — | 58725077 | 2.027 |
 | 2026-12-22 10:12:49 | 0365c3dd | eric-pc x64-windows | 6 | 78138839 | 10764.8 | 12203 | 1149.3 | 2.022 | 2.00 | 1.83 | — | 58725077 | 2.027 |
+| 2026-12-22 10:12:49 | 8b1d7a62 | eric-pc x64-windows | 6 | 78138839 | 10764.8 | 12218 | 1149.3 | 2.022 | 2.29 | 1.86 | — | 58725077 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
