@@ -1,0 +1,105 @@
+// The methods of a service's type name and stop the service wherever its own code runs them: in the factory, before the state is
+// stored, in a message, a coroutine and a loop of one, on a state that a message changes, through an extension of the type and one of
+// an interface, and in the finish, once the state is moved out.
+//> factory: 1, stopped false
+//> message: 1, stopped false
+//> coroutine: 1, stopped false
+//> loop: 1, stopped false
+//> loop: 1, stopped false
+//> changed: 5, stopped false
+//> changed by a helper: 6, stopped false
+//> by an extension: 6, stopped false
+//> by an extension of an interface: 6, stopped false
+//> left: 6, stopped true
+//> finish: 6, stopped true
+
+typealias Number = int(0 to 1000)
+
+interface Leaver
+	function leaves()
+	function looks(place String)
+end 'Leaver'
+
+service Calc implements Ends, Leaver
+	var count as Number
+
+	static function create() returns Self
+		let made = Self{count: 1}
+		made.looks("factory")
+		return made
+	end 'create'
+
+	export function looks(place String)
+		print("{place}: {self.count}, stopped {self.handle.isStopRequested()}\n")
+	end 'looks'
+
+	export function direct()
+		self.looks("message")
+	end 'direct'
+
+	export function awaited()
+		_ = await async looksFrom(self, place: "coroutine")
+	end 'awaited'
+
+	export function looped()
+		parallel _ in 0 upto 2 'parts'
+			self.looks("loop")
+		end 'parts'
+	end 'looped'
+
+	export function changed(mutates self)
+		self.count = 5
+		self.looks("changed")
+		self.changes()
+	end 'changed'
+
+	function changes(mutates self)
+		self.count = 6
+		self.looks("changed by a helper")
+	end 'changes'
+
+	export function leaves()
+		self.stop()
+	end 'leaves'
+
+	export function left()
+		self.looksByExtension()
+		self.leavesByInterface()
+		self.looks("left")
+	end 'left'
+
+	function finish(consumes self)
+		self.looks("finish")
+	end 'finish'
+end 'Calc'
+
+extension Calc
+	function looksByExtension()
+		self.looks("by an extension")
+	end 'looksByExtension'
+end 'Calc'
+
+extension Leaver
+	function leavesByInterface()
+		self.looks("by an extension of an interface")
+		self.leaves()
+	end 'leavesByInterface'
+end 'Leaver'
+
+function looksFrom(calc Calc, place String) returns bool
+	calc.looks(place)
+	return true
+end 'looksFrom'
+
+function main() returns ExitCode
+	let calc = spawn Calc.create()
+	try calc.direct() otherwise panic("a live service takes the send")
+	try calc.awaited() otherwise panic("a live service takes the send")
+	try calc.looped() otherwise panic("a live service takes the send")
+	try calc.changed() otherwise panic("a live service takes the send")
+	try calc.left() otherwise panic("a live service takes the send")
+	calc.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

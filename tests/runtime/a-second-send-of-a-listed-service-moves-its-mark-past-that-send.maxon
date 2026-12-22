@@ -1,0 +1,51 @@
+// A service listed on a receiver is let go only once the receiver has started all it sent while listed: its second send, here of a
+// coroutine of its message, moves its mark on by that send, and the receiver's release point with it, since it is the oldest entry. The
+// receiver is held meanwhile, so nothing else moves the count.
+// with: runtime/calls
+// with: runtime/looks
+// with: runtime/heldreceivers
+//> the second send moved the mark and the release point
+
+service Sender
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function sends(receiver Receiver.handle, record Count, sent Count)
+		let own = runningService()
+		try receiver.fills() otherwise panic("a live service takes the send")
+		if onRing(record, sender: own) != 1 then panic("the first send did not list the sender")
+		let first = __Raw.loadWord(own, offset: serviceMarkOffset)
+		if __Raw.loadAcquire(record, offset: serviceReleaseAtOffset) != first then panic("the release point is not the oldest entry's mark")
+		_ = await async sendsAgain(receiver)
+		let second = __Raw.loadWord(own, offset: serviceMarkOffset)
+		if second != __Raw.wrappingAdd(first, right: 1) then panic("the second send moved the mark from {first} to {second}")
+		if __Raw.loadAcquire(record, offset: serviceReleaseAtOffset) != second then panic("the release point did not move with the mark")
+		letGo(sent)
+	end 'sends'
+end 'Sender'
+
+function sendsAgain(receiver Receiver.handle) returns bool
+	try receiver.fills() otherwise panic("a live service takes the send")
+	return true
+end 'sendsAgain'
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let goes = newWord()
+	let sent = newWord()
+	let held = Held.start(goes)
+	let sender = spawn Sender.create()
+	try sender.sends(held.owner.handle, record: held.record, sent: sent) otherwise panic("a live service takes the send")
+	sender.handle.shutdown()
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: sent)
+	letGo(goes)
+	sender.wait()
+	held.ends()
+	free(goes)
+	free(sent)
+	print("the second send moved the mark and the release point\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,181 @@
+// A service that a coroutine or a part of a parallel loop shuts down as its owner is the child of the service whose message, factory or
+// finish runs the coroutine or the loop, as one that the message shuts down itself: a coroutine, a coroutine of a coroutine, one that
+// ends its child only once it is cancelled, a helper of a loop and a coroutine of that helper. The finish is a service's last
+// behaviour, made by hand, since the library's Ends is none of the runtime's. What main runs so has no parent, a factory that throws
+// among it: that one runs where the spawn is, which no message may make (E3221).
+// Each child is held in its first message while it is shut down and looked at, so its end cannot come before the look.
+// One processor makes no helper, so it cannot hold the loops.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+//> every child had its parent, and main's none
+
+service HeldChild
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	// hold names the service's record in the word at record, and keeps its message until goes is set.
+	export function hold(record Count, called Count, goes Count)
+		__Raw.storeWord(record, offset: 0, value: runningService())
+		inCallUntilSet(called, goes: goes)
+		free(record)
+		free(called)
+		free(goes)
+	end 'hold'
+end 'HeldChild'
+
+enum BadStart implements Error
+	refused
+end 'BadStart'
+
+// Risky is a service whose factory throws, so it runs on the green thread of the spawn.
+service Risky
+	static function create(refuses bool) returns Self throws BadStart
+		if refuses then throw BadStart.refused
+		_ = await async endsChild(noService, kind: "a coroutine of a factory that throws")
+		return Self{}
+	end 'create'
+end 'Risky'
+
+// Maker ends a child in a coroutine of its factory, which runs on the service.
+service Maker
+	static function create() returns Self
+		_ = await async endsChild(runningService(), kind: "a coroutine of a factory")
+		return Self{}
+	end 'create'
+end 'Maker'
+
+service Boss
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function direct()
+		_ = endsChild(runningService(), kind: "a message")
+	end 'direct'
+
+	export function awaited()
+		_ = await async endsChild(runningService(), kind: "a coroutine")
+	end 'awaited'
+
+	export function nested()
+		_ = await async endsInAnother(runningService())
+	end 'nested'
+
+	export function dropped()
+		let started = newWord()
+		let ending = async endsOnceCancelled(runningService(), started: started)
+		Scheduler.yield()
+		if wordIsSet(started) == unset then panic("the coroutine did not start before its cancel")
+		ending.cancel()
+		if wordIsSet(started) != unset then panic("the cancelled coroutine did not end its child")
+		free(started)
+	end 'dropped'
+
+	export function looped()
+		endsInLoop(runningService(), coroutine: false, kind: "a helper of a loop")
+	end 'looped'
+
+	export function loopedInCoroutine()
+		endsInLoop(runningService(), coroutine: true, kind: "a coroutine of a helper of a loop")
+	end 'loopedInCoroutine'
+end 'Boss'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) >= 2 'helped'
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+		let boss = spawn Boss.create()
+		try boss.direct() otherwise panic("a live service takes the send")
+		try boss.awaited() otherwise panic("a live service takes the send")
+		try boss.nested() otherwise panic("a live service takes the send")
+		try boss.dropped() otherwise panic("a live service takes the send")
+		try boss.looped() otherwise panic("a live service takes the send")
+		try boss.loopedInCoroutine() otherwise panic("a live service takes the send")
+		boss.handle.shutdown()
+		boss.wait()
+		let maker = spawn Maker.create()
+		maker.handle.shutdown()
+		maker.wait()
+		let finishing = newHandService()
+		let finished = serviceStopped(handleOf(finishing))
+		handSend(finishing, code: __Raw.codeAddress("finishes"))
+		_ = asyncAwait(finished)
+		let risky = try spawn Risky.create(false) otherwise panic("the factory threw")
+		risky.handle.shutdown()
+		risky.wait()
+		_ = await async endsChild(noService, kind: "a coroutine of main")
+		endsInLoop(noService, coroutine: false, kind: "a helper of a loop of main's")
+	end 'helped'
+	print("every child had its parent, and main's none\n")
+	return 0
+end 'main'
+
+// finishes is the last behaviour of a closed service, which runs its finish.
+function finishes(record Count) returns Count
+	handStarts(record)
+	handClose(__Raw.loadWord(record, offset: recordWordOffset(0)))
+	_ = await async endsChild(runningService(), kind: "a coroutine of a finish")
+	handEnds(record)
+	return 0
+end 'finishes'
+
+// endsChild shuts down a held child of its own and looks at the parent the child has then, which is to be parent.
+function endsChild(parent Count, kind String) returns bool
+	let record = newWord()
+	let called = newWord()
+	let goes = newWord()
+	let child = spawn HeldChild.create()
+	try child.hold(record, called: called, goes: goes) otherwise panic("a live service takes the send")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	child.shutdown()
+	let given = parentOf(__Raw.loadWord(record, offset: 0))
+	__Raw.storeRelease(goes, offset: 0, value: set)
+	testStateChanged(schedulerOfThread())
+	if given != parent then panic("a child shut down by {kind} has the parent {given}, not {parent}")
+	return true
+end 'endsChild'
+
+// parentOf is the service that a service's end is told to, or noService for a service with no parent.
+function parentOf(svc Count) returns Count
+	if (__Raw.loadAcquire(svc, offset: serviceChildrenOffset) and serviceParented) == 0 then return noService
+	return __Raw.loadWord(svc, offset: serviceParentOffset)
+end 'parentOf'
+
+function endsInAnother(parent Count) returns bool
+	return await async endsChild(parent, kind: "a coroutine of a coroutine")
+end 'endsInAnother'
+
+// endsOnceCancelled sets the word at started and sleeps until it is cancelled, then ends its child and clears the word.
+function endsOnceCancelled(parent Count, started Count) returns bool
+	__Raw.storeRelease(started, offset: 0, value: set)
+	_ = napUntilCancelled(0)
+	let ended = endsChild(parent, kind: "a cancelled coroutine")
+	__Raw.storeRelease(started, offset: 0, value: unset)
+	return ended
+end 'endsOnceCancelled'
+
+// endsInLoop runs a loop whose chunk on the caller waits until a helper has named itself, and whose chunk on a helper ends a child.
+function endsInLoop(parent Count, coroutine bool, kind String)
+	let env = newLoop(0, argument: 0, reason: 0)
+	__Raw.storeRelease(env, offset: loopCallerOffset, value: greenCurrent())
+	parallel _ in 0 upto loopIndices 'indices'
+		let g = greenCurrent()
+		if g == __Raw.loadAcquire(env, offset: loopCallerOffset) 'caller'
+			watchUntil(__Raw.codeAddress("helperNamed"), argument: env)
+		end 'caller' else 'helper'
+			__Raw.storeRelease(env, offset: loopHelperOffset, value: g)
+			testStateChanged(schedulerOfThread())
+			if coroutine 'coroutine'
+				_ = await async endsChild(parent, kind: kind)
+			end 'coroutine' else 'itself'
+				_ = endsChild(parent, kind: kind)
+			end 'itself'
+		end 'helper'
+	end 'indices'
+	if __Raw.loadAcquire(env, offset: loopHelperOffset) == noGreen then panic("the loop ran on no helper")
+	free(env)
+end 'endsInLoop'
+
+// unsupported-targets: wasm32-wasi

@@ -12,6 +12,10 @@
 // and waits for it, so every factory, message and finish runs. The policy hooks that E3221 also judges are no root here:
 // an admit runs only while its service is behind, which no seed can promise, a wait in one is E3210, and it runs on the
 // sender's thread, which holds no service the oracle could name.
+//
+// Some programs also have a boss, a service whose messages end a child of their own from the places the seed draws. It is no
+// chain: it waits on no other party. main holds that the boss ended after each of its children had, and exits with
+// unburiedExit where it did not.
 
 let waitsMinHolders = 1 as Count
 
@@ -33,6 +37,14 @@ let finishRootPercent = 33 as Count
 // replyLeafPercent is how often a chain's leaf awaits a reply; the others are drawn evenly from the leaves that wait on no
 // other party.
 let replyLeafPercent = 50 as Count
+
+// endsPercent is how often a seed's boss ends a child from each place, and endsStream sets the draws of the places apart
+// from the seed's other draws, so that a program's chains do not depend on its boss.
+let endsPercent = 25 as Count
+
+let endsStream = 6700417 as Count
+
+let unburiedExit = 3 as Count
 
 // waitsLiteral bounds the numbers a door that runs stored code (a default, a constant) passes on, which reads no parameter.
 let waitsLiteral = 100 as Count
@@ -295,13 +307,26 @@ function doorTypes(number Count, level Count) returns String
 	return "C{number}d{level}"
 end 'doorTypes'
 
+// WaitsEndPlace is where a message of the boss ends a child of its own from: a coroutine it awaits, a coroutine of such a
+// coroutine, or a coroutine it starts and drops, which ends the child while the drop waits for it. Each is backed by the name
+// of the message that ends from it.
+export enum WaitsEndPlace
+	coroutine = "endsInCoroutine"
+	nested = "endsNested"
+	dropped = "endsDropped"
+end 'WaitsEndPlace'
+
+export typealias WaitsEndPlaces = Array with WaitsEndPlace
+
 // WaitsProgram is the program of a seed and its chains, each with its truth.
 export type WaitsProgram
 	export var source as String
 	export var chains as WaitsChains
+	// ends are the places its boss ends a child from, none for a program with no boss.
+	export var ends as WaitsEndPlaces
 
-	static function make(consumes source String, consumes chains WaitsChains) returns WaitsProgram
-		return WaitsProgram{source: source, chains: chains}
+	static function make(consumes source String, consumes chains WaitsChains, consumes ends WaitsEndPlaces) returns WaitsProgram
+		return WaitsProgram{source: source, chains: chains, ends: ends}
 	end 'make'
 end 'WaitsProgram'
 
@@ -381,6 +406,8 @@ typealias HolderPlans = Array with HolderPlan
 
 type WaitsGen
 	var rng as Rand
+	var endsRng as Rand
+	var ends as WaitsEndPlaces
 	var enabled as WaitsDoors
 	var chains as WaitsChains
 	var holders as HolderPlans
@@ -391,10 +418,10 @@ type WaitsGen
 	var firstLine as Count
 
 	static function new(seed Count, consumes calmed project.CountList, firstLine Count) returns WaitsGen
-		return WaitsGen{rng: Rand.new(seed), enabled: WaitsDoors.create(0), chains: WaitsChains.create(0), holders: HolderPlans.create(0), lines: StringList.create(0), calmed: calmed, firstLine: firstLine}
+		return WaitsGen{rng: Rand.new(seed), endsRng: Rand.new(wrapAdd(seed, b: endsStream)), ends: WaitsEndPlaces.create(0), enabled: WaitsDoors.create(0), chains: WaitsChains.create(0), holders: HolderPlans.create(0), lines: StringList.create(0), calmed: calmed, firstLine: firstLine}
 	end 'new'
 
-	// draw chooses the seed's doors, its services and the chains of their held bodies.
+	// draw chooses the seed's doors, its services and the chains of their held bodies, and the places its boss ends from.
 	function draw(mutates self)
 		let doors = everyDoor()
 		for at in rng.swarm(doors.count()) 'enabled'
@@ -411,6 +438,9 @@ type WaitsGen
 			if rng.chance(finishRootPercent) then plan.finishChain = self.chain(WaitsRoot.finish, holder: holder)
 			holders.push(plan)
 		end 'holders'
+		for place in WaitsEndPlace.allCases 'places'
+			if endsRng.chance(endsPercent) then ends.push(place)
+		end 'places'
 	end 'draw'
 
 	// chain draws a chain of the root in the service numbered holder, and is its number.
@@ -661,9 +691,61 @@ type WaitsGen
 		self.lines.push("")
 	end 'writeService'
 
-	// main spawns each service, sends each message once and prints its reply, then ends each service and waits for it.
+	// endChild declares the ledger, the child that reports to it and the function that ends one. The child ends after a sleep,
+	// so that its end is still to come when a boss that does not wait for it has ended.
+	function endChild(mutates self)
+		var ledger = ["{kwVar} unburied {kwAs} Tag"]
+		ledger.append(block("{kwStatic} {kwFunction} create() {kwReturns} Self", label: "create", body: ["{kwReturn} Self{openBrace}unburied: 0{closeBrace}"]))
+		ledger.append(block("{kwExport} {kwFunction} bear({kwMutates} {kwSelf})", label: "bear", body: ["{kwSelf}.unburied = {kwTry} {kwSelf}.unburied + 1 {kwOtherwise} 0"]))
+		ledger.append(block("{kwExport} {kwFunction} bury({kwMutates} {kwSelf})", label: "bury", body: ["{kwSelf}.unburied = {kwTry} {kwSelf}.unburied - 1 {kwOtherwise} panic(\"waits: more children ended than were shut down\")"]))
+		ledger.append(block("{kwExport} {kwFunction} left() {kwReturns} Tag", label: "left", body: ["{kwReturn} {kwSelf}.unburied"]))
+		self.declare(block("{kwService} Ledger", label: "Ledger", body: ledger))
+		var child = ["{kwVar} ledger {kwAs} Ledger.handle"]
+		child.append(block("{kwStatic} {kwFunction} create(ledger Ledger.handle) {kwReturns} Self", label: "create", body: ["{kwReturn} Self{openBrace}ledger: ledger.clone(){closeBrace}"]))
+		child.append(block("{kwFunction} finish({kwConsumes} {kwSelf})", label: "finish", body: ["sleep(1)", "{kwTry} {kwSelf}.ledger.bury() {kwOtherwise} {kwIgnore}"]))
+		self.declare(block("{kwService} Child {kwImplements} Ends", label: "Child", body: child))
+		self.declare(block("{kwFunction} endChild(ledger Ledger.handle) {kwReturns} bool", label: "endChild", body: ["{kwLet} child = {kwSpawn} Child.create(ledger.clone())", "{kwTry} ledger.bear() {kwOtherwise} panic(\"waits: the ledger ends after the boss\")", "child.shutdown()", "{kwReturn} {kwTrue}"]))
+	end 'endChild'
+
+	// bossMessage declares what the boss's message of a place calls and gives the message's body.
+	function bossMessage(mutates self, place WaitsEndPlace) returns StringList
+		return match place 'place'
+			coroutine gives ["_ = {kwAwait} {kwAsync} endChild({kwSelf}.ledger.clone())"]
+			nested gives self.helperDoor(block("{kwFunction} endChildInAnother(ledger Ledger.handle) {kwReturns} bool", label: "endChildInAnother", body: ["{kwReturn} {kwAwait} {kwAsync} endChild(ledger)"]), body: ["_ = {kwAwait} {kwAsync} endChildInAnother({kwSelf}.ledger.clone())"])
+			dropped gives self.helperDoor(block("{kwFunction} endChildOnceCancelled(ledger Ledger.handle) {kwReturns} bool", label: "endChildOnceCancelled", body: ["sleep(ForeverMs)", "{kwReturn} endChild(ledger)"]), body: ["{kwLet} held = [{kwAsync} endChildOnceCancelled({kwSelf}.ledger.clone())]", "Scheduler.yield()", "_ = held.count()"])
+		end 'place'
+	end 'bossMessage'
+
+	// writeBoss declares the boss and what it ends its children with, for a program that has one.
+	function writeBoss(mutates self)
+		if ends.isEmpty() then return
+		self.endChild()
+		var boss = ["{kwVar} ledger {kwAs} Ledger.handle"]
+		boss.append(block("{kwStatic} {kwFunction} create(ledger Ledger.handle) {kwReturns} Self", label: "create", body: ["{kwReturn} Self{openBrace}ledger: ledger.clone(){closeBrace}"]))
+		for place in ends.clone() 'messages'
+			let message = place.rawValue
+			let body = self.bossMessage(place)
+			boss.append(block("{kwExport} {kwFunction} {message}()", label: message, body: body))
+		end 'messages'
+		self.declare(block("{kwService} Boss", label: "Boss", body: boss))
+	end 'writeBoss'
+
+	// bossRun is what main does with the boss: it sends each of its messages, ends it, waits for it, and gives whether a child
+	// is yet to end then in unburied.
+	function bossRun() returns StringList
+		var body = ["{kwLet} ledger = {kwSpawn} Ledger.create()", "{kwLet} boss = {kwSpawn} Boss.create(ledger.handle)"]
+		for place in ends 'messages'
+			body.push("{kwTry} boss.{place.rawValue}() {kwOtherwise} panic(\"waits: the boss takes the send\")")
+		end 'messages'
+		body.append(["boss.handle.shutdown()", "boss.wait()", "{kwLet} asked = {kwTry} ledger.left() {kwOtherwise} panic(\"waits: the ledger takes the send\")", "{kwLet} unburied = {kwAwait} asked", "ledger.handle.shutdown()", "ledger.wait()"])
+		return body
+	end 'bossRun'
+
+	// main runs the boss, then spawns each service, sends each message once and prints its reply, then ends each service and
+	// waits for it.
 	function main(mutates self)
 		var body = StringList.create(0)
+		if not ends.isEmpty() then body.append(self.bossRun())
 		for (i, plan) in holders.enumerated() 'spawns'
 			let holder = table.successor(i as Count)
 			body.push("{kwLet} s{holder} = {kwSpawn} {serviceName(holder)}.create({holder})")
@@ -677,6 +759,7 @@ type WaitsGen
 			body.push("s{holder}.handle.shutdown()")
 			body.push("s{holder}.wait()")
 		end 'ends'
+		if not ends.isEmpty() then body.push("{kwIf} unburied != 0 {kwThen} {kwReturn} {unburiedExit}")
 		body.push("{kwReturn} 0")
 		self.declare(block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: body))
 	end 'main'
@@ -688,6 +771,7 @@ type WaitsGen
 		for (i, plan) in holders.clone().enumerated() 'services'
 			self.writeService(table.successor(i as Count), plan: plan)
 		end 'services'
+		self.writeBoss()
 		self.main()
 	end 'write'
 end 'WaitsGen'
@@ -700,5 +784,5 @@ export function generateWaits(seed Count, library String, calmed project.CountLi
 	var g = WaitsGen.new(seed, calmed: calmed.clone(), firstLine: firstLine)
 	g.draw()
 	g.write()
-	return WaitsProgram.make(programText(library, body: g.lines.joined(separator: "\n")), chains: g.chains.clone())
+	return WaitsProgram.make(programText(library, body: g.lines.joined(separator: "\n")), chains: g.chains.clone(), ends: g.ends.clone())
 end 'generateWaits'

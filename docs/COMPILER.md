@@ -959,6 +959,7 @@ its own), the reply of a service. These support files bring the rest to one:
 | `runtime/lots` | `lotStarted` and `lotAwaited`: the green threads that a test starts with one code and one argument, as many as it needs, and the end of all of them. |
 | `runtime/leavers` | A program whose main thread leaves it while other threads of it run, on Linux, which is this program again (`servedAsLeaver`, `leaverStarted`): `leaverHeld` gives a held table with its main thread once that has left, `heldSeized` a table with the main thread of any process, and `leaverRunsOn` says that such a process runs. Named with `runtime/members` and `runtime/looks`. |
 | `runtime/denials` | What the test has Linux refuse to its own OS thread, with no privilege: a system call, or the calls of it with one first argument, by an errno (`callRefused`, `callRefusedOf`), and every new descriptor (`descriptorsRefused` until `descriptorsGiven`); and what this program writes on standard error meanwhile (`sayingKept`, `sayingRead`). |
+| `runtime/heldreceivers` | `Held.start`: a service held in its first message with a turn's worth of messages behind it, so that it slows its senders until the test lets it go (`letGo`), and `onRing`, whether a service is the one sender on its list. |
 | `runtime/pipes` | `pipelessWait` and `heldPipe`: the wait of a run with no child, and the pipe of one of its streams, whose write end the test holds. |
 | `looks`, `runtime/looks` | `lookUntil(<state>, ...)`, for a state that nothing reports. `runtime/looks` also has `isStopped` and `isReaped`, one look each, for a test that asks where a process stands after an event. |
 
@@ -5658,7 +5659,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   to stop; every door's code runs on every run but
   that of a method that ignores the function it is given, which ends its chain, so whether a chain's held body waits on
   another party, its truth, is known by construction. Main spawns each service, sends each message once, then shuts each service down and waits for
-  it. The policy hooks, which E3221 also judges, start no chain: an `admit` runs only while its service is behind, which no
+  it. Some programs also have a boss, a service whose messages end a child of their own from a coroutine, a coroutine of a
+  coroutine or a dropped coroutine, and main holds that each child ended before the boss did. The policy hooks, which E3221 also judges, start no chain: an `admit` runs only while its service is behind, which no
   seed can promise. E3221 is reported at the declaration of the held body it refuses, and each chain has a held body of its
   own, so a refusal's line names its chain; an error of any other code or line is the generator's. A refused chain that
   waits is right; one that does not is a false refusal, which fails the run where the check claims to see through every
@@ -5705,7 +5707,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 - **`fuzz --services`** is the brute force of backpressure (`maxon-bin/driver/services.maxon`): every send graph of one to four
   services that service 0 reaches, a service's edge to itself and cycles included, one of each class that renaming the others
   gives (6,898), runs `maxon-bin/fuzz/services.txt` under the interpreter, which reads the graph from its standard input: main
-  starts six walks at service 0, and a service passes a walk with hops left (four) on along each of its edges. Each graph runs
+  starts six walks at service 0, and a service passes a walk with hops left (four) on along each of its edges, from the
+  message, a coroutine, a coroutine of one or a dropped coroutine; a boss, a service outside the graph, ends a child and stops
+  itself from a coroutine, a coroutine of one or a dropped or cancelled one, as the input picks. Each graph runs
   under the seeds 0 to 3, one for each turn of 1 to 4, and once more with main stopping one service after its first start,
   so later sends to it fail "stopped"; the interpreter's oracles of backpressure check each run (see "Services" in SUBSET.md). The lane
   counts the runs of each policy's `admit` and `shed` (`Outcome.hookRuns`, over every graph it runs) and fails naming the first that never ran, the
@@ -6664,8 +6668,9 @@ behaviour of a turn replaces), so the thread is named for the message it waits i
 The runtime's own
 threads (`mainBody`, the interrupt hub, a child's waiter and its watchers and stream threads) are named by
 `ir.runtimeStartName`. A service's creation (`rt.service.new`, `rt.service.newPending`) is given the name of its type as
-a datum of one String (`ir.serviceNameDatum`), the prefix of its handlers' names, which the service's record keeps
-(`serviceNameOffset`).
+a datum of two Strings (`ir.serviceTypeDatum`), which the service's record keeps (`serviceNameOffset`): the type's name, the
+prefix of its handlers' names, and its link name (`serviceTypeLinkOffset`). The link keeps one datum for each link name, so
+`self.handle`, `self.stop()` and `self.stopNow()` compare its address with that of their own type's.
 
 Every wait of a green thread goes through one door, `park(context, reason, subject)` (Go's `gopark`, whose `waitreason` it
 records): `parkGreen` stores the reason, a `waitReason` row of `maxon-bin/backend/abi.tsv`, and the subject, the one word the

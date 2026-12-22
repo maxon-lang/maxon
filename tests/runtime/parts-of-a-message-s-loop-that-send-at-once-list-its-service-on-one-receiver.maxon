@@ -1,0 +1,83 @@
+// Two parts of a message's parallel loop that send at once to two receivers that are behind list the message's service on one of them
+// alone: a service has one mark and one link, so on two rings the second receiver would let go a service that the first let go
+// already. Both receivers are held with a turn's worth queued, and main holds the locks of both their lists until each part sleeps on
+// one, past its first look at whether the service is listed, and lets both go. The service is then on one ring, its loop ends, and
+// once both receivers run every message has been handled and everything ends.
+// Main and the two parts keep a processor each, so fewer than three cannot hold the case.
+// with: runtime/calls
+// with: runtime/looks
+// with: runtime/heldreceivers
+//> the service was listed on one receiver, and both messages were handled
+
+let receivers = 2 as Count
+
+let partsAndMain = 3 as Count
+
+typealias ReceiverHandles = Array with Receiver.handle
+
+service Sender
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	// sends has a part send to each receiver, then names the service in the word at name and keeps its message until goes is set.
+	export function sends(to ReceiverHandles, ran Count, name Count, goes Count)
+		parallel receiver in to 'each'
+			try receiver.counts(ran) otherwise panic("a live service takes the send")
+		end 'each'
+		inCallUntilNamed(name, svc: runningService(), goes: goes)
+	end 'sends'
+end 'Sender'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) >= partsAndMain 'held'
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+		let goes = newWord()
+		let messageGoes = newWord()
+		let ran = newWord()
+		let name = newWord()
+		let first = Held.start(goes)
+		let second = Held.start(goes)
+		let sender = spawn Sender.create()
+		var to = ReceiverHandles.create(0)
+		to.push(first.owner.handle)
+		to.push(second.owner.handle)
+		lock(first.record, offset: serviceMutedLockOffset)
+		lock(second.record, offset: serviceMutedLockOffset)
+		try sender.sends(to, ran: ran, name: name, goes: messageGoes) otherwise panic("a live service takes the send")
+		let slept = asleepOnRing(first.record) and asleepOnRing(second.record)
+		unlock(second.record, offset: serviceMutedLockOffset)
+		unlock(first.record, offset: serviceMutedLockOffset)
+		if not slept then panic("the two parts did not both sleep on the lists' locks")
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: name)
+		let svc = __Raw.loadWord(name, offset: 0)
+		let listed = __Raw.wrappingAdd(onRing(first.record, sender: svc), right: onRing(second.record, sender: svc))
+		if listed != 1 then panic("the service is on the lists of {listed} receivers")
+		letGo(goes)
+		first.ends()
+		second.ends()
+		letGo(messageGoes)
+		sender.handle.shutdown()
+		sender.wait()
+		if __Raw.loadAcquire(ran, offset: 0) != receivers then panic("a message of the loop was not handled")
+		free(goes)
+		free(messageGoes)
+		free(ran)
+		free(name)
+	end 'held'
+	print("the service was listed on one receiver, and both messages were handled\n")
+	return 0
+end 'main'
+
+// inCallUntilNamed keeps the running message in a blocking call until the word at goes is set, once it has named its service in the
+// word at name.
+function inCallUntilNamed(name Count, svc Count, goes Count)
+	enterBlocking()
+	__Raw.storeRelease(name, offset: 0, value: svc)
+	testStateChanged(schedulerOfThread())
+	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: goes)
+	exitBlocking()
+end 'inCallUntilNamed'
+
+// unsupported-targets: wasm32-wasi

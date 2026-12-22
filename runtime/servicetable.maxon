@@ -321,14 +321,18 @@ function serviceFreed(record Count)
 end 'serviceFreed'
 
 // serviceAdopt is what the compiled code calls before an owner's shutdown or stopNow and before a one-shot's stop: the
-// service whose message, factory or finish runs, if any, becomes the parent of the owner's, whose completion its own then
-// waits for. The parent counts the child first, so that a child that completes as it is adopted finds its parent set or
-// is taken back off; the parent runs, so its own end is still to come and its word cannot reach completion here.
+// service whose message, factory or finish runs, itself or in a coroutine or a part of a parallel loop of it (runningService),
+// if any, becomes the parent of the owner's, whose completion its own then waits for. The parent counts the child first, so
+// that a child that completes as it is adopted finds its parent set or is taken back off; the parent's message waits for the
+// coroutine or the loop, so its own end is still to come and its word cannot reach completion here. Parts of one loop adopt at
+// once on several threads: each steps the parent's count atomically, and no two hold the owner of one child. A service that
+// counted itself would never complete.
 function serviceAdopt(given Count)
 	let parent = runningService()
 	if parent == noService then return
 	let child = serviceRecord(given)
 	if not serviceLive(child, given: given) then return
+	if child == parent then panic("a service adopted by itself: its own code holds no owner of it")
 	var word = __Raw.loadAcquire(child, offset: serviceChildrenOffset)
 	if (word and serviceParented) != 0 then panic("a service adopted by a second parent: an owner is ended once")
 	_ = __Raw.atomicAdd(parent, offset: serviceChildrenOffset, value: 1)

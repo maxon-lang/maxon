@@ -301,7 +301,7 @@ to a service that keeps up costs what it does without one. In each policy type `
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `underLoad()` | `bool` | Whether the service whose message runs is behind, so a handler may do cheaper work while it is. Off a message, it is false. |
+| `underLoad()` | `bool` | Whether the service whose message runs is behind, so a handler may do cheaper work while it is. A coroutine or a parallel loop of a message, a factory or a `finish` gets its service's answer. In a task (`main`, a test body and what they start), it is false. |
 
 #### OverloadPolicy and its policies
 

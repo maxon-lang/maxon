@@ -1,0 +1,57 @@
+// A helper of a message's parallel loop that sends to the message's own service while it is behind does not wait: the service could start
+// nothing that lets it go until the message, which waits for the loop, has ended. The service's load there is the message's. The message
+// queues a turn's worth on its service first, and the chunk on its own green thread waits until a helper has named itself, so the other
+// chunk, which sends, runs on a helper.
+// One processor makes no helper, so it cannot hold the case.
+// with: runtime/calls
+// with: runtime/cancelledloops
+//> the helper's send was taken and handled behind a turn's worth
+
+service Ticker
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function tick(ran Count)
+		_ = __Raw.atomicAdd(ran, offset: 0, value: 1)
+	end 'tick'
+
+	export function looped(ran Count)
+		let own = self.handle
+		for _ in 0 upto turnBehaviours 'fill'
+			try own.tick(ran) otherwise panic("a live service takes the send")
+		end 'fill'
+		let env = newLoop(0, argument: 0, reason: 0)
+		__Raw.storeRelease(env, offset: loopCallerOffset, value: greenCurrent())
+		parallel _ in 0 upto loopIndices 'indices'
+			let g = greenCurrent()
+			if g == __Raw.loadAcquire(env, offset: loopCallerOffset) 'caller'
+				watchUntil(__Raw.codeAddress("helperNamed"), argument: env)
+			end 'caller' else 'helper'
+				__Raw.storeRelease(env, offset: loopHelperOffset, value: g)
+				testStateChanged(schedulerOfThread())
+				if not serviceUnderLoad() then panic("the load on a helper is not its message's service's")
+				try own.tick(ran) otherwise panic("a live service takes the send")
+			end 'helper'
+		end 'indices'
+		free(env)
+		self.stop()
+	end 'looped'
+end 'Ticker'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) >= 2 'helped'
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+		let ran = newWord()
+		let ticker = spawn Ticker.create()
+		try ticker.looped(ran) otherwise panic("a live service takes the send")
+		ticker.wait()
+		if __Raw.loadAcquire(ran, offset: 0) != turnBehaviours + 1 then panic("a tick was not handled")
+		free(ran)
+	end 'helped'
+	print("the helper's send was taken and handled behind a turn's worth\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

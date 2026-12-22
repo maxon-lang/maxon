@@ -1,0 +1,48 @@
+// A helper of a parallel loop that a coroutine of a message runs works for the message's service: up from the helper to the coroutine,
+// and from there to the message. The chunk on the coroutine waits until a helper has named itself.
+// One processor makes no helper, so it cannot hold the case.
+// with: runtime/calls
+// with: runtime/cancelledloops
+//> the helper worked for the message's service
+
+service Boss
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function looped()
+		_ = await async loops(runningService())
+	end 'looped'
+end 'Boss'
+
+function loops(own Count) returns bool
+	let env = newLoop(0, argument: 0, reason: 0)
+	__Raw.storeRelease(env, offset: loopCallerOffset, value: greenCurrent())
+	parallel _ in 0 upto loopIndices 'indices'
+		let g = greenCurrent()
+		if g == __Raw.loadAcquire(env, offset: loopCallerOffset) 'caller'
+			watchUntil(__Raw.codeAddress("helperNamed"), argument: env)
+		end 'caller' else 'helper'
+			__Raw.storeRelease(env, offset: loopHelperOffset, value: g)
+			testStateChanged(schedulerOfThread())
+			if runningService() != own then panic("the helper does not work for the message's service")
+		end 'helper'
+	end 'indices'
+	free(env)
+	return true
+end 'loops'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) >= 2 'helped'
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+		let boss = spawn Boss.create()
+		try boss.looped() otherwise panic("a live service takes the send")
+		boss.handle.shutdown()
+		boss.wait()
+	end 'helped'
+	print("the helper worked for the message's service\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

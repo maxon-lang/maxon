@@ -2960,8 +2960,8 @@ records that have no fields (`maxon-bin/ast/builtins_library.tsv`), so a program
   not end while an end of the tree is in progress, the one at the exit, the deadline's or a `RunEnd`'s. A run made by a coroutine that is cancelled already
   starts its child, where Go's `Start` under a context that is done starts none, and then ends its wait so, unless it finds the child
   exited and its output ended. A cancelled run's deadline and its `RunEnd` no longer reach the child, so a program that must not leave
-  it ends it by the `RunEnd` before the cancel or in place of it; a `RunEnd` that is behind refuses the message of a cancelled coroutine
-  (`SendError.cancelled`), which ends no child. An abandoned child is still of the program's tree: it ends with the program where an attached child does, and
+  it ends it by the `RunEnd` before the cancel or in place of it; a `RunEnd` that is behind refuses the message of a task's cancelled
+  coroutine (`SendError.cancelled`), which ends no child. An abandoned child is still of the program's tree: it ends with the program where an attached child does, and
   `Process.endDescendants()` ends it. `runChildFedAfterLine` and `StreamingSubprocess.wait` answer a cancel the same: a cancel ends
   waits, never a process, and a kill on a cancel is the caller's `RunEnd`. A fed run that reads its child's output asks after each read
   whether its coroutine is cancelled (`__Builtins.coroutineCancelled`), since the reads of a child that writes on never wait.
@@ -3232,8 +3232,8 @@ What the body may do is proved by the checker from the borrow rules, with no run
 - A cancel of the coroutine that runs the loop reaches every iteration, on whichever processor it runs, and the iterations of a
   loop that one of them runs: every cancellation point of the coroutine's own code (see `p.cancel()`) ends as it does there. A
   sleep or a wait on the event queue that one is in or makes ends at once, an await or an awaitAny in one asks what it waits on
-  to end early, a send that backpressure would slow fails with `SendError.cancelled`, and `Scheduler.quiesce()` returns at once
-  with the count as it stands. The cancel skips no iteration, and the loop returns, or throws what an iteration throws, as any
+  to end early, a send that would park for backpressure (in a task's loop) fails with `SendError.cancelled`, and
+  `Scheduler.quiesce()` returns at once with the count as it stands. The cancel skips no iteration, and the loop returns, or throws what an iteration throws, as any
   loop does; the loop's wait for its iterations is no wait that a cancel ends.
 
 **Lowering** (`maxon-bin/ir/parallel.maxon`). The body becomes a chunk, a body of the function that the runtime's fork-join
@@ -3254,7 +3254,8 @@ green thread or with one processor (`MAXON_MAX_PROCS=1`) makes no job and alloca
 chunk, in a part area of the caller's frame. A function with no parallel loop is lowered as before, to the same IR. A helper's
 green thread is the caller's cancel child while it takes chunks (`attachChild` and `detachChild` in `runtime/strand.maxon`, Go's
 `propagateCancel` and `removeChild`), so a cancel of the caller marks it and ends its waits (`cancelChildren`), and one that joins
-a loop whose caller is cancelled already is marked as it joins.
+a loop whose caller is cancelled already is marked as it joins. A helper works for the service that the loop's caller works
+for, where it works for one ("Which service code works for", under "Services").
 
 Under the interpreter the loop is a seeded model of the runtime's: `rt.parallelRun` cuts the indices into 1 to 8 chunks
 and makes 1 to 4 workers, each a thread that takes the next chunk in index order and runs it, which the scheduler
@@ -3345,11 +3346,12 @@ maxon's surface, on the records of the service table, behaviours and green threa
   program is. Nothing ends a service but its owner's `shutdown()` or `stopNow()`, its own `self.stop()` or `self.stopNow()`,
   and a handle's `shutdown()` or `stopNow()`: no drop ends one, and `wait()` only waits for one of those. The owner is a word
   that holds nothing, as a handle is (the next bullet), so an end lets go of nothing. **A service's end waits for the services
-  it ended as their owner**: an owner's `shutdown()` or `stopNow()`, and a one-shot, made where a message, a factory or a
-  `finish` of another service runs (`rt.service.adopt`, called before each), make that service the parent, whose own end,
+  it ended as their owner**: an owner's `shutdown()` or `stopNow()`, and a one-shot, made by code that works for another
+  service ("Which service code works for", below: the own code of a message, a factory or a `finish`, or a coroutine or a
+  parallel loop's helper of it; `rt.service.adopt`, called before each), make that service the parent, whose own end,
   and every `wait()`, `stopped()` and `notifyStopped` of it, come only once each such child has ended, transitively (the
-  children word, `serviceChildrenOffset` in `runtime/servicetable.maxon`). One made in a task records no parent, nor does a
-  handle's: the task waits with `o.wait()`, and only ownership is a tree. The one-shot `_ = spawn W.f()` is the spawn and a
+  children word, `serviceChildrenOffset` in `runtime/servicetable.maxon`), and never where one never ends. One made in a
+  task records no parent, nor does a handle's: the task waits with `o.wait()`, and only ownership is a tree. The one-shot `_ = spawn W.f()` is the spawn and a
   shutdown: a factory that runs on the service shuts it down as it ends, so the messages it sent run, and one that runs
   where the spawn is has the service shut down there (`lowerOneShot` in `maxon-bin/ir/services.maxon`).
 - **The process exits when `main` returns, as Go's does.** Nothing else keeps it alive: a service, a queued or posted
@@ -3416,8 +3418,15 @@ maxon's surface, on the records of the service table, behaviours and green threa
   service runs it on its own green thread, one at a time, in the order the sends were made, so a handler that sleeps or
   is preempted still holds the service. A send fails, with `SendError`, as `serviceStopped` after `h.shutdown()`,
   which closes the mailbox and lets the queued messages run, or another stop (see "Stops"), and as `cancelled` where its
-  sender is a cancelled coroutine that the service's backpressure would slow (see "Backpressure"); the arguments it was given are dropped with it,
+  sender is a task's cancelled coroutine that the service's backpressure would park (see "Backpressure"); the arguments it was given are dropped with it,
   unless its kind takes a value that cannot be dropped, whose send gives them back (the next bullet). A send without `try` where nothing catches is `E3057`.
+- **Which service code works for.** What a message, a factory or a `finish` runs in a coroutine, in a coroutine of a
+  coroutine or in a helper of a parallel loop works for that service, as a direct call does: `self.handle`, `self.stop()`
+  and `self.stopNow()` there are the service's, `underLoad()` gives its load, a send does not park, and an owner's end makes
+  the service the child's parent. One function answers it, `messageOf` in `runtime/service.maxon` (and `messageOf` in
+  `maxon-bin/interp/strands.maxon`): it goes up from a coroutine to its strand's root and from a loop's helper to the loop's
+  caller, until a thread that is neither, whenever it is asked, and nothing is copied where a coroutine starts. A **task** is
+  a thread that works for no service: `main`, a test body, their coroutines and the helpers of their loops.
 - **A linear kind** (`linearParam` in `maxon-bin/check/policies.maxon`, `declareSendErrors` in `maxon-bin/check/functions.maxon`, `sendFailure` in `maxon-bin/ir/services.maxon`) is a message
   kind with a parameter whose type cannot be dropped, one with a destructor or that holds one (a `File`, a `FileWriter`, a `TcpClient`,
   an `HttpExchange`, a `Timer`), and the service is the only owner that may end it. A message is lost by any of these: a policy that
@@ -3501,7 +3510,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   the end of a handler: it keeps its record and runs no next message until the receiver lets it go, and nothing waits
   inside a handler or holds a green thread meanwhile. A listed service that is behind itself, or has senders waiting on
   it, drains on until it holds no message and is muted then, so it is not stopped while overloaded but cannot pass on
-  a refill; one that drains on by holding 64 is made behind, so its senders stay slowed through the drain. A task (main, a coroutine, a `when` that is no message) parks at the send instead, and a service's sends to
+  a refill; one that drains on by holding 64 is made behind, so its senders stay slowed through the drain. A task (main, a coroutine or a loop's helper of one, a `when` that is no message) parks at the send instead; a coroutine or a loop's
+  helper of a message parks nothing and lists its service, as the message's own code does; and a service's sends to
   itself never slow it. A slowed sender waits
   until the receiver has started what was counted ahead of it when it was slowed (its mark: the messages started, the
   places of the gate that are queued or on their way, and the posted messages queued, read under the lock of the
@@ -3509,10 +3519,10 @@ maxon's surface, on the records of the service table, behaviours and green threa
   finds; a service that lets its senders go unmutes them in order, 64 at a time; and a service that is muted lets its own
   senders go, which is what keeps any cycle of muted services from closing. A service that is closed, by a shutdown or a
   stop at once (see "Stops"), lets every sender it slows go at once, its tasks readied together as Go's `closechan`
-  readies a channel's waiters (the last one readied runs next), and slows none after. A cancel of a coroutine parked at a send ends its wait, taking it
+  readies a channel's waiters (the last one readied runs next), and slows none after. A cancel of a task's coroutine parked at a send ends its wait, taking it
   off the receiver's list as Go's `dequeueSudoG` takes a cancelled `select`'s waiter off a channel, and the send fails
-  with `cancelled`, its place given back and its arguments with it where its kind gives them back; a send of a cancelled
-  coroutine that would be slowed fails so too, taking no place. A cancelled coroutine runs on to its end, and a send of it that nothing slows is queued, so it may still
+  with `cancelled`, its place given back and its arguments with it where its kind gives them back; a send of a task's
+  cancelled coroutine that would park fails so too, taking no place. A cancelled coroutine runs on to its end, and a send of it that nothing slows is queued, so it may still
   end a linear value by sending it. So a service that never gets ahead of its own
   posted messages (timers re-armed in their handlers faster than it runs them) lets a sender go once it has worked
   through what was ahead of it, where its queue never empties; it stays behind until its queue empties, so `underLoad()`
@@ -3529,7 +3539,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   most 66; derived as 2 x 64 + 3, for a relay that has no posted messages of its own); N tasks and a slow consumer only
   they send to, max(64, N) + N, a task let go having every message it sent before started, so that it holds at most its
   last one queued and its next one parked. A message still on its way to the queue as its sender is let go (overtaken by
-  posted messages) adds nothing: each bound counts a sender's one place on its way already. The header of
+  posted messages) adds nothing: each bound counts a sender's one place on its way already. A message whose parallel loop
+  sends from several parts at once has one place of each other part on its way besides. The header of
   `runtime/service.maxon` derives each. A
   service is listed on one receiver at a time, so a second receiver that is behind gets its next
   handler after each unmute by the first. `h.mostQueued()`, in the library tier, is the most messages a slowed send to
@@ -3542,7 +3553,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   handled in the order sent; a run never stops with backpressure alone holding it, every waiting thread a task parked at a
   send, with services muted or tasks so parked (progress); and the most a service held stays within the bound above for
   the shapes it is stated for, for every sender, with no posted messages, which the interpreter does not run (the posted term is 0): a
-  service that sends to none and that only tasks send to (the parts of a parallel loop among them), the larger of the
+  service that sends to none and that only tasks send to (the parts of a task's parallel loop among them), the larger of the
   turn and its tasks, plus one per task; a relay of one task to one service, the turn and 2; that relay's lone consumer,
   two turns and 4, the bound the header proves. The interpreter lets a slowed sender
   go by its mark as the runtime does. An oracle that fails is an internal
@@ -3576,8 +3587,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   coalescing policy on a kind with a reply `E3948`, since the reply would never come; a shedding policy on such a kind is
   answered `busy` at the sender's await (see "Stops"). A send of a kind with a reply and a
   policy other than `Keep` fails with `SendBusyError`, `serviceStopped`, `cancelled` or `busy`, which its sender handles; every other
-  send's error is `SendError`. `underLoad()`, the library's, is whether the service whose message runs is behind, for a
-  handler that does cheaper work then, and false off a message. The interpreter models the same (its pending words, a
+  send's error is `SendError`. `underLoad()`, the library's, is whether the service the code works for is behind ("Which
+  service code works for"), for a handler that does cheaper work then, and false in a task. The interpreter models the same (its pending words, a
   queue bound one message longer for each), and its oracles hold under every schedule; `fuzz --services` sends the walks
   of each graph as a kind of each policy of the menu in turn, and of a policy with state of its own.
 - **The message union** (`messageUnionDecl` in `maxon-bin/syntax/parser.maxon`, `arrivingMessage` in `maxon-bin/ir/services.maxon`):
@@ -3703,7 +3714,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   (see "Interface handles"): the message that runs as it stops ends as it would, and every message queued is not handled, but drops
   what it holds, the box of a pending word among it, and fails the await of its reply with `serviceStopped`. Either stop lets
   its slowed senders go at once and slows none again (see "Backpressure"), and the shedding horizon of one stopped at once is never read again. A type that declares a method
-  named `stop` keeps the name, and `self.stop()` off a message stops nothing. A service with a message kind that takes a
+  named `stop` keeps the name, and `self.stop()` in a task stops nothing. A service with a message kind that takes a
   value that cannot be dropped does not implement `StopsNow`, since a message dropped unhandled never ends it (`E3969`, at the
   declaration, naming the kind; an ordinary end runs every message queued: "A linear kind" under "Services").
   **A stop is asked about** with `h.isStopRequested()`, a `bool`, on a `T.handle`, an `I.handle` and an owner;
@@ -3743,6 +3754,13 @@ maxon's surface, on the records of the service table, behaviours and green threa
   there too (`E3953` elsewhere, a factory that throws among them, which runs where the spawn is: pass the handle as a
   parameter), a type that declares a field named `handle` keeps the name, and the state may keep it, as any handle, since a
   handle keeps nothing alive.
+  **The type is checked as the program runs**: `self.handle`, `self.stop()` and `self.stopNow()` pass the datum of the
+  static type of `self`, the applied instance (`serviceTypeDatum` in `maxon-bin/ir/waitnames.maxon`), and where the service
+  that the code works for is of another type they panic, naming both, before it is read, stopped or handed out
+  (`ownService` in `runtime/service.maxon`, and in `maxon-bin/interp/strands.maxon`). A state that no spawn made reaches
+  them so. A type is known by its datum, one for each link name ("Link names" in COMPILER.md), and not by the state's address,
+  since a factory runs before the state is stored and a `finish` after it is moved out. Off any service's code `self.handle`
+  panics, and a stop stops nothing.
   **A task watches a stop** with `let done = h.stopped()`, a promise of no value that the service's completion gives: once
   its mailbox is closed, its last message has ended, whichever stop closed it, and every service it ended as their owner has
   completed (`await done`). A watch of a service that has ended already completes at once, and its cancel or

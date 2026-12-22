@@ -1,0 +1,43 @@
+// Two instances of one generic service are two types, whose states hold values of their own: a handle of Box with Count typed as one of
+// Box with String would read the number as a String.
+// expect-scheduler: used
+// expect-exit: 2
+// expect-stderr: panic: self.handle on a state of 'Box with String' while the service 'Box with Count' runs: a state made outside a spawn has no service of its own; spawn its type and send the service a message instead
+
+typealias TextBox = Box with String
+
+service Box uses T where T implements sendable
+	var item as T
+
+	static function create(consumes item T) returns Self
+		return Self{item: item}
+	end 'create'
+
+	static function several(consumes item T) returns Array with Self
+		return [Self{item: item}]
+	end 'several'
+
+	export function acts()
+		try self.handle.leaves() otherwise panic("a live service takes the send")
+	end 'acts'
+
+	export function leaves()
+		self.stop()
+	end 'leaves'
+
+	export function works()
+		for one in TextBox.several("a text that is long enough to be on the heap") 'each'
+			one.acts()
+		end 'each'
+	end 'works'
+end 'Box'
+
+function main() returns ExitCode
+	let box = spawn Box.create(4919 as Count)
+	try box.works() otherwise panic("a live service takes the send")
+	box.wait()
+	print("the panic never came\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

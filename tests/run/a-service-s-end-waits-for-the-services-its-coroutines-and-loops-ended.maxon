@@ -1,0 +1,156 @@
+// A service's end waits for the services that a coroutine or a parallel loop of its message, its factory or its finish shut down as their
+// owner, as it does for those the message shuts down itself: each child's ping comes before its boss's end. The ping is that of the last
+// of a chain of services, each ended by the one before, so a boss that did not wait for its child would end long before it.
+//> direct: ping
+//> direct: boss ended
+//> coroutine: ping
+//> coroutine: boss ended
+//> coroutine of a coroutine: ping
+//> coroutine of a coroutine: boss ended
+//> cancelled coroutine: ping
+//> cancelled coroutine: boss ended
+//> loop: ping
+//> loop: ping
+//> loop: ping
+//> loop: boss ended
+//> coroutine of a loop: ping
+//> coroutine of a loop: ping
+//> coroutine of a loop: ping
+//> coroutine of a loop: boss ended
+//> factory: ping
+//> factory: boss ended
+//> finish: ping
+//> finish: boss ended
+
+let loopIterations = 3 as Count
+
+typealias ChainLinks = int(0 to 200)
+
+let chainLinks = 200 as ChainLinks
+
+service Child
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	// ping has a child of its own ping where links are left, and is the ping itself where none is.
+	export function ping(kind String, links ChainLinks)
+		if links == 0 'last'
+			print("{kind}: ping\n")
+			return
+		end 'last'
+		let next = spawn Child.create()
+		try next.ping(kind.clone(), links: links - 1) otherwise panic("a live service takes the send")
+		next.shutdown()
+	end 'ping'
+end 'Child'
+
+// endsChild sends a child of its own a ping and shuts it down.
+function endsChild(kind String) returns bool
+	let child = spawn Child.create()
+	try child.ping(kind.clone(), links: chainLinks) otherwise panic("a live service takes the send")
+	child.shutdown()
+	return true
+end 'endsChild'
+
+function endsInAnother(kind String) returns bool
+	return await async endsChild(kind)
+end 'endsInAnother'
+
+// endsOnceCancelled ends its child once a cancel has ended its sleep.
+function endsOnceCancelled(kind String) returns bool
+	sleep(ForeverMs)
+	return endsChild(kind)
+end 'endsOnceCancelled'
+
+service Boss
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function direct()
+		_ = endsChild("direct")
+	end 'direct'
+
+	export function awaited()
+		_ = await async endsChild("coroutine")
+	end 'awaited'
+
+	export function nested()
+		_ = await async endsInAnother("coroutine of a coroutine")
+	end 'nested'
+
+	export function dropped()
+		let ending = async endsOnceCancelled("cancelled coroutine")
+		Scheduler.yield()
+		ending.cancel()
+	end 'dropped'
+
+	export function looped()
+		parallel _ in 0 upto loopIterations 'each'
+			_ = endsChild("loop")
+		end 'each'
+	end 'looped'
+
+	export function loopedInCoroutine()
+		parallel _ in 0 upto loopIterations 'each'
+			_ = await async endsChild("coroutine of a loop")
+		end 'each'
+	end 'loopedInCoroutine'
+end 'Boss'
+
+service Maker
+	static function create() returns Self
+		_ = await async endsChild("factory")
+		return Self{}
+	end 'create'
+end 'Maker'
+
+service Ender implements Ends
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function finish(consumes self)
+		_ = await async endsChild("finish")
+	end 'finish'
+end 'Ender'
+
+// ended waits for a boss that has been sent its message.
+function ended(consumes boss Boss.owner, kind String)
+	boss.handle.shutdown()
+	boss.wait()
+	print("{kind}: boss ended\n")
+end 'ended'
+
+function main() returns ExitCode
+	let direct = spawn Boss.create()
+	try direct.direct() otherwise panic("a live service takes the send")
+	ended(direct, kind: "direct")
+	let awaited = spawn Boss.create()
+	try awaited.awaited() otherwise panic("a live service takes the send")
+	ended(awaited, kind: "coroutine")
+	let nested = spawn Boss.create()
+	try nested.nested() otherwise panic("a live service takes the send")
+	ended(nested, kind: "coroutine of a coroutine")
+	let dropped = spawn Boss.create()
+	try dropped.dropped() otherwise panic("a live service takes the send")
+	ended(dropped, kind: "cancelled coroutine")
+	let looped = spawn Boss.create()
+	try looped.looped() otherwise panic("a live service takes the send")
+	ended(looped, kind: "loop")
+	let loopedInCoroutine = spawn Boss.create()
+	try loopedInCoroutine.loopedInCoroutine() otherwise panic("a live service takes the send")
+	ended(loopedInCoroutine, kind: "coroutine of a loop")
+	let maker = spawn Maker.create()
+	maker.handle.shutdown()
+	maker.wait()
+	print("factory: boss ended\n")
+	let ender = spawn Ender.create()
+	ender.handle.shutdown()
+	ender.wait()
+	print("finish: boss ended\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

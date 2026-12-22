@@ -1,0 +1,44 @@
+// The waits generator's boss, held without the checker: the checker's verdicts on its programs are the fuzz lane's.
+
+let waitsTestSeeds = 200 as Count
+
+// waitsTestLibrary stands for waits.txt, whose text decides only the line the generator's first is.
+let waitsTestLibrary = "typealias Tag = int(0 to 1000000)\n"
+
+function waitsProgramOf(seed Count) returns WaitsProgram
+	return generateWaits(seed, library: waitsTestLibrary, calmed: project.CountList.create(0))
+end 'waitsProgramOf'
+
+test 'a seed writes the same program and the same places each time'
+	for seed in 1 to waitsTestSeeds 'seeds'
+		let a = waitsProgramOf(seed)
+		let b = waitsProgramOf(seed)
+		if a.source != b.source then panic("fuzz: seed {seed} writes two programs")
+		if a.ends.count() != b.ends.count() then panic("fuzz: seed {seed} draws two counts of places")
+	end 'seeds'
+end 'a seed writes the same program and the same places each time'
+
+// endsAlone is whether the program's boss ends a child from place and from no other.
+function endsAlone(program WaitsProgram, place WaitsEndPlace) returns bool
+	return program.ends.count() == 1 and program.ends.contains(place)
+end 'endsAlone'
+
+test 'the named seeds end a child from each place alone'
+	// A named seed's boss takes its one place, so the lane's failure of the seed is that place's.
+	if not endsAlone(waitsProgramOf(2), place: WaitsEndPlace.coroutine) then panic("fuzz: seed 2 does not end from an awaited coroutine alone")
+	if not endsAlone(waitsProgramOf(8), place: WaitsEndPlace.nested) then panic("fuzz: seed 8 does not end from a nested coroutine alone")
+	if not endsAlone(waitsProgramOf(1), place: WaitsEndPlace.dropped) then panic("fuzz: seed 1 does not end from a dropped coroutine alone")
+end 'the named seeds end a child from each place alone'
+
+test 'a program has a boss that ends from a place exactly where it drew it, and some seeds have none'
+	var none = false
+	for seed in 1 to waitsTestSeeds 'seeds'
+		let program = waitsProgramOf(seed)
+		if program.ends.isEmpty() then none = true
+		for place in WaitsEndPlace.allCases 'places'
+			let written = program.source.contains("function {place.rawValue}()")
+			if written != program.ends.contains(place) then panic("fuzz: seed {seed} writes a message of a place it did not draw, or not the one it drew")
+		end 'places'
+	end 'seeds'
+	if not none then panic("fuzz: every seed has a boss")
+end 'a program has a boss that ends from a place exactly where it drew it, and some seeds have none'

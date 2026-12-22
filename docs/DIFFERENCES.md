@@ -258,7 +258,7 @@
 - **A mailbox has no capacity.** A program writes `spawn T.create()` where maxon writes `spawn(capacity: n) T.create()`,
   sends with no `sendTimeout:`, and matches the cases of `SendError`, `serviceStopped` and `cancelled`, where maxon matches
   `mailboxFull`: a send never fails because a mailbox is full, and fails once the service has stopped, or where a
-  cancelled coroutine's send would be slowed. The runtime slows
+  task's cancelled coroutine would park at it. The runtime slows
   a sender of a service that is behind instead (see "Services" in SUBSET.md), so no program chooses a number. `MailboxCapacity` and
   `E3192` (a message parameter named `sendTimeout`) do not exist; the converter drops a spawn's capacity and a send's
   `sendTimeout:`, and writes a `mailboxFull` arm as a `cancelled` arm.

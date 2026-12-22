@@ -1,0 +1,94 @@
+// A coroutine and a parallel loop of a message send to the message's own service while it is behind, as the message itself does: no
+// send waits, since the service could start nothing until the message has ended, so each is handled after it. underLoad() there is the
+// service's load, and in main's coroutine it is false.
+//> direct: 200 ticks, behind true
+//> coroutine: 200 ticks, behind true
+//> coroutine of a coroutine: 200 ticks, behind true
+//> loop: 200 ticks, behind true
+//> main's coroutine: behind false
+
+typealias Flags = Array with bool
+
+// sendsPastATurn is more messages than a service holds before it slows its senders.
+let sendsPastATurn = 200 as Count
+
+service Ticker
+	var ticks as Count
+
+	static function create() returns Self
+		return Self{ticks: 0}
+	end 'create'
+
+	export function tick(mutates self)
+		self.ticks = try self.ticks + 1 otherwise panic("more ticks than a count")
+	end 'tick'
+
+	export function direct()
+		reports(self.handle, kind: "direct", behind: sendsAll(self.handle))
+	end 'direct'
+
+	export function awaited()
+		let behind = await async sendsAll(self.handle)
+		reports(self.handle, kind: "coroutine", behind: behind)
+	end 'awaited'
+
+	export function nested()
+		let behind = await async sendsInAnother(self.handle)
+		reports(self.handle, kind: "coroutine of a coroutine", behind: behind)
+	end 'nested'
+
+	export function looped()
+		let own = self.handle
+		var behind = Flags.filled(sendsPastATurn, value: false)
+		parallel (_, b) in behind.enumerated() 'each'
+			try own.tick() otherwise panic("a live service takes the send")
+			b = underLoad()
+		end 'each'
+		reports(own, kind: "loop", behind: behind.contains(true))
+	end 'looped'
+
+	// report is queued behind the ticks, and is the service's last message.
+	export function report(kind String, behind bool)
+		print("{kind}: {self.ticks} ticks, behind {behind}\n")
+		self.stop()
+	end 'report'
+end 'Ticker'
+
+function reports(own Ticker.handle, kind String, behind bool)
+	try own.report(kind.clone(), behind: behind) otherwise panic("a live service takes the send")
+end 'reports'
+
+// sendsAll sends more ticks than a turn and gives whether the service whose message runs it is behind then.
+function sendsAll(own Ticker.handle) returns bool
+	for _ in 0 upto sendsPastATurn 'ticks'
+		try own.tick() otherwise panic("a live service takes the send")
+	end 'ticks'
+	return underLoad()
+end 'sendsAll'
+
+function sendsInAnother(own Ticker.handle) returns bool
+	return await async sendsAll(own)
+end 'sendsInAnother'
+
+function asksLoad() returns bool
+	return underLoad()
+end 'asksLoad'
+
+function main() returns ExitCode
+	let direct = spawn Ticker.create()
+	try direct.direct() otherwise panic("a live service takes the send")
+	direct.wait()
+	let awaited = spawn Ticker.create()
+	try awaited.awaited() otherwise panic("a live service takes the send")
+	awaited.wait()
+	let nested = spawn Ticker.create()
+	try nested.nested() otherwise panic("a live service takes the send")
+	nested.wait()
+	let looped = spawn Ticker.create()
+	try looped.looped() otherwise panic("a live service takes the send")
+	looped.wait()
+	print("main's coroutine: behind {await async asksLoad()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

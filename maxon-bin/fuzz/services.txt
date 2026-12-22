@@ -14,6 +14,10 @@
 // service and awaits them all: each is answered once, with a value, busy or serviceStopped, a deferred one parked in a service
 // that stopped by the drop of its state. main then ends the owners of the services: it shuts each down, and waits for each
 // to end, and last posts through their stale handles, a watch's message and a timer's, which are dropped unhandled.
+//
+// A message takes a step for its service from one of four places (Place). A node passes a walk on from the place that its
+// hops and its service pick. A boss ends a child of its own, and stops itself, from a place but the message itself, which the
+// input picks, and main holds that the boss stopped and that it ended after the child had.
 export typealias Amount = int(0 to 1000000)
 
 typealias Parked = Array with Reply with Amount
@@ -41,6 +45,27 @@ let sampled = 5 as Amount
 let fairs = 6 as Amount
 
 let byHops = 7 as Amount
+
+// Place is where a message takes a step from: the message itself, a coroutine it awaits, a coroutine of such a coroutine, or
+// a coroutine it starts and drops. A dropped one sleeps until the drop's cancel ends its sleep, so it takes its step while
+// the message ends, and never where it had not started.
+enum Place
+	message
+	coroutine
+	nested
+	dropped
+end 'Place'
+
+let places = 4 as Amount
+
+// coroutinePlaces is how many of the places are coroutines, the ones after the message itself.
+let coroutinePlaces = 3 as Amount
+
+// The exit codes of a run whose boss still answers after it stopped itself, and of one whose boss ended before the child it
+// shut down.
+let quitIgnored = 4 as ExitCode
+
+let childOutlived = 5 as ExitCode
 
 // EveryOther is a shedding policy with state: while its service is behind it sheds every other message it sees, counting
 // them in its field.
@@ -97,6 +122,7 @@ function hopsOf(message Node.Message) returns Amount
 		halt gives 0
 		park gives 0
 		settle gives 0
+		sent gives 0
 	end 'm'
 end 'hopsOf'
 
@@ -121,6 +147,7 @@ type ServiceOf implements ClientKey with Node.Message
 			halt gives 0
 			park gives 0
 			settle gives 0
+			sent gives 0
 		end 'm'
 	end 'clientOf'
 end 'ServiceOf'
@@ -144,9 +171,11 @@ service Node implements StopsNow, Walker
 	var sampler as EveryOther
 	var fair as PerClientFair with (Node.Message, ServiceOf)
 	var parked as Parked
+	// from has whether a walk was passed on from each place, by the place.
+	var from as Places
 
 	static function create() returns Self
-		return Self{handled: 0, sampler: EveryOther.create(), fair: PerClientFair.create(ServiceOf.make()), parked: Parked.create(0)}
+		return Self{handled: 0, sampler: EveryOther.create(), fair: PerClientFair.create(ServiceOf.make()), parked: Parked.create(0), from: Places.filled(places as ElementIndex, value: false)}
 	end 'create'
 
 	export function walk(mutates self, left Amount, at Amount, edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
@@ -201,6 +230,17 @@ service Node implements StopsNow, Walker
 		self.stopNow()
 	end 'halt'
 
+	// sent gives the places a walk was passed on from, a bit for each.
+	export function sent() returns Amount
+		var bits = 0 as Amount
+		var bit = 1 as Amount
+		for used in self.from 'places'
+			if used then bits = try bits + bit otherwise 0
+			bit = try bit * 2 otherwise 0
+		end 'places'
+		return bits
+	end 'sent'
+
 	export function park(mutates self) returns Amount throws ReplyStopped
 		let pending = reply.later()
 		self.parked.push(pending)
@@ -219,13 +259,180 @@ service Node implements StopsNow, Walker
 		if left == 0 'spent'
 			return
 		end 'spent'
+		let place = (left + at) mod places
 		for to in 0 upto nodes 'edges'
 			if (try edges.get(at * nodes + to) otherwise panic("services: an edge past the matrix")) == one 'linked'
-				send(pick(to, n0: n0, n1: n1, n2: n2, n3: n3), policy: policy, left: left - 1, at: to, edges: edges.clone(), n0: n0, n1: n1, n2: n2, n3: n3)
+				try self.from.set(place, value: true) otherwise panic("services: a place past the places")
+				match placeOf(place) 'from'
+					message then send(pick(to, n0: n0, n1: n1, n2: n2, n3: n3), policy: policy, left: left - 1, at: to, edges: edges.clone(), n0: n0, n1: n1, n2: n2, n3: n3)
+					coroutine then _ = await async sends(pick(to, n0: n0, n1: n1, n2: n2, n3: n3), policy: policy, left: left - 1, at: to, edges: edges.clone(), n0: n0, n1: n1, n2: n2, n3: n3)
+					nested then _ = await async sendsInAnother(pick(to, n0: n0, n1: n1, n2: n2, n3: n3), policy: policy, left: left - 1, at: to, edges: edges.clone(), n0: n0, n1: n1, n2: n2, n3: n3)
+					dropped then dropsSend(pick(to, n0: n0, n1: n1, n2: n2, n3: n3), policy: policy, left: left - 1, at: to, edges: edges.clone(), n0: n0, n1: n1, n2: n2, n3: n3)
+				end 'from'
 			end 'linked'
 		end 'edges'
 	end 'pass'
 end 'Node'
+
+typealias Places = Array with bool
+
+// sends sends a walk from a coroutine.
+function sends(to Node.handle, policy Amount, left Amount, at Amount, consumes edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle) returns bool
+	send(to, policy: policy, left: left, at: at, edges: edges, n0: n0, n1: n1, n2: n2, n3: n3)
+	return true
+end 'sends'
+
+function sendsInAnother(to Node.handle, policy Amount, left Amount, at Amount, consumes edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle) returns bool
+	return await async sends(to, policy: policy, left: left, at: at, edges: edges, n0: n0, n1: n1, n2: n2, n3: n3)
+end 'sendsInAnother'
+
+// dropsSend starts a coroutine that sends a walk and drops it. The coroutine owns its handles, as a promise that is dropped
+// holds nothing of its starter's.
+function dropsSend(consumes to Node.handle, policy Amount, left Amount, at Amount, consumes edges ByteArray, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.handle)
+	let held = [async sendsOnceCancelled(to, policy: policy, left: left, at: at, edges: edges, n0: n0.clone(), n1: n1.clone(), n2: n2.clone(), n3: n3.clone())]
+	Scheduler.yield()
+	_ = held.count()
+end 'dropsSend'
+
+function sendsOnceCancelled(consumes to Node.handle, policy Amount, left Amount, at Amount, consumes edges ByteArray, consumes n0 Node.handle, consumes n1 Node.handle, consumes n2 Node.handle, consumes n3 Node.handle) returns bool
+	sleep(ForeverMs)
+	settlesCancelled(to)
+	send(to, policy: policy, left: left, at: at, edges: edges, n0: n0, n1: n1, n2: n2, n3: n3)
+	return true
+end 'sendsOnceCancelled'
+
+// settlesCancelled settles a node from a cancelled coroutine of a message, whose send is never refused as cancelled, however
+// far the node is behind.
+function settlesCancelled(to Node.handle)
+	try to.settle() otherwise (e) 'refused'
+		match e 'why'
+			cancelled then panic("services: a send of a message's cancelled coroutine was refused as cancelled")
+			serviceStopped then return
+		end 'why'
+	end 'refused'
+end 'settlesCancelled'
+
+// Ledger counts the children a boss shut down, and of those the ones that have not ended yet.
+service Ledger
+	var born as Amount
+	var unburied as Amount
+
+	static function create() returns Self
+		return Self{born: 0, unburied: 0}
+	end 'create'
+
+	export function bear(mutates self)
+		self.born = try self.born + 1 otherwise 0
+		self.unburied = try self.unburied + 1 otherwise 0
+	end 'bear'
+
+	export function bury(mutates self)
+		self.unburied = try self.unburied - 1 otherwise panic("services: more children ended than were shut down")
+	end 'bury'
+
+	export function children() returns Amount
+		return self.born
+	end 'children'
+
+	export function left() returns Amount
+		return self.unburied
+	end 'left'
+end 'Ledger'
+
+// Child ends after a sleep, so that its end is still to come when a boss that does not wait for it has ended.
+service Child implements Ends
+	var ledger as Ledger.handle
+
+	static function create(ledger Ledger.handle) returns Self
+		return Self{ledger: ledger.clone()}
+	end 'create'
+
+	function finish(consumes self)
+		sleep(1)
+		try self.ledger.bury() otherwise ignore
+	end 'finish'
+end 'Child'
+
+function endsChild(ledger Ledger.handle) returns bool
+	let child = spawn Child.create(ledger.clone())
+	try ledger.bear() otherwise panic("services: the ledger is shut down after the boss has ended")
+	child.shutdown()
+	return true
+end 'endsChild'
+
+function endsInAnother(ledger Ledger.handle) returns bool
+	return await async endsChild(ledger)
+end 'endsInAnother'
+
+function endsOnceCancelled(ledger Ledger.handle) returns bool
+	sleep(ForeverMs)
+	return endsChild(ledger)
+end 'endsOnceCancelled'
+
+// dropsEnding starts a coroutine that ends a child and drops it.
+function dropsEnding(ledger Ledger.handle)
+	let held = [async endsOnceCancelled(ledger.clone())]
+	Scheduler.yield()
+	_ = held.count()
+end 'dropsEnding'
+
+// quits stops the boss whose message runs the coroutine at once.
+function quits(boss Boss) returns bool
+	boss.stopAtOnce()
+	return true
+end 'quits'
+
+function quitsInAnother(boss Boss) returns bool
+	return await async quits(boss)
+end 'quitsInAnother'
+
+function quitsOnceCancelled(boss Boss) returns bool
+	sleep(ForeverMs)
+	return quits(boss)
+end 'quitsOnceCancelled'
+
+// cancelsQuit starts a coroutine that stops the boss and cancels it. A coroutine that was given the boss is never dropped
+// (E3212).
+function cancelsQuit(boss Boss)
+	let quitting = async quitsOnceCancelled(boss)
+	Scheduler.yield()
+	quitting.cancel()
+end 'cancelsQuit'
+
+// Boss ends a child of its own and stops itself, each from the place a message names.
+service Boss implements StopsNow
+	var ledger as Ledger.handle
+
+	static function create(ledger Ledger.handle) returns Self
+		return Self{ledger: ledger.clone()}
+	end 'create'
+
+	export function ends(place Place)
+		match place 'from'
+			message then panic("services: a boss ends a child from a coroutine")
+			coroutine then _ = await async endsChild(self.ledger.clone())
+			nested then _ = await async endsInAnother(self.ledger.clone())
+			dropped then dropsEnding(self.ledger.clone())
+		end 'from'
+	end 'ends'
+
+	export function quit(place Place)
+		match place 'from'
+			message then panic("services: a boss stops itself from a coroutine")
+			coroutine then _ = await async quits(self)
+			nested then _ = await async quitsInAnother(self)
+			dropped then cancelsQuit(self)
+		end 'from'
+	end 'quit'
+
+	export function stopAtOnce()
+		self.stopNow()
+	end 'stopAtOnce'
+
+	export function alive() returns bool
+		return true
+	end 'alive'
+end 'Boss'
 
 // send sends a walk to a service as the kind of the policy, keeps to byHops: a walk with an odd number of hops left through
 // the service's handle as a Walker.handle, and any other through the handle itself.
@@ -269,6 +476,34 @@ function pick(i Amount, n0 Node.handle, n1 Node.handle, n2 Node.handle, n3 Node.
 	end 'which'
 end 'pick'
 
+function placeOf(n Amount) returns Place
+	return try Place.fromRawValue(n) otherwise panic("services: a place past the places")
+end 'placeOf'
+
+// coroutinePlace is the place but the message itself that n draws.
+function coroutinePlace(n Amount) returns Place
+	return placeOf(1 + n mod coroutinePlaces)
+end 'coroutinePlace'
+
+// answers is whether a boss still handles a message sent to it.
+function answers(boss Boss.handle) returns bool
+	let asked = try boss.alive() otherwise return false
+	_ = try await asked otherwise return false
+	return true
+end 'answers'
+
+// bitsOfBoth is the bits set in either of two sets of places.
+function bitsOfBoth(some Amount, more Amount) returns Amount
+	var both = 0 as Amount
+	var bit = 1 as Amount
+	for _ in 0 upto places 'places'
+		let inEither = (try some / bit otherwise 0) mod 2 == 1 or (try more / bit otherwise 0) mod 2 == 1
+		if inEither then both = try both + bit otherwise 0
+		bit = try bit * 2 otherwise 0
+	end 'places'
+	return both
+end 'bitsOfBoth'
+
 function main() returns ExitCode
 	var input = Console.stdin()
 	let read = try input.readToEnd() otherwise return 2
@@ -276,7 +511,7 @@ function main() returns ExitCode
 		return 3
 	end 'malformed'
 	let edges = try read.slice(0, endIndex: nodes * nodes) otherwise return 3
-	let stop = ((try read.get(nodes * nodes) otherwise return 3) as Amount) - 48
+	let stop = try (((try read.get(nodes * nodes) otherwise return 3) as Amount) - 48) as Amount otherwise return 3
 	let policy = try (((try read.get(nodes * nodes + 1) otherwise return 3) as Amount) - 48) as Amount otherwise return 3
 	let n0 = spawn Node.create()
 	let n1 = spawn Node.create()
@@ -285,6 +520,13 @@ function main() returns ExitCode
 	var counts = [try n0.count() otherwise panic("the first node is sent to before anything stops it")]
 	var tallies = [try n0.tally() otherwise panic("the first node is sent to before anything stops it")]
 	var parks = [try n0.park() otherwise panic("the first node is sent to before anything stops it")]
+	let ledger = spawn Ledger.create()
+	let boss = spawn Boss.create(ledger.handle)
+	let drawn = (stop + policy) as Amount
+	let endedFrom = coroutinePlace(drawn)
+	let quitFrom = coroutinePlace(policy)
+	try boss.ends(endedFrom) otherwise panic("services: the boss is shut down only later")
+	try boss.quit(quitFrom) otherwise panic("services: the boss is shut down only later")
 	for i in 0 upto starts 'starts'
 		send(n0.handle, policy: policy, left: hops, at: 0, edges: edges.toArray(), n0: n0, n1: n1, n2: n2, n3: n3)
 		if i == 0 and stop > nodes 'stopNow'
@@ -316,6 +558,24 @@ function main() returns ExitCode
 	for p in parks.drain() 'parks'
 		_ = try await p otherwise continue 'parks'
 	end 'parks'
+	// The run goes on to end its services whatever it finds, so it returns what it found at the end.
+	var found = 0 as ExitCode
+	if answers(boss.handle) then found = quitIgnored
+	boss.handle.shutdown()
+	boss.wait()
+	let left = try ledger.left() otherwise panic("services: the ledger is shut down below")
+	if await left != 0 then found = childOutlived
+	var sentFrom = 0 as Amount
+	for i in 0 upto nodes 'places'
+		let asked = try pick(i, n0: n0, n1: n1, n2: n2, n3: n3).sent() otherwise continue 'places'
+		let bits = try await asked otherwise continue 'places'
+		sentFrom = bitsOfBoth(sentFrom, more: bits)
+	end 'places'
+	let children = try ledger.children() otherwise panic("services: the ledger is shut down below")
+	print("children ended from place {endedFrom.rawValue}: {await children}\n")
+	print("walks passed on from places {sentFrom}\n")
+	ledger.handle.shutdown()
+	ledger.wait()
 	let h0 = n0.handle
 	let h1 = n1.handle
 	let h2 = n2.handle
@@ -331,5 +591,5 @@ function main() returns ExitCode
 	h1.notifyStopped(h0.post(Node.Message.settle))
 	let late = Timer.notifyAfter(1, message: h2.post(Node.Message.settle))
 	late.cancel()
-	return 0
+	return found
 end 'main'

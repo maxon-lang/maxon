@@ -759,26 +759,32 @@ end 'entryYield'
 // empty mailbox, and gives its handle.
 function entryServiceNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = try newShared(vm, f: f, x: x, kind: kindService, what: "the new service")
-	vm.h.sharedAt(vm.h.oDataAt(svc)).typeName = serviceTypeName(vm, f: f, x: x, i: serviceNameArgument)
+	vm.h.sharedAt(vm.h.oDataAt(svc)).typeDatum = typeDatumArg(vm, f: f, x: x, i: serviceTypeArgument)
 	let handle = tableService(vm, svc: svc)
 	giveNum(vm, x: x, n: handle)
 end 'entryServiceNew'
 
-// serviceNameArgument is where the entry of a new service is given the datum of its type's name: after the state.
-let serviceNameArgument = 1 as Count
+// serviceTypeArgument is where the entry of a new service is given the datum of its type: after the state.
+let serviceTypeArgument = 1 as Count
 
-// pendingNameArgument is where the entry of a new service of kinds with a policy is given it: after the state and the count of
+// pendingTypeArgument is where the entry of a new service of kinds with a policy is given it: after the state and the count of
 // pending words.
-let pendingNameArgument = 2 as Count
+let pendingTypeArgument = 2 as Count
 
-// serviceTypeName is the name of the type of the service an entry makes: the one String of the datum its argument i holds.
-function serviceTypeName(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns String
+// typeDatumArg is the datum of a service's type that an entry's argument i holds.
+function typeDatumArg(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns Count
 	let datum = argRef(vm, f: f, x: x, i: i)
-	if datum == 0 then panic("interp: a new service is given no datum of its type's name")
-	let name = vm.h.refOf(vm.h.field(datum, i: 0))
-	if name == 0 or vm.h.oKindAt(name) != kindString then panic("interp: the datum of a service's type name holds no string")
-	return vm.h.textAt(vm.h.oDataAt(name)).clone()
-end 'serviceTypeName'
+	if datum == 0 then panic("interp: an entry of a service is given no datum of its type")
+	return datum
+end 'typeDatumArg'
+
+// typeDatumText is the String that the datum of a service's type holds at an offset in memory: its name at 0, and its link name at
+// serviceTypeLinkOffset.
+function typeDatumText(vm Vm, datum Count, offset Count) returns String
+	let text = vm.h.refOf(vm.h.field(datum, i: offset / ir.wordBytes))
+	if text == 0 or vm.h.oKindAt(text) != kindString then panic("interp: the datum of a service's type holds no string")
+	return vm.h.textAt(vm.h.oDataAt(text)).clone()
+end 'typeDatumText'
 
 // Handles, as the runtime's (runtime/servicetable.maxon): a handle is a number that holds nothing, the index of its service
 // in the interpreter's table (Vm.services) and the generation it was made with above, a handleGenerationUnit each. An entry
@@ -940,7 +946,7 @@ function entryServiceNewPending(mutates vm Vm, f ir.IrFunction, x ir.Instr) thro
 	for i in 0 upto words 'words'
 		vm.h.sharedAt(at).pending.push(0)
 	end 'words'
-	vm.h.sharedAt(at).typeName = serviceTypeName(vm, f: f, x: x, i: pendingNameArgument)
+	vm.h.sharedAt(at).typeDatum = typeDatumArg(vm, f: f, x: x, i: pendingTypeArgument)
 	let handle = tableService(vm, svc: svc)
 	giveNum(vm, x: x, n: handle)
 end 'entryServiceNewPending'
@@ -1015,7 +1021,7 @@ function entryServicePendingHeld(mutates vm Vm, f ir.IrFunction, x ir.Instr) thr
 	giveFlag(vm, x: x, b: vm.h.sharedAt(vm.h.oDataAt(svc)).pendingAt(slot) != 0)
 end 'entryServicePendingHeld'
 
-// entryServiceUnderLoad gives whether the service whose message the thread runs is behind, and false off a message.
+// entryServiceUnderLoad gives whether the service that the thread works for is behind, and false for a task.
 function entryServiceUnderLoad(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let svc = messageOf(vm, t: vm.cur)
 	if svc == 0 'task'
@@ -1052,14 +1058,15 @@ end 'startMessage'
 
 // Backpressure, as the runtime's (runtime/service.maxon), with vm.turnLimit for its turn: a service is behind when a send
 // finds a turn's worth of its messages queued, counting its own; once a turn of its messages has run with more queued, until
-// its queue empties; and while it is muted. Another service whose message sends to it is listed on it, with a mark, and
-// muted at the end of a handler unless it drains on (drainsOn): its behaviour keeps its services until it is let go, and a
-// service that is muted lets go the senders listed on it. A task, a thread that runs no message, parks at the send, with a
-// mark. A sender's mark is how many of the receiver's messages will have started once those counted ahead of it have: the
-// places of the gate, less those of the tasks parked on it, which are queued only once they are let go (listSender); a
-// listed service's send to the same receiver moves its mark to that send's (markAgain). A start that passes the oldest
-// marks lets those senders go, in order, unless the receiver is listed on another itself (startTaken), and a service whose
-// queue empties lets them all go. A mark counts the posted messages queued too, as the runtime's does (countedAhead).
+// its queue empties; and while it is muted. Another service whose message sends to it, itself or by a coroutine or a loop's
+// worker, is listed on it, with a mark, and muted at the end of a handler unless it drains on (drainsOn): its behaviour keeps
+// its services until it is let go, and a service that is muted lets go the senders listed on it. A task, a thread that works
+// for no service, parks at the send, with a mark. A sender's mark is how many of the receiver's messages will have started
+// once those counted ahead of it have: the places of the gate, less those of the tasks parked on it, which are queued only
+// once they are let go (listSender); a listed service's send to the same receiver moves its mark to that send's (markAgain).
+// A start that passes the oldest marks lets those senders go, in order, unless the receiver is listed on another itself
+// (startTaken), and a service whose queue empties lets them all go. A mark counts the posted messages queued too, as the
+// runtime's does (countedAhead).
 let muteNone = 0 as Count
 
 let muteKept = 1 as Count
@@ -1075,7 +1082,7 @@ end 'turnLimitOf'
 // An entry of a service's senders is a service, senderTag times its object, or a thread, senderTag times its id plus 1.
 let senderTag = 2 as Count
 
-// senderSlowed lists the service whose message the thread runs on a receiver that is behind, once, however many it sends
+// senderSlowed lists the service that the thread works for on a receiver that is behind, once, however many it sends
 // to, and never on itself; a task parks on the receiver, as the runtime's parkSender. A task whose coroutine was cancelled is
 // refused before it takes a place (entryServiceReserve), as the runtime's serviceReserve.
 function senderSlowed(mutates vm Vm, receiver Count)
@@ -1166,10 +1173,12 @@ function takeSenders(mutates d SharedData) returns project.CountList
 	return exchange(d.senders, value: project.CountList.create(0))
 end 'takeSenders'
 
-// messageOf is the service whose message thread t runs, or 0 for a task.
+// messageOf is the service that thread t works for, as the runtime's: the one whose message, factory or finish its family's root
+// runs, or 0 for a task.
 function messageOf(vm Vm, t Count) returns Count
-	let b = vm.threadAt(t).behaviour
-	let svc = vm.threadAt(t).svc
+	let root = familyRoot(vm, t: t)
+	let b = vm.threadAt(root).behaviour
+	let svc = vm.threadAt(root).svc
 	if b == 0 or svc == 0 or not isMessageOf(vm, b: b, svc: svc) then return 0
 	return svc
 end 'messageOf'
@@ -1359,13 +1368,14 @@ function completed(mutates vm Vm, svc Count)
 	end 'up'
 end 'completed'
 
-// entryServiceAdopt makes the service whose message the thread runs, if any, the parent of the service of the handle, which
-// it counts until that one completes. A service that has completed already is not counted.
+// entryServiceAdopt makes the service that the thread works for (messageOf), if any, the parent of the service of the handle,
+// which it counts until that one completes. A service that has completed already is not counted.
 function entryServiceAdopt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let parent = messageOf(vm, t: vm.cur)
 	if parent == 0 then return
 	let svc = try handleService(vm, f: f, x: x, i: 0, what: "an adoption")
 	if isEndedRecord(vm, svc: svc) then return
+	if svc == parent then panic("interp: a service adopted by itself: its own code holds no owner of it")
 	let child = vm.h.oDataAt(svc)
 	if vm.h.sharedAt(child).parent != 0 'twice'
 		panic("interp: a service adopted by a second parent: an owner is ended once")
@@ -1415,18 +1425,32 @@ function stopServiceNow(mutates vm Vm, svc Count) returns bool throws Halt
 	return try closeService(vm, svc: svc)
 end 'stopServiceNow'
 
+// ownService is the service whose message the thread runs, or 0, for the entry of act, whose first argument is the datum of the type
+// of the state it is on: a service of another type is the program's panic, as the runtime's ownService makes it.
+function ownService(mutates vm Vm, f ir.IrFunction, x ir.Instr, act String) returns Count throws Halt
+	let svc = messageOf(vm, t: vm.cur)
+	if svc == 0 then return 0
+	let stateType = typeDatumArg(vm, f: f, x: x, i: 0)
+	let running = vm.h.sharedAt(vm.h.oDataAt(svc)).typeDatum
+	if running == stateType then return svc
+	let sameName = typeDatumText(vm, datum: stateType, offset: 0) == typeDatumText(vm, datum: running, offset: 0)
+	let at = ir.serviceTypeLinkOffset if sameName else 0 as Count
+	throw trap(vm, message: "{act}{ir.foreignStateStart}{typeDatumText(vm, datum: stateType, offset: at)}{ir.foreignStateMiddle}{typeDatumText(vm, datum: running, offset: at)}{ir.foreignStateEnd}")
+end 'ownService'
+
 // entryServiceStopSelf and entryServiceStopNowSelf stop the service whose message the thread runs, and nothing off a message,
 // and say whether they closed its mailbox.
 function entryServiceStopSelf(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try stopRunningService(vm, x: x, atOnce: false)
+	let svc = try ownService(vm, f: f, x: x, act: ir.selfStopAct)
+	try stopRunningService(vm, x: x, svc: svc, atOnce: false)
 end 'entryServiceStopSelf'
 
 function entryServiceStopNowSelf(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try stopRunningService(vm, x: x, atOnce: true)
+	let svc = try ownService(vm, f: f, x: x, act: ir.selfStopNowAct)
+	try stopRunningService(vm, x: x, svc: svc, atOnce: true)
 end 'entryServiceStopNowSelf'
 
-function stopRunningService(mutates vm Vm, x ir.Instr, atOnce bool) throws Halt
-	let svc = messageOf(vm, t: vm.cur)
+function stopRunningService(mutates vm Vm, x ir.Instr, svc Count, atOnce bool) throws Halt
 	var closed = false
 	if svc != 0 and atOnce 'now'
 		closed = try stopServiceNow(vm, svc: svc)
@@ -1437,9 +1461,9 @@ function stopRunningService(mutates vm Vm, x ir.Instr, atOnce bool) throws Halt
 end 'stopRunningService'
 
 // entryServiceSelfHandle is `self.handle`: the handle of the service whose message the thread runs.
-function entryServiceSelfHandle(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	let svc = messageOf(vm, t: vm.cur)
-	if svc == 0 then panic("interp: self.handle off a message of its service")
+function entryServiceSelfHandle(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let svc = try ownService(vm, f: f, x: x, act: ir.selfHandleAct)
+	if svc == 0 then throw trap(vm, message: ir.selfHandleOffMessage)
 	giveNum(vm, x: x, n: handleOf(vm, svc: svc))
 end 'entryServiceSelfHandle'
 
@@ -1545,11 +1569,10 @@ function entryServiceStateEnds(mutates vm Vm, f ir.IrFunction, x ir.Instr) throw
 	giveFlag(vm, x: x, b: vm.h.sharedAt(at).gate == serviceClosed and vm.h.refOf(c) != 0)
 end 'entryServiceStateEnds'
 
-// entryServiceCurrent is the service whose message the thread runs.
+// entryServiceCurrent is the service whose message the thread runs, or 0, no handle, off a message.
 function entryServiceCurrent(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = messageOf(vm, t: vm.cur)
-	if svc == 0 then panic("interp: rt.service.current off a message")
-	giveNum(vm, x: x, n: handleOf(vm, svc: svc))
+	giveNum(vm, x: x, n: handleOf(vm, svc: svc) if svc != 0 else 0 as ir.Word)
 end 'entryServiceCurrent'
 
 // replyStoppedError is the error word a deferred reply dropped unanswered fails its sender's await with: the case

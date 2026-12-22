@@ -1,0 +1,64 @@
+// A service listed on a receiver sends to it again, and the receiver lets it go between that send's look at the list it is on and the
+// send's hold of the list's lock: the send finds it on no list and lists it anew, where a send that went by the look would move the mark
+// of an entry that has left. Main holds the lock until the send, which has looked by then, sleeps on it, lets the sender go as the lock's
+// holder does, and unlocks. The receiver is held until the sender has looked at where it is listed.
+// Main and the sender keep a processor each, so one cannot hold the case.
+// with: runtime/calls
+// with: runtime/looks
+// with: runtime/heldreceivers
+//> the sender was let go and listed anew
+
+service Sender
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function sends(receiver Receiver.handle, record Count, listed Count, goes Count, looked Count)
+		try receiver.fills() otherwise panic("a live service takes the send")
+		if onRing(record, sender: runningService()) != 1 then panic("the first send did not list the sender")
+		inCallUntilSet(listed, goes: goes)
+		try receiver.fills() otherwise panic("a live service takes the send")
+		let own = runningService()
+		if onRing(record, sender: own) != 1 then panic("the second send did not list the sender anew")
+		if __Raw.loadAcquire(own, offset: serviceOnOffset) != record or __Raw.loadAcquire(own, offset: serviceWaitOffset) != waitListed then panic("the sender is on a list it does not name")
+		letGo(looked)
+	end 'sends'
+end 'Sender'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) >= 2 'held'
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+		let receiverGoes = newWord()
+		let listed = newWord()
+		let senderGoes = newWord()
+		let looked = newWord()
+		let held = Held.start(receiverGoes)
+		let sender = spawn Sender.create()
+		try sender.sends(held.owner.handle, record: held.record, listed: listed, goes: senderGoes, looked: looked) otherwise panic("a live service takes the send")
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: listed)
+		lock(held.record, offset: serviceMutedLockOffset)
+		letGo(senderGoes)
+		let slept = asleepOnRing(held.record)
+		let newest = __Raw.loadWord(held.record, offset: serviceMutedOffset)
+		ringTaken(held.record, newest: newest)
+		__Raw.storeRelease(held.record, offset: serviceMutedOffset, value: noSender)
+		// Under the lock, so that the send finds the sender unmuted, as when it gets the lock long after a holder that unmutes past it.
+		unmuteRing(newest, closed: false)
+		unlock(held.record, offset: serviceMutedLockOffset)
+		if not slept then panic("the second send did not sleep on the list's lock")
+		watchUntil(__Raw.codeAddress("wordIsSet"), argument: looked)
+		sender.handle.shutdown()
+		letGo(receiverGoes)
+		sender.wait()
+		held.ends()
+		free(receiverGoes)
+		free(listed)
+		free(senderGoes)
+		free(looked)
+	end 'held'
+	print("the sender was let go and listed anew\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

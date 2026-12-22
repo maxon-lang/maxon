@@ -5745,10 +5745,11 @@ gives those bounds (`extension Promise implements Stops where T implements Dropp
 - A coroutine that has **not started** never runs, and what it was given to own is dropped.
 - A coroutine that has **already started** is not torn down where it stands. It is marked, and its waits end early: a
   `sleep` it is in or makes ends at once after a yield, and so does a wait on the event queue, such as a socket or pipe
-  read or write, an accept, or a wait for a child's exit, which then fails as a cancelled operation. A send that
-  backpressure slowed (see Backpressure) stops waiting for room and fails with `SendError.cancelled`, its arguments
-  given back where its kind gives them back; a later send of the coroutine that would be slowed fails so too, so a
-  cancelled coroutine never waits for room. A send that nothing slows is still queued, so the coroutine may end a
+  read or write, an accept, or a wait for a child's exit, which then fails as a cancelled operation. A task's send that
+  is parked for backpressure (see Backpressure) stops waiting for room and fails with `SendError.cancelled`, its
+  arguments given back where its kind gives them back; a later send of the coroutine that would park fails so too, so a
+  cancelled coroutine never waits for room. A coroutine of a message, a factory or a `finish` never parks at a send, so
+  a cancel fails none of its sends. A send that nothing slows is still queued, so the coroutine may end a
   linear value it holds by sending it. A run of a child process that collects its output (`MxSubprocess.run`,
   `Subprocess.run`, `runChildFedAfterLine`), and a `StreamingSubprocess.wait`, ends its wait and fails with `ioFailed`: the cancel ends the wait, not the child, which runs on
   with what it started, its output read by nobody, until it exits by itself or the program ends. The wait ends at once,
@@ -5767,10 +5768,9 @@ gives those bounds (`extension Promise implements Stops where T implements Dropp
   awaited outside the coroutine that may be cancelled. A service's message runs on whatever cancels its reply's awaiter.
 - The cancel reaches the iterations of a parallel loop the coroutine runs, on every processor, as it reaches the coroutine's own
   code: a `sleep` or a wait on the event queue in one ends early, an `await` or an `awaitAny` in one cancels what it waits on, a
-  send that backpressure would slow fails with `SendError.cancelled`, and `Scheduler.quiesce()` returns at once with the count as
-  it stands. The cancel skips no iteration, and the loop returns, or throws what an iteration throws, as any loop does. A loop
-  whose iterations must wait whatever
-  happens runs outside the coroutine that may be cancelled, where nothing cancels it: a coroutine that the cancelled one awaits, or
+  send that would park for backpressure (in a task's loop) fails with `SendError.cancelled`, and `Scheduler.quiesce()` returns
+  at once with the count as it stands. The cancel skips no iteration, and the loop returns, or throws what an iteration
+  throws, as any loop does. A loop whose iterations must wait whatever happens runs outside the coroutine that may be cancelled, where nothing cancels it: a coroutine that the cancelled one awaits, or
   that an iteration awaits, is cancelled with it.
 - The cancel then drops what the coroutine returned, a value or an error.
 
@@ -5835,7 +5835,7 @@ Output: `35`. The checker proves the body safe from the borrow rules, with no ru
   iteration protocol) is **E3960**.
 - It may await, sleep, send to a service and nest another parallel loop. A cancel of the coroutine that runs the loop
   reaches every iteration, on whichever processor it runs, and the iterations of a loop nested in one: every wait in it that a
-  cancel ends (a `sleep`, a wait on the event queue, an `await` or `awaitAny`, a send that backpressure would slow,
+  cancel ends (a `sleep`, a wait on the event queue, an `await` or `awaitAny`, a send that would park for backpressure,
   `Scheduler.quiesce()`) ends as the coroutine's own does (see [Cancellation and Dropped
   Promises](#cancellation-and-dropped-promises)). The cancel skips no iteration, and the loop returns, or throws what an
   iteration throws, as any loop does.
@@ -5906,6 +5906,17 @@ Output: `total=7`.
 - **Inside a message**, `self.handle` is a handle to the service itself, `self.stop()` stops it after the queued
   messages, and `reply.later()` defers the reply ([Deferred Replies](#deferred-replies--reply)). A `type` has none of
   these (**E3222**).
+- **What a message, a factory or a `finish` runs in a coroutine or a parallel loop works for its service**, however
+  deeply the two are nested, as a direct call does: `self.handle` and `self.stop()` there are the service's,
+  `underLoad()` gives its load, a send does not park for backpressure, and the service's own end waits for a service
+  that an owner's `shutdown()` or `stopNow()` or a one-shot ends there.
+- **They act on a service of their own type.** Code may hold a state that no spawn made, such as one that a static
+  function of the type returned. Where a message of a service of another type, another instance of one generic service
+  among them, calls a method on it, `self.handle`, `self.stop()` and `self.stopNow()` there panic, naming both types,
+  before they act: the running service is not theirs. Two instances whose type arguments differ only in the module of an
+  integer typealias of one name and range count as one type here, as their values cast freely to each other. In `main`
+  or another task, which runs no service, `self.handle` panics and the two stops do nothing. Spawn the type, and send
+  the service a message.
 
 #### Owners and Handles
 
@@ -5939,14 +5950,15 @@ a green thread is cut off where it is, and its `finish` does not run. A value th
 file, is not ended when one of them holds it, a queued message included: the system closes files and sockets, but no
 destructor runs, so a commit or a flush that one would have done is not done. So `main` ends its services and waits for them,
 `x.handle.shutdown()` then `x.wait()`, and awaits its promises before it returns. A service's own end waits for the
-services it ended as their owner.
+services it ended as their owner, in a message, a factory or a `finish` or in a coroutine or a parallel loop of one, so
+where one of them never ends, neither does it.
 
 #### Messages and Replies
 
 - **Every send is a throwing call**, written `try h.message(...)` with an `otherwise`, propagated, or inside a
   block-form `try`; a send without `try` where nothing catches is **E3057**. It fails, with `SendError`, as
-  `serviceStopped` once the service has stopped, and as `cancelled` where a cancelled coroutine's send would be slowed
-  (see Cancellation and Dropped Promises). A message that takes a value that cannot be dropped (a `File`, a `Timer`) fails instead with an
+  `serviceStopped` once the service has stopped, and as `cancelled` where a cancelled coroutine's send would park for
+  backpressure (see Cancellation and Dropped Promises). A message that takes a value that cannot be dropped (a `File`, a `Timer`) fails instead with an
   error of its own, `Sink.take.sendError`, whose cases `serviceStopped` and `cancelled` each hold the arguments, in the order of the
   parameters, so the sender gets them back: `try h.take(file) otherwise (e)` ends them with `match consumes e`, and dropping
   the error is **E3919**. A function that propagates it names it, `throws Sink.take.sendError` (`lib.Sink.take.sendError`
@@ -5982,9 +5994,11 @@ services it ended as their owner.
   interface. A requirement of such an interface is met by the type's declaration alone: one whose declaration lacks it is
   **E3016**, whatever an extension adds.
 - **Backpressure is the runtime's.** A service that falls more than a turn (64 messages) behind slows its senders: a
-  task (`main`, a coroutine) parks at the send, and a sending service is held after its handler until the receiver
-  catches up. No program chooses a number. A cancel of the coroutine ends its wait (see Cancellation and Dropped
-  Promises), and a shutdown or a stop of the receiver lets every sender it slowed go.
+  task (`main`, and the coroutines and parallel loops it runs) parks at the send, and a sending service is held after its
+  handler until the receiver catches up. A send that a message, a factory or a `finish` makes in a coroutine or a parallel
+  loop is its service's: it does not park. A service's sends to itself never slow it. No program chooses a number. A
+  cancel of a parked coroutine ends its wait (see Cancellation and Dropped Promises), and a shutdown or a stop of the
+  receiver lets every sender it slowed go.
 - **Overload policies.** A message may name what becomes of its work while its service is behind with `@policy T` on
   the line above it: `Keep` (the default: senders are slowed), `Refuse` (a message with a reply fails with `busy`),
   `DropNewest`, `DropOldest`, `Latest` (only the newest message of the kind waits), and `PerClientFair`, all from the
@@ -6165,7 +6179,7 @@ the coroutines it started that wait on another party it is refused, and over cor
 no other party it is allowed. A closure written as the argument of a call (`sortBy`, `map`, `filter`) is checked as the caller's
 code, so a message may call those. An interface declared `interface Route requires service` holds its implementers'
 methods to a message's rules, so a message may call through it. Sleeping and file, socket and process I/O hold the
-service for as long as they take. `main`, a test body and a coroutine hold no service and may wait.
+service for as long as they take. `main`, a test body and the coroutines they start hold no service and may wait.
 
 Code that is stored runs where it is read: the default of a parameter or of a field that is left out, the value of a
 constant, and the raw value of a case that is a record or a function. A message or a factory that runs one whose code waits
@@ -6337,7 +6351,7 @@ another OS thread between that call and the report.
   the runtime's own code always runs uninterrupted. `MAXON_PREEMPT=off` disables preemption; `on`, or unset, is the
   default, and any other value makes the program exit at start-up with `fatal error: runtime abort 116 (schedulerPreemptSwitchUnreadable)` and code 2.
 - **Coroutines of one green thread switch only where they wait**: at `await`, `sleep`, `Scheduler.yield()`, I/O, and a
-  send slowed by backpressure.
+  send that parks for backpressure.
 
 The [CLI reference](CLI_REFERENCE.md) lists the environment variables a compiled program reads.
 

@@ -1,0 +1,50 @@
+// A state boxed as an interface value is one of its own type where the message of another service calls it through the interface.
+// expect-scheduler: used
+// expect-exit: 2
+// expect-stderr: panic: self.stop() on a state of 'Inner' while the service 'Outer' runs: a state made outside a spawn has no service of its own; spawn its type and send the service a message instead
+
+typealias Number = int(0 to 1000000)
+
+interface Actor requires service
+	function acts()
+end 'Actor'
+
+service Inner implements Actor
+	var name as String
+
+	static function create() returns Self
+		return Self{name: "a name that is long enough to be on the heap"}
+	end 'create'
+
+	static function any() returns Actor
+		return Self{name: "a name that is long enough to be on the heap"}
+	end 'any'
+
+	export function acts()
+		self.stop()
+	end 'acts'
+end 'Inner'
+
+service Outer
+	var first as Number
+	var second as Number
+
+	static function create() returns Self
+		return Self{first: 4919, second: 77}
+	end 'create'
+
+	export function works()
+		Inner.any().acts()
+		self.stop()
+	end 'works'
+end 'Outer'
+
+function main() returns ExitCode
+	let outer = spawn Outer.create()
+	try outer.works() otherwise panic("a live service takes the send")
+	outer.wait()
+	print("the panic never came\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

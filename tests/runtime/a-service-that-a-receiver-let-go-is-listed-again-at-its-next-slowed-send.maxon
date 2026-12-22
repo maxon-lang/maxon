@@ -1,0 +1,85 @@
+// A service that a receiver let go is on no receiver's list, so its next send to a receiver that is behind lists it again, on the same
+// receiver and then on another. Each lap holds a receiver with a turn's worth queued, has a coroutine of the sender's message send to it,
+// and lets the receiver go once the sender is muted.
+// with: runtime/calls
+// with: runtime/cancelledloops
+//> the sender was listed and let go three times
+
+service Receiver
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function hold(called Count, goes Count)
+		inCallUntilSet(called, goes: goes)
+	end 'hold'
+	export function fills()
+	end 'fills'
+end 'Receiver'
+
+service Sender
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function sends(receiver Receiver.handle, name Count)
+		_ = await async sent(receiver)
+		if __Raw.loadAcquire(runningService(), offset: serviceWaitOffset) != waitListed then panic("the send did not list the sender")
+		__Raw.storeRelease(name, offset: 0, value: runningService())
+	end 'sends'
+end 'Sender'
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let first = spawn Receiver.create()
+	let second = spawn Receiver.create()
+	let sender = spawn Sender.create()
+	lap(first.handle, sender: sender.handle)
+	lap(first.handle, sender: sender.handle)
+	lap(second.handle, sender: sender.handle)
+	sender.handle.shutdown()
+	sender.wait()
+	first.handle.shutdown()
+	first.wait()
+	second.handle.shutdown()
+	second.wait()
+	print("the sender was listed and let go three times\n")
+	return 0
+end 'main'
+
+function lap(receiver Receiver.handle, sender Sender.handle)
+	let called = newWord()
+	let goes = newWord()
+	let name = newWord()
+	try receiver.hold(called, goes: goes) otherwise panic("a live service takes the send")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	for _ in 0 upto turnBehaviours 'fill'
+		try receiver.fills() otherwise panic("a live service takes the send")
+	end 'fill'
+	try sender.sends(receiver.clone(), name: name) otherwise panic("a live service takes the send")
+	watchUntil(__Raw.codeAddress("senderMuted"), argument: name)
+	__Raw.storeRelease(goes, offset: 0, value: set)
+	testStateChanged(schedulerOfThread())
+	watchUntil(__Raw.codeAddress("senderLetGo"), argument: name)
+	if __Raw.loadAcquire(__Raw.loadWord(name, offset: 0), offset: serviceOnOffset) != noService then panic("a sender let go still names its receiver")
+	free(called)
+	free(goes)
+	free(name)
+end 'lap'
+
+function sent(receiver Receiver.handle) returns bool
+	try receiver.fills() otherwise return false
+	return true
+end 'sent'
+
+function senderMuted(name Count) returns Count
+	let svc = __Raw.loadAcquire(name, offset: 0)
+	if svc == unset then return unset
+	return set if __Raw.loadAcquire(svc, offset: serviceWaitOffset) > waitListed else unset
+end 'senderMuted'
+
+function senderLetGo(name Count) returns Count
+	return set if __Raw.loadAcquire(__Raw.loadAcquire(name, offset: 0), offset: serviceWaitOffset) == waitNone else unset
+end 'senderLetGo'
+
+// unsupported-targets: wasm32-wasi

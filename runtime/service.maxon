@@ -33,8 +33,9 @@
 //   receiver has started every message it sent while listed.
 // - A service that sends to one that is behind is listed on it and muted at the end of a handler: the behaviour's release
 //   is kept, so the service holds its record and runs no next message, nothing waits inside a handler, and no green thread
-//   is held, only the behaviour's record (behaviourRelease). A task, a green thread that runs no message (main, a
-//   coroutine, a `when` that is no message of a service), parks at the send instead, even where nothing is counted ahead
+//   is held, only the behaviour's record (behaviourRelease). A coroutine of a message and a part of its parallel loop send
+//   as the message does (familyRoot). A task, a green thread whose family runs no message (main, a coroutine or a loop's part
+//   of main's, a `when` that is no message of a service), parks at the send instead, even where nothing is counted ahead
 //   of it, so that a listed receiver's task waits for its mute and cannot refill a drain one message at a time.
 // - A listed service that is behind itself, by its turns or the length of its queue, or has senders waiting on it, drains
 //   on until it holds no message, and is muted then (drainsOn): it is not stopped while it is overloaded (ponyc mutes a
@@ -63,6 +64,7 @@
 // took the lock to be listed, and the ones queued then are the first of those its mark counts to start. So a sender let
 // go by its mark, or by an empty queue, has every message it sent before the slowed one started. A sender let go by its
 // receiver's own mute (muteService) or close has no such promise. A task whose cancel ends its park holds no place of it.
+// A message whose loop sends from several parts at once has besides one place of each other part on its way.
 //
 // The bounds hold for every sender, cancelled or not: a send of a cancelled task takes a place only where it is not slowed,
 // as any send does.
@@ -104,12 +106,12 @@
 // only what was counted on it as h0 ended, less the task's place parked: at most its T + 2. E is at most 1 + (T + 2), and
 // the count at most 2 * T + 3, with the message on its way inside it as 1 is at most T.
 //
-// A chain adds a stage's bound at each stage. A chunk of a parallel loop runs on a task of its own, so its parts count as
-// tasks. A service is listed on one receiver at a time, so a second receiver that is behind gets that service's next
-// handler after each unmute by the first, and its bound counts on how often the first lets it go. A cycle whose handlers
-// send more than they take grows, which no bound in messages could stop without stopping the program. A kind of a
-// coalescing policy adds one message to each bound, its pending word's, which its sends queue without being slowed; a kind
-// whose policy refuses or discards adds none.
+// A chain adds a stage's bound at each stage. Each part of a parallel loop that no message runs counts as a task, and those
+// of a message's loop send as its service. A service is listed on one receiver at a time, so a second receiver that is
+// behind gets that service's next handler after each unmute by the first, and its bound counts on how often the first lets
+// it go. A cycle whose handlers send more than they take grows, which no bound in messages could stop without stopping the
+// program. A kind of a coalescing policy adds one message to each bound, its pending word's, which its sends queue without
+// being slowed; a kind whose policy refuses or discards adds none.
 //
 // Why muting never stops the program, with no service, task or behaviour that can run (the progress argument): a sender
 // is listed on a receiver under the receiver's lock while the receiver slows senders, with a mark that counts only
@@ -194,7 +196,7 @@ function serviceCreate(state Count, name Count) returns Count
 end 'serviceCreate'
 
 // newServiceRecord is a record of the service table for a new service, with the box of its pending words or 0, and the datum
-// of the name of its type, which the report of a deadlock names its behaviours by.
+// of its type (serviceNameOffset).
 function newServiceRecord(state Count, pending Count, name Count) returns Count
 	let svc = tableTake()
 	initServiceRecord(svc, state: state, pending: pending, name: name)
@@ -202,8 +204,8 @@ function newServiceRecord(state Count, pending Count, name Count) returns Count
 end 'newServiceRecord'
 
 // initServiceRecord writes every word of a service's record but its handle: one owner, the life hold, no message, and its
-// own end to come. The name is written before the record is reachable by a message, so a report of a deadlock that finds a
-// behaviour on the service reads it.
+// own end to come. The name is written before the record is reachable by a message or the factory's behaviour, so a report of a
+// deadlock that finds a behaviour on the service reads it, and so does the code that runs for the service (ownService).
 function initServiceRecord(svc Count, state Count, pending Count, name Count)
 	__Raw.storeWord(svc, offset: serviceNameOffset, value: name)
 	__Raw.storeWord(svc, offset: serviceCountOffset, value: firstOwner)
@@ -382,13 +384,10 @@ function serviceTakePending(state Count, slot Count) returns Count
 	return box
 end 'serviceTakePending'
 
-// serviceUnderLoad is whether the service whose message the green thread runs slows its senders, as a send to it would
-// find; off a message it is false.
+// serviceUnderLoad is whether the service that the running green thread works for slows its senders, as a send to it would
+// find; for a task it is false.
 function serviceUnderLoad() returns bool
-	let context = __Raw.threadContext()
-	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	if g == noGreen then return false
-	let svc = messageOf(g)
+	let svc = runningService()
 	if svc == noService then return false
 	let gate = __Raw.loadAcquire(svc, offset: serviceGateOffset)
 	return gate < serviceClosed and (gate and serviceSlowing) >= turnBehaviours
@@ -706,7 +705,8 @@ function listedLetGo(svc Count, closed bool)
 	unmuteRing(newest, closed: closed)
 end 'listedLetGo'
 
-// runningService is the service whose message the running green thread runs, or noService.
+// runningService is the service that the running green thread works for (messageOf), or noService. Every entry that asks which
+// service's code runs asks here or messageOf, so a message's coroutines and loop parts are given what the message is.
 function runningService() returns Count
 	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
 	if g == noGreen then return noService
@@ -752,23 +752,53 @@ function serviceEnding(given Count, ending Count)
 	__Raw.storeWord(handle, offset: serviceEndingOffset, value: ending)
 end 'serviceEnding'
 
-function stopSelfCloses() returns bool
+// ownService is the service that the running green thread works for, or noService, for code that acts on it as a service of the
+// type stateType, the datum of the type of the state it runs on (serviceNameOffset). A program can hold a state that no spawn
+// made, and a method of it called in a message of a service of another type would read that service's state as one of its own
+// type, so it panics here, before the service is read, stopped or handed out. The check is of the type and not of the state's
+// address, since a factory runs before the state is stored and a finish after it is moved out, and both act on their service.
+function ownService(stateType Count, act String) returns Count
 	let svc = runningService()
+	if svc == noService then return noService
+	let running = __Raw.loadWord(svc, offset: serviceNameOffset)
+	if running != stateType then panicForeignState(act, stateType: stateType, running: running)
+	return svc
+end 'ownService'
+
+// panicForeignState is the panic of act, on a state of the type stateType, in a message of a service of the type running, each
+// the datum of its type: it names the two by their link names where their names are one.
+function panicForeignState(act String, stateType Count, running Count)
+	let at = serviceTypeLinkOffset if sameTypeName(stateType, other: running) else 0 as Count
+	fatalClaim()
+	let slot = standardError()
+	writeText(slot, text: panicPrefix)
+	writeText(slot, text: act)
+	writeText(slot, text: foreignStateStart)
+	writeTextAt(slot, box: stateType, offset: at)
+	writeText(slot, text: foreignStateMiddle)
+	writeTextAt(slot, box: running, offset: at)
+	writeText(slot, text: foreignStateEnd)
+	writeText(slot, text: panicEnd)
+	fatalEnd(noRegisters)
+end 'panicForeignState'
+
+// stopSelfCloses, stopNowSelfCloses and serviceSelfHandle are `self.stop()`, `self.stopNow()` and `self.handle` on a state of the
+// type stateType. Off any service's code, where only a state that no spawn made calls them, a stop stops nothing.
+function stopSelfCloses(stateType Count) returns bool
+	let svc = ownService(stateType, act: selfStopAct)
 	if svc == noService then return false
 	return shutdownRecord(svc)
 end 'stopSelfCloses'
 
-function stopNowSelfCloses() returns bool
-	let svc = runningService()
+function stopNowSelfCloses(stateType Count) returns bool
+	let svc = ownService(stateType, act: selfStopNowAct)
 	if svc == noService then return false
 	return stopNowRecord(svc)
 end 'stopNowSelfCloses'
 
-// serviceSelfHandle is `self.handle`: the handle of the service whose message runs, which holds nothing. The checker refuses
-// it off a message (E3953), so a call that finds none is the compiler's fault.
-function serviceSelfHandle() returns Count
-	let svc = runningService()
-	if svc == noService then panic("self.handle off a message of its service")
+function serviceSelfHandle(stateType Count) returns Count
+	let svc = ownService(stateType, act: selfHandleAct)
+	if svc == noService then panicWith(selfHandleOffMessage)
 	return handleOf(svc)
 end 'serviceSelfHandle'
 
@@ -1243,14 +1273,15 @@ function serviceStopStart(state Count) returns Count
 	return stopRun
 end 'serviceStopStart'
 
-// sendParks is whether a slowed send parks its sender: a task, a green thread that runs no message of a service.
+// sendParks is whether a slowed send parks its sender: a task, a green thread that works for no service (messageOf). A coroutine
+// or a loop's part of a message never parks here: the message waits for it, so its service could not run what lets it go.
 function sendParks() returns bool
 	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
 	return g != noGreen and messageOf(g) == noService
 end 'sendParks'
 
 // senderSlowed is what a send to a service that is behind does to its sender, once its message has its place, and says whether
-// the send keeps it: another service whose message runs is listed on it, to be muted at the end of a handler, and a task,
+// the send keeps it: another service that the sender works for is listed on it, to be muted at the end of a handler, and a task,
 // whose place the gate counts as parked (parks), parks until the receiver has started the messages it counted ahead of it,
 // unless its cancel gives the place back (parkSender).
 function senderSlowed(receiver Count, parks bool) returns bool
@@ -1263,14 +1294,38 @@ function senderSlowed(receiver Count, parks bool) returns bool
 	return true
 end 'senderSlowed'
 
-// messageOf is the service whose message g runs, or noService for a task: a green thread that runs no behaviour, or one that
-// is no message of the service it last started one of.
+// messageOf is the service that the running green thread g works for: the one whose message, factory or finish its family's
+// root runs, or noService for a task, whose root runs no behaviour, or one that is no message of the service it last started
+// one of. Only g may ask of itself: a loop's part reads its job, which is freed once the part has stepped its count.
 function messageOf(g Count) returns Count
-	if __Raw.loadWord(g, offset: greenKindOffset) != greenBehaviour then return noService
-	let svc = __Raw.loadWord(g, offset: greenServiceOffset)
-	if svc == noService or not isMessageOf(__Raw.loadWord(g, offset: greenArgOffset), svc: svc) then return noService
+	let root = familyRoot(g)
+	if __Raw.loadWord(root, offset: greenKindOffset) != greenBehaviour then return noService
+	let svc = __Raw.loadWord(root, offset: greenServiceOffset)
+	if svc == noService or not isMessageOf(__Raw.loadWord(root, offset: greenArgOffset), svc: svc) then return noService
 	return svc
 end 'messageOf'
+
+// familyRoot is the green thread that g works for: up from a coroutine to the root of its strand, and from a part of a parallel
+// loop to the loop's caller, until neither applies. Each step goes to a thread made earlier, which waits for the one below it,
+// so the walk ends and each thread on it is live.
+//
+// Go copies what a goroutine inherits into it as it starts (newproc1 in proc.go: its creator's labels and bubble), since a
+// goroutine may outlive its creator. A member never outlives its root, so the root's own words are read when they are asked for.
+function familyRoot(g Count) returns Count
+	var at = g
+	while true 'up'
+		let strand = __Raw.loadWord(at, offset: greenStrandOffset)
+		if strand != noGreen and strand != at 'member'
+			at = strand
+		end 'member' else if isPart(at) 'part'
+			let job = __Raw.loadWord(__Raw.loadWord(at, offset: greenArgOffset), offset: partJobOffset)
+			at = __Raw.loadWord(job, offset: jobWaiterOffset)
+		end 'part' else 'root'
+			return at
+		end 'root'
+	end 'up'
+	panic("the family of a green thread does not end")
+end 'familyRoot'
 
 function isMessageOf(record Count, svc Count) returns bool
 	return __Raw.loadWord(record, offset: recordWordOffset(0)) == svc
@@ -1281,43 +1336,36 @@ end 'isMessageOf'
 // the first of its handlers that leaves it not exempt (behaviourRelease). A service never waits on itself. A send of a
 // listed sender to the receiver it is listed on moves its mark to that send's (markAgain), so that it is let go only once
 // the receiver has started all it sent while listed, as when the receiver had to empty.
+//
+// The parts of a message's parallel loop may send at once on several threads, to one receiver or to several, and a sender has
+// one mark and one link. Whether it is on this receiver's ring is therefore read under the receiver's lock (serviceOnOffset),
+// and its place on any ring is claimed by a compare-exchange of its wait, which fails while another part joins another
+// receiver's ring or an unmute has yet to let the sender go; the send then goes on unlisted, as one to a second receiver does.
 function listService(receiver Count, sender Count)
 	if sender == receiver then return
-	let wait = __Raw.loadAcquire(sender, offset: serviceWaitOffset)
-	if wait != waitNone 'listed'
-		if wait == waitListed and __Raw.loadAcquire(sender, offset: serviceOnOffset) == receiver 'again'
-			markAgain(receiver, sender: sender)
-		end 'again'
-		return
-	end 'listed'
+	let on = __Raw.loadAcquire(sender, offset: serviceOnOffset)
+	if on != noService and on != receiver then return
 	lock(receiver, offset: serviceMutedLockOffset)
-	if not slowsSenders(receiver) 'caughtUp'
-		unlock(receiver, offset: serviceMutedLockOffset)
-		return
-	end 'caughtUp'
-	let newest = __Raw.loadWord(receiver, offset: serviceMutedOffset)
-	let entry = __Raw.wrappingAdd(sender, right: senderService)
-	__Raw.storeWord(sender, offset: serviceMarkOffset, value: ringMark(receiver, newest: newest))
-	__Raw.storeWord(sender, offset: serviceOnOffset, value: receiver)
-	__Raw.storeWord(sender, offset: serviceWaitOffset, value: waitListed)
-	__Raw.storeRelease(receiver, offset: serviceMutedOffset, value: ringAdd(newest, entry: entry))
+	if __Raw.loadAcquire(sender, offset: serviceOnOffset) == receiver 'again'
+		markAgain(receiver, sender: sender)
+	end 'again' else if slowsSenders(receiver) and __Raw.compareExchange(sender, offset: serviceWaitOffset, expected: waitNone, desired: waitListed) == waitNone 'joins'
+		let newest = __Raw.loadWord(receiver, offset: serviceMutedOffset)
+		__Raw.storeWord(sender, offset: serviceMarkOffset, value: ringMark(receiver, newest: newest))
+		__Raw.storeRelease(sender, offset: serviceOnOffset, value: receiver)
+		__Raw.storeRelease(receiver, offset: serviceMutedOffset, value: ringAdd(newest, entry: __Raw.wrappingAdd(sender, right: senderService)))
+	end 'joins'
 	unlock(receiver, offset: serviceMutedLockOffset)
 end 'listService'
 
-// markAgain moves the mark of a service listed on a receiver to what the receiver holds now, under the receiver's lock, and
-// the receiver's release point with it where the service is the oldest entry. The service is the one whose message runs,
-// so it is not muted, and an unmute that took it off the ring and has not yet cleared its wait finds the mark unread.
+// markAgain moves the mark of a service on a receiver's ring to what the receiver holds now, for the holder of the receiver's
+// lock, and the receiver's release point with it where the service is the oldest entry. The service is not muted: the message
+// that sends, itself or by a coroutine or a part of a loop that it waits for, is still to end.
 function markAgain(receiver Count, sender Count)
-	lock(receiver, offset: serviceMutedLockOffset)
-	let newest = __Raw.loadWord(receiver, offset: serviceMutedOffset)
-	if newest != noSender and __Raw.loadAcquire(sender, offset: serviceWaitOffset) == waitListed 'listed'
-		let mark = slowedMark(receiver)
-		__Raw.storeWord(sender, offset: serviceMarkOffset, value: mark)
-		if senderLink(newest) == __Raw.wrappingAdd(sender, right: senderService) 'oldest'
-			__Raw.storeRelease(receiver, offset: serviceReleaseAtOffset, value: mark)
-		end 'oldest'
-	end 'listed'
-	unlock(receiver, offset: serviceMutedLockOffset)
+	let mark = slowedMark(receiver)
+	__Raw.storeWord(sender, offset: serviceMarkOffset, value: mark)
+	if senderLink(__Raw.loadWord(receiver, offset: serviceMutedOffset)) == __Raw.wrappingAdd(sender, right: senderService) 'oldest'
+		__Raw.storeRelease(receiver, offset: serviceReleaseAtOffset, value: mark)
+	end 'oldest'
 end 'markAgain'
 
 // slowedMark is the mark of a sender slowed on a service now, read under the lock of its list: how many of its messages
@@ -1600,7 +1648,8 @@ end 'ringTaken'
 // entriesLeave is what a lock holder does under the lock for the entries of a service's ring from first up to last, which
 // leave it, or for a task that decided to join it and goes on instead: the places of the tasks among them are no longer
 // parked, and their send words name no service, so a cancel that comes after finds each let go (cancelSendWait). Whoever
-// clears a task's word readies it, after the unlock.
+// clears a task's word readies it, after the unlock. A service's word is cleared so that a send of it finds it on no ring
+// (listService); its wait stays until its unmute, which still reads its link.
 function entriesLeave(svc Count, first Count, last Count)
 	var tasks = 0 as Count
 	var entry = first
@@ -1608,7 +1657,9 @@ function entriesLeave(svc Count, first Count, last Count)
 		if not isServiceSender(entry) 'task'
 			tasks = __Raw.wrappingAdd(tasks, right: 1)
 			__Raw.storeWord(entry, offset: greenSendOnOffset, value: noService)
-		end 'task'
+		end 'task' else 'service'
+			__Raw.storeRelease(__Raw.wrappingSub(entry, right: senderService), offset: serviceOnOffset, value: noService)
+		end 'service'
 		if entry == last then break 'entries'
 		entry = senderLink(entry)
 	end 'entries'

@@ -1,0 +1,55 @@
+// self.handle, self.stop() and self.stopNow() on a helper of a message's parallel loop name and stop the message's service: the chunk on the message's
+// own green thread waits until a helper has named itself, so the other chunk, which asks for both, runs on a helper.
+// One processor makes no helper, so it cannot hold the case.
+// with: runtime/calls
+// with: runtime/cancelledloops
+//> a helper of the message's loop named and stopped the message's service
+
+service Quitter
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	// No type of a test of the runtime implements StopsNow, so quits asks the entry of self.stopNow(), which after self.stop() only
+	// marks the service.
+	export function quits(own Count)
+		let ownType = __Raw.loadWord(own, offset: serviceNameOffset)
+		if handleOf(own) != serviceSelfHandle(ownType) then panic("self.handle on a helper names another service")
+		if self.handle.isStopRequested() then panic("the service was stopped before its stop")
+		self.stop()
+		if not self.handle.isStopRequested() then panic("self.stop() on a helper stopped nothing")
+		if stopNowSelfCloses(ownType) then panic("the service was closed twice")
+		if not stoppedAtOnce(own) then panic("self.stopNow() on a helper stopped nothing")
+	end 'quits'
+
+	export function looped()
+		let own = runningService()
+		let env = newLoop(0, argument: 0, reason: 0)
+		__Raw.storeRelease(env, offset: loopCallerOffset, value: greenCurrent())
+		parallel _ in 0 upto loopIndices 'indices'
+			let g = greenCurrent()
+			if g == __Raw.loadAcquire(env, offset: loopCallerOffset) 'caller'
+				watchUntil(__Raw.codeAddress("helperNamed"), argument: env)
+			end 'caller' else 'helper'
+				__Raw.storeRelease(env, offset: loopHelperOffset, value: g)
+				testStateChanged(schedulerOfThread())
+				self.quits(own)
+			end 'helper'
+		end 'indices'
+		free(env)
+	end 'looped'
+end 'Quitter'
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) >= 2 'helped'
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+		let quitter = spawn Quitter.create()
+		try quitter.looped() otherwise panic("a live service takes the send")
+		quitter.wait()
+	end 'helped'
+	print("a helper of the message's loop named and stopped the message's service\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

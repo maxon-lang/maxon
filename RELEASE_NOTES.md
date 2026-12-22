@@ -221,10 +221,10 @@ release's version as its heading when the release is cut.
   Fix: change the value after the loop, or walk a copy of it; bind what the branch borrows to a local before the branch.
 - Every `HttpHandler` must decide whether to accept a request before the server reads its body.
   Fix: Add `function admit(head RequestHead) returns HttpAdmission` to each handler and return `HttpAdmission.accepted` to keep its existing behavior.
-- A send fails with a new case, `SendError.cancelled`, where its sender is a cancelled coroutine that backpressure would
-  slow: a send that was parked for room when the coroutine was cancelled, and a later one of it that finds the service
-  behind, which 0.6.0 never failed. The send's error of a message that takes a value that cannot be dropped
-  (`Sink.take.sendError`) gains `cancelled` with the arguments, as `serviceStopped` holds them, and `SendBusyError` gains
+- A send fails with a new case, `SendError.cancelled`, where its sender is a cancelled coroutine of a task (`main`, a test
+  body and the coroutines they start) that backpressure would park: a send that was parked for room when the coroutine was
+  cancelled, and a later one of it that finds the service behind, which 0.6.0 never failed. The send's error of a message
+  that takes a value that cannot be dropped (`Sink.take.sendError`) gains `cancelled` with the arguments, as `serviceStopped` holds them, and `SendBusyError` gains
   `cancelled` before `busy`. A send that nothing slows is still queued. So a `match` that named every case of a send's
   error is `E2026` without a `cancelled` arm: one over `SendError` or a message's own send error that names
   `serviceStopped`, one over `SendBusyError` that names `serviceStopped` and `busy`, and one over the merged error of a
@@ -232,6 +232,36 @@ release's version as its heading when the release is cut.
   enum with a `cancelled` case of its own binds no merged error (`E3991`), as one with its own `serviceStopped` does.
   Fix: add a `cancelled` arm to each such `match`, ending the arguments it holds as the `serviceStopped` arm does; rename
   a reply's own `cancelled` case, or handle the send and the await apart.
+- A service's end (`wait()`, `stopped()`, `notifyStopped`) waits for each service that an owner's `shutdown()` or
+  `stopNow()`, or a one-shot, ends in a coroutine or a parallel loop of its message, factory or `finish`, as it waits for
+  one that the message's own code ends, so it comes later, and never where such a child never ends. In 0.6.0 it did not
+  wait for a child ended in a coroutine, or in an iteration that ran on another green thread than the message's.
+  Fix: let the child end (a message of it that loops until a stop tests `self.handle.isStopRequested()`); where the
+  service's end is not to wait for it, have `main` spawn and end the child and give the service its `.handle`, since a
+  shutdown through a handle makes no service wait.
+- A send that a coroutine or a parallel loop of a message, a factory or a `finish` makes to a service that is behind does
+  not park the green thread that sends, as the message's own send does not: the message is queued, the code runs on, and
+  its service is held after the handler until the receiver catches up, so no cancel fails such a send with
+  `SendError.cancelled`. In 0.6.0 it parked there until the receiver caught up, and a coroutine that sent to its own
+  service while that service was behind ended the program with a deadlock.
+  Fix: where the park was what bounded the queue, send a bounded batch in each message and start the next batch with a
+  message that the service sends to `self.handle`, so that the service is held between them, or send from `main` or a
+  coroutine it starts, which still parks. Give a loop of sends that a cancel was to end a count of its own.
+- `underLoad()` in a coroutine or a parallel loop of a message, a factory or a `finish` gives the service's load, as in
+  the message's own code. In 0.6.0 it was `false` in a coroutine, and in an iteration that ran on another green thread
+  than the message's, also while the service was behind.
+  Fix: code there that took `false` for no load now sees the load; where it is to do the full work whatever the load, do
+  not ask `underLoad()` in it.
+- `self.stop()` and `self.stopNow()` that run in a coroutine or a parallel loop of a message stop the service, and
+  `self.handle` there is its handle, as in the message's own code. In 0.6.0, in a coroutine and in an iteration that ran
+  on another green thread than the message's, the two stopped nothing and `self.handle` panicked.
+  Fix: where the service is to go on, take the call, or the call of the method that makes it, out of the coroutine or the
+  loop.
+- `self.handle`, `self.stop()` and `self.stopNow()` panic, naming both types, on a state that no spawn made where a message
+  of a service of another type calls the method that has them. In 0.6.0 such a program stopped the service whose message
+  ran, or got its handle typed as one of the state's type, and a send through it read wrong memory.
+  Fix: spawn the state's type and send that service a message, or move what the method does without its service into a
+  function that has none of the three.
 - A type parameter that an interface passes to one it extends has the bound that the extended interface's `where` states for
   it: `interface Walkable uses E, I extends Iterable with (E, I)` bounds `I` by `Iterator with E`. An instance that binds it to
   a type that breaks the bound is `E3017`, and a `where` of the interface or of an extension of it that binds the bound's
@@ -333,9 +363,9 @@ release's version as its heading when the release is cut.
 - A cancel of a coroutine reaches the iterations of a `parallel` loop it runs on every processor, as it reaches the coroutine's
   own code, where 0.6.0 reached only the iterations that ran on the coroutine's own green thread and let the others wait to their
   end. In such an iteration a `sleep` or a wait on the event queue ends early; an `await` or an `awaitAny` cancels the coroutines
-  it waits on, which end their own waits early; a send that backpressure would slow fails with `SendError.cancelled`; and
-  `Scheduler.quiesce()` returns at once with the count as it stands. The cancel skips no iteration, and the loop returns, or
-  throws what an iteration throws, as any loop does.
+  it waits on, which end their own waits early; a send that would park for backpressure, in a task's loop, fails with
+  `SendError.cancelled`; and `Scheduler.quiesce()` returns at once with the count as it stands. The cancel skips no
+  iteration, and the loop returns, or throws what an iteration throws, as any loop does.
   Fix: run a loop whose iterations must wait whatever happens outside the coroutine that may be cancelled, where nothing cancels
   it: a coroutine that the cancelled one awaits, or one that an iteration awaits, is cancelled with it.
 - A failure that leaves an iteration of a `parallel` loop with an error of a type that may hold a promise or an OS handle is

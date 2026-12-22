@@ -61,7 +61,7 @@ always a behaviour thunk's in compiled code that knows the state's type, has run
 
 A send lowers to two steps. First it takes a **place** in the mailbox, `rt.service.reserve` (`serviceReserve`), a
 compare-exchange of the gate that fails with `SendError` once the service is shut down, dropping the arguments, and that slows
-the sender when the service is behind; a cancelled coroutine's send that would be slowed fails with `SendError.cancelled`
+the sender when the service is behind; a task's cancelled coroutine, where it would park, fails with `SendError.cancelled`
 instead, and so does a parked one's at its cancel, which gives its place back. Then the `when` instruction allocates the behaviour's **record**: the run queue's link,
 `run` (the address of the thunk), a request slot `{service, next, owner}`, the service, then the captures, a word each, which
 move into it. A reply is a cell shaped like an awaited green thread that the behaviour finishes with what the handler gave,
@@ -126,8 +126,10 @@ muting never stops the program; in short:
 
 - A send is slowed when the word it took its place with counts a turn's worth (`turnBehaviours`) or a flag below
   `serviceClosed`: one comparison, so a send to a service that is not behind costs nothing more.
-- A slowed **task** (a green thread that runs no message: `main`, a coroutine) parks at the send with its place taken, until
-  the receiver has started the messages counted ahead of it (its mark) or catches up.
+- A slowed **task** (a green thread that works for no service: `main`, its coroutines and the helpers of its loops) parks at
+  the send with its place taken, until the receiver has started the messages counted ahead of it (its mark) or catches up.
+  A coroutine or a loop's helper of a message works for the message's service, however deeply nested: `messageOf` goes up
+  from it to the thread that runs the message.
 - A slowed **service** is listed on the receiver and **muted** at the end of its handler: its behaviour's release is kept, so
   it holds its record and runs no next message, and no handler ever waits. Its unmute resumes the release
   (`behaviourResumed`). Unmutes go a turn's worth at a time onto the global run queue.
@@ -141,6 +143,12 @@ muting never stops the program; in short:
 `stopNow()` closes it the same way and sets `serviceStoppedNow`: each queued behaviour still runs its thunk, in order, but
 drops what it holds and fails its reply's await with `serviceStopped` instead of running the handler, and the senders it
 slows are let go at once. A state type that implements `Ends` has its finish called in place of the state's drop.
+
+`self.stop()`, `self.stopNow()` and `self.handle` act on the service that the running thread works for, and take the datum of
+the type of the state they are called on. A program can hold a state that no spawn made and call its methods in a message of a
+service of another type, so `ownService` first compares that datum with the one the running service's record keeps
+(`serviceNameOffset`), by its address, since the link keeps one datum for each type's link name. It panics where the types differ,
+before anything of the service is read, stopped or handed out.
 
 ## Posted messages
 

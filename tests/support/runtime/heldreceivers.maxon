@@ -1,0 +1,66 @@
+// A service held in its first message with a turn's worth of messages behind it, so that it slows its senders until the test lets it go.
+// For a test that has set testWatch.
+
+export service Receiver
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	// hold keeps the service's green thread in a blocking call, once record names the service, until the word at goes is set.
+	export function hold(record Count, goes Count)
+		let own = runningService()
+		enterBlocking()
+		__Raw.storeRelease(record, offset: 0, value: own)
+		testStateChanged(schedulerOfThread())
+		watchOnThread(__Raw.codeAddress("isWritten"), argument: goes)
+		exitBlocking()
+	end 'hold'
+	export function fills()
+	end 'fills'
+
+	export function counts(ran Count)
+		_ = __Raw.atomicAdd(ran, offset: 0, value: 1)
+	end 'counts'
+end 'Receiver'
+
+// Held is such a receiver and its record.
+export type Held
+	export let owner as Receiver.owner
+	export let record as Count
+
+	// start holds a new receiver until the word at goes is set.
+	export static function start(goes Count) returns Self
+		let record = alloc(wordBytes)
+		__Raw.storeWord(record, offset: 0, value: unset)
+		let owner = spawn Receiver.create()
+		try owner.hold(record, goes: goes) otherwise panic("a live service takes the send")
+		watchUntil(__Raw.codeAddress("isWritten"), argument: record)
+		for _ in 0 upto turnBehaviours 'fill'
+			try owner.fills() otherwise panic("a live service takes the send")
+		end 'fill'
+		let svc = __Raw.loadWord(record, offset: 0)
+		free(record)
+		return Self{owner: owner, record: svc}
+	end 'start'
+
+	export function ends(consumes self)
+		self.owner.handle.shutdown()
+		self.owner.wait()
+	end 'ends'
+end 'Held'
+
+// isWritten is whether the word at an address holds anything, a watch's condition.
+function isWritten(word Count) returns Count
+	return unset if __Raw.loadAcquire(word, offset: 0) == unset else set
+end 'isWritten'
+
+// letGo sets the word at an address that a call of the test waits for.
+export function letGo(word Count)
+	__Raw.storeRelease(word, offset: 0, value: set)
+	testStateChanged(schedulerOfThread())
+end 'letGo'
+
+// onRing is 1 where a service is the one sender on a receiver's ring, and else 0.
+export function onRing(receiver Count, sender Count) returns Count
+	return 1 if __Raw.loadAcquire(receiver, offset: serviceMutedOffset) == __Raw.wrappingAdd(sender, right: senderService) else 0
+end 'onRing'

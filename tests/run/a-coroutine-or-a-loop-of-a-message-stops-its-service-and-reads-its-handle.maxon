@@ -1,0 +1,60 @@
+// self.stop(), self.stopNow() and self.handle, reached in a coroutine or a parallel loop of a message, are the message's service's: the
+// stop ends it, so its wait returns, and the handle names it.
+//> coroutine: stop asked before false and after true
+//> coroutine: ended
+//> coroutine: stop now asked before false and after true
+//> coroutine: ended
+//> loop: stop asked before false and after true
+//> loop: ended
+//> loop: stop now asked before false and after true
+//> loop: ended
+
+service Quitter implements StopsNow
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function quits(kind String, atOnce bool)
+		let before = self.handle.isStopRequested()
+		if atOnce 'now'
+			self.stopNow()
+		end 'now' else 'later'
+			self.stop()
+		end 'later'
+		print("{kind}: stop {"now " if atOnce else ""}asked before {before} and after {self.handle.isStopRequested()}\n")
+	end 'quits'
+
+	export function awaited(atOnce bool)
+		_ = await async leaves(self, atOnce: atOnce)
+	end 'awaited'
+
+	export function looped(atOnce bool)
+		parallel i in 0 upto 2 'each'
+			if i == 1 then self.quits("loop", atOnce: atOnce)
+		end 'each'
+	end 'looped'
+end 'Quitter'
+
+function leaves(q Quitter, atOnce bool) returns bool
+	q.quits("coroutine", atOnce: atOnce)
+	return true
+end 'leaves'
+
+function main() returns ExitCode
+	for turn in 0 upto 4 'turns'
+		let quitter = spawn Quitter.create()
+		let atOnce = turn mod 2 == 1
+		if turn < 2 'coroutine'
+			try quitter.awaited(atOnce) otherwise panic("a live service takes the send")
+			quitter.wait()
+			print("coroutine: ended\n")
+		end 'coroutine' else 'loop'
+			try quitter.looped(atOnce) otherwise panic("a live service takes the send")
+			quitter.wait()
+			print("loop: ended\n")
+		end 'loop'
+	end 'turns'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,44 @@
+// A service never waits on itself: a message that sends to its own service while that is behind, itself and in a coroutine, leaves it on
+// no list, its own the least, so it stays free to be listed on another receiver that is behind.
+//> the service was on no list
+
+service Ticker
+	static function create() returns Self
+		return Self{}
+	end 'create'
+	export function tick()
+	end 'tick'
+
+	export function sends()
+		for _ in 0 to turnBehaviours 'ticks'
+			try self.handle.tick() otherwise panic("a live service takes the send")
+		end 'ticks'
+		onNoList("a message")
+		_ = await async sendsAgain(self.handle)
+		onNoList("a coroutine of a message")
+		self.stop()
+	end 'sends'
+end 'Ticker'
+
+function sendsAgain(own Ticker.handle) returns bool
+	try own.tick() otherwise panic("a live service takes the send")
+	return true
+end 'sendsAgain'
+
+// onNoList holds the running service, which is behind, to no entry on its ring and to its place on none.
+function onNoList(who String)
+	let own = runningService()
+	if not slowsSenders(own) then panic("the service is not behind")
+	if __Raw.loadAcquire(own, offset: serviceMutedOffset) != noSender then panic("a send of {who} to its own service put a sender on its list")
+	if __Raw.loadAcquire(own, offset: serviceOnOffset) != noService or __Raw.loadAcquire(own, offset: serviceWaitOffset) != waitNone then panic("a send of {who} to its own service listed it")
+end 'onNoList'
+
+function main() returns ExitCode
+	let ticker = spawn Ticker.create()
+	try ticker.sends() otherwise panic("a live service takes the send")
+	ticker.wait()
+	print("the service was on no list\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

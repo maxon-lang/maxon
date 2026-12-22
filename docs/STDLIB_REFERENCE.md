@@ -3586,8 +3586,8 @@ never waits on the service: it tells the service it holds the handle by a messag
 not reply, so a service's message or factory may run a child that holds one. A run whose message arrives after the end was asked
 for has its child ended by the service as the message arrives; one that takes the handle of a service that has ended ends its
 child itself as it starts; an end asked for after a run has given its result does nothing to it, so it does not reach the child
-that the cancel of a run's coroutine (`p.cancel()`) left running. A message of a cancelled coroutine is refused where the service is
-behind, which ends no child: the run then ends by the cancel, and `setRunEnd` throws. Where the caller's own `endTree()`
+that the cancel of a run's coroutine (`p.cancel()`) left running. A message of a task's cancelled coroutine is refused where the
+service is behind, which ends no child: the run then ends by the cancel, and `setRunEnd` throws. Where the caller's own `endTree()`
 ended the tree first, the `wait` gives the exit that end made. The owner's `shutdown()` is the end too, and so is `cancel()`, the
 kind to post when another service's end is the run's end (`stop.notifyStopped(RunEnd.cancelOf(runEnd))`). A test holds a program at a point with it:
 the program says it has reached the point, by a file it writes, and the test asks for the end then, where a deadline counted
@@ -3965,7 +3965,7 @@ cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 | `endAtDeadline()` | `TreeEnd` | — | Ends the child's run as a deadline the caller keeps ends it: the whole tree, as `endTree()` ends it, and each output stream with what its pipe holds, so a read parked on it returns. Where the child had exited by then, a stream whose pipe a process other than the child still held is held: its read gives what the pipe held and then throws `StreamError.outputHeld`; otherwise every stream reads to its end. Answers what `endTree()` answers. A read parks until its pipe ends or its run does, which this, `endTree()`, a `RunEnd`, a `wait` deadline and `release()` make; the child's exit alone ends no read. |
 | `setDumpGrace(grace WaitDeadline)` | — | — | Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree()` first ask the child for the dump of its runtime's state and wait up to the grace for it to exit, so its dump reaches the standard error the caller reads. `none` asks for no dump. Nothing after `release()`. |
 | `setLauncherRoute(route Option with LauncherRoute)` | — | `MxSubprocessError` | Give the child the launcher route of `Configuration.launcherRoute`: from then on a `wait` deadline and `endTree()` reach the child's program through it, the dump asked within the grace and the tree below the program's launcher ended before the child's own process. Throws what starting the route's command would. Nothing after `release()`. |
-| `setRunEnd(runEnd Option with RunEnd.handle)` | — | `MxSubprocessError` | Make the child's run one that the [`RunEnd`](#runend) of `runEnd`, where there is one, ends: its `end()` ends the child's tree as a `wait` deadline would, whether or not a `wait` is parked, at once where it was asked for already, and a `wait` that gives the child's exit after it throws what that deadline throws. Nothing after `release()`. Throws `ioFailed` where the coroutine is cancelled and a `RunEnd` is behind on its messages: the child runs on, and the `RunEnd` of `runEnd` does not end it; the one the child had may hold it still. |
+| `setRunEnd(runEnd Option with RunEnd.handle)` | — | `MxSubprocessError` | Make the child's run one that the [`RunEnd`](#runend) of `runEnd`, where there is one, ends: its `end()` ends the child's tree as a `wait` deadline would, whether or not a `wait` is parked, at once where it was asked for already, and a `wait` that gives the child's exit after it throws what that deadline throws. Nothing after `release()`. Throws `ioFailed` where a task's coroutine is cancelled and a `RunEnd` is behind on its messages: the child runs on, and the `RunEnd` of `runEnd` does not end it; the one the child had may hold it still. |
 | `usage()` | `ProcessUse` | — | What the child used, as the reap that took it measured it: its processor time, its peak resident memory and, on Windows, the most memory it had committed. It is known once `wait`, `pollExit` or `pollTermination` has taken the child's status; every figure is `unsupported` before that, after `release()`, where the system gives none, and for a child whose status nothing takes. |
 | `details()` | `ProcessDetails` | `ProcessError` | What the host says of the child now, as `ProcessHandle.details` does of any process. Throws `notFound` once the child is released, and once a `wait` or a poll has taken its status, which lets go of it (`wait`). |
 | `hasEnded()` | `bool` | `ProcessError` | Whether the child has ended, as `ProcessHandle.hasEnded` answers for any process: true once it has, whether or not it has been waited for. It reaps nothing and kills nothing. Throws `notFound` once the child is released. |
@@ -8068,7 +8068,7 @@ to a service that keeps up costs what it does without one. In each policy type `
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `underLoad()` | `bool` | Whether the service whose message runs is behind, so a handler may do cheaper work while it is. Off a message, it is false. |
+| `underLoad()` | `bool` | Whether the service whose message runs is behind, so a handler may do cheaper work while it is. A coroutine or a parallel loop of a message, a factory or a `finish` gets its service's answer. In a task (`main`, a test body and what they start), it is false. |
 
 #### OverloadPolicy and its policies
 

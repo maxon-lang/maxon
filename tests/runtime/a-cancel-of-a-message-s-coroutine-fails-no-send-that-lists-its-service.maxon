@@ -1,0 +1,98 @@
+// A send of a message's coroutine to a receiver that is behind lists the message's service and does not wait, so a cancel of the
+// coroutine fails neither that send nor one it makes once it is cancelled: both messages run, the service is muted as its message ends,
+// and everything ends. Each party is at its point:
+// - the receiver is held in its first message with a turn's worth queued behind it, so it slows its senders;
+// - the coroutine sends once and sleeps until its cancel, then sends again;
+// - the message yields to it, cancels it, and looks at its service, which is listed on the receiver;
+// - the receiver is let go once the service is muted.
+// with: runtime/calls
+// with: runtime/cancelledloops
+//> both sends of the cancelled coroutine were handled
+
+// The sends of the coroutine that were taken, by the word they are counted in.
+let coroutineSends = 2 as Count
+
+service Receiver
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function hold(called Count, goes Count)
+		inCallUntilSet(called, goes: goes)
+	end 'hold'
+	export function fills()
+	end 'fills'
+
+	export function counts(ran Count)
+		_ = __Raw.atomicAdd(ran, offset: 0, value: 1)
+	end 'counts'
+end 'Receiver'
+
+service Sender
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function sends(receiver Receiver.handle, ran Count, name Count)
+		let taken = newWord()
+		let sending = async sendsAroundCancel(receiver, ran: ran, taken: taken)
+		Scheduler.yield()
+		sending.cancel()
+		if __Raw.loadWord(taken, offset: 0) != coroutineSends then panic("a cancel failed a send of the message's coroutine: {__Raw.loadWord(taken, offset: 0)} were taken")
+		free(taken)
+		if __Raw.loadAcquire(runningService(), offset: serviceWaitOffset) != waitListed then panic("the coroutine's send did not list its message's service")
+		__Raw.storeRelease(name, offset: 0, value: runningService())
+	end 'sends'
+end 'Sender'
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let called = newWord()
+	let goes = newWord()
+	let ran = newWord()
+	let name = newWord()
+	let receiver = spawn Receiver.create()
+	try receiver.hold(called, goes: goes) otherwise panic("a live service takes the send")
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	for _ in 0 upto turnBehaviours 'fill'
+		try receiver.fills() otherwise panic("a live service takes the send")
+	end 'fill'
+	let sender = spawn Sender.create()
+	try sender.sends(receiver.handle, ran: ran, name: name) otherwise panic("a live service takes the send")
+	watchUntil(__Raw.codeAddress("senderMuted"), argument: name)
+	__Raw.storeRelease(goes, offset: 0, value: set)
+	testStateChanged(schedulerOfThread())
+	sender.handle.shutdown()
+	sender.wait()
+	receiver.handle.shutdown()
+	receiver.wait()
+	if __Raw.loadAcquire(ran, offset: 0) != coroutineSends then panic("the receiver did not run both messages of the coroutine")
+	free(called)
+	free(goes)
+	free(ran)
+	free(name)
+	print("both sends of the cancelled coroutine were handled\n")
+	return 0
+end 'main'
+
+// sendsAroundCancel sends once before it sleeps until its cancel and once after, and counts in the word at taken those that were taken.
+function sendsAroundCancel(receiver Receiver.handle, ran Count, taken Count) returns bool
+	if sent(receiver, ran: ran) then _ = __Raw.atomicAdd(taken, offset: 0, value: 1)
+	_ = napUntilCancelled(0)
+	if sent(receiver, ran: ran) then _ = __Raw.atomicAdd(taken, offset: 0, value: 1)
+	return true
+end 'sendsAroundCancel'
+
+function sent(receiver Receiver.handle, ran Count) returns bool
+	try receiver.counts(ran) otherwise return false
+	return true
+end 'sent'
+
+// senderMuted is whether the sender has named itself in the word at name and is muted, its message's release kept.
+function senderMuted(name Count) returns Count
+	let svc = __Raw.loadAcquire(name, offset: 0)
+	if svc == unset then return unset
+	return set if __Raw.loadAcquire(svc, offset: serviceWaitOffset) > waitListed else unset
+end 'senderMuted'
+
+// unsupported-targets: wasm32-wasi
