@@ -1,0 +1,209 @@
+// A `for` over a value that nothing else names, whose `createIterator` lends the cursor, ends that value once, after the last
+// pass or where a break, a return, a throw or a failure in its body leaves the loop, and never ends the cursor, which is a
+// part of it. A `createIterator` that fails ends the loop before its first pass, and the value too, and is no failure of the
+// code around the loop, which a failure of making the value is.
+typealias Num = int(0 to 1000)
+
+enum WalkError implements Error
+	stopped
+end 'WalkError'
+
+type Cursor
+	var name as String
+
+	static function make(name String) returns Self
+		return Self{name: "{name}, a name long enough to be on the heap"}
+	end 'make'
+
+	function current() returns borrowed String
+		return self.name
+	end 'current'
+
+	function advance() throws IterationError
+		if self.name.byteLength() == 0 then return
+		throw IterationError.exhausted
+	end 'advance'
+end 'Cursor'
+
+type Shelf
+	var cursor as Cursor
+	var label as String
+
+	static function make(name String) returns Self
+		return Self{cursor: Cursor.make(name), label: "{name}, a label long enough to be on the heap"}
+	end 'make'
+
+	function createIterator() returns borrowed Cursor
+		return self.cursor
+	end 'createIterator'
+end 'Shelf'
+
+// Maybe lends its cursor only where it is not empty, and moves it on.
+type Maybe
+	export var steps as Steps
+	var label as String
+
+	static function make(count Num) returns Self
+		return Self{steps: Steps.make(count), label: "{count}, a label long enough to be on the heap"}
+	end 'make'
+
+	function createIterator() returns borrowed Steps throws IterationError
+		if self.steps.left == 0 then throw IterationError.exhausted
+		return self.steps
+	end 'createIterator'
+end 'Maybe'
+
+type Steps
+	export var left as Num
+	var name as String
+
+	static function make(left Num) returns Self
+		return Self{left: left, name: "{left}, a name long enough to be on the heap"}
+	end 'make'
+
+	function current() returns borrowed String
+		return self.name
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.left <= 1 then throw IterationError.exhausted
+		self.left = self.left - 1
+		self.name = "{self.left}, a name long enough to be on the heap"
+	end 'advance'
+end 'Steps'
+
+// Lasting lends a cursor that no pass moves on, or none.
+type Lasting
+	var cursor as Cursor
+	var full as bool
+
+	static function make(name String, full bool) returns Self
+		return Self{cursor: Cursor.make(name), full: full}
+	end 'make'
+
+	function createIterator() returns borrowed Cursor throws IterationError
+		if not self.full then throw IterationError.exhausted
+		return self.cursor
+	end 'createIterator'
+end 'Lasting'
+
+function returned() returns String
+	for x in Shelf.make("returned") 'each'
+		return x.clone()
+	end 'each'
+	return "none"
+end 'returned'
+
+function thrown(name String) returns Num throws WalkError
+	for x in Shelf.make(name) 'each'
+		if x.byteLength() > 40 then throw WalkError.stopped
+	end 'each'
+	return 1
+end 'thrown'
+
+function maybeReturned(full bool) returns String
+	for x in Lasting.make("lasting", full: full) 'each'
+		return x.clone()
+	end 'each'
+	return "nothing lent"
+end 'maybeReturned'
+
+function picked(name String, ok bool, full bool) returns Lasting throws WalkError
+	if not ok then throw WalkError.stopped
+	return Lasting.make(name, full: full)
+end 'picked'
+
+function tried(ok bool, full bool) returns String throws WalkError
+	for x in try picked("picked", ok: ok, full: full) 'each'
+		return x.clone()
+	end 'each'
+	return "nothing lent"
+end 'tried'
+
+function covered(ok bool, full bool)
+	try 'cover'
+		for x in try picked("covered", ok: ok, full: full) 'each'
+			print("{x}\n")
+			_ = try thrown(x)
+		end 'each'
+		print("walked\n")
+	end 'cover' otherwise (why) 'failed'
+		match why 'why'
+			stopped then print("stopped\n")
+		end 'why'
+	end 'failed'
+end 'covered'
+
+function nested() returns Num
+	var total = 0 as Num
+	for x in Shelf.make("nested") 'each'
+		let got = try thrown(x) otherwise 7
+		total = try total + got otherwise total
+		try 'inner'
+			for y in Lasting.make("inner", full: true) 'inside'
+				print("{y}\n")
+				_ = try thrown(y)
+			end 'inside'
+		end 'inner' otherwise 'failed'
+			print("failed inside\n")
+		end 'failed'
+	end 'each'
+	return total
+end 'nested'
+
+function main() returns ExitCode
+	for x in Shelf.make("ended") 'ended'
+		print("{x}\n")
+	end 'ended'
+	for x in Shelf.make("left") 'left'
+		print("{x}\n")
+		break 'left'
+	end 'left'
+	print("{returned()}\n")
+	print("{try thrown("thrown") otherwise 0} {try thrown("a") otherwise 0}\n")
+	print("{nested()}\n")
+	print("{maybeReturned(true)}\n{maybeReturned(false)}\n")
+	for x in Lasting.make("lent", full: true) 'lent'
+		print("{x}\n")
+	end 'lent'
+	for x in Lasting.make("unlent", full: false) 'unlent'
+		print("{x}\n")
+	end 'unlent'
+	for (ok, full) in [(true, true), (true, false), (false, true)] 'cases'
+		print("{try tried(ok, full: full) otherwise "not picked"}\n")
+		covered(ok, full: full)
+	end 'cases'
+	var maybe = Maybe.make(3)
+	for round in 0 upto 3 'rounds'
+		for x in maybe 'each'
+			print("{round}: {x}\n")
+			if round == 0 then break 'each'
+		end 'each'
+	end 'rounds'
+	print("{maybe.steps.left}\n")
+	return 0
+end 'main'
+
+//> ended, a name long enough to be on the heap
+//> left, a name long enough to be on the heap
+//> returned, a name long enough to be on the heap
+//> 0 1
+//> inner, a name long enough to be on the heap
+//> failed inside
+//> 7
+//> lasting, a name long enough to be on the heap
+//> nothing lent
+//> lent, a name long enough to be on the heap
+//> picked, a name long enough to be on the heap
+//> covered, a name long enough to be on the heap
+//> stopped
+//> nothing lent
+//> walked
+//> not picked
+//> stopped
+//> 0: 3, a name long enough to be on the heap
+//> 1: 3, a name long enough to be on the heap
+//> 1: 2, a name long enough to be on the heap
+//> 1: 1, a name long enough to be on the heap
+//> 2: 1, a name long enough to be on the heap
+//> 1

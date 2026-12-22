@@ -26,8 +26,10 @@ end 'walkScope'
 
 function stmt(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
 	let mark = o.inFlight.count()
+	// A statement of a block inside an argument leaves the changes that the call around it queued to that call.
+	let staleMark = o.stale.count()
 	let visited = visitStmtOwn(o, p: p, ms: ms, st: st, s: s)
-	let out = applyStale(o, p: p, ms: ms, mark: 0 as Count, args: ast.NodeIDList.create(0), s: visited)
+	let out = applyStale(o, p: p, ms: ms, mark: staleMark, args: ast.NodeIDList.create(0), s: visited)
 	land(o, mark: mark)
 	return endPending(out)
 end 'stmt'
@@ -74,14 +76,14 @@ function visitStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		return join(o, p: p, ms: ms, a: a, b: b)
 	end 'if'
 	if k == ast.NodeKind.ifTryStmt then return ifTryStmtOwn(o, p: p, ms: ms, st: st, s: s)
-	if k == ast.NodeKind.whileStmt then return loopOwn(o, p: p, ms: ms, target: st, s: s, fresh: ast.noLocal, owned: false)
+	if k == ast.NodeKind.whileStmt then return loopOwn(o, p: p, ms: ms, target: st, s: s, walk: Option.none, fresh: ast.noLocal, owned: false)
 	if k == ast.NodeKind.forStmt and not ast.forStmtIsRange(ms.tree(), id: st) 'forEach'
 		return forEachOwn(o, p: p, ms: ms, st: st, s: s)
 	end 'forEach'
 	if k == ast.NodeKind.forStmt 'for'
 		let start = expr(o, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: st), s: s)
 		let bound = expr(o, p: p, ms: ms, e: ast.forStmtTo(ms.tree(), id: st), s: start)
-		return loopOwn(o, p: p, ms: ms, target: st, s: bound, fresh: ast.noLocal, owned: false)
+		return loopOwn(o, p: p, ms: ms, target: st, s: bound, walk: Option.none, fresh: ast.noLocal, owned: false)
 	end 'for'
 	if k == ast.NodeKind.matchStmt 'match'
 		let outer = o.leavingMatch
@@ -211,7 +213,7 @@ function endKept(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		requireNotProjected(o, p: p, ms: ms, path: AccessPath.at(local), site: site)
 		for h in s.holds 'holders'
 			if h.held != local or h.holder == binding.holder then continue 'holders'
-			_ = lentChanged(o, p: p, ms: ms, holder: h.holder, lender: pathText(o, p: p, ms: ms, path: AccessPath.at(local)), bound: 0 as ast.NodeID, site: site)
+			_ = lentChanged(o, p: p, ms: ms, holder: h.holder, lender: pathText(o, p: p, ms: ms, path: AccessPath.at(local)), bound: 0 as ast.NodeID, site: site, moves: true)
 		end 'holders'
 	end 'ended'
 	return applyStale(o, p: p, ms: ms, mark: mark, args: ast.NodeIDList.create(0), s: s)
@@ -379,8 +381,9 @@ end 'temporaryIn'
 // view that stands for what it borrows (standsForBorrows) is a temporary only where what it borrows cannot be followed.
 function temporaryLender(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, fallback bool) returns Option with ast.NodeID
 	let from = lenders(o, p: p, ms: ms, call: call)
+	let result = ownType(o, node: call)
 	for i in 0 upto from.count() 'each'
-		if standsForBorrows(o, p: p, ms: ms, call: call, lender: from.get(i)) 'view'
+		if standsForBorrows(o, p: p, ms: ms, result: result, lender: from.get(i)) 'view'
 			if valueBorrows(o, p: p, ms: ms, e: from.get(i), fallback: fallback).untracked then return Option.some(from.get(i))
 			continue 'each'
 		end 'view'
@@ -434,8 +437,9 @@ end 'assignStmtOwn'
 // assignToOwn checks the assignment st of its value to target, its target or the place a try before it covers. A change
 // it made to what a let bound to a borrowed result holds makes the let stale after it (applyStale).
 function assignToOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, consumes s OwnState) returns OwnState
+	let mark = o.stale.count()
 	let assigned = assignTo(o, p: p, ms: ms, st: st, target: target, s: s)
-	return applyStale(o, p: p, ms: ms, mark: 0 as Count, args: ast.NodeIDList.create(0), s: assigned)
+	return applyStale(o, p: p, ms: ms, mark: mark, args: ast.NodeIDList.create(0), s: assigned)
 end 'assignToOwn'
 
 function assignTo(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, consumes s OwnState) returns OwnState
@@ -472,7 +476,7 @@ function assignTo(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	if k == ast.NodeKind.memberExpr 'member'
 		let field = ast.memberExprName(ms.tree(), id: target).clone()
 		let out = consumeInto(o, p: p, ms: ms, target: target, value: value, dest: OwnDest.make(OwnDestKind.destField, name: field.clone()), s: s)
-		if changesProjection(o, p: p, ms: ms, e: target, site: site, what: "assigned", s: out) 'projection'
+		if changesProjection(o, p: p, ms: ms, e: target, site: site, what: "assigned", cursor: false, s: out) 'projection'
 			return changedThroughProjection(o, p: p, ms: ms, st: st, target: target, of: ast.memberExprObj(ms.tree(), id: target), s: out)
 		end 'projection'
 		let path = pathOf(o, p: p, ms: ms, e: target)
@@ -624,7 +628,7 @@ end 'ifTryStmtOwn'
 function enterTry(mutates o Ownership, handles bool, start diag.U32, block bool) returns bool
 	if not handles and o.catches.count() > 0 then return false
 	let obliged = o.obliged.count()
-	o.catches.push(OwnCatch.make(not handles, obliged: obliged, start: start, block: block))
+	o.catches.push(OwnCatch.make(not handles, obliged: obliged, start: start, block: block, stale: o.stale.count()))
 	return true
 end 'enterTry'
 
@@ -636,7 +640,7 @@ end 'leaveTry'
 // leaveTryCaught ends the try of a try expression and gives what its handler starts with: where the try added no catch, a
 // state that no path reaches.
 function leaveTryCaught(mutates o Ownership, added bool) returns OwnCatch
-	if not added then return OwnCatch.make(true, obliged: 0 as Count, start: 0 as diag.U32, block: false)
+	if not added then return OwnCatch.make(true, obliged: 0 as Count, start: 0 as diag.U32, block: false, stale: 0 as Count)
 	return leaveTry(o)
 end 'leaveTryCaught'
 
@@ -664,7 +668,8 @@ function failure(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	let from = o.catchAt(last).obliged
 	let drains = drainsLeftByFailure(o, catch: last)
 	leaveDrains(o, p: p, ms: ms, from: drains, s: s, site: site)
-	let left = leave(o, p: p, ms: ms, from: from, drains: drains, s: s.clone(), site: site, kind: OwnDropKind.dropFailure)
+	let ended = withFlightEnded(o, mark: o.catchAt(last).stale, s: s.clone())
+	let left = leave(o, p: p, ms: ms, from: from, drains: drains, s: ended, site: site, kind: OwnDropKind.dropFailure)
 	let entry = exchange(o.catchAt(last).entry, value: OwnState.unreachable())
 	let joined = join(o, p: p, ms: ms, a: entry, b: left)
 	o.catchAt(last).entry = joined
@@ -698,9 +703,12 @@ end 'giveInFlight'
 function handled(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, failure ast.TryFailure, consumes caught OwnCatch) returns OwnState
 	let mark = o.inFlight.count()
 	var out = OwnState.unreachable()
-	let entry = caught.entry.clone()
+	// What runs here leaves the statement, whose other values in flight are dropped before it.
+	let entry = withFlightEnded(o, mark: 0 as Count, s: caught.entry.clone())
+	var reached = caught
+	reached.entry = entry.clone()
 	match failure 'failure'
-		handler(block) then out = walkHandler(o, p: p, ms: ms, node: e, body: ast.handlerBlockBodyRef(ms.tree(), id: block), caught: caught)
+		handler(block) then out = walkHandler(o, p: p, ms: ms, node: e, body: ast.handlerBlockBodyRef(ms.tree(), id: block), caught: reached)
 		returns(ret) then _ = returnStmtOwn(o, p: p, ms: ms, st: ret, s: entry)
 		breaks(brk) then _ = jumpOwn(o, p: p, ms: ms, st: brk, s: entry, isBreak: true)
 		continues(cont) then _ = jumpOwn(o, p: p, ms: ms, st: cont, s: entry, isBreak: false)
@@ -961,8 +969,9 @@ function requireLenderLent(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 		return
 	end 'readOnly'
 	let from = lenders(o, p: p, ms: ms, call: call)
+	let result = ownType(o, node: call)
 	for i in 0 upto from.count() 'each'
-		if standsForBorrows(o, p: p, ms: ms, call: call, lender: from.get(i)) 'view'
+		if standsForBorrows(o, p: p, ms: ms, result: result, lender: from.get(i)) 'view'
 			requireBorrowsLent(o, p: p, ms: ms, e: from.get(i), site: site, fnName: fnName, changing: changing)
 		end 'view' else 'lender'
 			requireLentByParameters(o, p: p, ms: ms, e: from.get(i))
@@ -970,12 +979,17 @@ function requireLenderLent(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	end 'each'
 end 'requireLenderLent'
 
-// requireValueLent is requireLentByParameters for e, which no call lends: a place the caller lent, or a String literal.
+// requireValueLent is requireLentByParameters for e, which no call lends: a place the caller lent, or a String literal, which is
+// lent only to be read.
 function requireValueLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fnName String, changing bool)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	let path = pathOf(o, p: p, ms: ms, e: e)
 	if not path.isPlace() 'fresh'
-		if not isStaticString(ms, e: e) then failMadeHere(o, p: p, site: site, fnName: fnName)
+		if not isStaticString(ms, e: e) 'made'
+			failMadeHere(o, p: p, site: site, fnName: fnName)
+		end 'made' else if changing 'readOnly'
+			fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and a String literal is only read; return a place in 'self', or declare 'returns T' to give a value")
+		end 'readOnly'
 		return
 	end 'fresh'
 	requirePlaceLent(o, p: p, ms: ms, e: e, path: path, site: site, fnName: fnName, changing: changing)
@@ -1058,9 +1072,11 @@ end 'jumpOwn'
 
 // loop walks the body again from what the first walk added to the state, which is enough for a fact to reach the top of
 // the next iteration; a first walk that adds nothing needs no second.
+// walk is what each pass of a for changes of what it walks, which what the pass runs next meets, as it would after the
+// written calls.
 // fresh is a local that each pass through the body gives a value of its own before the body runs, or none; owned is whether
 // the pass owns it, so that one that cannot be dropped must be moved on or ended by the pass, as a local the body declares.
-function loopOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, consumes s OwnState, fresh ast.LocalID, owned bool) returns OwnState
+function loopOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, consumes s OwnState, walk Option with OwnWalk, fresh ast.LocalID, owned bool) returns OwnState
 	let k = ms.tree().kindOf(target)
 	if k != ast.NodeKind.whileStmt and k != ast.NodeKind.forStmt then panic("ownership: the node {target} of kind {k.name} is no loop")
 	let isWhile = k == ast.NodeKind.whileStmt
@@ -1070,32 +1086,53 @@ function loopOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	pushFrameOwn(o, target: target)
 	let frame = try o.frames.count() - 1 otherwise 0 as Count
 	var top = s
-	var head = loopHeadOwn(o, p: p, ms: ms, cond: cond, s: top.clone())
+	var head = loopHeadOwn(o, p: p, ms: ms, cond: cond, walk: walk, s: top.clone())
 	for i in 0 upto 2 'walks'
 		var pass = head.clone()
 		if fresh != ast.noLocal then pass = without(pass, l: fresh)
 		let passMark = o.obliged.count()
 		if owned then oblige(o, p: p, ms: ms, l: fresh, site: offsetOfOwn(o, p: p, ms: ms, node: target))
-		let after = walkScope(o, p: p, ms: ms, body: body, s: pass, mark: passMark)
-		let continues = o.frameAt(frame).continues.clone()
+		let walked = walkScope(o, p: p, ms: ms, body: body, s: pass, mark: passMark)
+		let after = changeWalked(o, p: p, ms: ms, walk: walk, before: false, s: walked)
+		let continues = changeWalked(o, p: p, ms: ms, walk: walk, before: false, s: o.frameAt(frame).continues.clone())
 		let back = joinLoop(o, p: p, ms: ms, entry: top.clone(), back: after)
-		let next = joinLoop(o, p: p, ms: ms, entry: back, back: continues)
+		var next = joinLoop(o, p: p, ms: ms, entry: back, back: continues)
+		if entered then next = withParallelChanges(o, s: next)
 		if sameState(next, b: top) then break 'walks'
 		top = next
-		head = loopHeadOwn(o, p: p, ms: ms, cond: cond, s: top.clone())
+		head = loopHeadOwn(o, p: p, ms: ms, cond: cond, walk: walk, s: top.clone())
 	end 'walks'
 	let closed = popFrameOwn(o)
 	leaveParallel(o, entered: entered)
 	if ast.leftByBreakAlone(ms.tree(), loop: target) then return closed.breaks
-	return join(o, p: p, ms: ms, a: head, b: closed.breaks)
+	// A for finds its walk ended before it changes anything ahead of the body, and a while once its condition has run.
+	return join(o, p: p, ms: ms, a: head if isWhile else top, b: closed.breaks)
 end 'loopOwn'
 
 // loopHeadOwn is what runs at the top of a loop, where its entry and every path back from its body meet, before each
-// pass: a while's condition, which therefore meets what an earlier pass, or an earlier run of itself, moved.
-function loopHeadOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, cond ast.NodeID, consumes s OwnState) returns OwnState
-	if cond == 0 then return s
-	return expr(o, p: p, ms: ms, e: cond, s: s)
+// pass: a while's condition, which therefore meets what an earlier pass, or an earlier run of itself, moved, or what a for
+// changes of what it walks ahead of the body.
+function loopHeadOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, cond ast.NodeID, walk Option with OwnWalk, consumes s OwnState) returns OwnState
+	let walked = changeWalked(o, p: p, ms: ms, walk: walk, before: true, s: s)
+	if cond == 0 then return walked
+	return expr(o, p: p, ms: ms, e: cond, s: walked)
 end 'loopHeadOwn'
+
+// changeWalked is the state s after what a pass of a for changes of what it walks, ahead of its body (before) or past it.
+function changeWalked(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, walk Option with OwnWalk, before bool, consumes s OwnState) returns OwnState
+	match walk 'walk'
+		some(change) then return passChanged(o, p: p, ms: ms, change: change, makes: change.before if before else change.after, s: s)
+		none then return s
+	end 'walk'
+end 'changeWalked'
+
+// passChanged is the state s after change, where the pass makes it there.
+function passChanged(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, change OwnWalk, makes bool, consumes s OwnState) returns OwnState
+	if s.dead or not makes then return s
+	let mark = o.stale.count()
+	o.stale.append(change.lets.clone())
+	return applyStale(o, p: p, ms: ms, mark: mark, args: ast.NodeIDList.create(0), s: s)
+end 'passChanged'
 
 // forEachOwn checks a for over a collection. An array lends each element to the variable in turn, so a place it is stays
 // held while the body runs, as a match subject is while an arm that binds its payload does: the body may read it but
@@ -1112,7 +1149,12 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	let projected = projectionOf(o, ms: ms, e: source) != 0
 	if o.c.typing.drains.has(st as Count) then return drainOwn(o, p: p, ms: ms, st: st, path: path, s: start)
 	let lending = lendingPath(o, p: p, ms: ms, e: source)
-	if ast.forStmtIsMutates(ms.tree(), id: st) then requireLendsWritably(o, p: p, ms: ms, st: st, path: lending, s: start)
+	let staleMark = o.stale.count()
+	if ast.forStmtIsMutates(ms.tree(), id: st) 'lendsToChange'
+		requireLendsWritably(o, p: p, ms: ms, st: st, path: lending, s: start)
+		// The body changes the elements, each through the variable, and that change leaves stale what holds one.
+		truncate(o.stale, mark: staleMark)
+	end 'lendsToChange'
 	var held = path.isPlace() or projected
 	// An array that a call lends to be walked by `for mutates` is some part of what the call lends from.
 	var walked = lending.clone()
@@ -1122,6 +1164,9 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	end 'lentArray'
 	var lends = walked.isPlace()
 	var fresh = ast.noLocal
+	var walk = Option.none as Option with OwnWalk
+	// The loop is named where it lends its elements to change, which a copy of the array would not see.
+	var holder = mutatesLoopHolder if ast.forStmtIsMutates(ms.tree(), id: st) else ""
 	if o.c.typing.iterations.has(st as Count) 'protocol'
 		let info = iterationOwn(o, node: st)
 		lends = false
@@ -1133,9 +1178,12 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		held = held and (walksItself or holdsBorrowOf(o, p: p, ms: ms, t: info.cursorTy))
 		let site = offsetOfOwn(o, p: p, ms: ms, node: source)
 		let writes = ast.isByAddress(info.advance.selfConv) or ast.isByAddress(info.current.selfConv)
-		if walksItself and held and writes and not changesProjection(o, p: p, ms: ms, e: source, site: site, what: "moved on as the cursor of a for", s: start) 'advances'
+		let mover = advanceMethod if ast.isByAddress(info.advance.selfConv) else currentMethod
+		if walksItself and projected and writes then holder = lentCursorHolder.clone()
+		if walksItself and held and writes and not changesProjection(o, p: p, ms: ms, e: source, site: site, what: "moved on as the cursor of a for, whose '{mover}' mutates self", cursor: true, s: start) 'advances'
 			requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, path: path, change: ChangeKind.inPlace, s: start)
 		end 'advances'
+		if walksItself then walk = Option.some(OwnWalk.make(takeStale(o, mark: staleMark), before: ast.isByAddress(info.current.selfConv), after: ast.isByAddress(info.advance.selfConv)))
 	end 'protocol'
 	// A view lends its elements read-only, so the variable is no way to change the array.
 	let walksView = ast.typeKind(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ownType(o, node: source))) == ast.TypeKind.builtinView
@@ -1153,8 +1201,7 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		let lent = lentPaths(o, p: p, ms: ms, e: source)
 		for i in 0 upto lent.count() 'each'
 			var loop = OwnProjection.make(lent.get(i).clone(), place: 0 as ast.NodeID, kind: OwnProjectionKind.projectLoop, ty: ownType(o, node: source))
-			// The loop is named where it lends its elements to change, which a copy of the array would not see.
-			if ast.forStmtIsMutates(ms.tree(), id: st) then loop.holder = mutatesLoopHolder
+			loop.holder = holder.clone()
 			o.projections.push(loop)
 		end 'each'
 	end 'hold'
@@ -1166,7 +1213,7 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	if not path.isPlace() and holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: source)) 'borrows'
 		holdWalked(o, p: p, ms: ms, source: source, holder: "the view this loop walks" if walksView else "the cursor this loop walks")
 	end 'borrows'
-	let out = loopOwn(o, p: p, ms: ms, target: st, s: start, fresh: fresh, owned: false)
+	let out = loopOwn(o, p: p, ms: ms, target: st, s: start, walk: walk, fresh: fresh, owned: false)
 	release(o, mark: mark)
 	for _ in 0 upto lent.count() 'unlend'
 		_ = try o.lenders.pop() otherwise panic("ownership: the lender of a loop's variable vanished")
@@ -1209,10 +1256,11 @@ function forSourceOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		let info = iterationOwn(o, node: st)
 		if info.hasFactory and info.factory.selfConv != ast.Convention.convLet 'taken'
 			let mark = o.inFlight.count()
+			let staleMark = o.stale.count()
 			let out = argument(o, p: p, ms: ms, e: source, conv: info.factory.selfConv, dest: OwnDest.make(OwnDestKind.destParameter, name: "self"), s: s)
 			// The factory has the collection before the first pass, and ends it itself.
 			land(o, mark: mark)
-			return out
+			return applyStale(o, p: p, ms: ms, mark: staleMark, args: ast.NodeIDList from [source], s: out)
 		end 'taken'
 	end 'protocol'
 	return expr(o, p: p, ms: ms, e: source, s: s)
@@ -1226,7 +1274,7 @@ end 'forSourceOwn'
 function requireLendsWritably(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, path AccessPath, s OwnState)
 	let source = ast.forStmtFrom(ms.tree(), id: st)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: source)
-	if changesProjection(o, p: p, ms: ms, e: source, site: site, what: "walked by 'for mutates', which changes its elements", s: s) then return
+	if changesProjection(o, p: p, ms: ms, e: source, site: site, what: "walked by 'for mutates', which changes its elements", cursor: false, s: s) then return
 	if not path.isPlace() 'temporary'
 		fail(o, p: p, site: site, code: diag.errMutatesLoopSource, msg: "a 'for mutates' changes the elements of the array it walks, which takes an array place the function may write: a 'var', a 'mutates' parameter or a field of a mutable 'self'; this one is a temporary that nothing would see changed; bind it to a 'var' first, or drop 'mutates'")
 		return
@@ -1247,6 +1295,7 @@ function drainOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	let source = ast.forStmtFrom(ms.tree(), id: st)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: source)
 	let held = path.isPlace()
+	let staleMark = o.stale.count()
 	if held 'place'
 		requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, path: path, change: ChangeKind.inPlace, s: s)
 	end 'place' else 'temporary'
@@ -1263,7 +1312,9 @@ function drainOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		o.projections.push(OwnProjection.make(path.clone(), place: 0 as ast.NodeID, kind: OwnProjectionKind.projectDrain, ty: ownType(o, node: source)))
 		o.draining = table.successor(o.draining)
 	end 'hold'
-	let out = loopOwn(o, p: p, ms: ms, target: st, s: s, fresh: element, owned: true)
+	// Each pass empties the slot of its element before the body runs, and the array holds none once the walk ends.
+	let walk = OwnWalk.make(takeStale(o, mark: staleMark), before: true, after: false)
+	let out = loopOwn(o, p: p, ms: ms, target: st, s: s, walk: Option.some(walk), fresh: element, owned: true)
 	release(o, mark: mark)
 	if held then o.draining = table.predecessor(o.draining)
 	if linear 'unwalk'
@@ -1334,9 +1385,12 @@ function matchOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	if consuming 'consumes'
 		_ = requireMayTakeApart(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: subject), t: ast.contentType(ms.types, reads: p.types, t: ownType(o, node: subject)), what: "a 'match consumes'")
 		let flight = o.inFlight.count()
+		let staleMark = o.stale.count()
 		start = consume(o, p: p, ms: ms, e: subject, dest: OwnDest.of(OwnDestKind.destMatch), s: start)
-		// The arms take the subject apart, each owning what it binds, so the subject is no longer in flight in them.
+		// The arms take the subject apart, each owning what it binds, so the subject is no longer in flight in them, and what
+		// was lent from it is stale in them, even where a call around the match still waits for its arguments.
 		land(o, mark: flight)
+		start = applyStale(o, p: p, ms: ms, mark: staleMark, args: ast.NodeIDList.create(0), s: start)
 	end 'consumes' else 'reads'
 		start = expr(o, p: p, ms: ms, e: subject, s: start)
 	end 'reads'
@@ -1531,14 +1585,15 @@ end 'requireUnnamedCasesDroppable'
 
 // ParallelScope is a parallel loop whose body encloses the code being checked: from is its first variable (the index of
 // enumerated() comes first), and own, where it walks a place, the element each iteration is lent, as a path into that
-// place.
+// place. changed is what the body leaves stale of the lets from around the loop, wherever in it that is.
 type ParallelScope
 	var from as ast.LocalID
 	var hasOwn as bool
 	var own as AccessPath
+	var changed as OwnStales
 
 	static function make(from ast.LocalID, hasOwn bool, consumes own AccessPath) returns Self
-		return Self{from: from, hasOwn: hasOwn, own: own}
+		return Self{from: from, hasOwn: hasOwn, own: own, changed: OwnStales.create(0)}
 	end 'make'
 end 'ParallelScope'
 
@@ -1561,6 +1616,28 @@ end 'enterParallel'
 function leaveParallel(mutates o Ownership, entered bool)
 	if entered then _ = try o.parallels.pop() otherwise panic("ownership: a parallel loop ended that was never begun")
 end 'leaveParallel'
+
+// noteParallelChange records change, which leaves a let stale, for each parallel loop around the code that stands inside the
+// let's scope.
+function noteParallelChange(mutates o Ownership, change OwnStale)
+	for i in 0 upto o.parallels.count() 'each'
+		if (change.local as Count) < (o.parallelAt(i).from as Count) then o.parallelAt(i).changed.push(change.clone())
+	end 'each'
+end 'noteParallelChange'
+
+// withParallelChanges is the state s at the top of the innermost parallel loop, where an iteration meets what any other
+// changed, though that one runs beside it, or left the loop with a failure after the change.
+function withParallelChanges(mutates o Ownership, consumes s OwnState) returns OwnState
+	let innermost = try o.parallels.count() - 1 otherwise panic("ownership: no parallel loop encloses the code")
+	var out = s
+	for change in o.parallelAt(innermost).changed 'each'
+		if out.has(change.local) then continue 'each'
+		var fact = lentChangedFact(change)
+		fact.aroundLoop = true
+		out = withFact(out, fact: fact)
+	end 'each'
+	return out
+end 'withParallelChanges'
 
 // parallelAllows is whether the bodies of the parallel loops around the code may change or move the place path: from the
 // innermost out, a place declared in a body is that iteration's own, and so is a part of the element it is lent, which

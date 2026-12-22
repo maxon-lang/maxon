@@ -1,0 +1,226 @@
+// A `mutates self` method lends the address of a place, and a `for` and an interpolation, which write no call, read the value
+// there as the written call does: on a value of the type, through a bound, and through the table of an interface value, for a
+// place of one word, of several, of a byte, and of a value that owns heap memory.
+typealias Num = int(0 to 1000)
+
+typealias Small = int(0 to 255)
+
+typealias Real = float(f64.min to f64.max)
+
+typealias Nums = Array with Num
+
+type Wide
+	export var a as Num
+	export var b as Num
+	export var c as Real
+
+	static function make(a Num) returns Self
+		return Self{a: a, b: 77, c: 0.5}
+	end 'make'
+end 'Wide'
+
+type Text
+	export var words as String
+	export var n as Num
+
+	static function make(n Num) returns Self
+		return Self{words: "text {n}, long enough to be on the heap", n: n}
+	end 'make'
+end 'Text'
+
+enum Color
+	red
+	blue
+end 'Color'
+
+union Note
+	empty
+	written(words String)
+end 'Note'
+
+interface Walk uses Item
+	function current(mutates self) returns borrowed Item
+	function advance(mutates self) throws IterationError
+end 'Walk'
+
+type Pair uses T implements Walk with T
+	var first as T
+	var second as T
+	var past as bool
+
+	static function make(consumes first T, consumes second T) returns Self
+		return Self{first: first, second: second, past: false}
+	end 'make'
+
+	function current(mutates self) returns borrowed T
+		if self.past then return self.second
+		return self.first
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.past then throw IterationError.exhausted
+		self.past = true
+	end 'advance'
+end 'Pair'
+
+function numbers(mutates w T) uses T where T implements Walk with Num
+	for n in w 'each'
+		print("bound {n}\n")
+	end 'each'
+	print("bound {w.current()}\n")
+end 'numbers'
+
+function texts(mutates w T) uses T where T implements Walk with Text
+	for t in w 'each'
+		print("bound {t.words}\n")
+	end 'each'
+	print("bound {w.current().words}\n")
+end 'texts'
+
+function words(mutates w Walk with String)
+	for s in w 'each'
+		print("value {s}\n")
+	end 'each'
+	print("value {w.current()}\n")
+end 'words'
+
+interface Shown
+	function toString(mutates self) returns borrowed String
+end 'Shown'
+
+type Counter implements Shown
+	var text as String
+	var n as Num
+
+	static function make() returns Self
+		return Self{text: "", n: 0}
+	end 'make'
+
+	function toString(mutates self) returns borrowed String
+		if self.n < 9 then self.n = self.n + 1
+		self.text = "count {self.n}, long enough to be on the heap"
+		return self.text
+	end 'toString'
+end 'Counter'
+
+type Holder
+	export var shown as Shown
+
+	static function make() returns Self
+		return Self{shown: Counter.make()}
+	end 'make'
+end 'Holder'
+
+function throughBound(mutates x T) uses T returns String where T implements Shown
+	let unwritten = "{x}"
+	let written = "{x.toString()}"
+	return "{unwritten} | {written} | {"{x:q}"}"
+end 'throughBound'
+
+function throughValue(mutates x Shown) returns String
+	let unwritten = "{x}"
+	let written = "{x.toString()}"
+	return "{unwritten} | {written} | {"{x:q}"}"
+end 'throughValue'
+
+function main() returns ExitCode
+	var nums = Pair.make(7 as Num, second: 8 as Num) as Walk with Num
+	for n in nums 'nums'
+		print("num {n}\n")
+	end 'nums'
+	print("num {nums.current()}\n")
+	var smalls = Pair.make(200 as Small, second: 201 as Small) as Walk with Small
+	for n in smalls 'smalls'
+		print("byte {n}\n")
+	end 'smalls'
+	print("byte {smalls.current()}\n")
+	var reals = Pair.make(1.5 as Real, second: 2.25 as Real) as Walk with Real
+	for n in reals 'reals'
+		print("float {n}\n")
+	end 'reals'
+	print("float {reals.current()}\n")
+	var wides = Pair.make(Wide.make(1), second: Wide.make(2)) as Walk with Wide
+	for w in wides 'wides'
+		print("wide {w.a} {w.b} {w.c}\n")
+	end 'wides'
+	print("wide {wides.current().a} {wides.current().b} {wides.current().c}\n")
+	var colors = Pair.make(Color.red, second: Color.blue) as Walk with Color
+	for c in colors 'colors'
+		print("enum {c}\n")
+	end 'colors'
+	print("enum {colors.current()}\n")
+	var notes = Pair.make(Note.empty, second: Note.written("a note that is long enough to be on the heap")) as Walk with Note
+	for note in notes 'notes'
+		match note 'note'
+			empty then print("note empty\n")
+			written(text) then print("note {text}\n")
+		end 'note'
+	end 'notes'
+	var lists = Pair.make(Nums from [1, 2, 3], second: Nums from [4]) as Walk with Nums
+	for list in lists 'lists'
+		print("array {list.count()}\n")
+	end 'lists'
+	var strings = Pair.make("first {1}, long enough to be on the heap", second: "second")
+	for s in strings 'strings'
+		print("type {s}\n")
+	end 'strings'
+	print("type {strings.current()}\n")
+	var held = Pair.make("first {1}, long enough to be on the heap", second: "second") as Walk with String
+	words(held)
+	var bound = Pair.make(3 as Num, second: 4 as Num)
+	numbers(bound)
+	var records = Pair.make(Text.make(1), second: Text.make(2))
+	texts(records)
+	var counter = Counter.make()
+	print("{counter}\n")
+	print("{counter.toString()}\n")
+	print("{throughBound(counter)}\n")
+	var value = Counter.make() as Shown
+	print("{value}\n")
+	print("{value.toString()}\n")
+	print("{throughValue(value)}\n")
+	var holder = Holder.make()
+	print("{holder.shown}\n")
+	print("{holder.shown.toString()}\n")
+	return 0
+end 'main'
+
+//> num 7
+//> num 8
+//> num 8
+//> byte 200
+//> byte 201
+//> byte 201
+//> float 1.5
+//> float 2.25
+//> float 2.25
+//> wide 1 77 0.5
+//> wide 2 77 0.5
+//> wide 2 77 0.5
+//> enum red
+//> enum blue
+//> enum blue
+//> note empty
+//> note a note that is long enough to be on the heap
+//> array 3
+//> array 1
+//> type first 1, long enough to be on the heap
+//> type second
+//> type second
+//> value first 1, long enough to be on the heap
+//> value second
+//> value second
+//> bound 3
+//> bound 4
+//> bound 4
+//> bound text 1, long enough to be on the heap
+//> bound text 2, long enough to be on the heap
+//> bound text 2, long enough to be on the heap
+//> count 1, long enough to be on the heap
+//> count 2, long enough to be on the heap
+//> count 3, long enough to be on the heap | count 4, long enough to be on the heap | count 5, long enough to be on the heap
+//> count 1, long enough to be on the heap
+//> count 2, long enough to be on the heap
+//> count 3, long enough to be on the heap | count 4, long enough to be on the heap | count 5, long enough to be on the heap
+//> count 1, long enough to be on the heap
+//> count 2, long enough to be on the heap

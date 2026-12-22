@@ -218,8 +218,13 @@ end 'loop'
   a source that is a `var`, a `mutates` parameter or a field of a mutable `self`.
 - The loop holds its source while the body runs, so a body that changes the collection itself is **E3186**.
 - The type's own `createIterator()` or one that an extension of it adds makes the iterator.
-- Each loop obtains a fresh iterator (`createIterator()`), so a collection can be re-iterated and nested
-  loops over one collection are safe.
+- Where `createIterator()` returns an iterator of its own (`returns Iter`, as every library collection's does), each loop
+  obtains a fresh one, so a collection can be re-iterated and nested loops over one collection are safe.
+- Where `createIterator()` lends an iterator that the collection holds (`returns borrowed Iter`), the loop moves that
+  iterator on in place: the next loop goes on where the last one stopped. An `advance(mutates self)` then changes the
+  collection, which must be a `var`, a `mutates` parameter or a field of a mutable `self` (**E2013**, and **E3197** for a
+  frozen value; an interface's requirement must be `createIterator(mutates self)`), and a loop over the same collection
+  inside the body is **E3186**.
 - Write `_` for a variable you do not need: `for _ in items 'loop'`, `for (key, _) in pairs 'loop'`.
 
 ## Break and Continue

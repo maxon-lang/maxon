@@ -1,0 +1,83 @@
+// What an array lent before a loop that may change its elements is read until the body changes one: ahead of the change, and
+// all along where the body only reads. A drain leaves a copy as it was.
+typealias Num = int(0 to 1000)
+
+type Spot
+	export var name as String
+
+	static function make(at Num) returns Self
+		return Self{name: "spot {at}, a name long enough to be on the heap"}
+	end 'make'
+end 'Spot'
+
+typealias Spots = Array with Spot
+
+function readBeforeTheChange()
+	var all = [Spot.make(1), Spot.make(2)]
+	let view = (try all.get(0) otherwise panic("none")).name.sliceBytes(0, endPos: 4)
+	for mutates s in all 'each'
+		print("{view}\n")
+		print("{view}\n")
+		s = Spot.make(4)
+		break 'each'
+	end 'each'
+	print("{(try all.get(0) otherwise panic("none")).name}\n")
+end 'readBeforeTheChange'
+
+function readWhereNothingChanges()
+	var all = [Spot.make(1), Spot.make(2)]
+	let view = (try all.get(0) otherwise panic("none")).name.sliceBytes(0, endPos: 4)
+	for mutates s in all 'each'
+		print("{s.name}\n")
+		print("{view}\n")
+	end 'each'
+	print("{view}\n")
+end 'readWhereNothingChanges'
+
+function lentBeforeAParallelLoopThatReads()
+	var all = [Spot.make(1), Spot.make(2)]
+	let view = (try all.get(0) otherwise panic("none")).name.sliceBytes(0, endPos: 4)
+	parallel s in all 'each'
+		if view.byteLength() != 4 or s.name.byteLength() < 4 then panic("a changed element")
+	end 'each'
+	print("{view}\n")
+end 'lentBeforeAParallelLoopThatReads'
+
+function lentAfterAParallelLoop()
+	var all = [Spot.make(1), Spot.make(2)]
+	parallel s in all 'each'
+		s = Spot.make(4)
+	end 'each'
+	let view = (try all.get(0) otherwise panic("none")).name.sliceBytes(0, endPos: 4)
+	print("{view}\n")
+end 'lentAfterAParallelLoop'
+
+function copiedBeforeADrain()
+	var all = [Spot.make(1), Spot.make(2)]
+	let name = (try all.get(0) otherwise panic("none")).name.clone()
+	for s in all.drain() 'each'
+		print("{s.name} {name}\n")
+	end 'each'
+end 'copiedBeforeADrain'
+
+function main() returns ExitCode
+	readBeforeTheChange()
+	readWhereNothingChanges()
+	lentBeforeAParallelLoopThatReads()
+	lentAfterAParallelLoop()
+	copiedBeforeADrain()
+	return 0
+end 'main'
+
+//> spot
+//> spot
+//> spot 4, a name long enough to be on the heap
+//> spot 1, a name long enough to be on the heap
+//> spot
+//> spot 2, a name long enough to be on the heap
+//> spot
+//> spot
+//> spot
+//> spot
+//> spot 1, a name long enough to be on the heap spot 1, a name long enough to be on the heap
+//> spot 2, a name long enough to be on the heap spot 1, a name long enough to be on the heap

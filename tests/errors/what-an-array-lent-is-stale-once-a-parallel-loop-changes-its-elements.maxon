@@ -1,0 +1,68 @@
+// The iterations of a parallel loop run beside one another, so what one changes of its element is stale to every other, as it
+// is after the loop and to the handler of a failure.
+typealias Num = int(0 to 1000)
+
+type Spot
+	export var name as String
+
+	static function make(at Num) returns Self
+		return Self{name: "spot {at}, a name long enough to be on the heap"}
+	end 'make'
+end 'Spot'
+
+typealias Spots = Array with Spot
+
+function anotherIteration()
+	var all = [Spot.make(1), Spot.make(2)]
+	let view = (try all.get(0) otherwise panic("none")).name.sliceBytes(0, endPos: 5)
+	parallel s in all 'each'
+		print("{view}\n")
+		s = Spot.make(4)
+	end 'each'
+end 'anotherIteration'
+
+function afterTheLoop()
+	var all = [Spot.make(1), Spot.make(2)]
+	let view = (try all.get(0) otherwise panic("none")).name.sliceBytes(0, endPos: 5)
+	parallel s in all 'each'
+		s = Spot.make(4)
+	end 'each'
+	print("{view}\n")
+end 'afterTheLoop'
+
+function afterAFailure()
+	var all = [Spot.make(1), Spot.make(2)]
+	let view = (try all.get(0) otherwise panic("none")).name.sliceBytes(0, endPos: 5)
+	try 'walk'
+		parallel s in all 'each'
+			s = Spot.make(4)
+			throw IterationError.exhausted
+		end 'each'
+	end 'walk' otherwise 'failed'
+		print("{view}\n")
+	end 'failed'
+end 'afterAFailure'
+
+function fromALoopInside()
+	var rows = [[Spot.make(1), Spot.make(2)] as Spots]
+	let view = (try (try rows.get(0) otherwise panic("none")).get(0) otherwise panic("none")).name.sliceBytes(0, endPos: 5)
+	parallel row in rows 'each'
+		for mutates s in row 'inner'
+			s = Spot.make(4)
+		end 'inner'
+	end 'each'
+	print("{view}\n")
+end 'fromALoopInside'
+
+function main() returns ExitCode
+	anotherIteration()
+	afterTheLoop()
+	afterAFailure()
+	fromALoopInside()
+	return 0
+end 'main'
+
+// expect-error: E3186 at 20:3
+// expect-error: E3186 at 28:3
+// expect-error: E3186 at 38:4
+// expect-error: E3186 at 51:4

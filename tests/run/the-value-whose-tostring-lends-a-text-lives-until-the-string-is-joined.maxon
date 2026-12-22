@@ -1,0 +1,87 @@
+// A value made in a part whose `toString` lends its text owns that text until the string is joined after its last part, and is
+// dropped once after it: beside later parts that allocate, in a nested literal, in a loop's condition, where nothing keeps the
+// string, out of a conditional, behind a format, and where a later part leaves the statement before the join.
+typealias Num = int(0 to 1000)
+
+type Pt
+	export var name as String
+
+	static function make(name String) returns Self
+		return Self{name: "{name}, a name long enough to be on the heap"}
+	end 'make'
+
+	function toString() returns borrowed String
+		return self.name
+	end 'toString'
+end 'Pt'
+
+type Tagged
+	export var name as String
+
+	static function make(name String) returns Self
+		return Self{name: "{name}, a tag long enough to be on the heap"}
+	end 'make'
+
+	function toString(format String) returns borrowed String
+		if format == "all" then return self.name
+		return format
+	end 'toString'
+end 'Tagged'
+
+enum Late implements Error
+	late
+end 'Late'
+
+function churn(n Num) returns Num
+	var made = [Pt.make("churn {n}")]
+	for i in 0 upto 20 'more'
+		made.push(Pt.make("churn {i}"))
+	end 'more'
+	return n
+end 'churn'
+
+function fails(n Num) returns String throws Late
+	if churn(n) > 3 then throw Late.late
+	return "made {n}, a text long enough to be on the heap"
+end 'fails'
+
+function both(n Num) returns String throws Late
+	return "{Pt.make("thrown {n}")} {try fails(n)} {Pt.make("after")}"
+end 'both'
+
+function first(n Num) returns String
+	return "{Pt.make("returned {n}")} {try fails(n) otherwise return "none of {n}"}"
+end 'first'
+
+function main() returns ExitCode
+	print("{Pt.make("alone")}\n")
+	print("{Pt.make("first")} {churn(1)} {Pt.make("second")}\n")
+	print("{"nested {Pt.make("inner")}"} {churn(2)}\n")
+	let kept = "{Pt.make("kept")}"
+	_ = "{Pt.make("unused")} {churn(3)}"
+	print("{kept}\n")
+	var turns = 0 as Num
+	while "{Pt.make("turn {turns}")}" != "turn 2, a name long enough to be on the heap" 'turns'
+		turns = try turns + 1 otherwise break
+	end 'turns'
+	print("{turns}\n")
+	print("{(Pt.make("left") if turns == 2 else Pt.make("right"))} {churn(4)}\n")
+	print("{Tagged.make("tagged"):all} {Tagged.make("tagged"):a format long enough to be on the heap}\n")
+	for n in [2 as Num, 5] 'fail'
+		print("{try both(n) otherwise "caught {n}"}\n")
+		print("{first(n)}\n")
+	end 'fail'
+	return 0
+end 'main'
+
+//> alone, a name long enough to be on the heap
+//> first, a name long enough to be on the heap 1 second, a name long enough to be on the heap
+//> nested inner, a name long enough to be on the heap 2
+//> kept, a name long enough to be on the heap
+//> 2
+//> left, a name long enough to be on the heap 4
+//> tagged, a tag long enough to be on the heap a format long enough to be on the heap
+//> thrown 2, a name long enough to be on the heap made 2, a text long enough to be on the heap after, a name long enough to be on the heap
+//> returned 2, a name long enough to be on the heap made 2, a text long enough to be on the heap
+//> caught 5
+//> none of 5

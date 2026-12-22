@@ -1,0 +1,80 @@
+// A String literal is no place in `self` (E3926) in a `mutates self` method of a generic type and in one that an extension of an
+// interface adds, whether the program calls the method or not. One that takes `self` to read may lend a literal.
+typealias Num = int(0 to 1000)
+
+type Box uses T
+	var held as T
+
+	static function make(consumes held T) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function toString(mutates self) returns borrowed String
+		return "a box"
+	end 'toString'
+
+	function uncalled(mutates self) returns borrowed String
+		return "never"
+	end 'uncalled'
+
+	function read() returns borrowed String
+		return "read"
+	end 'read'
+end 'Box'
+
+interface Reset
+	function reset(mutates self)
+end 'Reset'
+
+extension Reset
+	function told(mutates self) returns borrowed String
+		self.reset()
+		return "reset"
+	end 'told'
+
+	function untold(mutates self) returns borrowed String
+		return "never"
+	end 'untold'
+
+	function asked() returns borrowed String
+		return "asked"
+	end 'asked'
+end 'Reset'
+
+type Counter implements Reset
+	var n as Num
+
+	static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	function reset(mutates self)
+		self.n = 0
+	end 'reset'
+end 'Counter'
+
+function throughBound(mutates x T) uses T returns String where T implements Reset
+	return "{x.told()}"
+end 'throughBound'
+
+function throughValue(mutates x Reset) returns String
+	return "{x.told()}"
+end 'throughValue'
+
+function main() returns ExitCode
+	var b = Box.make(1 as Num)
+	print("{b}\n")
+	print("{b.read()}\n")
+	var c = Counter.make()
+	print("{c.told()}\n")
+	print("{c.asked()}\n")
+	print("{throughBound(c)}\n")
+	var r = Counter.make() as Reset
+	print("{throughValue(r)}\n")
+	return 0
+end 'main'
+
+// expect-error: E3926 at 13:10
+// expect-error: E3926 at 17:10
+// expect-error: E3926 at 32:10
+// expect-error: E3926 at 36:10

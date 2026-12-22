@@ -154,14 +154,28 @@ collection, a match binding, a closure and a value that holds a borrow hold what
 A lend made from a temporary, such as `name().trim()`, cannot outlive its statement (**E3927**); a string literal is
 no temporary.
 
+A loop changes what it walks where the calls it makes would, and what was lent before the change is not read after it
+(**E3186**), in the first statement of the body as in the next pass, after the loop and in the handler of a failure:
+
+- a `for` over a type with the iteration protocol calls `createIterator()` once before the loop, `current()` ahead of
+  each body, and `advance()` past each body and at each `continue`. Each that `mutates self` is a change there, so what
+  the cursor lent may be read in the first pass where only `advance` changes it, and in any pass that lends it anew;
+- a `for` over `drain()` takes an element out of the array ahead of each body;
+- `for mutates` and `parallel` change an element where the body changes the variable. The iterations of a parallel loop
+  run beside one another, so a change that one makes counts for every other.
+
+A value moved out of a place takes effect the same way: the arms of a `match consumes` do not read what its subject
+lent. A value moved into an argument, or into an element of a literal, is dropped where a later one fails, so the code
+that handles that failure does not read what it lent either.
+
 ## Returning a Borrowed Place
 
 `returns borrowed T` gives the caller a place inside what it lent the function, rather than a value the caller owns.
 Every `return` names a place rooted in a `let` or `mutates` parameter or in `self`: a field or an element at any
 depth, or the result of another such call. A local, a value made in the function or a `consumes` parameter is
 **E3926**. A method with a read-only receiver lends a place the caller may change only if the caller may change the
-receiver; a `mutates self` method lends a place to be changed. A cast, a conditional and a `try` that gives a value on a
-failure give what is only read, so a `mutates self` method returns none of them (**E3926**).
+receiver; a `mutates self` method lends a place to be changed. A string literal, a cast, a conditional and a `try` that gives a
+value on a failure give what is only read, so a `mutates self` method returns none of them (**E3926**).
 
 A place is changed through a lend only as the declared result's type, the exactness a `mutates` argument has. A method
 with a read-only receiver that returns a place of another type (an `int` field as a `float`, a range as another

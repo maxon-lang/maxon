@@ -104,14 +104,39 @@ release's version as its heading when the release is cut.
 - `Type from "text"` where the type's `init` takes a parameter of another type than `String` is `E3005`. 0.6.0 compiled
   these programs, and `init` was given the address of the text as its value.
   Fix: declare `static function init(value String) returns Self`, and make the value from the text there.
-- An interpolation of a value whose `toString` returns a borrowed place (`returns borrowed String`) is `E9000`, and so is
-  a `for` through a bound whose `createIterator()` requirement returns a borrowed cursor. 0.6.0 compiled these programs,
-  which freed memory that was still in use where what was borrowed owned heap memory.
-  Fix: declare `returns String` (or the cursor) and return a copy, `.clone()`; or interpolate the written call.
+- An interpolation of a value whose `toString` returns a borrowed place (`returns borrowed String`) holds the value until
+  the string is joined, as the written call `{x.toString()}` does, so a later part that changes, replaces or moves it is
+  `E3186`. 0.6.0 compiled these programs, which read freed memory.
+  Fix: compute the later part into a variable first, or interpolate a copy, `{x.clone()}`.
+- An interpolation of a type parameter's value calls the `toString` that its bound gives where the value is an enum, a union or a
+  `Character` too, as the written call `{x.toString()}` does. 0.6.0 wrote the name or the raw value of the case, or the
+  character, and never called the method.
+  Fix: interpolate `.name` or `.rawValue` in the type's `toString`, or give the generic code the text, where the case's own
+  name is wanted.
+- A `mutates self` method of a generic type, or one that an extension of an interface adds, that returns a borrowed place and
+  returns a String literal (`return "reset"`) is `E3926`, as one of any other type is: it lends a place to be changed, and a
+  literal is only read. 0.6.0 compiled the program where nothing called the method, and ended in an internal error where
+  something did.
+  Fix: declare `returns String`; or keep the text in a field of `self` and return the field; or take no `mutates self`.
+- A `for` whose `createIterator()` returns a borrowed cursor moves on the collection's own cursor, so where `advance()`
+  or `current()` changes the cursor, a `let`, a `let` parameter or a temporary as the collection is `E2013`, and so is a bound whose
+  requirement does not take `mutates self`. 0.6.0 compiled these programs through a bound, which freed memory that was
+  still in use where the cursor owned heap memory.
+  Fix: declare `returns` the cursor and return a copy, `.clone()`, or walk a `var` or a `mutates` parameter and declare the
+  requirement `createIterator(mutates self)`.
 - A `for` over a frozen value whose `createIterator()`, or whose own `current()` or `advance()`, takes its receiver as
   anything but `let` is `E3197`, and a `for` over a `let` that is its own cursor is refused where `current()` changes it,
   as it is where `advance()` does. 0.6.0 compiled these programs and changed the frozen value or the `let`.
   Fix: walk a copy (`for x in thaw(f)`, or a `var`).
+- A `let` or `var` bound to what a value lends is not read after a loop or a move has changed the value: the change is
+  `E3186`. A `for` changes what it walks where its `createIterator()`, `current()` or `advance()` takes `mutates self`
+  (before the loop, ahead of each body, past each body) and, over `drain()`, ahead of each body; `for mutates` and
+  `parallel` change it where the body changes the variable. So a read in the next pass, in the first statement of the body,
+  in another iteration of a parallel loop or after the loop is refused. So is a read in an arm of a `match consumes` of the
+  field that lent it, and where the failure of a later argument or element goes, after the value was moved into an earlier
+  one. 0.6.0 compiled many of these programs, and some read freed memory.
+  Fix: bind it again after the change (`view = h.name()` first in the body), or bind a copy, `.clone()`, before the loop, the
+  `match` or the call.
 - A `try` that leaves on a failure (`otherwise panic(...)`, `return`, `throw`, or none in a throwing function) and gives an
   enum value where the number behind it is wanted now gives that number, the case's raw value. 0.6.0 gave the case's
   position instead (`show(try colorOf(x) otherwise panic("no"))` printed `1` for a case written `green = 20`).

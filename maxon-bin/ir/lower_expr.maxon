@@ -2027,6 +2027,7 @@ function strPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, p
 	let t = boundContent(p, ms: ms, t: exprType(p, module: l.module, node: e), params: l.bindParams, args: l.bindArgs)
 	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
 	let spec = ast.partFormatSpec(p.moduleAt(l.mi).tree, partsRef: partsRef, index: index)
+	if p.typingAt(l.mi).hooks.has(e as Count) and not hookIsLibrarys(l, p: p, ms: ms, e: e, t: t) then return hookText(l, p: p, ms: ms, e: e, v: v, format: p.moduleAt(l.mi).tree.strPartFormat(partsRef, index: index).clone())
 	if ast.textPartBorrows(p.builtins, tt: ms.types, reads: p.types, t: t, spec: spec) 'borrowed'
 		if isImmortal(l, p: p, e: e) then return TextPart.make(v, owner: TextOwner.textImmortal)
 		return TextPart.make(v, owner: TextOwner.textBorrowed)
@@ -2058,15 +2059,32 @@ function strPart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, p
 		let tag = tagReg(l, p: p, ms: ms, t: t, v: v)
 		return TextPart.make(names(l, index: tag, names: caseNames(p, ms: ms, t: t)), owner: TextOwner.textImmortal)
 	end 'union'
-	if p.typingAt(l.mi).hooks.has(e as Count) 'hook'
-		let made = newReg(l, kind: IrKind.kindString)
-		var format = noReg
-		if hookTakesText(p, ms: ms, info: hookInfoAt(p, module: l.module, node: e)) then format = strReg(l, value: p.moduleAt(l.mi).tree.strPartFormat(partsRef, index: index).clone())
-		let text = protocolCall(l, p: p, ms: ms, s: e, info: hookInfoAt(p, module: l.module, node: e), recv: v, text: format, dst: made, resultTy: p.builtins.stringTy, exit: l.cur.clone())
-		return TextPart.make(text, owner: TextOwner.textFresh)
-	end 'hook'
 	panic("lower: cannot interpolate {ast.typeName(ms.types, reads: p.types, t: exprType(p, module: l.module, node: e))}")
 end 'strPart'
+
+// hookIsLibrarys is whether the toString that the interpolation of e calls on a value of the type t is, at the instance being
+// lowered, the library's own of a primitive (`extension int`), whose text the compiler writes itself, with the specifier and with
+// no String of its own. Any other is the author's, whatever the type: one that a type declares, or an extension of an interface adds.
+function hookIsLibrarys(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns bool
+	let numeric = ast.isIntType(ms.types, reads: p.types, t: t) or ast.isFloatType(ms.types, reads: p.types, t: t)
+	if not numeric and t != p.builtins.boolTy and t != p.builtins.stringTy and t != p.builtins.characterTy then return false
+	let info = hookInfoAt(p, module: l.module, node: e).clone()
+	let method = callee(l, p: p, ms: ms, node: e, info: info, receiver: 0 as ast.NodeID)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
+	return entry.extendedIface == ast.noType and ast.isLibraryModule(p, modID: entry.module)
+end 'hookIsLibrarys'
+
+// hookText is the text that the toString of the interpolated value v of e gives, called with the specifier format where it takes one.
+function hookText(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, v Reg, consumes format String) returns TextPart
+	let info = hookInfoAt(p, module: l.module, node: e).clone()
+	let given = newReg(l, kind: IrKind.kindString)
+	var specifier = noReg
+	if hookTakesText(p, ms: ms, info: info) then specifier = strReg(l, value: format)
+	let text = protocolCall(l, p: p, ms: ms, s: e, info: info, recv: v, text: specifier, dst: given, resultTy: p.builtins.stringTy, exit: l.cur.clone())
+	// What toString() lends the text from outlives the join: the ownership pass holds a place (check.textPartOwn), and a value
+	// made in the part is dropped as the statement ends.
+	return TextPart.make(text, owner: TextOwner.textBorrowed if info.result == ast.ResultConv.resultBorrowed else TextOwner.textFresh)
+end 'hookText'
 
 // hookTakesText is whether the call an interpolation makes is of a `toString(format)`, which takes the specifier.
 function hookTakesText(p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns bool

@@ -351,7 +351,14 @@ A type used in string interpolation needs a `toString()` method; one used with a
 (`{value:spec}`) needs `toString(format String)`. A type declares `toString` once, so it implements
 `Stringable` or `FormattedStringable`. A `toString` that takes `mutates self` changes the interpolated value, which
 must be one that may change, as for the written call `{value.toString()}`. One that takes `consumes self` is
-**E3187** there, and one that returns a borrowed place cannot be interpolated.
+**E3187** there. One that returns a borrowed place (`returns borrowed String`) lends its text until the string is built,
+so a later part that changes or moves the value is **E3186**, as it is after the written call. The method may also be one that
+an extension adds: to the type, to an interface that the type implements, or to the interface that bounds a type
+parameter or that the value is held as.
+
+An enum, a union, a number, a `bool`, a `Character` and a `String` are written by the interpolation itself, whatever `toString`
+their type has: `"{color}"` is the name or the raw value of the case, and `"{color.toString()}"` calls the method. A value whose type is a
+type parameter, or which is held as an interface, calls the `toString` that its bound or its interface gives, an enum's too.
 
 ### Hashable and Hasher
 

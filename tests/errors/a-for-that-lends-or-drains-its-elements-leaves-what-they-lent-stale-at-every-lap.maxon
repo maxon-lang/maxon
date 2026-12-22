@@ -1,0 +1,97 @@
+// A `for mutates` changes an element where its body does, and a `for` over a drain empties a slot ahead of each body. What
+// was lent from the array is stale from there on: in the statement that changes it, in the next one and in the next pass.
+typealias Num = int(0 to 1000)
+
+type Spot
+	export var name as String
+
+	static function make(at Num) returns Self
+		return Self{name: "spot {at}, a name long enough to be on the heap"}
+	end 'make'
+end 'Spot'
+
+typealias Spots = Array with Spot
+
+function poke(mutates s Spot) returns Num
+	s = Spot.make(7)
+	return 1
+end 'poke'
+
+function eat(consumes s Spot) returns Count
+	return s.name.byteLength()
+end 'eat'
+
+function nextLap()
+	var all = [Spot.make(1), Spot.make(2)]
+	let view = (try all.get(0) otherwise panic("none")).name.sliceBytes(0, endPos: 5)
+	for mutates s in all 'each'
+		print("{view}\n")
+		s = Spot.make(4)
+	end 'each'
+end 'nextLap'
+
+function sameStatement()
+	var all = [Spot.make(1), Spot.make(2)]
+	let view = (try all.get(0) otherwise panic("none")).name.sliceBytes(0, endPos: 5)
+	for mutates s in all 'each'
+		print("{poke(s)} {view}\n")
+		break 'each'
+	end 'each'
+end 'sameStatement'
+
+function insideTheStatement()
+	var all = [Spot.make(1), Spot.make(2)]
+	let view = (try all.get(0) otherwise panic("none")).name.sliceBytes(0, endPos: 5)
+	for mutates s in all 'each'
+		if poke(s) == 1 'poked'
+			print("{view}\n")
+			break 'each'
+		end 'poked'
+	end 'each'
+end 'insideTheStatement'
+
+function nextStatement()
+	var all = [Spot.make(1), Spot.make(2)]
+	let view = (try all.get(0) otherwise panic("none")).name.sliceBytes(0, endPos: 5)
+	for mutates s in all 'each'
+		s = Spot.make(4)
+		print("{view}\n")
+		break 'each'
+	end 'each'
+end 'nextStatement'
+
+function drained()
+	var all = [Spot.make(1), Spot.make(2)]
+	let view = (try all.get(0) otherwise panic("none")).name.sliceBytes(0, endPos: 5)
+	for s in all.drain() 'each'
+		print("{eat(s)} {view}\n")
+		break 'each'
+	end 'each'
+end 'drained'
+
+function drainedBeforeABreak()
+	var all = [Spot.make(1), Spot.make(2)]
+	let view = (try all.get(0) otherwise panic("none")).name.sliceBytes(0, endPos: 5)
+	for s in all.drain() 'each'
+		print("{eat(s)}\n")
+		break 'each'
+	end 'each'
+	print("{view}\n")
+end 'drainedBeforeABreak'
+
+function main() returns ExitCode
+	nextLap()
+	sameStatement()
+	insideTheStatement()
+	nextStatement()
+	drained()
+	drainedBeforeABreak()
+	return 0
+end 'main'
+
+// expect-error: E3186 at 29:3
+// expect-error: E3186 at 37:16
+// expect-error: E3186 at 46:11
+// expect-error: E3186 at 57:3
+// expect-error: E3186 at 66:11
+// expect-error: E3186 at 75:11

@@ -223,16 +223,25 @@ function checkInterpolation(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	// written as maxon writes it (strPart).
 	if not literalIsSigned(c, p: p, ms: ms, e: part, t: t, errs: errs) then return false
 	if interpolatesItself(p, ms: ms, t: t) then return true
-	let takesText = spec.present and not (spec.quotes and protocolCallTaking(c, p: p, ms: ms, t: t, name: toStringMethod, takesText: false).found)
-	let hook = extendedProtocolCall(c, p: p, ms: ms, t: t, name: toStringMethod, takesText: takesText)
+	var takesText = spec.present and not spec.quotes
+	var hook = ProtocolCall.none()
+	if not findsText(c, p: p, ms: ms, part: part, receiver: typed, t: t, takesText: takesText, hook: hook, errs: errs) then return false
+	if spec.quotes and not hook.found 'quotes'
+		takesText = true
+		if not findsText(c, p: p, ms: ms, part: part, receiver: typed, t: t, takesText: takesText, hook: hook, errs: errs) then return false
+	end 'quotes'
 	if hook.found and hook.thrown == ast.noType and hook.result == p.builtins.stringTy 'text'
 		if not requireProtocolVisible(c, p: p, ms: ms, s: part, call: hook, errs: errs) then return false
 		let written = "{exprText(ms.tree(), e: part)}.{toStringMethod}({"..." if takesText else ""})"
 		if not requireHookReads(c, p: p, ms: ms, node: part, info: hook.info, hook: HookKind.interpolation, written: written, errs: errs) then return false
 		if not requireNotFrozenChange(c, p: p, ms: ms, call: part, recv: typed, conv: hook.info.selfConv, method: toStringMethod, errs: errs) then return false
-		if not requireOwnedResult(c, p: p, ms: ms, node: part, target: hook.info.signature(), use: "an interpolation", errs: errs) then return false
 		recordCall(c, p: p, ms: ms, at: part, record: RecordedCall.hook(hook.info.clone()))
 		queueProtocolBounds(c, p: p, ms: ms, off: off, call: hook)
+		if hook.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: hook.fn).extendedIface != ast.noType and (takesText or isDispatched(p, ms: ms, t: t)) 'added'
+			// A `for`, and a part with no format on a conformer, call what an extension of an interface adds without the region bounds
+			// written in the method, where the written call is E3215: a program that runs is not refused for them.
+			queueExtensionBounds(c, p: p, ms: ms, off: off, method: hook.fn, args: hook.info.typeArgs)
+		end 'added'
 		if hook.generic then recordUse(c, call: part)
 		return true
 	end 'text'
@@ -242,6 +251,31 @@ function checkInterpolation(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	checkFailFixed(c.modID, off: off, code: diag.errConformance, msg: diag.interpolatedWithoutText(nameOfType(p, ms: ms, t: t)), fix: change, errs: errs)
 	return false
 end 'checkInterpolation'
+
+// findsText sets hook to the call of toString() that an interpolation of part makes, on a value of the type t whose own type is
+// receiver: the method that the written call finds, one that an extension of an interface adds included. It is false where the
+// lookup is refused as the written call's is, a type's that binds the interface twice included.
+function findsText(c Checker, p ast.Project, mutates ms ast.ModuleState, part ast.NodeID, receiver ast.TypeID, t ast.TypeID, takesText bool, mutates hook ProtocolCall, mutates errs diag.ErrorList) returns bool
+	hook = extendedProtocolCall(c, p: p, ms: ms, t: t, name: toStringMethod, takesText: takesText)
+	if hook.found then return true
+	if typeIsNominal(ms.types, reads: p.types, t: t) 'nominal'
+		let added = uniqueMethod(c, p: p, ms: ms, t: t, name: toStringMethod)
+		if added == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: added).extendedIface == ast.noType then return true
+		return seenMethodArgs(c, p: p, ms: ms, call: part, receiver: receiver, content: t, holder: t, method: added, errs: errs).isSome()
+	end 'nominal'
+	if not isDispatched(p, ms: ms, t: t) then return true
+	let have = interfacesReached(c, p: p, ms: ms, t: t)
+	for iface in have 'required'
+		if ast.requirementsNamed(ms.types, reads: p.types, iface: iface, name: toStringMethod).count() > 0 then return true
+	end 'required'
+	match consumes addedMethod(c, p: p, ms: ms, node: part, receiver: receiver, content: t, have: have, name: toStringMethod, errs: errs) 'added'
+		absent then break
+		refused then return false
+		found(method, args) then hook = addedProtocolCall(p, ms: ms, t: t, method: method, args: args)
+	end 'added'
+	if hook.found and not fitsProtocol(p, ms: ms, f: hook.fn, takesText: takesText) then hook = ProtocolCall.none()
+	return true
+end 'findsText'
 
 // stringableBound is the interface whose `toString` an interpolation of a type parameter's value calls.
 let stringableBound = "Stringable"

@@ -1,0 +1,340 @@
+// A `for` over a collection whose `createIterator` lends its cursor walks that cursor where it lies, as the written calls
+// would: a loop goes on where the last one stopped, through a `mutates` parameter, a `var`, a field, a type parameter and an
+// interface value, for a cursor of one word, one that replaces what it owns, and one that lends its element. Only a cursor
+// whose `advance` changes nothing is walked from a value that is read. A requirement that lends an enum cursor is met by a
+// type that lends one and by one that gives its own.
+typealias Num = int(0 to 1000)
+
+// Word is a cursor of one word.
+type Word
+	export var at as Num
+
+	static function make(at Num) returns Self
+		return Self{at: at}
+	end 'make'
+
+	function current() returns Num
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 4 then throw IterationError.exhausted
+		self.at = self.at + 1
+	end 'advance'
+end 'Word'
+
+type Spot
+	export var name as String
+
+	static function make(at Num) returns Self
+		return Self{name: "spot {at}, a name long enough to be on the heap"}
+	end 'make'
+end 'Spot'
+
+// Trail replaces the record it owns, and lends a part of it as its element.
+type Trail implements Walker with String
+	export var at as Num
+	export var spot as Spot
+
+	static function make() returns Self
+		return Self{at: 0, spot: Spot.make(0)}
+	end 'make'
+
+	function current() returns borrowed String
+		return self.spot.name
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 2 then throw IterationError.exhausted
+		self.at = self.at + 1
+		self.spot = Spot.make(self.at)
+	end 'advance'
+end 'Trail'
+
+interface Walked
+	function createIterator(mutates self) returns borrowed Word
+end 'Walked'
+
+interface Walker uses Element
+	function current() returns borrowed Element
+	function advance(mutates self) throws IterationError
+end 'Walker'
+
+interface Trailed uses Element, Walk where Walk implements Walker with Element
+	function createIterator(mutates self) returns borrowed Walk
+end 'Trailed'
+
+extension Trailed
+	function passes(mutates self) returns Num
+		var passes = 0 as Num
+		for _ in self 'each'
+			passes = try passes + 1 otherwise passes
+		end 'each'
+		return passes
+	end 'passes'
+end 'Trailed'
+
+type Path implements Trailed with (String, Trail)
+	export var trail as Trail
+
+	static function make() returns Self
+		return Self{trail: Trail.make()}
+	end 'make'
+
+	function createIterator(mutates self) returns borrowed Trail
+		return self.trail
+	end 'createIterator'
+end 'Path'
+
+type Plain implements Walked
+	export var word as Word
+	export var stops as Num
+
+	static function make() returns Self
+		return Self{word: Word.make(0), stops: 0}
+	end 'make'
+
+	function createIterator(mutates self) returns borrowed Word
+		return self.word
+	end 'createIterator'
+
+	function walkSelf(mutates self)
+		for x in self 'each'
+			print("{x}/{self.word.at};")
+		end 'each'
+		print("\n")
+	end 'walkSelf'
+end 'Plain'
+
+// Named holds more than its cursor, so a value of it is a box.
+type Named implements Walked
+	export var name as String
+	export var word as Word
+
+	static function make() returns Self
+		return Self{name: "named, a name long enough to be on the heap", word: Word.make(1)}
+	end 'make'
+
+	function createIterator(mutates self) returns borrowed Word
+		return self.word
+	end 'createIterator'
+end 'Named'
+
+// Rewound sets its cursor back each time a loop asks for it.
+type Rewound
+	var word as Word
+
+	static function make() returns Self
+		return Self{word: Word.make(0)}
+	end 'make'
+
+	function createIterator(mutates self) returns borrowed Word
+		self.word = Word.make(2)
+		return self.word
+	end 'createIterator'
+end 'Rewound'
+
+// Itself lends itself.
+type Itself
+	export var at as Num
+	export var name as String
+
+	static function make() returns Self
+		return Self{at: 0, name: "itself, a name long enough to be on the heap"}
+	end 'make'
+
+	function createIterator() returns borrowed Self
+		return self
+	end 'createIterator'
+
+	function current() returns borrowed String
+		return self.name
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 2 then throw IterationError.exhausted
+		self.at = self.at + 1
+		self.name = "itself {self.at}, a name long enough to be on the heap"
+	end 'advance'
+end 'Itself'
+
+// Once is a cursor that no pass moves on.
+type Once
+	var name as String
+
+	static function make(name String) returns Self
+		return Self{name: "{name}, a name long enough to be on the heap"}
+	end 'make'
+
+	function current() returns borrowed String
+		return self.name
+	end 'current'
+
+	function advance() throws IterationError
+		throw IterationError.exhausted
+	end 'advance'
+end 'Once'
+
+type Single
+	var once as Once
+
+	static function make(name String) returns Self
+		return Self{once: Once.make(name)}
+	end 'make'
+
+	function createIterator() returns borrowed Once
+		return self.once
+	end 'createIterator'
+end 'Single'
+
+// Step is a cursor whose borrow and value are the same word.
+enum Step
+	first
+	last
+
+	function current() returns String
+		return "the step {self.name}, a name long enough to be on the heap"
+	end 'current'
+
+	function advance() throws IterationError
+		throw IterationError.exhausted
+	end 'advance'
+end 'Step'
+
+interface Stepped
+	function createIterator() returns borrowed Step
+end 'Stepped'
+
+type Lends implements Stepped
+	var step as Step
+
+	static function make() returns Self
+		return Self{step: Step.last}
+	end 'make'
+
+	function createIterator() returns borrowed Step
+		return self.step
+	end 'createIterator'
+end 'Lends'
+
+type Gives implements Stepped
+	var passes as Num
+
+	static function make() returns Self
+		return Self{passes: 0}
+	end 'make'
+
+	function createIterator() returns Step
+		return Step.first
+	end 'createIterator'
+end 'Gives'
+
+function steps(walked T) uses T where T implements Stepped
+	for x in walked 'each'
+		print("{x}\n")
+	end 'each'
+end 'steps'
+
+function through(mutates walked T) uses T where T implements Walked
+	for x in walked 'first'
+		print("{x};")
+		if x == 2 then break 'first'
+	end 'first'
+	print("|")
+	for x in walked 'second'
+		print("{x};")
+	end 'second'
+	print("\n")
+end 'through'
+
+function lengths(walked Single) returns Num
+	var total = 0 as Num
+	for x in walked 'each'
+		total = try total + (try x.byteLength() as Num otherwise 0) otherwise 1000
+	end 'each'
+	return total
+end 'lengths'
+
+function main() returns ExitCode
+	var plain = Plain.make()
+	through(plain)
+	print("{plain.word.at}\n")
+	var named = Named.make()
+	through(named)
+	print("{named.word.at} {named.name}\n")
+	var walked = Plain.make() as Walked
+	for x in walked 'value'
+		print("{x};")
+		if x == 1 then break 'value'
+	end 'value'
+	for x in walked 'again'
+		print("{x};")
+	end 'again'
+	print("\n")
+	through(walked)
+	var whole = Plain.make()
+	whole.walkSelf()
+	var rewound = Rewound.make()
+	for x in rewound 'first'
+		print("{x};")
+	end 'first'
+	for x in rewound 'second'
+		print("{x};")
+	end 'second'
+	print("\n")
+	var path = Path.make()
+	for x in path 'names'
+		print("{x}\n")
+		if path.trail.at == 1 then break 'names'
+	end 'names'
+	print("{path.passes()} {path.trail.spot.name}\n")
+	var itself = Itself.make()
+	for x in itself 'names'
+		print("{x}\n")
+	end 'names'
+	var outer = Plain.make()
+	var inner = Plain.make()
+	for (i, x) in outer.enumerated() 'outer'
+		for y in inner 'inner'
+			print("{i}{x}{y};")
+		end 'inner'
+	end 'outer'
+	print("\n")
+	let single = Single.make("held")
+	for x in single 'let'
+		print("{x}\n")
+	end 'let'
+	for x in Single.make("made") 'made'
+		print("{x}\n")
+	end 'made'
+	print("{lengths(single)} {lengths(Single.make("given"))}\n")
+	steps(Lends.make())
+	steps(Gives.make())
+	let stepped = Gives.make() as Stepped
+	for x in stepped 'value'
+		print("{x}\n")
+	end 'value'
+	return 0
+end 'main'
+
+//> 0;1;2;|2;3;4;
+//> 4
+//> 1;2;|2;3;4;
+//> 4 named, a name long enough to be on the heap
+//> 0;1;1;2;3;4;
+//> 4;|4;
+//> 0/0;1/1;2/2;3/3;4/4;
+//> 2;3;4;2;3;4;
+//> spot 0, a name long enough to be on the heap
+//> spot 1, a name long enough to be on the heap
+//> 2 spot 2, a name long enough to be on the heap
+//> itself, a name long enough to be on the heap
+//> itself 1, a name long enough to be on the heap
+//> itself 2, a name long enough to be on the heap
+//> 000;001;002;003;004;114;224;334;444;
+//> held, a name long enough to be on the heap
+//> made, a name long enough to be on the heap
+//> 42 43
+//> the step last, a name long enough to be on the heap
+//> the step first, a name long enough to be on the heap
+//> the step first, a name long enough to be on the heap

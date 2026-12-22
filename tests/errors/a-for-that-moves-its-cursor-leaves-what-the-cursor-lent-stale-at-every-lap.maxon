@@ -1,0 +1,250 @@
+// A `for` changes what it walks where the written calls would: `createIterator` before the loop, `current` ahead of each
+// body, and `advance` past each body and at each `continue`. What was lent from it is stale from there on, to the first
+// statement of the body as to the next pass, to what follows the loop and to the handler of a failure.
+typealias Num = int(0 to 1000)
+
+type Spot
+	export var name as String
+
+	static function make(at Num) returns Self
+		return Self{name: "spot {at}, a name long enough to be on the heap"}
+	end 'make'
+end 'Spot'
+
+typealias Spots = Array with Spot
+
+// Trail replaces the record it owns where a pass moves it on.
+type Trail
+	export var at as Num
+	export var spot as Spot
+
+	static function make() returns Self
+		return Self{at: 0, spot: Spot.make(0)}
+	end 'make'
+
+	function current() returns Num
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 2 then throw IterationError.exhausted
+		self.at = self.at + 1
+		self.spot = Spot.make(self.at)
+	end 'advance'
+end 'Trail'
+
+type Path
+	export var trail as Trail
+
+	static function make() returns Self
+		return Self{trail: Trail.make()}
+	end 'make'
+
+	function createIterator() returns borrowed Trail
+		return self.trail
+	end 'createIterator'
+
+	function spot() returns borrowed Spot
+		return self.trail.spot
+	end 'spot'
+end 'Path'
+
+// Eager replaces what it owns where a pass reads it.
+type Eager
+	export var at as Num
+	export var spot as Spot
+
+	static function make() returns Self
+		return Self{at: 0, spot: Spot.make(0)}
+	end 'make'
+
+	function current(mutates self) returns Num
+		self.spot = Spot.make(self.at + 10) if self.at < 10 else Spot.make(self.at)
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 2 then throw IterationError.exhausted
+		self.at = self.at + 1
+	end 'advance'
+end 'Eager'
+
+type Eagers
+	export var eager as Eager
+
+	static function make() returns Self
+		return Self{eager: Eager.make()}
+	end 'make'
+
+	function createIterator() returns borrowed Eager
+		return self.eager
+	end 'createIterator'
+end 'Eagers'
+
+// Renamed replaces what it owns where a loop asks it for a cursor.
+type Renamed
+	export var spot as Spot
+
+	static function make() returns Self
+		return Self{spot: Spot.make(0)}
+	end 'make'
+
+	function createIterator(mutates self) returns Trail
+		self.spot = Spot.make(9)
+		return Trail.make()
+	end 'createIterator'
+end 'Renamed'
+
+function nextLap()
+	var h = Path.make()
+	var s = h.spot()
+	for _ in h 'each'
+		print("{s.name}\n")
+		s = h.spot()
+	end 'each'
+end 'nextLap'
+
+function nextLapOfItself()
+	var c = Trail.make()
+	var view = c.spot.name.sliceBytes(0, endPos: 5)
+	for x in c 'each'
+		print("{view} {x}\n")
+		view = c.spot.name.sliceBytes(0, endPos: 5)
+	end 'each'
+end 'nextLapOfItself'
+
+function nextLapOfTheWrittenCall()
+	var h = Path.make()
+	var view = h.trail.spot.name.sliceBytes(0, endPos: 5)
+	for x in h.createIterator() 'each'
+		print("{view} {x}\n")
+		view = h.trail.spot.name.sliceBytes(0, endPos: 5)
+	end 'each'
+end 'nextLapOfTheWrittenCall'
+
+function nextLapOfAParameter(mutates h Path)
+	var view = h.trail.spot.name.sliceBytes(0, endPos: 5)
+	for _ in h 'each'
+		print("{view}\n")
+		view = h.trail.spot.name.sliceBytes(0, endPos: 5)
+	end 'each'
+end 'nextLapOfAParameter'
+
+function afterContinue()
+	var h = Path.make()
+	var s = h.spot()
+	for x in h 'each'
+		if x > 0 then print("{s.name}\n")
+		s = h.spot()
+		continue 'each'
+	end 'each'
+end 'afterContinue'
+
+function afterAnInnerLoopContinues()
+	var h = Path.make()
+	let s = h.spot()
+	for x in h 'outer'
+		for _ in 0 upto 2 'inner'
+			if x > 0 then print("{s.name}\n")
+			continue 'outer'
+		end 'inner'
+	end 'outer'
+end 'afterAnInnerLoopContinues'
+
+function afterTheWalk()
+	var h = Path.make()
+	var s = h.spot()
+	for _ in h 'each'
+		s = h.spot()
+	end 'each'
+	print("{s.name}\n")
+end 'afterTheWalk'
+
+function inAHandler()
+	var h = Path.make()
+	let s = h.spot()
+	try 'walk'
+		for x in h 'each'
+			if x == 1 then throw IterationError.exhausted
+		end 'each'
+	end 'walk' otherwise 'failed'
+		print("{s.name}\n")
+	end 'failed'
+end 'inAHandler'
+
+function currentBeforeTheFirstStatement()
+	var h = Eagers.make()
+	let view = h.eager.spot.name.sliceBytes(0, endPos: 5)
+	for _ in h 'each'
+		print("{view}\n")
+		break 'each'
+	end 'each'
+end 'currentBeforeTheFirstStatement'
+
+function currentBeforeAReturn() returns Count
+	var h = Eagers.make()
+	let view = h.eager.spot.name.sliceBytes(0, endPos: 5)
+	for _ in h 'each'
+		return view.byteLength()
+	end 'each'
+	return 0
+end 'currentBeforeAReturn'
+
+function currentOfItself()
+	var c = Eager.make()
+	let view = c.spot.name.sliceBytes(0, endPos: 5)
+	for _ in c 'each'
+		print("{view}\n")
+		break 'each'
+	end 'each'
+end 'currentOfItself'
+
+function currentBeforeABreak()
+	var c = Eager.make()
+	let view = c.spot.name.sliceBytes(0, endPos: 5)
+	for _ in c 'each'
+		break 'each'
+	end 'each'
+	print("{view}\n")
+end 'currentBeforeABreak'
+
+function theFactory()
+	var h = Renamed.make()
+	let view = h.spot.name.sliceBytes(0, endPos: 5)
+	for _ in h 'each'
+		print("{view}\n")
+		break 'each'
+	end 'each'
+end 'theFactory'
+
+function main() returns ExitCode
+	nextLap()
+	nextLapOfItself()
+	nextLapOfTheWrittenCall()
+	var path = Path.make()
+	nextLapOfAParameter(path)
+	afterContinue()
+	afterAnInnerLoopContinues()
+	afterTheWalk()
+	inAHandler()
+	currentBeforeTheFirstStatement()
+	_ = currentBeforeAReturn()
+	currentOfItself()
+	currentBeforeABreak()
+	theFactory()
+	return 0
+end 'main'
+
+// expect-error: E3186 at 101:11
+// expect-error: E3186 at 110:11
+// expect-error: E3186 at 119:13
+// expect-error: E3186 at 127:11
+// expect-error: E3186 at 136:11
+// expect-error: E3186 at 146:11
+// expect-error: E3186 at 157:11
+// expect-error: E3186 at 167:12
+// expect-error: E3186 at 178:11
+// expect-error: E3186 at 187:11
+// expect-error: E3186 at 196:11
+// expect-error: E3186 at 205:11
+// expect-error: E3186 at 214:11

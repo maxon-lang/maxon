@@ -1,0 +1,176 @@
+// A `match consumes` of a part of a value takes the part before its arms run, so what the part lent is stale in each arm,
+// also where the match is an argument. A call that takes a part has it once every argument is evaluated, whatever the
+// statements of a handler in a later one are, and where a later one fails the part is dropped before the failure is handled.
+typealias Num = int(0 to 1000)
+
+type Spot
+	export var name as String
+
+	static function make(at Num) returns Self
+		return Self{name: "spot {at}, a name long enough to be on the heap"}
+	end 'make'
+end 'Spot'
+
+typealias Spots = Array with Spot
+
+union Held
+	full(spot Spot)
+	empty
+end 'Held'
+
+type Keep
+	export var held as Held
+
+	static function make() returns Self
+		return Self{held: Held.full(Spot.make(1))}
+	end 'make'
+
+	function peek() returns borrowed Held
+		return self.held
+	end 'peek'
+end 'Keep'
+
+function eat(consumes s Spot) returns Count
+	return s.name.byteLength()
+end 'eat'
+
+function show(n Count, held Held) returns Count
+	match held 'held'
+		full(s) then print("{s.name} {n}\n")
+		empty then print("empty {n}\n")
+	end 'held'
+	return n
+end 'show'
+
+function risky(n Num) returns Num throws IterationError
+	if n == 1 then throw IterationError.exhausted
+	return n
+end 'risky'
+
+function both(consumes taken Held, n Num, held Held) returns Count
+	let size = match consumes taken 'taken'
+		full(s) gives eat(s)
+		empty gives 0
+	end 'taken'
+	if n == 0 then return size
+	return show(size, held: held)
+end 'both'
+
+function sizeOf(held Held) returns Num
+	match held 'held'
+		full(s) then return 5 if s.name.byteLength() > 5 else 1
+		empty then return 0
+	end 'held'
+end 'sizeOf'
+
+typealias Helds = Array with Held
+
+function took(consumes all Helds, n Num) returns Count
+	for held in all 'each'
+		if n > 5 then return show(6, held: held)
+	end 'each'
+	return 7
+end 'took'
+
+function cleared(mutates held Held, n Num) returns Num
+	if n > 0 then held = Held.empty
+	return n
+end 'cleared'
+
+function inAnArm()
+	var k = Keep.make()
+	let lent = k.peek()
+	match consumes k.held 'held'
+		full(s) then _ = show(eat(s), held: lent)
+		empty then print("empty\n")
+	end 'held'
+end 'inAnArm'
+
+function inAnArmThatGives()
+	var k = Keep.make()
+	let lent = k.peek()
+	let n = match consumes k.held 'held'
+		full(s) gives show(eat(s), held: lent)
+		empty gives 0
+	end 'held'
+	print("{n}\n")
+end 'inAnArmThatGives'
+
+function inAnArgument()
+	var k = Keep.make()
+	let lent = k.peek()
+	_ = show(match consumes k.held 'held'
+		full(s) gives show(eat(s), held: lent)
+		empty gives 0
+	end 'held', held: Held.empty)
+end 'inAnArgument'
+
+function pastAHandler()
+	var k = Keep.make()
+	let lent = k.peek()
+	_ = both(k.held, n: try risky(2) otherwise 'failed'
+		print("failed\n")
+		return
+	end 'failed', held: lent)
+end 'pastAHandler'
+
+function inTheHandlerOfALaterArgument()
+	var k = Keep.make()
+	let lent = k.peek()
+	_ = both(k.held, n: try risky(1) otherwise 'failed'
+		_ = show(2, held: lent)
+		return
+	end 'failed', held: Held.empty)
+end 'inTheHandlerOfALaterArgument'
+
+function inTheReturnOfALaterArgument() returns Count
+	var k = Keep.make()
+	let lent = k.peek()
+	return both(k.held, n: try risky(1) otherwise return show(2, held: lent), held: Held.empty)
+end 'inTheReturnOfALaterArgument'
+
+function inThePanicOfALaterArgument()
+	var k = Keep.make()
+	let lent = k.peek()
+	_ = both(k.held, n: try risky(2) otherwise panic("{sizeOf(lent)}"), held: Held.empty)
+end 'inThePanicOfALaterArgument'
+
+function inTheHandlerOfALaterElement()
+	var k = Keep.make()
+	let lent = k.peek()
+	let pair = (k.held, try risky(1) otherwise 'failed'
+		_ = show(2, held: lent)
+		return
+	end 'failed')
+	print("{pair.1}\n")
+end 'inTheHandlerOfALaterElement'
+
+function inTheHandlerOfTheWholeCall()
+	let all = [Held.full(Spot.make(1))]
+	let lent = try all.get(0) otherwise panic("none")
+	let n = try took(all, n: risky(1)) otherwise show(2, held: lent)
+	print("{n}\n")
+end 'inTheHandlerOfTheWholeCall'
+
+function main() returns ExitCode
+	inAnArm()
+	inAnArmThatGives()
+	inAnArgument()
+	pastAHandler()
+	inTheHandlerOfALaterArgument()
+	_ = inTheReturnOfALaterArgument()
+	inThePanicOfALaterArgument()
+	inTheHandlerOfALaterElement()
+	inTheHandlerOfTheWholeCall()
+	return 0
+end 'main'
+
+// expect-error: E3186 at 83:19
+// expect-error: E3186 at 92:27
+// expect-error: E3186 at 102:28
+// expect-error: E3186 at 111:13
+// expect-error: E3186 at 120:13
+// expect-error: E3186 at 129:16
+// expect-error: E3186 at 135:13
+// expect-error: E3186 at 141:16
+// expect-error: E3186 at 151:19

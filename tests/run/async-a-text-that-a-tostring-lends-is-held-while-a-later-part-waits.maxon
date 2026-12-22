@@ -1,0 +1,57 @@
+// The text that a `toString` lends is held while a later part of the string waits: of a local, and of a value that the part
+// made, which the coroutine owns until the string is joined. The interpreter runs no coroutine.
+typealias Num = int(0 to 1000)
+
+type Pt
+	export var name as String
+
+	static function make(name String) returns Self
+		return Self{name: "{name}, a name long enough to be on the heap"}
+	end 'make'
+
+	function toString() returns borrowed String
+		return self.name
+	end 'toString'
+end 'Pt'
+
+enum Late implements Error
+	late
+end 'Late'
+
+function churn(n Num) returns String
+	sleep(1)
+	var made = [Pt.make("churn")]
+	for i in 0 upto 20 'more'
+		made.push(Pt.make("churn {i}"))
+	end 'more'
+	return "waited {n}"
+end 'churn'
+
+function fails(n Num) returns String throws Late
+	if churn(n) == "waited 3" then throw Late.late
+	return "never"
+end 'fails'
+
+function joined(n Num) returns String
+	let p = Pt.make("local {n}")
+	return "{p} {churn(n)} {Pt.make("made {n}")} {await async churn(n)}"
+end 'joined'
+
+function left(n Num) returns String throws Late
+	return "{Pt.make("made {n}")} {try fails(n)}"
+end 'left'
+
+function main() returns ExitCode
+	let one = async joined(1)
+	let two = async joined(2)
+	let three = async left(3)
+	print("{await two}\n{await one}\n")
+	print("{try await three otherwise "left"}\n")
+	return 0
+end 'main'
+
+//> local 2, a name long enough to be on the heap waited 2 made 2, a name long enough to be on the heap waited 2
+//> local 1, a name long enough to be on the heap waited 1 made 1, a name long enough to be on the heap waited 1
+//> left
+
+// unsupported-targets: wasm32-wasi

@@ -633,13 +633,30 @@ type OwnStale
 	var site as diag.U32
 	var place as String
 	var bound as ast.NodeID
+	// moves is whether the change is a move, whose value is in flight until its call runs, so that a failure before that ends
+	// it (withFlightEnded).
+	var moves as bool
 
-	static function make(local ast.LocalID, site diag.U32, consumes place String, bound ast.NodeID) returns OwnStale
-		return OwnStale{local: local, site: site, place: place, bound: bound}
+	static function make(local ast.LocalID, site diag.U32, consumes place String, bound ast.NodeID, moves bool) returns OwnStale
+		return OwnStale{local: local, site: site, place: place, bound: bound, moves: moves}
 	end 'make'
 end 'OwnStale'
 
 typealias OwnStales = Array with OwnStale
+
+// OwnWalk is the change that each pass of a for makes of what it walks, outside the loop's body. lets are what it leaves
+// stale, which are found where the loop starts, since the loop's own hold of the place stands from there on.
+type OwnWalk
+	var lets as OwnStales
+	// before is whether a pass makes the change ahead of its body, as a `current` that mutates self does, and after whether
+	// it does past the body, as `advance` does.
+	var before as bool
+	var after as bool
+
+	static function make(consumes lets OwnStales, before bool, after bool) returns OwnWalk
+		return OwnWalk{lets: lets, before: before, after: after}
+	end 'make'
+end 'OwnWalk'
 
 // OwnBorrows is what a function value borrows, which it may not outlive: the variables its closure captured as borrows
 // (mutable is whether it changes each), or, for a borrowed function value of unknown origin, the parameter or the capture
@@ -722,7 +739,7 @@ typealias OwnProjections = Array with OwnProjection
 
 // OwnLender is the collection that the variable of an enclosing for borrows its elements from, while the body runs, and
 // since is how many places were held when the body began, the loop's own hold of the collection the last of them: a change
-// through the variable is a change of the element to whatever the body holds after that.
+// through the variable is a change of the element to whatever the body holds after that, and to every let.
 type OwnLender
 	var local as ast.LocalID
 	var collection as AccessPath
@@ -772,9 +789,11 @@ type OwnCatch
 	var block as bool
 	// borrows is what the errors that reach the handler borrow, which the name it binds them to holds.
 	var borrows as OwnBorrows
+	// stale is how many changes were queued where the try began: a failure ends what moved after that.
+	var stale as Count
 
-	static function make(propagates bool, obliged Count, start diag.U32, block bool) returns OwnCatch
-		return OwnCatch{propagates: propagates, entry: OwnState.unreachable(), obliged: obliged, start: start, block: block, borrows: OwnBorrows.new()}
+	static function make(propagates bool, obliged Count, start diag.U32, block bool, stale Count) returns OwnCatch
+		return OwnCatch{propagates: propagates, entry: OwnState.unreachable(), obliged: obliged, start: start, block: block, borrows: OwnBorrows.new(), stale: stale}
 	end 'make'
 end 'OwnCatch'
 

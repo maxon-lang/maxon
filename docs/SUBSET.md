@@ -631,7 +631,7 @@ the lines its body knows. An `async` call proves them where it is made, as its a
 makes with no call syntax proves them as a written one does: the `equals` or `compare` of a comparison on its left operand,
 the `toString` of an interpolated value on the value, the `init` of `Type from` a literal, and a `for`'s calls of the
 iteration protocol, `createIterator` on the collection before the loop and `current` and `advance` on the cursor at its top.
-The cursor a `for` walks itself is moved on by every pass, so nothing a test before the loop learned of it proves a line on it
+The cursor a `for` walks itself, or that the collection lends, is moved on by every pass, so nothing a test before the loop learned of it proves a line on it
 (`tests/errors/a-for-that-does-not-prove-the-requires-lines-of-its-iteration-calls-is-refused.maxon`); the error names the
 site, as "the call of 'current' this for makes at every pass". A line that names a value the site supplies and no code names
 is refused at the site (`E3978`), whatever the range analysis knows: a line of `current` or `advance` on the cursor that
@@ -764,9 +764,8 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   and nothing runs after it, so a `try` around the call gives the place only where it is lent (a `try` block, an argument,
   propagation, a handler that leaves, `otherwise panic(...)`), and a scalar read out of it takes a value fallback
   (`try p.counter() otherwise 0`). The checker refuses it as a function value, since a function type and a closure have
-  no syntax for a borrowed result (`E9000`: pass a closure that clones the place), and as the `createIterator()` of a for
-  or the `init` of `Type from "text"`, each of which takes a value of its own from what it calls (`E9000`: declare it
-  `returns T`).
+  no syntax for a borrowed result (`E9000`: pass a closure that clones the place), and as the `init` of
+  `Type from "text"`, which takes a value of its own from what it calls (`E9000`: declare it `returns T`).
 - **A requirement can lend a place.** `function label() returns borrowed String` in an interface is met by a method that
   lends one, and by one that gives a value only where the requirement's receiver is `let` and the value is a scalar that
   is not a float, the one kind whose borrow and value are the same word (`check.borrowIsValue`; `E3016` for any other: a call
@@ -832,8 +831,8 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   place lies in `self` alone (`check.requireLentToChange`): a place in a parameter, the contents of a frozen value and a
   place that another method lends only to be read are `E3926`, while a lend of a place that another `mutates self` method
   lends is one (`h.inner().first().n = 7`), and so is an element of a collection that lies in `self`
-  (`self.cells.get(0)`). A place lent to be changed is changed at its address, so a cast or a conditional of function
-  values, a copy of a reference, and a try that gives a value on a failure are none (`E3926`); a try that leaves on a
+  (`self.cells.get(0)`). A place lent to be changed is changed at its address, so a String literal, a cast or a conditional of
+  function values, a copy of a reference, and a try that gives a value on a failure are none (`E3926`); a try that leaves on a
   failure gives the place it lends. The place is of the declared result's type, held alike and with its range
   (`check.writableAs`, `check.requireLentAsDeclared`): one that the return would convert, or a subtype's that it would
   widen, is `E3926`, which names both types, and the fix is to declare the result with the place's type. The checker refuses a tuple lent to be changed (`E9000`: lend each place from a method of its
@@ -870,7 +869,14 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   held: passed to the call that makes the change, captured by a closure or held by a value that holds a borrow that lives,
   lent to an `async` call's coroutine until its await, or the subject, the collection or an operand of the code around the
   change. The rule is the moved-value facts' (`OwnFactKind.factLentChanged`, `check.requireNotProjected`, `applyStale`,
-  `readRoot`), so nothing is computed but where a lender changes, and nothing changes at run time. Each place lent must outlive the statement: one made there, such as `name().trim()`, is `E3927`, fixed the
+  `readRoot`), so nothing is computed but where a lender changes, and nothing changes at run time. The change that a `for`
+  makes of what it walks (`check.OwnWalk`) is applied where the lowering makes it: a factory's before the loop, `current`'s
+  and a drain's at the loop's head, on entry and after each back edge, and `advance`'s at the end of the body and at each
+  `continue`. A loop that ends by itself ends where `advance` failed, ahead of the next `current`. A `for mutates` or a
+  parallel loop changes an element where the body changes the variable, through the array that the variable's element
+  lies in, and what an iteration of a parallel loop leaves stale is stale at the top of every iteration. A move into an
+  argument waits for its call as any change does, but a failure before the call drops the value in flight, so what it lent is
+  stale where the failure goes (`check.withFlightEnded`); the subject of a `match consumes` is taken before its arms. Each place lent must outlive the statement: one made there, such as `name().trim()`, is `E3927`, fixed the
   same way; a literal and a constant outlive it. A result lent from such a `let` lies in what the `let` holds, so it holds
   that in its place (`check.boundPaths`).
 - **A try over a call that lends a place (a managed one or a view, `ast.lendsPlace`), with a value on a failure, lends one
@@ -1371,7 +1377,7 @@ end 'wrap'
   destructors"). `clone()` only if the parameter is
   bounded by `Copyable` (`where T implements Copyable`, `E3918` otherwise). Nothing else: no field, no
   `match`. An operator on a value of a type parameter is its bound's: `==` and `!=` need `Equatable`, an ordering operator `Comparable`,
-  and an interpolation of one needs `Stringable`; without the bound the error is `E3005` for the operator and `E3016` for the interpolation,
+  and an interpolation of one a `toString()` that its bounds require, as `Stringable` does, or that an extension of them adds; without it the error is `E3005` for the operator and `E3016` for the interpolation,
   and each names the bound as its fix. A `T` has only its bounds, so copying it and letting it die each need one.
 -  **Ownership over `T`.** A value of a type parameter is owned, movable and not a scalar, whatever `T` is instantiated
   with, so every rule of "Ownership" applies to it unchanged and an instance cannot break what was checked once. Binding
@@ -1957,7 +1963,7 @@ conformance that has it; a module whose own extension meets the other, by naming
 interface instance that two bindings both widen to (`t as Base with Shape`), a bare `t as Base` and a method that an
 extension of `Base` adds, called on the concrete type (`t.again()`), are `E3941` at the site, which says to name one
 (`(t as Base with Integer).again()`); a call whose type argument two bindings leave open is `E3179`; a bound that names
-neither is `E3133` naming each binding; a typealias that extensions of two interfaces declare for the type, which two bindings give two types, is `E3941` at its use; and the region bounds of an extension of the interface are judged at each binding the module sees, and at each call of its methods, through a bound or an interface value too, at the binding the receiver gives (`E3215` at the call). An extension's conformance that has a `where` gives a binding only where its type arguments meet it. An instance is its generic, its type arguments and the module of each conformance
+neither is `E3133` naming each binding; a typealias that extensions of two interfaces declare for the type, which two bindings give two types, is `E3941` at its use; and the region bounds of an extension of the interface are judged at each binding the module sees, and at each call of its methods, through a bound or an interface value too, at the binding the receiver gives (`E3215` at the call). A call that a `for` makes, and one that an interpolation of a conformer makes with no specifier, is not judged where it is made. An extension's conformance that has a `where` gives a binding only where its type arguments meet it. An instance is its generic, its type arguments and the module of each conformance
 it was given: two modules that instantiate one generic at one type with conformances of their own get an instance
 each, with a link name each (see "Link names" in COMPILER.md), and with one conformance they share it. A conformance of a
 generic type carries the conformances of its type arguments that its methods need, as Swift's witness tables and Go's
@@ -2421,7 +2427,12 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   loop over a cursor moves it on in place (a place it is must be mutable, and is held while the body runs); a loop
   over a collection calls `createIterator()` once and owns the cursor, and holds the collection while the body runs where
   the cursor borrows it (see "Borrowing values"), or, where `createIterator()` takes its receiver, moves the collection
-  into it, so a use of the collection after the loop is `E3102`. The collection is passed as the receiver convention of `createIterator()` says, so one that changes its receiver (`mutates self`) takes a place the function may change, as the written call does (`E2013` for a `let` or a `let` parameter, through an interface value as well). Each `current()` is a value of its own, owned by
+  into it, so a use of the collection after the loop is `E3102`. Where `createIterator()` returns borrowed, the loop is
+  `for x in h.createIterator()` written out (`check.walkLentCursor` puts that call in the tree): the cursor stays the collection's, moved on where it
+  lies and never dropped by the loop, so a second loop goes on where the first stopped. Moving it on changes the collection, which must then be a place that lends it to be
+  changed (`E2013` for a `let`, a `let` parameter or a temporary, and through a bound or an interface value whose
+  requirement does not take `mutates self`; `E3197` for a frozen value) and is held while the body runs, so a change of it there, a loop over it included, is
+  `E3186`; a cursor that `current()` and `advance()` only read may be lent by any value. The collection is passed as the receiver convention of `createIterator()` says, so one that changes its receiver (`mutates self`) takes a place the function may change, as the written call does (`E2013` for a `let` or a `let` parameter, through an interface value as well). Each `current()` is a value of its own, owned by
   `x` until the pass ends, or, where `current()` returns borrowed (a requirement or a method), lent to `x` as an array's
   element is: a borrow of the cursor, which the loop holds, so moving it is `E3900` and `.clone()` the fix. A throw of `createIterator()` or `advance()` ends the loop, and a `createIterator()` that
   throws another error is `E2015`, as is a loop over a value whose type has no protocol (a number), in maxon's
@@ -2608,11 +2619,18 @@ receiver's ASCII bit and the view bit), which the call lends as a function that 
 "Ownership"), so it is kept only by a copy, `.clone()`; the copy of a view copies its bytes, where the copy of a literal is
 the literal. A `var` bound to a view is given views of the same String as code narrows what it reads, with no copy. A String is built by interpolation: there is no `append` and no `StringBuilder` (see
 "Where it differs from Maxon"). An interpolation writes an integer, a float, a bool, a String, an enum and a union
-itself, and a value of any other type that has a `toString()` giving a String, a type parameter's through its
-bound, by calling it (`Typing.hooks`). A `toString` that takes `mutates self` changes the value as the written
+itself, and a value of any other type that has a `toString()` giving a String by calling it (`Typing.hooks`). It is the
+method that the written call `{x.toString()}` finds: for a type parameter or an interface value the one that its interfaces
+require, or else the one that an extension of them adds. A type parameter's value calls it whatever the instance is, an enum,
+a union or a built-in type too; only the library's own `toString` of a built-in type is not called, since its text is the one
+that the interpolation writes, with the specifier. With a specifier, `{x:spec}`, it is `toString(format)`, found the
+same way. A `toString` that takes `mutates self` changes the value as the written
 call `{x.toString()}` does, and is judged as it is (`E2013` on a `let`, `E3197` on a frozen value, `E3186` where an
 earlier part reads what it changes). The interpolation never gives the value up, so one that takes `consumes self`, or
-its format as `mutates`, `sets` or `lazy`, is `E3187` at the part, and one that returns a borrowed place is `E9000`. An interpolation measures its parts (a String's length, a literal's
+its format as `mutates`, `sets` or `lazy`, is `E3187` at the part. A text that `toString` lends (`returns borrowed String`)
+is copied into the string from where it lies, and the part holds the places that the result of the written call would hold
+(`check.lendersOf`) until the string is joined, so a later part that changes, replaces or moves one is `E3186`; a value
+made in the part lives until then. An interpolation measures its parts (a String's length, a literal's
 known one, an integer's digit count by `rt.decimalLength`), allocates once (`rt.str.joinRoom`) and puts each part in place
 (`rt.str.joinPut`, and `rt.str.joinDigits`, which writes an integer's digits into the buffer with no String of their own),
 its ASCII bit the AND of the parts'; an interpolation that is a part of another with no format of its own gives the outer

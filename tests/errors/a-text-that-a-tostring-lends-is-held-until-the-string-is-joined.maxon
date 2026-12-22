@@ -1,0 +1,190 @@
+// A part whose `toString` lends its text holds what the written call `{x.toString()}` holds until the string is joined, so no
+// later part changes it, replaces it or moves it: the value itself, what a view it holds reads, a field, and a value whose
+// `toString` is reached through a bound, an interface value or an extension, or takes a format. A `toString` that changes its
+// receiver is refused what the written call is.
+typealias Num = int(0 to 1000)
+
+typealias Strs = Array with String
+
+interface Shown
+	function toString() returns borrowed String
+	function touch(mutates self) returns Num
+end 'Shown'
+
+interface Named
+	function label() returns borrowed String
+	function touch(mutates self) returns Num
+end 'Named'
+
+extension Named
+	function toString() returns borrowed String
+		return self.label()
+	end 'toString'
+end 'Named'
+
+type Pt implements Shown, Named
+	export var name as String
+
+	static function make() returns Self
+		return Self{name: "pt"}
+	end 'make'
+
+	function toString() returns borrowed String
+		return self.name
+	end 'toString'
+
+	function label() returns borrowed String
+		return self.name
+	end 'label'
+
+	function touch(mutates self) returns Num
+		self.name = "touched"
+		return 1
+	end 'touch'
+end 'Pt'
+
+type Styler
+	export var name as String
+
+	static function make() returns Self
+		return Self{name: "a styled name long enough to be on the heap"}
+	end 'make'
+
+	function toString(format String) returns borrowed String
+		if format == "all" then return self.name
+		return format
+	end 'toString'
+
+	function touch(mutates self) returns Num
+		self.name = "touched"
+		return 1
+	end 'touch'
+end 'Styler'
+
+type Holder
+	export var pt as Pt
+
+	static function make() returns Self
+		return Self{pt: Pt.make()}
+	end 'make'
+end 'Holder'
+
+type Lines
+	export var all as ArrayView with String
+
+	static function make(all ArrayView with String) returns Self
+		return Self{all: all}
+	end 'make'
+
+	function toString() returns borrowed String
+		return try self.all.get(0) otherwise panic("no line")
+	end 'toString'
+end 'Lines'
+
+type Counter
+	export var text as String
+
+	static function make() returns Self
+		return Self{text: "+"}
+	end 'make'
+
+	function toString(mutates self) returns borrowed String
+		self.text = "{self.text}+"
+		return self.text
+	end 'toString'
+end 'Counter'
+
+function take(consumes p Pt) returns Num
+	return 1 if p.name == "pt" else 2
+end 'take'
+
+function replace(mutates p Pt) returns Num
+	p = Pt.make()
+	return 1
+end 'replace'
+
+function grow(mutates all Strs) returns Num
+	all.push("more")
+	return 1
+end 'grow'
+
+function bounded(mutates x T) uses T returns String where T implements Shown
+	return "{x} {x.touch()}"
+end 'bounded'
+
+function value(mutates x Shown) returns String
+	return "{x} {x.touch()}"
+end 'value'
+
+function boundedNamed(mutates x T) uses T returns String where T implements Named
+	return "{x} {x.touch()}"
+end 'boundedNamed'
+
+function valueNamed(mutates x Named) returns String
+	return "{x} {x.touch()}"
+end 'valueNamed'
+
+function changed(mutates p Pt) returns String
+	return "{p} {p.touch()}"
+end 'changed'
+
+function replaced(mutates p Pt) returns String
+	return "{p} {replace(p)}"
+end 'replaced'
+
+function moved(consumes p Pt) returns String
+	return "{p} {take(p)}"
+end 'moved'
+
+function formatted(mutates s Styler) returns String
+	return "{s:all} {s.touch()}"
+end 'formatted'
+
+function nested(mutates p Pt) returns String
+	return "{"a {p}"} {p.touch()}"
+end 'nested'
+
+function inField(mutates h Holder) returns String
+	return "{h.pt} {h.pt.touch()}"
+end 'inField'
+
+function viewed(mutates all Strs) returns String
+	return "{Lines.make(try all.slice(0, endIndex: 1) otherwise return "none")} {grow(all)}"
+end 'viewed'
+
+function twice(mutates c Counter) returns String
+	return "{c} {c}"
+end 'twice'
+
+function fixed(c Counter) returns String
+	return "{c}"
+end 'fixed'
+
+function temporary() returns String
+	return "{Counter.make()}"
+end 'temporary'
+
+function frozen() returns String
+	let c = freeze(Counter.make())
+	return "{c}"
+end 'frozen'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 112:15
+// expect-error: E3186 at 116:15
+// expect-error: E3186 at 120:15
+// expect-error: E3186 at 124:15
+// expect-error: E3186 at 128:15
+// expect-error: E3186 at 132:23
+// expect-error: E3186 at 136:20
+// expect-error: E3186 at 140:19
+// expect-error: E3186 at 144:21
+// expect-error: E3186 at 148:20
+// expect-error: E3186 at 152:84
+// expect-error: E3186 at 156:15
+// expect-error: E2013 at 160:11
+// expect-error: E2013 at 164:19
+// expect-error: E3197 at 169:11

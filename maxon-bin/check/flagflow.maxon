@@ -299,14 +299,15 @@ function lentOf(p ast.Project, ms ast.ModuleState, holder SubjectPlace, m ast.Fu
 	end 'part'
 end 'lentOf'
 
-// placeMethod is the method name of a place of the type t, or the requirement of the name where t is an interface, or none.
+// placeMethod is the method name of a place of the type t, or, where t is an interface, the requirement of the name or else the
+// method that an extension of the interface adds, or none.
 function placeMethod(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns ast.FuncID
 	if t == ast.noType then return ast.noFunc
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
 	if ast.typeKind(ms.types, reads: p.types, t: content) != ast.TypeKind.interfaceTy then return uniqueMethod(c, p: p, ms: ms, t: content, name: name)
 	let named = ast.requirementsNamed(ms.types, reads: p.types, iface: content, name: name)
-	if named.count() == 0 then return ast.noFunc
-	return named.get(0).sig
+	if named.count() > 0 then return named.get(0).sig
+	return onlyFound(ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: ast.oneType(content), name: name))
 end 'placeMethod'
 
 // hasField is whether the record t, a generic or an instance of one too, has the field name.
@@ -379,7 +380,7 @@ function subjectBroken(c Checker, p ast.Project, ms ast.ModuleState, subject Fla
 		end 'for' else if k == ast.NodeKind.strLit 'text'
 			let parts = ast.strLitPartsRef(ms.tree(), id: n)
 			for i in 0 upto ms.tree().strPartCount(parts) 'parts'
-				if ms.tree().strPartIsExpr(parts, index: i) and unwrittenCallBreaks(c, p: p, ms: ms, subject: subject, e: ms.tree().strPartExpr(parts, index: i), name: toStringMethod, known: known) then return true
+				if ms.tree().strPartIsExpr(parts, index: i) and placeCallBreaks(c, p: p, ms: ms, subject: subject, at: subjectPlace(c, p: p, ms: ms, subject: subject, e: ms.tree().strPartExpr(parts, index: i)), name: toStringMethod, known: known) then return true
 			end 'parts'
 		end 'text'
 	end 'nodes'
@@ -387,23 +388,28 @@ function subjectBroken(c Checker, p ast.Project, ms ast.ModuleState, subject Fla
 end 'subjectBroken'
 
 // walkBreaks is whether a call of the iteration protocol that a for over e makes on it may break the flag of a place of the
-// subject: a factory's of the cursor, or, where e is the cursor, one of each pass.
+// subject: a factory's of the cursor, or, where e is the cursor or lends it, one of each pass.
 function walkBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, e ast.NodeID, mutates known FlagKnown) returns bool
-	for name in [createIteratorMethod, currentMethod, advanceMethod] 'protocol'
-		if unwrittenCallBreaks(c, p: p, ms: ms, subject: subject, e: e, name: name, known: known) then return true
-	end 'protocol'
+	let walked = subjectPlace(c, p: p, ms: ms, subject: subject, e: e)
+	if not walked.found then return false
+	if placeCallBreaks(c, p: p, ms: ms, subject: subject, at: walked, name: createIteratorMethod, known: known) then return true
+	let factory = placeMethod(c, p: p, ms: ms, t: walked.ty, name: createIteratorMethod)
+	let cursor = walked if factory == ast.noFunc else lentOf(p, ms: ms, holder: walked, m: factory)
+	for name in [currentMethod, advanceMethod] 'passes'
+		if placeCallBreaks(c, p: p, ms: ms, subject: subject, at: cursor, name: name, known: known) then return true
+	end 'passes'
 	return false
 end 'walkBreaks'
 
-// unwrittenCallBreaks is whether the call of the method name that the code makes on e with no call syntax, a loop's of the
-// iteration protocol or an interpolation's toString, may break the flag of a place of the subject.
-function unwrittenCallBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, e ast.NodeID, name String, mutates known FlagKnown) returns bool
-	let place = breakingPlace(c, p: p, ms: ms, subject: subject, e: e, known: known)
+// placeCallBreaks is whether the call of the method name that the code makes on the place at of the subject with no call
+// syntax, a loop's of the iteration protocol or an interpolation's toString, may break the flag of a place of the subject.
+function placeCallBreaks(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, at SubjectPlace, name String, mutates known FlagKnown) returns bool
+	let place = judgedPlace(p, ms: ms, flow: subject.flow, place: at, known: known)
 	if not place.found then return false
 	if place.ty == ast.noType then return true
 	let m = placeMethod(c, p: p, ms: ms, t: place.ty, name: name)
 	return m != ast.noFunc and changesReceiver(p, ms: ms, m: m, flag: subject.flow.flag())
-end 'unwrittenCallBreaks'
+end 'placeCallBreaks'
 
 // callBreaks is whether the call may break the flag of a place of the subject it is given: as its receiver, implicitly to a
 // sibling method, or as an argument.

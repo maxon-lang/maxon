@@ -22,7 +22,7 @@ end 'RecordedCall'
 function recordCall(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, consumes record RecordedCall)
 	match record 'noted'
 		call(info) then noteCall(c, p: p, ms: ms, at: at, info: info)
-		hook(info) then noteCall(c, p: p, ms: ms, at: at, info: info)
+		hook(info) then noteHook(c, p: p, ms: ms, at: at, info: info)
 		iteration(info) then noteIteration(c, p: p, ms: ms, at: at, info: info)
 	end 'noted'
 	match consumes record 'kept'
@@ -32,6 +32,12 @@ function recordCall(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast
 	end 'kept'
 	noteStoredReads(c, p: p, ms: ms, site: at)
 end 'recordCall'
+
+// noteHook notes the call that the interpolation of at makes (noteCall), and counts it among the acts where it changes the value.
+function noteHook(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, info ast.CallInfo)
+	noteCall(c, p: p, ms: ms, at: at, info: info)
+	if info.selfConv != ast.Convention.convLet then noteAct(c)
+end 'noteHook'
 
 // noteIteration notes the calls of the iteration protocol that the for at makes at every pass (noteCall).
 function noteIteration(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, info ast.IterationInfo)
@@ -1148,8 +1154,10 @@ function callOnValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var method as ast.FuncID
 	if not methodOf(c, p: p, ms: ms, t: holder, name: name, node: call, method: method, errs: errs) then return ast.noType
 	if method != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType 'ofInterface'
-		let bindings = ast.seenBindings(p, ms: ms, from: c.modID, t: holder, origin: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface)
-		return callInterfaceExtension(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: method, bindings: bindings, errs: errs)
+		return match consumes seenMethodArgs(c, p: p, ms: ms, call: call, receiver: receiver, content: content, holder: holder, method: method, errs: errs) 'args'
+			some(args) gives callExtensionWith(c, p: p, ms: ms, call: call, method: method, args: args, errs: errs)
+			none gives ast.noType
+		end 'args'
 	end 'ofInterface'
 	if method != ast.noFunc and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).isStatic 'instance'
 		return callMethod(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: overloadByArgumentCount(p, ms: ms, call: call, declared: method), name: name, errs: errs)
@@ -1200,34 +1208,46 @@ function callMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	return callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: method, instance: content, errs: errs)
 end 'callMethod'
 
-// callInterfaceExtension types a call of the method that an extension of an interface adds, on a value of the type
-// content, which implements the extended interface at the bindings: the instance at content and the associated types that it
-// binds, whose bound the verify stage checks as any instance's, with the conformance the module of the call sees. Two
-// bindings that the code names neither of are refused at the call (E3941).
-function callInterfaceExtension(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, method ast.FuncID, bindings ast.ConformanceList, mutates errs diag.ErrorList) returns ast.TypeID
+// seenMethodArgs is addedMethodArgs at what the declarations that the module sees say of the type holder, whose methods a value
+// of the type content has.
+function seenMethodArgs(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, holder ast.TypeID, method ast.FuncID, mutates errs diag.ErrorList) returns Option with ast.TypeIDList
+	let bindings = ast.seenBindings(p, ms: ms, from: c.modID, t: holder, origin: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface)
+	return addedMethodArgs(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: method, bindings: bindings, errs: errs)
+end 'seenMethodArgs'
+
+// addedMethodArgs are the type arguments of the instance that a call, written or not, runs of the method that an extension of an
+// interface adds, on a value of the type content, which implements the extended interface at the bindings: content and the
+// associated types that it binds, whose bound the verify stage checks as any instance's, with the conformance the module of the
+// call sees. It is none where it refused the call: two bindings that the code names neither of (E3941), a change of a frozen
+// value, or a value that says no binding.
+function addedMethodArgs(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, method ast.FuncID, bindings ast.ConformanceList, mutates errs diag.ErrorList) returns Option with ast.TypeIDList
 	if not requireNotFrozenChange(c, p: p, ms: ms, call: call, recv: receiver, conv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).selfConv, method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name, errs: errs) 'frozen'
-		return ast.noType
+		return Option.none
 	end 'frozen'
 	match consumes ast.interfaceExtensionArgs(p, ms: ms, recv: ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: content), bindings: bindings, fid: method) 'bound'
-		bound(args) then return callExtensionWith(c, p: p, ms: ms, call: call, method: method, args: args, errs: errs)
-		unbound then break
-		twoBindings(first, second) then return refuseTwoBindingsCall(c, p: p, ms: ms, call: call, content: content, method: method, first: first, second: second, errs: errs)
+		bound(args) then return Option.some(args)
+		unbound then refuseUnboundCall(c, p: p, ms: ms, call: call, content: content, method: method, errs: errs)
+		twoBindings(first, second) then refuseTwoBindingsCall(c, p: p, ms: ms, call: call, content: content, method: method, first: first, second: second, errs: errs)
 	end 'bound'
-	if refusesBareExtensionCall(c, p: p, ms: ms, call: call, iface: content, method: method, errs: errs) then return ast.noType
+	return Option.none
+end 'addedMethodArgs'
+
+// refuseUnboundCall refuses the call of the method that an extension of an interface adds, on a value of the type content, of
+// which nothing says what it binds the associated types of the interface to.
+function refuseUnboundCall(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, content ast.TypeID, method ast.FuncID, mutates errs diag.ErrorList)
+	if refusesBareExtensionCall(c, p: p, ms: ms, call: call, iface: content, method: method, errs: errs) then return
 	// A conformance or a bound whose clause was refused (E2056) binds none of the interface's associated types.
 	diag.pushConsequence(errs, code: diag.errConformance, message: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name}' is added by an extension of an interface whose associated types the conformance of '{nameOfType(p, ms: ms, t: content)}' does not bind", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: call))
-	return ast.noType
-end 'callInterfaceExtension'
+end 'refuseUnboundCall'
 
 // refuseTwoBindingsCall refuses the call of the method that an extension of an interface adds, on a value of the type content,
 // which the declarations the module sees say implements the extended interface at two bindings, first and second: the
 // instance of the method is made at one, which the call does not name.
-function refuseTwoBindingsCall(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, content ast.TypeID, method ast.FuncID, first ast.Conformance, second ast.Conformance, mutates errs diag.ErrorList) returns ast.TypeID
+function refuseTwoBindingsCall(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, content ast.TypeID, method ast.FuncID, first ast.Conformance, second ast.Conformance, mutates errs diag.ErrorList)
 	let extended = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface
 	let written = nameOfType(p, ms: ms, t: content)
 	let fix = "call it on a value that names one, '(value as {reachedName(c, p: p, ms: ms, conformance: first)}).{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name}()', or through a bound that names one"
 	failAt(c, p: p, ms: ms, node: call, code: diag.errAmbiguousConformance, msg: ast.ambiguousConformanceText(p, ms: ms, from: c.modID, subject: written, ifaceName: nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: extended)), first: first, second: second, what: "the call", fix: fix), errs: errs)
-	return ast.noType
 end 'refuseTwoBindingsCall'
 
 // refusesBareExtensionCall refuses (E3120) the call of the method that an extension of an interface adds, through a value of the
@@ -1243,23 +1263,50 @@ function refusesBareExtensionCall(c Checker, p ast.Project, ms ast.ModuleState, 
 	return true
 end 'refusesBareExtensionCall'
 
+// AddedMethod is the method of a name that an extension of an interface adds to a value whose methods are reached through
+// interfaces, with the type arguments of the instance that a call of it runs.
+union AddedMethod
+	absent
+	// refused is a call that the lookup or the instance refused.
+	refused
+	found(method ast.FuncID, args ast.TypeIDList)
+end 'AddedMethod'
+
+// addedMethod is what the name finds at node, for a call written there or not, among the methods that extensions of the
+// interfaces have add to a value of the type content that implements them.
+function addedMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, receiver ast.TypeID, content ast.TypeID, have ast.TypeIDList, name String, mutates errs diag.ErrorList) returns AddedMethod
+	var extended as ast.FuncID
+	if not lookedUp(c, p: p, ms: ms, t: content, name: name, node: node, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: have, name: name), method: extended, errs: errs) then return AddedMethod.refused
+	if extended == ast.noFunc then return AddedMethod.absent
+	let bindings = ast.boundBindings(p, ms: ms, recv: content, have: have, origin: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: extended).extendedIface)
+	return match consumes addedMethodArgs(c, p: p, ms: ms, call: node, receiver: receiver, content: content, method: extended, bindings: bindings, errs: errs) 'args'
+		some(args) gives AddedMethod.found(extended, args: args)
+		none gives AddedMethod.refused
+	end 'args'
+end 'addedMethod'
+
 // interfaceExtensionCall types the call of the method name on a value of the type content that implements the interfaces have,
 // where an extension of one of them adds it. It is none where none does, and some of noType where the lookup or the call was
 // refused.
 function interfaceExtensionCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, have ast.TypeIDList, name String, mutates errs diag.ErrorList) returns Option with ast.TypeID
-	var extended as ast.FuncID
-	if not lookedUp(c, p: p, ms: ms, t: content, name: name, node: call, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: have, name: name), method: extended, errs: errs) then return Option.some(ast.noType)
-	if extended == ast.noFunc then return Option.none
-	let bindings = ast.boundBindings(p, ms: ms, recv: content, have: have, origin: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: extended).extendedIface)
-	return Option.some(callInterfaceExtension(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: extended, bindings: bindings, errs: errs))
+	return match consumes addedMethod(c, p: p, ms: ms, node: call, receiver: receiver, content: content, have: have, name: name, errs: errs) 'added'
+		absent gives Option.none
+		refused gives Option.some(ast.noType)
+		found(method, args) gives Option.some(callExtensionWith(c, p: p, ms: ms, call: call, method: method, args: args, errs: errs))
+	end 'added'
 end 'interfaceExtensionCall'
 
 function callExtensionWith(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, method ast.FuncID, args ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
-	let off = offsetOf(c, p: p, ms: ms, node: call)
-	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: method, params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics), args: args)
-	c.pendingBounds.push(PendingBound.memberCalled(c.modID, off: off, method: method, args: ast.cloneTypeArgs(args), withinFn: c.boundedFn, inFn: c.rootFn))
+	queueExtensionBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), method: method, args: args)
 	return callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: method, hasGiven: true, given: args, errs: errs)
 end 'callExtensionWith'
+
+// queueExtensionBounds queues what a call at off of the method that an extension of an interface adds holds, at the type
+// arguments args.
+function queueExtensionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, method ast.FuncID, args ast.TypeIDList)
+	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: method, params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics), args: args)
+	c.pendingBounds.push(PendingBound.memberCalled(c.modID, off: off, method: method, args: ast.cloneTypeArgs(args), withinFn: c.boundedFn, inFn: c.rootFn))
+end 'queueExtensionBounds'
 
 // requireNotFrozenChange refuses a call that would change or consume the contents of a frozen value.
 function requireNotFrozenChange(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, recv ast.TypeID, conv ast.Convention, method String, mutates errs diag.ErrorList) returns bool
@@ -1300,8 +1347,7 @@ enum HookKind
 end 'HookKind'
 
 // requireOwnedResult refuses a function that returns a borrowed place where the language calls it for the program and
-// takes what it gives as a value of its own: the cursor and the elements of a for, the text of an interpolation, and
-// 'Type from "text"'.
+// takes what it gives as a value of its own, as 'Type from "text"' does.
 function requireOwnedResult(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, target ast.FuncID, use String, mutates errs diag.ErrorList) returns bool
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).result == ast.ResultConv.resultOwned then return true
 	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name.clone()

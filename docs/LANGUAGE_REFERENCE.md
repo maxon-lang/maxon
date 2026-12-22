@@ -1588,7 +1588,14 @@ A type used in string interpolation needs a `toString()` method; one used with a
 (`{value:spec}`) needs `toString(format String)`. A type declares `toString` once, so it implements
 `Stringable` or `FormattedStringable`. A `toString` that takes `mutates self` changes the interpolated value, which
 must be one that may change, as for the written call `{value.toString()}`. One that takes `consumes self` is
-**E3187** there, and one that returns a borrowed place cannot be interpolated.
+**E3187** there. One that returns a borrowed place (`returns borrowed String`) lends its text until the string is built,
+so a later part that changes or moves the value is **E3186**, as it is after the written call. The method may also be one that
+an extension adds: to the type, to an interface that the type implements, or to the interface that bounds a type
+parameter or that the value is held as.
+
+An enum, a union, a number, a `bool`, a `Character` and a `String` are written by the interpolation itself, whatever `toString`
+their type has: `"{color}"` is the name or the raw value of the case, and `"{color.toString()}"` calls the method. A value whose type is a
+type parameter, or which is held as an interface, calls the `toString` that its bound or its interface gives, an enum's too.
 
 ### Hashable and Hasher
 
@@ -4301,8 +4308,13 @@ end 'loop'
   a source that is a `var`, a `mutates` parameter or a field of a mutable `self`.
 - The loop holds its source while the body runs, so a body that changes the collection itself is **E3186**.
 - The type's own `createIterator()` or one that an extension of it adds makes the iterator.
-- Each loop obtains a fresh iterator (`createIterator()`), so a collection can be re-iterated and nested
-  loops over one collection are safe.
+- Where `createIterator()` returns an iterator of its own (`returns Iter`, as every library collection's does), each loop
+  obtains a fresh one, so a collection can be re-iterated and nested loops over one collection are safe.
+- Where `createIterator()` lends an iterator that the collection holds (`returns borrowed Iter`), the loop moves that
+  iterator on in place: the next loop goes on where the last one stopped. An `advance(mutates self)` then changes the
+  collection, which must be a `var`, a `mutates` parameter or a field of a mutable `self` (**E2013**, and **E3197** for a
+  frozen value; an interface's requirement must be `createIterator(mutates self)`), and a loop over the same collection
+  inside the body is **E3186**.
 - Write `_` for a variable you do not need: `for _ in items 'loop'`, `for (key, _) in pairs 'loop'`.
 
 ### Break and Continue
@@ -6543,14 +6555,28 @@ collection, a match binding, a closure and a value that holds a borrow hold what
 A lend made from a temporary, such as `name().trim()`, cannot outlive its statement (**E3927**); a string literal is
 no temporary.
 
+A loop changes what it walks where the calls it makes would, and what was lent before the change is not read after it
+(**E3186**), in the first statement of the body as in the next pass, after the loop and in the handler of a failure:
+
+- a `for` over a type with the iteration protocol calls `createIterator()` once before the loop, `current()` ahead of
+  each body, and `advance()` past each body and at each `continue`. Each that `mutates self` is a change there, so what
+  the cursor lent may be read in the first pass where only `advance` changes it, and in any pass that lends it anew;
+- a `for` over `drain()` takes an element out of the array ahead of each body;
+- `for mutates` and `parallel` change an element where the body changes the variable. The iterations of a parallel loop
+  run beside one another, so a change that one makes counts for every other.
+
+A value moved out of a place takes effect the same way: the arms of a `match consumes` do not read what its subject
+lent. A value moved into an argument, or into an element of a literal, is dropped where a later one fails, so the code
+that handles that failure does not read what it lent either.
+
 ### Returning a Borrowed Place
 
 `returns borrowed T` gives the caller a place inside what it lent the function, rather than a value the caller owns.
 Every `return` names a place rooted in a `let` or `mutates` parameter or in `self`: a field or an element at any
 depth, or the result of another such call. A local, a value made in the function or a `consumes` parameter is
 **E3926**. A method with a read-only receiver lends a place the caller may change only if the caller may change the
-receiver; a `mutates self` method lends a place to be changed. A cast, a conditional and a `try` that gives a value on a
-failure give what is only read, so a `mutates self` method returns none of them (**E3926**).
+receiver; a `mutates self` method lends a place to be changed. A string literal, a cast, a conditional and a `try` that gives a
+value on a failure give what is only read, so a `mutates self` method returns none of them (**E3926**).
 
 A place is changed through a lend only as the declared result's type, the exactness a `mutates` argument has. A method
 with a read-only receiver that returns a place of another type (an `int` field as a `float`, a range as another

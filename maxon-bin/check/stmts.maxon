@@ -117,8 +117,8 @@ end 'haltsBody'
 // checkDiscard types a discard '_ = e', whose value must be made by doing something: a call, a send, an await, an async
 // call, a spawn or a panic in it, outside the body of a closure. A value that is or holds the owner of a service is never
 // dropped (E3919), but for a spawn discarded itself, the one-shot: its owner ends the service it starts. A value that already exists, a name, a field, an element,
-// a literal or a value made of them by operators, casts, constructions and branches, is E3067: the discard does nothing,
-// and ends no owned value, which lives on until its scope ends.
+// a literal or a value made of them by operators, casts, constructions, branches and interpolations that change no part, is
+// E3067: the discard does nothing, and ends no owned value, which lives on until its scope ends.
 function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
 	let inArm = c.armAction == s
 	let sole = c.soleStatement
@@ -855,6 +855,7 @@ end 'checkDrain'
 // each, from 0, to the first name. It walks whatever a for walks, as that for would. The loop walks xs itself from here on,
 // and the lowering gives the index it counts to the variable recorded for the loop, so no pair and no iterator is made.
 function checkEnumerated(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, receiver ast.NodeID, mutates errs diag.ErrorList)
+	ast.setForStmtFrom(ms.ownTree, id: s, value: receiver)
 	var lent as bool
 	let elem = forElement(c, p: p, ms: ms, s: s, source: receiver, lent: lent, errs: errs)
 	if elem == ast.noType then return
@@ -863,7 +864,6 @@ function checkEnumerated(mutates c Checker, p ast.Project, mutates ms ast.Module
 		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: a `for` over `{enumeratedMethod}()` names the index and the element, `for (i, x) in xs.{enumeratedMethod}()`, with `_` for the one the body does not use", errs: errs)
 		return
 	end 'notPair'
-	ast.setForStmtFrom(ms.ownTree, id: s, value: receiver)
 	enterForBody(c, p: p, ms: ms, s: s)
 	let indexAt = ms.tree().listAt(namesRef, index: 0) as ast.NodeID
 	let indexName = ast.bindNameName(ms.tree(), id: indexAt).clone()
@@ -891,7 +891,8 @@ end 'checkEnumerated'
 // gives the type of the elements: none, with an error, when t declares no protocol a loop can walk. A type that is a
 // cursor itself is walked from where it stands, and any other through the cursor its createIterator() makes. A type
 // parameter walks through the requirements of its bounds, so the body of an extension of an interface walks every
-// conformer through the protocol, checked once.
+// conformer through the protocol, checked once. A cursor that createIterator() lends is the collection's own, so the for
+// walks the place that call lends, as it walks a cursor (walkLentCursor).
 function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, t ast.TypeID, typed ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	var cursor = t
 	var factory = ProtocolCall.none()
@@ -923,7 +924,8 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	refuseTakenCursor(c, p: p, ms: ms, s: s, call: advance, name: advanceMethod, fix: "declare '{advanceMethod}(mutates self)', so that it moves the cursor on in place", errs: errs)
 	var info = ast.IterationInfo.make(cursor, current: current.info.clone(), advance: advance.info.clone())
 	var generic = current.generic or advance.generic
-	if factory.found 'withFactory'
+	let lends = factory.found and factory.info.result == ast.ResultConv.resultBorrowed
+	if factory.found and not lends 'withFactory'
 		if refusesSuppliedCursor(c, p: p, ms: ms, s: s, call: current.info, name: currentMethod, errs: errs) or refusesSuppliedCursor(c, p: p, ms: ms, s: s, call: advance.info, name: advanceMethod, errs: errs) 'supplied'
 			return ast.noType
 		end 'supplied'
@@ -934,9 +936,6 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if not requireProtocolVisible(c, p: p, ms: ms, s: s, call: factory, errs: errs) or not requireProtocolVisible(c, p: p, ms: ms, s: s, call: current, errs: errs) or not requireProtocolVisible(c, p: p, ms: ms, s: s, call: advance, errs: errs) 'hidden'
 		return ast.noType
 	end 'hidden'
-	if factory.found and not requireOwnedResult(c, p: p, ms: ms, node: s, target: factory.info.signature(), use: "a for", errs: errs) 'borrowed'
-		return ast.noType
-	end 'borrowed'
 	if isFrozenType(p, ms: ms, t: typed) 'frozen'
 		// The loop calls the factory on the value, or, with none, the cursor's methods, on the value itself.
 		if factory.found 'made'
@@ -946,6 +945,7 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			if not requireReadingWalk(c, p: p, ms: ms, s: s, call: current, name: currentMethod, errs: errs) then return ast.noType
 		end 'itself'
 	end 'frozen'
+	if lends then walkLentCursor(c, p: p, ms: ms, s: s, factory: factory)
 	recordCall(c, p: p, ms: ms, at: s, record: RecordedCall.iteration(info))
 	let off = offsetOf(c, p: p, ms: ms, node: s)
 	queueProtocolBounds(c, p: p, ms: ms, off: off, call: factory)
@@ -954,6 +954,21 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if generic then recordUse(c, call: s)
 	return current.result
 end 'checkIteration'
+
+// walkLentCursor makes the call of factory on what the for s walks the source of the for, as if the source had written it, so
+// that every rule and the lowering take the cursor it lends as the place a written call lends.
+function walkLentCursor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, factory ProtocolCall)
+	let source = ast.forStmtFrom(ms.tree(), id: s)
+	let start = ms.tree().reportStartOf(source)
+	let member = ast.newMemberExpr(ms.ownTree, start: start)
+	ast.setMemberExprObj(ms.ownTree, id: member, value: source)
+	let call = ast.newCallExpr(ms.ownTree, start: start)
+	ast.setCallExprCallee(ms.ownTree, id: call, value: member)
+	ast.setForStmtFrom(ms.ownTree, id: s, value: call)
+	ast.setNodeType(c.typing, node: call, ty: factory.result)
+	recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.call(factory.info.clone()))
+	if factory.generic then recordUse(c, call: call)
+end 'walkLentCursor'
 
 // refusesSuppliedCursor refuses the for s whose cursor createIterator makes where call, the cursor's method name, states a
 // 'requires' line on the cursor: no code names that value, so no guard can prove the line (suppliedTerm).
@@ -1007,6 +1022,13 @@ function isDispatched(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns b
 	return k == ast.TypeKind.typeParam or k == ast.TypeKind.interfaceTy
 end 'isDispatched'
 
+// interfacesReached are the interfaces that the methods of a value of the type t, which isDispatched, are reached through: the
+// bounds of a type parameter, or the interface.
+function interfacesReached(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeIDList
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.typeParam then return ast.oneType(t)
+	return boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: t)
+end 'interfacesReached'
+
 // refusesAmbiguous refuses at node the method name that a protocol calls on a value of the type t, where two requirements or two
 // extensions give it, as a written call of it is refused (E3114, E3942), and says whether it did.
 function refusesAmbiguous(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, t ast.TypeID, name String, takesText bool, mutates errs diag.ErrorList) returns bool
@@ -1015,8 +1037,7 @@ function refusesAmbiguous(c Checker, p ast.Project, ms ast.ModuleState, node ast
 		return typeIsNominal(ms.types, reads: p.types, t: t) and not requiredMethodOf(c, p: p, ms: ms, t: t, name: name, node: node, method: method, errs: errs)
 	end 'nominal'
 	let bounded = ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam
-	let ifaces = boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: t) if bounded else ast.oneType(t)
-	let found = fittingRequirements(p, ms: ms, ifaces: ifaces, name: name, takesText: takesText)
+	let found = fittingRequirements(p, ms: ms, ifaces: interfacesReached(c, p: p, ms: ms, t: t), name: name, takesText: takesText)
 	if found.count() < 2 then return false
 	let through = "the constraints on type parameter '{nameOfType(p, ms: ms, t: t)}'" if bounded else "interface '{nameOfType(p, ms: ms, t: t)}'"
 	failAt(c, p: p, ms: ms, node: node, code: diag.errAmbiguousBound, msg: "'{name}' taking {1 if takesText else 0} argument(s) is provided by both {requirementText(p, ms: ms, req: found.get(0))} and {requirementText(p, ms: ms, req: found.get(1))} through {through} — a witness dispatch binds ONE table slot, and these are two, so there is nothing to choose by. Rename one requirement, or drop one of the constraints", errs: errs)
@@ -1126,9 +1147,7 @@ function fittingRequirements(p ast.Project, ms ast.ModuleState, ifaces ast.TypeI
 	for i in 0 upto ifaces.count() 'each'
 		let named = ast.requirementsNamed(ms.types, reads: p.types, iface: ifaces.get(i), name: name)
 		for j in 0 upto named.count() 'named'
-			let sig = named.get(j).sig
-			let fits = takesOneText(p, ms: ms, f: sig) if takesText else takesArguments(p, ms: ms, f: sig, count: 0)
-			if not fits then continue 'named'
+			if not fitsProtocol(p, ms: ms, f: named.get(j).sig, takesText: takesText) then continue 'named'
 			addRequirement(found, req: named.get(j))
 		end 'named'
 	end 'each'
@@ -1146,23 +1165,34 @@ function addRequirement(mutates found ast.RequirementList, req ast.Requirement)
 	found.push(req.clone())
 end 'addRequirement'
 
-// extendedProtocolCall is protocolCallTaking where a method that takes no arguments may also be one that an extension adds to
+// extendedProtocolCall is protocolCallTaking where the method may also be one that an extension adds to
 // the type, as a written call finds it: a for walks through the protocol that an extension gives a type, and an interpolation
 // calls the `toString()` that a library's extension gives a built-in record, which declares none of its own.
 function extendedProtocolCall(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, name String, takesText bool) returns ProtocolCall
 	let own = protocolCallTaking(c, p: p, ms: ms, t: t, name: name, takesText: takesText)
-	if own.found or takesText or not typeIsNominal(ms.types, reads: p.types, t: t) then return own
+	if own.found or not typeIsNominal(ms.types, reads: p.types, t: t) then return own
 	let added = uniqueMethod(c, p: p, ms: ms, t: t, name: name)
-	if added == ast.noFunc or not takesArguments(p, ms: ms, f: added, count: 0) then return own
-	var call = ownProtocolCall(p, ms: ms, t: t, method: added)
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: added).extendedIface == ast.noType then return call
-	// A method of an interface's extension is generic over the implementer and what it binds, not over the type's arguments.
-	match consumes ast.seenExtensionArgs(p, ms: ms, from: c.modID, recv: t, fid: added) 'bound'
-		some(args) then bindCallArguments(p, ms: ms, info: call.info, args: args)
-		none then return own
+	if added == ast.noFunc or not fitsProtocol(p, ms: ms, f: added, takesText: takesText) then return own
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: added).extendedIface == ast.noType then return ownProtocolCall(p, ms: ms, t: t, method: added)
+	return match consumes ast.seenExtensionArgs(p, ms: ms, from: c.modID, recv: t, fid: added) 'bound'
+		some(args) gives addedProtocolCall(p, ms: ms, t: t, method: added, args: args)
+		none gives own
 	end 'bound'
-	return call
 end 'extendedProtocolCall'
+
+// addedProtocolCall is the call of the method that an extension of an interface adds, on a value of type t: the method is
+// generic over the implementer and what it binds, args, not over the type's arguments.
+function addedProtocolCall(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, method ast.FuncID, consumes args ast.TypeIDList) returns ProtocolCall
+	var call = ownProtocolCall(p, ms: ms, t: t, method: method)
+	bindCallArguments(p, ms: ms, info: call.info, args: args)
+	return call
+end 'addedProtocolCall'
+
+// fitsProtocol is whether the method f is one that a protocol's call may run: an instance method that takes no arguments, or,
+// where takesText says so, one String.
+function fitsProtocol(p ast.Project, ms ast.ModuleState, f ast.FuncID, takesText bool) returns bool
+	return takesOneText(p, ms: ms, f: f) if takesText else takesArguments(p, ms: ms, f: f, count: 0)
+end 'fitsProtocol'
 
 // takesArguments is whether the method f is an instance method that takes count arguments.
 function takesArguments(p ast.Project, ms ast.ModuleState, f ast.FuncID, count Count) returns bool

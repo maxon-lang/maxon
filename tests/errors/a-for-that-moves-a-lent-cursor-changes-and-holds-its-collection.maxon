@@ -1,0 +1,177 @@
+// expect-error: E2013 at 90:11
+// expect-error: E2013 at 96:18
+// expect-error: E3197 at 103:11
+// expect-error: E2013 at 109:11
+// expect-error: E2013 at 115:11
+// expect-error: E3186 at 124:3
+// expect-error: E3186 at 132:3
+// expect-error: E3186 at 140:12
+// expect-error: E3102 at 150:8
+// expect-error: E3927 at 159:12
+// A `for` over a collection that lends its cursor changes the collection where `advance` or `current` changes the cursor, as
+// the written calls do: a value that is only read, a temporary, a frozen value and what a requirement lends only to be read
+// are refused, and the collection is held while the body runs, so the body neither changes nor moves it nor loops over it.
+typealias Num = int(0 to 1000)
+
+type Cursor
+	export var at as Num
+	export var name as String
+
+	static function make() returns Self
+		return Self{at: 0, name: "a cursor long enough to be on the heap"}
+	end 'make'
+
+	function current() returns borrowed String
+		return self.name
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 3 then throw IterationError.exhausted
+		self.at = self.at + 1
+		self.name = "a cursor renamed {self.at} and long enough to be on the heap"
+	end 'advance'
+end 'Cursor'
+
+// Reading counts its reads, so `current` changes it.
+type Reading
+	var reads as Num
+
+	static function make() returns Self
+		return Self{reads: 0}
+	end 'make'
+
+	function current(mutates self) returns Num
+		self.reads = try self.reads + 1 otherwise 0
+		return self.reads
+	end 'current'
+
+	function advance() throws IterationError
+		throw IterationError.exhausted
+	end 'advance'
+end 'Reading'
+
+type Readings
+	var reading as Reading
+
+	static function make() returns Self
+		return Self{reading: Reading.make()}
+	end 'make'
+
+	function createIterator() returns borrowed Reading
+		return self.reading
+	end 'createIterator'
+end 'Readings'
+
+interface Walked
+	function createIterator() returns borrowed Cursor
+end 'Walked'
+
+type Holder implements Walked
+	export var cursor as Cursor
+
+	static function make() returns Self
+		return Self{cursor: Cursor.make()}
+	end 'make'
+
+	function createIterator() returns borrowed Cursor
+		return self.cursor
+	end 'createIterator'
+
+	function rewind(mutates self)
+		self.cursor = Cursor.make()
+	end 'rewind'
+end 'Holder'
+
+function take(consumes held Holder)
+	print("{held.cursor.at}\n")
+end 'take'
+
+function read(held Holder)
+	for x in held 'each'
+		print("{x}\n")
+	end 'each'
+end 'read'
+
+function temporary()
+	for x in Holder.make() 'each'
+		print("{x}\n")
+	end 'each'
+end 'temporary'
+
+function frozen()
+	let held = freeze(Holder.make())
+	for x in held 'each'
+		print("{x}\n")
+	end 'each'
+end 'frozen'
+
+function bounded(mutates walked T) uses T where T implements Walked
+	for x in walked 'each'
+		print("{x}\n")
+	end 'each'
+end 'bounded'
+
+function counted(readings Readings)
+	for x in readings 'each'
+		print("{x}\n")
+	end 'each'
+end 'counted'
+
+function rewound()
+	var held = Holder.make()
+	for x in held 'each'
+		print("{x}\n")
+		held.rewind()
+	end 'each'
+end 'rewound'
+
+function replaced()
+	var held = Holder.make()
+	for x in held 'each'
+		print("{x}\n")
+		held = Holder.make()
+	end 'each'
+end 'replaced'
+
+function nested()
+	var held = Holder.make()
+	for x in held 'outer'
+		print("{x}\n")
+		for y in held 'inner'
+			print("{y}\n")
+		end 'inner'
+	end 'outer'
+end 'nested'
+
+function moved()
+	var held = Holder.make()
+	for x in held 'each'
+		print("{x}\n")
+		take(held)
+	end 'each'
+end 'moved'
+
+function kept()
+	var held = Holder.make()
+	let first = "the text that a view lies in first"
+	var view = first.sliceBytes(0, endPos: 3)
+	for x in held 'each'
+		view = x.sliceBytes(0, endPos: 3)
+	end 'each'
+	print("{view}\n")
+end 'kept'
+
+function main() returns ExitCode
+	read(Holder.make())
+	temporary()
+	frozen()
+	var walked = Holder.make()
+	bounded(walked)
+	counted(Readings.make())
+	rewound()
+	replaced()
+	nested()
+	moved()
+	kept()
+	return 0
+end 'main'

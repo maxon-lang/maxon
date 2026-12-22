@@ -1,0 +1,142 @@
+// What a part of a value lent is read before a `match consumes` takes the part, and in the later arguments of a call that
+// takes or changes it: the call has the part only once every argument is evaluated, and where one fails never changes it.
+typealias Num = int(0 to 1000)
+
+type Spot
+	export var name as String
+
+	static function make(at Num) returns Self
+		return Self{name: "spot {at}, a name long enough to be on the heap"}
+	end 'make'
+end 'Spot'
+
+typealias Spots = Array with Spot
+
+union Held
+	full(spot Spot)
+	empty
+end 'Held'
+
+type Keep
+	export var held as Held
+
+	static function make() returns Self
+		return Self{held: Held.full(Spot.make(1))}
+	end 'make'
+
+	function peek() returns borrowed Held
+		return self.held
+	end 'peek'
+end 'Keep'
+
+function eat(consumes s Spot) returns Count
+	return s.name.byteLength()
+end 'eat'
+
+function show(n Count, held Held) returns Count
+	match held 'held'
+		full(s) then print("{s.name} {n}\n")
+		empty then print("empty {n}\n")
+	end 'held'
+	return n
+end 'show'
+
+function risky(n Num) returns Num throws IterationError
+	if n == 1 then throw IterationError.exhausted
+	return n
+end 'risky'
+
+function both(consumes taken Held, n Num, held Held) returns Count
+	let size = match consumes taken 'taken'
+		full(s) gives eat(s)
+		empty gives 0
+	end 'taken'
+	if n == 0 then return size
+	return show(size, held: held)
+end 'both'
+
+function sizeOf(held Held) returns Num
+	match held 'held'
+		full(s) then return 5 if s.name.byteLength() > 5 else 1
+		empty then return 0
+	end 'held'
+end 'sizeOf'
+
+typealias Helds = Array with Held
+
+function took(consumes all Helds, n Num) returns Count
+	for held in all 'each'
+		if n > 5 then return show(6, held: held)
+	end 'each'
+	return 7
+end 'took'
+
+function cleared(mutates held Held, n Num) returns Num
+	if n > 0 then held = Held.empty
+	return n
+end 'cleared'
+
+function readBeforeTheMatch()
+	var k = Keep.make()
+	let lent = k.peek()
+	let n = show(1, held: lent)
+	match consumes k.held 'held'
+		full(s) then print("{eat(s)} {n}\n")
+		empty then print("empty\n")
+	end 'held'
+end 'readBeforeTheMatch'
+
+function lentFromAnotherPart()
+	var k = Keep.make()
+	let other = Keep.make()
+	let lent = other.peek()
+	match consumes k.held 'held'
+		full(s) then _ = show(eat(s), held: lent)
+		empty then print("empty\n")
+	end 'held'
+end 'lentFromAnotherPart'
+
+function readInLaterArguments()
+	var k = Keep.make()
+	let lent = k.peek()
+	_ = both(k.held, n: sizeOf(lent), held: Held.empty)
+	var other = Keep.make()
+	let otherLent = other.peek()
+	_ = both(other.held, n: try risky(1) otherwise sizeOf(otherLent), held: Held.empty)
+end 'readInLaterArguments'
+
+function readWhereTheChangeNeverRuns()
+	var k = Keep.make()
+	let lent = k.peek()
+	_ = cleared(k.held, n: try risky(1) otherwise 'failed'
+		print("failed\n")
+		_ = show(2, held: lent)
+		return
+	end 'failed')
+end 'readWhereTheChangeNeverRuns'
+
+function readInALiteral()
+	var k = Keep.make()
+	let lent = k.peek()
+	let pair = (k.held, show(3, held: lent))
+	print("{pair.1}\n")
+end 'readInALiteral'
+
+function main() returns ExitCode
+	readBeforeTheMatch()
+	lentFromAnotherPart()
+	readInLaterArguments()
+	readWhereTheChangeNeverRuns()
+	readInALiteral()
+	return 0
+end 'main'
+
+//> spot 1, a name long enough to be on the heap 1
+//> 44 1
+//> spot 1, a name long enough to be on the heap 44
+//> empty 44
+//> empty 44
+//> failed
+//> spot 1, a name long enough to be on the heap 2
+//> spot 1, a name long enough to be on the heap 3
+//> 3

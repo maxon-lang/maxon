@@ -1,0 +1,211 @@
+// What the cursor of a `for` lent is read as long as the written calls would let it: in the first pass where only `advance`
+// changes the cursor, after a `break`, a `return` or a failure of that pass, and in each pass that lends it anew.
+typealias Num = int(0 to 1000)
+
+type Spot
+	export var name as String
+
+	static function make(at Num) returns Self
+		return Self{name: "spot {at}, a name long enough to be on the heap"}
+	end 'make'
+end 'Spot'
+
+typealias Spots = Array with Spot
+
+// Trail replaces the record it owns where a pass moves it on.
+type Trail
+	export var at as Num
+	export var spot as Spot
+
+	static function make() returns Self
+		return Self{at: 0, spot: Spot.make(0)}
+	end 'make'
+
+	function current() returns Num
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 2 then throw IterationError.exhausted
+		self.at = self.at + 1
+		self.spot = Spot.make(self.at)
+	end 'advance'
+end 'Trail'
+
+type Path
+	export var trail as Trail
+
+	static function make() returns Self
+		return Self{trail: Trail.make()}
+	end 'make'
+
+	function createIterator() returns borrowed Trail
+		return self.trail
+	end 'createIterator'
+
+	function spot() returns borrowed Spot
+		return self.trail.spot
+	end 'spot'
+end 'Path'
+
+// Eager replaces what it owns where a pass reads it.
+type Eager
+	export var at as Num
+	export var spot as Spot
+
+	static function make() returns Self
+		return Self{at: 0, spot: Spot.make(0)}
+	end 'make'
+
+	function current(mutates self) returns Num
+		self.spot = Spot.make(self.at + 10) if self.at < 10 else Spot.make(self.at)
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 2 then throw IterationError.exhausted
+		self.at = self.at + 1
+	end 'advance'
+end 'Eager'
+
+type Eagers
+	export var eager as Eager
+
+	static function make() returns Self
+		return Self{eager: Eager.make()}
+	end 'make'
+
+	function createIterator() returns borrowed Eager
+		return self.eager
+	end 'createIterator'
+end 'Eagers'
+
+// Renamed replaces what it owns where a loop asks it for a cursor.
+type Renamed
+	export var spot as Spot
+
+	static function make() returns Self
+		return Self{spot: Spot.make(0)}
+	end 'make'
+
+	function createIterator(mutates self) returns Trail
+		self.spot = Spot.make(9)
+		return Trail.make()
+	end 'createIterator'
+end 'Renamed'
+
+function lentAnewInEachLap()
+	var h = Path.make()
+	var s = h.spot()
+	print("{s.name}\n")
+	for _ in h 'each'
+		s = h.spot()
+		print("{s.name}\n")
+	end 'each'
+end 'lentAnewInEachLap'
+
+function readTwiceInTheFirstLap()
+	var h = Path.make()
+	let view = h.trail.spot.name.sliceBytes(0, endPos: 6)
+	for _ in h 'each'
+		print("{view}\n")
+		print("{view}\n")
+		break 'each'
+	end 'each'
+	print("{view}\n")
+end 'readTwiceInTheFirstLap'
+
+function returnedFromTheFirstLap(mutates h Path) returns Count
+	let view = h.trail.spot.name.sliceBytes(0, endPos: 6)
+	for _ in h 'each'
+		return view.byteLength()
+	end 'each'
+	return 0
+end 'returnedFromTheFirstLap'
+
+function thrownInTheFirstLap()
+	var h = Path.make()
+	let s = h.spot()
+	try 'walk'
+		for _ in h 'each'
+			throw IterationError.exhausted
+		end 'each'
+	end 'walk' otherwise 'failed'
+		print("failed at {s.name}\n")
+	end 'failed'
+end 'thrownInTheFirstLap'
+
+function copiedBeforeTheWalk()
+	var h = Path.make()
+	var name = h.spot().name.clone()
+	for _ in h 'each'
+		print("{name}\n")
+		name = h.spot().name.clone()
+	end 'each'
+	print("{name}\n")
+end 'copiedBeforeTheWalk'
+
+function lentAfterCurrent()
+	var h = Eagers.make()
+	for _ in h 'each'
+		let view = h.eager.spot.name.sliceBytes(0, endPos: 7)
+		print("{view}\n")
+		continue 'each'
+	end 'each'
+	let view = h.eager.spot.name.sliceBytes(0, endPos: 7)
+	print("{view}\n")
+end 'lentAfterCurrent'
+
+function lentAfterTheFactory()
+	var h = Renamed.make()
+	for _ in h 'each'
+		let view = h.spot.name.sliceBytes(0, endPos: 6)
+		print("{view}\n")
+		break 'each'
+	end 'each'
+end 'lentAfterTheFactory'
+
+function writtenOut()
+	var h = Path.make()
+	var s = h.spot()
+	while true 'each'
+		s = h.spot()
+		print("{s.name}\n")
+		try h.createIterator().advance() otherwise break 'each'
+	end 'each'
+end 'writtenOut'
+
+function main() returns ExitCode
+	lentAnewInEachLap()
+	readTwiceInTheFirstLap()
+	var path = Path.make()
+	print("{returnedFromTheFirstLap(path)}\n")
+	thrownInTheFirstLap()
+	copiedBeforeTheWalk()
+	lentAfterCurrent()
+	lentAfterTheFactory()
+	writtenOut()
+	return 0
+end 'main'
+
+//> spot 0, a name long enough to be on the heap
+//> spot 0, a name long enough to be on the heap
+//> spot 1, a name long enough to be on the heap
+//> spot 2, a name long enough to be on the heap
+//> spot 0
+//> spot 0
+//> spot 0
+//> 6
+//> failed at spot 0, a name long enough to be on the heap
+//> spot 0, a name long enough to be on the heap
+//> spot 0, a name long enough to be on the heap
+//> spot 1, a name long enough to be on the heap
+//> spot 2, a name long enough to be on the heap
+//> spot 10
+//> spot 11
+//> spot 12
+//> spot 12
+//> spot 9
+//> spot 0, a name long enough to be on the heap
+//> spot 1, a name long enough to be on the heap
+//> spot 2, a name long enough to be on the heap

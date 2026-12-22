@@ -2525,7 +2525,7 @@ indexed by `NodeID` (`NodeTypes`, `noType` where nothing was recorded); the fact
 | `calls` | a call | the kind, the target `FuncID`, its type arguments, the parameters with their conventions, the arguments in the order of the parameters, the union and case a constructor builds, the intrinsic |
 | `structLits` | a struct literal | the record type and the field values in order |
 | `patterns`, `arms` | a match pattern, a match arm | the case and a `LocalID` for each binding; the kind of arm |
-| `iterations` | a `for` over a type with the iteration protocol | the calls of `createIterator()`, `current()` and `advance()`, and the cursor's type |
+| `iterations` | a `for` over a type with the iteration protocol | the calls of `createIterator()`, `current()` and `advance()`, and the cursor's type; a `createIterator()` that lends the cursor is a call the check puts in the tree as what the `for` walks |
 | `indexes` | a `for (i, x) in xs.enumerated()` | the `LocalID` of `i`, which the lowering stores each pass's index in |
 | `drains` | a `for x in xs.drain()` | that the loop moves each element of the array out to its variable |
 | `nodeLocals`, `locals` | a `let`, a `for`, a `try` | the `LocalID`, and the `LocalEntry` it indexes (name, type, `var` or parameter, convention, its slot in the function's IR) |

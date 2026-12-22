@@ -1173,7 +1173,8 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let cont = l.b.newBlock()
 	let exit = l.b.newBlock()
 	let mark = l.pending.count()
-	var collection = lowerRead(l, p: p, ms: ms, e: source)
+	let lent = ast.isLentCursorCall(p.moduleAt(l.mi).tree, call: source)
+	var collection = lentCursor(l, p: p, ms: ms, s: s, call: source, exit: exit) if lent else lowerRead(l, p: p, ms: ms, e: source)
 	if info.hasFactory 'factory'
 		let iface = dispatchedInterface(p, ms: ms, info: info.factory, bindParams: l.bindParams, bindArgs: l.bindArgs)
 		collection = givenReceiver(l, p: p, ms: ms, recv: collection, e: source, conv: info.factory.selfConv, iface: iface)
@@ -1181,8 +1182,7 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		popPending(l, n: mark)
 		// A cursor held in place lives in the slot's frame area, which drops nothing.
 		if placed then placeLocal(l, slot: cursor, words: words)
-		let fresh = newReg(l, kind: kind)
-		let made = protocolCall(l, p: p, ms: ms, s: s, info: info.factory, recv: collection, text: noReg, dst: fresh, resultTy: info.cursorTy, exit: exit)
+		let made = protocolValue(l, p: p, ms: ms, s: s, info: info.factory, recv: collection, t: info.cursorTy, exit: exit)
 		emit(l, i: newStoreSlot(cursor, src: made, borrow: false))
 		if not placed 'owned'
 			let top = table.predecessor(l.scopes.count())
@@ -1197,12 +1197,11 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	pushJumps(l, node: s, brk: exit, cont: cont)
 	pushScope(l, block: true)
 	let reading = load(l, slot: cursor)
-	let slotValue = newReg(l, kind: kindOf(l, p: p, ms: ms, t: sym.ty))
-	let elem = protocolCall(l, p: p, ms: ms, s: s, info: info.current, recv: reading, text: noReg, dst: slotValue, resultTy: sym.ty, exit: exit)
+	let elem = protocolValue(l, p: p, ms: ms, s: s, info: info.current, recv: reading, t: sym.ty, exit: exit)
 	// An element that current() lends stays the cursor's, which outlives the pass.
-	let lent = info.current.result == ast.ResultConv.resultBorrowed
-	emit(l, i: newStoreSlot(slotOf(sym), src: elem, borrow: lent))
-	if not lent then ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
+	let borrows = info.current.result == ast.ResultConv.resultBorrowed
+	emit(l, i: newStoreSlot(slotOf(sym), src: elem, borrow: borrows))
+	if not borrows then ownLocal(l, p: p, ms: ms, slot: slotOf(sym), t: sym.ty)
 	lowerForBody(l, p: p, ms: ms, s: s, cont: cont, scoped: true)
 	countPass(l, p: p, s: s)
 	let moving = load(l, slot: cursor)
@@ -1210,6 +1209,23 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	goTo(l, target: body)
 	l.cur = exit
 end 'visitForCursor'
+
+// lentCursor is the cursor that call, the one the checker made for the for s, lends of its collection, or the way to exit
+// where it fails: the address of the cursor's words, or its box, which a cursor that moves on changes where it lies.
+function lentCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, call ast.NodeID, exit BlockID) returns Reg
+	let info = callInfoAt(p, module: l.module, node: call).clone()
+	let t = exprType(p, module: l.module, node: call)
+	let recv = lowerRead(l, p: p, ms: ms, e: ast.callReceiver(p.moduleAt(l.mi).tree, e: call, kind: info.kind))
+	let lent = protocolValue(l, p: p, ms: ms, s: s, info: info, recv: recv, t: t, exit: exit)
+	return readContents(l, p: p, ms: ms, e: call, v: lent)
+end 'lentCursor'
+
+// protocolValue is the register of the value of type t that a method of the iteration protocol gives when the for s calls it
+// on recv (protocolCall).
+function protocolValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.CallInfo, recv Reg, t ast.TypeID, exit BlockID) returns Reg
+	let dst = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
+	return protocolCall(l, p: p, ms: ms, s: s, info: info, recv: recv, text: noReg, dst: dst, resultTy: t, exit: exit)
+end 'protocolValue'
 
 // cursorKind is the kind of the cursor that the for statement s walks with, the one its collection's factory makes, or the
 // collection itself, which has none. It is the kind of any variable of that type (kindOfType): a cursor held in place is a
@@ -1245,7 +1261,11 @@ function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	var err = noReg
 	if fails then err = newReg(l, kind: IrKind.kindScalar)
 	let given = applyType(l, p: p, ms: ms, t: resultTy)
+	// A protocol call takes the value of what it is lent, which the call may give by address: the table gives it in the form of
+	// the requirement, whatever method it runs (witnessTable), and a direct call in the form of the method.
 	var place = noReg
+	if dst != noReg and lendsAsAddress(p, ms: ms, target: info.method if dispatched else target, t: given) then place = newReg(l, kind: IrKind.kindScalar)
+	let result = dst if place == noReg else place
 	if dispatched 'table'
 		// An interface value walks through the table it carries: each call is an indirect call of the slot of the requirement.
 		let lends = info.result == ast.ResultConv.resultBorrowed
@@ -1255,14 +1275,12 @@ function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		if text != noReg then rest.push(text)
 		pushWitnessArea(l, p: p, ms: ms, args: rest, lends: lends, t: given)
 		let owns = requirementOwnership(l, info: info)
-		let call = l.b.callWitness(dst, conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err, sig: sig, owns: owns, lends: lends)
+		let call = l.b.callWitness(result, conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err, sig: sig, owns: owns, lends: lends)
 		emit(l, i: call)
 	end 'table' else 'direct'
 		var args = argsOf1(recv)
 		if text != noReg then args.push(text)
-		// A protocol call takes the value of what it is lent, which the method it runs may give by address.
-		if dst != noReg and lendsAsAddress(p, ms: ms, target: target, t: given) then place = newReg(l, kind: IrKind.kindScalar)
-		emitCall(l, p: p, ms: ms, dst: dst if place == noReg else place, target: target, args: args, err: err)
+		emitCall(l, p: p, ms: ms, dst: result, target: target, args: args, err: err)
 	end 'direct'
 	if fails 'throwing'
 		let ok = l.b.newBlock()

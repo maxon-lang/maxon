@@ -312,7 +312,7 @@
 - **A discard takes a value something made.** `_ = e` is maxon's `E3067` when nothing in `e` does anything: no call, send,
   await, async call, spawn or panic, outside the body of a closure, which making the closure does not run. So `_ = x`,
   `_ = p.x`, `_ = 7`, `_ = Color.red`, `_ = x + 1`, `_ = (x)`, `_ = x as T`, `_ = try x as T otherwise 0`,
-  `_ = "{x}"`, `_ = Self{x: 1}`, `_ = Opt.some(x)` (a case of a union is made, not called), a `match` or an `if`
+  `_ = "{x}"` (but where `x`'s `toString` takes `mutates self`, which changes `x`), `_ = Self{x: 1}`, `_ = Opt.some(x)` (a case of a union is made, not called), a `match` or an `if`
   expression whose branches call nothing, and `_ = function() gives f()` are refused, whatever the type, copyable or not;
   `_ = f()`, `_ = p.moved().x`, `_ = try f() otherwise 0`, `_ = try x as T otherwise panic("...")`, `_ = await p`,
   `_ = try h.send(m) otherwise ...`, `_ = Opt.some(f())` and `_ = x.clone()` are not. A discard of a value that exists does
@@ -2216,7 +2216,10 @@
   is `Equatable`; `Character` has no `toString`, and so is not `Stringable`.
   The interpolation `"{x}"`, with its format specifiers, is the one way to make the String of a value, and the compiler writes each
   built-in type itself, from the value's own type (an unsigned 64-bit value as its unsigned digits), measured and put in the one
-  buffer of the interpolation with no String of its own, so the library's `toString` of those types is only what a bound calls.
+  buffer of the interpolation with no String of its own, so the library's `toString` of those types is what a written call and an
+  interface value run. An enum and a union are written by the compiler too, whatever `toString` they declare. A type parameter's
+  value calls the `toString` that its bound gives at each of these types too, but for the library's own, whose text the compiler
+  writes with the specifier; an interface value calls the one in its table.
   The converter writes maxon's `x.toString()` as `"{x}"`. A type of the program that has a `toString()` giving a String is interpolated
   by calling it, and may still be called. `FilePath` has no `toString` and is not `Stringable`, where maxon's is: its text is
   its field `path`, read as `"{p.path}"`.

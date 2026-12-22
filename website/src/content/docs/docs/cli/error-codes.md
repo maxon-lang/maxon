@@ -215,7 +215,7 @@ The compiler reports it as:
 
 ### E2013 — `assignToImmutable`
 
-A change is made to a place that cannot be changed there: assigning a `let`, a `for` variable, a match binding or a `let` field; or changing one in place, by a store into a field, a call that mutates it or a `mutates` argument; or changing a let parameter, a `consumes` parameter, a read-only `self`, a capture, a value lent to be read or a temporary. The message names the place and what to write: a rebinding says it cannot be reassigned, a `let` changed in place says to declare it `var`, a plain `for` variable says to write `for mutates`, and a binding of a match says it borrows part of the subject, so copy it into a `var` or change the subject itself.
+A change is made to a place that cannot be changed there: assigning a `let`, a `for` variable, a match binding or a `let` field; or changing one in place, by a store into a field, a call that mutates it or a `mutates` argument; or changing a let parameter, a `consumes` parameter, a read-only `self`, a capture, a value lent to be read or a temporary; or walking one of these with a `for` that moves on a cursor its collection lends. The message names the place and what to write: a rebinding says it cannot be reassigned, a `let` changed in place says to declare it `var`, a plain `for` variable says to write `for mutates`, and a binding of a match says it borrows part of the subject, so copy it into a `var` or change the subject itself.
 
 The compiler reports it as:
 
@@ -850,7 +850,7 @@ The compiler reports it as:
 
 ### E3067 — `semanticSelfAssignment`
 
-A discard '\_ = e' whose value already exists, a name, a field, an element or a value made of them, with no call, send, await or panic in it: it does nothing, and it ends no owned value, which lives on until its scope ends. maxon's self-assignment half of the code is not checked.
+A discard '\_ = e' whose value already exists, a name, a field, an element or a value made of them, with no call, send, await or panic in it, and no interpolation whose 'toString' takes 'mutates self': it does nothing, and it ends no owned value, which lives on until its scope ends. maxon's self-assignment half of the code is not checked.
 
 ### E3071 — `semanticUnreachableCode`
 

@@ -699,3 +699,103 @@ direct 0
 direct 1
 after direct 200
 ```
+
+<!-- test: error.a-factory-that-lends-a-frozen-cursor-is-told-to-give-one -->
+A factory lends the cursor of a frozen field, which nothing may move on. A factory that takes `mutates self` may not lend it either, so the error names the one declaration that compiles.
+```maxon
+typealias Num = int(0 to 1000)
+
+type Word
+	export var at as Num
+
+	static function make() returns Self
+		return Self{at: 0}
+	end 'make'
+
+	function current() returns Num
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 4 then throw IterationError.exhausted
+		self.at = self.at + 1
+	end 'advance'
+end 'Word'
+
+type Fixed
+	export var word as frozen with Word
+
+	static function make() returns Self
+		return Self{word: freeze(Word.make())}
+	end 'make'
+
+	function createIterator() returns borrowed Word
+		return self.word
+	end 'createIterator'
+end 'Fixed'
+
+function main() returns ExitCode
+	var held = Fixed.make()
+	for x in held 'each'
+		print("{x}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: <fragment>:35:11: 'createIterator' returns a borrowed place to be read, so what it gives cannot be moved on as the cursor of a for, whose 'advance' mutates self; declare 'createIterator' 'returns Word', which gives each loop a cursor of its own
+```
+
+<!-- test: error.a-requirement-that-lends-a-cursor-to-be-read-is-told-to-lend-it-to-be-changed -->
+A requirement lends the cursor only to be read, whatever the type that meets it lends. It may be declared to lend the cursor to be changed, so the error names that declaration too.
+```maxon
+typealias Num = int(0 to 1000)
+
+type Word
+	export var at as Num
+
+	static function make() returns Self
+		return Self{at: 0}
+	end 'make'
+
+	function current() returns Num
+		return self.at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if self.at >= 4 then throw IterationError.exhausted
+		self.at = self.at + 1
+	end 'advance'
+end 'Word'
+
+interface Walked
+	function createIterator() returns borrowed Word
+end 'Walked'
+
+type Held implements Walked
+	export var word as Word
+
+	static function make() returns Self
+		return Self{word: Word.make()}
+	end 'make'
+
+	function createIterator() returns borrowed Word
+		return self.word
+	end 'createIterator'
+end 'Held'
+
+function walk(mutates held T) uses T where T implements Walked
+	for x in held 'each'
+		print("{x}\n")
+	end 'each'
+end 'walk'
+
+function main() returns ExitCode
+	var held = Held.make()
+	walk(held)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: <fragment>:38:11: 'createIterator' returns a borrowed place to be read, so what it gives cannot be moved on as the cursor of a for, whose 'advance' mutates self; declare 'createIterator(mutates self)', which lends the cursor of a 'var' or a 'mutates' parameter to be changed, or declare 'createIterator' 'returns Word', which gives each loop a cursor of its own
+```
