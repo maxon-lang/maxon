@@ -7345,3 +7345,256 @@ end 'main'
 ```exitcode
 0
 ```
+
+### A default that needs a bound that nothing states
+
+<!-- test: error.a-default-that-needs-a-bound-nothing-states-is-refused-in-either-order -->
+`dflt`'s default builds an array of `T` and drops it, and neither `dflt` nor its type says `T` is `Droppable`:
+a method with that bound, before it or after, gives it none.
+```maxon
+typealias Count = int(0 to 1000)
+
+type Before uses T
+	var held = "w"
+
+	static function size(k Array with T) returns Count
+		return try k.count() as Count otherwise 0
+	end 'size'
+
+	function other() returns Count where T implements Droppable
+		return 1
+	end 'other'
+
+	function dflt(n Count = Self.size(Array.create(0))) returns Count
+		return n
+	end 'dflt'
+end 'Before'
+
+type After uses T
+	var held = "w"
+
+	static function size(k Array with T) returns Count
+		return try k.count() as Count otherwise 0
+	end 'size'
+
+	function dflt(n Count = Self.size(Array.create(0))) returns Count
+		return n
+	end 'dflt'
+
+	function other() returns Count where T implements Droppable
+		return 1
+	end 'other'
+end 'After'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: <fragment>:15:42: this value is dropped when the statement ends, because nothing takes it, but 'Array with T' cannot be dropped ('Array with T' holds 'T' as its elements; the type parameter 'T' is not known to be Droppable); add the bound 'where T implements Droppable', or end it with one of its destructors or move it on; a parameter's default has the bounds of its function and of its type alone, so write the 'where' on 'dflt' or on 'Before'
+error E3919: <fragment>:27:42: this value is dropped when the statement ends, because nothing takes it, but 'Array with T' cannot be dropped ('Array with T' holds 'T' as its elements; the type parameter 'T' is not known to be Droppable); add the bound 'where T implements Droppable', or end it with one of its destructors or move it on; a parameter's default has the bounds of its function and of its type alone, so write the 'where' on 'dflt' or on 'After'
+```
+
+### Statics that need a type's bounds
+
+<!-- test: where-clauses.statics-under-a-types-where-run-at-the-instance-that-reads-them -->
+A static let that names a parameter is one for each instance, and a closure written in one calls through the
+type's bounds.
+```maxon
+typealias Count = int(0 to 1000)
+
+interface Keyed
+	function key() returns String
+end 'Keyed'
+
+type Sized uses T where T implements Equatable and Hashable and Copyable and Droppable
+	typealias Items = Array with T
+
+	static let empty = Items.create(0)
+	static let same = Self.empty == Self.empty
+	static let sized = sizeof(T) if Self.empty == Self.empty else 3
+end 'Sized'
+
+type Closures uses T where T implements Hashable and Equatable and Keyed
+	typealias Keys = Set with T
+
+	static let has = function(k Keys, t T) returns bool gives k.contains(t)
+	static let none = function() returns Keys gives Keys.create()
+	static let word = function(t T) returns String gives t.key()
+end 'Closures'
+
+type Word implements Keyed, Hashable, Equatable
+	var text as String
+
+	static function make(text String) returns Self
+		return Self{text: text.clone()}
+	end 'make'
+
+	function key() returns String
+		return self.text.clone()
+	end 'key'
+
+	function hash() returns HashValue
+		return self.text.hash()
+	end 'hash'
+
+	function equals(other Word) returns bool
+		return self.text == other.text
+	end 'equals'
+end 'Word'
+
+typealias Sizes = Sized with String
+
+typealias Words = Closures with Word
+
+function main() returns ExitCode
+	let none = Words.none
+	let has = Words.has
+	let word = Words.word
+	var keys = none()
+	keys.insert(Word.make("b"))
+	print("{Sizes.same} {Sizes.sized > 0} {has(keys, Word.make("b"))} {has(keys, Word.make("a"))} {word(Word.make("w"))}\n")
+	return 0
+end 'main'
+```
+```stdout
+true true true false w
+```
+```exitcode
+0
+```
+
+### Stored code takes the conformances of the module that runs it
+
+<!-- test: where-clauses.stored-code-takes-the-conformances-of-the-module-that-runs-it -->
+`a` and `b` each say `Token` is `Keyed` in their own way. Defaults and static lets of `wrap` run in each with its
+own.
+```maxon
+// --- file: base/base.maxon
+export typealias Count = int(0 to 1000)
+
+export interface Keyed
+	function key() returns String
+end 'Keyed'
+
+export type Token
+	export var n = 1 as Count
+
+	export static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Token'
+
+// --- file: wrap/wrap.maxon
+export type Wrapper uses T
+	export var item as T
+
+	export static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Wrapper'
+
+extension Wrapper where T implements base.Keyed
+	export typealias Fn = function(T) returns String
+
+	export function told(f Fn = function(x T) returns String gives x.key()) returns String
+		return "{f(self.item)}/{self.item.key()}"
+	end 'told'
+
+	export function outer() returns String
+		return self.told()
+	end 'outer'
+end 'Wrapper'
+
+export function nested(x U) uses U returns String where U implements base.Keyed
+	return Fixed.told2(x)
+end 'nested'
+
+export type Fixed uses K where K implements base.Keyed
+	export typealias Fn = function(K) returns String
+
+	export var item as K
+	export static let df = function(x K) returns String gives x.key()
+	export var f = Self.df as Fn
+
+	export static function make(consumes item K) returns Self
+		return Self{item: item}
+	end 'make'
+
+	export static function told2(x K, f Fn = function(y K) returns String gives y.key()) returns String
+		return "{f(x)}/{x.key()}"
+	end 'told2'
+
+	export function told() returns String
+		return "{(self.f)(self.item)}{Self.df(self.item)}/{self.item.key()}"
+	end 'told'
+end 'Fixed'
+
+// --- file: a/a.maxon
+extension base.Token implements base.Keyed
+	function key() returns String
+		return "A"
+	end 'key'
+end 'Token'
+
+export typealias Toks = wrap.Wrapper with base.Token
+
+typealias Fix = wrap.Fixed with base.Token
+
+export function make() returns Toks
+	return Toks.make(base.Token.make())
+end 'make'
+
+function fix() returns Fix
+	return Fix.make(base.Token.make())
+end 'fix'
+
+export function run() returns String
+	let t = make()
+	let written = t.told(function(x base.Token) returns String gives x.key())
+	return "{t.told()} {written} {t.outer()} {wrap.Fixed.told2(base.Token.make())} {wrap.nested(base.Token.make())} {fix().told()}"
+end 'run'
+
+// --- file: b/b.maxon
+extension base.Token implements base.Keyed
+	function key() returns String
+		return "B"
+	end 'key'
+end 'Token'
+
+typealias Toks = wrap.Wrapper with base.Token
+
+typealias Fix = wrap.Fixed with base.Token
+
+function make() returns Toks
+	return Toks.make(base.Token.make())
+end 'make'
+
+function fix() returns Fix
+	return Fix.make(base.Token.make())
+end 'fix'
+
+export function run() returns String
+	let t = make()
+	let written = t.told(function(x base.Token) returns String gives x.key())
+	return "{t.told()} {written} {t.outer()} {wrap.Fixed.told2(base.Token.make())} {wrap.nested(base.Token.make())} {fix().told()}"
+end 'run'
+
+export function other(t wrap.Wrapper with base.Token) returns String
+	return "{t.told()} {t.outer()}"
+end 'other'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	print("{a.run()}\n{b.run()}\n{b.other(a.make())}\n")
+	return 0
+end 'main'
+```
+```stdout
+A/A A/A A/A A/A A/A AA/A
+B/B B/B B/B B/B B/B BB/B
+B/B B/B
+```
+```exitcode
+0
+```

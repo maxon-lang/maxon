@@ -170,6 +170,30 @@ function noteUncopyable(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if lacksCap(c, p: p, ms: ms, need: ast.CapNeed.copyable, t: t).missing then ms.tables.pushMemberNeedingWhere(ordinal)
 end 'noteUncopyable'
 
+// noteDroppedTemporary notes the static let of a conditional extension being typed where the value of the expression e, of
+// the type t, is one that the static's own value drops and that cannot be dropped without the 'where': no check that
+// noteMembersNeedingWhere repeats asks it, and the ownership pass, which does, runs after other modules judge their uses.
+function noteDroppedTemporary(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID)
+	if c.constName == "" or t == ast.noType then return
+	let member = unsettledMember(ms, scope: c.extensionScope)
+	if not member.isSome() or not ast.mentionsTypeParam(ms.types, reads: p.types, t: t) or not makesValue(c, ms: ms, e: e) then return
+	let given = c.boundedFn
+	c.boundedFn = ast.noFunc
+	let bare = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: t)
+	c.boundedFn = given
+	if bare.missing and not lacksCap(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: t).missing then ms.tables.pushMemberNeedingWhere(member.clone().unwrap())
+end 'noteDroppedTemporary'
+
+// makesValue is whether the expression e gives a value of its own, rather than one that a place holds: a call, a literal, or
+// a read of a constant, which builds it.
+function makesValue(c Checker, ms ast.ModuleState, e ast.NodeID) returns bool
+	let k = ms.tree().kindOf(e)
+	if k == ast.NodeKind.callExpr or k == ast.NodeKind.collectionLitExpr or k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr then return true
+	var slot as Count
+	if not c.typing.names.find(e as Count, slot: slot) then return false
+	return c.typing.names.valueAt(slot).kind == ast.NameKind.nameConst
+end 'makesValue'
+
 // unsettledMember is the member of the scope that is not yet known to need its 'where', or none.
 function unsettledMember(ms ast.ModuleState, scope Option with ExtensionScope) returns Option with ast.DeclOrdinal
 	if not scope.isSome() then return Option.none

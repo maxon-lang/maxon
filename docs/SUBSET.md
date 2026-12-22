@@ -1375,12 +1375,13 @@ end 'wrap'
   What a conditional extension's declarations write outside its methods, the types of its typealiases and static lets, the
   `implements` clause's arguments and the `where`'s own, sees its `where` as its methods do, so
   `typealias Table = Map with (T, Count)` stands under `where T implements Hashable and Equatable`, the bounds `Map` asks.
-  A function body written in a static let's value, a closure's, does not see it.
-  A typealias or a static let that checks only because of the `where` is named only where the `where` holds, as its methods
-  are called: through an instance whose type arguments meet it, or by code whose own bounds do (the type's body, another
-  extension and generic code among them). Elsewhere it is `E4006`, at the name, in the words a call of a method of the
-  extension has there. One that checks without the `where` (a scalar typealias, `Array with T`, `Array with String`) is
-  named through every instance.
+  A function body written in a static let's value, a closure's, does not see it: it has the type's bounds alone.
+  A typealias or a static let that checks only because of the `where`, a static let whose value drops what only the
+  `where` makes `Droppable` among them, is named only where the `where` holds, as its methods are called: through an
+  instance whose type arguments meet it, or by code whose own bounds do (the type's body, another extension and generic
+  code among them). Elsewhere it is `E4006`, at the name, in the words a call of a method of the extension has there.
+  One that checks without the `where` (a scalar typealias, `Array with T`, `Array with String`) is named through every
+  instance.
 - **Calls infer.** An expression writes no type arguments. A call takes them from
   its arguments' types (`swap(a, b: c)`, `Option.some(x)`, `Box.make(x)`), and the ones the arguments leave open from
   the type the call's result must have where it is used: a return value, an argument of a function that is not
@@ -4182,7 +4183,8 @@ the bodies stage (`Checker.deferredNames`), and the constants stage orders the c
 (`staticReadBy`).
 
 A static let of a generic type whose value names the type's parameters or `Self` (`static let width = sizeof(T)`,
-`static let origin = Self{size: 0}`), or reads such a static, is one for each instance of the type (`ConstValue.instanceOf`):
+`static let origin = Self{size: 0}`), through an expression whose type names them too (`Me{}`, where `Me` is a typealias of
+the type at its own parameters), or reads such a static, is one for each instance of the type (`ConstValue.instanceOf`):
 it is read through an instance, a typealias of one (`typealias CountBox = Box with Count`, `CountBox.width`), which binds the
 parameters, or by its bare name in the type's own methods, whose instance binds them; through the generic type's own name
 nothing says which instance, and it is `E2056`, saying to read it through one. The check records the instance at the read

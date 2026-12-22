@@ -1274,6 +1274,15 @@ release's version as its heading when the release is cut.
   `E2015`. 0.6.0 compiled these programs.
   Fix: hold it in a union that has a case without it, such as `Option`, or in an `Array`; give the message the parts of
   the error, or a union of your own with a case that holds none of it.
+- A parameter's default that drops a value of a type parameter needs the bound `Droppable` where its own function or its
+  type states it: `function count(n Count = Self.size(Array.create(0)))` compiled in 0.6.0 when a method written before it
+  had `where T implements Droppable`, and not when that method came after it. It is now `E3919` in either order.
+  Fix: state the bound where the default is: `function count(n Count = Self.size(Array.create(0))) returns Count where T
+  implements Droppable`, or `type Wrapper uses T where T implements Droppable`.
+- A static let of a generic type whose value writes a literal of the type through a typealias of it at its own parameters
+  (`static let v = Me{}.held == "w"`, `Me` being `Wrapper with T`) is one value for each instance, as one that writes
+  `Self{}` is. Reading it through the type's own name, `Wrapper.v`, is `E2056`.
+  Fix: read it through an instance: `typealias Names = Wrapper with String`, then `Names.v`.
 
 ### Added
 

@@ -21,17 +21,10 @@ function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, code
 	c.fn = f
 	c.rootFn = f
 	c.storedNow = Option.none
-	c.boundedFn = ast.noFunc if f == ast.noFunc else boundedBy(p, ms: ms, f: f)
-	c.extensionScope = match consumes code.clone() 'scope'
-		body(_) gives Option.none
-		value(site) gives staticScope(c, p: p, ms: ms, site: site)
-	end 'scope'
-	// A constant is held to what its type can do where it is typed, which a static let of a conditional extension is given its
-	// 'where' for.
-	match consumes givenWhere(p, ms: ms, scope: c.extensionScope, withinFn: c.boundedFn) 'given'
-		some(within) then c.boundedFn = within
-		none then c.boundedFn = ast.noFunc
-	end 'given'
+	match code 'bounds'
+		body(_) then holdBounds(c, p: p, ms: ms, f: f, scope: Option.none)
+		value(site) then holdBounds(c, p: p, ms: ms, f: f, scope: staticScope(c, p: p, ms: ms, site: site))
+	end 'bounds'
 	c.bodiesMade = 0 as Count
 	c.halted = false
 	c.inClosure = false
@@ -55,6 +48,19 @@ function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, code
 	c.fnLocals = ast.LocalIDList.create(0)
 	c.deferred = DeferredFieldList.create(0)
 end 'enterContext'
+
+// holdBounds gives the checker the bounds of the code that it judges next: those of the function f, which a parameter's
+// default shares as part of the signature, and in the value of a static let of a conditional extension, its 'where'. A
+// field's default or a raw value has its type's bounds alone. Every pass that judges code calls it first, so that none is
+// judged with what the code before it left.
+function holdBounds(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, consumes scope Option with ExtensionScope)
+	c.boundedFn = ast.noFunc if f == ast.noFunc else boundedBy(p, ms: ms, f: f)
+	c.extensionScope = scope
+	match consumes givenWhere(p, ms: ms, scope: c.extensionScope, withinFn: c.boundedFn) 'given'
+		some(within) then c.boundedFn = within
+		none then c.boundedFn = ast.noFunc
+	end 'given'
+end 'holdBounds'
 
 // boundedBy is the function whose bounds hold in the code of the function f: f itself, or none where it has none.
 function boundedBy(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast.FuncID

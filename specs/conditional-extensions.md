@@ -1496,3 +1496,837 @@ end 'main'
 ```maxoncstderr
 error E3907: <fragment>:12:38: 'Count' is not an interface, and only an interface can be a bound or be implemented
 ```
+
+### Stored code is judged under its own `where`
+
+<!-- test: conditional-extensions.stored-code-is-judged-under-its-own-where-whatever-order-it-is-written-in -->
+A parameter's default is judged under the bounds of its function and type, and a static let's value under the
+extension's `where`, to copy and to drop as well as to type: a method written before or after gives it nothing.
+```maxon
+typealias Count = int(0 to 1000)
+
+type First uses T
+	var held = "w"
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'First'
+
+type Second uses T
+	var held = "w"
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Second'
+
+type Third uses T
+	var held = "w"
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	static function size(k Array with T) returns Count
+		return try k.count() as Count otherwise 0
+	end 'size'
+
+	function own(n Count = Self.size(Array.create(0))) returns Count where T implements Droppable
+		return n
+	end 'own'
+end 'Third'
+
+extension First where T implements Droppable
+	typealias Items = Array with T
+
+	function dflt(n bool = Self.none(Items.create(0))) returns bool
+		return n
+	end 'dflt'
+
+	static function none(k Items) returns bool
+		return k.count() == 0
+	end 'none'
+end 'First'
+
+extension Second where T implements Droppable
+	typealias Items = Array with T
+
+	static function none(k Items) returns bool
+		return k.count() == 0
+	end 'none'
+
+	function dflt(n bool = Self.none(Items.create(0))) returns bool
+		return n
+	end 'dflt'
+end 'Second'
+
+extension Third where T implements Equatable and Hashable and Copyable and Droppable
+	typealias Items = Array with T
+	typealias Keys = Set with T
+
+	static let none = Items.create(0)
+	static let same = Self.none == Self.none
+
+	function copied(consumes n Items = Self.none.clone()) returns Items
+		return n
+	end 'copied'
+
+	function read(consumes n Items = Self.none) returns Items
+		return n
+	end 'read'
+
+	function keyed(n Count = Self.counted(Keys.create())) returns Count
+		return n
+	end 'keyed'
+
+	static function counted(k Keys) returns Count
+		return try k.count() as Count otherwise 0
+	end 'counted'
+end 'Third'
+
+typealias Firsts = First with String
+
+typealias Seconds = Second with String
+
+typealias Thirds = Third with String
+
+function main() returns ExitCode
+	let third = Thirds.make()
+	print("{Firsts.make().dflt()} {Seconds.make().dflt()} {Thirds.same}\n")
+	print("{third.copied().count()} {third.read().count()} {third.keyed()} {third.own()}\n")
+	return 0
+end 'main'
+```
+```stdout
+true true true
+0 0 0 0
+```
+```exitcode
+0
+```
+
+### A closure in a static let's value does not see the extension's `where`
+
+<!-- test: error.a-closure-written-in-a-static-let-is-judged-without-the-extensions-where -->
+It reads no member that needs the `where`, meets no bound with it and calls nothing through it: it has the type's
+bounds alone.
+```maxon
+typealias Count = int(0 to 1000)
+
+type Wrapper uses T
+	var held = "w"
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Wrapper'
+
+function sized(k Set with X) uses X returns Count where X implements Hashable and Equatable
+	return try k.count() as Count otherwise 0
+end 'sized'
+
+extension Wrapper where T implements Hashable and Equatable and Copyable and Droppable
+	typealias Items = Array with T
+	typealias Keys = Set with T
+
+	static let none = Items.create(0)
+	static let give = function(x T) returns Items gives Self.none
+	static let width = function() returns Count gives try sizeof(Keys) as Count otherwise 0
+	static let count = function() returns Count gives sized(Keys.create())
+	static let same = function(a T, b T) returns bool gives a == b
+end 'Wrapper'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E4006: <fragment>:21:59: Type 'Wrapper' has no field named 'none' ('none' is available as a conditional extension where T implements Hashable and Equatable and Copyable and Droppable, but 'T' does not implement 'Hashable')
+error E4006: <fragment>:22:63: Type 'Wrapper' has no field named 'Keys' ('Keys' is available as a conditional extension where T implements Hashable and Equatable and Copyable and Droppable, but 'T' does not implement 'Hashable')
+error E3017: <fragment>:23:52: the type parameter 'T' is not known to be Equatable, which the type argument for 'X' must be: add the bound, 'T implements Equatable'
+error E3017: <fragment>:23:52: the type parameter 'T' is not known to be Hashable, which the type argument for 'X' must be: add the bound, 'T implements Hashable'
+error E4006: <fragment>:23:58: Type 'Wrapper' has no field named 'Keys' ('Keys' is available as a conditional extension where T implements Hashable and Equatable and Copyable and Droppable, but 'T' does not implement 'Hashable')
+error E3005: <fragment>:24:60: Operator '==' requires type parameter 'T' to be constrained with 'where T is Equatable'
+```
+
+### A static let whose value names the parameter through an alias is one for each instance
+
+<!-- test: conditional-extensions.a-static-let-that-names-the-parameter-through-an-alias-is-one-per-instance -->
+A literal of a typealias of the type at its own parameters, and an operand of a comparison, name them as `Self{}`
+does: the value is built for the instance that reads it, with that instance's conformances.
+```maxon
+typealias Count = int(0 to 1000)
+
+interface Keyed
+	function key() returns String
+end 'Keyed'
+
+interface Shown extends Copyable
+	function show() returns String
+end 'Shown'
+
+type Frame
+	export var shown as Shown
+
+	static function create(consumes shown Shown) returns Self
+		return Self{shown: shown}
+	end 'create'
+end 'Frame'
+
+type Name implements Keyed
+	var n = 1 as Count
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function key() returns String
+		return "s"
+	end 'key'
+end 'Name'
+
+type Wrapper uses T
+	var held = "w"
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Wrapper'
+
+extension Wrapper implements Shown where T implements Keyed
+	typealias Me = Wrapper with T
+
+	static let framed = Frame.create(Me{})
+
+	function show() returns String
+		return self.held.clone()
+	end 'show'
+
+	function reads() returns String
+		return framed.shown.show()
+	end 'reads'
+end 'Wrapper'
+
+type Typed uses T implements Shown where T implements Keyed
+	typealias Me = Typed with T
+
+	var held = "t"
+
+	static let framed = Frame.create(Me{})
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function show() returns String
+		return self.held.clone()
+	end 'show'
+
+	function reads() returns String
+		return framed.shown.show()
+	end 'reads'
+end 'Typed'
+
+type Arrays uses T
+	var held = "a"
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Arrays'
+
+extension Arrays where T implements Equatable and Hashable and Copyable and Droppable
+	typealias Items = Array with T
+
+	static let same = Items.create(0) == Items.create(0)
+end 'Arrays'
+
+typealias Names = Wrapper with Name
+
+typealias Typeds = Typed with Name
+
+typealias Strs = Arrays with String
+
+function main() returns ExitCode
+	print("{Names.make().reads()} {Names.framed.shown.show()} {Typeds.make().reads()} {Strs.same}\n")
+	return 0
+end 'main'
+```
+```stdout
+w w t true
+```
+```exitcode
+0
+```
+
+### A static let that is one for each instance is read through an instance that meets the `where`
+
+<!-- test: error.a-static-let-that-is-one-per-instance-is-read-through-an-instance-that-meets-the-where -->
+Through the type's own name nothing says which instance, and through one that fails the `where` there is none.
+```maxon
+typealias Count = int(0 to 1000)
+
+interface Keyed
+	function key() returns String
+end 'Keyed'
+
+interface Shown extends Copyable
+	function show() returns String
+end 'Shown'
+
+type Frame
+	export var shown as Shown
+
+	static function create(consumes shown Shown) returns Self
+		return Self{shown: shown}
+	end 'create'
+end 'Frame'
+
+type Plain
+	var n = 1 as Count
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Plain'
+
+type Wrapper uses T
+	var held = "w"
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Wrapper'
+
+extension Wrapper implements Shown where T implements Keyed
+	typealias Me = Wrapper with T
+
+	static let framed = Frame.create(Me{})
+
+	function show() returns String
+		return self.held.clone()
+	end 'show'
+end 'Wrapper'
+
+type Arrays uses T
+	var held = "a"
+end 'Arrays'
+
+extension Arrays where T implements Equatable and Hashable and Copyable and Droppable
+	typealias Items = Array with T
+
+	static let same = Items.create(0) == Items.create(0)
+end 'Arrays'
+
+typealias Plains = Wrapper with Plain
+
+function ofType() returns String
+	return Wrapper.framed.shown.show()
+end 'ofType'
+
+function compared() returns bool
+	return Arrays.same
+end 'compared'
+
+function failing() returns String
+	return Plains.framed.shown.show()
+end 'failing'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2056: <fragment>:59:9: 'Wrapper.framed' is one for each instance of 'Wrapper', since its value names the type's parameters, and nothing here says which: read it through an instance, as 'Items.framed' after `typealias Items = Wrapper with ...`
+error E2056: <fragment>:63:9: 'Arrays.same' is one for each instance of 'Arrays', since its value names the type's parameters, and nothing here says which: read it through an instance, as 'Items.same' after `typealias Items = Arrays with ...`
+error E4006: <fragment>:67:16: Type 'Wrapper' has no field named 'framed' ('framed' is available as a conditional extension where T implements Keyed, but 'Plain' does not implement 'Keyed')
+```
+
+### A static let that drops what only the `where` makes droppable needs the `where`
+
+<!-- test: error.a-static-let-that-drops-what-only-the-where-makes-droppable-is-named-only-where-it-holds -->
+`one` builds an array of `T` and drops it, which `Droppable` alone allows, and `again` names it.
+```maxon
+typealias Count = int(0 to 1000)
+
+type Ticket
+	var n = 1 as Count
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function close(destructs self)
+		print("closed {self.n}\n")
+	end 'close'
+end 'Ticket'
+
+type Wrapper uses T
+	var held = "w"
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Wrapper'
+
+extension Wrapper where T implements Droppable
+	typealias Items = Array with T
+
+	static let one = (Items.create(0), 1 as Count).1
+	static let again = one
+end 'Wrapper'
+
+typealias Strs = Wrapper with String
+
+typealias Tickets = Wrapper with Ticket
+
+function main() returns ExitCode
+	print("{Strs.one} {Strs.again}\n")
+	print("{Tickets.one} {Tickets.again}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E4006: <fragment>:37:18: Type 'Wrapper' has no field named 'one' ('one' is available as a conditional extension where T implements Droppable, but 'Ticket' does not implement 'Droppable')
+error E4006: <fragment>:37:32: Type 'Wrapper' has no field named 'again' ('again' is available as a conditional extension where T implements Droppable, but 'Ticket' does not implement 'Droppable')
+```
+
+### A call through an interface extension on a conformer whose conformance does not hold
+
+<!-- test: error.a-call-on-a-conformer-that-fails-the-where-is-refused-as-the-conformance-is -->
+The conformance that binds the associated type holds only under its `where`, so the refusal is that of the
+conformance.
+```maxon
+typealias Count = int(0 to 1000)
+
+interface Keyed
+	function key() returns String
+end 'Keyed'
+
+type Box uses K where K implements Keyed
+	export var item as K
+
+	static function make(consumes item K) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function word() returns String
+		return self.item.key()
+	end 'word'
+end 'Box'
+
+type Name implements Keyed
+	var text = "n"
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function key() returns String
+		return self.text.clone()
+	end 'key'
+end 'Name'
+
+type Plain
+	var n = 1 as Count
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Plain'
+
+type Wrapper uses T
+	var held = "w"
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Wrapper'
+
+typealias Names = Wrapper with Name
+typealias Plains = Wrapper with Plain
+interface Assoc uses I
+	function get(n Count) returns I
+end 'Assoc'
+
+extension Wrapper implements Assoc with T where T implements Keyed
+	function get(n Count) returns T
+		panic("x")
+	end 'get'
+end 'Wrapper'
+
+extension Assoc
+	function its() returns Count
+		return 1
+	end 'its'
+end 'Assoc'
+
+function main() returns ExitCode
+	let h = Plains.make().its()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3017: <fragment>:67:24: 'Wrapper with Plain' must be Assoc for 'Self', but the extension that says 'Wrapper' implements Assoc says it only where its type arguments meet its 'where', and those of 'Wrapper with Plain' do not: give it type arguments that do, or wrap it in a type of your own that implements Assoc
+```
+
+### Statics of extensions of several modules run at the conformances of the module that reads them
+
+<!-- test: conditional-extensions.statics-run-at-the-conformances-of-the-module-that-reads-them -->
+`two` and `three` each say `Plain` is `Keyed` in their own way, and each reads statics that the other modules
+declare.
+```maxon
+// --- file: one/one.maxon
+export typealias Count = int(0 to 1000)
+
+export interface Keyed
+	function key() returns String
+end 'Keyed'
+
+export type Box uses K where K implements Keyed
+	export var item as K
+
+	export static function make(consumes item K) returns Self
+		return Self{item: item}
+	end 'make'
+
+	export function word() returns String
+		return self.item.key()
+	end 'word'
+end 'Box'
+
+export type Plain
+	export var n = 1 as Count
+
+	export static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Plain'
+
+export type Wrapper uses T
+	export var held = "w"
+
+	export static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Wrapper'
+
+extension Wrapper where T implements Keyed
+	export typealias Direct = Box with T
+
+	export static let w1 = sizeof(Direct)
+	export static let say = function(b Direct) returns String gives b.word()
+end 'Wrapper'
+
+export typealias Plains = Wrapper with Plain
+
+// --- file: two/two.maxon
+extension one.Wrapper where T implements one.Keyed
+	export typealias Second = Array with Direct
+
+	export static let w2 = Self.w1
+	export static let w5 = Self.say
+
+	function count(s Second) returns one.Count
+		return try s.count() as one.Count otherwise 0
+	end 'count'
+end 'Wrapper'
+
+extension one.Plain implements one.Keyed
+	function key() returns String
+		return "two"
+	end 'key'
+end 'Plain'
+
+export function f() returns String
+	var s = one.Plains.Second.create(0)
+	s.push(one.Box.make(one.Plain.make()))
+	let say = one.Plains.w5
+	return "{s.get(0).word()} {one.Plains.w2 > 0} {say(one.Box.make(one.Plain.make()))}"
+end 'f'
+
+// --- file: three/three.maxon
+extension one.Plain implements one.Keyed
+	function key() returns String
+		return "three"
+	end 'key'
+end 'Plain'
+
+extension one.Wrapper where T implements one.Keyed
+	export static let mine = Self.say
+end 'Wrapper'
+
+export function f() returns String
+	let say = one.Plains.mine
+	let say2 = one.Plains.say
+	return "{say(one.Box.make(one.Plain.make()))} {say2(one.Box.make(one.Plain.make()))}"
+end 'f'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	print("{two.f()}\n{three.f()}\n")
+	return 0
+end 'main'
+```
+```stdout
+two true two
+three three
+```
+```exitcode
+0
+```
+
+### A conformer binds the associated type to an instance that conforms conditionally
+
+<!-- test: conditional-extensions.a-conformer-binds-an-associated-type-to-a-conditional-conformer -->
+`Two` binds `Src`'s type to `Wrapper with P`, which is `Keyed` where `P` is, so the extension of `Src` over a
+`Keyed` type is there for `Two with Name`.
+```maxon
+typealias Count = int(0 to 1000)
+
+interface Keyed
+	function key() returns String
+end 'Keyed'
+
+type Box uses K where K implements Keyed
+	export var item as K
+
+	static function make(consumes item K) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function word() returns String
+		return self.item.key()
+	end 'word'
+end 'Box'
+
+type Name implements Keyed
+	var text = "n"
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function key() returns String
+		return self.text.clone()
+	end 'key'
+end 'Name'
+
+type Plain
+	var n = 1 as Count
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Plain'
+
+type Wrapper uses T
+	var held = "w"
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Wrapper'
+
+typealias Names = Wrapper with Name
+typealias Plains = Wrapper with Plain
+interface Src uses I
+	function first() returns I
+end 'Src'
+
+extension Src where I implements Keyed
+	typealias Bs = Array with (Box with I)
+end 'Src'
+
+extension Wrapper implements Src with T where T implements Keyed
+	function first() returns T
+		panic("no")
+	end 'first'
+end 'Wrapper'
+
+type Two uses P implements Src with (Wrapper with P)
+	var n = 1 as Count
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function first() returns Wrapper with P
+		return Wrapper.make()
+	end 'first'
+end 'Two'
+
+extension Wrapper implements Keyed where T implements Keyed
+	function key() returns String
+		return "wk"
+	end 'key'
+end 'Wrapper'
+
+typealias TN = Two with Name
+typealias TP = Two with Plain
+
+function main() returns ExitCode
+	var a = Names.Bs.create(0)
+	a.push(Box.make(Name.make()))
+	var c = TN.Bs.create(0)
+	c.push(Box.make(Names.make()))
+	print("{a.get(0).word()} {c.get(0).word()}\n")
+	return 0
+end 'main'
+```
+```stdout
+n wk
+```
+```exitcode
+0
+```
+
+### Typealiases of nested instances under a `where`
+
+<!-- test: conditional-extensions.every-kind-of-type-argument-under-a-where -->
+Arguments that name no parameter, an enum, a tuple, an interface and a nested conditional conformer among them,
+stand beside ones that do, and each is used through an instance that fails the `where` where it needs none of it.
+```maxon
+typealias Count = int(0 to 1000)
+
+interface Keyed
+	function key() returns String
+end 'Keyed'
+
+type Plain
+	var n = 1 as Count
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Plain'
+
+type Wrapper uses T
+	var held = "w"
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Wrapper'
+
+typealias Plains = Wrapper with Plain
+enum Color
+	red
+	blue
+end 'Color'
+
+interface Shown extends Copyable
+	function show() returns String
+end 'Shown'
+
+type Pt implements Shown, Hashable, Equatable, Comparable
+	var n = 1 as Count
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function show() returns String
+		return "pt"
+	end 'show'
+
+	function hash() returns HashValue
+		return 7
+	end 'hash'
+
+	function equals(other Pt) returns bool
+		return n == other.n
+	end 'equals'
+
+	function compare(other Pt) returns Ordering
+		return Ordering.equalTo
+	end 'compare'
+end 'Pt'
+
+type Cv uses V where V implements Copyable
+	export var v as Array with V
+
+	static function make() returns Self
+		return Self{v: Array.create(0)}
+	end 'make'
+end 'Cv'
+
+type Frame
+	var shown as Shown
+
+	static function create(consumes shown Shown) returns Self
+		return Self{shown: shown}
+	end 'create'
+end 'Frame'
+
+type Late uses L where L implements Keyed
+	var n = 1 as Count
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Late'
+
+extension Wrapper where T implements Keyed
+	typealias A1 = Set with (Array with String)
+	typealias A2 = Set with Color
+	typealias A3 = Map with (Pt, T)
+	typealias A4 = Map with (Color, Array with T)
+	typealias A5 = Set with Count
+	typealias A7 = Cv with Color
+	typealias A8 = Cv with (Array with String)
+	typealias B1 = Late with Kid
+	typealias B2 = Late with (Late with Kid)
+	typealias B3 = Cv with Shown
+	typealias B4 = Set with Pt
+	typealias Tp = (String, Count)
+	typealias B5 = Cv with Tp
+	typealias B7 = Set with (Array with Color)
+
+	static let s1 = sizeof(A1)
+	static let s3 = Array.create(0) as Array with Color
+	static let s4 = Color.red
+	static let fr = Frame.create(Pt.make())
+end 'Wrapper'
+
+type Kid
+	var n = 1 as Count
+end 'Kid'
+
+extension Kid implements Keyed
+	function key() returns String
+		return "kid"
+	end 'key'
+end 'Kid'
+
+extension Late implements Keyed where L implements Keyed
+	function key() returns String
+		return "late"
+	end 'key'
+end 'Late'
+
+function main() returns ExitCode
+	var a1 = Plains.A1.create()
+	var a2 = Plains.A2.create()
+	var a3 = Plains.A3.create()
+	var a4 = Plains.A4.create()
+	var a5 = Plains.A5.create()
+	var b4 = Plains.B4.create()
+	var b7 = Plains.B7.create()
+	let mA7 = Plains.A7.make()
+	let mA8 = Plains.A8.make()
+	let b1 = Plains.B1.make()
+	let b2 = Plains.B2.make()
+	let mB3 = Plains.B3.make()
+	let mB5 = Plains.B5.make()
+	print("{a1.count()} {a2.count()} {a3.count()} {a4.count()} {a5.count()} {b1.key()} {b2.key()} {b4.count()}{b7.count()} {mA7.v.count()}{mA8.v.count()}{mB3.v.count()}{mB5.v.count()}\n")
+	return 0
+end 'main'
+```
+```stdout
+0 0 0 0 0 late late 00 0000
+```
+```exitcode
+0
+```
