@@ -271,6 +271,13 @@ job for is checked by main's CI once the change has landed, and a red there is f
   again with the sanitizer's checks and run it once more, whatever its directives, and fail it for a `sanitizer:` line (exit 66)
   or a timeout. A report is a defect of the compiler or of the program, or a false positive of the pass, and the change that
   meets it fixes it. The run is native, so compute-heavy library code needs no marker for it.
+- **A bug in what a program does is a gap in the oracles too.** For a wrong value, a memory error, a leak, a hang or a
+  race that the compiler let through, run the failing program under `maxon interp` with the fix undone. If the
+  interpreter reports it, no program had the shape: the fix's test is one, and `fuzz` gets the shape where its generator
+  can hold it. If it stays silent, teach it to see the class in the same change, with a test that is red under `interp`
+  before the fix. What it cannot see by design (the optimizer's and the backend's work, the machine) goes to `--sanitize`
+  or `--verify-ir` the same way. The commit message says in one line which oracle sees the bug now. An oracle's change
+  larger than the fix is a finding of its own, filed with the program.
 - **`// runs: alone` is for a short test that needs a quiet machine**, not for a slow one, and not for a test that
   holds nothing a late wake can break. Each alone run costs its lane a drain.
 - **A gate test holds what does not depend on the machine's load.** Bounds on a wake's lateness belong in a manual
