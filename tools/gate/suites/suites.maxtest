@@ -134,8 +134,8 @@ test 'a cross-built host reaches what only it runs'
 end 'a cross-built host reaches what only it runs'
 
 // The parts of the gate (--part) are the whole of it, each lane in exactly one, and the steps that make CI's jobs long are where
-// the parts put them: the fuzz steps in `fuzz`, the compiles for the other targets in `cross`, the steps that compile and run test
-// programs on the host in `run`, everything else in `main`.
+// the parts put them: the fuzz steps in `fuzz`, the compiles for the other targets in `cross`, the spec tests in `specs`, the corpus and
+// the behaviours, compiled and run, in `run`, everything else in `main`.
 test 'the parts of the gate are the whole of it'
 	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
 		let suite = Suite.make(repositoryRoot, host: h.clone(), compiler: "maxon")
@@ -156,9 +156,9 @@ test 'the parts of the gate are the whole of it'
 			wantCross.push("{stdlibCompilesStep}{t}")
 		end 'library'
 		if inPart(suite, part: partCross) != wantCross then panic("{h.target}: the cross part is {inPart(suite, part: partCross).joined(separator: ",")}")
-		var wantRun = words("specs")
-		wantRun.push(specsUnsharedStep.clone())
-		wantRun.append(words("corpus behaviours"))
+		let wantSpecs = ["specs", specsUnsharedStep.clone()]
+		if inPart(suite, part: partSpecs) != wantSpecs then panic("{h.target}: the specs part is {inPart(suite, part: partSpecs).joined(separator: ",")}")
+		var wantRun = words("corpus behaviours")
 		for t in otherRunTargets(h) 'others'
 			if not reached(suite).contains(t) then continue 'others'
 			wantRun.append(["selftest on {t}", "corpus on {t}", "behaviours on {t}"])
@@ -176,7 +176,7 @@ test 'the parts of the gate are the whole of it'
 			if not rest.contains(want) then panic("{h.target}: the main part has no step {want}")
 		end 'wanted'
 		for name in rest 'names'
-			if name.startsWith("fuzz") or name.startsWith("compiles for ") or name.startsWith(stdlibCompilesStep) or wantRun.contains(name) then panic("{h.target}: the main part has the step {name}")
+			if name.startsWith("fuzz") or name.startsWith("compiles for ") or name.startsWith(stdlibCompilesStep) or wantSpecs.contains(name) or wantRun.contains(name) then panic("{h.target}: the main part has the step {name}")
 		end 'names'
 	end 'hosts'
 end 'the parts of the gate are the whole of it'
@@ -211,7 +211,8 @@ test 'a lane is in the part the table names'
 		for lane in [checksLane, serversLane, buildsLane, debugInfoLane] 'main'
 			expectPart(h, lane: lane, part: partMain)
 		end 'main'
-		for lane in [specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"] 'run'
+		expectPart(h, lane: specsLane, part: partSpecs)
+		for lane in [nativeLane, "{nativeLane}{behavioursSuffix}"] 'run'
 			expectPart(h, lane: lane, part: partRun)
 		end 'run'
 		expectPart(h, lane: wasmLane, part: partWasm)
@@ -228,7 +229,7 @@ test 'a part that is no part fails'
 	if (try checkedPart("") otherwise Option.some("x")).isSome() then panic("no part is refused")
 	for refused in ["main+fast", "fuzz,cross"] 'refused'
 		_ = try checkedPart(refused) otherwise (error) 'refusal'
-			if not error.text().contains("the parts are main, fuzz, cross, run, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
+			if not error.text().contains("the parts are main, fuzz, cross, specs, run, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
 			continue 'refused'
 		end 'refusal'
 		panic("{refused} was accepted")
