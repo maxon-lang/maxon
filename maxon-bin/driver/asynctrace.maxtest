@@ -209,7 +209,7 @@ let mapExtension = ".map"
 let runtimeSymbolPrefix = " runtime::"
 
 // unswitchedSymbols are functions of the runtime that only a runtime switch calls, which a build without any links none of.
-let unswitchedSymbols = [traceEventWrite, traceBlockWrite, poisonFillSymbol]
+let unswitchedSymbols = [traceEventWrite, traceBlockWrite, scheduleRead, scheduleLook, poisonFillSymbol]
 
 // tracedStderr runs the executable exe with the debug stream's segment named segmentName, giving its standard error.
 function tracedStderr(exe String, segmentName String) returns String
@@ -235,6 +235,20 @@ test 'an --async-trace build writes its green threads events in Go order on stde
 	table.assertEqStr(monitored.joined(separator: "\n"), expected: written.joined(separator: "\n"), label: "the events of the ring against those of standard error")
 end 'an --async-trace build writes its green threads events in Go order on stderr, and monitor --filter=sched reads the same'
 
+// tracedProbeStderr compiles source as a test of the runtime named name with the trace, runs it with environment and gives its standard
+// error; an end with another exit code than 0 is a panic of the test.
+function tracedProbeStderr(name String, source String, environment StringArray) returns String
+	var made = TestDirectory.make("async-trace", of: name)
+	var switches = ast.RuntimeSwitches.none()
+	switches.tracesAsync = true
+	_ = switchedProbe(made, name: name, source: source, switches: switches, what: "async trace")
+	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+	let out = ranProgram(exe, environment: environment, arguments: StringArray.create(0), what: "async trace: the program")
+	made.ended()
+	if target.exitCodeOf(out.status) != 0 then panic("async trace: the program ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	return out.stderr.clone()
+end 'tracedProbeStderr'
+
 // takenBackSource is a test of the runtime for one processor. The monitor is stopped between its rounds at each step that it could
 // spoil (testHoldMonitor), since main may hold no lock of the runtime's in a blocking call. First a call that keeps its processor
 // leaves main's run in the log one segment. Then main's blocking call loses the processor to another green thread, and main's end takes
@@ -245,19 +259,27 @@ let takenBackSource = "let readyOffset = 0 as Count\n\nlet goOffset = 8 as Count
 let takenBackName = "taken-back"
 
 test 'a blocking call that takes its processor back from the call of another green thread stops and starts it in the trace, and its run is logged'
-	var made = TestDirectory.make("async-trace", of: takenBackName)
-	var switches = ast.RuntimeSwitches.none()
-	switches.tracesAsync = true
-	_ = switchedProbe(made, name: takenBackName, source: takenBackSource, switches: switches, what: "async trace")
-	let exe = stagedExecutable(made.path, name: takenBackName, target: hostTarget())
-	let out = ranProgram(exe, environment: ["{ir.maxProcsVariable}=1"], arguments: StringArray.create(0), what: "async trace: the program")
-	made.ended()
-	if target.exitCodeOf(out.status) != 0 then panic("async trace: the program ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	let stderr = tracedProbeStderr(takenBackName, source: takenBackSource, environment: ["{ir.maxProcsVariable}=1"])
 	var order = TraceOrder.make()
-	for line in out.stderr.lines() 'lines'
+	for line in stderr.lines() 'lines'
 		order.step(line, sink: "standard error")
 	end 'lines'
 end 'a blocking call that takes its processor back from the call of another green thread stops and starts it in the trace, and its run is logged'
+
+// heldScheduleSource is a test of the runtime for one processor whose main waits for an event that a thread of its own signals
+// lateMicros after the thread starts, long after the processor would have stopped, and then sleeps until an instant that has passed,
+// so that its timer is due before the processor looks for work.
+let heldScheduleSource = "let lateMicros = 30000 as Count\n\nfunction main() returns ExitCode\n\tlet context = __Raw.threadContext()\n\tlet entry = eventUserNew()\n\tlet late = newContext()\n\tinitThread(schedulerOfThread(), context: late)\n\t__Raw.storeWord(late, offset: contextHashOffset, value: entry)\n\t__Raw.storeWord(late, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"signalsLate\"))\n\tstartThread(late)\n\tif eventWait(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then panic(\"the wait ended with no event\")\n\teventUserFree(entry)\n\tsleepTill(context, wake: nanotime(context), checkCancel: true)\n\treturn 0\nend 'main'\n\nfunction signalsLate(context Count)\n\tlet entry = __Raw.loadWord(context, offset: contextHashOffset)\n\t__Raw.storeWord(context, offset: contextHashOffset, value: noBox)\n\tsleepMicros(context, micros: lateMicros)\n\teventSignal(entry)\n\tif stopThread(context) then scheduleLoop(context)\n\tpanic(\"the thread was woken after the drain\")\nend 'signalsLate'\n"
+
+let heldScheduleName = "held-schedule"
+
+// heldScheduleTrace is the one trace of heldScheduleSource under the held schedule, up to main's end.
+let heldScheduleTrace = "ProcStart p=0\nGoCreate g=1 p=0\nGoStart g=1 p=0\nGoBlockNet g=1 p=0\nGoUnblock g=1 p=0\nGoStart g=1 p=0\nGoSleep g=1 p=0\nProcStop p=0\nProcStart p=0\nGoUnblock g=1 p=0\nGoStart g=1 p=0\nGoEnd g=1 p=0\n"
+
+test 'the held schedule keeps the processor for an event that comes late and stops it before a timer that is due already'
+	let stderr = tracedProbeStderr(heldScheduleName, source: heldScheduleSource, environment: ["{ir.maxProcsVariable}=1", "{ir.asyncTraceVariable}={ir.asyncTraceHeld}"])
+	if not stderr.startsWith(heldScheduleTrace) then table.assertEqStr(stderr, expected: heldScheduleTrace, label: "the trace of the held schedule")
+end 'the held schedule keeps the processor for an event that comes late and stops it before a timer that is due already'
 
 test 'a build without a runtime switch writes no trace and links none of the functions only a switch calls'
 	var plain = TestDirectory.make("async-trace", of: "plain")
@@ -272,9 +294,9 @@ test 'a build without a runtime switch writes no trace and links none of the fun
 	table.assertEqStr(linked.joined(separator: " "), expected: "", label: "the functions of the switches that a build without any links")
 end 'a build without a runtime switch writes no trace and links none of the functions only a switch calls'
 
-// traceSymbols are the runtime's trace points as the IR's calls name them, which a build without --async-trace calls nowhere but in
+// traceSymbols are the runtime's trace points and its hooks of the held schedule as the IR's calls name them, which a build without --async-trace calls nowhere but in
 // their own bodies, which it does not link.
-let traceSymbols = ["schedTrace", "schedTraceWrite", "schedTraceBlock", "schedTraceBlockWrite"]
+let traceSymbols = ["schedTrace", "schedTraceWrite", "schedTraceBlock", "schedTraceBlockWrite", "scheduleHoldAtStart", "scheduleHoldRead", "scheduleHeld", "scheduleHeldLook"]
 
 // tracedPoints are functions of the scheduler with a trace point of an event, each calling traceEventWrite when traced.
 let tracedPoints = ["execute", "markReady", "newGreen", "acquireProc", "releaseProc", "retake", "procTakenBack"]
@@ -286,6 +308,10 @@ let blockedPoints = ["sleepTill", "greenWait", "semAcquire", "parkOnEvent"]
 let traceEventWrite = "schedTraceWrite"
 
 let traceBlockWrite = "schedTraceBlockWrite"
+
+let scheduleRead = "scheduleHoldRead"
+
+let scheduleLook = "scheduleHeldLook"
 
 let traceProbeSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
 

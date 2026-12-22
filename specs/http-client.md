@@ -1112,6 +1112,7 @@ its refusal, and the request's failure still reaches `try await`.
 <!-- AsyncTrace -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
+<!-- schedule: held -->
 ⭐⭐ **A TRACE CASE AND A LIVE HOST ARE INCOMPATIBLE.** A trace pins an INTERLEAVING, and a live host makes
 that interleaving a function of somebody else's latency. So the target is a port this program binds on
 `127.0.0.1`, at a port the kernel picks, and closes before the dial, so the kernel refuses the connection
@@ -1127,8 +1128,9 @@ receive pairs on one thread, where no other line can arrive between them.
 
 ⚠ **THE `sleep` COMES LAST, BECAUSE NOTHING ORDERS A TIMER AGAINST A POLLER.** `main` sleeps after
 `try await` has returned, with every other thread finished, so its `GoSleep`, the processor's stop and start
-while nothing runs, and its wake are ordered by `main` alone. No preemption, so the monitor never takes the
-processor from the file probe's system call.
+while nothing runs, and its wake are ordered by `main` alone. The held schedule ends the dial's park before the
+processor stops and the sleep's after it. No preemption, so the monitor never takes the processor from the file probe's
+system call.
 
 Both addresses are literals, which wait on no resolver, so the bind does not park and the HTTP connect
 parks once, for the dial.

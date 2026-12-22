@@ -988,8 +988,24 @@ end 'armedWordOf'
 	// held no arm had no edge taken from it.
 	function socketAwait(socket Count, mode Count, armed Count, deadline Count) returns Count
 		if armed != 0 and not socketDisarm(socket, mode: mode, lettingGo: false) then return eventReady
-		return eventWait(__Raw.loadWord(socket, offset: socketEntryOffset), mode: mode, deadline: deadline)
+		let entry = __Raw.loadWord(socket, offset: socketEntryOffset)
+		if mode == eventRead and deadline == eventNoDeadline and scheduleHeld(schedulerOfThread()) then arrivalHeld(entry)
+		return eventWait(entry, mode: mode, deadline: deadline)
 	end 'socketAwait'
+
+	// arrivalHeld is the wait of the held schedule (scheduleHeld) for what a peer has sent a socket, or for its connection: whether the
+	// call finds it there at once is the host's timing alone, so the green thread waits in place, its processor held, until the event is
+	// in the entry's read word, where eventWait takes it as one that came before. A read with a deadline parks, which is what ends it.
+	function arrivalHeld(entry Count)
+		if __Raw.loadAcquire(entry, offset: eventRead) == eventQueued then return
+		let context = __Raw.threadContext()
+		#if os(Windows)
+			if not pollWant(entry, mode: eventRead) then return
+		#endif
+		while __Raw.loadAcquire(entry, offset: eventRead) != eventQueued 'arrives'
+			_ = readiedQueued(schedulerOfThread(), proc: __Raw.loadWord(context, offset: contextProcOffset), list: takeEvents(context, delay: takeEventsForever))
+		end 'arrives'
+	end 'arrivalHeld'
 
 	// socketTryRead reads up to most bytes of a socket into a byte array after its length, never waiting: the count, 0 once the
 	// peer has ended its sending, or socketWouldBlock where nothing has come.

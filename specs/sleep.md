@@ -150,13 +150,15 @@ score=2
 <!-- AsyncTrace -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
+<!-- schedule: held -->
 Verify that a `sleep` inside a green thread parks and readies it, and that the trace names the SLEEP
 (`GoSleep`) rather than a block on I/O.
 
 This is the pin for `GoSleep` on a SPAWNED green thread. The only other case that names it,
 `specs/http-client.md`'s `async-trace-interleave`, sleeps on `main` (`g=1`), so without this one a sleep
 that parks a spawned thread is emitted by the runtime and asserted by nothing. While the one processor has
-nothing to run it stops, and the timer's wake starts it again.
+nothing to run it stops, and the timer's wake starts it again: the held schedule fires no timer before that stop, however late
+the host runs the thread.
 
 The shape is `async-await.trace-yield`'s, one operation over: a spawn, the sleep, the wake, and the await
 the spawned thread's end readies.

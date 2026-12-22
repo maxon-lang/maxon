@@ -358,6 +358,7 @@ end 'startPinned'
 // procInheritOffset of the processor it gave it for says whether it came from runnext (runqGet).
 function findRunnable(context Count) returns Count
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	var taken = false
 	while true 'top'
 		// Go's schedule stops at a freeze (gcwaiting with freezetheworld's stopwait): nothing starts once the dump is under way.
 		if stopsAtFreeze(scheduler, context: context) then freezeStop(context)
@@ -371,11 +372,14 @@ function findRunnable(context Count) returns Count
 			unlock(scheduler, offset: schedLockOffset)
 			if fair != noGreen then return fair
 		end 'fair'
-		runTimers(context, proc: proc)
-		// The other processors' due timers too, before any queue: a sleep due on a processor that is idle, or whose thread
-		// takes its work from the global queue at each slice end, as a preempted green thread goes there, is run by the next
-		// search for work on any processor, never left on a heap that nobody runs.
-		_ = stealTimers(context, proc: proc)
+		// The held schedule fires a timer only once the processor has stopped.
+		if taken or not scheduleHeld(scheduler) 'timers'
+			runTimers(context, proc: proc)
+			// The other processors' due timers too, before any queue: a sleep due on a processor that is idle, or whose thread
+			// takes its work from the global queue at each slice end, as a preempted green thread goes there, is run by the next
+			// search for work on any processor, never left on a heap that nobody runs.
+			_ = stealTimers(context, proc: proc)
+		end 'timers'
 		let own = runqGet(proc)
 		if own != noGreen then return own
 		if globalQueued(scheduler) 'global'
@@ -385,8 +389,9 @@ function findRunnable(context Count) returns Count
 			if global != noGreen then return global
 		end 'global'
 		if eventsToTake(scheduler) 'take'
-			let taken = eventsReadied(scheduler, proc: proc, list: takeEventsAtOnce(context, scheduler: scheduler))
-			if taken != noGreen then return taken
+			let list = takeEventsHeld(context, scheduler: scheduler) if scheduleHeld(scheduler) else takeEventsAtOnce(context, scheduler: scheduler)
+			let readied = eventsReadied(scheduler, proc: proc, list: list)
+			if readied != noGreen then return readied
 		end 'take'
 		if mayStartSpinning(context, scheduler: scheduler) 'steal'
 			let stolen = stealWork(context, proc: proc)
@@ -397,7 +402,10 @@ function findRunnable(context Count) returns Count
 		if idled == Idled.lookAgain then continue 'top'
 		if idled == Idled.mayWait and eventsPending(scheduler) and lateMayClaim(context, scheduler: scheduler) 'pending'
 			if __Raw.atomicExchange(scheduler, offset: schedLastTakeOffset, value: 0) != 0 'wait'
-				if waitInEventQueue(context, scheduler: scheduler) then continue 'top'
+				if waitInEventQueue(context, scheduler: scheduler) 'took'
+					taken = true
+					continue 'top'
+				end 'took'
 			end 'wait' else 'claimed'
 				// Go's findRunnable before its stopm: the thread in the event queue read the timers before this thread's last change
 				// of them, which may have moved one earlier unseen by any wake (timersAdjust), and nobody else looks again. Go breaks for
@@ -408,6 +416,7 @@ function findRunnable(context Count) returns Count
 			end 'claimed'
 		end 'pending'
 		if not stopThread(context) then return noGreen
+		taken = true
 	end 'top'
 	panic("the scheduler's search for work ended")
 end 'findRunnable'
@@ -857,11 +866,7 @@ function waitInEventQueue(context Count, scheduler Count) returns bool
 	// Read before the timers, so that a wait the adjust hold is told of read them inside its span.
 	let pastScan = testHeld(scheduler, bits: testAdjustScanning)
 	let next = timersNext(scheduler)
-	var delay = takeEventsForever
-	if next != noTimer 'timer'
-		let now = nanotime(context)
-		delay = __Raw.wrappingSub(next, right: now) if next > now else takeEventsNoWait
-	end 'timer'
+	let delay = takeDelayUntil(context, next: next)
 	__Raw.storeRelease(scheduler, offset: schedTakeUntilOffset, value: next)
 	testStateChanged(scheduler)
 	if pastScan then testHoldsChange(scheduler, clear: 0, add: testWaitPastScan)
@@ -870,6 +875,13 @@ function waitInEventQueue(context Count, scheduler Count) returns bool
 	__Raw.storeRelease(scheduler, offset: schedTakeUntilOffset, value: noTimer)
 	return claimGivenBack(context, scheduler: scheduler, list: list)
 end 'waitInEventQueue'
+
+// takeDelayUntil is the delay of a take that waits until the earliest timer, due at next, or for good where none is armed (noTimer).
+function takeDelayUntil(context Count, next Count) returns Count
+	if next == noTimer then return takeEventsForever
+	let now = nanotime(context)
+	return __Raw.wrappingSub(next, right: now) if next > now else takeEventsNoWait
+end 'takeDelayUntil'
 
 // claimGivenBack is the one door by which the thread that claimed the event queue gives the claim back, with what its take readied,
 // waited for or not: in the hold of the lock that takes an idle processor, which wakes a resting monitor (idleProcGet), after which
@@ -2296,6 +2308,7 @@ function makeScheduler(mainContext Count) returns Count
 		#if os(Windows)
 			makeDumpEvent(scheduler)
 		#endif
+		scheduleHoldAtStart(scheduler)
 		startMonitor(scheduler)
 		#if os(Linux) or os(macOS)
 			initDump(mainContext)

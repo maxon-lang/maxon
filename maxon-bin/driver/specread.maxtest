@@ -68,10 +68,12 @@ test 'a directive repeated, or with a value it does not take, is refused, env re
 	requireCommentRefused("procs: 0", needle: "from 1 to", what: "procs 0")
 	requireCommentRefused("procs: 2147483648", needle: "from 1 to", what: "procs past the scheduler's limit")
 	requireCommentRefused("preempt: on", needle: "preempt is off", what: "preempt on")
+	requireCommentRefused("schedule: free", needle: "schedule is held", what: "schedule free")
 	requireCommentRefused("DebugInfo: yes", needle: "takes no value", what: "a flag with a value")
 	requireReadRefused(caseOf("<!-- env: A=1 -->\n<!-- env: A=2 -->\n", blocks: readExit), line: 10, needle: "a second env line for A", what: "a variable set twice")
 	requireCommentRefused("env: 1A=1", needle: "no variable's name", what: "an env name with a leading digit")
 	requireCommentRefused("env: MAXON_PREEMPT=off", needle: "sets itself", what: "a variable the runner sets")
+	requireCommentRefused("env: MAXON_ASYNC_TRACE=held", needle: "sets itself", what: "the variable of a held schedule")
 	let tests = readTests(caseOf("<!-- env: A=1 -->\n<!-- env: B=2 -->\n<!-- procs: +4 -->\n", blocks: readExit))
 	if tests.get(0).directives.count() != 3 then panic("two env lines for two variables are not both read")
 	requireCommentRefused("stdin: hold", needle: "stdin is after", what: "a stdin line that holds the input open")
@@ -79,6 +81,14 @@ test 'a directive repeated, or with a value it does not take, is refused, env re
 	let hosted = readTests(caseOf("<!-- host: ipv6 -->\n", blocks: readExit))
 	if hosted.get(0).directives.count() != 1 then panic("a host line of a capability is not read")
 end 'a directive repeated, or with a value it does not take, is refused, env repeats for another variable, and a host line of a capability is read'
+
+test 'a schedule line is refused, at its line, in a case with no trace or on more than one processor, and read beside both'
+	requireCommentRefused("schedule: held", needle: "carries <!-- AsyncTrace --> and <!-- procs: 1 --> too", what: "a held schedule with neither")
+	requireReadRefused(caseOf("<!-- procs: 1 -->\n<!-- schedule: held -->\n", blocks: readExit), line: 10, needle: "carries <!-- AsyncTrace -->", what: "a held schedule with no trace")
+	requireReadRefused(caseOf("<!-- AsyncTrace -->\n<!-- schedule: held -->\n<!-- procs: 2 -->\n", blocks: readExit), line: 10, needle: "one processor", what: "a held schedule on two processors")
+	let held = readTests(caseOf("<!-- schedule: held -->\n<!-- AsyncTrace -->\n<!-- procs: 1 -->\n", blocks: readExit))
+	if held.get(0).directives.count() != 3 then panic("a schedule line beside the trace and one processor is not read")
+end 'a schedule line is refused, at its line, in a case with no trace or on more than one processor, and read beside both'
 
 test 'a case with no program, no result, two programs or two blocks of one kind is refused'
 	requireReadRefused("{readHeader}<!-- test: read.case -->\n{readExit}", line: 8, needle: "no ```maxon block", what: "a case with no program")

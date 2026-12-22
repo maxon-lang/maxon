@@ -8,6 +8,9 @@ let preemptOffValue = "off"
 
 let processOwnValue = "own"
 
+// heldProcs is the count of processors whose order a held schedule holds.
+let heldProcs = "1"
+
 // largestProcs is the largest count of processors the scheduler honours from MAXON_MAX_PROCS (runtime/sched.maxon).
 let largestProcs = 2147483647 as Count
 
@@ -59,6 +62,7 @@ enum Directive
 	host
 	procs
 	preempt
+	schedule
 	env
 	stdin
 	runs
@@ -77,6 +81,7 @@ enum Directive
 			host gives hostDirective
 			procs gives procsDirective
 			preempt gives preemptDirective
+			schedule gives scheduleDirective
 			env gives envDirective
 			stdin gives stdinDirective
 			runs gives runsDirective
@@ -98,6 +103,7 @@ enum Directive
 			host or
 			procs or
 			preempt or
+			schedule or
 			env or
 			stdin or
 			runs or
@@ -118,6 +124,7 @@ enum Directive
 			host or
 			procs or
 			preempt or
+			schedule or
 			env or
 			stdin or
 			runs or
@@ -139,6 +146,7 @@ enum Directive
 			network gives onlyValueFault(self, value: value, only: networkLiveValue)
 			procs gives procsFault(value)
 			preempt gives onlyValueFault(self, value: value, only: preemptOffValue)
+			schedule gives onlyValueFault(self, value: value, only: ir.asyncTraceHeld)
 			env gives envFault(value)
 			stdin gives stdinFault(value)
 			runs gives onlyValueFault(self, value: value, only: runsAloneValue)
@@ -360,8 +368,29 @@ function readCase(c SpecCase, doc MarkdownDocument, text String, grantsStaging b
 	try checkTraceFamilies(c, doc: doc) otherwise (fault) 'families'
 		earliest.note(fault)
 	end 'families'
+	try checkHeldSchedule(c, test: test) otherwise (fault) 'schedule'
+		earliest.note(fault)
+	end 'schedule'
 	return Option.some(test)
 end 'readCase'
+
+// checkHeldSchedule refuses, at its line, a schedule line of a case that has not the trace's build and one processor: only that build
+// holds the schedule, and it holds one processor's order.
+function checkHeldSchedule(c SpecCase, test SpecTest) throws SpecFault
+	for placed in c.comments 'comments'
+		if Markdown.commentKey(placed.comment.body) != scheduleDirective then continue 'comments'
+		if carriesDirective(test, key: asyncTraceDirective) and runsOn(test, procs: heldProcs) then return
+		throw SpecFault.refused(placed.line, reason: "{scheduleDirective} holds the order of a trace on one processor: the case carries {Markdown.commentText(asyncTraceDirective)} and {Markdown.commentText("{procsDirective}{directiveSeparator} {heldProcs}")} too")
+	end 'comments'
+end 'checkHeldSchedule'
+
+// runsOn is whether a test's procs line gives that count.
+function runsOn(test SpecTest, procs String) returns bool
+	for directive in test.directives 'directives'
+		if Markdown.commentKey(directive) == procsDirective then return valueOf(directive) == procs
+	end 'directives'
+	return false
+end 'runsOn'
 
 // caseName is the name a case's marker gives it, refusing a marker whose comment line is refused and one that names no case.
 function caseName(marker PlacedComment) returns String throws SpecFault

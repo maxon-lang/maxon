@@ -73,12 +73,14 @@ end 'main'
 <!-- AsyncTrace -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
+<!-- schedule: held -->
 Verify that a connect to a single-family address parks once, to dial it, and that its failure still reaches `try await`. The
 address is a literal, so the dial has no fallback address and runs inline as Go's dialParallel does, whatever families the
 host's resolver gives a name, and starts no racer; with preemption off
 the monitor never takes the processor from the dial, so no processor's stop or start lands among the lines. The dial is to port 1, which nothing listens on, so it is refused
 without a live host: a port a listener let go is free to any program running beside the case, which may
-answer the dial, but port 1 is below the range of ports every system hands out.
+answer the dial, but port 1 is below the range of ports every system hands out. The held schedule keeps the processor until
+the refusal has come, so the dial always parks and nothing stops meanwhile.
 ```maxon
 function connect(port NetworkPort) returns ExitCode throws NetworkError
 	var discardedSocket = try TcpClient.connect("127.0.0.1", port: port)
@@ -117,6 +119,7 @@ ProcStart p=0
 <!-- AsyncTrace -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
+<!-- schedule: held -->
 Verify that of mixed file and network I/O only the network parks: the file probe and the closes are blocking system
 calls, which park nothing, as Go's do not, and the dial blocks on the network (`GoBlockNet`). The peer is the
 program's own listener, which never accepts: the kernel completes the handshake into its backlog, so the
@@ -163,12 +166,13 @@ ProcStart p=0
 <!-- AsyncTrace -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
+<!-- schedule: held -->
 Verify which of a dial, an accept, a send and a receive park, and that each park is a block on the network
 (`GoBlockNet`) that its readiness ends. One thread plays both
 ends of the connection, one call after another, so every line is ordered by the program text: a second thread
 would add lines that land wherever the poller wakes it. The listener is the program's own, on a literal
-address, so the bind does not park and the dial parks once; the accept, the send and the receive find the
-handshake and the data there already. The closes are blocking system calls, which park nothing.
+address, so the bind does not park and the dial parks once. The kernel may bring the handshake's end to the listener, and
+the bytes to the socket, after the call that takes them: the held schedule has the accept and the receive wait for them in place. The closes are blocking system calls, which park nothing.
 ```maxon
 function main() returns ExitCode
 	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1

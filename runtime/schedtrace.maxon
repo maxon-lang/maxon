@@ -95,6 +95,35 @@ function schedTraceBlockWrite(event Count)
 	schedTraceWrite(event, subject: __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset))
 end 'schedTraceBlockWrite'
 
+// The held schedule: a program built with --async-trace that asyncTraceVariable asks for it takes every step that the host's timing
+// would otherwise order in one order, so that a trace on one processor can be pinned line by line, as Go's synctest has a test's
+// clock move only once its goroutines are all blocked. The monitor is held (testHoldMonitor), and testHoldSchedule holds the rest:
+// - a processor with nothing to run waits for the event of a green thread that waits on the network before it stops, so the wait is
+//   ended on the processor that began it however late the event comes (takeEventsHeld);
+// - an accept or a receive waits for what a peer has sent without a park, however late that arrives (arrivalHeld);
+// - a timer fires only on a processor taken since its thread last ran a green thread, so a sleep always stops a processor that has
+//   nothing else to run, however short it is (findRunnable).
+
+// scheduleHoldAtStart is the start's hook for the held schedule, before the monitor starts, and scheduleHeld whether the schedule is
+// held: nothing and false in a build without --async-trace, whose lowering folds each hold away.
+function scheduleHoldAtStart(scheduler Count)
+end 'scheduleHoldAtStart'
+
+function scheduleHeld(scheduler Count) returns bool
+	return false
+end 'scheduleHeld'
+
+function scheduleHoldRead(scheduler Count)
+	var failed = 0 as Count
+	let text = osEnvironmentVariable(asyncTraceVariable, errorAddress: __Raw.addressOf(failed))
+	if failed != 0 or text != asyncTraceHeld then return
+	testHoldsChange(scheduler, clear: 0, add: testHoldMonitor or testHoldSchedule)
+end 'scheduleHoldRead'
+
+function scheduleHeldLook(scheduler Count) returns bool
+	return testHeld(scheduler, bits: testHoldSchedule)
+end 'scheduleHeldLook'
+
 // traceToStream writes the event into the debug stream's ring where a monitor attached it, as its log entries are written.
 function traceToStream(event Count, subject Count, processor Count)
 	let base = dsBase()
