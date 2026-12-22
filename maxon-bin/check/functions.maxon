@@ -21,8 +21,17 @@ function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, code
 	c.fn = f
 	c.rootFn = f
 	c.storedNow = Option.none
-	c.boundedFn = ast.noFunc
-	if f != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).bounds.count() > 0 then c.boundedFn = f
+	c.boundedFn = ast.noFunc if f == ast.noFunc else boundedBy(p, ms: ms, f: f)
+	c.extensionScope = match consumes code.clone() 'scope'
+		body(_) gives Option.none
+		value(site) gives staticScope(c, p: p, ms: ms, site: site)
+	end 'scope'
+	// A constant is held to what its type can do where it is typed, which a static let of a conditional extension is given its
+	// 'where' for.
+	match consumes givenWhere(p, ms: ms, scope: c.extensionScope, withinFn: c.boundedFn) 'given'
+		some(within) then c.boundedFn = within
+		none then c.boundedFn = ast.noFunc
+	end 'given'
 	c.bodiesMade = 0 as Count
 	c.halted = false
 	c.inClosure = false
@@ -46,6 +55,21 @@ function enterContext(mutates c Checker, p ast.Project, ms ast.ModuleState, code
 	c.fnLocals = ast.LocalIDList.create(0)
 	c.deferred = DeferredFieldList.create(0)
 end 'enterContext'
+
+// boundedBy is the function whose bounds hold in the code of the function f: f itself, or none where it has none.
+function boundedBy(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast.FuncID
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).bounds.count() > 0 then return f
+	return ast.noFunc
+end 'boundedBy'
+
+// staticScope is the scope of the value of the declaration site where that is a static let of a conditional extension, whose
+// type sees the 'where'; any other value has none.
+function staticScope(c Checker, p ast.Project, ms ast.ModuleState, site String) returns Option with ExtensionScope
+	return match consumes ast.declarationNamed(p, module: c.modID, name: site) 'named'
+		some(ref) gives memberScope(p, ms: ms, ref: ref) if ast.declIsConst(p, ref: ref) else Option.none
+		none gives Option.none
+	end 'named'
+end 'staticScope'
 
 // bodiesSite is the name that the closures and behaviours made in the code being checked are numbered after: the function
 // they are in, or outside any function the declaration whose value it is (CheckedCode).
@@ -140,7 +164,12 @@ function addFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'abandoned'
 	let mark = errs.count()
 	let before = declared.count()
+	// The signature of a method sees its 'where', an extension's part of it included: the bounds are the entry's once its type
+	// parameters are declared, and the checks left here for the verify are given them then.
+	let wasBounded = c.boundedFn
+	if f.whereList.count() > 0 then c.boundedFn = fid
 	declareFunctionSignature(c, p: p, ms: ms, f: f, fid: fid, nt: nt, declared: declared, errs: errs)
+	c.boundedFn = wasBounded
 	if errs.count() != mark and declared.count() == before then ms.funcs.openEntry(fid).refused = true
 end 'addFunction'
 

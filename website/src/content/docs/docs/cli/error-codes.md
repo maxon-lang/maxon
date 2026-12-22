@@ -1666,7 +1666,7 @@ A member written as a position, `x.0`, is read of a value that is not a tuple wi
 
 ### E4006 — `invalidFieldAccess`
 
-A member is used that its type does not have: allCases on a union, or a method of a conditional extension on a value whose type arguments do not meet its 'where'.
+A member is used that its type does not have: allCases on a union, a method of a conditional extension on a value whose type arguments do not meet its 'where', or a typealias or a static let of one that needs the 'where', named at such type arguments.
 
 The compiler reports it as:
 

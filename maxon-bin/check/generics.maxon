@@ -715,22 +715,33 @@ function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 			continue 'each'
 		end 'skipped'
 		let mark = errs.count()
-		c.boundedFn = bounds.get(i).withinFn
+		match consumes givenWhere(p, ms: ms, scope: bounds.get(i).scope, withinFn: bounds.get(i).withinFn) 'given'
+			some(within) then c.boundedFn = within
+			none then continue 'each'
+		end 'given'
 		c.boundCallee = bounds.get(i).callee
-		if bounds.get(i).regionWord.isSome() 'region'
+		if bounds.get(i).used.isSome() 'member'
+			// The fix of a bound that a declaration of a conditional extension lacks is written in its 'where'.
+			let inFn = c.boundedFn if bounds.get(i).scope.isSome() else bounds.get(i).inFn
+			requireMemberUse(c, p: p, ms: ms, off: bounds.get(i).off, use: bounds.get(i).used.clone().unwrap(), inFn: inFn, errs: errs)
+		end 'member' else if bounds.get(i).regionWord.isSome() 'region'
 			requireRegionBound(c, p: p, ms: ms, bound: bounds.get(i), judged: judged, errs: errs)
 		end 'region' else if bounds.get(i).carried 'carried'
 			requireCarried(c, p: p, ms: ms, bound: bounds.get(i), errs: errs)
 		end 'carried' else if bounds.get(i).receiverTy != ast.noType 'conditional'
 			requireCondition(c, p: p, ms: ms, bound: bounds.get(i), errs: errs)
 		end 'conditional' else 'bound'
-			requireConforms(c, p: p, ms: ms, off: bounds.get(i).off, arg: bounds.get(i).argTy, iface: bounds.get(i).ifaceTy, param: bounds.get(i).paramTy, inFn: bounds.get(i).inFn, errs: errs)
+			let inFn = c.boundedFn if bounds.get(i).scope.isSome() else bounds.get(i).inFn
+			requireConforms(c, p: p, ms: ms, off: bounds.get(i).off, arg: bounds.get(i).argTy, iface: bounds.get(i).ifaceTy, param: bounds.get(i).paramTy, inFn: inFn, errs: errs)
 		end 'bound'
 		failedSame = failedSince(errs, mark: mark)
 	end 'each'
 	for i in 0 upto bounds.count() 'members'
 		if bounds.get(i).memberArgs.count() == 0 then continue 'members'
-		c.boundedFn = bounds.get(i).withinFn
+		match consumes givenWhere(p, ms: ms, scope: bounds.get(i).scope, withinFn: bounds.get(i).withinFn) 'given'
+			some(within) then c.boundedFn = within
+			none then continue 'members'
+		end 'given'
 		requireMemberRegionBounds(c, p: p, ms: ms, bound: bounds.get(i), judged: judged, errs: errs)
 	end 'members'
 	c.boundedFn = ast.noFunc
@@ -980,13 +991,6 @@ end 'regionBoundRefusal'
 // method is one of the instances that meet it, so where the type argument does not, the value has no such method, which
 // is how maxon words it.
 function requireCondition(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, mutates errs diag.ErrorList)
-	var refused = diag.ErrorList.create(0)
-	requireConforms(c, p: p, ms: ms, off: bound.off, arg: bound.argTy, iface: bound.ifaceTy, param: bound.paramTy, inFn: bound.inFn, errs: refused)
-	if refused.count() == 0 then return
-	if refused.get(0).code != diag.errBoundNotMet 'other'
-		errs.append(refused)
-		return
-	end 'other'
 	let written = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: bound.methodFn).name.clone()
 	// The library's elementwise method of an array, which a call of the array's built-in one runs (ast.runsBuiltin), as
 	// maxon names it.
@@ -994,9 +998,24 @@ function requireCondition(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		some(builtin) gives builtin
 		none gives written.clone()
 	end 'elementwise'
-	let msg = diag.conditionalExtensionWithheld(nameOfType(p, ms: ms, t: bound.receiverTy), methodName: method, clause: conditionText(p, ms: ms, bounds: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: bound.methodFn).bounds, count: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: bound.methodFn).conditionalBounds), bindingName: nameOfType(p, ms: ms, t: bound.argTy), interfaceName: nameOfType(p, ms: ms, t: bound.ifaceTy))
-	checkFail(c.modID, off: bound.off, code: diag.errInvalidFieldAccess, msg: msg, errs: errs)
+	let conditions = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: bound.methodFn).bounds.clone()
+	_ = refusesCondition(c, p: p, ms: ms, off: bound.off, written: method, conditions: conditions, count: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: bound.methodFn).conditionalBounds, receiver: bound.receiverTy, arg: bound.argTy, iface: bound.ifaceTy, param: bound.paramTy, inFn: bound.inFn, errs: errs)
 end 'requireCondition'
+
+// refusesCondition holds arg to iface, one of the first count of conditions, the 'where' of a conditional extension, at the
+// use off of its member written on a value of the type receiver, and is whether it reported anything.
+function refusesCondition(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, written String, conditions ast.ParamBoundList, count Count, receiver ast.TypeID, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates errs diag.ErrorList) returns bool
+	var refused = diag.ErrorList.create(0)
+	requireConforms(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, inFn: inFn, errs: refused)
+	if refused.count() == 0 then return false
+	if refused.get(0).code != diag.errBoundNotMet 'other'
+		errs.append(refused)
+		return true
+	end 'other'
+	let msg = diag.conditionalExtensionWithheld(nameOfType(p, ms: ms, t: receiver), methodName: written, clause: conditionText(p, ms: ms, bounds: conditions, count: count), bindingName: nameOfType(p, ms: ms, t: arg), interfaceName: nameOfType(p, ms: ms, t: iface))
+	checkFail(c.modID, off: off, code: diag.errInvalidFieldAccess, msg: msg, errs: errs)
+	return true
+end 'refusesCondition'
 
 // conditionText is the 'where' that the first count of bounds are, as a conditional extension writes it.
 function conditionText(p ast.Project, ms ast.ModuleState, bounds ast.ParamBoundList, count Count) returns String

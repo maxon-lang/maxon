@@ -333,6 +333,15 @@ function meetBound(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 	return true
 end 'meetBound'
 
+// builtWitnesses is the conformance of each of bounds (meetBounds), as code that the module declaring holds is given them,
+// or none after one was refused.
+function builtWitnesses(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, declaring diag.ModuleID, bounds ast.ParamBoundList, params ast.TypeIDList, written ast.TypeIDList, args ast.TypeIDList, enclosing ast.WitnessList, mutates errs diag.ErrorList) returns Option with ast.WitnessList
+	var build = ast.WitnessBuild.new()
+	var met = ast.MetBoundList.create(0)
+	if not meetBounds(p, ms: ms, module: module, site: site, view: view, bounds: bounds, params: params, written: written, args: args, enclosing: enclosing, build: build, met: met, errs: errs) then return Option.none
+	return Option.some(build.builtFor(declaring, carries: met))
+end 'builtWitnesses'
+
 // instantiateWith is the instance of the generic origin at args, written as written by the call at site in the code of module,
 // given a conformance for each of its bounds (meetBound). It is none after it refused a conformance the module sees twice.
 function instantiateWith(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, view diag.ModuleID, origin ast.FuncID, written ast.TypeIDList, args ast.TypeIDList, enclosing ast.WitnessList, mutates errs diag.ErrorList) returns Option with ast.FuncID
@@ -341,10 +350,11 @@ function instantiateWith(p ast.Project, mutates ms ast.ModuleState, module diag.
 	let bounds = ast.boundSlots(p, ms: ms, fn: origin)
 	var witnesses = ast.WitnessList.create(0)
 	if bounds.count() > 0 'bounded'
-		var build = ast.WitnessBuild.new()
-		var met = ast.MetBoundList.create(0)
-		if not meetBounds(p, ms: ms, module: module, site: site, view: view, bounds: bounds, params: generics, written: written, args: keyed, enclosing: enclosing, build: build, met: met, errs: errs) then return Option.none
-		witnesses = build.builtFor(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module, carries: met)
+		let declaring = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
+		match consumes builtWitnesses(p, ms: ms, module: module, site: site, view: view, declaring: declaring, bounds: bounds, params: generics, written: written, args: keyed, enclosing: enclosing, errs: errs) 'built'
+			some(built) then witnesses = built
+			none then return Option.none
+		end 'built'
 		if not requireOneConformance(p, ms: ms, module: module, site: site, origin: origin, args: keyed, witnesses: witnesses, errs: errs) then return Option.none
 	end 'bounded'
 	return Option.some(ast.instantiateFunc(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, origin: origin, args: keyed, witnesses: witnesses))
@@ -543,6 +553,42 @@ function requireSpawnCrossing(p ast.Project, mutates ms ast.ModuleState, module 
 	return errs.count() == mark
 end 'requireSpawnCrossing'
 
+// storedWitnesses are the conformances that the stored code, run at site with its parameters bound to args, is given: those
+// for the bounds of the declaration that holds it (storedBounds), decided where it is run from what code.args write there, as
+// a call's are. The code around the site, which was given enclosing, has none of them for a parameter that is not its own.
+// Code of a declaration that bounds nothing is given what the site has. The finder of instances and lowering both ask here,
+// so that they name the same instances. It is none after it refused one.
+function storedWitnesses(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, code ast.StoredCode, args ast.TypeIDList, enclosing ast.WitnessList, mutates errs diag.ErrorList) returns Option with ast.WitnessList
+	let bounds = storedBounds(p, ms: ms, code: code)
+	if bounds.count() == 0 then return Option.some(enclosing.clone())
+	return builtWitnesses(p, ms: ms, module: module, site: site, view: module, declaring: code.module, bounds: bounds, params: code.params, written: code.args, args: args, enclosing: enclosing, errs: errs)
+end 'storedWitnesses'
+
+// storedBounds are the bounds on the parameters that the stored code may name: a parameter's default has its function's, and
+// a field's default or a static let's value its type's, with the 'where' of the conditional extension that declares the
+// static let where the static let does not check without it. One that does is read at instances that meet no condition of it.
+function storedBounds(p ast.Project, ms ast.ModuleState, code ast.StoredCode) returns ast.ParamBoundList
+	if code.params.count() == 0 then return ast.ParamBoundList.create(0)
+	if code.declaredBy != ast.noFunc then return ast.boundSlots(p, ms: ms, fn: code.declaredBy)
+	var conditions = ast.ParamBoundList.create(0)
+	match consumes ast.conditionalStaticAt(p, ms: ms, module: code.module, node: code.node) 'conditional'
+		some(member) then conditions = neededConditions(p, ms: ms, ref: ast.DeclRef.make(code.module, ordinal: member.ordinal), site: member.site)
+		none then break
+	end 'conditional'
+	let owner = ast.typeEntry(ms.types, reads: p.types, t: code.params.get(0)).paramOwner
+	return ast.carriedBounds(p, tt: ms.types, reads: p.types, owner: owner, conditions: conditions)
+end 'storedBounds'
+
+// neededConditions are the 'where' of the extension at site where the static let ref of it needs it, and none otherwise.
+function neededConditions(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, site ast.NodeID) returns ast.ParamBoundList
+	if not ast.memberNeedsWhere(p, ms: ms, ref: ref) then return ast.ParamBoundList.create(0)
+	let guard = match consumes ast.extensionGuard(p, ms: ms, module: ref.module, site: site) 'guarded'
+		some(fn) gives fn
+		none panic("ir: a static let of a conditional extension whose 'where' was refused is read")
+	end 'guarded'
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: guard).bounds.clone()
+end 'neededConditions'
+
 // visitStored follows the stored code that site runs (ast.storedCodeAt) to the uses of each, in the module that holds it, with
 // its type parameters bound to what the site binds them to as the reader's bindings give them: lowering lowers it there so.
 // Lowering builds it inside the code that runs it, so code met inside itself at the same type arguments is refused
@@ -553,7 +599,10 @@ function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 	var finite = true
 	for k in from upto found.stored.read.count() 'each'
 		var code = (try found.stored.read.get(k) otherwise panic("stored code past what the search read")).clone()
-		code.args = ast.substituteTypes(ms.types, reads: p.types, ts: code.args, params: bindParams, args: bindArgs)
+		let args = ast.substituteTypes(ms.types, reads: p.types, ts: code.args, params: bindParams, args: bindArgs)
+		let witnesses = storedWitnesses(p, ms: ms, module: module, site: site, code: code, args: args, enclosing: bindWitnesses, errs: errs)
+		if not witnesses.isSome() then continue 'each'
+		code.args = args
 		let again = found.stored.placeOf(code)
 		if again.isSome() 'endless'
 			refuseEndless(p, ms: ms, inside: found.stored.inside, from: again.unwrap(), errs: errs)
@@ -567,7 +616,7 @@ function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 		ast.enterExpr(p, module: code.module, node: code.node)
 		let recorded = try p.typingAt(ast.modIndex(code.module)).fieldUses.get(code.node as Count) otherwise continue 'each'
 		found.stored.inside.push(code.clone())
-		let followed = visitSites(p, ms: ms, module: code.module, recorded: recorded, bindParams: code.params, bindArgs: code.args, bindWitnesses: bindWitnesses, found: found, errs: errs)
+		let followed = visitSites(p, ms: ms, module: code.module, recorded: recorded, bindParams: code.params, bindArgs: code.args, bindWitnesses: witnesses.unwrap(), found: found, errs: errs)
 		_ = try found.stored.inside.pop() otherwise panic("ir: the search left stored code it had not entered")
 		if not followed 'deep'
 			finite = false

@@ -7301,3 +7301,47 @@ end 'main'
 ```maxoncstderr
 error E3017: specs/where-clauses/error.an-instance-is-held-to-a-bound-that-names-a-typealias.maxon:10:11: 'Int' is built in and implements no interface, so it cannot be Iterator for 'T'; declare 'extension int implements stdlib.core.Iterator with (Array with Int)', or wrap it in a type of your own that declares 'implements stdlib.core.Iterator with (Array with Int)'
 ```
+
+### Stored code takes the conformances of the declaration that holds it
+
+<!-- test: where-clauses.stored-code-is-built-with-the-conformances-of-the-declaration-that-holds-it -->
+A parameter's default, and a field's default built through a static let of the type, construct `Set with T` where they
+are read, from `main`, which was given no conformance for `T`.
+```maxon
+typealias Count = int(0 to 1000)
+
+type Wrapper uses T where T implements Hashable and Equatable and Copyable
+	typealias Keys = Set with T
+
+	var held = Keys.create()
+
+	static let origin = Self{}
+
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function count() returns Count
+		return try self.held.count() as Count otherwise 0
+	end 'count'
+
+	function seeded(consumes item T, into Keys = Keys.create()) returns Count
+		var keys = into.clone()
+		keys.insert(item)
+		return try keys.count() as Count otherwise 0
+	end 'seeded'
+end 'Wrapper'
+
+typealias Names = Wrapper with String
+
+function main() returns ExitCode
+	print("{Names.make().seeded("a")} {Names.origin.count()}\n")
+	return 0
+end 'main'
+```
+```stdout
+1 0
+```
+```exitcode
+0
+```

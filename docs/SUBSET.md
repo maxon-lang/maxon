@@ -1372,6 +1372,15 @@ end 'wrap'
   extension of a generic type is a type each instance has, as in the body of one. `Type.Level` names a scalar typealias of a
   generic type, with no brand, and any other typealias of one is `E2015` (write it inside the type or an extension of it, or name it
   through a typealias of an instance).
+  What a conditional extension's declarations write outside its methods, the types of its typealiases and static lets, the
+  `implements` clause's arguments and the `where`'s own, sees its `where` as its methods do, so
+  `typealias Table = Map with (T, Count)` stands under `where T implements Hashable and Equatable`, the bounds `Map` asks.
+  A function body written in a static let's value, a closure's, does not see it.
+  A typealias or a static let that checks only because of the `where` is named only where the `where` holds, as its methods
+  are called: through an instance whose type arguments meet it, or by code whose own bounds do (the type's body, another
+  extension and generic code among them). Elsewhere it is `E4006`, at the name, in the words a call of a method of the
+  extension has there. One that checks without the `where` (a scalar typealias, `Array with T`, `Array with String`) is
+  named through every instance.
 - **Calls infer.** An expression writes no type arguments. A call takes them from
   its arguments' types (`swap(a, b: c)`, `Option.some(x)`, `Box.make(x)`), and the ones the arguments leave open from
   the type the call's result must have where it is used: a return value, an argument of a function that is not

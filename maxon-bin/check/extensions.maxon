@@ -208,10 +208,11 @@ function declareExtension(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		return
 	end 'ofInterface'
 	let key = ast.extensionKey(p, ms: ms, t: nt).unwrap()
+	c.extensionScope = clauseScope(xd)
 	let named = conformedInterfaces(c, p: p, ms: ms, interfaces: xd.conforms, capabilities: false, selfTy: nt, errs: errs)
 	let interfaces = withoutLibraryInterfaces(c, p: p, ms: ms, xd: xd, nt: nt, interfaces: named, errs: errs)
 	var conditions = ast.ParamBoundList.create(0)
-	let conditioned = whereBounds(c, p: p, ms: ms, constraints: xd.whereList, site: WhereSite.extension, bounds: conditions, errs: errs)
+	let conditioned = extensionConditions(c, p: p, ms: ms, xd: xd, conditions: conditions, errs: errs)
 	if conditioned 'conforms'
 		for iface in interfaces 'each'
 			ms.tables.pushExtConform(ast.ExtConform.make(key, iface: iface, site: xd.id, conditions: conditions.clone()))
@@ -255,7 +256,7 @@ function declareInterfaceExtension(mutates c Checker, p ast.Project, mutates ms 
 	ms.types.openEntry(selfParam).bounds.push(ast.ParamBound.make(selfParam, ifaceTy: bound))
 	ms.types.openEntry(selfParam).mayBorrow = true
 	var conditions = ast.ParamBoundList.create(0)
-	let conditioned = whereBounds(c, p: p, ms: ms, constraints: xd.whereList, site: WhereSite.extension, bounds: conditions, errs: errs)
+	let conditioned = extensionConditions(c, p: p, ms: ms, xd: xd, conditions: conditions, errs: errs)
 	addExtensionMethods(c, p: p, ms: ms, xd: xd, nt: selfParam, familySelf: ast.noType, key: iface, conditioned: conditioned, declared: declared, errs: errs)
 end 'declareInterfaceExtension'
 
@@ -443,7 +444,7 @@ function declareAliasesOfExtension(mutates c Checker, p ast.Project, mutates ms 
 	let owner = ast.extensionOwnerName(ms.tree(), xd: xd)
 	for i in 0 upto xd.statics.count() 'statics'
 		let ord = try p.moduleAt(c.modIdx).names.get(ast.nestedAliasName(owner, name: xd.statics.get(i).name)) otherwise panic("the static let '{xd.statics.get(i).name}' of an extension of '{owner}' is not among the declarations of its module")
-		ms.tables.pushExtAlias(ast.ExtAlias.make(key, name: xd.statics.get(i).name.clone(), ordinal: ord, extended: nt, isStatic: true))
+		ms.tables.pushExtAlias(ast.ExtAlias.make(key, name: xd.statics.get(i).name.clone(), ordinal: ord, extended: nt, isStatic: true, site: xd.id, conditional: xd.whereList.count() > 0))
 	end 'statics'
 	if nt != ast.noType and (ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.enumTy or ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.unionTy) 'cases'
 		refuseExtensionAliases(c, p: p, ms: ms, xd: xd, code: diag.errExpectedToken, msg: diag.expectedToken("'function'", got: "typealias"), errs: errs)
@@ -452,7 +453,7 @@ function declareAliasesOfExtension(mutates c Checker, p ast.Project, mutates ms 
 	end 'cases'
 	for i in 0 upto xd.aliases.count() 'aliases'
 		let ord = try p.moduleAt(c.modIdx).names.get(ast.nestedAliasName(owner, name: xd.aliases.get(i).name)) otherwise panic("the typealias '{xd.aliases.get(i).name}' of an extension of '{owner}' is not among the declarations of its module")
-		fileExtensionAlias(c, p: p, ms: ms, a: xd.aliases.get(i).clone(), ord: ord, key: key, nt: nt, errs: errs)
+		fileExtensionAlias(c, p: p, ms: ms, xd: xd, a: xd.aliases.get(i).clone(), ord: ord, key: key, nt: nt, errs: errs)
 	end 'aliases'
 end 'declareAliasesOfExtension'
 
@@ -473,13 +474,13 @@ end 'refuseExtensionAliases'
 
 // fileExtensionAlias records that an extension adds the typealias at ord to the type nt, which is none for an extension that
 // was refused. A refused alias is filed with no type, so that the aliases stage leaves it without one.
-function fileExtensionAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, ord ast.DeclOrdinal, key ast.TypeID, nt ast.TypeID, mutates errs diag.ErrorList)
+function fileExtensionAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, a ast.AliasDecl, ord ast.DeclOrdinal, key ast.TypeID, nt ast.TypeID, mutates errs diag.ErrorList)
 	if nt == ast.noType or refuseExtensionAlias(c, p: p, ms: ms, a: a, key: key, nt: nt, errs: errs) 'refused'
-		ms.tables.pushExtAlias(ast.ExtAlias.make(ast.noType, name: a.name.clone(), ordinal: ord, extended: ast.noType, isStatic: false))
+		ms.tables.pushExtAlias(ast.ExtAlias.make(ast.noType, name: a.name.clone(), ordinal: ord, extended: ast.noType, isStatic: false, site: xd.id, conditional: false))
 		if not ast.declType(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord)).isSome() then ast.refuseDecl(ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
 		return
 	end 'refused'
-	ms.tables.pushExtAlias(ast.ExtAlias.make(key, name: a.name.clone(), ordinal: ord, extended: nt, isStatic: false))
+	ms.tables.pushExtAlias(ast.ExtAlias.make(key, name: a.name.clone(), ordinal: ord, extended: nt, isStatic: false, site: xd.id, conditional: xd.whereList.count() > 0))
 end 'fileExtensionAlias'
 
 // refuseExtensionAlias reports why an extension of the type nt may not declare the typealias a, and tells whether it did: the
@@ -777,13 +778,26 @@ end 'boundMemberAliasType'
 // instance: at the conformer's binding where an extension of an interface declares it for owner (conformerAliasOf), then at
 // instance's type arguments, which are the type's own parameters where nothing names an instance.
 function memberTypeAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, instance ast.TypeID, member String, off diag.U32, ref ast.DeclRef, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	var declared = target
 	match consumes conformerAliasOf(p, ms: ms, owner: owner, member: member, ref: ref) 'conformer'
-		some(found) then declared = atConformerBinding(c, p: p, ms: ms, owner: owner, found: found, off: off, tName: "{ast.declName(p, ref: owner)}.{member}", target: target, errs: errs)
+		some(found) then return conformerMemberTypeAt(c, p: p, ms: ms, owner: owner, found: found, instance: instance, member: member, off: off, ref: ref, target: target, errs: errs)
 		none then break
 	end 'conformer'
-	return ast.atInstance(ms.types, reads: p.types, instance: instance, t: declared)
+	noteMemberUse(c, p: p, ms: ms, member: ref, instance: instance, receiver: ast.noType, off: off)
+	return ast.atInstance(ms.types, reads: p.types, instance: instance, t: target)
 end 'memberTypeAt'
+
+// conformerMemberTypeAt is memberTypeAt where an extension of an interface declares the typealias for each conformer, whose
+// 'where' is judged at what the conformance binds the interface's associated types to.
+function conformerMemberTypeAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, found ConformerAlias, instance ast.TypeID, member String, off diag.U32, ref ast.DeclRef, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let declared = atConformerBinding(c, p: p, ms: ms, owner: owner, found: found, off: off, tName: "{ast.declName(p, ref: owner)}.{member}", target: target, errs: errs)
+	if declared != ast.noType 'bound'
+		// The conformance binds them at the conformer's own parameters, which the instance binds.
+		let own = conformanceHeadFor(c, p: p, ms: ms, owner: owner, found: found)
+		let head = ast.atInstance(ms.types, reads: p.types, instance: instance, t: own)
+		noteMemberUse(c, p: p, ms: ms, member: ref, instance: head, receiver: instance, off: off)
+	end 'bound'
+	return ast.atInstance(ms.types, reads: p.types, instance: instance, t: declared)
+end 'conformerMemberTypeAt'
 
 // ConformerAlias is a typealias that an extension of the interface iface declares for each conformer, found through the site
 // that gives a conformer its conformance to iface.
@@ -997,7 +1011,10 @@ end 'conformerAliasOf'
 // writtenMemberType is the type that the type reference tr gives where it names the typealias ref, declared as target: where
 // tr is written Owner.member, the member's at Owner (memberTypeAt), and target itself otherwise.
 function writtenMemberType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, off diag.U32, ref ast.DeclRef, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if not ms.tables.memberDecl(tr as Count).isSome() then return target
+	if not ms.tables.memberDecl(tr as Count).isSome() 'bare'
+		noteMemberUse(c, p: p, ms: ms, member: ref, instance: ast.noType, receiver: ast.noType, off: off)
+		return target
+	end 'bare'
 	let written = memberOwnerRef(p, ms: ms, tr: tr).unwrap()
 	let member = ast.typeRefName(ms.tree(), id: tr).clone()
 	let instance = declTypeOrNone(p, ms: ms, ref: written)
@@ -1049,16 +1066,33 @@ function typeConformanceHead(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let declaring = c.declaringAlias
 	markPending(c)
 	c.declaringAlias = false
+	let scope = c.extensionScope.clone()
+	c.extensionScope = writerScope(p, writer: writer)
 	var dropped = diag.ErrorList.create(0)
 	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: typeOfDecl(p, ms: ms, ref: owner).unwrap())
 	var head = resolveBoundTypeRef(c, p: p, ms: ms, tr: clause, selfTy: selfTy, errs: dropped)
 	dropPendingSince(c)
 	c.bodyMarks = marks
 	c.declaringAlias = declaring
+	c.extensionScope = scope.clone()
 	if dropped.count() > 0 or ast.originOf(ms.types, reads: p.types, t: head) != iface then head = ast.noType
 	if head != ast.noType then ms.tables.pushConformanceHead(ast.ConformanceHead.make(writer.ordinal, iface: iface, head: head))
 	return head
 end 'typeConformanceHead'
+
+// writerScope is the scope that the clauses of the declaration writer are checked in: an extension's with a 'where', or none.
+function writerScope(p ast.Project, writer ast.DeclRef) returns Option with ExtensionScope
+	return match p.moduleAt(ast.modIndex(writer.module)).declAt(writer.ordinal as Count).clone() 'k'
+		extensionDecl(xd) gives clauseScope(xd)
+		funcDecl(_) gives Option.none
+		constDecl(_) gives Option.none
+		typeDecl(_) gives Option.none
+		enumDecl(_) gives Option.none
+		unionDecl(_) gives Option.none
+		aliasDecl(_) gives Option.none
+		interfaceDecl(_) gives Option.none
+	end 'k'
+end 'writerScope'
 
 // publishConformanceHeads types, at the end of the aliases stage, the heads of the conformances that the module's
 // declarations and extensions give to interfaces that have associated types, where it has not typed them yet, for the aliases

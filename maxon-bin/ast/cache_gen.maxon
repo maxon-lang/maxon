@@ -302,6 +302,27 @@ function loadArrayOfExtConform(mutates r table.CacheReader) returns Array with E
 	return a
 end 'loadArrayOfExtConform'
 
+function storeArrayOfExtGuard(mutates w table.CacheWriter, v Array with ExtGuard)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeExtGuard(w, v: item)
+	end 'items'
+end 'storeArrayOfExtGuard'
+
+function loadArrayOfExtGuard(mutates r table.CacheReader) returns Array with ExtGuard
+	let n = r.items()
+	var a as Array with ExtGuard
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(12, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 12 otherwise panic("cache: a place past memory")
+		a.push(ExtGuard.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfExtGuard'
+
 function storeArrayOfExtMethod(mutates w table.CacheWriter, v Array with ExtMethod)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -1136,6 +1157,8 @@ function storeExtAlias(mutates w table.CacheWriter, v ExtAlias)
 	w.word32(v.ordinal as Word64)
 	w.word64(v.extended as Word64)
 	w.flag(v.isStatic)
+	w.word32(v.site as Word64)
+	w.flag(v.conditional)
 end 'storeExtAlias'
 
 extension ExtAlias
@@ -1145,7 +1168,9 @@ extension ExtAlias
 		let theOrdinal = try (r.word32() as DeclOrdinal) otherwise panic("cache: a stored DeclOrdinal is out of its range")
 		let theExtended = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theIsStatic = r.flag()
-		return ExtAlias{owner: theOwner, name: theName, ordinal: theOrdinal, extended: theExtended, isStatic: theIsStatic}
+		let theSite = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
+		let theConditional = r.flag()
+		return ExtAlias{owner: theOwner, name: theName, ordinal: theOrdinal, extended: theExtended, isStatic: theIsStatic, site: theSite, conditional: theConditional}
 	end 'cacheLoad'
 end 'ExtAlias'
 
@@ -1165,6 +1190,19 @@ extension ExtConform
 		return ExtConform{owner: theOwner, iface: theIface, site: theSite, conditions: theConditions}
 	end 'cacheLoad'
 end 'ExtConform'
+
+function storeExtGuard(mutates w table.CacheWriter, v ExtGuard)
+	w.word32(v.site as Word64)
+	w.word64(v.fn as Word64)
+end 'storeExtGuard'
+
+extension ExtGuard
+	static function cacheLoadAt(r table.CacheReader, at Count) returns ExtGuard
+		let theSite = try (r.word32At(at, offset: 0) as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
+		let theFn = try (r.word64At(at, offset: 4) as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		return ExtGuard{site: theSite, fn: theFn}
+	end 'cacheLoadAt'
+end 'ExtGuard'
 
 function storeExtMethod(mutates w table.CacheWriter, v ExtMethod)
 	w.word64(v.owner as Word64)
@@ -3436,6 +3474,8 @@ function storeTablesPart(mutates w table.CacheWriter, v TablesPart)
 	storeArrayOfExtMethod(w, v: v.extMethods)
 	storeArrayOfExtAlias(w, v: v.extAliases)
 	storeArrayOfExtConform(w, v: v.extConforms)
+	storeArrayOfExtGuard(w, v: v.extGuards)
+	storeArrayOfDeclOrdinal(w, v: v.membersNeedingWhere)
 	storeArrayOfAssociatedRegionBound(w, v: v.associatedBounds)
 	storeArrayOfConformanceHead(w, v: v.heads)
 	storeStringMapOfBool(w, v: v.genericSends)
@@ -3461,6 +3501,8 @@ extension TablesPart
 		let theExtMethods = loadArrayOfExtMethod(r)
 		let theExtAliases = loadArrayOfExtAlias(r)
 		let theExtConforms = loadArrayOfExtConform(r)
+		let theExtGuards = loadArrayOfExtGuard(r)
+		let theMembersNeedingWhere = loadArrayOfDeclOrdinal(r)
 		let theAssociatedBounds = loadArrayOfAssociatedRegionBound(r)
 		let theHeads = loadArrayOfConformanceHead(r)
 		let theGenericSends = loadStringMapOfBool(r)
@@ -3470,7 +3512,7 @@ extension TablesPart
 		let theRefusedDecls = loadArrayOfDeclOrdinal(r)
 		let theRefusedRaws = loadArrayOfTypeID(r)
 		let theRefusedMembers = loadArrayOfNodeID(r)
-		return TablesPart{declTypes: theDeclTypes, paramTypes: theParamTypes, declFuncs: theDeclFuncs, nodeFuncs: theNodeFuncs, declConsts: theDeclConsts, rawTypes: theRawTypes, rawFolds: theRawFolds, localsAt: theLocalsAt, funcLocals: theFuncLocals, extMethods: theExtMethods, extAliases: theExtAliases, extConforms: theExtConforms, associatedBounds: theAssociatedBounds, heads: theHeads, genericSends: theGenericSends, memberDecls: theMemberDecls, elemBrands: theElemBrands, tupleBrands: theTupleBrands, refusedDecls: theRefusedDecls, refusedRaws: theRefusedRaws, refusedMembers: theRefusedMembers}
+		return TablesPart{declTypes: theDeclTypes, paramTypes: theParamTypes, declFuncs: theDeclFuncs, nodeFuncs: theNodeFuncs, declConsts: theDeclConsts, rawTypes: theRawTypes, rawFolds: theRawFolds, localsAt: theLocalsAt, funcLocals: theFuncLocals, extMethods: theExtMethods, extAliases: theExtAliases, extConforms: theExtConforms, extGuards: theExtGuards, membersNeedingWhere: theMembersNeedingWhere, associatedBounds: theAssociatedBounds, heads: theHeads, genericSends: theGenericSends, memberDecls: theMemberDecls, elemBrands: theElemBrands, tupleBrands: theTupleBrands, refusedDecls: theRefusedDecls, refusedRaws: theRefusedRaws, refusedMembers: theRefusedMembers}
 	end 'cacheLoad'
 end 'TablesPart'
 
