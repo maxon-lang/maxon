@@ -1175,6 +1175,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 | ebf3c737 | A change through what a call lends ends what the range analysis knows of its receiver | 323748 | 5863 | 6172 | 6215 | 14285476 | 1310.8 | 1369.6 | eric-pc x64-windows | C2 +6.3% since bc9d26bd, Cached +16.4% since 42bc844c, Lint +9.4% since 13396480 | 3952 | 88919 | 3.2 | 2.3 | 0.7 | 14248 | — |
 | 2026-12-22 | fbdac04f | A rename in a program with a refused typealias writes the name the check read | 323748 | 5562 | 6463 | 6531 | 14285476 | 1302.7 | 1357.4 | eric-pc x64-windows | busy machine | 3881 | 88919 | 4.2 | 1.0 | 1.6 | 14493 | — |
 | 2026-12-22 | a673c73c | Both spellings of a conformance lend alike, whatever the order, and the variable of a `for mutates` is an element of its array | 323892 | 5768 | 6217 | 6309 | 14290084 | 1302.3 | 1358.3 | eric-pc x64-windows | C2 +7.9% since bc9d26bd, Cached +18.9% since 42bc844c, Lint +9.0% since 13396480 | 4036 | 88919 | 4.4 | 0.8 | 1.4 | 14206 | — |
+| 2026-12-22 | 68710da8 | A handle says whether a stop was requested, without waiting, and a service names no message as a handle's built-in method | 324652 | 5496 | 6199 | 6277 | 14300772 | 1306.5 | 1368.6 | eric-pc x64-windows | C2 +7.1% since bc9d26bd, Cached +15.5% since 42bc844c | 3928 | 88928 | 3.3 | 2.7 | 0.9 | 14358 | — |
 
 ## Accepted rises
 
@@ -1519,6 +1520,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 | ebf3c737 | eric-pc x64-windows | 6 | 77181392 | 10735.9 | 12453 | 1143.2 | 2.023 | 2.12 | 1.84 | — | 57782698 | 2.028 |
 | 2026-12-22 | fbdac04f | eric-pc x64-windows | 6 | 77181392 | 10735.9 | 13531 | 1143.1 | 2.023 | 1.44 | 1.71 | — | 57782698 | 2.028 |
 | 2026-12-22 | a673c73c | eric-pc x64-windows | 6 | 77449717 | 10741.1 | 13406 | 1142.4 | 2.023 | 2.39 | 1.90 | — | 58040877 | 2.028 |
+| 2026-12-22 | 68710da8 | eric-pc x64-windows | 6 | 77452423 | 10742.0 | 12593 | 1141.0 | 2.023 | 2.09 | 1.87 | — | 58040894 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
