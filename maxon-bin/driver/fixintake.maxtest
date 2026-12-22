@@ -1,0 +1,29 @@
+// A run of fix over spec files goes on past a spec file that it cannot write, and the edits of that file's tests are its own.
+
+let UnwrittenSpecText = "let a\n"
+
+// resultRenaming is the result of a test of a spec file whose fix writes var over the let that its text begins with.
+function resultRenaming() returns FixResult
+	var result = FixResult.new()
+	result.edits.push(syntax.Edit.make(0, until: 3, replacement: "var"))
+	return result
+end 'resultRenaming'
+
+test 'the edits of a spec file that cannot be written do not reach the file after it'
+	var made = TestDirectory.make("fix-intake", of: "unwritable")
+	let unwritable = FilePath.joinedSpelling(made.path, name: "locked.md")
+	makeTestDirectory(unwritable)
+	let written = FilePath.joinedSpelling(made.path, name: "open.md")
+	var intake = FixIntake.make(false, unit: "tests")
+	var refused = false
+	try intake.take(resultRenaming(), closes: Option.some(FixFile.make(unwritable, display: "locked.md", text: UnwrittenSpecText))) otherwise (refusal) 'refused'
+		refused = refusal.message() != ""
+	end 'refused'
+	if not refused then panic("a directory was written over as a spec file")
+	try intake.take(resultRenaming(), closes: Option.some(FixFile.make(written.clone(), display: "open.md", text: UnwrittenSpecText))) otherwise (refusal) 'unwritten'
+		panic("the spec file after it is refused: {refusal.message()}")
+	end 'unwritten'
+	let text = try File.readText(try FilePath.from(written) otherwise panic("{written} is not a path")) otherwise panic("{written} cannot be read")
+	if text != "var a\n" then panic("the spec file after the unwritable one is written as:\n{text}")
+	made.ended()
+end 'the edits of a spec file that cannot be written do not reach the file after it'

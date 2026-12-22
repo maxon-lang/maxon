@@ -185,13 +185,16 @@ type Options
 	// commandLine is the command line that the driver was run on (run), which a command that starts the compiler again to run
 	// itself gives the child; it has no word in options that no command line made.
 	var commandLine as StringArray
+	// worker is the file of commandline.runWorkerFlag, which makes the command the worker of another run of it
+	// (workers.maxon). Only the command itself reads it: the options of its compiles (blank) have none.
+	var worker as Option with String
 	// log is the level of each category of the compiler's log (--log=), whose lines say what a run did and change nothing it makes.
 	var log as CompilerLog
 
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run), in
 	// the process whose registry is scratches.
 	static function new(consumes home ast.Home, scratches scratch.Registry.handle) returns Options
-		return Options{scratches: scratches.clone(), store: Option.none, home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, keepsLowered: false, plant: Option.none, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, holdsTests: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, leavesOutTests: false, checksFrom: ast.StringList.create(0), generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, everyTarget: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, commandLine: StringArray.create(0), log: CompilerLog.new()}
+		return Options{scratches: scratches.clone(), store: Option.none, home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, keepsLowered: false, plant: Option.none, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, holdsTests: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, leavesOutTests: false, checksFrom: ast.StringList.create(0), generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, everyTarget: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, commandLine: StringArray.create(0), worker: Option.none, log: CompilerLog.new()}
 	end 'new'
 
 	// blank is the options of a compile by the same compiler in the same process: self's home, registry, order, command line,
@@ -419,7 +422,9 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 				options.generatesCode = true
 			end 'codegen' else if arg == commandline.exitOnStdinEofFlag 'ordered'
 				options.ordered = true
-			end 'ordered' else if arg == commandline.timingsFlag 'timings'
+			end 'ordered' else if hasPrefix(arg, prefix: commandline.runWorkerFlag) 'runWorker'
+				options.worker = Option.some(afterPrefix(arg, prefix: commandline.runWorkerFlag).clone())
+			end 'runWorker' else if arg == commandline.timingsFlag 'timings'
 				options.timings = true
 			end 'timings' else if hasPrefix(arg, prefix: commandline.traceFlag) 'trace'
 				options.trace = afterPrefix(arg, prefix: commandline.traceFlag).clone()
@@ -500,7 +505,8 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 			return refusedOutput(refusal)
 		end 'refused'
 	end 'metrics'
-	if options.usesCache then warnOfUnmadeCache()
+	// A worker says nothing that its run has said.
+	if options.usesCache and not options.worker.isSome() then warnOfUnmadeCache()
 	if not options.ordered then return dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options)
 	if readsInputAsData(command) then toolchild.exitOnOrder(options.scratches, endedCode: dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options))
 	let watch = toolchild.watchOrder(options.scratches)
@@ -534,10 +540,18 @@ end 'refusedForWasm'
 
 // dispatched is the code that dispatch ends command with, or refusedOutput's where an output could not be written.
 function dispatched(command String, rest StringArray, words StringArray, positionals StringArray, output String, options Options) returns ExitCode
-	return try dispatch(command, rest: rest, words: words, positionals: positionals, output: output, options: options) otherwise (refusal) 'refused'
-		return refusedOutput(refusal)
+	let code = try dispatch(command, rest: rest, words: words, positionals: positionals, output: output, options: options) otherwise (refusal) 'refused'
+		return judged(refusedOutput(refusal), options: options)
 	end 'refused'
+	return judged(code, options: options)
 end 'dispatched'
+
+// judged is code, the code a command ends with, which the worker of another run says on the last line of its report: without
+// one, that run takes the worker's end for a death of the compiler.
+function judged(code ExitCode, options Options) returns ExitCode
+	if options.worker.isSome() then sendReport(WorkerMessage.verdict(code))
+	return code
+end 'judged'
 
 // refusedOutput prints refusal, the error of an output the command could not write, and is the code it ends with.
 function refusedOutput(refusal ast.OutputRefusal) returns ExitCode
@@ -557,7 +571,7 @@ function dispatch(command String, rest StringArray, words StringArray, positiona
 	if command == commandline.fixCommandName then return try fixCommand(rest, options: options)
 	if command == commandline.dupescanCommandName then return dupescanCommand(rest)
 	if command == commandline.waitscanCommandName then return waitscanCommand(rest)
-	if command == commandline.qualifyCommandName then return qualifyCommand(rest, options: options)
+	if command == commandline.qualifyCommandName then return try qualifyCommand(rest, options: options)
 	if command == commandline.renameCommandName then return try renameCommand(rest, options: options)
 	if command == commandline.ircountCommandName then return irCountCommand(rest)
 	if command == commandline.cacheCommandName then return cacheCommand(rest)

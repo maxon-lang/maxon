@@ -21,11 +21,13 @@ typealias SaidCases = Array with bool
 
 // SupervisedRun is a run whose cases workers run, as its supervisor (Supervisor) takes it. A case has the number of its place in
 // the list that the first worker gives, from 0.
-interface SupervisedRun
+interface SupervisedRun extends Droppable
 	// command is the word of the run's command, which leads what the supervisor says of it.
 	function command() returns String
 	// settings are what every worker of the run is told besides its cases (WorkerSelection.setting).
 	function settings() returns WorkerSettings
+	// countedCases is count of what the run's cases are, as the supervisor says it.
+	function countedCases(count Count) returns String
 	// took takes in a report of the run's own kind, of word and fields, and is whether it was one.
 	function took(mutates self, word String, mutates fields FieldReader) returns bool
 	// listed says that the first worker has reported every case of the run, cases of them.
@@ -76,10 +78,8 @@ type WorkerCommand
 	var words as StringArray
 	var environment as Environment
 
-	static function make(compiler FilePath, seed String, commandLine StringArray) returns WorkerCommand
-		var pinned = EnvMap.create()
-		pinned.upsert(ir.hashSeedVariable.clone(), value: seed.clone())
-		return WorkerCommand{compiler: compiler.clone(), words: givenWords(commandLine), environment: Environment.inheritUpdating(pinned)}
+	static function make(compiler FilePath, environment Environment, commandLine StringArray) returns WorkerCommand
+		return WorkerCommand{compiler: compiler.clone(), words: givenWords(commandLine), environment: environment.clone()}
 	end 'make'
 
 	function start(selection String) returns WorkerStarted
@@ -204,7 +204,7 @@ type Supervisor uses R where R implements SupervisedRun
 			if self.unreportedOf(left).count() == left.count() then return RunNext.stops
 			return RunNext.goesOn
 		end 'noneOpen'
-		printError("{run.command()}: the compiler died with {counted(death.open.count(), one: "case", many: "cases")} open; running each alone\n")
+		printError("{run.command()}: the compiler died with {run.countedCases(death.open.count())} open; running each alone\n")
 		var repeated = false
 		for serial in death.open 'alone'
 			var one = project.CountList.create(0)
@@ -344,6 +344,23 @@ type Supervisor uses R where R implements SupervisedRun
 		run.startCase(serial)
 	end 'takeSaid'
 end 'Supervisor'
+
+// supervised runs the cases of run in workers, which run a copy of the compiler made in runScratch in environment, finishes
+// runScratch and gives the run's code.
+function supervised(consumes run R, consumes runScratch Scratch, environment Environment, commandLine StringArray) uses R returns ExitCode where R implements SupervisedRun
+	var held = run
+	let compiler = try checkout.compilerOfRun(FilePath.init(runScratch.directory)) otherwise (e) 'uncopied'
+		_ = runScratch.finish()
+		held.abandon()
+		printError("{held.command()}: could not copy the compiler into the run's scratch directory {runScratch.directory}: {ast.replaceRefusal(e)}\n")
+		return commandline.refusedExitCodeOf(held.command())
+	end 'uncopied'
+	let command = WorkerCommand.make(compiler, environment: environment, commandLine: commandLine)
+	var supervisor = Supervisor.make(held, command: command, scratch: FilePath.init(runScratch.directory))
+	var code = supervisor.runAll()
+	if runScratch.finish() > 0 then code = diagnosticsExitCode
+	return code
+end 'supervised'
 
 // refusalByWorker is the code of a run whose first worker listed no case and gave a verdict: it refused the run.
 function refusalByWorker(code ExitCode, command String) returns ExitCode

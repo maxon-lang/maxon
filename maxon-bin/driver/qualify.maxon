@@ -262,36 +262,104 @@ function applyQualifications(file String, items Qualifications) returns bool
 	return true
 end 'applyQualifications'
 
-// qualifyCommand is the qualify command: rest holds its name and the projects.
-function qualifyCommand(rest StringArray, options Options) returns ExitCode
-	var qualified = 0 as Count
-	var files = 0 as Count
-	var unplaced = 0 as Count
-	for d in 1 upto rest.count() 'projects'
+// QualifyWalk is qualify as a walk: a unit is a project, which is qualified and written before the next is read.
+type QualifyWalk implements SequentialWalk
+	var projects as ast.StringList
+	var options as Options
+	var qualified as Count
+	var files as Count
+	var unplaced as Count
+
+	static function make(projects ast.StringList, options Options) returns QualifyWalk
+		return QualifyWalk{projects: projects.clone(), options: options.clone(), qualified: 0, files: 0, unplaced: 0}
+	end 'make'
+
+	function command() returns String
+		return commandline.qualifyCommandName.clone()
+	end 'command'
+
+	function list(mutates self) returns Option with ExitCode
+		return Option.none
+	end 'list'
+
+	function unitCount() returns Count
+		return projects.count()
+	end 'unitCount'
+
+	function unitName(index Count) returns String
+		return listedUnit(projects, index: index)
+	end 'unitName'
+
+	function operand(index Count) returns String
+		return self.unitName(index)
+	end 'operand'
+
+	// The projects of the run are its command line's, which the run that supervises it has too.
+	function unitFields(index Count) returns StringArray
+		return StringArray.create(0)
+	end 'unitFields'
+
+	function listUnit(mutates self, mutates fields FieldReader) throws FieldFault
+		if fields.remaining().count() > 0 then throw FieldFault.unread
+	end 'listUnit'
+
+	function walkUnit(mutates self, index Count, walking Count) returns UnitWalked throws ast.OutputRefusal
 		var placed as ProgramPlace
-		match consumes placedPathOf(rest.get(d), options: options) 'placed'
+		match consumes placedPathOf(self.unitName(index), options: options) 'placed'
 			found(place) then placed = place
-			refused(refusal) then return printRefusal(refusal)
+			refused(refusal) then return UnitWalked.stops(printRefusal(refusal))
 		end 'placed'
 		var errs = diag.ErrorList.create(0)
 		let found = projectQualifications(placed.path, testsRoot: placed.testsRoot, home: options.home, target: options.target, errs: errs)
 		if errs.count() > 0 'skipped'
 			print("skipped  {placed.path}: {errs.get(0).format()}\n")
-			continue 'projects'
+			return self.walkedCounts(0, written: 0, missed: 0)
 		end 'skipped'
 		for place in found.unplaced 'places'
 			print("unplaced {place}\n")
 		end 'places'
-		unplaced = try unplaced + found.unplaced.count() otherwise panic("qualify: more names than memory")
+		var names = 0 as Count
+		var written = 0 as Count
 		for entry in found.slots.byPath() 'files'
 			if not applyQualifications(entry.file, items: found.foundAt(entry.slot)) 'failed'
 				printError("cannot write {entry.file}\n")
-				return diagnosticsExitCode
+				return UnitWalked.stops(diagnosticsExitCode)
 			end 'failed'
-			qualified = try qualified + found.foundAt(entry.slot).count() otherwise panic("qualify: more names than memory")
-			files = table.successor(files)
+			names = try names + found.foundAt(entry.slot).count() otherwise panic("qualify: more names than memory")
+			written = table.successor(written)
 		end 'files'
+		return self.walkedCounts(names, written: written, missed: found.unplaced.count())
+	end 'walkUnit'
+
+	function walkedCounts(names Count, written Count, missed Count) returns UnitWalked
+		var fields = FieldWriter.new()
+		fields.count(names)
+		fields.count(written)
+		fields.count(missed)
+		return UnitWalked.done(fields.fields.clone())
+	end 'walkedCounts'
+
+	function takeUnit(mutates self, index Count, mutates fields FieldReader) throws ast.OutputRefusal
+		qualified = offsetBy(qualified, by: try fields.count() otherwise panic("qualify: a worker reports no counts"))
+		files = offsetBy(files, by: try fields.count() otherwise panic("qualify: a worker reports no counts"))
+		unplaced = offsetBy(unplaced, by: try fields.count() otherwise panic("qualify: a worker reports no counts"))
+	end 'takeUnit'
+
+	function failUnit(mutates self, index Count) throws ast.OutputRefusal
+		return
+	end 'failUnit'
+
+	function finish(mutates self) returns ExitCode throws ast.OutputRefusal
+		print("qualified {counted(qualified, one: "name", many: "names")} in {counted(files, one: "file", many: "files")}; {counted(unplaced, one: "name", many: "names")} could not be placed\n")
+		return 0
+	end 'finish'
+end 'QualifyWalk'
+
+// qualifyCommand is the qualify command: rest holds its name and the projects.
+function qualifyCommand(rest StringArray, options Options) returns ExitCode throws ast.OutputRefusal
+	var projects = ast.StringList.create(0)
+	for d in 1 upto rest.count() 'projects'
+		projects.push(rest.get(d).clone())
 	end 'projects'
-	print("qualified {counted(qualified, one: "name", many: "names")} in {counted(files, one: "file", many: "files")}; {counted(unplaced, one: "name", many: "names")} could not be placed\n")
-	return 0
+	return try walked(QualifyWalk.make(projects, options: options), manyUnits: projects.count() > 1, operands: projects, options: options)
 end 'qualifyCommand'

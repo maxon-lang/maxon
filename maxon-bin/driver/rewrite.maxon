@@ -387,26 +387,48 @@ end 'ServiceTarget'
 
 typealias ServiceTargets = Array with ServiceTarget
 
-// ServiceRewrite is what the spawns of the programs have found: the types they start that are still declared with `type`, and
-// the places that were reported instead, and the programs that were refused.
+// ServiceNote is what a spawn is told of: that the checker did not resolve it, or what is not edited at a place.
+type ServiceNote
+	var unresolved as bool
+	var place as String
+	var text as String
+
+	static function make(unresolved bool, consumes place String, consumes text String) returns ServiceNote
+		return ServiceNote{unresolved: unresolved, place: place, text: text}
+	end 'make'
+end 'ServiceNote'
+
+typealias ServiceNotes = Array with ServiceNote
+
+// ServiceRewrite is what the spawns of the programs have found: the types they start that are still declared with `type`, what
+// there is to say of them, and the programs that were refused. That of one program is taken into that of the run (take).
 type ServiceRewrite
 	var targets as ServiceTargets
 	var known as table.StringMap with Count
+	var notes as ServiceNotes
 	var reported as table.StringMap with Count
 	var unresolved as Count
 	var programs as Count
 	var refused as RefusedPrograms
 
 	static function new() returns ServiceRewrite
-		return ServiceRewrite{targets: ServiceTargets.create(0), known: table.StringMap.new(), reported: table.StringMap.new(), unresolved: 0 as Count, programs: 0 as Count, refused: RefusedPrograms.new()}
+		return ServiceRewrite{targets: ServiceTargets.create(0), known: table.StringMap.new(), notes: ServiceNotes.create(0), reported: table.StringMap.new(), unresolved: 0 as Count, programs: 0 as Count, refused: RefusedPrograms.new()}
 	end 'new'
 
-	// report says once what is not edited at the place, however many spawns start the type.
-	function report(mutates self, place String, text String)
-		if reported.has(place) then return
-		reported.insert(place.clone(), value: 0 as Count)
-		print("not edited  {place}: {text}\n")
-	end 'report'
+	// say prints a note: what is not edited at a place once, however many spawns start the type.
+	function say(mutates self, note ServiceNote)
+		if note.unresolved 'unresolved'
+			print("unresolved  {note.place}: {note.text}\n")
+			return
+		end 'unresolved'
+		if reported.has(note.place) then return
+		reported.insert(note.place.clone(), value: 0 as Count)
+		print("not edited  {note.place}: {note.text}\n")
+	end 'say'
+
+	function noteNotEdited(mutates self, place String, text String)
+		notes.push(ServiceNote.make(false, place: place.clone(), text: text.clone()))
+	end 'noteNotEdited'
 
 	// noteTarget takes the header of a type that a spawn starts.
 	function noteTarget(mutates self, consumes target ServiceTarget)
@@ -415,6 +437,43 @@ type ServiceRewrite
 		known.insert(key, value: targets.count())
 		targets.push(target)
 	end 'noteTarget'
+
+	function writeFields(mutates fields FieldWriter)
+		fields.count(programs)
+		fields.count(unresolved)
+		fields.count(refused.count)
+		fields.count(targets.count())
+		for target in targets 'targets'
+			fields.text(target.file)
+			fields.count(target.offset)
+			fields.text(target.name)
+		end 'targets'
+		fields.count(notes.count())
+		for note in notes 'notes'
+			fields.flag(note.unresolved)
+			fields.text(note.place)
+			fields.text(note.text)
+		end 'notes'
+	end 'writeFields'
+
+	// take takes in what was written by writeFields of the rewrite of a program, saying its notes.
+	function take(mutates self, mutates fields FieldReader) throws FieldFault
+		programs = offsetBy(programs, by: try fields.count())
+		unresolved = offsetBy(unresolved, by: try fields.count())
+		refused.count = offsetBy(refused.count, by: try fields.count())
+		let found = try fields.count()
+		for _ in 0 upto found 'targets'
+			let file = try fields.text()
+			let offset = try fields.count()
+			self.noteTarget(ServiceTarget.make(file, offset: offset, name: try fields.text()))
+		end 'targets'
+		let told = try fields.count()
+		for _ in 0 upto told 'notes'
+			let unresolvedNote = try fields.flag()
+			let place = try fields.text()
+			self.say(ServiceNote.make(unresolvedNote, place: place, text: try fields.text()))
+		end 'notes'
+	end 'take'
 end 'ServiceRewrite'
 
 // isBlankInLine is whether c is a space or a tab.
@@ -461,7 +520,7 @@ function noteSpawn(mutates found ServiceRewrite, p ast.Project, m ast.Module, in
 	let info = callInfoOf(p, module: index, id: ast.spawnExprCall(m.tree, id: id))
 	if info.kind != ast.CallKind.callStatic 'unresolved'
 		found.unresolved = table.successor(found.unresolved)
-		print("unresolved  {at}: the checker did not resolve this spawn to a static factory\n")
+		found.notes.push(ServiceNote.make(true, place: at.clone(), text: "the checker did not resolve this spawn to a static factory"))
 		return
 	end 'unresolved'
 	let owner = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: info.fn).ownerTy
@@ -469,7 +528,7 @@ function noteSpawn(mutates found ServiceRewrite, p ast.Project, m ast.Module, in
 	let entry = ast.typeEntry(ast.TypeSlot.none(), reads: p.types, t: origin).clone()
 	if entry.isService then return
 	if not entry.hasDecl or entry.decl.module == diag.stdlibID or not ast.declIsType(p, ref: entry.decl) 'builtin'
-		found.report(at, text: "'{entry.name}' is not a type that a program declares")
+		found.noteNotEdited(at, text: "'{entry.name}' is not a type that a program declares")
 		return
 	end 'builtin'
 	for modulePlace in 0 upto p.moduleCount() 'modules'
@@ -477,7 +536,7 @@ function noteSpawn(mutates found ServiceRewrite, p ast.Project, m ast.Module, in
 		if declaring.id != entry.decl.module then continue 'modules'
 		match consumes headerOf(declaring, id: ast.declNodeID(p, ref: entry.decl), name: entry.name) 'header'
 			some(target) then found.noteTarget(target)
-			none then found.report(at, text: "the header of '{entry.name}' does not say `{typeKeyword}` before its name")
+			none then found.noteNotEdited(at, text: "the header of '{entry.name}' does not say `{typeKeyword}` before its name")
 		end 'header'
 	end 'modules'
 end 'noteSpawn'
@@ -551,22 +610,87 @@ end 'spawningPrograms'
 // and cannot end: a value that holds an owner, a field of an owned value or a service's state. A program that expects a
 // diagnostic is left as it is: what it is about comes first, and an owner it leaves unended adds a diagnostic after it.
 function rewriteOwners(roots ast.StringList, given Options) returns ExitCode throws ast.OutputRefusal
-	var programs as ast.StringList
-	match consumes spawningPrograms(roots, reading: ProgramReading.fixed, leavesExpecting: true) 'listed'
-		some(listed) then programs = listed
-		none then return diagnosticsExitCode
-	end 'listed'
-	var owners = OwnersRewrite.new()
-	let libraries = prepareFixLibraries(knownTargetFlags(), programs: programs.count(), given: given)
-	for program in programs 'programs'
-		match consumes placedProgramAt(program, options: given, readsTests: ownersReadTests) 'program'
-			read(prog) then try owners.endOwners(prog, libraries: libraries)
-			refused(refusal) then owners.refused.refuse(refusal)
-		end 'program'
-	end 'programs'
-	print("checked {counted(owners.checked, one: "program", many: "programs")} that spawn; wrote the ends of owners in {counted(owners.written, one: "file", many: "files")}; {counted(owners.unended, one: "diagnostic is", many: "diagnostics are")} left, listed above{owners.refused.said()}\n")
-	return owners.refused.exitCode()
+	let walk = OwnersWalk.make(roots, options: given)
+	return try walked(walk, manyUnits: holdsManyPrograms(roots), operands: roots.clone(), options: given)
 end 'rewriteOwners'
+
+// holdsManyPrograms is whether the roots of a rewrite may hold more than one program: all but one file.
+function holdsManyPrograms(roots ast.StringList) returns bool
+	if roots.count() != 1 then return true
+	return project.isDirectoryPath(roots.get(0))
+end 'holdsManyPrograms'
+
+// OwnersWalk is `rewrite --owners` as a walk: a unit is a program under the roots that spawns.
+type OwnersWalk implements SequentialWalk
+	var roots as ast.StringList
+	var options as Options
+	var programs as ast.StringList
+	var libraries as FixLibraries
+	var owners as OwnersRewrite
+
+	static function make(roots ast.StringList, options Options) returns OwnersWalk
+		return OwnersWalk{roots: roots.clone(), options: options.clone(), programs: ast.StringList.create(0), libraries: noFixLibraries(), owners: OwnersRewrite.new()}
+	end 'make'
+
+	function command() returns String
+		return commandline.rewriteCommandName.clone()
+	end 'command'
+
+	function list(mutates self) returns Option with ExitCode
+		match consumes spawningPrograms(roots, reading: ProgramReading.fixed, leavesExpecting: true) 'listed'
+			some(listed) then programs = listed
+			none then return Option.some(diagnosticsExitCode)
+		end 'listed'
+		return Option.none
+	end 'list'
+
+	function unitCount() returns Count
+		return programs.count()
+	end 'unitCount'
+
+	function unitName(index Count) returns String
+		return listedUnit(programs, index: index)
+	end 'unitName'
+
+	function operand(index Count) returns String
+		return self.unitName(index)
+	end 'operand'
+
+	function unitFields(index Count) returns StringArray
+		var fields = FieldWriter.new()
+		fields.text(self.unitName(index))
+		return fields.fields.clone()
+	end 'unitFields'
+
+	function listUnit(mutates self, mutates fields FieldReader) throws FieldFault
+		programs.push(try fields.text())
+	end 'listUnit'
+
+	function walkUnit(mutates self, index Count, walking Count) returns UnitWalked throws ast.OutputRefusal
+		if libraries.count() == 0 then libraries = prepareFixLibraries(knownTargetFlags(), programs: walking, given: options)
+		var one = OwnersRewrite.new()
+		match consumes placedProgramAt(self.unitName(index), options: options, readsTests: ownersReadTests) 'program'
+			read(prog) then try one.endOwners(prog, libraries: libraries)
+			refused(refusal) then one.refused.refuse(refusal)
+		end 'program'
+		var fields = FieldWriter.new()
+		one.writeFields(fields)
+		return UnitWalked.done(fields.fields.clone())
+	end 'walkUnit'
+
+	function takeUnit(mutates self, index Count, mutates fields FieldReader) throws ast.OutputRefusal
+		try owners.take(fields) otherwise panic("rewrite: a worker reports no counts")
+	end 'takeUnit'
+
+	function failUnit(mutates self, index Count) throws ast.OutputRefusal
+		return
+	end 'failUnit'
+
+	function finish(mutates self) returns ExitCode throws ast.OutputRefusal
+		print("checked {counted(owners.checked, one: "program", many: "programs")} that spawn; wrote the ends of owners in {counted(owners.written, one: "file", many: "files")}; {counted(owners.unended, one: "diagnostic is", many: "diagnostics are")} left, listed above{owners.refused.said()}\n")
+		return owners.refused.exitCode()
+	end 'finish'
+end 'OwnersWalk'
 
 // OwnersRewrite is what `rewrite --owners` has done: the programs it checked, the files it wrote, the diagnostics left, and the
 // programs that were refused.
@@ -580,6 +704,21 @@ type OwnersRewrite
 		return OwnersRewrite{checked: 0 as Count, written: 0 as Count, unended: 0 as Count, refused: RefusedPrograms.new()}
 	end 'new'
 
+	function writeFields(mutates fields FieldWriter)
+		fields.count(checked)
+		fields.count(written)
+		fields.count(unended)
+		fields.count(refused.count)
+	end 'writeFields'
+
+	// take takes in what was written by writeFields of the rewrite of a program.
+	function take(mutates self, mutates fields FieldReader) throws FieldFault
+		checked = offsetBy(checked, by: try fields.count())
+		written = offsetBy(written, by: try fields.count())
+		unended = offsetBy(unended, by: try fields.count())
+		refused.count = offsetBy(refused.count, by: try fields.count())
+	end 'take'
+
 	// endOwners writes the ends of the owners of read, checked with the owner analysis reported, and lists what is left.
 	function endOwners(mutates self, consumes read FixProgram, libraries FixLibraries) throws ast.OutputRefusal
 		var prog = read
@@ -588,6 +727,10 @@ type OwnersRewrite
 		var left = prog.clone()
 		let outcome = fixProgram(prog, libraries: libraries, lanes: CheckLanes.everyCore, expected: Option.none, only: Option.none, choices: false)
 		print(outcome.said)
+		// What is left is checked in memory before a file is written, so that a death of the compiler in that check leaves the
+		// program as it was.
+		left.files = outcome.files.clone()
+		let remaining = checkFixing(left, libraries: libraries, lanes: CheckLanes.everyCore, checked: FixTargets.whereVerdictsDiffer).errs.clone()
 		for i in 0 upto outcome.files.count() 'files'
 			if outcome.changedAt(i) 'changed'
 				try writeFixed(outcome.files.get(i).path, text: outcome.files.get(i).text)
@@ -595,8 +738,7 @@ type OwnersRewrite
 				print("written  {outcome.files.get(i).path}\n")
 			end 'changed'
 		end 'files'
-		left.files = outcome.files.clone()
-		for e in checkFixing(left, libraries: libraries, lanes: CheckLanes.everyCore, checked: FixTargets.whereVerdictsDiffer).errs 'left'
+		for e in remaining 'left'
 			print("unended  {e.format()}\n")
 			unended = table.successor(unended)
 		end 'left'
@@ -709,15 +851,80 @@ end 'writeServices'
 // rewriteServices is `rewrite --services`: it checks every program under the roots, takes the type of each `spawn` in them, and
 // writes `service` for the `type` of each one that is declared in a file under the roots, and reports the rest.
 function rewriteServices(roots ast.StringList, given Options) returns ExitCode throws ast.OutputRefusal
+	let walk = ServicesWalk.make(roots, options: given)
+	return try walked(walk, manyUnits: holdsManyPrograms(roots), operands: roots.clone(), options: given)
+end 'rewriteServices'
+
+// ServicesWalk is `rewrite --services` as a walk: a unit is a program under the roots that spawns, and what the programs found is
+// written at the end.
+type ServicesWalk implements SequentialWalk
+	var roots as ast.StringList
+	var options as Options
 	var programs as ast.StringList
-	match consumes spawningPrograms(roots, reading: ProgramReading.compiled, leavesExpecting: false) 'listed'
-		some(listed) then programs = listed
-		none then return diagnosticsExitCode
-	end 'listed'
-	var found = ServiceRewrite.new()
-	for program in programs 'programs'
-		collectSpawns(found, path: program, given: given)
-	end 'programs'
+	var found as ServiceRewrite
+
+	static function make(roots ast.StringList, options Options) returns ServicesWalk
+		return ServicesWalk{roots: roots.clone(), options: options.clone(), programs: ast.StringList.create(0), found: ServiceRewrite.new()}
+	end 'make'
+
+	function command() returns String
+		return commandline.rewriteCommandName.clone()
+	end 'command'
+
+	function list(mutates self) returns Option with ExitCode
+		match consumes spawningPrograms(roots, reading: ProgramReading.compiled, leavesExpecting: false) 'listed'
+			some(listed) then programs = listed
+			none then return Option.some(diagnosticsExitCode)
+		end 'listed'
+		return Option.none
+	end 'list'
+
+	function unitCount() returns Count
+		return programs.count()
+	end 'unitCount'
+
+	function unitName(index Count) returns String
+		return listedUnit(programs, index: index)
+	end 'unitName'
+
+	function operand(index Count) returns String
+		return self.unitName(index)
+	end 'operand'
+
+	function unitFields(index Count) returns StringArray
+		var fields = FieldWriter.new()
+		fields.text(self.unitName(index))
+		return fields.fields.clone()
+	end 'unitFields'
+
+	function listUnit(mutates self, mutates fields FieldReader) throws FieldFault
+		programs.push(try fields.text())
+	end 'listUnit'
+
+	function walkUnit(mutates self, index Count, walking Count) returns UnitWalked throws ast.OutputRefusal
+		var one = ServiceRewrite.new()
+		collectSpawns(one, path: self.unitName(index), given: options)
+		var fields = FieldWriter.new()
+		one.writeFields(fields)
+		return UnitWalked.done(fields.fields.clone())
+	end 'walkUnit'
+
+	function takeUnit(mutates self, index Count, mutates fields FieldReader) throws ast.OutputRefusal
+		try found.take(fields) otherwise panic("rewrite: a worker reports no spawns")
+	end 'takeUnit'
+
+	function failUnit(mutates self, index Count) throws ast.OutputRefusal
+		return
+	end 'failUnit'
+
+	function finish(mutates self) returns ExitCode throws ast.OutputRefusal
+		return try writeFound(found, roots: roots)
+	end 'finish'
+end 'ServicesWalk'
+
+// writeFound writes `service` for the types that found holds, those declared in files under the roots, says what was written and
+// gives the run's code.
+function writeFound(mutates found ServiceRewrite, roots ast.StringList) returns ExitCode throws ast.OutputRefusal
 	var files = ast.StringList.create(0)
 	for target in found.targets 'files'
 		if not files.contains(target.file) then files.push(target.file.clone())
@@ -731,7 +938,7 @@ function rewriteServices(roots ast.StringList, given Options) returns ExitCode t
 			if target.file == file then offsets.push(target.offset)
 		end 'targets'
 		if not rootOf(roots, file: file).isSome() 'outside'
-			found.report(file, text: "{offsets.count()} types that a spawn starts are declared outside the given roots")
+			found.say(ServiceNote.make(false, place: file.clone(), text: "{offsets.count()} types that a spawn starts are declared outside the given roots"))
 			continue 'files'
 		end 'outside'
 		written.push(file.clone())
@@ -755,4 +962,4 @@ function rewriteServices(roots ast.StringList, given Options) returns ExitCode t
 	end 'roots'
 	print("checked {counted(found.programs, one: "program", many: "programs")}; {counted(found.unresolved, one: "spawn was not resolved by the checker and is", many: "spawns were not resolved by the checker and are")} listed above{found.refused.said()}\n")
 	return found.refused.exitCode()
-end 'rewriteServices'
+end 'writeFound'

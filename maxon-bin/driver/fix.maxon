@@ -1076,14 +1076,100 @@ function fixCommand(rest StringArray, options Options) returns ExitCode throws a
 	for i in 0 upto paths.count() 'specs'
 		if isSpecPath(paths.get(i)) then return try runFixes(paths, checkOnly: checkOnly, options: options, choices: choices)
 	end 'specs'
-	var tally = FixTally.new()
-	let libraries = prepareFixLibraries(knownTargetFlags(), programs: paths.count(), given: options)
-	for i in 0 upto paths.count() 'paths'
-		try takeFixResult(tally, result: fixProgramAt(paths.get(i), libraries: libraries, lanes: CheckLanes.everyCore, checkOnly: checkOnly, options: options, choices: choices))
-	end 'paths'
-	printFixSummary(tally, checkOnly: checkOnly, unit: "programs")
-	return fixExitCode(tally, checkOnly: checkOnly)
+	let walk = FixProgramsWalk.make(paths, checkOnly: checkOnly, choices: choices, options: options)
+	return try walked(walk, manyUnits: paths.count() > 1, operands: paths, options: options)
 end 'fixCommand'
+
+// FixProgramsWalk is a run of fix over programs and no spec file, a program a unit: each is fixed and written before the next is
+// read, so that a fix sees what the ones before it wrote.
+type FixProgramsWalk implements SequentialWalk
+	var paths as ast.StringList
+	var checkOnly as bool
+	var choices as bool
+	var options as Options
+	var libraries as FixLibraries
+	var tally as FixTally
+
+	static function make(paths ast.StringList, checkOnly bool, choices bool, options Options) returns FixProgramsWalk
+		return FixProgramsWalk{paths: paths.clone(), checkOnly: checkOnly, choices: choices, options: options.clone(), libraries: noFixLibraries(), tally: FixTally.new()}
+	end 'make'
+
+	function command() returns String
+		return commandline.fixCommandName.clone()
+	end 'command'
+
+	function list(mutates self) returns Option with ExitCode
+		return Option.none
+	end 'list'
+
+	function unitCount() returns Count
+		return paths.count()
+	end 'unitCount'
+
+	function unitName(index Count) returns String
+		return listedUnit(paths, index: index)
+	end 'unitName'
+
+	function operand(index Count) returns String
+		return self.unitName(index)
+	end 'operand'
+
+	// The paths of the run are its command line's, which the run that supervises it has too.
+	function unitFields(index Count) returns StringArray
+		return StringArray.create(0)
+	end 'unitFields'
+
+	function listUnit(mutates self, mutates fields FieldReader) throws FieldFault
+		if fields.remaining().count() > 0 then throw FieldFault.unread
+	end 'listUnit'
+
+	function walkUnit(mutates self, index Count, walking Count) returns UnitWalked throws ast.OutputRefusal
+		if libraries.count() == 0 then libraries = prepareFixLibraries(knownTargetFlags(), programs: walking, given: options)
+		var one = FixTally.new()
+		try takeFixResult(one, result: fixProgramAt(self.unitName(index), libraries: libraries, lanes: CheckLanes.everyCore, checkOnly: checkOnly, options: options, choices: choices))
+		var fields = FieldWriter.new()
+		writeTally(fields, tally: one)
+		return UnitWalked.done(fields.fields.clone())
+	end 'walkUnit'
+
+	function takeUnit(mutates self, index Count, mutates fields FieldReader) throws ast.OutputRefusal
+		tally.add(try parsedTally(fields) otherwise panic("fix: a worker reports no tally"))
+	end 'takeUnit'
+
+	function failUnit(mutates self, index Count) throws ast.OutputRefusal
+		return
+	end 'failUnit'
+
+	function finish(mutates self) returns ExitCode throws ast.OutputRefusal
+		printFixSummary(tally, checkOnly: checkOnly, unit: "programs")
+		return fixExitCode(tally, checkOnly: checkOnly)
+	end 'finish'
+end 'FixProgramsWalk'
+
+// writeTally and parsedTally carry a tally in the fields of a report.
+function writeTally(mutates fields FieldWriter, tally FixTally)
+	fields.count(tally.changed)
+	fields.count(tally.trapsLeft)
+	fields.count(tally.refused)
+	fields.count(tally.rounds)
+	fields.texts(tally.kinds)
+	fields.counts(tally.kindCounts)
+	fields.texts(tally.codes)
+	fields.counts(tally.codeCounts)
+end 'writeTally'
+
+function parsedTally(mutates fields FieldReader) returns FixTally throws FieldFault
+	var tally = FixTally.new()
+	tally.changed = try fields.count()
+	tally.trapsLeft = try fields.count()
+	tally.refused = try fields.count()
+	tally.rounds = try fields.count()
+	tally.kinds = try fields.texts()
+	tally.kindCounts = try fields.counts()
+	tally.codes = try fields.texts()
+	tally.codeCounts = try fields.counts()
+	return tally
+end 'parsedTally'
 
 // fixExitCode is the code a run of fix exits with: whether a program was refused, and with check, whether it would change
 // anything.

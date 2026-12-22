@@ -1,0 +1,52 @@
+let FixDeathVariable = "MAXON_WORKER_DEATH"
+
+let FixDeathPanicText = "the death of a case that MAXON_WORKER_DEATH plants"
+
+// A program that fix mends by declaring its list with var, and what it makes of it.
+let UnmendedProgram = "typealias Numbers = Array with Count\n\nfunction main() returns ExitCode\n\tlet xs = Numbers.create(0)\n\txs.push(1)\n\treturn 0\nend 'main'\n"
+
+let MendedProgram = "typealias Numbers = Array with Count\n\nfunction main() returns ExitCode\n\tvar xs = Numbers.create(0)\n\txs.push(1)\n\treturn 0\nend 'main'\n"
+
+// A program that `rename Array.push=append` changes, and what it makes of it.
+let PushingProgram = "typealias Numbers = Array with Count\n\nfunction main() returns ExitCode\n\tvar xs = Numbers.create(0)\n\txs.push(1)\n\treturn 0\nend 'main'\n"
+
+let AppendingProgram = "typealias Numbers = Array with Count\n\nfunction main() returns ExitCode\n\tvar xs = Numbers.create(0)\n\txs.append(1)\n\treturn 0\nend 'main'\n"
+
+// ranDying runs the command over the case by a compiler that dies as deaths says.
+function ranDying(staged harness.CommandCase, arguments StringArray, deaths String) returns MxCollectedOutput
+	var overrides = EnvMap.create()
+	overrides.upsert(FixDeathVariable, value: deaths.clone())
+	return staged.runWithEnvironment(arguments, overrides: overrides)
+end 'ranDying'
+
+// The death is on the first of two programs, so every worker of the case either dies before it prepares what its programs
+// share or takes one program alone, which prepares nothing: a preparation takes longer than a test of the gate may.
+test 'fix fails the program on which the compiler dies, mends the one after it, and mends that one when run again'
+	let staged = harness.CommandCase.stagedIn("cli-fix-goes-on-past-a-death", files: [harness.TreeFile.make("a.maxon", content: UnmendedProgram), harness.TreeFile.make("b.maxon", content: UnmendedProgram)])
+	let ran = ranDying(staged, arguments: ["fix", "a.maxon", "b.maxon"], deaths: "a.maxon=panic")
+	let said = "It exited {ran.exitCode()}, wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	if ran.exitCode() != 1 then panic("a run of fix on which the compiler died did not fail. {said}")
+	let failed = "fix: the compiler died with 1 program open; running each alone\nfailed  a.maxon: the compiler died (exit 2) (rerun: maxon fix a.maxon)\npanic at "
+	if not harness.withoutCarriageReturns(ran.stderr).startsWith(failed) or not ran.stderr.contains(FixDeathPanicText) then panic("the failure is not the death of the first program with its rerun line. {said}")
+	if not harness.withoutCarriageReturns(ran.stdout).endsWith("\nfailed 1 program, listed above\n") or not ran.stdout.contains("fixed 1 programs") then panic("the other program is not fixed and counted. {said}")
+	if harness.fileText(staged.tree.join("b.maxon")) != MendedProgram then panic("the program after the death is not mended. {said}")
+	if harness.fileText(staged.tree.join("a.maxon")) != UnmendedProgram then panic("the program on which the compiler died is not as it was. {said}")
+	let again = staged.run(["fix", "a.maxon"])
+	if again.exitCode() != 0 or harness.fileText(staged.tree.join("a.maxon")) != MendedProgram then panic("a second run does not mend it. It exited {again.exitCode()}, wrote to stdout: {again.stdout} and to stderr: {again.stderr}")
+	try staged.expectTemporaryAreaEmpty("a run of fix on which the compiler died")
+	staged.discard()
+end 'fix fails the program on which the compiler dies, mends the one after it, and mends that one when run again'
+
+test 'rename leaves the program on which the compiler dies as it was and renames in those before and after it'
+	let files = [harness.TreeFile.make("a.maxon", content: PushingProgram), harness.TreeFile.make("b.maxon", content: PushingProgram), harness.TreeFile.make("c.maxon", content: PushingProgram)]
+	let staged = harness.CommandCase.stagedIn("cli-rename-goes-on-past-a-death", files: files)
+	let ran = ranDying(staged, arguments: ["rename", "Array.push=append", "a.maxon", "b.maxon", "c.maxon"], deaths: "b.maxon=panic")
+	let said = "It exited {ran.exitCode()}, wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	if ran.exitCode() != 1 then panic("a run of rename on which the compiler died did not fail. {said}")
+	if not ran.stderr.contains("failed  b.maxon: the compiler died (exit 2) (rerun: maxon rename Array.push=append b.maxon)") then panic("the failure is not the death of the second program with its rerun line. {said}")
+	if not ran.stdout.contains("renamed in 2 files;") then panic("the programs around the death are not renamed in. {said}")
+	if harness.fileText(staged.tree.join("a.maxon")) != AppendingProgram or harness.fileText(staged.tree.join("c.maxon")) != AppendingProgram then panic("the programs around the death are not renamed. {said}")
+	if harness.fileText(staged.tree.join("b.maxon")) != PushingProgram then panic("the program on which the compiler died is not as it was. {said}")
+	try staged.expectTemporaryAreaEmpty("a run of rename on which the compiler died")
+	staged.discard()
+end 'rename leaves the program on which the compiler dies as it was and renames in those before and after it'

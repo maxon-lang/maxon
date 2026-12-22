@@ -1110,6 +1110,20 @@ their rows of the list kept as they were. A death before the list is in fails th
 starts one worker and prints what its cases give. `spec-test --list`, and a call of the runner that no command line made, start
 no worker.
 
+**A command that takes many programs** (`fix` over several paths or over spec files, `rename` over several programs or a file of
+cases, `qualify` over several projects, and `rewrite --owners` and `rewrite --services` over a directory or several paths) goes
+on past a death the same way (`maxon-bin/driver/walkworkers.maxon`): a worker reads, checks and mends, and the run prints and
+counts. Over one program it runs in its own process. A program here is what the run takes one at a time: a path, a test of a
+spec file, a case of a file of cases, a program below the paths of a `rewrite`. The program that was open when a worker died runs
+alone, and if the compiler dies again the run writes on standard error `failed  <program>: the compiler died (exit 2) (rerun:
+maxon <the command line with that program alone>)` and then the death's text; the programs that are left go on in a new worker,
+the summary ends with `failed <n> programs, listed above`, and the run exits 1. A file is written by a process that is not
+compiling: by the worker, after the last check of the program and before the next is read, in `fix` over paths, `qualify` and
+`rewrite --owners`, and by the run itself in `fix` over spec files, `rename` and `rewrite --services`. So no file is left half
+written, and a program that the compiler died on is as it was. A spec file takes the edits of the tests that have a result, so
+a test that the compiler died on is as it was; `rename` and `rewrite --services` write what the other programs found, in a file
+the two share too.
+
 ### Errors
 
 A diagnostic is `error E….: file:line:col: message`, the layout of the current Maxon compiler, and compiling stops at the

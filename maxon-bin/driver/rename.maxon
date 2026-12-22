@@ -206,9 +206,40 @@ type RenameEdit
 	static function write(begin Count, until Count, consumes parts TemplateParts) returns RenameEdit
 		return RenameEdit{begin: begin, until: until, text: "", parts: parts, templated: true}
 	end 'write'
+
+	function writeFields(mutates fields FieldWriter)
+		fields.count(begin)
+		fields.count(until)
+		fields.flag(templated)
+		fields.text(text)
+		fields.count(parts.count())
+		for part in parts 'parts'
+			fields.flag(part.isArg)
+			fields.text(part.literal)
+			fields.count(part.begin)
+			fields.count(part.until)
+		end 'parts'
+	end 'writeFields'
 end 'RenameEdit'
 
 typealias RenameEdits = Array with RenameEdit
+
+function parsedRenameEdit(mutates fields FieldReader) returns RenameEdit throws FieldFault
+	let begin = try fields.count()
+	let until = try fields.count()
+	let templated = try fields.flag()
+	var edit = RenameEdit.replace(begin, until: until, text: try fields.text())
+	edit.templated = templated
+	let count = try fields.count()
+	for _ in 0 upto count 'parts'
+		let isArg = try fields.flag()
+		let literal = try fields.text()
+		let partBegin = try fields.count()
+		let partUntil = try fields.count()
+		edit.parts.push(TemplatePart.argument(partBegin, until: partUntil) if isArg else TemplatePart.text(literal))
+	end 'parts'
+	return edit
+end 'parsedRenameEdit'
 
 typealias RenameEditLists = Array with RenameEdits
 
@@ -885,6 +916,33 @@ type Renamer
 	function editAt(at Count) returns borrowed RenameEdits
 		return try edits.get(at) otherwise panic("Renamer.edits: an index past the end")
 	end 'editAt'
+
+	// writeFields writes what the check of a unit found: the places it missed and the edits of each file.
+	function writeFields(mutates fields FieldWriter)
+		fields.count(missed)
+		fields.count(slots.files.count())
+		for slot in 0 upto slots.files.count() 'files'
+			fields.text(slots.files.get(slot))
+			let held = self.editAt(slot)
+			fields.count(held.count())
+			for edit in held 'edits'
+				edit.writeFields(fields)
+			end 'edits'
+		end 'files'
+	end 'writeFields'
+
+	// take takes in what was written by writeFields of the check of a unit.
+	function take(mutates self, mutates fields FieldReader) throws FieldFault
+		missed = offsetBy(missed, by: try fields.count())
+		let files = try fields.count()
+		for _ in 0 upto files 'files'
+			let file = try fields.text()
+			let held = try fields.count()
+			for _ in 0 upto held 'edits'
+				self.store(file, edit: try parsedRenameEdit(fields))
+			end 'edits'
+		end 'files'
+	end 'take'
 end 'Renamer'
 
 // report lists a place that was not renamed.
@@ -1022,20 +1080,31 @@ function splitCases(text String) returns SpanList
 	return cases
 end 'splitCases'
 
-// renameProgram checks a program, a file or a project directory, or a file of cases each after the preludes, and is the code
-// the command exits with where it stops there, or 0.
-function renameProgram(mutates r Renamer, path String, preludes StringArray) returns ExitCode
-	let isDirectory = project.isDirectoryPath(path)
-	if not isDirectory and refusesUnreadable(path) then return diagnosticsExitCode
-	var text = ""
-	if not isDirectory then text = readText(path)
-	if isDirectory or (not text.contains(caseMarker) and preludes.count() == 0) 'whole'
-		match consumes placedPathOf(path, options: r.options) 'placed'
-			found(place) then checkProgram(r, path: place.path, virtualText: "", segments: Segments.create(0), mapped: false, testsRoot: place.testsRoot, options: place.settled(r.options))
-			refused(refusal) then return printRefusal(refusal)
-		end 'placed'
-		return 0
-	end 'whole'
+// caseText is the text of the file of cases at path, which rename takes case by case, each after the preludes, or none for a
+// program that it takes whole.
+function caseText(path String, preludes StringArray) returns Option with String
+	if project.isDirectoryPath(path) then return Option.none
+	let text = project.readTextFile(path)
+	if not text.isSome() then return Option.none
+	if not text.clone().unwrap().contains(caseMarker) and preludes.count() == 0 then return Option.none
+	return text
+end 'caseText'
+
+// renameWhole checks the program at path, a file or a project directory, and is the code the command exits with where it stops
+// there, or 0.
+function renameWhole(mutates r Renamer, path String) returns ExitCode
+	if not project.isDirectoryPath(path) and refusesUnreadable(path) then return diagnosticsExitCode
+	match consumes placedPathOf(path, options: r.options) 'placed'
+		found(place) then checkProgram(r, path: place.path, virtualText: "", segments: Segments.create(0), mapped: false, testsRoot: place.testsRoot, options: place.settled(r.options))
+		refused(refusal) then return printRefusal(refusal)
+	end 'placed'
+	return 0
+end 'renameWhole'
+
+// renameCase checks the case of the file of cases at path that piece is, after the preludes, and is as renameWhole.
+function renameCase(mutates r Renamer, path String, piece ArgSpan, preludes StringArray) returns ExitCode
+	if refusesUnreadable(path) then return diagnosticsExitCode
+	let text = readText(path)
 	var head = ""
 	var segments = Segments.create(0)
 	for i in 0 upto preludes.count() 'preludes'
@@ -1044,15 +1113,132 @@ function renameProgram(mutates r Renamer, path String, preludes StringArray) ret
 		segments.push(Segment.make(preludes.get(i).clone(), begin: head.byteLength(), length: prelude.byteLength(), origin: 0))
 		head = "{head}{prelude}\n"
 	end 'preludes'
-	let cases = splitCases(text)
-	for c in 0 upto cases.count() 'cases'
-		let source = "{head}{text.sliceBytes(cases.get(c).begin, endPos: cases.get(c).until)}"
-		var caseSegments = segments.clone()
-		caseSegments.push(Segment.make(path.clone(), begin: head.byteLength(), length: try cases.get(c).until - cases.get(c).begin otherwise panic("rename: a case that ends before it starts"), origin: cases.get(c).begin))
-		checkProgram(r, path: caseFileName, virtualText: source, segments: caseSegments, mapped: true, testsRoot: Option.none, options: r.options.clone())
-	end 'cases'
+	let source = "{head}{text.sliceBytes(piece.begin, endPos: piece.until)}"
+	segments.push(Segment.make(path.clone(), begin: head.byteLength(), length: try piece.until - piece.begin otherwise panic("rename: a case that ends before it starts"), origin: piece.begin))
+	checkProgram(r, path: caseFileName, virtualText: source, segments: segments, mapped: true, testsRoot: Option.none, options: r.options.clone())
 	return 0
-end 'renameProgram'
+end 'renameCase'
+
+// RenameUnit is what rename takes at a time: the program at path, or the case of the file of cases at path that piece is.
+type RenameUnit
+	var path as String
+	var name as String
+	var piece as Option with ArgSpan
+
+	static function make(consumes path String, consumes name String, consumes piece Option with ArgSpan) returns RenameUnit
+		return RenameUnit{path: path, name: name, piece: piece}
+	end 'make'
+end 'RenameUnit'
+
+typealias RenameUnits = Array with RenameUnit
+
+// renameCaseName is the name of the case of text that piece is, as a unit of the file at path: what its marker line says.
+function renameCaseName(path String, text String, piece ArgSpan) returns String
+	if not matchesAt(text, at: piece.begin, needle: caseMarker) then return path.clone()
+	let start = try piece.begin + caseMarker.byteLength() otherwise panic("rename: a case past memory")
+	var stop = start
+	while stop < piece.until and text.byteAt(stop) != newlineByte 'line'
+		stop = table.successor(stop)
+	end 'line'
+	return "{path}: {trimSpace(text.sliceBytes(start, endPos: stop))}"
+end 'renameCaseName'
+
+// RenameWalk is rename as a walk: a unit is a program, or a case of a file of cases. The edits of each are kept in renamer and
+// written when the walk ends.
+type RenameWalk implements SequentialWalk
+	var rules as RenameRules
+	var preludes as StringArray
+	var programs as ast.StringList
+	var options as Options
+	var units as RenameUnits
+	var renamer as Renamer
+
+	static function make(rules RenameRules, preludes StringArray, programs ast.StringList, options Options) returns RenameWalk
+		return RenameWalk{rules: rules.clone(), preludes: preludes.clone(), programs: programs.clone(), options: options.clone(), units: RenameUnits.create(0), renamer: Renamer.new(rules.clone(), options: options.clone())}
+	end 'make'
+
+	function command() returns String
+		return commandline.renameCommandName.clone()
+	end 'command'
+
+	function list(mutates self) returns Option with ExitCode
+		for path in programs 'programs'
+			let cases = caseText(path, preludes: preludes)
+			if not cases.isSome() 'whole'
+				units.push(RenameUnit.make(path.clone(), name: path.clone(), piece: Option.none))
+				continue 'programs'
+			end 'whole'
+			let text = cases.unwrap()
+			for piece in splitCases(text) 'each'
+				units.push(RenameUnit.make(path.clone(), name: renameCaseName(path, text: text, piece: piece), piece: Option.some(piece.clone())))
+			end 'each'
+		end 'programs'
+		return Option.none
+	end 'list'
+
+	function unitCount() returns Count
+		return units.count()
+	end 'unitCount'
+
+	function unitAt(index Count) returns borrowed RenameUnit
+		return try units.get(index) otherwise panic("rename: a program past the run's")
+	end 'unitAt'
+
+	function unitName(index Count) returns String
+		return self.unitAt(index).name.clone()
+	end 'unitName'
+
+	function operand(index Count) returns String
+		return self.unitAt(index).path.clone()
+	end 'operand'
+
+	function unitFields(index Count) returns StringArray
+		var fields = FieldWriter.new()
+		fields.text(self.unitName(index))
+		fields.text(self.operand(index))
+		return fields.fields.clone()
+	end 'unitFields'
+
+	function listUnit(mutates self, mutates fields FieldReader) throws FieldFault
+		let name = try fields.text()
+		units.push(RenameUnit.make(try fields.text(), name: name, piece: Option.none))
+	end 'listUnit'
+
+	function walkUnit(mutates self, index Count, walking Count) returns UnitWalked throws ast.OutputRefusal
+		var one = Renamer.new(rules.clone(), options: options.clone())
+		var code = 0 as ExitCode
+		match self.unitAt(index).piece 'piece'
+			some(piece) then code = renameCase(one, path: self.operand(index), piece: piece, preludes: preludes)
+			none then code = renameWhole(one, path: self.operand(index))
+		end 'piece'
+		if code != 0 then return UnitWalked.stops(code)
+		var fields = FieldWriter.new()
+		one.writeFields(fields)
+		return UnitWalked.done(fields.fields.clone())
+	end 'walkUnit'
+
+	function takeUnit(mutates self, index Count, mutates fields FieldReader) throws ast.OutputRefusal
+		try renamer.take(fields) otherwise panic("rename: a worker reports no edits")
+	end 'takeUnit'
+
+	function failUnit(mutates self, index Count) throws ast.OutputRefusal
+		return
+	end 'failUnit'
+
+	function finish(mutates self) returns ExitCode throws ast.OutputRefusal
+		var changed = 0 as Count
+		for entry in renamer.slots.byPath() 'files'
+			let text = readText(entry.file)
+			let out = renderEdits(text, edits: renamer.editAt(entry.slot))
+			if out != text 'differs'
+				try ast.writeOutputText(entry.file, content: out)
+				changed = table.successor(changed)
+			end 'differs'
+		end 'files'
+		print("renamed in {counted(changed, one: "file", many: "files")}; {counted(renamer.missed, one: "place was not checked and is", many: "places were not checked and are")} listed above\n")
+		return 0
+	end 'finish'
+end 'RenameWalk'
 
 function sortedByBegin(edits RenameEdits) returns RenameEdits
 	var sorted = edits.clone()
@@ -1143,20 +1329,6 @@ function renameCommand(rest StringArray, options Options) returns ExitCode throw
 		printError(commandline.usageBlock(commandline.renameCommandName))
 		return commandline.refusedExitCodeOf(commandline.renameCommandName)
 	end 'usage'
-	var r = Renamer.new(rules, options: options.clone())
-	for i in 0 upto programs.count() 'programs'
-		let code = renameProgram(r, path: programs.get(i), preludes: preludes)
-		if code != 0 then return code
-	end 'programs'
-	var changed = 0 as Count
-	for entry in r.slots.byPath() 'files'
-		let text = readText(entry.file)
-		let out = renderEdits(text, edits: r.editAt(entry.slot))
-		if out != text 'differs'
-			try ast.writeOutputText(entry.file, content: out)
-			changed = table.successor(changed)
-		end 'differs'
-	end 'files'
-	print("renamed in {counted(changed, one: "file", many: "files")}; {counted(r.missed, one: "place was not checked and is", many: "places were not checked and are")} listed above\n")
-	return 0
+	let walk = RenameWalk.make(rules, preludes: preludes, programs: programs, options: options)
+	return try walked(walk, manyUnits: programs.count() > 1 or caseText(programs.get(0), preludes: preludes).isSome(), operands: programs.clone(), options: options)
 end 'renameCommand'

@@ -122,6 +122,23 @@ type FieldWriter
 		fields.push("{value}")
 	end 'flag'
 
+	// counts gives how many there are and then each.
+	function counts(mutates self, values project.CountList)
+		self.count(values.count())
+		for value in values 'values'
+			self.count(value)
+		end 'values'
+	end 'counts'
+
+	function edits(mutates self, values syntax.Edits)
+		self.count(values.count())
+		for edit in values 'values'
+			self.count(edit.begin)
+			self.count(edit.until)
+			self.text(edit.replacement)
+		end 'values'
+	end 'edits'
+
 	// texts gives how many there are and then each.
 	function texts(mutates self, values ast.StringList)
 		self.count(values.count())
@@ -144,6 +161,15 @@ type FieldReader
 	static function make(fields StringArray) returns FieldReader
 		return FieldReader{fields: fields.clone(), at: 0}
 	end 'make'
+
+	// remaining is the fields not taken yet.
+	function remaining() returns StringArray
+		var left = StringArray.create(0)
+		for i in at upto fields.count() 'left'
+			left.push(fields.get(i).clone())
+		end 'left'
+		return left
+	end 'remaining'
 
 	function word(mutates self) returns String throws FieldFault
 		let value = try fields.get(at) otherwise throw FieldFault.unread
@@ -178,6 +204,26 @@ type FieldReader
 		end 'values'
 		return values
 	end 'texts'
+
+	function edits(mutates self) returns syntax.Edits throws FieldFault
+		let total = try self.count()
+		var values = syntax.Edits.create(0)
+		for _ in 0 upto total 'values'
+			let begin = try self.count()
+			let until = try self.count()
+			values.push(syntax.Edit.make(begin, until: until, replacement: try self.text()))
+		end 'values'
+		return values
+	end 'edits'
+
+	function counts(mutates self) returns project.CountList throws FieldFault
+		let total = try self.count()
+		var values = project.CountList.create(0)
+		for _ in 0 upto total 'values'
+			values.push(try self.count())
+		end 'values'
+		return values
+	end 'counts'
 end 'FieldReader'
 
 // WorkerSetting is what a run tells each of its workers besides their cases, under a name.

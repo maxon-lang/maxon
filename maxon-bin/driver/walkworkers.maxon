@@ -1,0 +1,296 @@
+// A command that takes many programs in one run (fix, rename, qualify, rewrite --owners and rewrite --services) is a walk of
+// units, a program each, which its run in this process, its worker and the run that supervises its workers (workers.maxon) take
+// by the same two steps: walkUnit works on a unit and gives what came of it as fields, and takeUnit takes those into the walk, in
+// the order of the units.
+
+// The report that lists a unit of a walk, and why a worker refuses a run whose units are no longer those it was told.
+let unitWord = "unit"
+
+let walkChanged = "the programs changed while the run went on: run it again"
+
+// UnitWalked is what walkUnit made of a unit: the fields that takeUnit takes, or the code that ends the walk there, with no
+// summary.
+union UnitWalked
+	done(fields StringArray)
+	stops(code ExitCode)
+end 'UnitWalked'
+
+// listedUnit is the unit at index of those that a walk lists.
+function listedUnit(units ast.StringList, index Count) returns String
+	return (try units.get(index) otherwise panic("walk: a unit past the run's")).clone()
+end 'listedUnit'
+
+// ProgramWalk is a walk as the run that takes its units in has it.
+interface ProgramWalk extends Droppable
+	function command() returns String
+	function unitCount() returns Count
+	function unitName(index Count) returns String
+	// operand is the argument of the command line that runs the unit at index again.
+	function operand(index Count) returns String
+	// listUnit takes in a unit that a worker lists, the next one.
+	function listUnit(mutates self, mutates fields FieldReader) throws FieldFault
+	// takeUnit takes in what came of the unit at index, after every unit before it.
+	function takeUnit(mutates self, index Count, mutates fields FieldReader) throws ast.OutputRefusal
+	// failUnit takes in the unit at index as one that nothing came of, in its place among those of takeUnit.
+	function failUnit(mutates self, index Count) throws ast.OutputRefusal
+	// finish writes what the walk writes at its end, prints its summary and gives its code.
+	function finish(mutates self) returns ExitCode throws ast.OutputRefusal
+end 'ProgramWalk'
+
+// SequentialWalk is a walk that works on one unit after another.
+interface SequentialWalk extends ProgramWalk
+	// list reads the units of the walk, and is the code of a walk that ends there, or none. A run that supervises workers lists
+	// nothing itself (listUnit).
+	function list(mutates self) returns Option with ExitCode
+	// unitFields are what listUnit takes of the unit at index.
+	function unitFields(index Count) returns StringArray
+	// walkUnit works on the unit at index, one of the walking units that this process takes. What they share is prepared here,
+	// as the first of them is under way, so that a death of the compiler in preparing it falls on a unit.
+	function walkUnit(mutates self, index Count, walking Count) returns UnitWalked throws ast.OutputRefusal
+end 'SequentialWalk'
+
+union WalkSlot
+	pending
+	done(fields StringArray)
+	died(death WorkerDeath)
+end 'WalkSlot'
+
+typealias WalkSlots = Array with WalkSlot
+
+// WalkRun is a walk whose units workers run, as their supervisor takes it.
+type WalkRun uses W implements SupervisedRun where W implements ProgramWalk
+	var walk as W
+	var carried as WorkerSettings
+	// commandLine and operands are the run's, and the arguments of it that name what it walks.
+	var commandLine as StringArray
+	var operands as ast.StringList
+	var slots as WalkSlots
+	var taken as Count
+	// failed are the units that the compiler died on or that were never run.
+	var failed as Count
+	var notes as ast.StringList
+	var writeRefused as bool
+
+	static function make(consumes walk W, consumes settings WorkerSettings, commandLine StringArray, consumes operands ast.StringList) returns Self
+		return Self{walk: walk, carried: settings, commandLine: commandLine.clone(), operands: operands, slots: WalkSlots.create(0), taken: 0, failed: 0, notes: ast.StringList.create(0), writeRefused: false}
+	end 'make'
+
+	function command() returns String
+		return walk.command()
+	end 'command'
+
+	function settings() returns WorkerSettings
+		return carried.clone()
+	end 'settings'
+
+	function countedCases(count Count) returns String
+		return counted(count, one: "program", many: "programs")
+	end 'countedCases'
+
+	function took(mutates self, word String, mutates fields FieldReader) returns bool
+		if word != unitWord then return false
+		try walk.listUnit(fields) otherwise return false
+		return true
+	end 'took'
+
+	function listed(mutates self, cases Count)
+		if cases != walk.unitCount() then panic("{walk.command()}: a worker lists {walk.unitCount()} programs and says they are {cases}")
+		for _ in 0 upto cases 'units'
+			slots.push(WalkSlot.pending)
+		end 'units'
+	end 'listed'
+
+	// A walk's worker says of no unit that the run reaches it.
+	function startCase(serial Count)
+		panic("{walk.command()}: a worker says that the run reaches program {serial}")
+	end 'startCase'
+
+	function tookResult(mutates self, serial Count, mutates fields FieldReader) returns bool
+		try slots.set(serial, value: WalkSlot.done(fields.remaining())) otherwise return false
+		self.takeReady()
+		return true
+	end 'tookResult'
+
+	function holds(serial Count) returns bool
+		return match (try slots.get(serial) otherwise panic("{walk.command()}: a program past the run's")) 'slot'
+			pending gives false
+			done(_) gives true
+			died(_) gives true
+		end 'slot'
+	end 'holds'
+
+	function caseName(serial Count) returns String
+		return walk.unitName(serial)
+	end 'caseName'
+
+	function takeDeath(mutates self, serial Count, death WorkerDeath)
+		try slots.set(serial, value: WalkSlot.died(death.clone())) otherwise panic("{walk.command()}: a program past the run's")
+	end 'takeDeath'
+
+	function noteDeath(mutates self, consumes note String)
+		notes.push(note)
+	end 'noteDeath'
+
+	function takeReady(mutates self)
+		while taken < slots.count() and self.holds(taken) 'ready'
+			self.takeNext()
+		end 'ready'
+	end 'takeReady'
+
+	// takeNext takes in the next unit: one with no result by now was not run.
+	function takeNext(mutates self)
+		let index = taken
+		taken = offsetBy(taken, by: 1)
+		match consumes (try slots.get(index) otherwise panic("{walk.command()}: a program past the run's")).clone() 'slot'
+			pending then self.takeFailure(index, said: "not run: {walk.unitName(index)}")
+			done(fields) then self.takeDone(index, fields: fields)
+			died(death) then self.takeFailure(index, said: "failed  {walk.unitName(index)}: {death.described(self.rerunNote(index))}")
+		end 'slot'
+	end 'takeNext'
+
+	function takeDone(mutates self, index Count, fields StringArray)
+		var reader = FieldReader.make(fields)
+		try walk.takeUnit(index, fields: reader) otherwise (refusal) 'refused'
+			self.refuseWrite(refusal)
+		end 'refused'
+	end 'takeDone'
+
+	function takeFailure(mutates self, index Count, said String)
+		printError("{said}\n")
+		failed = offsetBy(failed, by: 1)
+		try walk.failUnit(index) otherwise (refusal) 'refused'
+			self.refuseWrite(refusal)
+		end 'refused'
+	end 'takeFailure'
+
+	function refuseWrite(mutates self, refusal ast.OutputRefusal)
+		_ = refusedOutput(refusal)
+		writeRefused = true
+	end 'refuseWrite'
+
+	// rerunNote is what a failure says of the command that runs the unit at index again: the run's command line with that unit's
+	// operand in place of the run's.
+	function rerunNote(index Count) returns String
+		var words = ast.StringList.create(0)
+		for word in givenWords(commandLine) 'words'
+			if not operands.contains(word) then words.push(word.clone())
+		end 'words'
+		words.push(walk.operand(index))
+		return " (rerun: {commandline.programName} {words.joined(separator: " ")})"
+	end 'rerunNote'
+
+	function walkCode(mutates self) returns ExitCode
+		return try walk.finish() otherwise (refusal) 'refused'
+			return refusedOutput(refusal)
+		end 'refused'
+	end 'walkCode'
+
+	function finish(mutates self) returns ExitCode
+		while taken < slots.count() 'left'
+			self.takeNext()
+		end 'left'
+		var code = self.walkCode()
+		if writeRefused then code = ast.refusedCode(code)
+		if failed > 0 then print("failed {counted(failed, one: "program", many: "programs")}, listed above\n")
+		for note in notes 'notes'
+			print("{note}\n")
+		end 'notes'
+		if code == 0 and (failed > 0 or notes.count() > 0) then return diagnosticsExitCode
+		return code
+	end 'finish'
+
+	// A walk that is refused has nothing to end.
+	function abandon(mutates self)
+		taken = slots.count()
+	end 'abandon'
+end 'WalkRun'
+
+// supervisesWalk is whether a run that takes many programs where manyUnits says so takes them in workers. A run that no command
+// line made has none to give a worker.
+function supervisesWalk(options Options, manyUnits bool) returns bool
+	return manyUnits and options.commandLine.count() > 0 and not options.worker.isSome()
+end 'supervisesWalk'
+
+// walked runs walk: as the worker that the process is, in workers where it takes many programs, which operands of the command line
+// name, and in this process otherwise.
+function walked(consumes walk W, manyUnits bool, consumes operands ast.StringList, options Options) uses W returns ExitCode throws ast.OutputRefusal where W implements SequentialWalk
+	match options.worker 'worker'
+		some(selection) then return try workWalk(walk, selection: selection)
+		none then break
+	end 'worker'
+	if not supervisesWalk(options, manyUnits: manyUnits) then return try walkHere(walk)
+	let scratch = try Scratch.make(options.scratches, store: options.store, kind: walk.command(), suffix: executableExtension(hostTarget()))
+	return superviseWalk(walk, scratch: scratch, settings: WorkerSettings.create(0), operands: operands, options: options)
+end 'walked'
+
+// superviseWalk takes the units of walk in workers, which run in scratch a copy of the compiler.
+function superviseWalk(consumes walk W, consumes scratch Scratch, consumes settings WorkerSettings, consumes operands ast.StringList, options Options) uses W returns ExitCode where W implements ProgramWalk
+	let run = WalkRun.make(walk, settings: settings, commandLine: options.commandLine, operands: operands)
+	return supervised(run, runScratch: scratch, environment: Environment.inherit, commandLine: options.commandLine)
+end 'superviseWalk'
+
+function walkHere(consumes walk W) uses W returns ExitCode throws ast.OutputRefusal where W implements SequentialWalk
+	var held = walk
+	let stopped = held.list()
+	if stopped.isSome() then return stopped.unwrap()
+	for index in 0 upto held.unitCount() 'units'
+		match consumes try held.walkUnit(index, walking: held.unitCount()) 'walked'
+			done(fields) then try takeWalked(held, index: index, fields: fields)
+			stops(code) then return code
+		end 'walked'
+	end 'units'
+	return try held.finish()
+end 'walkHere'
+
+function takeWalked(mutates walk W, index Count, fields StringArray) uses W throws ast.OutputRefusal where W implements SequentialWalk
+	var reader = FieldReader.make(fields)
+	try walk.takeUnit(index, fields: reader)
+end 'takeWalked'
+
+// workWalk is a worker of a walk: it takes the units that the file at selection names, lists every unit where it takes every one,
+// and reports what came of each.
+function workWalk(consumes walk W, selection String) uses W returns ExitCode throws ast.OutputRefusal where W implements SequentialWalk
+	var held = walk
+	let stopped = held.list()
+	if stopped.isSome() then return stopped.unwrap()
+	var names = ast.StringList.create(0)
+	for index in 0 upto held.unitCount() 'units'
+		names.push(held.unitName(index))
+	end 'units'
+	var told = WorkerSelection.new()
+	match consumes workerSelection(selection, names: names, changed: walkChanged) 'selection'
+		read(value) then told = value
+		refused(reason) then return refusedWorker(held.command(), reason: reason)
+	end 'selection'
+	if told.takesEvery() 'lists'
+		var lines = StringArray.create(0)
+		for index in 0 upto held.unitCount() 'listed'
+			lines.push(workerLine(WorkerMessage.told(unitWord.clone(), fields: held.unitFields(index))))
+		end 'listed'
+		reportListed(lines, cases: held.unitCount())
+	end 'lists'
+	var taken = ast.StringList.create(0)
+	for serial in told.serials 'selected'
+		taken.push(held.unitName(serial))
+	end 'selected'
+	var reports = CaseReports.ofWorker(taken, serials: told.serials.clone())
+	var stoppedCode = Option.none as Option with ExitCode
+	for i in 0 upto told.serials.count() 'walk'
+		reports.began(i)
+		match consumes try held.walkUnit(told.serials.get(i), walking: told.serials.count()) 'walked'
+			done(fields) then reports.holdEnded(i, fields: fields)
+			stops(code) then stoppedCode = Option.some(code)
+		end 'walked'
+		if stoppedCode.isSome() then break 'walk'
+		reports.flush()
+	end 'walk'
+	reports.writeHeld()
+	if stoppedCode.isSome() then return stoppedCode.unwrap()
+	return 0
+end 'workWalk'
+
+// refusedWorker is the code of a worker that refuses the run, having said why.
+function refusedWorker(command String, reason String) returns ExitCode
+	printError("{command}: {reason}\n")
+	return commandline.refusedExitCodeOf(command)
+end 'refusedWorker'

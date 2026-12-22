@@ -39,6 +39,10 @@ type TestRun implements SupervisedRun
 		return carried.clone()
 	end 'settings'
 
+	function countedCases(count Count) returns String
+		return counted(count, one: "case", many: "cases")
+	end 'countedCases'
+
 	function took(mutates self, word String, mutates fields FieldReader) returns bool
 		try self.takeReport(word, fields: fields) otherwise return false
 		return true
@@ -129,24 +133,12 @@ function listedLedger(consumes tally Tally, cases Count, paths ast.StringList) r
 	end 'tally'
 end 'listedLedger'
 
-typealias TestSupervisor = Supervisor with TestRun
-
-// supervised runs the cases of run in workers, which run a copy of the compiler made in runScratch, finishes runScratch and
-// gives the run's code.
-function supervised(consumes run TestRun, consumes runScratch Scratch, seed String, commandLine StringArray) returns ExitCode
-	var held = run
-	let compiler = try checkout.compilerOfRun(FilePath.init(runScratch.directory)) otherwise (e) 'uncopied'
-		_ = runScratch.finish()
-		held.abandon()
-		printError("{held.command()}: could not copy the compiler into the run's scratch directory {runScratch.directory}: {ast.replaceRefusal(e)}\n")
-		return commandline.refusedExitCodeOf(held.command())
-	end 'uncopied'
-	let command = WorkerCommand.make(compiler, seed: seed, commandLine: commandLine)
-	var supervisor = TestSupervisor.make(held, command: command, scratch: FilePath.init(runScratch.directory))
-	var code = supervisor.runAll()
-	if runScratch.finish() > 0 then code = diagnosticsExitCode
-	return code
-end 'supervised'
+// supervisedTests runs the cases of run in workers, which are given seed, the run's hash seed, and gives the run's code.
+function supervisedTests(consumes run TestRun, consumes runScratch Scratch, seed String, commandLine StringArray) returns ExitCode
+	var pinned = EnvMap.create()
+	pinned.upsert(ir.hashSeedVariable.clone(), value: seed.clone())
+	return supervised(run, runScratch: runScratch, environment: Environment.inheritUpdating(pinned), commandLine: commandLine)
+end 'supervisedTests'
 
 function reportPresent(honours RunHonours)
 	for capability in honours.present 'present'
@@ -156,17 +148,17 @@ function reportPresent(honours RunHonours)
 	end 'present'
 end 'reportPresent'
 
-// workerSelection is the selection of the file at path, of a worker that has read jobs, the cases of the whole run: changed is
-// why it refuses the run where they are not the cases that the selection was made of. The first worker dies here where a death is
-// planted in no case.
-function workerSelection(path String, jobs Jobs, changed String) returns SelectionRead
+// workerSelection is the selection of the file at path, of a worker that has read names, the names of the cases of the whole
+// run: changed is why it refuses the run where they are not the cases that the selection was made of. The first worker dies here
+// where a death is planted in no case.
+function workerSelection(path String, names ast.StringList, changed String) returns SelectionRead
 	var told = WorkerSelection.new()
 	match consumes readSelection(path) 'selection'
 		read(value) then told = value
 		refused(reason) then return SelectionRead.refused(reason.clone())
 	end 'selection'
 	if told.takesEvery() then dieIfPlantedAtReading()
-	if not told.takes(jobNames(jobs)) then return SelectionRead.refused(changed.clone())
+	if not told.takes(names) then return SelectionRead.refused(changed.clone())
 	return SelectionRead.read(told)
 end 'workerSelection'
 
@@ -227,12 +219,7 @@ function resultFields(result TestResult) returns StringArray
 	fields.count(result.interpretedNanos)
 	fields.flag(result.startsHostProcess)
 	fields.text(result.detail)
-	fields.count(result.mint.count())
-	for edit in result.mint 'mint'
-		fields.count(edit.begin)
-		fields.count(edit.until)
-		fields.text(edit.replacement)
-	end 'mint'
+	fields.edits(result.mint)
 	return fields.fields.clone()
 end 'resultFields'
 
@@ -245,12 +232,7 @@ function parsedResult(mutates fields FieldReader) returns TestResult throws Fiel
 	result.interpretedNanos = try fields.count()
 	result.startsHostProcess = try fields.flag()
 	result.detail = try fields.text()
-	let edits = try fields.count()
-	for _ in 0 upto edits 'mint'
-		let begin = try fields.count()
-		let until = try fields.count()
-		result.mint.push(syntax.Edit.make(begin, until: until, replacement: try fields.text()))
-	end 'mint'
+	result.mint = try fields.edits()
 	return result
 end 'parsedResult'
 
