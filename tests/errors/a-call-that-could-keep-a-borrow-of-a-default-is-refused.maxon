@@ -1,0 +1,111 @@
+// What a call may store in a `mutates` argument, and what the coroutine of an `async` call holds, are judged by the signature.
+// So a call that leaves out a default that ends with the statement is refused where its types would let the borrow be kept,
+// though the body keeps none: 'extra' of 'keeping' below. Each refusal is beside the form that its message names, which is
+// accepted: a parameter that 'consumes' what it is given, a value that borrows what the holder borrows already, an 'await'
+// where the call starts, and a variable passed to a promise that is awaited here.
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias Walk = ArrayIterator with Num
+
+function numbers(n Num) returns Nums
+	return [n, 8, 9, 10]
+end 'numbers'
+
+function walkOf(from Nums) returns Walk
+	return try from.createIterator() otherwise panic("empty")
+end 'walkOf'
+
+type Rope
+	export var walk as Walk
+
+	static function of(consumes w Walk) returns Self
+		return Self{walk: w}
+	end 'of'
+
+	function keeping(mutates self, extra Nums = numbers(5)) returns Num
+		return try extra.get(0) otherwise 77
+	end 'keeping'
+
+	function storing(mutates self, extra Nums = numbers(5)) returns Num
+		self.walk = walkOf(extra)
+		return try extra.get(0) otherwise 77
+	end 'storing'
+
+	function owning(mutates self, consumes extra Nums = numbers(5)) returns Num
+		return try extra.get(0) otherwise 77
+	end 'owning'
+
+	function walking(mutates self, extra Walk = walkOf(numbers(5))) returns Num
+		return extra.current()
+	end 'walking'
+end 'Rope'
+
+function readWalk(at Walk = walkOf(numbers(5))) returns Num
+	return at.current()
+end 'readWalk'
+
+function finish(consumes q Promise with Num) returns Num
+	return await q
+end 'finish'
+
+function keeps() returns Num
+	let xs = numbers(3)
+	var r = Rope.of(walkOf(xs))
+	return r.keeping()
+end 'keeps'
+
+function keepsAWrittenOne() returns Num
+	let xs = numbers(3)
+	var r = Rope.of(walkOf(xs))
+	return r.keeping(numbers(5))
+end 'keepsAWrittenOne'
+
+function stores() returns Num
+	let xs = numbers(3)
+	var r = Rope.of(walkOf(xs))
+	return r.storing()
+end 'stores'
+
+function owns() returns Num
+	let xs = numbers(3)
+	var r = Rope.of(walkOf(xs))
+	return r.owning()
+end 'owns'
+
+function walks() returns Num
+	let xs = numbers(3)
+	var r = Rope.of(walkOf(xs))
+	return r.walking()
+end 'walks'
+
+function walksWhatItBorrows() returns Num
+	let xs = numbers(3)
+	var r = Rope.of(walkOf(xs))
+	return r.walking(walkOf(xs))
+end 'walksWhatItBorrows'
+
+function passedOn() returns Num
+	return finish(async readWalk())
+end 'passedOn'
+
+function awaitedWhereItStarts() returns Num
+	return await async readWalk()
+end 'awaitedWhereItStarts'
+
+function awaitedHere() returns Num
+	let spare = numbers(5)
+	let q = async readWalk(walkOf(spare))
+	return await q
+end 'awaitedHere'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 56:11
+// expect-error: E3927 at 62:11
+// expect-error: E3927 at 68:11
+// expect-error: E3927 at 80:11
+// expect-error: E3927 at 90:16

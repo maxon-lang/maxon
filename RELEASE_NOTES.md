@@ -85,8 +85,8 @@ release's version as its heading when the release is cut.
   as a `mutates` argument's must be. A method with a read-only receiver that returns a place of another type (an `int`
   field as a `float`, a range as another typealias, a subtype as its parent, a byte of an array as a wider `int`) gives
   the converted value, to be read only, and changing it is `E2013`. A `mutates self` method that returns one is `E3926`.
-  A method that lends on what a method of the first kind gives is `E3926` where it passes that method a literal
-  (`return self.pick(false)`), since a converted value may come from any argument.
+  A method that lends on what a method of the first kind gives is `E3926` where it passes a literal to a parameter that
+  method may return (`return self.pick(5)`), since what is returned may then be the literal.
   0.6.0 compiled these programs: a read could give the wrong bits, and a write could put a value outside the field's
   range or type into it.
   Fix: declare the result with the place's type; or, to change a value of the other type, change the field or element
@@ -251,15 +251,33 @@ release's version as its heading when the release is cut.
   (`try box.at(0) otherwise Held.full(walkOf(makeItems()))`). 0.6.0 compiled these programs and read freed memory.
   Fix: change the value after the loop, or walk a copy of it; bind what the branch borrows to a local before the branch.
 - What the default of an argument makes ends with the statement of the call that leaves the argument out, as an argument
-  made there does, and what the default of a field makes with the statement of the record literal. So a place or an iterator
-  that the call gives out of the default is `E3927` where it is bound, returned, stored or borrowed by an error that a
-  handler names (`let x = pick()` of `function pick(items Nums = numbers()) returns borrowed Nums`), and `E3926` where a
-  function that returns a borrowed place returns it; so is a literal whose field has a default that borrows what it makes
-  (`at = walkOf(numbers())`). 0.6.0 compiled these programs and read freed memory. A default that lies in the data of the
-  program, and what a fallback of a `try` keeps, are lent as before.
-  Fix: copy what the call gives (`pick().clone()`); or bind the value to a variable and pass it
-  (`let items = numbers()`, then `pick(items)`); give the field no default, and take what it borrows as a parameter of the
-  factory.
+  made there does, and what the default of a field makes with the statement of the record literal. So what a call gives
+  out of a default is `E3927` where it is bound, stored, or borrowed by a walk, an error that a handler names, a field
+  or a coroutine that outlives the statement (`let x = pick()` of `function pick(items Nums = numbers()) returns
+  borrowed Nums`), and `E3926` where a function that returns a borrowed place returns it; so is a literal whose field
+  has a default that borrows what it makes (`at = walkOf(numbers())`). 0.6.0 compiled these programs, and they read
+  freed memory where the function gave out what the default made. A default that lies in the data of the program, and
+  what a fallback of a `try` keeps, are lent as before. A function that returns a borrowed place is taken to give out
+  only the parameters that some `return` of it may give a place of, which the compiler reads from its body, so `trim()`,
+  `trimStart()` and `trimEnd()`, which leave out their set, need no `.clone()` for it. A function whose body starts to
+  return a place in another of its parameters can so break its callers.
+  Fix: bind the value to a variable and pass it (`let items = numbers()`, then `pick(items)`), or copy a returned place
+  (`pick().clone()`). In a function that `returns borrowed`, pass a place the function was lent, or declare `returns T`
+  and give a copy. Give the field no default, and take what it borrows as a parameter of the factory.
+- Five shapes that read no freed memory are refused too, with the same codes, where a call leaves the argument out. A
+  result that holds a borrow (an iterator), and an error that does, borrow the default whether or not the function puts
+  it there, as `let w = walkOf(xs)` of `function walkOf(from Nums, opts Nums = numbers()) returns Walk` does. A function
+  that returns an element of a view that it holds in a `var`, or takes from a destructuring, a `match` binding or a
+  `for` variable, is taken to give out every parameter. So is a function that returns a borrowed tuple with a view in
+  it. A call that could store a borrow of the default through `mutates`, in a value whose type holds a borrow, is
+  refused though the function stores none. So is an `async` call that reads the default where its promise is passed on
+  to be awaited, as `finish(async readWalk())` is. 0.6.0 compiled these programs.
+  Fix: for the first three, bind the value to a variable and pass it (in a function that `returns borrowed`, pass a
+  place the function was lent). Where a call could store it, a variable passed there is refused as well: declare the
+  parameter `consumes`, so that the callee owns what it is given, or, where the parameter's own type holds a borrow (an
+  iterator), pass it a value that borrows only what the value it could be stored in borrows already. For the promise,
+  await the call where it starts (`await async readWalk()`), or bind the value to a variable, pass it, and await the
+  promise in the function that starts the call (`let q = async readWalk(at)`, then `await q`).
 - Every `HttpHandler` must decide whether to accept a request before the server reads its body.
   Fix: Add `function admit(head RequestHead) returns HttpAdmission` to each handler and return `HttpAdmission.accepted` to keep its existing behavior.
 - A send fails with a new case, `SendError.cancelled`, where its sender is a cancelled coroutine of a task (`main`, a test

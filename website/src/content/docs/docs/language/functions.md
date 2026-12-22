@@ -125,8 +125,11 @@ argument is **E2015**.
 
 What a default makes ends with the statement of the call, as an argument made there does. A call that gives a place or an
 iterator out of a defaulted argument can be read in its own statement (`print("{longest().count()}\n")`), and binding, returning or
-storing what it gives is **E3927** (**E3926** in a function that `returns borrowed`). Copy the result with `.clone()`, or pass the
-argument a variable that holds the value.
+storing what it gives is **E3927** (**E3926** in a function that `returns borrowed`). A place lies in a defaulted argument only
+where the function may return a place in it (see [Returning a Borrowed Place](/docs/language/ownership-and-borrowing/#returning-a-borrowed-place)), so `s.trim()` is
+kept and returned like `s` itself, while an iterator is taken to borrow the argument whatever the function does with it. Copy
+a returned place with `.clone()`, or pass the argument a variable that holds the value (in a function that `returns borrowed`,
+a place that the function was lent).
 
 ## Caller-Location Defaults (`__line__`, `__file__`)
 

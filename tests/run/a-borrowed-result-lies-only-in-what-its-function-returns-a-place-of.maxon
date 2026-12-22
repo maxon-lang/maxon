@@ -1,0 +1,255 @@
+// A call's borrowed result lies only in the parameters that some return of the callee may give a place of, so an argument the
+// callee never returns lends nothing: it may be a temporary, written or left to its default, and the result may be kept. Each
+// form of a function is here, a chain of calls in both orders of declaration, a pair that call each other, and a callee that
+// returns only literals.
+//> free 3 3, static 3 3, method 3 3, extension 3 3, generic 3 3, thrown 3 3
+//> trimmed a b a b, loop a b, greeting hello
+//> chain 3 3, turned 3 3, pair 3 3
+//> literals big small b
+//> scalar 7, awaited 7, in the statement 3 2, of the data 3 3
+//> kept [a b] [a b  ] [  a b]
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias NumBox = Box with Num
+
+typealias Tags = Array with Num
+
+let shared = [5, 8, 9]
+
+function numbers(n Num) returns Nums
+	return [n, 8, 9]
+end 'numbers'
+
+// scratch reuses the memory of what was freed before it.
+function scratch() returns Num
+	let noise = numbers(99)
+	return try noise.count() as Num otherwise 0
+end 'scratch'
+
+function first(a Nums, b Nums = numbers(5)) returns borrowed Nums
+	if b.count() == 0 then panic("empty")
+	return a
+end 'first'
+
+type Pick
+	export var n as Num
+
+	static function make() returns Pick
+		return Pick{n: 0}
+	end 'make'
+
+	static function firstOf(a Nums, b Nums = numbers(5)) returns borrowed Nums
+		if b.count() == 0 then panic("empty")
+		return a
+	end 'firstOf'
+
+	function first(a Nums, b Nums = numbers(5)) returns borrowed Nums
+		if b.count() == n as Count then panic("as many as the pick")
+		return a
+	end 'first'
+end 'Pick'
+
+extension Pick
+	function second(a Nums, b Nums = numbers(5)) returns borrowed Nums
+		if b.count() == 0 then panic("empty")
+		return a
+	end 'second'
+end 'Pick'
+
+function tagged(a Nums, tag T, b Nums = numbers(5)) uses T returns borrowed Nums
+	if b.count() == 0 then panic("empty")
+	return a
+end 'tagged'
+
+enum Bad implements Error
+	empty
+end 'Bad'
+
+function checked(a Nums, b Nums = numbers(5)) returns borrowed Nums throws Bad
+	if b.count() == 0 then throw Bad.empty
+	return a
+end 'checked'
+
+function tidy(s String) returns borrowed String
+	return s.trim()
+end 'tidy'
+
+function unwrapped(text String) returns String
+	var t = text.trim()
+	while t.startsWith("(") 'p'
+		t = t.sliceBytes(1, endPos: t.byteLength() - 1).trim()
+	end 'p'
+	return t.clone()
+end 'unwrapped'
+
+function greeting() returns borrowed String
+	return "  hello  ".trim(CharacterSet.whitespacesAndNewlines)
+end 'greeting'
+
+// Each is declared before what it returns.
+function outer(a Nums, b Nums = numbers(5)) returns borrowed Nums
+	return middle(a, b: b)
+end 'outer'
+
+function middle(a Nums, b Nums) returns borrowed Nums
+	return first(a, b: b)
+end 'middle'
+
+// Each is declared after what it returns.
+function inner(a Nums, b Nums) returns borrowed Nums
+	return first(a, b: b)
+end 'inner'
+
+function turned(a Nums, b Nums = numbers(5)) returns borrowed Nums
+	return inner(a, b: b)
+end 'turned'
+
+function even(a Nums, n Num, b Nums = numbers(5)) returns borrowed Nums
+	if n == 0 then return a
+	return odd(a, n: n - 1, b: b)
+end 'even'
+
+function odd(a Nums, n Num, b Nums = numbers(6)) returns borrowed Nums
+	if n == 0 then return a
+	return even(a, n: n - 1, b: b)
+end 'odd'
+
+type Label
+	export var n as Num
+
+	static function of(n Num) returns Label
+		return Label{n: n}
+	end 'of'
+
+	function text() returns borrowed String
+		if n > 2 then return "big"
+		return "small"
+	end 'text'
+end 'Label'
+
+function named(xs Nums, n Num) returns borrowed String
+	if xs.count() < n as Count then return "small"
+	return "big"
+end 'named'
+
+type Box uses T
+	export var held as T
+
+	static function of(consumes held T) returns Self
+		return Self{held: held}
+	end 'of'
+
+	// At an instance of numbers the parameter is a scalar, which the body of the generic never returns.
+	function at(i Num) returns borrowed T
+		if i > 100 then panic("past")
+		return held
+	end 'at'
+end 'Box'
+
+function bumped(value Num, mutates i Num) returns Num
+	i = try i + 1 otherwise panic("past")
+	return value
+end 'bumped'
+
+function count(a Nums, b Nums = numbers(5)) returns borrowed Num
+	if b.count() == 0 then panic("empty")
+	return try a.get(0) otherwise panic("empty")
+end 'count'
+
+function own(b Nums = numbers(5)) returns borrowed Nums
+	return b
+end 'own'
+
+function ofData(b Nums = shared) returns borrowed Nums
+	return b
+end 'ofData'
+
+function pickDefault(x Tags = Tags from [7, 8]) returns borrowed Tags
+	return x
+end 'pickDefault'
+
+type Sets
+	static let usual = [5, 8, 9]
+
+	static function ofStatic(b Nums = usual) returns borrowed Nums
+		return b
+	end 'ofStatic'
+end 'Sets'
+
+// The default of the set that each trim leaves out is a `static let`, and no trim returns it.
+function trims(s String)
+	let both = s.trim()
+	let leading = s.trimStart()
+	let trailing = s.trimEnd()
+	_ = scratch()
+	print("kept [{both}] [{leading}] [{trailing}]\n")
+end 'trims'
+
+function forms()
+	let p = Pick.make()
+	let xs = numbers(3)
+	let a = first(xs)
+	let b = first(xs, b: numbers(7))
+	let c = Pick.firstOf(xs)
+	let d = Pick.firstOf(xs, b: numbers(7))
+	let e = p.first(xs)
+	let f = p.first(xs, b: numbers(7))
+	let g = p.second(xs)
+	let h = p.second(xs, b: numbers(7))
+	_ = scratch()
+	print("free {try a.get(0) otherwise 0} {try b.get(0) otherwise 0}, ")
+	print("static {try c.get(0) otherwise 0} {try d.get(0) otherwise 0}, ")
+	print("method {try e.get(0) otherwise 0} {try f.get(0) otherwise 0}, ")
+	print("extension {try g.get(0) otherwise 0} {try h.get(0) otherwise 0}, ")
+end 'forms'
+
+function bound()
+	let xs = numbers(3)
+	let a = tagged(xs, tag: 1)
+	let b = tagged(xs, tag: "one", b: numbers(7))
+	let c = try checked(xs) otherwise panic("empty")
+	let d = try checked(xs, b: numbers(7)) otherwise panic("empty")
+	_ = scratch()
+	print("generic {try a.get(0) otherwise 0} {try b.get(0) otherwise 0}, ")
+	print("thrown {try c.get(0) otherwise 0} {try d.get(0) otherwise 0}\n")
+end 'bound'
+
+function chains()
+	let xs = numbers(3)
+	let a = outer(xs)
+	let b = outer(xs, b: numbers(7))
+	let c = turned(xs)
+	let d = turned(xs, b: numbers(7))
+	let e = even(xs, n: 4)
+	let f = odd(xs, n: 3, b: numbers(7))
+	_ = scratch()
+	print("chain {try a.get(0) otherwise 0} {try b.get(0) otherwise 0}, ")
+	print("turned {try c.get(0) otherwise 0} {try d.get(0) otherwise 0}, ")
+	print("pair {try e.get(0) otherwise 0} {try f.get(0) otherwise 0}\n")
+end 'chains'
+
+function literals()
+	let big = Label.of(4).text()
+	let small = named(numbers(1), n: 7)
+	var letters = try named(numbers(3), n: 2).createIterator() otherwise panic("empty")
+	_ = scratch()
+	print("literals {big} {small} {letters.current()}\n")
+end 'literals'
+
+function main() returns ExitCode
+	forms()
+	bound()
+	let s = "  a b  "
+	print("trimmed {tidy(s)} {s.trim()}, loop {unwrapped("((a b))")}, greeting {greeting()}\n")
+	chains()
+	literals()
+	let box = NumBox.of(7)
+	var i = 1 as Num
+	let scalar = bumped(box.at(i), i: i)
+	let awaited = await async count(numbers(7))
+	print("scalar {scalar}, awaited {awaited}, in the statement {own().count()} {pickDefault().count()}, of the data {ofData().count()} {Sets.ofStatic().count()}\n")
+	trims("  a b  ")
+	return 0
+end 'main'

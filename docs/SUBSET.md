@@ -756,10 +756,10 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   TypeEntry` gives a place of type `TypeEntry` that it borrows from its arguments, where `returns TypeEntry` gives a
   value the caller owns. `borrowed` is a word only between `returns` and a type, so it stays a name everywhere else.
   Every `return` of such a function names a place in what the caller lent it: a `let` or `mutates` parameter or a `self`
-  that is not `consumes`, a field or an element of one at any depth, or a call of another such function whose lenders
-  are such places (a scalar argument lends nothing to a place that is not a scalar, and a place lent from a view, of any
-  element type, lies in what the view borrows, which must then be such a place; a built-in's lend lies in its receiver
-  alone, so its index lends nothing). The place may be a frozen value
+  that is not `consumes`, a field or an element of one at any depth, or a call of another such function whose lenders,
+  those it may return a place of, are such places (a scalar argument lends nothing to a place that is not a scalar, and
+  a place lent from a view, of any element type, lies in what the view borrows, which must then be such a place; a
+  built-in's lend lies in its receiver alone, so its index lends nothing). The place may be a frozen value
   that holds a `T` (`frozen with T`, at any depth): the function returns its contents, a read-only place rooted where
   the frozen value lies, as a `let` parameter and a `let` receiver read the contents of a frozen value they are given
   (one rule: `check.lendsContents`, and `ir.contentsLent` in lowering, the word `rt.frozen.get` gives). A local, a match
@@ -790,12 +790,18 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   parameter; binding it, returning it from an ordinary function or passing it to `consumes` is `E3901`, or `E3900` where
   what it borrows from is borrowed itself, and `clone()` is the fix; a scalar result is copied like any scalar.
   Assigning through it, passing it to `mutates`, calling a `mutates self` method on it and moving it on as a for's cursor
-  are `E2013` in this form, which lends a place only to be read. Which argument the place lies in is the callee's to
-  decide, so, as a `let` projection in Hylo borrows its `let` arguments, the result borrows every argument the call
-  passes to a `let` or `mutates` parameter, the receiver among them, for as long as the caller uses it: everywhere a
-  place is held (an argument while later ones are evaluated, an operand, a for over it, a match binding
-  of it) it holds each of those, and an argument passed `mutates`, `consumes` or `sets` beside it that overlaps one is
-  `E3186`. A built-in that lends borrows its receiver alone, so `v.get(i)` of a view borrows nothing of `i`. A scalar
+  are `E2013` in this form, which lends a place only to be read. The place lies in the parameters, `self` among them,
+  that some `return` of the callee may give a place of, which the callee's module proves from its body and publishes
+  with the function's other facts (`ast.lendsFrom`, `check/lentplaces.maxon`), so the result borrows those of the
+  arguments given to its `let` and `mutates` parameters, the receiver among them, for as long as the caller uses it.
+  Where no body decides (a call through a bound or an interface value) or the proof cannot follow a `return` (a view
+  held in a `var`, or taken from a destructuring, a `match` binding or a `for` variable), it borrows each of them, as a
+  `let` projection in Hylo borrows its `let` arguments. The body decides for a returned place alone: a value that holds
+  a borrow, an error, what a call may store in a `mutates` argument and what the coroutine of an `async` call holds are
+  judged by the signature. Everywhere a place is held (an argument while later ones are evaluated, an operand, a for
+  over it, a match binding of it) the result holds each of those, and an argument passed `mutates`, `consumes` or `sets`
+  beside it that overlaps one is `E3186`. A built-in that lends borrows its receiver alone, so `v.get(i)` of a view
+  borrows nothing of `i`. A scalar
   argument lends nothing to a result that is not a scalar. A view is no scalar: it lends, and a result lent from it lies in
   what the view borrows (`check.standsForBorrows`; a view that the call lends may be the argument's own words, which lie in
   the argument), which a managed result then holds, so
@@ -1005,8 +1011,9 @@ and an index, and nothing counts references.
   capture is given a value that borrows its own place, since a change of it would free what the value points into
   (`E3927`); it may be given what it carries, as `p.rest = p.rest.slice(..)` does where `rest` is a view.
 - **An error borrows what a result of its call would** (`check.errorBorrows`): a call that fails gives its error in place
-  of its result, so where the error's type holds a borrow it borrows what the lenders of the call lend, and a `throw`
-  what the thrown value borrows. A `throw` goes to the `try` that takes it, as a call's failure does, and is judged there.
+  of its result, so where the error's type holds a borrow it borrows what every lender of the call lends, whatever the
+  function puts in the error, and a `throw` what the thrown value borrows. A `throw` goes to the `try` that takes it, as
+  a call's failure does, and is judged there.
   The name a handler binds the error to holds those borrows while the handler runs (`E3186` for a change of what it
   borrows there). The handler runs once what is declared inside the `try` has ended, so an error that borrows one of those
   is `E3927` where the handler names it, and so is one passed on to the caller that borrows anything the caller did not
@@ -4145,13 +4152,16 @@ A parameter takes a default with `= expr` after its type (`function connect(port
 parameter that is not `mutates` or `sets`, and on a function or a method but not on an interface requirement, a union case or a
 closure (`E2015`, which names the parameter and says to remove the default and pass the place at each call; the call that leaves the argument out is not refused again for it). The default is an expression of the module that declares the function, written and resolved there without the
 parameters, and a call that leaves the argument out evaluates it, in that module, as an argument of its own (a default naming a
-constant, an enum case or a `static let` reads it there). What the default makes lives as long as an argument written there
-would (`check.passedLenders`): its statement ends it, so what the call lends or borrows of it outlives the statement (bound, returned, kept in a
-field, borrowed by an error that a handler names, read by the coroutine of an `async` call that the statement does not await) only where a
-binding keeps it, as it keeps a value reached through the fallback of a lent try (`ast.keptDefault`), and is `E3927` or `E3926` otherwise. A default
-that lies in the executable's data lasts. The module that declares the default judges it (`ast.DefaultLends`), a field's too, which a record literal leaves out. It is typed against the parameter's type where the function is checked
-(ownership and ranges too, as the argument of a call), and the call keeps `0` in `CallInfo.ordered` for it, which lowering fills
-from `ParamSpec.defaultExpr`. What it may wait for and send is the reader's, and a default that is a function value is the
+constant, an enum case or a `static let` reads it there). What the default makes lives as long as an argument written
+there would (`check.passedLenders`): its statement ends it, so what the call borrows of it, or lends of it where the
+callee may return a place in it (see "Ownership"), outlives the statement (bound, returned, kept in a field, borrowed by
+an error that a handler names, read by the coroutine of an `async` call that the statement does not await) only where a
+binding keeps it, as it keeps a value reached through the fallback of a lent try (`ast.keptDefault`), and is `E3927` or
+`E3926` otherwise. A default that lies in the executable's data lasts. The module that declares the default judges it
+(`ast.DefaultLends`), a field's too, which a record literal leaves out. It is typed against the parameter's type where
+the function is checked (ownership and ranges too, as the argument of a call), and the call keeps `0` in
+`CallInfo.ordered` for it, which lowering fills from `ParamSpec.defaultExpr`. What it may wait for and send is the
+reader's, and a default that is a function value is the
 argument the call passes (see "Services", stored code). A call may leave out any parameter that has a default; the first argument may be named when the
 first parameter has a default (`connect(retries: 5)`), a later argument is always named, and a missing parameter with no default
 is `E3036` as before, which counts the arguments the author writes and names the range from the parameters with no default to all of them (`'connect' expects 0 to 2 argument(s) but 3 were provided`).

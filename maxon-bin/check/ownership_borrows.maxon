@@ -164,12 +164,15 @@ end 'addLenderBorrows'
 
 // CallLender is a value of a call that what the call gives or writes may borrow from: the function value it calls, which
 // it reads as a let argument is read, its receiver or an argument, written or left to its default, taken as conv says.
+// position is where the call passes it, 0 for the receiver and i + 1 for the parameter i (ast.lendsFrom), and 0 for the
+// function value, which only callLenders lists.
 type CallLender
 	export let lender as Lender
 	export let conv as ast.Convention
+	export let position as Count
 
-	static function make(consumes lender Lender, conv ast.Convention) returns Self
-		return Self{lender: lender, conv: conv}
+	static function make(consumes lender Lender, conv ast.Convention, position Count) returns Self
+		return Self{lender: lender, conv: conv, position: position}
 	end 'make'
 end 'CallLender'
 
@@ -179,7 +182,7 @@ typealias CallLenders = Array with CallLender
 // leaves one out.
 function callLenders(ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID) returns CallLenders
 	var out = CallLenders.create(0)
-	if call.kind == ast.CallKind.callValue then out.push(CallLender.make(Lender.written(ast.callExprCallee(ms.tree(), id: e)), conv: ast.Convention.convLet))
+	if call.kind == ast.CallKind.callValue then out.push(CallLender.make(Lender.written(ast.callExprCallee(ms.tree(), id: e)), conv: ast.Convention.convLet, position: 0 as Count))
 	out.append(passedLenders(e, call: call, receiver: receiver))
 	return out
 end 'callLenders'
@@ -188,11 +191,11 @@ end 'callLenders'
 // parameter's default. Whatever asks what the arguments of a call lend lists them here, so that none forgets a default.
 function passedLenders(e ast.NodeID, call ast.CallInfo, receiver ast.NodeID) returns CallLenders
 	var out = CallLenders.create(0)
-	if receiver != 0 then out.push(CallLender.make(Lender.written(receiver), conv: call.selfConv))
+	if receiver != 0 then out.push(CallLender.make(Lender.written(receiver), conv: call.selfConv, position: 0 as Count))
 	for i in 0 upto call.ordered.count() 'args'
 		let arg = call.ordered.get(i)
 		let lender = Lender.omitted(e, place: i) if arg == 0 else Lender.written(arg)
-		out.push(CallLender.make(lender, conv: call.paramSpecAt(i).conv))
+		out.push(CallLender.make(lender, conv: call.paramSpecAt(i).conv, position: i + 1))
 	end 'args'
 	return out
 end 'passedLenders'
@@ -256,11 +259,9 @@ end 'valueCapturesNothing'
 // letCapturesNothing is capturesNothing of a local, which only a 'let' of the function can answer: nothing writes it again,
 // so it holds what its initializer gave.
 function letCapturesNothing(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID) returns bool
-	let entry = o.c.typing.localAt(local as Count).clone()
-	if entry.isVar or entry.isParam or entry.definedAt == 0 or ms.tree().kindOf(entry.definedAt) != ast.NodeKind.letStmt 'notLet'
-		return false
-	end 'notLet'
-	return capturesNothing(o, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: entry.definedAt))
+	let init = letInit(ms.tree(), entry: o.c.typing.localAt(local as Count))
+	if init == 0 then return false
+	return capturesNothing(o, p: p, ms: ms, e: init)
 end 'letCapturesNothing'
 
 // copiesScalarsOnly is whether every capture of the closure is a scalar it copied: the closure owns nothing that lends a
@@ -274,7 +275,13 @@ function copiesScalarsOnly(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	return true
 end 'copiesScalarsOnly'
 
-// addArgumentBorrows adds what a value a call makes may borrow through one argument: what it borrows itself, if it holds a
+// lendsArgumentPlace is whether a value that a call makes may point into the place of the argument arg, taken as conv says:
+// a value the call owns, a scalar and a String literal lend nothing.
+function lendsArgumentPlace(o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, conv ast.Convention) returns bool
+	return not ast.ownsValue(conv) and ast.lendsPlace(ms.types, reads: p.types, t: ownType(o, node: arg)) and not isStaticString(ms, e: arg)
+end 'lendsArgumentPlace'
+
+// addArgumentBorrows adds what a value a call makes may borrow through one argument:what it borrows itself, if it holds a
 // borrow or is a function value whose closure does, and each place it is or is lent from (lentPaths), if it is a managed
 // value the call is lent that a cursor could point into, as a function value's closure is. A scalar, a value the call owns,
 // a function value that captured nothing and a String literal or a constant of the data, which last the whole run, lend
@@ -285,7 +292,7 @@ function addArgumentBorrows(mutates o Ownership, p ast.Project, mutates ms ast.M
 		addValueBorrows(o, p: p, ms: ms, e: arg, fallback: fallback, out: out)
 		if not ownsLendableOf(o, p: p, ms: ms, t: t) then return
 	end 'holds'
-	if ast.ownsValue(conv) or not ast.lendsPlace(ms.types, reads: p.types, t: t) or isStaticString(ms, e: arg) then return
+	if not lendsArgumentPlace(o, p: p, ms: ms, arg: arg, conv: conv) then return
 	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.funcTy) 'function'
 		if capturesNothing(o, p: p, ms: ms, e: arg) then return
 		out.addAll(borrowsOf(o, p: p, ms: ms, e: arg))
@@ -547,7 +554,7 @@ function requireAbsorbedBorrows(mutates o Ownership, p ast.Project, mutates ms a
 	if not writesAnArgument(call, receiver: receiver) then return
 	let lenders = callLenders(ms, e: e, call: call, receiver: receiver)
 	for i in 0 upto lenders.count() 'lenders'
-		if ast.isByAddress(lenders.get(i).conv) then requireAbsorbedBy(o, p: p, ms: ms, site: site, lenders: lenders, target: i)
+		if ast.isByAddress(lenders.get(i).conv) then requireAbsorbedBy(o, p: p, ms: ms, site: site, call: call, lenders: lenders, target: i)
 	end 'lenders'
 end 'requireAbsorbedBorrows'
 
@@ -560,7 +567,7 @@ function writesAnArgument(call ast.CallInfo, receiver ast.NodeID) returns bool
 	return false
 end 'writesAnArgument'
 
-function requireAbsorbedBy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, lenders CallLenders, target Count)
+function requireAbsorbedBy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.CallInfo, lenders CallLenders, target Count)
 	let written = match (try lenders.get(target) otherwise panic("ownership: a call has no lender {target}")).lender 'target'
 		written(value) gives value
 		omitted(_, _) panic("ownership: a call leaves out an argument it passes by address")
@@ -569,10 +576,36 @@ function requireAbsorbedBy(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	if stored.count() == 0 then return
 	var b = OwnBorrows.new()
 	for i in 0 upto lenders.count() 'others'
-		if i != target then addLenderBorrows(o, p: p, ms: ms, from: lenders.get(i), fallback: false, out: b)
+		if i == target then continue 'others'
+		var from = OwnBorrows.new()
+		addLenderBorrows(o, p: p, ms: ms, from: lenders.get(i), fallback: false, out: from)
+		if from.untracked 'untracked'
+			failCouldStore(o, p: p, ms: ms, site: site, call: call, from: lenders.get(i), holder: stored.get(0))
+			return
+		end 'untracked'
+		b.addAll(from)
 	end 'others'
 	requireHeldByEach(o, p: p, ms: ms, b: b, holders: stored, site: site)
 end 'requireAbsorbedBy'
+
+// failCouldStore refuses the call that could store in the local holder a borrow that its lender from gives and that the
+// compiler cannot follow, as one of what the statement ends is. A value the callee owns lends nothing, so 'consumes' mends
+// a parameter whose type holds no borrow; a value that holds one is stored only where the holder borrows it already.
+function failCouldStore(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.CallInfo, from CallLender, holder ast.LocalID)
+	let name = o.c.typing.localAt(holder as Count).name.clone()
+	if call.kind == ast.CallKind.callValue 'value'
+		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this call could store in '{name}' a borrow that the compiler cannot follow; pass it only values that borrow what '{name}' borrows already")
+		return
+	end 'value'
+	var param = ast.receiverName.clone()
+	if from.position > 0 then param = call.paramSpecAt(from.position - 1).name.clone()
+	let callee = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: call.signature()).name.clone()
+	if from.conv == ast.Convention.convLet and not holdsBorrowOf(o, p: p, ms: ms, t: lenderType(o, lender: from.lender)) 'owned'
+		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "'{callee}' could store in '{name}' a borrow of what '{param}' is given, which ends with the statement, or which the compiler cannot follow; declare '{param}' 'consumes', so that '{callee}' owns what it is given")
+		return
+	end 'owned'
+	fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "'{callee}' could store in '{name}' a borrow that '{param}' holds of a value that ends with the statement, or that the compiler cannot follow; pass '{param}' a value that borrows only what '{name}' borrows already")
+end 'failCouldStore'
 
 // requireBorrowsStay refuses a value that holds a borrow where it is consumed into something that may outlive what it
 // borrows. A binding, a cast, a branch, a part of a literal, an argument and a result give it on to what takes them, which

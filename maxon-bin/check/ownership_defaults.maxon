@@ -241,7 +241,13 @@ function requireDefaultLasts(mutates o Ownership, p ast.Project, mutates ms ast.
 	let made = defaultLends(o, p: p, ms: ms, site: site, place: place)
 	let life = made.borrows if view else made.place
 	if life == ast.LentLife.lasts and not made.held then return
-	failMadeHere(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: site), fnName: fnName, what: "the default of '{paramNameAt(o, site: site, place: place)}', which this call takes,")
+	let param = paramNameAt(o, site: site, place: place)
+	let at = offsetOfOwn(o, p: p, ms: ms, node: site)
+	if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: site)) 'borrows'
+		failMadeHere(o, p: p, site: at, fnName: fnName, what: "the default of '{param}', which this call takes,")
+		return
+	end 'borrows'
+	fail(o, p: p, site: at, code: diag.errBorrowedReturn, msg: "'{fnName}' returns a borrowed place, and '{projectionName(o, p: p, ms: ms, call: site)}' may return a place in its parameter '{param}', which this call leaves out: its default is made here, and nothing owns it once '{fnName}' returns; pass '{param}' a place '{fnName}' was lent, or declare 'returns T' to give a value")
 end 'requireDefaultLasts'
 
 // lendDefaults lends the coroutine of the async call e what the defaults of the arguments it leaves out borrow, as
@@ -256,7 +262,7 @@ function lendDefaults(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		if ordered.get(i) != 0 or not holdsBorrowOf(o, p: p, ms: ms, t: ownCall(o, node: call).paramSpecAt(i).ty) then continue 'args'
 		let life = defaultLends(o, p: p, ms: ms, site: call, place: i).borrows
 		if not awaited and defaultEnds(o, p: p, ms: ms, site: call, place: i, life: life, fallback: false) 'ends'
-			fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "the coroutine of this `async` call reads the default of '{paramNameAt(o, site: call, place: i)}' until the promise is awaited, and it holds a borrow of a value that ends with this statement; bind what it borrows to a variable first, and pass '{paramNameAt(o, site: call, place: i)}' a value made from that variable")
+			fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "the coroutine of this `async` call reads the default of '{paramNameAt(o, site: call, place: i)}' until the promise is awaited, and it holds a borrow of a value that ends with this statement; await the call where it starts, with 'await async', or bind what it borrows to a variable first, pass '{paramNameAt(o, site: call, place: i)}' a value made from that variable, and await the promise in this function")
 			continue 'args'
 		end 'ends'
 		let locals = defaultLocals(o, p: p, ms: ms, site: call, place: i)

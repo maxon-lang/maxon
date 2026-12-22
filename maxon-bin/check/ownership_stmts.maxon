@@ -218,9 +218,20 @@ function refuseTemporaryLender(mutates o Ownership, p ast.Project, mutates ms as
 	let copies = "copy what '{name}' is bound to with '.clone()'"
 	match found.unwrap() 'lender'
 		written(value) then failCopyAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errBorrowEscapes, lead: "'{name}' is bound to what '{lender}' lends from this value, {outlives}", e: e, t: t, ifCopyable: copies, fallback: "bind the value to a variable first")
-		omitted(at, place) then failCopyAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: at), code: diag.errBorrowEscapes, lead: "'{name}' is bound to what '{lender}' lends from the default of '{paramNameAt(o, site: at, place: place)}', {outlives}", e: e, t: t, ifCopyable: copies, fallback: "pass '{paramNameAt(o, site: at, place: place)}' a variable that holds the value")
+		omitted(at, place) then refuseOmittedLender(o, p: p, ms: ms, name: name, e: e, call: call, at: at, place: place, t: t)
 	end 'lender'
 end 'refuseTemporaryLender'
+
+// refuseOmittedLender is refuseTemporaryLender where e lies in the default of the value that the call at leaves out at place.
+// A place lends only what its callee may return, so that is what the message says of it; a value that holds a borrow is
+// judged by the signature.
+function refuseOmittedLender(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, name String, e ast.NodeID, call ast.NodeID, at ast.NodeID, place Count, t ast.TypeID)
+	let param = paramNameAt(o, site: at, place: place)
+	let lender = projectionName(o, p: p, ms: ms, call: call)
+	var lead = "'{name}' is bound to what '{lender}' lends from the default of '{param}', which ends with the statement, so '{name}' would outlive it"
+	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: at)) then lead = "'{name}' is bound to what '{lender}' lends, and '{projectionName(o, p: p, ms: ms, call: at)}' may return a place in its parameter '{param}', which this call leaves out: its default ends with the statement, so '{name}' would outlive it"
+	failCopyAdvised(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: at), code: diag.errBorrowEscapes, lead: lead, e: e, t: t, ifCopyable: "copy what '{name}' is bound to with '.clone()'", fallback: "pass '{param}' a variable that holds the value")
+end 'refuseOmittedLender'
 
 // viewAssignOwn checks an assignment st to a var bound to a borrowed result (check.bindsLent), such as a view of a String's
 // bytes. It owns nothing and holds the places its binding lends from for its scope, so it is given only another result
@@ -983,6 +994,12 @@ function failLentReadOnly(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and '{inner}' lends this one only to be read; lend a place in 'self', or one that a 'mutates self' method lends")
 end 'failLentReadOnly'
 
+// lentAsPlace is whether an element of a tuple that a function returning a borrowed place returns is lent as a place, a
+// managed one or one put in a box, rather than given as the value it is.
+function lentAsPlace(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	return ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: e)) or ast.boxedTo(o.c.typing, node: e) != ast.noType
+end 'lentAsPlace'
+
 // lentTupleOwn checks the tuple that a function returning a borrowed place returns, which is lent element by element: each
 // element that is managed is a place under the law of requireLentByParameters, which it lends, and a scalar is its value,
 // as a borrow of one is; a view is its value too, and what it borrows leaves with it, as a returned value's does. The tuple
@@ -999,7 +1016,7 @@ function lentTupleOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		out = expr(o, p: p, ms: ms, e: elements.get(i), s: out)
 		let next = i + 1
 		if next < elements.count() then holdPart(o, p: p, ms: ms, part: elements.get(i))
-		if ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: elements.get(i))) or ast.boxedTo(o.c.typing, node: elements.get(i)) != ast.noType 'place'
+		if lentAsPlace(o, p: p, ms: ms, e: elements.get(i)) 'place'
 			requireLentByParameters(o, p: p, ms: ms, e: elements.get(i))
 		end 'place' else if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: elements.get(i))) 'borrows'
 			requireReturnable(o, p: p, ms: ms, e: elements.get(i), site: offsetOfOwn(o, p: p, ms: ms, node: elements.get(i)))
@@ -1116,17 +1133,27 @@ function requirePlaceLent(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).selfConv
 		if not lends(conv) 'owned'
 			fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{text}' lies in 'self', which '{fnName}' takes '{conv.keyword()} self' and so ends when it returns; take 'self' as a let or as 'mutates self', or declare 'returns T' to give a value")
+			return
 		end 'owned'
-		return
-	end 'self'
-	if root.isParam 'param'
+	end 'self' else if root.isParam 'param'
 		if not lends(root.conv) 'owned'
 			fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{text}' lies in '{root.name}', a '{root.conv.keyword()}' parameter, which '{fnName}' owns and ends when it returns; take '{root.name}' as a let or a 'mutates' parameter, or declare 'returns T' to give a value")
+			return
 		end 'owned'
+	end 'param' else 'local'
+		fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{text}' lies in the local '{root.name}', which ends when '{fnName}' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value")
 		return
-	end 'param'
-	fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{text}' lies in the local '{root.name}', which ends when '{fnName}' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value")
+	end 'local'
+	requireInLentFact(o, p: p, ms: ms, root: root, fnName: fnName)
 end 'requirePlaceLent'
+
+// requireInLentFact holds the walk that decided what the function's result lies in (decideLentPlaces) to this one, which
+// found a place returned in root: a caller would free what the fact leaves out while it still uses the place.
+function requireInLentFact(o Ownership, p ast.Project, ms ast.ModuleState, root ast.LocalEntry, fnName String)
+	var slot as Count
+	if not o.c.typing.facts.lentFrom.find(o.fn as Count, slot: slot) then return
+	if not o.c.typing.facts.lentFrom.valueAt(slot).contains(lentPosition(o, p: p, ms: ms, root: root)) then panic("check: '{fnName}' returns a place in '{root.name}', which its fact leaves out")
+end 'requireInLentFact'
 
 // throwStmtOwn is a failure that always happens: it goes to the innermost try's handler, or with none out of the
 // function. The error it throws is what the failure carries, so it has landed and is not dropped by it.

@@ -1,0 +1,187 @@
+// A callee that may return a place of a parameter lends from the argument a call passes there, and from the default of one it
+// leaves out, which the statement ends: nothing that outlives the statement lies in it. One return among several is enough,
+// through either side of a lent try, a tuple, a chain of calls, a view or a `return` in a handler. A closure's `return` is
+// none of the function's. Where no body decides, through a bound or an interface value, every argument lends.
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias Rows = Array with Nums
+
+typealias Tags = Array with Num
+
+typealias View = ArrayView with Nums
+
+enum Missing implements Error
+	none
+end 'Missing'
+
+function numbers(n Num) returns Nums
+	return [n, 8, 9]
+end 'numbers'
+
+function viewOf(a Rows) returns View
+	return try a.slice(0, endIndex: a.count() as ElementIndex) otherwise panic("out of range")
+end 'viewOf'
+
+function either(a Nums, which bool, b Nums = numbers(5)) returns borrowed Nums
+	if which then return a
+	return b
+end 'either'
+
+function pickDefault(x Tags = Tags from [7, 8]) returns borrowed Tags
+	return x
+end 'pickDefault'
+
+function fallingBack(a Rows, at ElementIndex, b Nums = numbers(5)) returns borrowed Nums
+	return try a.get(at) otherwise b
+end 'fallingBack'
+
+function succeeding(a Nums, at ElementIndex, rows Rows = [numbers(5)]) returns borrowed Nums
+	return try rows.get(at) otherwise a
+end 'succeeding'
+
+function paired(a Nums, b Nums = numbers(5)) returns borrowed (Nums, Num)
+	if a.count() == 0 then panic("empty")
+	return (b, 1)
+end 'paired'
+
+function chained(a Nums, b Nums = numbers(5)) returns borrowed Nums
+	return chainedOn(a, b: b)
+end 'chained'
+
+function chainedOn(a Nums, b Nums) returns borrowed Nums
+	return either(a, which: false, b: b)
+end 'chainedOn'
+
+function viewed(a Nums, b Rows = [numbers(5)]) returns borrowed Nums
+	if a.count() == 0 then panic("empty")
+	let v = viewOf(b)
+	return try v.get(0) otherwise panic("empty")
+end 'viewed'
+
+function requireSome(a Nums) throws Missing
+	if a.count() == 0 then throw Missing.none
+end 'requireSome'
+
+function handled(a Nums, b Nums = numbers(5)) returns borrowed Nums
+	try requireSome(a) otherwise return b
+	return a
+end 'handled'
+
+function besideAClosure(a Nums, b Nums = numbers(5)) returns borrowed Nums
+	let counted = function() gives a.count()
+	if counted() == 0 then panic("empty")
+	return b
+end 'besideAClosure'
+
+interface Chooser
+	function choose(a Nums, b Nums) returns borrowed Nums
+end 'Chooser'
+
+type First implements Chooser
+	export var n as Num
+
+	static function make() returns First
+		return First{n: 0}
+	end 'make'
+
+	function choose(a Nums, b Nums) returns borrowed Nums
+		if b.count() == n as Count then panic("as many")
+		return a
+	end 'choose'
+end 'First'
+
+function bound(xs Nums) returns Count
+	let r = either(xs, which: true)
+	return r.count()
+end 'bound'
+
+function boundByVar(xs Nums) returns Count
+	var r = either(xs, which: true)
+	return r.count()
+end 'boundByVar'
+
+function assigned(xs Nums) returns Count
+	var r = either(xs, which: true, b: xs)
+	r = either(xs, which: true)
+	return r.count()
+end 'assigned'
+
+function taken() returns Count
+	let got = pickDefault()
+	return got.count()
+end 'taken'
+
+function returned(xs Nums) returns borrowed Nums
+	return either(xs, which: true)
+end 'returned'
+
+function fallback(rows Rows) returns Count
+	let r = fallingBack(rows, at: 0)
+	return r.count()
+end 'fallback'
+
+function success(xs Nums) returns Count
+	let r = succeeding(xs, at: 0)
+	return r.count()
+end 'success'
+
+function tupled(xs Nums) returns Count
+	let (items, n) = paired(xs)
+	return items.count() + n as Count
+end 'tupled'
+
+function chainOfTwo(xs Nums) returns Count
+	let r = chained(xs)
+	return r.count()
+end 'chainOfTwo'
+
+function elementOfAView(xs Nums) returns Count
+	let r = viewed(xs)
+	return r.count()
+end 'elementOfAView'
+
+function inAHandler(xs Nums) returns Count
+	let r = handled(xs)
+	return r.count()
+end 'inAHandler'
+
+function closures(xs Nums) returns Count
+	let r = besideAClosure(xs)
+	return r.count()
+end 'closures'
+
+function direct(c First, xs Nums) returns Count
+	let r = c.choose(xs, b: numbers(4))
+	return r.count()
+end 'direct'
+
+function throughABound(c T, xs Nums) uses T returns Count where T implements Chooser
+	let r = c.choose(xs, b: numbers(4))
+	return r.count()
+end 'throughABound'
+
+function throughAValue(c Chooser, xs Nums) returns Count
+	let r = c.choose(xs, b: numbers(4))
+	return r.count()
+end 'throughAValue'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 96:10
+// expect-error: E3927 at 101:10
+// expect-error: E3927 at 107:6
+// expect-error: E3927 at 112:12
+// expect-error: E3926 at 117:9
+// expect-error: E3927 at 121:10
+// expect-error: E3927 at 126:10
+// expect-error: E3927 at 131:19
+// expect-error: E3927 at 136:10
+// expect-error: E3927 at 141:10
+// expect-error: E3927 at 146:10
+// expect-error: E3927 at 151:10
+// expect-error: E3927 at 161:26
+// expect-error: E3927 at 166:26

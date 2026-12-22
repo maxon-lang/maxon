@@ -1411,6 +1411,25 @@ test 'an edit of what no other module can name lowers its module alone, and one 
 	expectEdits("cache-surface", base: "{generic}{factory}{reader}{hidden}{long}", top: top, main: main, edits: [BaseEdit.make("an edit of an unexported constant", before: "seven = 7", after: "seven = 8", remakesTop: false), BaseEdit.make("an edit of the body of an unexported function that is a leaf", before: "return n == seven", after: "return n != seven", remakesTop: false), BaseEdit.make("an unexported function more", before: "end 'small'\n", after: "end 'small'\n\nfunction more(n Count) returns Count\n\treturn steps(n)\nend 'more'\n", remakesTop: false), BaseEdit.make("an edit of the body of a function that a constant of top folds", before: "first: 5", after: "first: 6", remakesTop: true), BaseEdit.make("an edit of which constant a leaf reads", before: "try few.get", after: "try more.get", remakesTop: true), BaseEdit.make("an edit of an unexported constant that a leaf reads", before: "few = [11", after: "few = [13", remakesTop: true), BaseEdit.make("a comment above a generic function that top has an instance of", before: "export function stopped", after: "// above\n// it\nexport function stopped", remakesTop: true)])
 end 'an edit of what no other module can name lowers its module alone, and one of what another reads remakes what reads it'
 
+test 'an edit of which parameter a function returns a place of is read by the module that calls it'
+	var made = TestDirectory.make("cache-lent", of: "layered")
+	let program = LayeredProgram.make(made)
+	let options = cachedOptions(made, name: "cache")
+	// pick is too large to copy, so that top holds no body of it and reads of it only what its module publishes.
+	program.write("base", text: "export typealias Few = Array with Count\n\nfunction note()\n\tprint(\"\")\nend 'note'\n\nexport function numbers(n Count) returns Few\n\treturn [n, 2]\nend 'numbers'\n\nexport function pick(a Few, b Few) returns borrowed Few\n{manySteps()}\treturn a\nend 'pick'\n")
+	program.write("top", text: "export function two() returns Count\n\tlet xs = base.numbers(1)\n\tlet r = base.pick(xs, b: base.numbers(3))\n\tprint(\"\{r.count()\}\\n\")\n\treturn 1\nend 'two'\n")
+	_ = program.lowered(options, what: "cold build")
+	program.edit("base", before: "\treturn a\n", after: "\tnote()\n\treturn a\n")
+	let lowered = program.lowered(options, what: "build after an edit that returns the same parameter")
+	if lowered != 1 then panic("an edit that returns the same parameter lowers {lowered} modules")
+	program.edit("base", before: "\treturn a\n", after: "\treturn b\n")
+	let refused = settledBuild(program.root.path, output: program.exe, options: program.measured(options))
+	if refused.errors.count() != 1 or not joinErrors(refused.errors).contains(diag.errBorrowEscapes) then panic("the caller of a function that returns its other parameter after an edit reports: {joinErrors(refused.errors)}")
+	program.edit("base", before: "\treturn b\n", after: "\treturn a\n")
+	_ = program.lowered(options, what: "build after the edit is undone")
+	made.ended()
+end 'an edit of which parameter a function returns a place of is read by the module that calls it'
+
 // scaleText is a module's function scale, which no other module copies, that answers step for each of its n.
 function scaleText(step Count) returns String
 	return "export function scale(n Count) returns Count\n\tif n == 0 then return 0\n\treturn try scale(n - 1) + {step} otherwise panic(\"past a word\")\nend 'scale'\n"

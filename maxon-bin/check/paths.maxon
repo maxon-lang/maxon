@@ -354,10 +354,10 @@ function addPlaceBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.Nod
 end 'addPlaceBases'
 
 // lenders are the arguments that a call of a function returning a borrowed place may lend it from: each one it passes to a
-// let or a mutates parameter, the receiver among them. A built-in's lend and a place lent to be changed lie in the receiver
-// alone. Otherwise which one the place is in is the callee's to decide and is not known at the call, so the place borrows all
-// of them, as a let projection borrows its let arguments in Hylo. A scalar argument lends nothing to a place that is not a
-// scalar.
+// let or a mutates parameter, the receiver among them, that some return of the callee may give a place of (ast.lendsFrom,
+// which says every one where no body decides). The place borrows all of them, as a let projection borrows its let
+// arguments in Hylo. A built-in's lend and a place lent to be changed lie in the receiver alone. A scalar argument lends
+// nothing to a place that is not a scalar.
 function lenders(o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns Lenders
 	let info = ownCall(o, node: call)
 	return lendersOf(o, p: p, ms: ms, e: call, info: info, receiver: ast.callReceiver(ms.tree(), e: call, kind: info.kind), result: ownType(o, node: call))
@@ -368,14 +368,15 @@ end 'lenders'
 function lendersOf(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, result ast.TypeID) returns Lenders
 	let resultLends = ast.lendsPlace(ms.types, reads: p.types, t: result)
 	var out = Lenders.create(0)
-	if ast.lendsToChange(info.result, selfConv: info.selfConv) or info.intrinsic != ast.Intrinsic.intrNone or (info.kind != ast.CallKind.callBound and ast.lendsByAddress(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn)) 'inSelf'
-		// A built-in that lends is a row with 'lends'. A place lent to be changed, or one that lies in self, lies in the receiver
-		// (requireLentByParameters, check.lendsInSelf).
+	if ast.lendsToChange(info.result, selfConv: info.selfConv) or info.intrinsic != ast.Intrinsic.intrNone 'inSelf'
+		// A built-in that lends is a row with 'lends'. A place lent to be changed lies in the receiver (requireLentToChange).
 		out.push(Lender.written(receiver))
 		return out
 	end 'inSelf'
 	for passed in passedLenders(e, call: info, receiver: receiver) 'passed'
-		if lends(passed.conv) and mayLend(o, p: p, ms: ms, lender: passed.lender, resultLends: resultLends) then out.push(passed.lender.clone())
+		if lends(passed.conv) and ast.lendsFrom(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, call: info, position: passed.position) and mayLend(o, p: p, ms: ms, lender: passed.lender, resultLends: resultLends) 'lent'
+			out.push(passed.lender.clone())
+		end 'lent'
 	end 'passed'
 	return out
 end 'lendersOf'

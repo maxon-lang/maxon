@@ -1,0 +1,133 @@
+// A function that returns an element of a view lends what the view borrows: the parameters that a view held in a let, a let of
+// that let, a conditional, a match or a try was made of, so a default it never views lends nothing. A view made by a call
+// borrows what the signature says, a value that holds a borrow among them.
+//> let 5 5, again 5 5
+//> cond 5 6, match 5 6, try 5 6
+//> through 5, tuple 3 5 9, held 5
+//> nested 5
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias View = ArrayView with Num
+
+function numbers(n Num) returns Nums
+	return [n, 8, 9]
+end 'numbers'
+
+// scratch reuses the memory of what was freed before it.
+function scratch() returns Num
+	let noise = numbers(99)
+	return try noise.count() as Num otherwise 0
+end 'scratch'
+
+function viewOf(a Nums) returns View
+	return try a.slice(0, endIndex: a.count() as ElementIndex) otherwise panic("out of range")
+end 'viewOf'
+
+function held(a Nums, b Nums = numbers(1)) returns borrowed Num
+	if b.count() == 0 then panic("empty")
+	let v = viewOf(a)
+	return try v.get(0) otherwise panic("empty")
+end 'held'
+
+function heldAgain(a Nums, b Nums = numbers(1)) returns borrowed Num
+	if b.count() == 0 then panic("empty")
+	let v = viewOf(a)
+	let w = v
+	return try w.get(0) otherwise panic("empty")
+end 'heldAgain'
+
+function either(a Nums, c Nums, which bool, b Nums = numbers(1)) returns borrowed Num
+	if b.count() == 0 then panic("empty")
+	let v = viewOf(a) if which else viewOf(c)
+	return try v.get(0) otherwise panic("empty")
+end 'either'
+
+function matched(a Nums, c Nums, which bool, b Nums = numbers(1)) returns borrowed Num
+	if b.count() == 0 then panic("empty")
+	let v = match which 'which'
+		true gives viewOf(a)
+		false gives viewOf(c)
+	end 'which'
+	return try v.get(0) otherwise panic("empty")
+end 'matched'
+
+function tried(a Nums, c Nums, start ElementIndex, b Nums = numbers(1)) returns borrowed Num
+	if b.count() == 0 then panic("empty")
+	let v = try a.slice(start, endIndex: a.count() as ElementIndex) otherwise try c.slice(0, endIndex: c.count() as ElementIndex) otherwise panic("out of range")
+	return try v.get(0) otherwise panic("empty")
+end 'tried'
+
+type Shelf
+	export var front as Nums
+
+	static function make(consumes front Nums) returns Shelf
+		return Shelf{front: front}
+	end 'make'
+end 'Shelf'
+
+function frontOf(shelf Shelf, spare Nums) returns borrowed Nums
+	if spare.count() == 0 then panic("empty")
+	return shelf.front
+end 'frontOf'
+
+function through(shelf Shelf, spare Nums = numbers(1)) returns borrowed Num
+	return try viewOf(frontOf(shelf, spare: spare)).get(0) otherwise panic("empty")
+end 'through'
+
+// An argument that holds a borrow and owns storage gives both what it borrows and its place.
+type Holder
+	export var seen as View
+	export var spare as Nums
+
+	static function make(consumes seen View) returns Holder
+		return Holder{seen: seen, spare: numbers(1)}
+	end 'make'
+end 'Holder'
+
+function kept(h Holder, other Holder) returns borrowed Holder
+	if other.spare.count() == 0 then panic("empty")
+	return h
+end 'kept'
+
+function seenBy(h Holder) returns View
+	return h.seen
+end 'seenBy'
+
+function nested(h Holder, other Holder) returns borrowed Num
+	return try seenBy(kept(h, other: other)).get(0) otherwise panic("empty")
+end 'nested'
+
+function paired(a Nums, b Nums = numbers(1)) returns borrowed (Nums, Num)
+	if b.count() == 0 then panic("empty")
+	return (a, 9)
+end 'paired'
+
+function main() returns ExitCode
+	let xs = numbers(5)
+	let ys = numbers(6)
+	let a = held(xs)
+	let b = held(numbers(5))
+	let c = heldAgain(xs)
+	let d = heldAgain(numbers(5), b: numbers(7))
+	_ = scratch()
+	print("let {a} {b}, again {c} {d}\n")
+	let e = either(xs, c: ys, which: true)
+	let f = either(xs, c: ys, which: false)
+	let g = matched(xs, c: ys, which: true)
+	let h = matched(xs, c: ys, which: false)
+	let i = tried(xs, c: ys, start: 0)
+	let j = tried(xs, c: ys, start: 7)
+	_ = scratch()
+	print("cond {e} {f}, match {g} {h}, try {i} {j}\n")
+	let shelf = Shelf.make(numbers(5))
+	let k = through(shelf)
+	let (items, n) = paired(xs)
+	_ = scratch()
+	print("through {k}, tuple {items.count()} {try items.get(0) otherwise 0} {n}, held {held(numbers(5))}\n")
+	let first = Holder.make(viewOf(xs))
+	let second = Holder.make(viewOf(ys))
+	print("nested {nested(first, other: second)}\n")
+	return 0
+end 'main'

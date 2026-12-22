@@ -4314,6 +4314,27 @@ export function lendsByAddress(p Project, typing Typing, module diag.ModuleID, f
 	return home >= 0 and modIndex(home) < p.moduleCount() and p.typingAt(modIndex(home)).facts.lendsPlace.has(origin as Count)
 end 'lendsByAddress'
 
+// lendsFrom is whether the borrowed place that the call `call` gives may lie in what it passes at position: 0 is the
+// receiver, and i + 1 the parameter i. It is true wherever nothing is proven (CallFacts.lentFrom): through a bound, an
+// interface value or a function value, and for a callee with no entry. It judges by the body alone, never by a parameter's
+// convention or type, and speaks of a place: what a value that holds a borrow borrows is judged by the signature.
+// typing is the typing of the module module, for the check of that module, whose typing is not the project's yet.
+export function lendsFrom(p Project, typing Typing, module diag.ModuleID, ft FuncSlot, funcReads FuncTable, call CallInfo, position Count) returns bool
+	if not call.kind.runsItsFunction() then return true
+	let origin = funcOrigin(ft, funcReads: funcReads, f: call.fn)
+	let home = funcEntry(ft, funcReads: funcReads, f: origin).module
+	if home == module then return lentFromOf(typing.facts, f: origin, position: position)
+	// A built-in's module is none (below 0), and it has no body.
+	if home < 0 or modIndex(home) >= p.moduleCount() then return true
+	return lentFromOf(p.typingAt(modIndex(home)).facts, f: origin, position: position)
+end 'lendsFrom'
+
+function lentFromOf(facts CallFacts, f FuncID, position Count) returns bool
+	var slot as Count
+	if not facts.lentFrom.find(f as Count, slot: slot) then return true
+	return facts.lentFrom.valueAt(slot).contains(position)
+end 'lentFromOf'
+
 // lendsAsView is whether a value of the type have, given to a let parameter of the type want, is lent as a view of the whole
 // array: have is an `Array with T` or a `FixedArray` of T, whose box is an array's, and want an `ArrayView with T` of the same
 // T. Never the other way: a view owns nothing, so it is no array.

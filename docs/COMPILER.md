@@ -2944,8 +2944,9 @@ or changes a record without naming the store's layout. None of the four makes a 
   that names it reads of it that its shown text leaves out, because its check infers them from bodies: each function's
   `FuncFacts` (whether it diverges or only throws, whether its receiver keeps its tables and stores no keys, its CPU level,
   whether it takes a count), the inferred bits of its parameters' flags (`keepsTables`, `storesNoKeys`) and its typing's
-  `CallFacts` (the places its functions lend, what they wait on, their bound and parameter calls, the calls the check cannot
-  see, the kinds they send that have no policy). A digest names a function or a type by its link name, never by its handle,
+  `CallFacts` (the places its functions lend, which parameters the borrowed result of each may lie in, what they wait
+  on, their bound and parameter calls, the calls the check cannot see, the kinds they send that have no policy). A
+  digest names a function or a type by its link name, never by its handle,
   which counts the modules: the functions in the byte order of their link names, and each map as its count and its entries
   in that order, so every compile of the same source makes the same digest at any place among the modules. A function that the
   surface hides is in none of it, its closures and instances with it, and an instance only where its facts differ from its
