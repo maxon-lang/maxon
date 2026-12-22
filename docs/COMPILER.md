@@ -2378,7 +2378,7 @@ cannot fail; the repair of E3065 writes `_ = ` before the statement.
 `fix` and `lint` give a program the verdict of each target it may run on by checking it for its first target, and for each of the others
 only when no check already made answers alike for it: a check's reads name, for each kind of read, the known targets that answer otherwise
 than the target it was made for, and a later target that none of them names is given that check's diagnostics
-(`driver.checkFixing`, `driver.FixTargets.whereVerdictsDiffer`). A module's stages record each such read in one place, `ast.TargetReads`
+(`driver.checkTargets`, `driver.FixTargets.whereVerdictsDiffer`). A module's stages record each such read in one place, `ast.TargetReads`
 (`ast.Module.readsOfTarget`), a set of known targets (`ast.TargetSet`, a bit for each of `ast.knownTargets`) for each kind of read, whose
 union is a compile's: the targets for which an `#if` the directives evaluated is true or false otherwise than for the compiled one (an `#if`
 that every known target answers alike, or that stands in a branch no target takes, records none; `syntax.Answer`, kept as
@@ -2436,6 +2436,11 @@ other target's diagnostics (`driver.answersAlike`); where resolving a module onc
 breaks a module (`refusedModules`), whose lower runs nothing and so tells no module that names it whether it moved; where the program
 is not made of the same modules for it; and where a module of the library that the run prepared for each target (`driver.FixLibraries`)
 differs between the two. A check on its caller's own lane (`driver.CheckLanes.ownLane`) compiles the program whole for each target it checks.
+
+A program that holds files of tests is checked so twice (`driver.checkFixing`): with them, and without them as a build reads it
+(`driver.testlessProgram`), where a declaration that only a file of tests holds, a module's anchor among them, is missing, and where only
+the modules that held a file of tests and those they name go past their resolve (`driver.Options.checksOnlyAt`). The errors are those
+of the first, and those of the second at a code and place where the first has none. A fix of one file of tests has no second check.
 
 `driver.FixCheck` holds, for each target checked, the modules compiled for it and the facts it judged. `latertarget.maxtest`, `laternames.maxtest` and `laterhandles.maxtest` hold, for each way that what a module shows reaches another, a small
 program to the findings and the facts of a whole compile of each target and to the modules it compiles again; `fixtargets.manual.maxtest` holds to them the fix corpus,

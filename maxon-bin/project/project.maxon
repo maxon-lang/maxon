@@ -2056,8 +2056,58 @@ function pushDuplicateName(m ast.ParsedModule, dName String, dOff diag.U32, earl
 		diag.pushSiteError(errs, code: diag.errDuplicateTypeAlias, message: diag.duplicateAlias(dName), module: modID, offset: dOff)
 		return
 	end 'aliases'
-	diag.pushSiteError(errs, code: diag.errDuplicateDefinition, message: diag.duplicateDefinition(dName, keyword: m.declAt(earlier as Count).keyword()), module: modID, offset: dOff)
+	let message = diag.duplicateDefinition(dName, keyword: m.declAt(earlier as Count).keyword())
+	var redundant = anchorOfTests(m, ord: later)
+	if not redundant.isSome() then redundant = anchorOfTests(m, ord: earlier)
+	match consumes redundant 'anchor'
+		some(anchor) then diag.pushFixedError(errs, code: diag.errDuplicateDefinition, message: "{message}; delete the anchor of that name in '{anchor.file}', a file of tests", module: modID, offset: dOff, fix: anchorRemoval(m, anchor: anchor, modID: modID))
+		none then diag.pushSiteError(errs, code: diag.errDuplicateDefinition, message: message, module: modID, offset: dOff)
+	end 'anchor'
 end 'pushDuplicateName'
+
+// TestsAnchor is a module's anchor (ast.isModuleAnchor) that does nothing, declared in a file of tests: where its name starts
+// and where the `end` that closes it does, and the name of its file.
+type TestsAnchor
+	var start as Count
+	var closer as Count
+	var file as String
+
+	static function make(start Count, closer Count, consumes file String) returns TestsAnchor
+		return TestsAnchor{start: start, closer: closer, file: file}
+	end 'make'
+end 'TestsAnchor'
+
+// anchorOfTests is the declaration at ord as a TestsAnchor, or none where it is none. Of two declarations of one name it is the one
+// to delete: a build reads no file of tests, and fix declares an anchor again, under the name of its file, where the tests still
+// need to name that module (check.anchorName).
+function anchorOfTests(m ast.ParsedModule, ord ast.DeclOrdinal) returns Option with TestsAnchor
+	return match m.declAt(ord as Count) 'decl'
+		funcDecl(fd) gives testsAnchorOf(m, fd: fd)
+		constDecl or
+		aliasDecl or
+		typeDecl or
+		enumDecl or
+		unionDecl or
+		interfaceDecl or
+		extensionDecl gives Option.none
+	end 'decl'
+end 'anchorOfTests'
+
+function testsAnchorOf(m ast.ParsedModule, fd ast.FuncDecl) returns Option with TestsAnchor
+	if not ast.isModuleAnchor(fd) or m.tree.listLen(fd.body) != 0 then return Option.none
+	let start = m.tree.startOf(fd.id)
+	let path = (try m.files.get(ast.findFileIndex(m.files, offset: start)) otherwise panic("project: a declaration in no file")).path.clone()
+	if not ast.endsWithMaxtest(path) then return Option.none
+	return Option.some(TestsAnchor.make(start as Count, closer: m.tree.startOf(fd.closer) as Count, file: ast.lastComponent(path).clone()))
+end 'testsAnchorOf'
+
+// anchorRemoval deletes the lines of anchor, with the comment above it.
+function anchorRemoval(m ast.ParsedModule, anchor TestsAnchor, modID diag.ModuleID) returns diag.Fix
+	var edits = diag.FixEdits.create(0)
+	let begin = ast.textOffset(ast.declHeader(m.tree, start: anchor.start).linesBegin)
+	edits.push(diag.FixEdit.make(modID, begin: begin, until: ast.textOffset(m.tree.lineTable.afterOf(anchor.closer)), text: ""))
+	return diag.Fix.judged(diag.FixKind.deleteUnused, edits: edits, rule: diag.FixRule.namedByNoneKept, holds: true)
+end 'anchorRemoval'
 
 // MemberKind is what a member of a type that the module declares is: one written in the body of the type or an extension of it,
 // or one the parser gives the type (syntax's unionCasesDecl and messageUnionDecl).

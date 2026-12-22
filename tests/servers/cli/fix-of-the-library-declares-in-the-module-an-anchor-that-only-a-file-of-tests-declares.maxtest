@@ -1,0 +1,61 @@
+let ModuleAnchorCaseDirName = "cli-fix-of-the-library-declares-in-the-module-an-anchor-that-a-file-of-tests-declares"
+
+let ModuleAnchorFixWord = "fix"
+
+let ModuleAnchorTestsOption = "--tests"
+
+let ModuleAnchorSourcePath = "stdlib/beta/One.maxon"
+
+let ModuleAnchorTestsPath = "stdlib/beta/One.maxtest"
+
+// It sorts before the module's source: fix reads the files in name order, and check the files of tests after the sources, so each
+// finds a different one of the two declarations of the name second.
+let ModuleAnchorFirstTestsPath = "stdlib/beta/ATest.maxtest"
+
+let ModuleAnchorAlpha = "export type Tag\n\texport var n as Count\nend 'Tag'\n\nexport extension String\n\texport function shout() returns Count\n\t\treturn byteLength()\n\tend 'shout'\nend 'String'\n"
+
+let ModuleAnchorSource = "export function loud(s String) returns Count\n\treturn s.shout()\nend 'loud'\n"
+
+let ModuleAnchorSourceFixed = "export function loud(s String) returns Count\n\treturn s.shout()\nend 'loud'\n\nfunction alphaAnchor(anchored alpha.Tag)\nend 'alphaAnchor'\n"
+
+let ModuleAnchorTest = "test 'loud'\n\tif loud(\"a\") != 1 then panic(\"loud\")\nend 'loud'\n"
+
+let ModuleAnchorTests = "function alphaAnchor(anchored alpha.Tag)\nend 'alphaAnchor'\n\ntest 'loud'\n\tif loud(\"a\") != 1 then panic(\"loud\")\nend 'loud'\n"
+
+function moduleAnchorFiles(source String, testsPath String, tests String) returns harness.TreeFileArray
+	return [harness.TreeFile.make("stdlib/alpha/Alpha.maxon", content: ModuleAnchorAlpha), harness.TreeFile.make(ModuleAnchorSourcePath, content: source), harness.TreeFile.make(testsPath, content: tests), harness.TreeFile.make(HomeTiersRuntimeFile, content: "")]
+end 'moduleAnchorFiles'
+
+function moduleAnchorFixed(files StringArray, kinds String, rounds Count) returns String
+	var said = ""
+	for file in files 'files'
+		said = "{said}fixed  <TREE>/{file}\n"
+	end 'files'
+	return "{said}fixed 1 programs, by kind of fix: {kinds}, in at most {rounds} rounds of fixes\nleft with a diagnostic that has no fix that can be made, or one that is a choice, by the code of the first: none\n"
+end 'moduleAnchorFixed'
+
+test 'fix of the library declares in the module an anchor that only a file of tests declares'
+	let staged = HomeTiersCase.staged(ModuleAnchorCaseDirName, files: moduleAnchorFiles(ModuleAnchorSource, testsPath: ModuleAnchorTestsPath, tests: ModuleAnchorTests))
+	let refusal = harness.sourceText(["error E2015: <TREE>/{ModuleAnchorSourcePath}:2:11: `String` member 'shout' is an extension's of module 'alpha', which this module does not name: a module of the library sees the extensions only of the modules it names, so name it by declaring 'function alphaAnchor(anchored alpha.Tag)' in this module", ""])
+	try staged.expectRun([harness.CheckCommandName, harness.CheckoutStdlibDirName], exitCode: 1, stdout: "", stderr: refusal)
+	let fixed = staged.run([ModuleAnchorFixWord, harness.CheckoutStdlibDirName])
+	let after = moduleAnchorFiles(ModuleAnchorSourceFixed, testsPath: ModuleAnchorTestsPath, tests: ModuleAnchorTest)
+	let said = moduleAnchorFixed([ModuleAnchorSourcePath, ModuleAnchorTestsPath], kinds: "delete unused 1, name 1", rounds: 2)
+	harness.expectRun(fixed, staged: staged.commands.tree, exitCode: 0, stdout: said, stderr: "", tree: after, what: "`maxon fix stdlib` of a module whose anchor only its file of tests declares")
+	let built = staged.run([harness.CheckCommandName, harness.CheckoutStdlibDirName])
+	harness.expectRun(built, staged: staged.commands.tree, exitCode: 0, stdout: "", stderr: "", tree: after, what: "`maxon check stdlib` after the fix")
+	let tested = staged.run([harness.CheckCommandName, ModuleAnchorTestsOption, harness.CheckoutStdlibDirName])
+	harness.expectRun(tested, staged: staged.commands.tree, exitCode: 0, stdout: "", stderr: "", tree: after, what: "`maxon check --tests stdlib` after the fix")
+	staged.discard()
+end 'fix of the library declares in the module an anchor that only a file of tests declares'
+
+test 'fix deletes the anchor of a file of tests that the module declares too'
+	let staged = HomeTiersCase.staged("{ModuleAnchorCaseDirName}-twice", files: moduleAnchorFiles(ModuleAnchorSourceFixed, testsPath: ModuleAnchorFirstTestsPath, tests: ModuleAnchorTests))
+	let refusal = harness.sourceText(["error E3006: <TREE>/{ModuleAnchorFirstTestsPath}:1:10: duplicate definition of 'alphaAnchor' — already declared as `function alphaAnchor`; delete the anchor of that name in 'ATest.maxtest', a file of tests", ""])
+	try staged.expectRun([harness.CheckCommandName, ModuleAnchorTestsOption, harness.CheckoutStdlibDirName], exitCode: 1, stdout: "", stderr: refusal)
+	let fixed = staged.run([ModuleAnchorFixWord, harness.CheckoutStdlibDirName])
+	let after = moduleAnchorFiles(ModuleAnchorSourceFixed, testsPath: ModuleAnchorFirstTestsPath, tests: ModuleAnchorTest)
+	let said = moduleAnchorFixed([ModuleAnchorFirstTestsPath], kinds: "delete unused 1", rounds: 1)
+	harness.expectRun(fixed, staged: staged.commands.tree, exitCode: 0, stdout: said, stderr: "", tree: after, what: "`maxon fix stdlib` of a module and a file of tests that declare one anchor")
+	staged.discard()
+end 'fix deletes the anchor of a file of tests that the module declares too'
