@@ -160,7 +160,8 @@ no temporary.
 Every `return` names a place rooted in a `let` or `mutates` parameter or in `self`: a field or an element at any
 depth, or the result of another such call. A local, a value made in the function or a `consumes` parameter is
 **E3926**. A method with a read-only receiver lends a place the caller may change only if the caller may change the
-receiver; a `mutates self` method lends a place to be changed.
+receiver; a `mutates self` method lends a place to be changed. A cast, a conditional and a `try` that gives a value on a
+failure give what is only read, so a `mutates self` method returns none of them (**E3926**).
 
 ```maxon
 typealias Coord = int(i64.min to i64.max)
@@ -396,7 +397,22 @@ A cursor, an iterator, a view of an array (`ArrayView with T`, an array's `slice
 one. Such a value is bound to a local, which holds what it borrows for its scope, and passed to any parameter; it is
 returned only where everything it borrows was lent by the caller. It does not borrow a temporary, is not captured by a
 closure that escapes, put in an interface value or used as a type argument (**E3927**). A cursor is the buffer and an
-index; nothing is counted.
+index; nothing is counted. A union case with no payload holds no borrow, though another case of its union does.
+
+Calling a function value lends it, as calling a method lends the receiver: what the call gives, or writes into a
+`mutates` argument, borrows the function value, whose closure may hold what it gives. So the result does not outlive the
+function value (**E3927**), and the function value is not changed while the result lives (**E3186**). A function value
+made in the statement, as in `make()()`, is a temporary. A named function, a constant function value, a closure that
+captured nothing but copies of scalars and a `let` bound to one of these own nothing to point into, and lend nothing; one
+in a field, an element or a `var` lends whatever it holds. A closure gives a variable it captured only what that variable
+already borrows (**E3927**).
+
+A value that no variable names still holds what it borrows while it is used. A `for` over a cursor that a call gives,
+`for x in walkOf(items)`, holds `items` for the whole walk, so changing it in the body is **E3186**. A branch of a
+conditional, an arm of a match, either side of a `try` that gives a value and the argument of a lazy parameter drop what
+they make, so what they give borrows none of it (**E3927**). The same holds for the fallback of a `try` that lends a
+place, while the place it lends on a success may lie in a temporary, which lasts the statement. A view of a constant of the executable's data borrows
+nothing.
 
 ## Frozen Values
 

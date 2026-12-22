@@ -15,6 +15,24 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- What a call of a function value gives, where it holds a borrow (an iterator, a view), borrows the function value, whose
+  closure may own what it points into. Returning it, storing it or writing it through a `mutates` argument where it may
+  outlive the function value is `E3927`, and assigning the function value, or calling one that mutates its captures
+  again, while the result lives is `E3186`, where 0.6.0 compiled these programs and read freed memory. A function value in
+  a field, an element or a `var` lends its call whatever it holds, so `return ops.pick(items)` over a local `ops` is
+  `E3927` though the field holds a named function; a named function, a closure that captured nothing but copies of
+  scalars and a `let` bound to one lend nothing. A closure that stores into a variable it captured a value borrowing its
+  parameters or its other captures is `E3927` too.
+  Fix: keep the function value in a local that lives as long as what it gives, or take it as a `let` parameter so the
+  caller keeps it, or take the record that holds it that way; call a named function by its name; bind the closure of
+  `make()()` to a local first; copy a view that must outlive it (`toArray()`); in place of a closure that stores into a
+  captured variable, have it return the value and store it where it is called.
+- A `for` over a value that holds a borrow and lies in no variable (`for x in walkOf(items)`) holds what it borrows for
+  the whole walk, so changing it in the body is `E3186`. A branch of a conditional, an arm of a `match`, either side of a
+  `try` that gives a value and the argument of a lazy parameter give on no value that borrows what they make and drop
+  (`walkOf(makeItems()) if c else w`), which is `E3927`, and so is the fallback of a `try` that lends a place
+  (`try box.at(0) otherwise Held.full(walkOf(makeItems()))`). 0.6.0 compiled these programs and read freed memory.
+  Fix: change the value after the loop, or walk a copy of it; bind what the branch borrows to a local before the branch.
 - A send fails with a new case, `SendError.cancelled`, where its sender is a cancelled coroutine that backpressure would
   slow: a send that was parked for room when the coroutine was cancelled, and a later one of it that finds the service
   behind, which 0.6.0 never failed. The send's error of a message that takes a value that cannot be dropped

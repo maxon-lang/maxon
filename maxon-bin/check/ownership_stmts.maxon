@@ -106,6 +106,8 @@ function letStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	let init = ast.letStmtInit(ms.tree(), id: st)
 	if init == 0 'uninitialised'
 		oblige(o, p: p, ms: ms, l: sym, site: site)
+		// Nothing that borrows may be stored in it later (requireHeldBy), so it holds nothing.
+		if holdsBorrowOf(o, p: p, ms: ms, t: o.c.typing.localAt(sym as Count).ty) then o.holders.push(OwnHolder.make(sym, borrows: OwnBorrows.new()))
 		return withFact(s, fact: OwnFact.make(sym, site: site, kind: OwnFactKind.factUninitialised, dest: OwnDest.of(OwnDestKind.destVariable)))
 	end 'uninitialised'
 	let name = o.c.typing.localAt(sym as Count).name.clone()
@@ -747,6 +749,8 @@ function coveredTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	return join(o, p: p, ms: ms, a: after, b: failed)
 end 'coveredTryOwn'
 
+let triedSide = "this side of the 'try'"
+
 // fallbackTryOwn is a try whose value comes from its expression or from its fallback, like the branches of a conditional.
 function fallbackTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback ast.NodeID, mark Count, added bool, consumes s OwnState) returns OwnState
 	let lent = isLentTryOwn(o, ms: ms, e: e)
@@ -755,6 +759,13 @@ function fallbackTryOwn(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	land(o, mark: mark)
 	// Where the place is lent, so is the fallback, unless a local holds it where it is made here (check.holdFallback).
 	let made = tryOperandOwn(o, p: p, ms: ms, e: fallback, lent: lent and not ast.fallbackHold(o.c.typing, e: e).isSome(), s: entry)
+	if not lent 'moved'
+		requireOutlivesScope(o, p: p, ms: ms, value: ast.tryExprE(ms.tree(), id: e), scope: triedSide)
+		requireOutlivesScope(o, p: p, ms: ms, value: fallback, scope: triedSide)
+	end 'moved' else if ast.fallbackHold(o.c.typing, e: e).isSome() 'held'
+		// A fallback that a local holds is made in a scope of its own, which drops what making it needs.
+		requireOutlivesScope(o, p: p, ms: ms, value: fallback, scope: triedSide)
+	end 'held'
 	return join(o, p: p, ms: ms, a: after, b: made)
 end 'fallbackTryOwn'
 
@@ -861,8 +872,12 @@ function requireLentByParameters(mutates o Ownership, p ast.Project, mutates ms 
 		return
 	end 'boxed'
 	let changing = ast.lendsToChange(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).result, selfConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).selfConv)
+	if changing and readsLentTry(o, ms: ms, e: e) 'fallback'
+		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and a try that gives a value on a failure lends the place, or its fallback, only to be read; leave on a failure, as a try block does, or declare 'returns T' to give a value")
+		return
+	end 'fallback'
 	// The place on a success and the fallback on a failure of a lent try are each the place returned.
-	for base in placeBases(o, p: p, ms: ms, e: e) 'bases'
+	for base in placeBases(o, p: p, ms: ms, e: e, byAddress: changing) 'bases'
 		match base 'base'
 			lent(value, call, _) then requireLenderLent(o, p: p, ms: ms, e: value, call: call, fnName: fnName, changing: changing)
 			own(value, _) then requireValueLent(o, p: p, ms: ms, e: value, fnName: fnName, changing: changing)
@@ -1049,8 +1064,7 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 			requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, path: path, change: ChangeKind.inPlace, s: start)
 		end 'advances'
 	end 'protocol'
-	// A view lends its elements read-only, so the variable is no way to change the array, and a view that is no place, a
-	// temporary of the statement, holds what it borrows for the walk, as a local bound to it would.
+	// A view lends its elements read-only, so the variable is no way to change the array.
 	let walksView = ast.typeKind(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ownType(o, node: source))) == ast.TypeKind.builtinView
 	if walksView then lends = false
 	var lent = ast.LocalIDList.create(0)
@@ -1074,13 +1088,11 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 			o.projections.push(loop)
 		end 'each'
 	end 'hold'
-	if walksView and not path.isPlace() 'viewBorrows'
-		let borrowed = valueBorrows(o, p: p, ms: ms, e: source, fallback: false)
-		for i in 0 upto borrowed.roots.count() 'roots'
-			let root = o.c.typing.localAt(borrowed.roots.get(i) as Count).clone()
-			o.projections.push(OwnProjection.capture(AccessPath.at(borrowed.roots.get(i)), kind: OwnProjectionKind.projectBorrow, ty: root.ty, holder: "the view this loop walks"))
-		end 'roots'
-	end 'viewBorrows'
+	// A source that holds a borrow and is no place, a temporary of the statement, holds what it borrows for the walk, as a
+	// local bound to it would.
+	if not path.isPlace() and holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: source)) 'borrows'
+		holdWalked(o, p: p, ms: ms, source: source, holder: "the view this loop walks" if walksView else "the cursor this loop walks")
+	end 'borrows'
 	let out = loopOwn(o, p: p, ms: ms, target: st, s: start, fresh: fresh, owned: false)
 	release(o, mark: mark)
 	for _ in 0 upto lent.count() 'unlend'
@@ -1088,6 +1100,19 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	end 'unlend'
 	return out
 end 'forEachOwn'
+
+// holdWalked holds what source, the value a for walks that lies in no place, borrows, for the walk; holder names it.
+function holdWalked(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, source ast.NodeID, holder String)
+	let borrowed = walkedBorrows(o, p: p, ms: ms, e: source)
+	if borrowed.untracked 'untracked'
+		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: source), code: diag.errBorrowEscapes, msg: "{holder} holds a borrow that the compiler cannot follow, so what it borrows cannot be held for the walk; bind it to a variable first, and walk that")
+		return
+	end 'untracked'
+	for i in 0 upto borrowed.roots.count() 'roots'
+		let root = o.c.typing.localAt(borrowed.roots.get(i) as Count).clone()
+		o.projections.push(OwnProjection.capture(AccessPath.at(borrowed.roots.get(i)), kind: OwnProjectionKind.projectBorrow, ty: root.ty, holder: holder.clone()))
+	end 'roots'
+end 'holdWalked'
 
 // forSourceOwn evaluates the collection of the for st, once, before the first pass. Where the loop walks it through the
 // cursor its createIterator() makes, the collection is the receiver of that call, passed as its self convention says: a
@@ -1264,6 +1289,12 @@ function matchOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		end 'then' else if form == ast.ArmKind.armGives 'gives'
 			let flight = o.inFlight.count()
 			a = consume(o, p: p, ms: ms, e: ast.matchArmValue(ms.tree(), id: arm), dest: OwnDest.of(OwnDestKind.destResult), s: a)
+			var owned = ast.LocalIDList.create(0)
+			bindings.begin(arm)
+			while consuming and bindings.next(o, ms: ms) 'taken'
+				owned.push(bindings.local)
+			end 'taken'
+			requireOutlivesScope(o, p: p, ms: ms, value: ast.matchArmValue(ms.tree(), id: arm), scope: "this arm of the 'match'", owned: owned)
 			land(o, mark: flight)
 		end 'gives' else 'panics'
 			_ = expr(o, p: p, ms: ms, e: ast.matchArmValue(ms.tree(), id: arm), s: a)

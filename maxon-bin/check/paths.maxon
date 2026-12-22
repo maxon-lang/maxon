@@ -225,6 +225,25 @@ function projectionOf(o Ownership, ms ast.ModuleState, e ast.NodeID) returns ast
 	return 0 as ast.NodeID
 end 'projectionOf'
 
+// functionOperands are the values at whose places the function value e stands: the operand of a cast to a function type,
+// and each branch of a conditional, which copy the reference to a closure that its place keeps alive. A value of a type that
+// mutates its captures has one owner, which a cast and a conditional take over, so theirs is a value of its own. It is empty
+// for that and for any other expression.
+function functionOperands(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.NodeIDList
+	var out = ast.NodeIDList.create(0)
+	let k = ms.tree().kindOf(e)
+	if k != ast.NodeKind.castExpr and k != ast.NodeKind.condExpr then return out
+	let t = ownType(o, node: e)
+	if not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.funcTy) or ast.isMutatingFunction(ms.types, reads: p.types, t: t) then return out
+	if k == ast.NodeKind.castExpr 'cast'
+		out.push(ast.castExprE(ms.tree(), id: e))
+	end 'cast' else 'conditional'
+		out.push(ast.condExprThen(ms.tree(), id: e))
+		out.push(ast.condExprElse(ms.tree(), id: e))
+	end 'conditional'
+	return out
+end 'functionOperands'
+
 // lentBase is the expression whose place e is, or selects a field, an element or a view of.
 function lentBase(o Ownership, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
 	let n = placeThrough(o, ms: ms, e: e)
@@ -267,27 +286,38 @@ end 'PlaceBase'
 typealias PlaceBases = Array with PlaceBase
 
 // placeBases are what the place of e lies in: through its fields, elements and views, the call that lends it or the value
-// it is, and through a try that lends a place or its fallback (isLentTry), those of each value the try gives
-// (triedValues), nested tries included. Every rule that asks what a place lies in asks it here, so none follows the place
-// on a success and misses the fallback.
-function placeBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns PlaceBases
+// it is, through a try that lends a place or its fallback (isLentTry), those of each value the try gives (triedValues),
+// nested tries included, and through a function value's cast or conditional, those of its operands (functionOperands).
+// Every rule that asks what a place lies in asks it here, so none follows the place on a success and misses the fallback.
+// byAddress is whether the place is needed at its address, as one lent to be changed is: a cast and a conditional give a
+// copy of the reference, which has none, so they are values of their own there.
+function placeBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, byAddress bool = false) returns PlaceBases
 	var out = PlaceBases.create(0)
-	addPlaceBases(o, p: p, ms: ms, e: e, fallback: false, out: out)
+	addPlaceBases(o, p: p, ms: ms, e: e, fallback: false, byAddress: byAddress, out: out)
 	return out
 end 'placeBases'
 
-function addPlaceBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out PlaceBases)
+function addPlaceBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, fallback bool, byAddress bool, mutates out PlaceBases)
 	let n = lentBase(o, ms: ms, e: e)
+	if not byAddress 'read'
+		let operands = functionOperands(o, p: p, ms: ms, e: n)
+		if operands.count() > 0 'passedOn'
+			for operand in operands 'operands'
+				addPlaceBases(o, p: p, ms: ms, e: operand, fallback: fallback, byAddress: false, out: out)
+			end 'operands'
+			return
+		end 'passedOn'
+	end 'read'
 	if isLentTryOwn(o, ms: ms, e: n) 'lentTry'
 		let failure = ast.tryFallback(ms.tree(), e: n)
 		for tried in triedValues(o, p: p, ms: ms, e: n) 'tried'
 			if tried != failure 'success'
-				addPlaceBases(o, p: p, ms: ms, e: tried, fallback: fallback, out: out)
+				addPlaceBases(o, p: p, ms: ms, e: tried, fallback: fallback, byAddress: byAddress, out: out)
 				continue 'tried'
 			end 'success'
 			match ast.fallbackHold(o.c.typing, e: n) 'hold'
 				some(local) then out.push(PlaceBase.held(tried, local: local))
-				none then addPlaceBases(o, p: p, ms: ms, e: tried, fallback: true, out: out)
+				none then addPlaceBases(o, p: p, ms: ms, e: tried, fallback: true, byAddress: byAddress, out: out)
 			end 'hold'
 		end 'tried'
 		return

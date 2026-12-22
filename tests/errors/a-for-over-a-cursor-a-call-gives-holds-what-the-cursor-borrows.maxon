@@ -1,0 +1,96 @@
+// A cursor that a for walks and no variable names holds what it borrows for the whole walk.
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Walk = ArrayIterator with Int
+
+typealias Window = ArrayView with Int
+
+function mkItems() returns Ints
+	var items = Ints.create(0)
+	for i in 0 upto 100 'fill'
+		items.push(i as Int)
+	end 'fill'
+	return items
+end 'mkItems'
+
+function walkOf(a Ints) returns Walk
+	return try a.createIterator() otherwise panic("e")
+end 'walkOf'
+
+type Box
+	export var items as Ints
+
+	static function make() returns Self
+		return Self{items: mkItems()}
+	end 'make'
+
+	function walk() returns Walk
+		return walkOf(self.items)
+	end 'walk'
+
+	function refill(mutates self)
+		self.items = mkItems()
+	end 'refill'
+end 'Box'
+
+typealias Maker = function() returns Walk
+
+function byFunction() returns Int
+	var items = mkItems()
+	var sum = 0 as Int
+	for x in walkOf(items) 'each'
+		items = mkItems()
+		sum = try sum + x otherwise 0
+	end 'each'
+	return sum
+end 'byFunction'
+
+function byMethod() returns Int
+	var box = Box.make()
+	var sum = 0 as Int
+	for x in box.walk() 'each'
+		box.refill()
+		sum = try sum + x otherwise 0
+	end 'each'
+	return sum
+end 'byMethod'
+
+function byFunctionValue() returns Int
+	var make = maker()
+	let other = maker()
+	var sum = 0 as Int
+	for x in make() 'each'
+		make = other
+		sum = try sum + x otherwise 0
+	end 'each'
+	return sum
+end 'byFunctionValue'
+
+function maker() returns Maker
+	let items = mkItems()
+	return function() gives walkOf(items)
+end 'maker'
+
+function nested() returns Int
+	var items = mkItems()
+	let other = mkItems()
+	var sum = 0 as Int
+	for x in walkOf(items) 'outer'
+		for y in walkOf(other) 'inner'
+			items = mkItems()
+			sum = try sum + x + y otherwise 0
+		end 'inner'
+	end 'outer'
+	return sum
+end 'nested'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 44:3
+// expect-error: E3186 at 54:3
+// expect-error: E3186 at 65:3
+// expect-error: E3186 at 82:4

@@ -1,0 +1,106 @@
+// However the source is written, the walk holds what the cursor borrows.
+typealias Int = int(i64.min to i64.max)
+
+typealias Ints = Array with Int
+
+typealias Walk = ArrayIterator with Int
+
+typealias Window = ArrayView with Int
+
+function mkItems() returns Ints
+	var items = Ints.create(0)
+	for i in 0 upto 100 'fill'
+		items.push(i as Int)
+	end 'fill'
+	return items
+end 'mkItems'
+
+function walkOf(a Ints) returns Walk
+	return try a.createIterator() otherwise panic("e")
+end 'walkOf'
+
+typealias Walker = ArrayIterator with Int
+
+type Over implements Iterable with (Int, Walk)
+	export var kept as Walk
+
+	static function make(consumes kept Walk) returns Self
+		return Self{kept: kept}
+	end 'make'
+
+	function createIterator() returns Walk throws IterationError
+		return self.kept.clone()
+	end 'createIterator'
+end 'Over'
+
+union Gone implements Error
+	gone
+end 'Gone'
+
+function tryWalk(a Ints, f bool) returns Walk throws Gone
+	if f then throw Gone.gone
+	return walkOf(a)
+end 'tryWalk'
+
+function conditional(f bool) returns Int
+	var items = mkItems()
+	var sum = 0 as Int
+	for x in walkOf(items) if f else walkOf(items) 'each'
+		items = mkItems()
+		sum = try sum + x otherwise 0
+	end 'each'
+	return sum
+end 'conditional'
+
+function matched(f bool) returns Int
+	var items = mkItems()
+	var sum = 0 as Int
+	for x in match f 'm'
+		true gives walkOf(items)
+		false gives walkOf(items)
+	end 'm' 'each'
+		items = mkItems()
+		sum = try sum + x otherwise 0
+	end 'each'
+	return sum
+end 'matched'
+
+function cast() returns Int
+	var items = mkItems()
+	var sum = 0 as Int
+	for x in walkOf(items) as Walker 'each'
+		items = mkItems()
+		sum = try sum + x otherwise 0
+	end 'each'
+	return sum
+end 'cast'
+
+function tried(f bool) returns Int
+	var items = mkItems()
+	var sum = 0 as Int
+	for x in try tryWalk(items, f: f) otherwise walkOf(items) 'each'
+		items = mkItems()
+		sum = try sum + x otherwise 0
+	end 'each'
+	return sum
+end 'tried'
+
+function overBorrow() returns Int
+	var items = mkItems()
+	var sum = 0 as Int
+	for x in Over.make(walkOf(items)) 'each'
+		items = mkItems()
+		sum = try sum + x otherwise 0
+	end 'each'
+	return sum
+end 'overBorrow'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 49:3
+// expect-error: E3186 at 62:3
+// expect-error: E3186 at 72:3
+// expect-error: E3186 at 82:3
+// expect-error: E3186 at 92:3

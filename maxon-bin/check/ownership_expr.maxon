@@ -1211,7 +1211,7 @@ function visitKindOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		if ast.isLiteralCollection(ms.types, reads: p.types, t: ownType(o, node: e)) 'literal'
 			return expr(o, p: p, ms: ms, e: ast.fromExprValue(ms.tree(), id: e), s: s)
 		end 'literal'
-		return userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), call: ownCall(o, node: e).clone(), receiver: 0 as ast.NodeID, s: s)
+		return userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), e: e, call: ownCall(o, node: e).clone(), receiver: 0 as ast.NodeID, s: s)
 	end 'from'
 	if k == ast.NodeKind.rangeExpr 'range'
 		// The bounds are integers, which the range's create takes as values.
@@ -1342,13 +1342,17 @@ function recovers(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) 
 	return ast.castForm(ms.types, reads: p.types, src: ownType(o, node: ast.castExprE(ms.tree(), id: e)), target: ownType(o, node: e)).recovers()
 end 'recovers'
 
+let conditionalBranch = "this branch of the conditional"
+
 // condExprOwn moves from each branch alone: the value it gives is a fresh one, so a place in a branch is moved.
 function condExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let cond = expr(o, p: p, ms: ms, e: ast.condExprCond(ms.tree(), id: e), s: s)
 	let mark = o.inFlight.count()
 	let yes = consume(o, p: p, ms: ms, e: ast.condExprThen(ms.tree(), id: e), dest: OwnDest.of(OwnDestKind.destBranch), s: cond.clone())
+	requireOutlivesScope(o, p: p, ms: ms, value: ast.condExprThen(ms.tree(), id: e), scope: conditionalBranch)
 	land(o, mark: mark)
 	let no = consume(o, p: p, ms: ms, e: ast.condExprElse(ms.tree(), id: e), dest: OwnDest.of(OwnDestKind.destBranch), s: cond)
+	requireOutlivesScope(o, p: p, ms: ms, value: ast.condExprElse(ms.tree(), id: e), scope: conditionalBranch)
 	return join(o, p: p, ms: ms, a: yes, b: no)
 end 'condExprOwn'
 
@@ -1375,12 +1379,12 @@ function callExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		return out
 	end 'unionCtor'
 	if k == ast.CallKind.callFunction or k == ast.CallKind.callStatic or k == ast.CallKind.callMethod or k == ast.CallKind.callBound 'user'
-		return userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), call: call, receiver: receiver, s: s)
+		return userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), e: e, call: call, receiver: receiver, s: s)
 	end 'user'
 	if k == ast.CallKind.callSend 'send'
 		// The handle is read, every argument moves into the service, and the send can fail: the arguments are gone either
 		// way.
-		return passArguments(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), call: call, receiver: receiver, fails: true, s: s)
+		return passArguments(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), e: e, call: call, receiver: receiver, fails: true, s: s)
 	end 'send'
 	if k == ast.CallKind.callValue 'value'
 		let callee = ast.callExprCallee(ms.tree(), id: e)
@@ -1388,22 +1392,22 @@ function callExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		let out = expr(o, p: p, ms: ms, e: callee, s: s)
 		requireCallable(o, p: p, ms: ms, callee: callee)
 		hold(o, p: p, ms: ms, place: callee, kind: OwnProjectionKind.projectArgument, byAddress: false)
-		let after = userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), call: call, receiver: 0 as ast.NodeID, s: out)
+		let after = userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), e: e, call: call, receiver: 0 as ast.NodeID, s: out)
 		release(o, mark: held)
 		return after
 	end 'value'
 	panic("ownership: unresolved call")
 end 'callExprOwn'
 
-function userCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.CallInfo, receiver ast.NodeID, consumes s OwnState) returns OwnState
+function userCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID, consumes s OwnState) returns OwnState
 	if call.intrinsic == ast.Intrinsic.intrServiceOwnerShutdown then ownerEndUnwaited(o, p: p, ms: ms, receiver: receiver, member: ownerShutdownMember)
 	if call.intrinsic == ast.Intrinsic.intrServiceOwnerStopNow then ownerEndUnwaited(o, p: p, ms: ms, receiver: receiver, member: stopNowMethod)
-	return passArguments(o, p: p, ms: ms, site: site, call: call, receiver: receiver, fails: callErrorType(p, ms: ms, info: call) != ast.noType, s: s)
+	return passArguments(o, p: p, ms: ms, site: site, e: e, call: call, receiver: receiver, fails: callErrorType(p, ms: ms, info: call) != ast.noType, s: s)
 end 'userCall'
 
-// passArguments passes a call its receiver and arguments, each as its parameter takes it, and fails at site where fails
+// passArguments passes the call e its receiver and arguments, each as its parameter takes it, and fails at site where fails
 // says the callee can fail there.
-function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, call ast.CallInfo, receiver ast.NodeID, fails bool, consumes s OwnState) returns OwnState
+function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID, fails bool, consumes s OwnState) returns OwnState
 	var exclusive = receiver != 0 and ast.excludesOtherAccess(call.selfConv)
 	for i in 0 upto call.paramSpecs.count() 'specs'
 		exclusive = exclusive or ast.excludesOtherAccess(call.paramSpecs.get(i).conv) or ms.tree().kindOf(call.orderedAt(i)) == ast.NodeKind.closureExpr
@@ -1444,6 +1448,7 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 			o.lazyArgs = table.successor(o.lazyArgs)
 			out = argument(o, p: p, ms: ms, e: arg, conv: conv, dest: OwnDest.make(OwnDestKind.destParameter, name: name), s: out)
 			o.lazyArgs = table.predecessor(o.lazyArgs)
+			requireOutlivesScope(o, p: p, ms: ms, value: arg, scope: "the argument of a lazy parameter")
 		end 'lazy' else 'eager'
 			out = argument(o, p: p, ms: ms, e: arg, conv: conv, dest: OwnDest.make(OwnDestKind.destParameter, name: name), s: out)
 		end 'eager'
@@ -1464,7 +1469,7 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		if receiver != 0 then passed.push(receiver)
 		out = applyStale(o, p: p, ms: ms, mark: staleMark, args: passed, s: out)
 	end 'stale'
-	requireAbsorbedBorrows(o, p: p, ms: ms, site: site, call: call, receiver: receiver)
+	requireAbsorbedBorrows(o, p: p, ms: ms, site: site, e: e, call: call, receiver: receiver)
 	if fails 'fails'
 		// The callee has its arguments by now, and ends them itself when it fails.
 		land(o, mark: arguments)

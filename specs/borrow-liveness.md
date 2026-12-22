@@ -5326,7 +5326,7 @@ error E3186: <fragment>:41:2: 'b' is borrowed by 'x', which holds a borrow of it
 ```
 
 <!-- test: error.a-lent-view-cannot-fall-back-to-a-view-of-an-array-the-statement-makes -->
-The fallback views the array `makeNames(4)` makes, which the statement drops at its end, so `x` would outlive it.
+The fallback views the array `makeNames(4)` makes, which the failure's side drops, so `x` would outlive it.
 ```maxon
 typealias Names = Array with String
 typealias Step = int(0 to 100)
@@ -5368,7 +5368,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3927: <fragment>:36:10: 'x' holds a borrow of a value that ends with this statement, or of one the compiler cannot follow here; bind what it borrows to a variable first, and make the value from that variable
+error E3927: <fragment>:36:35: this value borrows what ends with this side of the 'try', or what the compiler cannot follow there, and is used after it; bind what it borrows to a variable before this side of the 'try', and make the value from that variable
 ```
 
 <!-- test: error.an-async-call-holds-the-array-a-nested-lent-view-falls-back-to -->

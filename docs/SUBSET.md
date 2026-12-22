@@ -799,7 +799,9 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   place lies in `self` alone (`check.requireLentToChange`): a place in a parameter, the contents of a frozen value and a
   place that another method lends only to be read are `E3926`, while a lend of a place that another `mutates self` method
   lends is one (`h.inner().first().n = 7`), and so is an element of a collection that lies in `self`
-  (`self.cells.get(0)`). The checker refuses a tuple lent to be changed (`E9000`: lend each place from a method of its
+  (`self.cells.get(0)`). A place lent to be changed is changed at its address, so a cast or a conditional of function
+  values, a copy of a reference, and a try that gives a value on a failure are none (`E3926`); a try that leaves on a
+  failure gives the place it lends. The checker refuses a tuple lent to be changed (`E9000`: lend each place from a method of its
   own), since a tuple is lent as a box of borrows, which are read-only. The call passes its
   receiver `mutates`, so the receiver must be a variable that may change, and the place holds the receiver, and nothing
   else, as long as the caller uses it: changing the receiver while an assignment's value or a later argument is computed,
@@ -906,17 +908,36 @@ and an index, and nothing counts references.
 - **What a value borrows.** A call that gives one borrows each managed place it is lent (`let` or `mutates`, the receiver
   among them), as `names.managed.createCursor()` borrows `names`, and carries what each argument that holds a borrow
   borrows; a record literal carries what its fields borrow. `createIterator()` and `cursor()` return one as a function
-  that `returns borrowed` returns a place, with no word for it in the signature.
+  that `returns borrowed` returns a place, with no word for it in the signature. A union case with no payload borrows
+  nothing, though another case of its union holds a borrow.
+- **A function value lends its call**, as a receiver does: what the call gives, or writes to a `mutates` argument, borrows
+  the place of the function value, whose closure may hold what it gives, and carries what the closure itself borrows. So
+  the result does not outlive the function value (`E3927`), which is not changed while the result lives (`E3186`), by an
+  assignment or by another call of one that mutates its captures. A function value made in the statement, as in
+  `make()()`, is a temporary. One whose closure owns nothing a result could point into lends nothing: a named function, a
+  function value of a module-level or `static let`, a closure that captured nothing but copies of scalars, and a `let`
+  bound to one of these. It is judged by the value, never by its type, so a function value in a field, an element or a
+  `var` lends whatever it holds. A cast and a conditional of function values lend what their operands do; of a type that
+  mutates its captures they take the value over, and give one of their own.
+- **A value no variable names holds its borrows while it is used.** A `for` over a value that holds a borrow and lies in
+  no variable, as `for x in walkOf(items)`, holds what it borrows for the whole walk, so changing `items` in the body is
+  `E3186`; a temporary of the `for` lasts as long as the walk. A match that gives a value borrows what the value of each
+  arm does, a payload that an arm binds standing for what the subject holds. A value computed in a scope of its own, a
+  branch of a conditional, an arm of a match, either side of a `try` that gives a value or the argument of a lazy
+  parameter, ends what it makes there, so it borrows none of it (`E3927`). So does the fallback of a try that lends a
+  place; the place it lends on a success may lie in a value the statement makes.
 - **Where it may go.** It is bound to a local with `let` or `var`, which holds each place it borrows for the local's scope:
   changing or moving one there is `E3186`. It is passed to any parameter, which lends it or hands it on to what the call
   gives. It is returned only where everything it borrows is lent by the caller: a `let` or `mutates` parameter or `self`,
   or what a parameter of a type that holds a borrow carries (`E3927` otherwise, for a local or a `consumes` parameter it
   borrows). It is assigned to a variable or a field, or passed to a call beside a `mutates` argument of a type that holds a
   borrow, only where that place borrows the same already, or is a parameter and it borrows only what the caller lends
-  (`E3927`).
+  (`E3927`). A variable that a closure captured may outlive everything else the closure sees, its parameters and other
+  captures among it, so the closure gives it only what the variable carries already.
 - **A String literal is no temporary.** One with nothing interpolated, also in parentheses, is bytes of the executable's
   data, which last the whole run: a value or a view made of it, a cursor, an iterator or a slice, borrows nothing, so it
   may be bound, kept and returned as freely as an owned value. An interpolated String is made by its statement, and is one.
+  A constant that lies in the executable's data lasts the whole run too, so a value or a view made of it borrows nothing.
 - **What it may not do** (`E3927`): borrow a temporary, which ends with its statement; be taken over by a closure or a
   behaviour, be put in an interface value, be bound by `if try` or `match consumes`; or stand for a type parameter that
   may not borrow.
