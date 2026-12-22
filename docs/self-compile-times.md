@@ -1168,6 +1168,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 | bc9d26bd | Every lexical and directive error leaves a module the check can go on past (#457) | 323346 | 5708 | 6389 | 6152 | 14269668 | 1310.5 | 1366.6 | eric-pc x64-windows |  | 3829 | 88919 | 0.7 | 1.2 | 0.3 | 14101 | — |
 | 2026-12-22 | 5581628c | A cursor held in place, a lent tuple that can fail and a lent self are each held as what they are | 323370 | 6180 | 7012 | 6473 | 14270500 | 1301.4 | 1356.2 | eric-pc x64-windows | busy machine | 3853 | 88919 | 10.5 | 2.7 | 1.0 | 14673 | — |
 | 2026-12-22 | 13396480 | The store's tests spell an expected place as the host does | 323370 | 5563 | 6359 | 6245 | 14270500 | 1306.8 | 1364.5 | eric-pc x64-windows | C2 +6.9% since bc9d26bd, Cached +13.3% since 42bc844c, Lint +11.1% | 3841 | 88919 | 2.1 | 1.1 | 1.1 | 14456 | — |
+| 2026-12-22 | ebf3c737 | A change through what a call lends ends what the range analysis knows of its receiver | 323748 | 5863 | 6172 | 6215 | 14285476 | 1310.8 | 1369.6 | eric-pc x64-windows | C2 +6.3% since bc9d26bd, Cached +16.4% since 42bc844c, Lint +9.4% since 13396480 | 3952 | 88919 | 3.2 | 2.3 | 0.7 | 14248 | — |
 
 ## Accepted rises
 
@@ -1504,6 +1505,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 | bc9d26bd | eric-pc x64-windows | 6 | 74916990 | 10580.5 | 12718 | 1137.7 | 2.023 | 2.17 | 1.87 | — | 55585069 | 2.029 |
 | 2026-12-22 | 5581628c | eric-pc x64-windows | 6 | 74916990 | 10580.5 | 12625 | 1137.6 | 2.023 | 1.95 | 1.82 | — | 55585069 | 2.029 |
 | 2026-12-22 | 13396480 | eric-pc x64-windows | 6 | 74916990 | 10580.5 | 13250 | 1137.8 | 2.023 | 2.29 | 1.89 | — | 55585069 | 2.029 |
+| 2026-12-22 | ebf3c737 | eric-pc x64-windows | 6 | 77181392 | 10735.9 | 12453 | 1143.2 | 2.023 | 2.12 | 1.84 | — | 57782698 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
