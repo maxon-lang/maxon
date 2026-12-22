@@ -37,18 +37,27 @@ function launched(dir String, command StringArray, args StringArray) returns sys
 	end 'unstarted'
 end 'launched'
 
+// hostHasSeed is whether the host has a seed, which the launchers build the gate with.
+function hostHasSeed() returns bool
+	return hosts.fixtureTargets().hasSeed(hosts.target())
+end 'hostHasSeed'
+
+// expectNoSeedAnswer holds every launcher of a host with no seed to its refusal of the words.
+function expectNoSeedAnswer(args StringArray)
+	for command in launchCommands() 'commands'
+		let out = launched(repositoryRoot, command: command, args: args)
+		if not out.exitedWith(1) or not out.output.contains(noSeedAnswer) then panic("{command.joined(separator: " ")} {args.joined(separator: " ")} on {hosts.target()}, which has no seed: {out.ending}\n{out.output}")
+	end 'commands'
+end 'expectNoSeedAnswer'
+
 test 'a path in a flag that the gate resolves reaches it whole through every launcher'
 	var args = StringArray.create(0)
 	args.push("selfargs")
-	let table = hosts.fixtureTargets()
-	if not table.hasSeed(hosts.target()) 'unseeded'
-		for command in launchCommands() 'commands'
-			let out = launched(repositoryRoot, command: command, args: args)
-			if out.succeeded or not out.output.contains(noSeedAnswer) then panic("{command.joined(separator: " ")} selfargs on {hosts.target()}, which has no seed: {out.ending}\n{out.output}")
-		end 'commands'
+	if not hostHasSeed() 'unseeded'
+		expectNoSeedAnswer(args)
 		return
 	end 'unseeded'
-	let compiler = try table.seedPath(hosts.target()) otherwise panic("{hosts.target()} has a seed and no path of it")
+	let compiler = try hosts.fixtureTargets().seedPath(hosts.target()) otherwise panic("{hosts.target()} has a seed and no path of it")
 	args.append([compiler.clone(), "maxon-bin"])
 	let directory = FilePath.joinedSpelling(try sys.absolute(repositoryRoot, path: "tools"), name: "a directory with spaces")
 	var wanted = StringArray.create(0)
@@ -67,16 +76,27 @@ test 'a path in a flag that the gate resolves reaches it whole through every lau
 	end 'commands'
 end 'a path in a flag that the gate resolves reaches it whole through every launcher'
 
-// wordCommands are the launchers that hand the gate every word as it is: `powershell` with no `-File` reads the words after the script's name
+// builtGate is the gate that a launcher builds, or that the lanes of a host with no seed run in, by its full path.
+function builtGate() returns String
+	return try sys.absolute(repositoryRoot, path: FilePath.joinedSpelling(compilers.binDirectory, name: "gate{hosts.executableSuffix()}")) otherwise (error) 'unnamed'
+		panic("{error.text()}")
+	end 'unnamed'
+end 'builtGate'
+
+// wordCommands are the ways to start the gate that hand it every word as it is: the launchers, on a host whose seed they build it with, then
+// the built gate itself, which they have built by then. `powershell` with no `-File` reads the words after the script's name
 // as PowerShell of its own, which drops `--`, runs what follows a `;` and reports any failing exit as 1.
 function wordCommands() returns Commands
 	var all = Commands.create(0)
-	for command in launchCommands() 'commands'
+	var launchers = Commands.create(0)
+	if hostHasSeed() then launchers = launchCommands()
+	for command in launchers 'commands'
 		#if os(Windows)
 			if not command.contains("-File") then continue 'commands'
 		#endif
 		all.push(command.clone())
 	end 'commands'
+	all.push([builtGate()])
 	return all
 end 'wordCommands'
 
@@ -131,6 +151,7 @@ test 'gate locked gives the exit code of its program, whose output it passes on,
 	#else
 		let script = "echo '{lockedMarker}'; exit 3"
 	#endif
+	if not hostHasSeed() then expectNoSeedAnswer(["locked", "--", "sh", "-c", script.clone()])
 	for command in wordCommands() 'commands'
 		let out = lockedLaunched(command, script: script)
 		if not out.exitedWith(3) or not out.standardOutput.contains(lockedMarker) then panic("{command.joined(separator: " ")} locked: {out.ending}\n{out.output}")
@@ -217,9 +238,9 @@ function seededTree(tree String, seed String, staged String) throws sys.Failure
 end 'seededTree'
 
 test 'a launcher builds the gate against the library of the seed release and refuses a release that staged none'
+	// A host with no seed builds no gate: the cases above hold what its launcher says.
+	if not hostHasSeed() then return
 	let table = hosts.fixtureTargets()
-	// A host with no seed builds no gate: the case above holds what its launcher says.
-	if not table.hasSeed(hosts.target()) then return
 	let pin = try compilers.pinnedSeedRelease(repositoryRoot) otherwise panic("no {compilers.seedPinFile}")
 	let seed = try table.seedPath(hosts.target()) otherwise panic("{hosts.target()} has a seed and no path of it")
 	let staged = try table.librarySeedPath(hosts.target(), release: pin) otherwise panic("{hosts.target()} has a seed and no staging of its library")
