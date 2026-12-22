@@ -48,6 +48,8 @@ type HeldTables
 	var witnesses as ast.WitnessList
 	var asked as ast.BoundsAsked
 	var made as HeldTableList
+	// boxes are the types, as the code writes them, of what each stub boxes.
+	var boxes as table.IntMap with ast.TypeID
 
 	static function new(params ast.TypeIDList, args ast.TypeIDList, witnesses ast.WitnessList) returns Self
 		// The code's type parameters implement what it was given a conformance for, as the check held them to by the same bounds.
@@ -55,7 +57,7 @@ type HeldTables
 		for met in ast.boundsMet(witnesses) 'given'
 			given.push(ast.ParamBound.make(met.paramTy, ifaceTy: met.ifaceTy))
 		end 'given'
-		return Self{params: params.clone(), args: args.clone(), witnesses: witnesses.clone(), asked: ast.BoundsAsked.inCode(given), made: HeldTableList.create(0)}
+		return Self{params: params.clone(), args: args.clone(), witnesses: witnesses.clone(), asked: ast.BoundsAsked.inCode(given), made: HeldTableList.create(0), boxes: table.IntMap.new()}
 	end 'new'
 
 	// applied is the type t of the code, with its type parameters bound.
@@ -208,15 +210,9 @@ function tableMethod(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 	let heldAt = try w.heldAt.get(index) otherwise panic("lower: a widening has no interface for the requirement {index}")
 	let given = held.applied(p, ms: ms, t: from)
 	let result = held.applied(p, ms: ms, t: heldAt)
-	if standsForInterface(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: given)) 'asItIs'
-		// The code's type parameter stands for an interface value, which the method gives as it is.
-		if not requireSameInterface(p, ms: ms, module: module, site: site, t: given, iface: result, lent: false, errs: errs) then return Option.none
-		return found
-	end 'asItIs'
-	let mark = errs.count()
-	// A result of another type that mentions a type parameter is not judged here, though the check refuses one it can see.
-	if ast.typeKind(ms.types, reads: p.types, t: from) == ast.TypeKind.typeParam then requireBoxCrossing(p, ms: ms, module: module, site: site, iface: result, written: from, t: given, errs: errs)
-	if errs.count() > mark or not requireFrozenOwned(p, ms: ms, module: module, site: site, t: given, iface: result, errs: errs) then return Option.none
+	let asItIs = requireSameInterface(p, ms: ms, module: module, site: site, t: given, iface: result, lent: false, errs: errs)
+	if asItIs.isSome() then return found if asItIs.unwrap() else Option.none
+	if not requireFrozenOwned(p, ms: ms, module: module, site: site, t: given, iface: result, errs: errs) then return Option.none
 	return widenedMethod(p, ms: ms, module: module, site: site, method: found.unwrap(), concrete: concrete, from: from, heldAt: heldAt, held: held, parts: parts, errs: errs)
 end 'tableMethod'
 
@@ -254,7 +250,9 @@ function widenedMethod(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 	let given = held.applied(p, ms: ms, t: from)
 	let result = held.applied(p, ms: ms, t: heldAt)
 	let boxes = table.itemAt(held.made, at: at).table.clone()
-	return Option.some(ast.widenStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, method: method, owner: concrete, from: given, heldAt: result, heldTable: boxes.symbol, heldMethods: boxes.methods))
+	let stub = ast.widenStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, method: method, owner: concrete, from: given, heldAt: result, heldTable: boxes.symbol, heldMethods: boxes.methods)
+	held.boxes.insert(stub as Count, value: from)
+	return Option.some(stub)
 end 'widenedMethod'
 
 // widenedTable is the table that the widening stub stub boxes its function's result with.

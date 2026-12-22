@@ -1,0 +1,73 @@
+// The box of a Held would drop the promise that its iterate started, on whichever thread it was then on.
+typealias Num = int(0 to 1000)
+
+interface Cursor uses Element
+	function current() returns Element
+end 'Cursor'
+
+interface Bag uses Iter
+	function iterate() returns Iter
+end 'Bag'
+
+type Held uses T implements Cursor with String
+	var held as T
+
+	static function make(consumes held T) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function current() returns String
+		return "holds one"
+	end 'current'
+end 'Held'
+
+interface Source uses Item
+	function fresh() returns Item
+end 'Source'
+
+type Starts implements Source with (Promise with Num)
+	var n as Num
+
+	static function make(n Num) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function fresh() returns Promise with Num
+		return async work(self.n)
+	end 'fresh'
+end 'Starts'
+
+type Maker uses S, T implements Bag with (Held with T) where S implements Source with T
+	var source as S
+
+	static function make(consumes source S) returns Self
+		return Self{source: source}
+	end 'make'
+
+	function iterate() returns Held with T
+		return Held.make(self.source.fresh())
+	end 'iterate'
+end 'Maker'
+
+function read(b Bag with (Cursor with String)) returns String
+	return b.iterate().current()
+end 'read'
+
+function work(n Num) returns Num
+	print("works\n")
+	return n
+end 'work'
+
+function gen(m Maker with (S, T)) uses S, T returns String where S implements Source with T and Droppable, T implements Droppable
+	return read(m)
+end 'gen'
+
+function main() returns ExitCode
+	let m = Maker.make(Starts.make(7)) as Maker with (Starts, Promise with Num)
+	print("{gen(m)}\n")
+	return 0
+end 'main'
+
+// expect-error: E3919 at 62:14
+
+// unsupported-targets: wasm32-wasi

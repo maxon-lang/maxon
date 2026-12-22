@@ -1,0 +1,244 @@
+// What binds the type parameters of the code that the search for instances is in, by which the refusal of a crossing in an
+// instance (requireBoxCrossing) names the type parameter at fault and the use to change. A use binds them to types that it writes
+// itself or that it makes of the type parameters of the code around it, so the refusal goes out from use to use while one
+// passes on what does not cross.
+
+// A Frame is code whose type parameters a use binds: the use is at site, in the code of module, and around is the frame of the
+// code it stands in, a place in InstanceSet.frames, or none where that code has no type parameters.
+type Frame
+	let code as FrameCode
+	let module as diag.ModuleID
+	let site as ast.NodeID
+	let source as TypeSource
+	let around as Option with Count
+
+	static function make(consumes code FrameCode, module diag.ModuleID, site ast.NodeID, consumes source TypeSource, consumes around Option with Count) returns Self
+		return Self{code: code, module: module, site: site, source: source, around: around}
+	end 'make'
+end 'Frame'
+
+typealias FrameList = Array with Frame
+
+union FrameCode
+	instance(fn ast.FuncID)
+	stored(code ast.StoredCode)
+end 'FrameCode'
+
+// A TypeSource is where a use has the types that it binds the type parameters to, as its code writes them.
+union TypeSource
+	// call is the call recorded at the use's site, hook the one that an interpolation makes of the part there, and iteration one
+	// of those a loop makes there of the iteration protocol.
+	call
+	hook
+	iteration(index Count)
+	// value is the type, as the code writes it, of a value whose method the use runs.
+	value(t ast.TypeID)
+	written(args ast.TypeIDList)
+	// concrete are types that the code around the use has no part in.
+	concrete
+end 'TypeSource'
+
+// Bound is the type parameters of some code and the types they are bound to.
+type Bound
+	let params as ast.TypeIDList
+	let args as ast.TypeIDList
+
+	static function make(consumes params ast.TypeIDList, consumes args ast.TypeIDList) returns Self
+		return Self{params: params, args: args}
+	end 'make'
+end 'Bound'
+
+// A Blame is the type parameter at fault, as the message names it, and the type it is bound to. The way is how to reach that type
+// inside the one that the code around writes: the places among the type arguments, the next one last. whole is that it comes
+// of the type written there as such, by a conformance of it, and of no type argument.
+type Blame
+	var param as ast.TypeID
+	var bound as ast.TypeID
+	var way as table.Places
+	var whole as bool
+
+	static function none() returns Self
+		return Self{param: ast.noType, bound: ast.noType, way: table.Places.create(0), whole: false}
+	end 'none'
+
+	function takeWhole(mutates self)
+		way = table.Places.create(0)
+		whole = true
+	end 'takeWhole'
+end 'Blame'
+
+// bindingText is what the refusal of a crossing says of the code that the search is in, which puts a value of the type t there, as
+// that code writes it: the instance, and the use that binds a type parameter to what does not cross, or that no binding would
+// help. It ends in what the author can do, and is empty in code with no type parameters.
+function bindingText(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, found InstanceSet) returns String
+	if not found.around.isSome() then return ""
+	var place = found.around.clone().unwrap()
+	let put = ". It is put there in {frameName(p, ms: ms, code: table.itemAt(found.frames, at: place).code)}"
+	let onValue = "call the method on the value itself, without the interface value"
+	let within = boundIn(p, ms: ms, found: found, place: found.around)
+	var blame = Blame.none()
+	var fault = causeIn(p, ms: ms, t: t, within: within, blame: blame)
+	if not fault.isSome() then return "{put}, where it does not cross whatever the type parameters are bound to: {onValue}"
+	while true 'outward'
+		let frame = table.itemAt(found.frames, at: place).clone()
+		let outer = boundIn(p, ms: ms, found: found, place: frame.around)
+		fault = faultAtUse(p, ms: ms, frame: frame, index: fault.unwrap(), outer: outer, blame: blame)
+		if fault.isSome() 'passed'
+			place = frame.around.clone().unwrap()
+			continue 'outward'
+		end 'passed'
+		let use = ast.placeText(p.moduleAt(ast.modIndex(frame.module)), offset: p.moduleAt(ast.modIndex(frame.module)).tree.reportStartOf(frame.site))
+		let param = ast.typeName(ms.types, reads: p.types, t: blame.param)
+		return "{put}, made by the use at {use}, which binds '{param}' to '{ast.typeName(ms.types, reads: p.types, t: blame.bound)}': bind '{param}' to a type that crosses between threads, or {onValue}"
+	end 'outward'
+	panic("ir: the way out of an instance ends at the use that made it")
+end 'bindingText'
+
+function frameName(p ast.Project, ms ast.ModuleState, code FrameCode) returns String
+	return match code 'code'
+		instance(fn) gives "the instance '{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fn)}'"
+		stored(held) gives "an instance of the value of '{storedName(p, ms: ms, code: held)}'"
+	end 'code'
+end 'frameName'
+
+// boundIn is what binds the code of the frame at place, and nothing where there is none.
+function boundIn(p ast.Project, ms ast.ModuleState, found InstanceSet, place Option with Count) returns Bound
+	if not place.isSome() then return Bound.make(ast.TypeIDList.create(0), args: ast.TypeIDList.create(0))
+	return match table.itemAt(found.frames, at: place.clone().unwrap()).code 'code'
+		instance(fn) gives Bound.make(genericsOf(p, ms: ms, instance: fn), args: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).typeArgs))
+		stored(code) gives Bound.make(code.params.clone(), args: code.args.clone())
+	end 'code'
+end 'boundIn'
+
+function genericsOf(p ast.Project, ms ast.ModuleState, instance ast.FuncID) returns ast.TypeIDList
+	return ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).genericOrigin).generics)
+end 'genericsOf'
+
+// causeIn is the place of the type parameter of the code that within binds which keeps the type t, written there, from
+// crossing, for the reason that t is refused for, and blame gets it. It is none where t does not cross whatever they are bound to.
+function causeIn(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, within Bound, mutates blame Blame) returns Option with Count
+	let refusal = refusalAt(p, ms: ms, t: t, params: within.params, args: within.args)
+	if not refusal.isSome() then panic("ir: '{ast.typeName(ms.types, reads: p.types, t: t)}' crosses where its crossing was refused")
+	let why = refusal.unwrap()
+	// Each type parameter stands for a type that crosses until its turn comes to be bound.
+	var args = ast.TypeIDList.create(0)
+	for _ in 0 upto within.params.count() 'crossing'
+		args.push(p.builtins.boolTy)
+	end 'crossing'
+	if refusalAt(p, ms: ms, t: t, params: within.params, args: args).isSome() then return Option.none
+	for i in 0 upto within.params.count() 'each'
+		let arg = table.itemAt(within.args, at: i)
+		table.setItemAt(args, at: i, value: arg)
+		let stops = refusalAt(p, ms: ms, t: t, params: within.params, args: args)
+		if not stops.isSome() or stops.unwrap() != why then continue 'each'
+		blame.param = within.params.get(i)
+		blame.bound = arg
+		return Option.some(i)
+	end 'each'
+	panic("ir: a type that does not cross crosses with each of its type parameters bound")
+end 'causeIn'
+
+// refusalAt is why the type t does not cross with params bound to args, or none where it does.
+function refusalAt(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, params ast.TypeIDList, args ast.TypeIDList) returns Option with String
+	let applied = ast.substituteType(ms.types, reads: p.types, t: t, params: params, args: args)
+	return ast.unsendable(ms.types, reads: p.types, t: applied)
+end 'refusalAt'
+
+// faultAtUse is the place, among the type parameters that outer binds, of the one that the use of frame passes on as what is at
+// fault in its type parameter at index, or none where the use writes the type itself: it is the one to change.
+function faultAtUse(p ast.Project, mutates ms ast.ModuleState, frame Frame, index Count, outer Bound, mutates blame Blame) returns Option with Count
+	return match frame.source 'source'
+		call gives faultInCall(p, ms: ms, frame: frame, info: callInfoAt(p, module: frame.module, node: frame.site), index: index, outer: outer, blame: blame)
+		hook gives faultInCall(p, ms: ms, frame: frame, info: hookInfoAt(p, module: frame.module, node: frame.site), index: index, outer: outer, blame: blame)
+		iteration(at) gives faultInCall(p, ms: ms, frame: frame, info: table.itemAt(iterationInfoAt(p, module: frame.module, node: frame.site).calls(), at: at), index: index, outer: outer, blame: blame)
+		value(t) gives faultInValue(p, ms: ms, frame: frame, t: t, index: index, outer: outer, blame: blame)
+		written(args) gives faultIn(p, ms: ms, t: table.itemAt(args, at: index), within: outer, blame: blame)
+		concrete gives Option.none
+	end 'source'
+end 'faultAtUse'
+
+function faultInCall(p ast.Project, mutates ms ast.ModuleState, frame Frame, info ast.CallInfo, index Count, outer Bound, mutates blame Blame) returns Option with Count
+	if info.kind == ast.CallKind.callBound then return faultInValue(p, ms: ms, frame: frame, t: info.receiverTy, index: index, outer: outer, blame: blame)
+	return faultIn(p, ms: ms, t: table.itemAt(info.typeArgs, at: index), within: outer, blame: blame)
+end 'faultInCall'
+
+// faultInValue is faultAtUse for a method of a value of the type t, whose type parameters are those that witnessFor binds: a
+// family member's one and the first of a method that an extension of an interface adds are the value's type, the rest of the
+// latter are the associated types as the value's type binds them, and any other method has the type parameters of that type.
+function faultInValue(p ast.Project, mutates ms ast.ModuleState, frame Frame, t ast.TypeID, index Count, outer Bound, mutates blame Blame) returns Option with Count
+	let instance = match frame.code 'code'
+		instance(fn) gives fn
+		stored(_) gives panic("ir: stored code is a method of no value")
+	end 'code'
+	let method = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).genericOrigin
+	let ofInterface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType
+	let ofFamily = ast.familyOfSelf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).ownerTy) != ast.noType
+	if ofInterface and index > 0 'associated'
+		match faultInConformance(p, ms: ms, instance: instance, t: t, index: index, outer: outer, blame: blame) 'further'
+			some(at) then blame.way.push(at)
+			none then blame.takeWhole()
+		end 'further'
+	end 'associated' else if not ofInterface and not ofFamily 'ofType'
+		blame.way.push(index)
+	end 'ofType'
+	return faultIn(p, ms: ms, t: t, within: outer, blame: blame)
+end 'faultInValue'
+
+// faultInConformance is the place, among the type parameters of the type that a value of the type t is of, of the one that is at
+// fault in the associated type at index of the method that instance is of, which an extension of an interface adds. It is
+// none where the conformance itself binds the associated type to what does not cross, as an interface value's type does.
+function faultInConformance(p ast.Project, mutates ms ast.ModuleState, instance ast.FuncID, t ast.TypeID, index Count, outer Bound, mutates blame Blame) returns Option with Count
+	let applied = ast.substituteType(ms.types, reads: p.types, t: t, params: outer.params, args: outer.args)
+	let recv = ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: holderOf(p, ms: ms, t: applied))
+	if standsForInterface(p, ms: ms, t: recv) then return Option.none
+	let method = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).genericOrigin
+	let conformer = ast.originOf(ms.types, reads: p.types, t: recv)
+	let own = ast.selfType(ms.types, reads: p.types, declTy: conformer)
+	let conformance = conformanceOf(p, ms: ms, instance: instance)
+	let written = match consumes ast.seenExtensionArgs(p, ms: ms, from: conformance, recv: own, fid: method) 'bound'
+		some(args) gives args
+		none gives panic("ir: a conformance binds an interface's associated types for an instance and not for its type")
+	end 'bound'
+	let within = Bound.make(ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: conformer).typeParams), args: ast.typeArgsOf(ms.types, reads: p.types, t: recv))
+	return faultIn(p, ms: ms, t: table.itemAt(written, at: index), within: within, blame: blame)
+end 'faultInConformance'
+
+// conformanceOf is the module of the conformance by which instance, of a method that an extension of an interface adds, was given
+// the type that implements the interface.
+function conformanceOf(p ast.Project, ms ast.ModuleState, instance ast.FuncID) returns diag.ModuleID
+	let implementer = table.itemAt(genericsOf(p, ms: ms, instance: instance), at: 0)
+	let witnesses = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).witnesses.clone()
+	for met in ast.boundsMet(witnesses) 'each'
+		if met.paramTy == implementer then return ast.witnessAt(witnesses, at: met.at).module
+	end 'each'
+	panic("ir: a method of an interface's extension was given no conformance for its implementer")
+end 'conformanceOf'
+
+// faultIn is the place, among the type parameters that within binds, of the one that the type t, written there, has at fault at the
+// end of the way of blame, or none where t writes that part itself. A type parameter met on the way holds the rest of it.
+function faultIn(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, within Bound, mutates blame Blame) returns Option with Count
+	var written = t
+	while blame.way.count() > 0 'way'
+		written = holderOf(p, ms: ms, t: written)
+		if isParam(p, ms: ms, t: written) then return Option.some(indexOfParam(within.params, param: written))
+		let step = blame.way.pop()
+		written = ast.typeArgAt(ms.types, reads: p.types, t: written, index: step)
+	end 'way'
+	if not blame.whole then return causeIn(p, ms: ms, t: written, within: within, blame: blame)
+	written = holderOf(p, ms: ms, t: written)
+	if not isParam(p, ms: ms, t: written) then return Option.none
+	return Option.some(indexOfParam(within.params, param: written))
+end 'faultIn'
+
+function isParam(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam
+end 'isParam'
+
+// holderOf is the type whose methods a value of the type t runs: the one a frozen value holds, or the state of the service that
+// a handle or an owner is of.
+function holderOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	let content = ast.contentType(ms.types, reads: p.types, t: t)
+	let kind = ast.typeKind(ms.types, reads: p.types, t: content)
+	if kind != ast.TypeKind.builtinService and kind != ast.TypeKind.builtinOwner then return content
+	return ast.serviceState(ms.types, reads: p.types, t: content)
+end 'holderOf'

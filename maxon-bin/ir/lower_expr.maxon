@@ -388,12 +388,12 @@ function visitCastExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	// was put in.
 	let form = ast.castForm(ms.types, reads: p.types, src: source, target: castTy)
 	return match form 'form'
-		recovery gives takenCast(l, p: p, ms: ms, e: e, src: source, target: castTy, form: form)
+		recovery gives takenCast(l, p: p, ms: ms, e: e, src: exprType(p, module: l.module, node: inner), target: written, form: form)
 		rebrand or
 		interfaceBox or
 		handleWidening gives lowerExpr(l, p: p, ms: ms, e: inner)
 		family panic("ir: a cast to the Self of a family at an instance's types, where Self is a number type")
-		tuple(_) gives takenCast(l, p: p, ms: ms, e: e, src: source, target: castTy, form: form)
+		tuple(_) gives takenCast(l, p: p, ms: ms, e: e, src: exprType(p, module: l.module, node: inner), target: written, form: form)
 		integerToFloat or
 		floatFit gives floatCast(l, p: p, ms: ms, e: e, target: castTy)
 		integerFit gives integerCast(l, p: p, ms: ms, e: e, written: written, source: source, target: castTy)
@@ -427,16 +427,19 @@ function integerCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	return v
 end 'integerCast'
 
-// takenCast is the cast e, of the type src to target by form, one that can fail: a recovery, or a tuple cast. It takes its
-// operand, but runs every fit and every type test on the whole operand before it moves any part of it, so that a failure
-// leaves the operand whole: a local the cast takes it from still holds it (ast.recoveredLocal), and any other operand,
-// in flight, is dropped whole. The parts then move into the result, which no part of is a copy.
+// takenCast is the cast e, of the type src to target, both as the code writes them, by form, one that can fail: a recovery,
+// or a tuple cast. It takes its operand, but runs every fit and every type test on the whole operand before it moves any
+// part of it, so that a failure leaves the operand whole: a local the cast takes it from still holds it
+// (ast.recoveredLocal), and any other operand, in flight, is dropped whole. The parts then move into the result, which no
+// part of is a copy.
 function takenCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, src ast.TypeID, target ast.TypeID, form ast.CastForm) returns Reg
 	let mark = l.pending.count()
 	let slot = recoveredSlot(l, p: p, ms: ms, e: e)
 	var v = load(l, slot: slotIndex(slot)) if slot != noSlot else lowerExpr(l, p: p, ms: ms, e: ast.castExprE(p.moduleAt(l.mi).tree, id: e))
 	var numbers = RegList.create(0)
-	checkedCast(l, p: p, ms: ms, v: v, src: src, target: target, form: form, fails: arithInfoAt(p, module: l.module, node: e).fails, numbers: numbers, at: e)
+	let from = applyType(l, p: p, ms: ms, t: src)
+	let into = applyType(l, p: p, ms: ms, t: target)
+	checkedCast(l, p: p, ms: ms, v: v, src: from, target: into, form: form, fails: arithInfoAt(p, module: l.module, node: e).fails, numbers: numbers, at: e)
 	if slot != noSlot then v = fetch(l, slot: slotIndex(slot))
 	popPending(l, n: mark)
 	var next = 0 as Count
@@ -471,7 +474,8 @@ function checkedTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'checkedTuple'
 
 // movedCast is the cast of v, of the type src, which it takes, to target by form, whose checks checkedCast has run: a
-// number is the one those checks converted, the next of numbers, and every other part of v moves into the result.
+// number is the one those checks converted, the next of numbers, and every other part of v moves into the result. The types
+// are as the code writes them, by which the table of a box was found (ir.noteElementTables).
 function movedCast(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, v Reg, src ast.TypeID, target ast.TypeID, form ast.CastForm, numbers RegList, mutates next Count) returns Reg
 	return match form 'form'
 		integerFit or
@@ -496,14 +500,16 @@ end 'checkedNumber'
 // each moved out of obj and converted by its form. Every element is moved into a new record rather than converted in
 // place, since a converted element's words differ from the operand's; obj's record, which the moves leave empty, is freed.
 function movedTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, obj Reg, src ast.TypeID, target ast.TypeID, forms ast.CastForms, numbers RegList, mutates next Count) returns Reg
-	let fresh = tupleShell(l, p: p, ms: ms, t: target)
+	let from = applyType(l, p: p, ms: ms, t: src)
+	let into = applyType(l, p: p, ms: ms, t: target)
+	let fresh = tupleShell(l, p: p, ms: ms, t: into)
 	let mark = l.pending.count()
 	for i in 0 upto forms.count() 'each'
 		let a = ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i)
 		let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
-		let x = elementTaken(l, p: p, ms: ms, obj: obj, owner: src, index: i, t: a)
+		let x = elementTaken(l, p: p, ms: ms, obj: obj, owner: from, index: i)
 		let y = movedCast(l, p: p, ms: ms, site: site, v: x, src: a, target: b, form: forms.get(i), numbers: numbers, next: next)
-		storeElement(l, p: p, ms: ms, obj: fresh, owner: target, index: i, v: y, t: b)
+		storeElement(l, p: p, ms: ms, obj: fresh, owner: into, index: i, v: y)
 		popPending(l, n: mark)
 	end 'each'
 	if owning(regKind(l, v: obj)) 'owned'
@@ -513,10 +519,11 @@ function movedTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	return fresh
 end 'movedTuple'
 
-// elementTaken is the element index, of the type t, of the tuple owner at obj, which it takes: a managed value moved out of
-// the record, which the move leaves empty, and else what elementOf reads, a scalar or the address of words the tuple holds
-// in place, whose parts the caller moves.
-function elementTaken(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID) returns Reg
+// elementTaken is the element index of the tuple owner at obj, which it takes: a managed value moved out of the record,
+// which the move leaves empty, and else what elementOf reads, a scalar or the address of words the tuple holds in place,
+// whose parts the caller moves.
+function elementTaken(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count) returns Reg
+	let t = ast.typeArgAt(ms.types, reads: p.types, t: owner, index: index)
 	let kind = kindOf(l, p: p, ms: ms, t: t)
 	if not owning(kind) then return elementOf(l, p: p, ms: ms, obj: obj, owner: owner, index: index, t: t)
 	match holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: Holder.inField(owner, index: index)) 'holding'
@@ -562,21 +569,21 @@ function castLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	end 'owned'
 	for i in 0 upto elements.count() 'each'
 		let node = elements.get(i)
-		let a = appliedTypeOf(l, p: p, ms: ms, node: node)
-		let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
 		let v = lowerExpr(l, p: p, ms: ms, e: node)
-		let y = literalElement(l, p: p, ms: ms, literal: e, node: node, v: v, src: a, target: b, fails: fails)
-		storeElement(l, p: p, ms: ms, obj: fresh, owner: target, index: i, v: y, t: b)
+		let y = literalElement(l, p: p, ms: ms, literal: e, node: node, v: v, target: ast.typeArgAt(ms.types, reads: p.types, t: ty, index: i), fails: fails)
+		storeElement(l, p: p, ms: ms, obj: fresh, owner: target, index: i, v: y)
 		popPending(l, n: table.successor(mark))
 	end 'each'
 	popPending(l, n: mark)
 	return fresh
 end 'castLiteral'
 
-// literalElement is the value v of the element node of the tuple literal cast literal, of the type src, which the literal
-// takes, converted to its column target as the cast of one value converts it.
-function literalElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, literal ast.NodeID, node ast.NodeID, v Reg, src ast.TypeID, target ast.TypeID, fails Byte) returns Reg
-	let form = ast.castForm(ms.types, reads: p.types, src: src, target: target)
+// literalElement is the value v of the element node of the tuple literal cast literal, which the literal takes, converted to its
+// column, of the type target as the code writes it, as the cast of one value converts it.
+function literalElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, literal ast.NodeID, node ast.NodeID, v Reg, target ast.TypeID, fails Byte) returns Reg
+	let from = appliedTypeOf(l, p: p, ms: ms, node: node)
+	let into = applyType(l, p: p, ms: ms, t: target)
+	let form = ast.castForm(ms.types, reads: p.types, src: from, target: into)
 	match form 'form'
 		rebrand or
 		interfaceBox or
@@ -590,9 +597,9 @@ function literalElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	end 'form'
 	if owning(regKind(l, v: v)) and not isConsumed(p, module: l.module, node: node) then panic("ir: a tuple literal under a cast lends an element it converts")
 	var numbers = RegList.create(0)
-	checkedCast(l, p: p, ms: ms, v: v, src: src, target: target, form: form, fails: fails, numbers: numbers, at: literal)
+	checkedCast(l, p: p, ms: ms, v: v, src: from, target: into, form: form, fails: fails, numbers: numbers, at: literal)
 	var next = 0 as Count
-	return movedCast(l, p: p, ms: ms, site: literal, v: v, src: src, target: target, form: form, numbers: numbers, next: next)
+	return movedCast(l, p: p, ms: ms, site: literal, v: v, src: exprType(p, module: l.module, node: node), target: target, form: form, numbers: numbers, next: next)
 end 'literalElement'
 
 // elementOf is the element index, of the type t, of the tuple owner at obj, read where it stands: the address of its words
@@ -612,8 +619,9 @@ function elementOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return x
 end 'elementOf'
 
-// storeElement gives the element index, of the type t, of the new tuple owner at obj the value v, which it takes.
-function storeElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, v Reg, t ast.TypeID)
+// storeElement gives the element index of the new tuple owner at obj the value v, which it takes.
+function storeElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, v Reg)
+	let t = ast.typeArgAt(ms.types, reads: p.types, t: owner, index: index)
 	let offset = recordFieldOffset(ms.types, reads: p.types, owner: owner, index: index)
 	match holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: Holder.inField(owner, index: index)) 'holding'
 		heldInline(words) then copyWordsAt(l, dst: obj, at: offset, src: v, words: words)

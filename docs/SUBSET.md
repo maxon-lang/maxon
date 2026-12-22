@@ -1555,7 +1555,8 @@ end 'main'
   held associated type itself, a value of the type the conformance binds there, which is put in a value of the interface
   it is held at. The value's table calls, for such a requirement, a stub that calls the conformer's method and puts what
   it gives in a new box with its own type's table (`ast.widenStub`, `ir.lowerAdapterStub`), so each value a held result
-  gives is boxed as it comes out, and is no view; the other requirements are the methods, and a value of the instance
+  gives is boxed as it comes out, and is no view: the type the conformance binds there must hold only what a box may (see
+  "Crossing"). The other requirements are the methods, and a value of the instance
   the conformance binds is boxed with the conformance's own table, with no stub (`tests/ir`). A position that a
   parameter names, a result that names it inside another type, and a result that is lent are not widened, since the
   box of such a value would have to come from the caller or be made of a value that already exists; a value whose type
@@ -1581,8 +1582,14 @@ end 'main'
   value that holds a frozen value (see "Immutable values") crosses as the frozen value does, every thread that holds an
   owner reading the same contents. In generic
   code the check cannot see what a type parameter holds, so each instance is judged at its own type arguments where it
-  boxes a value of a type that mentions one (`ir.requireBoxCrossing`), as `freeze` is, and refused there as
-  `E3919`.
+  boxes a value of a type that mentions one, or puts a value in an interface value that boxes such a result of its methods
+  (`ir.requireBoxCrossing`), as `freeze` is, and refused there as `E3919`, or as `E3217` for an OS handle. The message names the
+  instance, the type parameter that the refused value holds something of, and the use that binds it to what does not cross by
+  writing that type, past each use that passes on a type parameter of the generic code around it (`ir.bindingText`); where the
+  generic code writes what does not cross itself, the message says that no type argument helps. What is judged is the type: `Maker with T` whose
+  `iterate` gives an `Empty with T`, a type with an `Option with T` field, is in no `Bag with (Cursor with String)` where `T` is
+  a promise, whether or not that `Option` ever holds one. Bind the type parameter to a type that crosses, or call the method on
+  the value itself, with no interface value.
 
 ### Tuples
 

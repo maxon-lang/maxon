@@ -43,6 +43,14 @@ release's version as its heading when the release is cut.
   result whose type names its type parameter (`Reader with T`), the method of the conformance that its caller gave the
   parameter. 0.6.0 ran the one that the function's own module sees.
   Fix: where a program counted on the first one's method, call that one.
+- Generic code that puts a value in an interface value whose associated type is held at an interface (`Maker with T` in a
+  `Bag with (Cursor with String)`) is refused at an instance where the result held there does not cross between threads: `E3919`
+  where its type holds a promise, `E3217` where it holds an OS handle. The same code written without a type parameter was
+  refused already, and 0.6.0 compiled these. What is judged is the type, so a sound program, whose result could hold a promise
+  and never does, is refused too.
+  Fix: bind the type parameter to a type that holds no promise, or call the method on the value itself, without the interface
+  value. The message names the use that binds the type parameter, or says that no type argument helps, where the generic code
+  writes the promise itself.
 - A closure in generic code gives the right value where its result holds a value of the type parameter in a tuple
   (`function() gives (kept.clone(), n)`) and the parameter is a number or a record of numbers. 0.6.0 compiled these programs, and
   the caller read wrong words.

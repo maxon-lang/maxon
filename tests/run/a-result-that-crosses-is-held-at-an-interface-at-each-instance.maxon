@@ -1,0 +1,188 @@
+// An instance holds a result of a generic type at an interface wherever a value of that result crosses between threads.
+typealias Num = int(0 to 1000)
+
+interface Cursor uses Element
+	function current() returns Element
+end 'Cursor'
+
+interface Bag uses Iter
+	function iterate() returns Iter
+end 'Bag'
+
+// An Empty holds an Option of its T, and is made with none.
+type Empty uses T implements Cursor with String
+	var held as Option with T
+
+	static function make() returns Self
+		return Self{held: Option.none}
+	end 'make'
+
+	function current() returns String
+		return "empty"
+	end 'current'
+end 'Empty'
+
+type Maker uses T implements Bag with (Empty with T)
+	var n as Num
+
+	static function make(n Num) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function iterate() returns Empty with T
+		return Empty.make()
+	end 'iterate'
+end 'Maker'
+
+type Pack uses T implements Bag with (Maker with T)
+	var n as Num
+
+	static function make(n Num) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function iterate() returns Maker with T
+		return Maker.make(self.n)
+	end 'iterate'
+end 'Pack'
+
+function read(b Bag with (Cursor with String)) returns String
+	return b.iterate().current()
+end 'read'
+
+function dig(b Bag with (Bag with (Cursor with String))) returns String
+	return b.iterate().iterate().current()
+end 'dig'
+
+type Plain
+	var n as Num
+
+	static function make(n Num) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Plain'
+
+type Held uses T implements Cursor with String
+	var held as T
+
+	static function make(consumes held T) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function current() returns String
+		return "holds one"
+	end 'current'
+end 'Held'
+
+interface Source uses Item
+	function fresh() returns Item
+end 'Source'
+
+type Starts implements Source with Num
+	var n as Num
+
+	static function make(n Num) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function fresh() returns Num
+		return work(self.n)
+	end 'fresh'
+end 'Starts'
+
+type Sourced uses S, T implements Bag with (Held with T) where S implements Source with T
+	var source as S
+
+	static function make(consumes source S) returns Self
+		return Self{source: source}
+	end 'make'
+
+	function iterate() returns Held with T
+		return Held.make(self.source.fresh())
+	end 'iterate'
+end 'Sourced'
+
+function work(n Num) returns Num
+	print("works\n")
+	return n
+end 'work'
+
+function plainly(_ Option with T) uses T returns String where T implements Droppable
+	return read(Maker.make(1) as Maker with T)
+end 'plainly'
+
+function deeper(_ Option with T) uses T returns String where T implements Droppable
+	return dig(Pack.make(1) as Pack with T)
+end 'deeper'
+
+function inClosure(_ Option with T) uses T returns String where T implements Droppable
+	let f = function() gives read(Maker.make(1) as Maker with T)
+	return f()
+end 'inClosure'
+
+function inTuple(_ Option with T) uses T returns String where T implements Droppable
+	let first = (Maker.make(1) as Maker with T, 3 as Num)
+	let pair = first as (Bag with (Cursor with String), Num)
+	return read(pair.0)
+end 'inTuple'
+
+type Shelf uses T where T implements Droppable
+	var held as Option with T
+
+	static function make() returns Self
+		return Self{held: Option.none}
+	end 'make'
+
+	function show() returns String
+		return read(Maker.make(1) as Maker with T)
+	end 'show'
+end 'Shelf'
+
+type Filled uses T where T implements Droppable
+	var held as Option with T
+	var text = read(Maker.make(1) as Maker with T) as String
+
+	static function make() returns Self
+		return Self{held: Option.none}
+	end 'make'
+
+	function shown() returns String
+		return self.text.clone()
+	end 'shown'
+end 'Filled'
+
+type Teller uses T where T implements Droppable
+	var held as Option with T
+
+	static function make() returns Self
+		return Self{held: Option.none}
+	end 'make'
+
+	function tell(text String = read(Maker.make(1) as Maker with T)) returns String
+		return "told {text}"
+	end 'tell'
+end 'Teller'
+
+function every(_ Option with T) uses T returns String where T implements Droppable
+	let shelf = Shelf.make() as Shelf with T
+	let filled = Filled.make() as Filled with T
+	return "{plainly(Option.none as Option with T)} {deeper(Option.none as Option with T)} {inClosure(Option.none as Option with T)} {inTuple(Option.none as Option with T)} {shelf.show()} {filled.shown()} {(Teller.make() as Teller with T).tell()}"
+end 'every'
+
+function sourced(m Sourced with (S, T)) uses S, T returns String where S implements Source with T and Droppable, T implements Droppable
+	return read(m)
+end 'sourced'
+
+function main() returns ExitCode
+	print("{every(Option.none as Option with String)}\n")
+	print("{every(Option.none as Option with Plain)}\n")
+	print("{every(Option.none as Option with (Array with Num))}\n")
+	print("{sourced(Sourced.make(Starts.make(7)) as Sourced with (Starts, Num))}\n")
+	return 0
+end 'main'
+
+//> empty empty empty empty empty empty told empty
+//> empty empty empty empty empty empty told empty
+//> empty empty empty empty empty empty told empty
+//> works
+//> holds one
