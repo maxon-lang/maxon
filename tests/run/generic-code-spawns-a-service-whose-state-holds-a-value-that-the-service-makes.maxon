@@ -1,0 +1,70 @@
+// A generic function spawns a service at its own type parameter, whose state is judged where the instance is found: it
+// keeps values that it makes from a source, and they hold nothing that may not be a service's state.
+typealias Tally = int(0 to 1024)
+
+type Item
+	var word as String
+
+	static function make(n Tally) returns Self
+		return Self{word: "a word long enough for the heap {n}"}
+	end 'make'
+
+	function text() returns String
+		return self.word.clone()
+	end 'text'
+end 'Item'
+
+type Tag uses T
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+end 'Tag'
+
+typealias ItemTag = Tag with Item
+
+interface Source uses E requires service
+	function next() returns E
+end 'Source'
+
+type Maker implements Source with Item
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function next() returns Item
+		return Item.make(7)
+	end 'next'
+end 'Maker'
+
+service Cell uses T
+	var src as Source with T
+	var items as Array with T
+
+	static function create(tag Tag with T, consumes src Source with T) returns Self
+		return Self{src: src, items: Array.create(0)}
+	end 'create'
+
+	export function fill(mutates self) returns Tally
+		self.items.push(self.src.next())
+		return try self.items.count() as Tally otherwise panic("too many")
+	end 'fill'
+end 'Cell'
+
+function run(consumes tag Tag with T, consumes src Source with T) uses T where T implements Droppable
+	let cell = spawn Cell.create(tag, src: src)
+	_ = try await cell.fill() otherwise panic("stopped")
+	let held = try await cell.fill() otherwise panic("stopped")
+	print("{held}\n")
+	cell.handle.shutdown()
+	cell.wait()
+end 'run'
+
+function main() returns ExitCode
+	run(ItemTag.make(), src: Maker.make() as Source with Item)
+	return 0
+end 'main'
+
+//> 2
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,194 @@
+// The walk of a type's parts that says whether its values have a capability (ownCap), and why not. The checker asks it of what
+// a body or a declaration drops or copies, and it and the lowering ask it of the state of a generic service at an instance
+// (instanceStateRefusal).
+
+typealias LackMap = table.StringMap with LackInfo
+
+export type LackStep
+	export var owner as TypeID
+	export var partTy as TypeID
+	export var place as String
+	export var reason as LackReason
+
+	export static function root(owner TypeID, reason LackReason) returns LackStep
+		return LackStep{owner: owner, partTy: noType, place: "", reason: reason}
+	end 'root'
+
+	export static function part(owner TypeID, partTy TypeID, consumes place String) returns LackStep
+		return LackStep{owner: owner, partTy: partTy, place: place, reason: LackReason.lackNone}
+	end 'part'
+end 'LackStep'
+
+export type LackInfo
+	export var missing as bool
+	export var steps as Array with LackStep
+
+	export static function ok() returns LackInfo
+		return LackInfo{missing: false, steps: Array.create(0)}
+	end 'ok'
+
+	export static function fail(consumes rootStep LackStep) returns LackInfo
+		var xs as Array with LackStep
+		xs = Array.create(0)
+		xs.push(rootStep)
+		return LackInfo{missing: true, steps: xs}
+	end 'fail'
+
+	export static function wrap(consumes step LackStep, consumes inner LackInfo) returns LackInfo
+		var xs as Array with LackStep
+		xs = Array.create(0)
+		xs.push(step)
+		for i in 0 upto inner.steps.count() 'cp'
+			xs.push(inner.steps.get(i).clone())
+		end 'cp'
+		return LackInfo{missing: true, steps: xs}
+	end 'wrap'
+
+	export function stepAt(at Count) returns borrowed LackStep
+		return try steps.get(at) otherwise panic("LackInfo.steps: an index past the end")
+	end 'stepAt'
+
+	// nests is whether what lacks the capability does because it nests without end (LackReason.lackNesting).
+	export function nests() returns bool
+		return missing and stepAt(table.predecessor(steps.count())).reason == LackReason.lackNesting
+	end 'nests'
+
+	// unbounded is whether what lacks the capability does only because a type parameter is not bounded to have it.
+	export function unbounded() returns bool
+		return missing and stepAt(table.predecessor(steps.count())).reason == LackReason.lackUnbounded
+	end 'unbounded'
+end 'LackInfo'
+
+// boundsOfParam are the interfaces that bound the type parameter paramTy, those of the function boundedFn among them.
+export function boundsOfParam(p Project, ms ModuleState, boundedFn FuncID, paramTy TypeID) returns TypeIDList
+	if boundedFn == noFunc then return paramBounds(ms.types, reads: p.types, given: ParamBoundList.create(0), t: paramTy)
+	return paramBounds(ms.types, reads: p.types, given: funcEntry(ms.funcs, funcReads: p.funcs, f: boundedFn).bounds, t: paramTy)
+end 'boundsOfParam'
+
+// givesCapability is whether one of ifaces gives Copyable, where wantCopy, or else Droppable, which Copyable gives too.
+export function givesCapability(p Project, ms ModuleState, ifaces TypeIDList, wantCopy bool) returns bool
+	for iface in ifaces 'each'
+		if reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.copyableTy) then return true
+		if not wantCopy and reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.droppableTy) then return true
+	end 'each'
+	return false
+end 'givesCapability'
+
+// lacksCap is why a value of the type t lacks need, or that it does not, in the code of the function boundedFn, whose bounds
+// a type parameter's answer reads. Every drop that a body or a declaration makes is allowed by it, or refused, so it is the
+// one walk that meets a type which nests without end by promises: it refuses such a type where it comes to a second instance
+// of it, unless a part it asked before lacks need itself. It keeps what it found of each type until the outermost call
+// returns (CapWalk), and caches what it found of a part only where that is a lack: a part found to lack nothing may have
+// assumed that of a type still being walked, which a later part refutes.
+export function lacksCap(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn FuncID, need CapNeed, t TypeID) returns LackInfo
+	if t == noType then return LackInfo.ok()
+	match ownCap(ms.types, reads: p.types, copyable: p.builtins.copyableTy, need: need, t: t) 'own'
+		has then return LackInfo.ok()
+		lacks(reason) then return LackInfo.fail(LackStep.root(t, reason: reason))
+		param then return paramLacks(p, ms: ms, boundedFn: boundedFn, need: need, t: t)
+		parts then break
+	end 'own'
+	let capTag = match need 'tag'
+		copyable gives "C"
+		droppable gives "D"
+		droppableButOwners gives "O"
+		oneOwner gives "M"
+	end 'tag'
+	if search.walk.has(t) then return LackInfo.ok()
+	let key = "{capTag}|{t}|{boundedFn}"
+	var hitSlot as Count
+	if search.known.find(key, slot: hitSlot) 'foundHit'
+		let l = search.known.valueAt(hitSlot)
+		return l.clone()
+	end 'foundHit'
+	let origin = originOf(ms.types, reads: p.types, t: t)
+	let nests = need.asksDrop() and typeEntry(ms.types, reads: p.types, t: origin).nestsByPromise
+	let outermost = search.walk.isEmpty()
+	if nests 'nesting'
+		if not search.walk.everyPath 'kept'
+			if not outermost 'within'
+				search.walk.restarts = true
+				return LackInfo.fail(LackStep.root(t, reason: LackReason.lackNesting))
+			end 'within'
+			search.walk = CapWalk.overEveryPath()
+		end 'kept'
+		if search.walk.isOnWay(origin) then return LackInfo.fail(LackStep.root(t, reason: LackReason.lackNesting))
+	end 'nesting'
+	search.walk.enter(t, origin: origin, nests: nests)
+	var res = LackInfo.ok()
+	for i in 0 upto capPartCount(ms.types, reads: p.types, t: t) 'parts'
+		let partTy = capPartType(ms.types, reads: p.types, t: t, index: i)
+		let sub = partLacks(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: partTy)
+		if sub.missing 'miss'
+			res = LackInfo.wrap(LackStep.part(t, partTy: partTy, place: capPartPlace(ms.types, reads: p.types, t: t, index: i)), inner: sub)
+			break 'parts'
+		end 'miss'
+	end 'parts'
+	let forgets = search.walk.everyPath and holdsNesting(ms.types, reads: p.types, t: t)
+	search.walk.leave(t, origin: origin, nests: nests, forgets: forgets)
+	if search.walk.restarts 'again'
+		if not outermost then return res
+		search.walk = CapWalk.overEveryPath()
+		return lacksCap(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t)
+	end 'again'
+	if res.missing or outermost then search.known.insert(key, value: res.clone())
+	if outermost then search.walk = CapWalk.new()
+	return res
+end 'lacksCap'
+
+function paramLacks(p Project, ms ModuleState, boundedFn FuncID, need CapNeed, t TypeID) returns LackInfo
+	if familyOfSelf(ms.types, reads: p.types, t: t) != noType then return LackInfo.ok()
+	return match need 'need'
+		copyable gives boundLacks(p, ms: ms, boundedFn: boundedFn, t: t, wantCopy: true)
+		droppable or
+		droppableButOwners gives boundLacks(p, ms: ms, boundedFn: boundedFn, t: t, wantCopy: false)
+		oneOwner gives LackInfo.ok()
+	end 'need'
+end 'paramLacks'
+
+function boundLacks(p Project, ms ModuleState, boundedFn FuncID, t TypeID, wantCopy bool) returns LackInfo
+	if givesCapability(p, ms: ms, ifaces: boundsOfParam(p, ms: ms, boundedFn: boundedFn, paramTy: t), wantCopy: wantCopy) then return LackInfo.ok()
+	return LackInfo.fail(LackStep.root(t, reason: LackReason.lackUnbounded))
+end 'boundLacks'
+
+// partLacks is lacksCap of a part of a value, and of what a cancel ends: the drop of a promise cancels it, which drops what
+// its function gave, so a promise there is Droppable where its result and its error are. A promise of its own, in a local, is
+// must-use whatever it gives (E3213).
+export function partLacks(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn FuncID, need CapNeed, t TypeID) returns LackInfo
+	if not need.asksDrop() or not hasTypeKind(ms.types, reads: p.types, t: t, kind: TypeKind.builtinPromise) then return lacksCap(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: t)
+	let given = outcomeLacks(p, ms: ms, search: search, boundedFn: boundedFn, need: need, promise: t, outcome: promiseResult(ms.types, reads: p.types, t: t), place: "as its result")
+	if given.missing then return given
+	return outcomeLacks(p, ms: ms, search: search, boundedFn: boundedFn, need: need, promise: t, outcome: promiseError(ms.types, reads: p.types, t: t), place: "as its error")
+end 'partLacks'
+
+// outcomeLacks is why the outcome of a promise, its result or its error as place says, lacks need, a droppable one.
+function outcomeLacks(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn FuncID, need CapNeed, promise TypeID, outcome TypeID, consumes place String) returns LackInfo
+	let lacking = partLacks(p, ms: ms, search: search, boundedFn: boundedFn, need: need, t: outcome)
+	if not lacking.missing then return lacking
+	return LackInfo.wrap(LackStep.part(promise, partTy: outcome, place: place), inner: lacking)
+end 'outcomeLacks'
+
+// lackWhyText is why the type that info is of lacks the capability capName, step by step.
+export function lackWhyText(p Project, ms ModuleState, info LackInfo, capName String) returns String
+	var buf = ByteArray.create(0)
+	let n = info.steps.count()
+	for i in 0 upto n 'each'
+		if i > 0 then buf.append("; ".toByteArray())
+		let step = info.stepAt(i)
+		let oName = unbrandedName(ms.types, reads: p.types, t: step.owner)
+		let why = match step.reason 'reason'
+			lackNone gives "'{oName}' holds '{unbrandedName(ms.types, reads: p.types, t: step.partTy)}' {step.place}"
+			lackDeclared gives "'{oName}' is declared 'is noncopyable'"
+			lackDestructor gives "'{oName}' has a destructor"
+			lackMutatesCaptures gives "'{oName}' mutates captures, so its closure holds state that only one owner may change"
+			lackInterface gives "a '{oName}' value holds a value of any type that implements '{oName}', which need not be Copyable"
+			lackPromise gives "'{oName}' owns a coroutine, which exactly one owner awaits"
+			lackReply gives "'{oName}' is a reply that one service answers once"
+			lackOwner gives "'{oName}' is the owner of a service, the one value that ends it"
+			lackNesting gives "'{oName}' holds the same over a larger type again, and so on without end"
+			lackUnbounded gives "the type parameter '{oName}' is not known to be {capName}"
+		end 'reason'
+		buf.append(why.toByteArray())
+	end 'each'
+	return String.from(buf)
+end 'lackWhyText'

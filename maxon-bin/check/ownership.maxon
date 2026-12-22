@@ -1293,15 +1293,15 @@ end 'fieldHolderOf'
 
 // lacksDroppable is whether a value of type t cannot be dropped.
 function lacksDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
-	return lacksCap(o.c, p: p, ms: ms, need: ast.CapNeed.droppable, t: t).missing
+	return ast.lacksCap(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.droppable, t: t).missing
 end 'lacksDroppable'
 
 // failUndroppable refuses the drop, which what names, of the value e where its type cannot be dropped, saying why.
 function failUndroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, what String, advice String)
 	let t = ownType(o, node: e)
-	let lacking = lacksCap(o.c, p: p, ms: ms, need: ast.CapNeed.droppable, t: t)
+	let lacking = ast.lacksCap(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.droppable, t: t)
 	if not lacking.missing then return
-	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: undroppableCode(lacking), msg: "{what}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({lackWhyText(p, ms: ms, info: lacking, capName: "Droppable")}); {advice}")
+	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: undroppableCode(lacking), msg: "{what}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({ast.lackWhyText(p, ms: ms, info: lacking, capName: "Droppable")}); {advice}")
 end 'failUndroppable'
 
 // advisedMessage is lead followed by the advice that has the reader copy a value of type t, or do fallback where it cannot be
@@ -1344,9 +1344,9 @@ end 'requireDroppable'
 // requirePartDroppable is E3919 for a value of type t that its holder or an assignment over it drops: a promise there is
 // cancelled, where one that nothing holds is must-use (requireDroppable).
 function requirePartDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, t ast.TypeID, d OwnDrop)
-	let l = partLacks(o.c, p: p, ms: ms, need: ast.CapNeed.droppable, t: t)
+	let l = ast.partLacks(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.droppable, t: t)
 	if l.missing 'lacking'
-		let why = lackWhyText(p, ms: ms, info: l, capName: "Droppable")
+		let why = ast.lackWhyText(p, ms: ms, info: l, capName: "Droppable")
 		if lacksOnlyByOwners(o.c, p: p, ms: ms, t: t) and not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinOwner) 'holder'
 			holderDropped(o, p: p, site: site, msg: "{d.text()}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({why}); {endingAdvice(p, ms: ms, from: o.c.modID, t: t, info: l, otherwise: "end the owners it holds, or move it on")}")
 			return
@@ -1477,7 +1477,7 @@ function endingOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	var partType = ast.noType
 	for f in ast.typeEntry(ms.types, reads: p.types, t: orig).fields.clone() 'fields'
 		let fTy = ast.fieldType(ms.types, reads: p.types, owner: t, index: f.index)
-		if ast.isManagedType(ms.types, reads: p.types, t: fTy) and partLacks(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: fTy).missing 'linear'
+		if ast.isManagedType(ms.types, reads: p.types, t: fTy) and ast.partLacks(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: fTy).missing 'linear'
 			parts.push(f.name.clone())
 			partType = fTy
 		end 'linear'
@@ -1752,12 +1752,12 @@ end 'failFixed'
 
 // canCopy is whether a value of type t can be copied, which is when a message offers '.clone()'.
 function canCopy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
-	return not lacksCap(o.c, p: p, ms: ms, need: ast.CapNeed.copyable, t: t).missing
+	return not ast.lacksCap(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.copyable, t: t).missing
 end 'canCopy'
 
 // cloneFixIf is the fix that copies the place e, when its type can be copied, or else the bound that would let it be.
 function cloneFixIf(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns diag.Fix
-	let lacking = lacksCap(o.c, p: p, ms: ms, need: ast.CapNeed.copyable, t: t)
+	let lacking = ast.lacksCap(p, ms: ms, search: o.c.caps, boundedFn: o.c.boundedFn, need: ast.CapNeed.copyable, t: t)
 	let source = copySource(o, p: p, ms: ms, e: e)
 	if lacking.missing then return copyBoundFix(ms, p: p, fn: o.fn, t: t, lacking: lacking, source: source)
 	return cloneFix(ms, p: p, e: e, t: t, source: source)
@@ -1765,7 +1765,7 @@ end 'cloneFixIf'
 
 // copyBoundFix is the bound that lets a value of t be copied where only a type parameter's lack of Copyable stops it. It is the
 // first step of the copy, so it stands as the copy from source stands.
-function copyBoundFix(mutates ms ast.ModuleState, p ast.Project, fn ast.FuncID, t ast.TypeID, lacking LackInfo, source CopySource) returns diag.Fix
+function copyBoundFix(mutates ms ast.ModuleState, p ast.Project, fn ast.FuncID, t ast.TypeID, lacking ast.LackInfo, source CopySource) returns diag.Fix
 	let bound = lackBoundFix(p, ms: ms, fn: fn, info: lacking, capName: "Copyable")
 	if not bound.isSome() then return bound
 	return copyFix(ms.types, reads: p.types, t: t, source: source, kind: diag.FixKind.copyBound, edits: bound.edits.clone())

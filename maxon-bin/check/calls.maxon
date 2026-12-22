@@ -279,7 +279,7 @@ function siblingMethod(c Checker, p ast.Project, ms ast.ModuleState, callee ast.
 	if ast.familyOfSelf(ms.types, reads: p.types, t: c.owner) != ast.noType then return methodOf(c, p: p, ms: ms, t: ast.familyOfSelf(ms.types, reads: p.types, t: c.owner), name: name, node: callee, method: method, errs: errs)
 	if not typeHasKind(p, ms: ms, t: c.owner, kind: ast.TypeKind.typeParam) then return methodOf(c, p: p, ms: ms, t: c.owner, name: name, node: callee, method: method, errs: errs)
 	let req = try boundRequirement(p, ms: ms, boundedFn: c.boundedFn, param: c.owner, name: name) otherwise 'absent'
-		return lookedUp(c, p: p, ms: ms, t: c.owner, name: name, node: callee, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: c.owner), name: name), method: method, errs: errs)
+		return lookedUp(c, p: p, ms: ms, t: c.owner, name: name, node: callee, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: ast.boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: c.owner), name: name), method: method, errs: errs)
 	end 'absent'
 	method = req.sig
 	return true
@@ -985,7 +985,7 @@ end 'callOnTypeParam'
 // boundRequirement is the first requirement of that name among the bounds of the type parameter param, and misses where
 // none has one.
 function boundRequirement(p ast.Project, ms ast.ModuleState, boundedFn ast.FuncID, param ast.TypeID, name String) returns ast.Requirement throws ast.MissingMember
-	return try firstRequirement(p, ms: ms, ifaces: boundsOfParam(p, ms: ms, boundedFn: boundedFn, paramTy: param), name: name)
+	return try firstRequirement(p, ms: ms, ifaces: ast.boundsOfParam(p, ms: ms, boundedFn: boundedFn, paramTy: param), name: name)
 end 'boundRequirement'
 
 // overloadByFirstArgument is the function a call of the static function declared names: declared itself, or the form of
@@ -1790,7 +1790,7 @@ end 'boundCall'
 // unrequiredBoundCall types a call on a value of the type parameter param of a name that no bound of it requires: a method
 // that an extension of a bound's interface adds, or an error.
 function unrequiredBoundCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, param ast.TypeID, receiver ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	let added = interfaceExtensionCall(c, p: p, ms: ms, call: call, receiver: receiver, content: param, have: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: param), name: name, errs: errs)
+	let added = interfaceExtensionCall(c, p: p, ms: ms, call: call, receiver: receiver, content: param, have: ast.boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: param), name: name, errs: errs)
 	if added.isSome() then return added.unwrap()
 	return refuseUnrequired(c, p: p, ms: ms, call: call, t: param, name: name, code: diag.errUnsupportedFeature, msg: diag.noBoundRequirement(name, param: nameOfType(p, ms: ms, t: param)), errs: errs)
 end 'unrequiredBoundCall'
@@ -1826,7 +1826,7 @@ end 'BoundRequirement'
 // receiver, so a static requirement is no candidate, as in maxon: the first one is found only where every requirement of the
 // name is static, for the caller to refuse.
 function uniqueBoundRequirement(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, param ast.TypeID, name String, mutates errs diag.ErrorList) returns BoundRequirement
-	let bounds = boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: param)
+	let bounds = ast.boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: param)
 	var hits = ast.RequirementList.create(0)
 	var chosen = 0 as Count
 	var chosenBound = 0 as Count
@@ -2058,9 +2058,9 @@ function copyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		failAt(c, p: p, ms: ms, node: call, code: diag.errPromiseBorrowed, msg: "a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `{nameOfType(p, ms: ms, t: t)}` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT", errs: errs)
 		return ast.noType
 	end 'promise'
-	let lacking = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.copyable, t: t)
+	let lacking = ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.copyable, t: t)
 	if lacking.missing 'noCopy'
-		let why = lackWhyText(p, ms: ms, info: lacking, capName: "Copyable")
+		let why = ast.lackWhyText(p, ms: ms, info: lacking, capName: "Copyable")
 		let fix = lackFixText(p, ms: ms, info: lacking, capName: "Copyable")
 		var change = lackBoundFix(p, ms: ms, fn: c.rootFn, info: lacking, capName: "Copyable")
 		if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinOwner) then change = ownerCloneFix(ms.tree(), call: call)

@@ -132,13 +132,15 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let replies = reply != p.builtins.voidTy or thrown != ast.noType
 	info.replyKept = replies and c.discardedSend != call
 	let kept = info.replyKept
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
+	let awaited = ast.substituteType(ms.types, reads: p.types, t: ast.awaitErrorOf(entry), params: ast.cloneTypeArgs(entry.generics), args: info.typeArgs)
 	c.typing.calls.insert(call as Count, value: info)
 	if ast.hasGenericPolicy(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()) 'policies'
 		// The send runs the instances of its type's generic policies, which are found where the send is (ir.notePolicies).
 		recordUse(c, call: call)
 	end 'policies'
 	if not replies then return p.builtins.voidTy
-	return replyGiven(c, p: p, ms: ms, call: call, reply: reply, thrown: ast.awaitErrorOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)), kept: kept, errs: errs)
+	return replyGiven(c, p: p, ms: ms, call: call, reply: reply, thrown: awaited, kept: kept, errs: errs)
 end 'callSend'
 
 // callOwner types a call through the owner of a service: one of its ends, wait, shutdown and stopNow, each of which consumes
@@ -479,25 +481,13 @@ function requireService(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 end 'requireService'
 
 // requireInstanceState is requireServiceState for the state of a generic service at the instance the spawn e starts, told at
-// the spawn: it holds no promise (E3216), and can be dropped or its type implements Ends (E3956).
+// the spawn (ast.instanceStateRefusal).
 function requireInstanceState(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, state ast.TypeID, mutates errs diag.ErrorList)
-	if ast.typeEntry(ms.types, reads: p.types, t: state).typeArgs.count() == 0 then return
-	if refusesHeldPromise(c, p: p, ms: ms, node: e, state: state, errs: errs) then return
-	if ast.ends(p, tt: ms.types, reads: p.types, nt: state) then return
-	let lacking = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: state)
-	if not lacking.missing then return
-	let why = lackWhyText(p, ms: ms, info: lacking, capName: "Droppable")
-	let name = nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: state))
-	let stateName = nameOfType(p, ms: ms, t: state)
-	failAt(c, p: p, ms: ms, node: e, code: diag.errServiceStateNotEnded, msg: "the state of the service '{stateName}' cannot be dropped ({why}), so the service cannot end it when it stops: declare '{serviceKeyword} {name} implements Ends' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there", errs: errs)
+	match consumes ast.instanceStateRefusal(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, state: state) 'refusal'
+		some(refusal) then failAt(c, p: p, ms: ms, node: e, code: refusal.code.clone(), msg: refusal.message.clone(), errs: errs)
+		none then break
+	end 'refusal'
 end 'requireInstanceState'
-
-// refusesHeldPromise is E3216 at node for the state of a service that holds a promise, and is true where it refused.
-function refusesHeldPromise(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, state ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if not ast.holdsPromise(ms.types, reads: p.types, t: state) then return false
-	failAt(c, p: p, ms: ms, node: node, code: diag.errServiceStatePromise, msg: "the state of the service '{nameOfType(p, ms: ms, t: state)}' holds a promise, and each message may run on another green thread while a coroutine belongs to the strand that started it: await the coroutine in the message that starts it, and keep its result", errs: errs)
-	return true
-end 'refusesHeldPromise'
 
 // spawnSpelling is how maxon names the spawn e in its refusals, `spawn Box.create(…)`.
 function spawnSpelling(ms ast.ModuleState, e ast.NodeID) returns String
@@ -657,7 +647,7 @@ end 'requireStaticFactory'
 // (ir.requireSpawnCrossing).
 function requireInstanceCrossing(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, state ast.TypeID, mutates errs diag.ErrorList)
 	if ast.mentionsTypeParam(ms.types, reads: p.types, t: state) then return
-	for refusal in ast.instanceCrossings(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: state) 'refusals'
+	for refusal in ast.instanceCrossings(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: state, judgesBounded: false) 'refusals'
 		failAt(c, p: p, ms: ms, node: e, code: refusal.code.clone(), msg: refusal.message.clone(), errs: errs)
 	end 'refusals'
 end 'requireInstanceCrossing'
@@ -785,7 +775,10 @@ end 'requireNoStopNowOfLinears'
 function requireServiceState(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
 	// What the state of a generic service holds is known at each instance, which its spawn judges (requireInstanceState).
 	if td.typeParams.count() > 0 then return
-	_ = refusesHeldPromise(c, p: p, ms: ms, node: td.id, state: state, errs: errs)
+	match consumes ast.heldPromiseRefusal(p, ms: ms, state: state) 'refusal'
+		some(refusal) then failAt(c, p: p, ms: ms, node: td.id, code: refusal.code.clone(), msg: refusal.message.clone(), errs: errs)
+		none then break
+	end 'refusal'
 	requireEnds(c, p: p, ms: ms, td: td, state: state, errs: errs)
 end 'requireServiceState'
 
@@ -809,14 +802,14 @@ end 'requireMessages'
 // where it has one way to end that takes nothing.
 function requireEnds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
 	if ast.ends(p, tt: ms.types, reads: p.types, nt: state) then return
-	let lacking = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: state)
+	let lacking = ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: state)
 	if not lacking.missing then return
 	if lacksOnlyByOwners(c, p: p, ms: ms, t: state) 'owners'
 		stateOwnersUnended(c, p: p, ms: ms, td: td, state: state, errs: errs)
 		return
 	end 'owners'
 	let stateName = nameOfType(p, ms: ms, t: state)
-	let why = lackWhyText(p, ms: ms, info: lacking, capName: "Droppable")
+	let why = ast.lackWhyText(p, ms: ms, info: lacking, capName: "Droppable")
 	let msg = "the state of the service '{stateName}' cannot be dropped ({why}), so the service cannot end it when it stops: declare '{serviceKeyword} {stateName} implements Ends' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there"
 	endsAtDecl(c, p: p, ms: ms, state: state, td: td, msg: msg, errs: errs)
 end 'requireEnds'
@@ -848,7 +841,7 @@ function endsFix(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s
 	let orig = ast.originOf(ms.types, reads: p.types, t: state)
 	for f in ast.typeEntry(ms.types, reads: p.types, t: orig).fields.clone() 'fields'
 		let fTy = ast.fieldType(ms.types, reads: p.types, owner: state, index: f.index)
-		if not ast.isManagedType(ms.types, reads: p.types, t: fTy) or not lacksCap(c, p: p, ms: ms, need: ast.CapNeed.droppable, t: fTy).missing 'droppable'
+		if not ast.isManagedType(ms.types, reads: p.types, t: fTy) or not ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: fTy).missing 'droppable'
 			continue 'fields'
 		end 'droppable'
 		let found = endingOf(c, p: p, ms: ms, t: fTy, depth: 1)
@@ -891,7 +884,7 @@ end 'requireMessage'
 function refusesUncrossingResult(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, code String, what String, verb String, t ast.TypeID, advice String, mutates errs diag.ErrorList) returns bool
 	let refusal = unsendable(p, ms: ms, t: t)
 	if not refusal.isSome() then return false
-	failAt(c, p: p, ms: ms, node: node, code: code.clone(), msg: "{what} {verb} a '{nameOfType(p, ms: ms, t: t)}', which cannot cross back to the sender: {refusal.unwrap()}{advice}", errs: errs)
+	failAt(c, p: p, ms: ms, node: node, code: code.clone(), msg: ast.resultCrossingText(what, verb: verb, typeName: nameOfType(p, ms: ms, t: t), why: refusal.unwrap(), advice: advice), errs: errs)
 	return true
 end 'refusesUncrossingResult'
 

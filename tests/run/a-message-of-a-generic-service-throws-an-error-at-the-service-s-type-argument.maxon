@@ -1,0 +1,197 @@
+// The await of a reply of a generic service fails with the message's error at the service's type arguments, whose payload
+// the sender reads at those types: in a handler, out of a `try` that propagates it, after `awaitAny`, where the arguments
+// are in another order or the error holds the error again, and where the sender is itself generic. A dropped or ignored
+// reply drops the error at those types.
+typealias Tally = int(0 to 1024)
+
+union Failed uses E implements Error
+	bad(value E)
+	other(values Array with E, name String)
+	none
+end 'Failed'
+
+union Either uses A, B implements Error
+	left(a A)
+	right(b B)
+end 'Either'
+
+service Box uses T where T implements sendable
+	typealias Mine = Failed with T
+	var n as Tally
+
+	static function create(seed T) returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function bump(mutates self, consumes item T) returns Tally throws Failed with T
+		throw Mine.bad(item)
+	end 'bump'
+
+	export function calm(k Tally) returns Tally throws Failed with T
+		if k == 0 then throw Mine.none
+		return k
+	end 'calm'
+end 'Box'
+
+service Swap uses A, B where A implements sendable, B implements sendable
+	typealias Mine = Either with (B, A)
+	typealias Inner = Failed with A
+	typealias Deep = Failed with (Failed with A)
+	var n as Tally
+
+	static function create(a A, b B) returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function left(consumes b B) returns Tally throws Either with (B, A)
+		throw Mine.left(b)
+	end 'left'
+
+	export function right(consumes a A) throws Either with (B, A)
+		throw Mine.right(a)
+	end 'right'
+
+	export function deep(consumes a A) throws Failed with (Failed with A)
+		throw Deep.bad(Inner.bad(a))
+	end 'deep'
+
+	export function wide(consumes a A) returns Tally throws Failed with A
+		var all = Array.create(0) as Array with A
+		all.push(a)
+		throw Inner.other(all, name: "a name long enough to be on the heap")
+	end 'wide'
+end 'Swap'
+
+service Holder uses T
+	typealias Mine = Failed with (Array with T)
+	var n as Tally
+
+	static function create(seed Array with T) returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function put(consumes items Array with T) returns Tally throws Failed with (Array with T)
+		throw Mine.bad(items)
+	end 'put'
+end 'Holder'
+
+function text(n Tally) returns String
+	return "a string long enough to be on the heap {n}"
+end 'text'
+
+function showCaught(consumes e Failed with String)
+	match consumes e 'm'
+		bad(v) then print("{v}\n")
+		other(values, name) then print("{values.count()} {name}\n")
+		none then print("none\n")
+	end 'm'
+end 'showCaught'
+
+function showEither(consumes e Either with (Tally, String))
+	match consumes e 'm'
+		left(a) then print("left {a}\n")
+		right(b) then print("right {b}\n")
+	end 'm'
+end 'showEither'
+
+function through(h Box.handle with String) returns Tally throws Failed with String
+	let reply = try h.bump(text(1)) otherwise panic("stopped")
+	return try await reply
+end 'through'
+
+function propagated(h Box.handle with String)
+	let got = try through(h) otherwise (e) 'e'
+		showCaught(e)
+		return
+	end 'e'
+	panic("no error: {got}")
+end 'propagated'
+
+function awaited(h Box.handle with String)
+	var replies = [try h.bump(text(2)) otherwise panic("stopped")]
+	replies.push(try h.calm(0) otherwise panic("stopped"))
+	replies.push(try h.calm(7) otherwise panic("stopped"))
+	var failed = 0 as Tally
+	var given = 0 as Tally
+	while replies.count() > 0 'all'
+		let at = replies.awaitAny()
+		let got = try await (try replies.remove(at) otherwise panic("index")) otherwise (e) 'failed'
+			match consumes e 'm'
+				bad(v) then failed = try failed + v.count() as Tally otherwise panic("long")
+				other(_, _) then panic("other")
+				none then failed = try failed + 1 otherwise panic("long")
+			end 'm'
+			continue 'all'
+		end 'failed'
+		given = try given + got otherwise panic("long")
+	end 'all'
+	print("{failed} {given}\n")
+	_ = try h.bump(text(3)) otherwise panic("stopped")
+	let ignored = try h.bump(text(4)) otherwise panic("stopped")
+	try await ignored otherwise ignore
+end 'awaited'
+
+function swapped(h Swap.handle with (String, Tally))
+	let left = try h.left(5) otherwise panic("stopped")
+	try await left otherwise (e) 'l'
+		showEither(e)
+	end 'l'
+	let right = try h.right(text(5)) otherwise panic("stopped")
+	try await right otherwise (e) 'r'
+		showEither(e)
+	end 'r'
+	let deep = try h.deep(text(6)) otherwise panic("stopped")
+	try await deep otherwise (e) 'd'
+		match consumes e 'm'
+			bad(inner) then showCaught(inner)
+			other(_, _) then panic("other")
+			none then panic("none")
+		end 'm'
+	end 'd'
+	let wide = try h.wide(text(7)) otherwise panic("stopped")
+	try await wide otherwise (e) 'w'
+		showCaught(e)
+	end 'w'
+end 'swapped'
+
+function returned(consumes items Array with U, consumes more Array with U) uses U returns Array with U where U implements Droppable
+	let holder = spawn Holder.create(items)
+	let reply = try holder.put(more) otherwise panic("stopped")
+	holder.handle.shutdown()
+	holder.wait()
+	try await reply otherwise (e) 'e'
+		match consumes e 'm'
+			bad(v) then return v
+			other(_, _) then panic("other")
+			none then panic("none")
+		end 'm'
+	end 'e'
+	panic("no error")
+end 'returned'
+
+function main() returns ExitCode
+	let box = spawn Box.create(text(0))
+	propagated(box.handle)
+	awaited(box.handle)
+	box.handle.shutdown()
+	box.wait()
+	let swap = spawn Swap.create(text(0), b: 0 as Tally)
+	swapped(swap.handle)
+	swap.handle.shutdown()
+	swap.wait()
+	let words = returned([text(8)], more: [text(9), "b"])
+	print("{words.count()} {try words.get(0) otherwise "none"}\n")
+	let numbers = returned([1 as Tally], more: [2 as Tally, 3, 4])
+	print("{numbers.count()} {try numbers.get(2) otherwise 0}\n")
+	return 0
+end 'main'
+
+//> a string long enough to be on the heap 1
+//> 41 7
+//> left 5
+//> right a string long enough to be on the heap 5
+//> a string long enough to be on the heap 6
+//> 1 a name long enough to be on the heap
+//> 2 a string long enough to be on the heap 9
+//> 3 4
+// unsupported-targets: wasm32-wasi

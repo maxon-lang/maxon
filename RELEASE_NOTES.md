@@ -31,6 +31,17 @@ release's version as its heading when the release is cut.
   type `mutates captures`. 0.6.0 compiled these programs, and the lazy argument read what was moved or freed, or the value
   after the change.
   Fix: bind the lazy argument's value with `let` before the call, and pass the name.
+- A message of a generic service that throws an error built over the service's type parameter (`throws Failed with T`) is
+  judged at each `spawn`, at the instance it starts, as its reply is: an error that cannot cross back to the sender, one
+  that holds a promise or a function value, is `E3140` at the spawn. 0.6.0 compiled these programs, and the error carried
+  to the sender what belongs to the service's thread.
+  Fix: take what cannot cross out of the error, and give the value it is derived from.
+- A `spawn` in generic code judges the state of a generic service at the instance it starts, as a `spawn` in code with no
+  type parameters does: a state that holds a promise there is `E3216`, and one that cannot be dropped, of a service that
+  does not implement `Ends`, is `E3956`. 0.6.0 compiled a state that holds a promise so, one that the service makes from a
+  source it is given (`Source with T`) and keeps, and the promise stayed in the service with its coroutine on the thread
+  of one message.
+  Fix: await the coroutine in the message that starts it, and keep its result.
 - An `async` call that passes a `let` parameter a view that a call lends (`async look(shelf.view())`) lends the coroutine
   what the view comes from, the receiver or the argument that holds it, as well as what it borrows: changing it before the
   await is `E3943`. Such a program compiled, and its coroutine read whatever view was there by the time it read.

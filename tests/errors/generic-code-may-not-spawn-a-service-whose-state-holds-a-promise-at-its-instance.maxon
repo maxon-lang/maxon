@@ -1,0 +1,74 @@
+// A generic function that another one calls spawns a service at its own type parameter. The service makes its elements from
+// a source and keeps them, so no message carries one: the state is judged where the spawn's instance is found, and there it
+// holds a promise.
+typealias Tally = int(0 to 1024)
+
+function nap(n Tally) returns Tally
+	sleep(1)
+	return n
+end 'nap'
+
+type Item
+	var p as Promise with Tally
+
+	static function make() returns Self
+		return Self{p: async nap(3)}
+	end 'make'
+end 'Item'
+
+type Tag uses T
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+end 'Tag'
+
+typealias ItemTag = Tag with Item
+
+interface Source uses E requires service
+	function next() returns E
+end 'Source'
+
+type Maker implements Source with Item
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function next() returns Item
+		return Item.make()
+	end 'next'
+end 'Maker'
+
+service Cell uses T
+	var src as Source with T
+	var items as Array with T
+
+	static function create(tag Tag with T, consumes src Source with T) returns Self
+		return Self{src: src, items: Array.create(0)}
+	end 'create'
+
+	export function fill(mutates self) returns Tally
+		self.items.push(self.src.next())
+		return 1
+	end 'fill'
+end 'Cell'
+
+function inner(consumes tag Tag with T, consumes src Source with T) uses T where T implements Droppable
+	let cell = spawn Cell.create(tag, src: src)
+	_ = try await cell.fill() otherwise panic("stopped")
+	cell.handle.shutdown()
+	cell.wait()
+end 'inner'
+
+function outer(consumes tag Tag with T, consumes src Source with T) uses T where T implements Droppable
+	inner(tag, src: src)
+end 'outer'
+
+function main() returns ExitCode
+	outer(ItemTag.make(), src: Maker.make() as Source with Item)
+	return 0
+end 'main'
+
+// expect-error: E3216 at 58:24
+// unsupported-targets: wasm32-wasi

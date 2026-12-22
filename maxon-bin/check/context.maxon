@@ -2,8 +2,6 @@ export typealias LocalScope = table.StringMap with ast.LocalID
 
 export typealias ScopeList = Array with LocalScope
 
-export typealias LackMap = table.StringMap with LackInfo
-
 typealias VisitMap = table.StringMap with bool
 
 export typealias BoolIntMap = table.IntMap with bool
@@ -243,61 +241,6 @@ export type TryBinding
 	end 'make'
 end 'TryBinding'
 
-export type LackStep
-	export var owner as ast.TypeID
-	export var partTy as ast.TypeID
-	export var place as String
-	export var reason as ast.LackReason
-
-	export static function root(owner ast.TypeID, reason ast.LackReason) returns LackStep
-		return LackStep{owner: owner, partTy: ast.noType, place: "", reason: reason}
-	end 'root'
-
-	export static function part(owner ast.TypeID, partTy ast.TypeID, consumes place String) returns LackStep
-		return LackStep{owner: owner, partTy: partTy, place: place, reason: ast.LackReason.lackNone}
-	end 'part'
-end 'LackStep'
-
-export type LackInfo
-	export var missing as bool
-	export var steps as Array with LackStep
-
-	export static function ok() returns LackInfo
-		return LackInfo{missing: false, steps: Array.create(0)}
-	end 'ok'
-
-	export static function fail(consumes rootStep LackStep) returns LackInfo
-		var xs as Array with LackStep
-		xs = Array.create(0)
-		xs.push(rootStep)
-		return LackInfo{missing: true, steps: xs}
-	end 'fail'
-
-	export static function wrap(consumes step LackStep, consumes inner LackInfo) returns LackInfo
-		var xs as Array with LackStep
-		xs = Array.create(0)
-		xs.push(step)
-		for i in 0 upto inner.steps.count() 'cp'
-			xs.push(inner.steps.get(i).clone())
-		end 'cp'
-		return LackInfo{missing: true, steps: xs}
-	end 'wrap'
-
-	function stepAt(at Count) returns borrowed LackStep
-		return try steps.get(at) otherwise panic("LackInfo.steps: an index past the end")
-	end 'stepAt'
-
-	// nests is whether what lacks the capability does because it nests without end (ast.LackReason.lackNesting).
-	function nests() returns bool
-		return missing and stepAt(table.predecessor(steps.count())).reason == ast.LackReason.lackNesting
-	end 'nests'
-
-	// unbounded is whether what lacks the capability does only because a type parameter is not bounded to have it.
-	function unbounded() returns bool
-		return missing and stepAt(table.predecessor(steps.count())).reason == ast.LackReason.lackUnbounded
-	end 'unbounded'
-end 'LackInfo'
-
 // PendingMarks is how many checks a Checker had left for the verify, of each kind, when the check of a body started.
 export type PendingMarks
 	export var pendingCalls as Count
@@ -509,8 +452,7 @@ export type Checker
 	// chainCall is the call whose receiver, a chain of members on a name, is being typed: a name that stands for nothing there is
 	// the refusal of the call (chainNamesNothing).
 	export var chainCall as ast.NodeID
-	export var capKnown as LackMap
-	var capWalk as CapWalk
+	export var caps as ast.CapSearch
 	// tries are the tries around the code being checked that catch its failures, innermost last; bindings are the errors
 	// that the handlers being checked name, innermost last.
 	export var tries as TryFrameList
@@ -659,7 +601,7 @@ export type Checker
 	export static function make(modID diag.ModuleID, consumes typing ast.Typing) returns Checker
 		let mIdx = ast.modIndex(modID)
 		let csMap = BoolIntMap.new()
-		return Checker{modID: modID, reads: ast.TargetReads.none(), modIdx: mIdx, failedBefore: false, halted: false, reportsAll: false, reportsOwners: false, lints: false, bodyMarks: PendingMarks.new(), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.noFunc, rootFn: ast.noFunc, boundedFn: ast.noFunc, boundCallee: ast.noFunc, owner: ast.noType, allowCalls: false, constName: "", constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), inRawValue: false, rawCase: 0 as ast.NodeID, rawOwner: ast.noType, dead: false, expect: ast.noType, expectBrand: ast.noBrand, literalWide: false, wideLets: WideLetList.create(0), awaitedWideLets: WideLetList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), nextSlot: 0 as Count, firstStmtLocal: 0 as Count, bodiesMade: 0 as Count, valueSite: Option.none, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: ast.noType, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, chainCall: 0 as ast.NodeID, capKnown: LackMap.new(), capWalk: CapWalk.new(), tries: Array.create(0), passing: 0 as Count, bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameCalls: NameCallList.create(0), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNow: false, waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramsCalled: ast.FuncParamsMap.new(), waits: WaitFacts.new(), storedNow: Option.none, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: UnpolicedSends.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, partyWaitNow: false, blindNow: false, blindViaNow: ast.noType, partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), services: ast.TypeIDList.create(0), heldRun: Option.none, discardedSend: 0 as ast.NodeID, acts: 0 as Count, functionBody: 0 as diag.U32, soleStatement: false, armAction: 0 as ast.NodeID, hasLevels: false, guardFn: ast.noFunc, cycled: BoolIntMap.new(), existence: ast.Existence.new(), divergeCandidates: DivergeCandidates.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: BoolIntMap.new(), refusedCasts: BoolIntMap.new(), madeInstances: BoolIntMap.new(), constantCaptures: BoolIntMap.new(), captureSources: CaptureSources.new(), metConstants: BoolIntMap.new(), coroutineTemporaries: BoolIntMap.new(), changingCopies: BoolIntMap.new(), declMembers: ast.DeclMembersByDecl.new(), extensionMethods: ExtensionMethods.none(), pastCauses: ast.PartyCauses.new(), pastSends: PastSends.new()}
+		return Checker{modID: modID, reads: ast.TargetReads.none(), modIdx: mIdx, failedBefore: false, halted: false, reportsAll: false, reportsOwners: false, lints: false, bodyMarks: PendingMarks.new(), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.noFunc, rootFn: ast.noFunc, boundedFn: ast.noFunc, boundCallee: ast.noFunc, owner: ast.noType, allowCalls: false, constName: "", constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), inRawValue: false, rawCase: 0 as ast.NodeID, rawOwner: ast.noType, dead: false, expect: ast.noType, expectBrand: ast.noBrand, literalWide: false, wideLets: WideLetList.create(0), awaitedWideLets: WideLetList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), nextSlot: 0 as Count, firstStmtLocal: 0 as Count, bodiesMade: 0 as Count, valueSite: Option.none, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: ast.noType, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, chainCall: 0 as ast.NodeID, tries: Array.create(0), passing: 0 as Count, bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameCalls: NameCallList.create(0), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNow: false, waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramsCalled: ast.FuncParamsMap.new(), waits: WaitFacts.new(), storedNow: Option.none, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: UnpolicedSends.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, partyWaitNow: false, blindNow: false, blindViaNow: ast.noType, partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), services: ast.TypeIDList.create(0), heldRun: Option.none, discardedSend: 0 as ast.NodeID, acts: 0 as Count, functionBody: 0 as diag.U32, soleStatement: false, armAction: 0 as ast.NodeID, hasLevels: false, guardFn: ast.noFunc, cycled: BoolIntMap.new(), existence: ast.Existence.new(), divergeCandidates: DivergeCandidates.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: BoolIntMap.new(), refusedCasts: BoolIntMap.new(), madeInstances: BoolIntMap.new(), constantCaptures: BoolIntMap.new(), captureSources: CaptureSources.new(), metConstants: BoolIntMap.new(), coroutineTemporaries: BoolIntMap.new(), changingCopies: BoolIntMap.new(), declMembers: ast.DeclMembersByDecl.new(), extensionMethods: ExtensionMethods.none(), pastCauses: ast.PartyCauses.new(), pastSends: PastSends.new(), caps: ast.CapSearch.new()}
 	end 'make'
 
 	function blockAt(at Count) returns borrowed BlockFrame
@@ -963,7 +905,7 @@ function frozenFix(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	if isFrozenType(p, ms: ms, t: target) and assignable(p, ms: ms, src: src, dst: ast.contentType(ms.types, reads: p.types, t: target), targetReads: c.reads) 'freeze'
 		return freezeFix(ms.tree(), e: node)
 	end 'freeze'
-	if isFrozenType(p, ms: ms, t: src) and assignable(p, ms: ms, src: ast.contentType(ms.types, reads: p.types, t: src), dst: target, targetReads: c.reads) and not lacksCap(c, p: p, ms: ms, need: ast.CapNeed.copyable, t: target).missing 'thaw'
+	if isFrozenType(p, ms: ms, t: src) and assignable(p, ms: ms, src: ast.contentType(ms.types, reads: p.types, t: src), dst: target, targetReads: c.reads) and not ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.copyable, t: target).missing 'thaw'
 		return thawFix(ms.tree(), e: node)
 	end 'thaw'
 	return diag.Fix.none()
@@ -1304,9 +1246,7 @@ end 'offendingBound'
 // (clashNames).
 function nameOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand = ast.noBrand, q ast.Qualifiers = ast.Qualifiers.none()) returns String
 	if b != ast.noBrand and ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.arrayViewOrigin then return brandedTypeName(p, ms: ms, t: t, b: b, q: q)
-	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.constInt then return ast.Primitive.integer.word()
-	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.constFloat then return ast.Primitive.floating.word()
-	return ast.typeName(ms.types, reads: p.types, t: t, q: q)
+	return ast.unbrandedName(ms.types, reads: p.types, t: t, q: q)
 end 'nameOfType'
 
 // A Clash is how the place that joins two types words the refusal of types that do not agree.
@@ -1549,7 +1489,7 @@ end 'nameOfOrigin'
 // interfacesOf are the interfaces that code of the module sees t reach: the bounds of a type parameter, an interface itself,
 // or what a type implements.
 function interfacesOf(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeIDList
-	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.typeParam) then return boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: t)
+	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.typeParam) then return ast.boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: t)
 	if not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.interfaceTy) then return ast.seenInterfaces(p, ms: ms, from: c.modID, t: t)
 	var have = ast.TypeIDList.create(0)
 	have.push(t)
@@ -1587,11 +1527,6 @@ function refuseUntypedAlias(c Checker, p ast.Project, ms ast.ModuleState, ref as
 	if not ast.declRefused(p, ms: ms, ref: ref) then ast.readBeforeDeclared(ms, what: "type", name: ast.declName(p, ref: ref), declaring: "aliases")
 	diag.pushConsequence(errs, code: diag.errUnknownType, message: diag.unknownType(written), module: c.modID, offset: off)
 end 'refuseUntypedAlias'
-
-function boundsOfParam(p ast.Project, ms ast.ModuleState, boundedFn ast.FuncID, paramTy ast.TypeID) returns ast.TypeIDList
-	if boundedFn == ast.noFunc then return ast.paramBounds(ms.types, reads: p.types, given: ast.ParamBoundList.create(0), t: paramTy)
-	return ast.paramBounds(ms.types, reads: p.types, given: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: boundedFn).bounds, t: paramTy)
-end 'boundsOfParam'
 
 // askedHere are the questions that the code being checked asks, which puts the bounds of its function on type parameters.
 function askedHere(c Checker, p ast.Project, ms ast.ModuleState) returns ast.BoundsAsked
@@ -1635,15 +1570,6 @@ function typeIsNominal(tt ast.TypeSlot, reads ast.TypeTable, t ast.TypeID) retur
 	end 'k'
 end 'typeIsNominal'
 
-// givesCapability is whether one of ifaces gives Copyable, where wantCopy, or else Droppable, which Copyable gives too.
-function givesCapability(p ast.Project, ms ast.ModuleState, ifaces ast.TypeIDList, wantCopy bool) returns bool
-	for iface in ifaces 'each'
-		if ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.copyableTy) then return true
-		if not wantCopy and ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.droppableTy) then return true
-	end 'each'
-	return false
-end 'givesCapability'
-
 function typeElemType(p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID) returns ast.TypeID
 	let args = ast.typeArgsOf(ms.types, reads: p.types, t: ownerTy)
 	if args.count() >= 1 then return args.get(0)
@@ -1655,120 +1581,27 @@ function capabilityName(copies bool) returns String
 end 'capabilityName'
 
 // lackCode is the code of the refusal of a type for the capability it lacks, Copyable where copies and else Droppable.
-function lackCode(info LackInfo, copies bool) returns String
+function lackCode(info ast.LackInfo, copies bool) returns String
 	return diag.errNotCopyable if copies else undroppableCode(info)
 end 'lackCode'
 
 // undroppableCode is the code of the refusal of a drop that info says a type does not allow: where the type nests without end,
 // its declaration is at fault, though only a drop meets it.
-function undroppableCode(info LackInfo) returns String
+function undroppableCode(info ast.LackInfo) returns String
 	return diag.errGenericGrowsWithoutBound if info.nests() else diag.errNotDroppable
 end 'undroppableCode'
 
-// lacksCap is why a value of the type t lacks need, or that it does not. Every drop that a body or a declaration makes is
-// allowed by it, or refused, so it is the one walk that meets a type which nests without end by promises: it refuses such a
-// type where it comes to a second instance of it, unless a part it asked before lacks need itself. It keeps what it found of
-// each type until the outermost call returns (CapWalk), and caches what it found of a part only where that is a lack: a part
-// found to lack nothing may have assumed that of a type still being walked, which a later part refutes.
-function lacksCap(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, need ast.CapNeed, t ast.TypeID) returns LackInfo
-	if t == ast.noType then return LackInfo.ok()
-	match ast.ownCap(ms.types, reads: p.types, copyable: p.builtins.copyableTy, need: need, t: t) 'own'
-		has then return LackInfo.ok()
-		lacks(reason) then return LackInfo.fail(LackStep.root(t, reason: reason))
-		param then return paramLacks(c, p: p, ms: ms, need: need, t: t)
-		parts then break
-	end 'own'
-	let capTag = match need 'tag'
-		copyable gives "C"
-		droppable gives "D"
-		droppableButOwners gives "O"
-		oneOwner gives "M"
-	end 'tag'
-	if c.capWalk.has(t) then return LackInfo.ok()
-	let key = "{capTag}|{t}|{c.boundedFn}"
-	var hitSlot as Count
-	if c.capKnown.find(key, slot: hitSlot) 'foundHit'
-		let l = c.capKnown.valueAt(hitSlot)
-		return l.clone()
-	end 'foundHit'
-	let origin = ast.originOf(ms.types, reads: p.types, t: t)
-	let nests = need.asksDrop() and ast.typeEntry(ms.types, reads: p.types, t: origin).nestsByPromise
-	let outermost = c.capWalk.isEmpty()
-	if nests 'nesting'
-		if not c.capWalk.everyPath 'kept'
-			if not outermost 'within'
-				c.capWalk.restarts = true
-				return LackInfo.fail(LackStep.root(t, reason: ast.LackReason.lackNesting))
-			end 'within'
-			c.capWalk = CapWalk.overEveryPath()
-		end 'kept'
-		if c.capWalk.isOnWay(origin) then return LackInfo.fail(LackStep.root(t, reason: ast.LackReason.lackNesting))
-	end 'nesting'
-	c.capWalk.enter(t, origin: origin, nests: nests)
-	var res = LackInfo.ok()
-	for i in 0 upto ast.capPartCount(ms.types, reads: p.types, t: t) 'parts'
-		let partTy = ast.capPartType(ms.types, reads: p.types, t: t, index: i)
-		let sub = partLacks(c, p: p, ms: ms, need: need, t: partTy)
-		if sub.missing 'miss'
-			res = LackInfo.wrap(LackStep.part(t, partTy: partTy, place: ast.capPartPlace(ms.types, reads: p.types, t: t, index: i)), inner: sub)
-			break 'parts'
-		end 'miss'
-	end 'parts'
-	let forgets = c.capWalk.everyPath and ast.holdsNesting(ms.types, reads: p.types, t: t)
-	c.capWalk.leave(t, origin: origin, nests: nests, forgets: forgets)
-	if c.capWalk.restarts 'again'
-		if not outermost then return res
-		c.capWalk = CapWalk.overEveryPath()
-		return lacksCap(c, p: p, ms: ms, need: need, t: t)
-	end 'again'
-	if res.missing or outermost then c.capKnown.insert(key, value: res.clone())
-	if outermost then c.capWalk = CapWalk.new()
-	return res
-end 'lacksCap'
-
-function paramLacks(c Checker, p ast.Project, ms ast.ModuleState, need ast.CapNeed, t ast.TypeID) returns LackInfo
-	if ast.familyOfSelf(ms.types, reads: p.types, t: t) != ast.noType then return LackInfo.ok()
-	return match need 'need'
-		copyable gives boundLacks(c, p: p, ms: ms, t: t, wantCopy: true)
-		droppable or
-		droppableButOwners gives boundLacks(c, p: p, ms: ms, t: t, wantCopy: false)
-		oneOwner gives LackInfo.ok()
-	end 'need'
-end 'paramLacks'
-
-function boundLacks(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, wantCopy bool) returns LackInfo
-	if givesCapability(p, ms: ms, ifaces: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: t), wantCopy: wantCopy) then return LackInfo.ok()
-	return LackInfo.fail(LackStep.root(t, reason: ast.LackReason.lackUnbounded))
-end 'boundLacks'
-
-// partLacks is lacksCap of a part of a value, and of what a cancel ends: the drop of a promise cancels it, which drops what
-// its function gave, so a promise there is Droppable where its result and its error are. A promise of its own, in a local, is
-// must-use whatever it gives (E3213).
-function partLacks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, need ast.CapNeed, t ast.TypeID) returns LackInfo
-	if not need.asksDrop() or not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) then return lacksCap(c, p: p, ms: ms, need: need, t: t)
-	let given = outcomeLacks(c, p: p, ms: ms, need: need, promise: t, outcome: ast.promiseResult(ms.types, reads: p.types, t: t), place: "as its result")
-	if given.missing then return given
-	return outcomeLacks(c, p: p, ms: ms, need: need, promise: t, outcome: ast.promiseError(ms.types, reads: p.types, t: t), place: "as its error")
-end 'partLacks'
-
-// outcomeLacks is why the outcome of a promise, its result or its error as place says, lacks need, a droppable one.
-function outcomeLacks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, need ast.CapNeed, promise ast.TypeID, outcome ast.TypeID, consumes place String) returns LackInfo
-	let lacking = partLacks(c, p: p, ms: ms, need: need, t: outcome)
-	if not lacking.missing then return lacking
-	return LackInfo.wrap(LackStep.part(promise, partTy: outcome, place: place), inner: lacking)
-end 'outcomeLacks'
-
 // undroppableText is E3919's words for a drop, which what names, of a value of the type t that info says cannot be dropped,
 // which code of the module from holds.
-function undroppableText(p ast.Project, ms ast.ModuleState, from diag.ModuleID, what String, t ast.TypeID, info LackInfo) returns String
+function undroppableText(p ast.Project, ms ast.ModuleState, from diag.ModuleID, what String, t ast.TypeID, info ast.LackInfo) returns String
 	let advice = endingAdvice(p, ms: ms, from: from, t: t, info: info, otherwise: "{lackFixText(p, ms: ms, info: info, capName: "Droppable")}, or end it with one of its destructors or move it on")
 	return "{cannotDropText(p, ms: ms, what: what, t: t, info: info)}; {advice}"
 end 'undroppableText'
 
 // cannotDropText is what of E3919 comes before its fix: the drop, which what names, and why the type t, which info says
 // cannot be dropped, does not allow it.
-function cannotDropText(p ast.Project, ms ast.ModuleState, what String, t ast.TypeID, info LackInfo) returns String
-	return "{what}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({lackWhyText(p, ms: ms, info: info, capName: "Droppable")})"
+function cannotDropText(p ast.Project, ms ast.ModuleState, what String, t ast.TypeID, info ast.LackInfo) returns String
+	return "{what}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({ast.lackWhyText(p, ms: ms, info: info, capName: "Droppable")})"
 end 'cannotDropText'
 
 // awaitAdvice is how the value that a promise gives is ended.
@@ -1779,7 +1612,7 @@ let dropEmptyMethod = "dropEmpty"
 // endingAdvice is how a value of the type t, which info says cannot be dropped and code of the module from holds, is ended or
 // moved on: a type parameter is bounded; a collection is emptied, each value ended, a promise's by its await, and then ended
 // by its dropEmpty; a value a promise gives is ended after its await; any other is ended as otherwise says.
-function endingAdvice(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t ast.TypeID, info LackInfo, otherwise String) returns String
+function endingAdvice(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t ast.TypeID, info ast.LackInfo, otherwise String) returns String
 	if info.nests() then return nestingAdvice(p, ms: ms, info: info)
 	let byPromise = lacksByPromise(p, ms: ms, info: info)
 	if info.unbounded() 'bound'
@@ -1792,7 +1625,7 @@ function endingAdvice(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t a
 end 'endingAdvice'
 
 // nestingAdvice is how a program does without the drop of a type that nests without end, which info ends at.
-function nestingAdvice(p ast.Project, ms ast.ModuleState, info LackInfo) returns String
+function nestingAdvice(p ast.Project, ms ast.ModuleState, info ast.LackInfo) returns String
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: info.stepAt(table.predecessor(info.steps.count())).owner))
 	var params = ast.StringList.create(0)
 	for param in origin.typeParams 'params'
@@ -1820,38 +1653,14 @@ function endsEmpty(p ast.Project, ms ast.ModuleState, from diag.ModuleID, t ast.
 end 'endsEmpty'
 
 // lacksByPromise is whether a value lacks a capability for what a promise it is or holds gives.
-function lacksByPromise(p ast.Project, ms ast.ModuleState, info LackInfo) returns bool
+function lacksByPromise(p ast.Project, ms ast.ModuleState, info ast.LackInfo) returns bool
 	for step in info.steps 'steps'
 		if step.reason == ast.LackReason.lackNone and ast.hasTypeKind(ms.types, reads: p.types, t: step.owner, kind: ast.TypeKind.builtinPromise) then return true
 	end 'steps'
 	return false
 end 'lacksByPromise'
 
-function lackWhyText(p ast.Project, ms ast.ModuleState, info LackInfo, capName String) returns String
-	var buf = ByteArray.create(0)
-	let n = info.steps.count()
-	for i in 0 upto n 'each'
-		if i > 0 then buf.append("; ".toByteArray())
-		let step = info.stepAt(i)
-		let oName = nameOfType(p, ms: ms, t: step.owner)
-		let why = match step.reason 'reason'
-			lackNone gives "'{oName}' holds '{nameOfType(p, ms: ms, t: step.partTy)}' {step.place}"
-			lackDeclared gives "'{oName}' is declared 'is noncopyable'"
-			lackDestructor gives "'{oName}' has a destructor"
-			lackMutatesCaptures gives "'{oName}' mutates captures, so its closure holds state that only one owner may change"
-			lackInterface gives "a '{oName}' value holds a value of any type that implements '{oName}', which need not be Copyable"
-			lackPromise gives "'{oName}' owns a coroutine, which exactly one owner awaits"
-			lackReply gives "'{oName}' is a reply that one service answers once"
-			lackOwner gives "'{oName}' is the owner of a service, the one value that ends it"
-			lackNesting gives "'{oName}' holds the same over a larger type again, and so on without end"
-			lackUnbounded gives "the type parameter '{oName}' is not known to be {capName}"
-		end 'reason'
-		buf.append(why.toByteArray())
-	end 'each'
-	return String.from(buf)
-end 'lackWhyText'
-
-function lackFixText(p ast.Project, ms ast.ModuleState, info LackInfo, capName String) returns String
+function lackFixText(p ast.Project, ms ast.ModuleState, info ast.LackInfo, capName String) returns String
 	let lastIdx = try info.steps.count() - 1 otherwise 0 as Count
 	let oName = nameOfType(p, ms: ms, t: info.stepAt(lastIdx).owner)
 	let r = info.stepAt(lastIdx).reason
@@ -1877,7 +1686,7 @@ end 'lackFixText'
 // lackBoundFix is the change that lackFixText names when a value lacks the capability only because a type parameter is not
 // known to have it: the bound on that parameter, written in the header of fn, the function whose body needs it. A closure
 // has no header of its own, and any other lack names another change.
-function lackBoundFix(p ast.Project, ms ast.ModuleState, fn ast.FuncID, info LackInfo, capName String) returns diag.Fix
+function lackBoundFix(p ast.Project, ms ast.ModuleState, fn ast.FuncID, info ast.LackInfo, capName String) returns diag.Fix
 	let n = info.steps.count()
 	if n == 0 then return diag.Fix.none()
 	let last = info.steps.get(n - 1).clone()
@@ -1934,14 +1743,14 @@ export function funcTitleIn(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, f a
 end 'funcTitleIn'
 
 function copyAdviceText(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, ifCopyable String, otherwiseText String) returns String
-	let l = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.copyable, t: t)
+	let l = ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.copyable, t: t)
 	if not l.missing 'cp'
 		if otherwiseText == "" then return ifCopyable.clone()
 		return "{ifCopyable}, or {otherwiseText}"
 	end 'cp'
 	var ow = otherwiseText.clone()
 	if ow == "" then ow = "move the whole value instead of copying it"
-	let why = lackWhyText(p, ms: ms, info: l, capName: "Copyable")
+	let why = ast.lackWhyText(p, ms: ms, info: l, capName: "Copyable")
 	if l.unbounded() 'bound'
 		return "'{nameOfType(p, ms: ms, t: t)}' cannot be copied ({why}); {lackFixText(p, ms: ms, info: l, capName: "Copyable")}, then {ifCopyable}, or {ow}"
 	end 'bound'

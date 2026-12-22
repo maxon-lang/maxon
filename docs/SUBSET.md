@@ -1723,8 +1723,8 @@ it, through its own place, so what a destructor changes is what it ends. A `cons
 read-only, like a `let`, and is moved into a `var` to be changed. Where the body ends, `self` is destroyed: the fields that were
 moved out are skipped and the rest are dropped, so each must be `Droppable` (`E3919`), and no obligation remains. `self`
 may be passed whole only to another destructor of its type, which ends it there (`rollback` delegating to
-`abort(reason: r)`); moving it whole anywhere else is `E3920`. The query is `check.lacksCap` (`maxon-bin/check/context.maxon`),
-one answer per type and capability, remembered per checker (`capKnown`), naming the part that removes the capability so the message
+`abort(reason: r)`); moving it whole anywhere else is `E3920`. The query is `ast.lacksCap` (`maxon-bin/ast/lacking.maxon`),
+one answer per type and capability, remembered per checker (`ast.CapSearch`), naming the part that removes the capability so the message
 can say where it comes from and how to get it back. What a type's kind and declaration say of a capability, before its parts are
 asked, is one table, `ast.ownCap` (`maxon-bin/ast/capabilities.maxon`), which the lowering reads too: every copy it makes is held to
 `ast.isCopyable` where it is made (`ir`'s `copyValue`), and one of a type that is not `Copyable` is an internal compiler error that
@@ -3371,10 +3371,13 @@ maxon's surface, on the records of the service table, behaviours and green threa
   the type arguments written after the member are the service's (`Box.request with Small`, `Box.take.sendError with Small`,
   `Box.work.awaitError with Small`), the member written bare outside the service is `E2056` and inside it names the member
   at the service's own parameters, and a `with` after a member of a service that is not generic is `E2055`. A sender takes a
-  send error with `otherwise (e)` and ends it with `match consumes e`. The declaration is checked once with `T` opaque; what its state holds and what a message takes or replies
-  at a type `T` builds is judged at each spawn, at the instance it starts, and told there (`requireInstanceCrossing`,
-  `requireInstanceState`: `E3217`, `E3140`, `E3216`, `E3956`); a message parameter that is `T` itself is refused at the
-  spawn, as maxon's is. The spawn infers the service's type arguments from the factory's arguments. A value held at
+  send error with `otherwise (e)` and ends it with `match consumes e`. The declaration is checked once with `T` opaque; what its state holds and what a message takes, replies
+  or throws at a type `T` builds is judged at each spawn, at the instance it starts, and told there (`ast.instanceCrossings`,
+  `ast.instanceStateRefusal`: `E3217`, `E3140`, `E3216`, `E3956`), at a spawn in generic code at each instance of that
+  code (`ir.requireSpawnCrossing`); a message parameter that is `T` itself is refused at the spawn, as maxon's is, unless
+  `T` is bounded `sendable`. What crosses at such a `T` is judged by the bound where the instance is written (`E3215`),
+  and at a spawn in generic code by this rule too.
+  The spawn infers the service's type arguments from the factory's arguments. A value held at
   an interface type supplies that interface as the type argument, both directly and through a generic function.
   `E2015` refuses a factory that names one of the type's parameters in none of its parameters, a spawn whose arguments
   are the enclosing generic type's own parameters, and a service whose type bounds its parameters with a

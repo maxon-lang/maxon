@@ -3,21 +3,21 @@
 // a second time on a way.
 
 // recordsNamed are count records named prefix and their place among them, which have no field yet.
-function recordsNamed(mutates ms ast.ModuleState, prefix String, count Count) returns ast.TypeIDList
-	var records = ast.TypeIDList.create(0)
+function recordsNamed(mutates ms ModuleState, prefix String, count Count) returns TypeIDList
+	var records = TypeIDList.create(0)
 	for i in 0 upto count 'declare'
-		records.push(ast.allocType(ms.types, module: diag.stdlibID, e: ast.TypeEntry.make(ast.TypeKind.record, name: "{prefix}{i}")))
+		records.push(allocType(ms.types, module: diag.stdlibID, e: TypeEntry.make(TypeKind.record, name: "{prefix}{i}")))
 	end 'declare'
 	return records
 end 'recordsNamed'
 
-function holdField(mutates ms ast.ModuleState, record ast.TypeID, held ast.TypeID)
+function holdField(mutates ms ModuleState, record TypeID, held TypeID)
 	let count = ms.types.openEntry(record).fields.count()
 	ms.types.openEntry(record).addField("f{count}", ty: held, isVar: true, exported: true)
 end 'holdField'
 
 // ladderOf is count records each with two fields of the next, the last with two of the leaf.
-function ladderOf(mutates ms ast.ModuleState, count Count, leaf ast.TypeID) returns ast.TypeIDList
+function ladderOf(mutates ms ModuleState, count Count, leaf TypeID) returns TypeIDList
 	let records = recordsNamed(ms, prefix: "Ladder", count: count)
 	for (i, record) in records.enumerated() 'fill'
 		let after = try i + 1 otherwise panic("walked: a graph past memory")
@@ -30,7 +30,7 @@ function ladderOf(mutates ms ast.ModuleState, count Count, leaf ast.TypeID) retu
 end 'ladderOf'
 
 // meshOf is count records each with a field of every other, the last with one of the leaf too.
-function meshOf(mutates ms ast.ModuleState, count Count, leaf ast.TypeID) returns ast.TypeIDList
+function meshOf(mutates ms ModuleState, count Count, leaf TypeID) returns TypeIDList
 	let records = recordsNamed(ms, prefix: "Mesh", count: count)
 	for (i, record) in records.enumerated() 'fill'
 		for (j, other) in records.enumerated() 'others'
@@ -43,14 +43,14 @@ end 'meshOf'
 
 // Lacking are a record that is `noncopyable` and one with a destructor, which lack a capability by their own declarations.
 type Lacking
-	export var lone as ast.TypeID
-	export var closing as ast.TypeID
+	export var lone as TypeID
+	export var closing as TypeID
 
-	static function make(mutates ms ast.ModuleState, at Count) returns Self
-		let lone = ast.allocType(ms.types, module: diag.stdlibID, e: ast.TypeEntry.make(ast.TypeKind.record, name: "Lone{at}"))
+	static function make(mutates ms ModuleState, at Count) returns Self
+		let lone = allocType(ms.types, module: diag.stdlibID, e: TypeEntry.make(TypeKind.record, name: "Lone{at}"))
 		ms.types.openEntry(lone).isNoncopyable = true
-		let closing = ast.allocType(ms.types, module: diag.stdlibID, e: ast.TypeEntry.make(ast.TypeKind.record, name: "Closing{at}"))
-		ms.types.openEntry(closing).dropFunc = 1 as ast.FuncID
+		let closing = allocType(ms.types, module: diag.stdlibID, e: TypeEntry.make(TypeKind.record, name: "Closing{at}"))
+		ms.types.openEntry(closing).dropFunc = 1 as FuncID
 		return Self{lone: lone, closing: closing}
 	end 'make'
 end 'Lacking'
@@ -59,7 +59,7 @@ end 'Lacking'
 function stepsOf(info LackInfo) returns String
 	var text = ""
 	for step in info.steps 'steps'
-		if step.partTy == ast.noType 'root'
+		if step.partTy == noType 'root'
 			text = "{text}{step.owner}!{step.reason.name}"
 		end 'root' else 'part'
 			text = "{text}{step.owner} {step.place} > "
@@ -71,18 +71,18 @@ end 'stepsOf'
 // PathSearch answers as lacksCap does by searching every path from a type, keeping what it found of each as lacksCap keeps
 // it: a lack, and a lack of nothing only of the type that was asked about.
 type PathSearch
-	var path as ast.TypeIDList
+	var path as TypeIDList
 	var found as table.StringMap with String
 
 	static function new() returns Self
-		return Self{path: ast.TypeIDList.create(0), found: table.StringMap.new()}
+		return Self{path: TypeIDList.create(0), found: table.StringMap.new()}
 	end 'new'
 
 	// ofPart is what a part of the type t lacks, a promise's through its result and its error where need drops it.
-	function ofPart(mutates self, p ast.Project, mutates ms ast.ModuleState, need ast.CapNeed, t ast.TypeID) returns String
-		if need != ast.CapNeed.droppable or ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.builtinPromise then return self.ofType(p, ms: ms, need: need, t: t)
-		let result = ast.promiseResult(ms.types, reads: p.types, t: t)
-		let error = ast.promiseError(ms.types, reads: p.types, t: t)
+	function ofPart(mutates self, p Project, mutates ms ModuleState, need CapNeed, t TypeID) returns String
+		if need != CapNeed.droppable or typeKind(ms.types, reads: p.types, t: t) != TypeKind.builtinPromise then return self.ofType(p, ms: ms, need: need, t: t)
+		let result = promiseResult(ms.types, reads: p.types, t: t)
+		let error = promiseError(ms.types, reads: p.types, t: t)
 		for (outcome, place) in [(result, "as its result"), (error, "as its error")] 'outcomes'
 			let lack = self.ofPart(p, ms: ms, need: need, t: outcome)
 			if lack != "" then return "{t} {place} > {lack}"
@@ -90,8 +90,8 @@ type PathSearch
 		return ""
 	end 'ofPart'
 
-	function ofType(mutates self, p ast.Project, mutates ms ast.ModuleState, need ast.CapNeed, t ast.TypeID) returns String
-		match ast.ownCap(ms.types, reads: p.types, copyable: p.builtins.copyableTy, need: need, t: t) 'own'
+	function ofType(mutates self, p Project, mutates ms ModuleState, need CapNeed, t TypeID) returns String
+		match ownCap(ms.types, reads: p.types, copyable: p.builtins.copyableTy, need: need, t: t) 'own'
 			has then return ""
 			lacks(reason) then return "{t}!{reason.name}"
 			param then panic("walked: a graph of no type parameter")
@@ -101,19 +101,19 @@ type PathSearch
 		var slot as Count
 		if found.find(key, slot: slot) then return found.valueAt(slot).clone()
 		if path.contains(t) then return ""
-		let origin = ast.originOf(ms.types, reads: p.types, t: t)
-		if need == ast.CapNeed.droppable and ast.typeEntry(ms.types, reads: p.types, t: origin).nestsByPromise 'nests'
+		let origin = originOf(ms.types, reads: p.types, t: t)
+		if need == CapNeed.droppable and typeEntry(ms.types, reads: p.types, t: origin).nestsByPromise 'nests'
 			for on in path 'onPath'
-				if ast.originOf(ms.types, reads: p.types, t: on) == origin then return "{t}!{ast.LackReason.lackNesting.name}"
+				if originOf(ms.types, reads: p.types, t: on) == origin then return "{t}!{LackReason.lackNesting.name}"
 			end 'onPath'
 		end 'nests'
 		path.push(t)
 		var lack = ""
-		for i in 0 upto ast.capPartCount(ms.types, reads: p.types, t: t) 'parts'
-			let part = ast.capPartType(ms.types, reads: p.types, t: t, index: i)
+		for i in 0 upto capPartCount(ms.types, reads: p.types, t: t) 'parts'
+			let part = capPartType(ms.types, reads: p.types, t: t, index: i)
 			let below = self.ofPart(p, ms: ms, need: need, t: part)
 			if below != "" 'lacking'
-				lack = "{t} {ast.capPartPlace(ms.types, reads: p.types, t: t, index: i)} > {below}"
+				lack = "{t} {capPartPlace(ms.types, reads: p.types, t: t, index: i)} > {below}"
 				break 'parts'
 			end 'lacking'
 		end 'parts'
@@ -123,14 +123,10 @@ type PathSearch
 	end 'ofType'
 end 'PathSearch'
 
-function checkerOf(p ast.Project) returns Checker
-	return Checker.make(p.rootModule, typing: ast.Typing.new(p.rootModule))
-end 'checkerOf'
-
 test 'a capability of a graph of more paths than any walk could take is asked once of each type'
-	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
-	var ms = ast.lendProject(p)
-	var c = checkerOf(p)
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	var ms = lendProject(p)
+	var caps = CapSearch.new()
 	let lacking = Lacking.make(ms, at: 0)
 	let lone = lacking.lone
 	let closing = lacking.closing
@@ -139,17 +135,17 @@ test 'a capability of a graph of more paths than any walk could take is asked on
 	// and the leaf.
 	let graphs = [(ladderOf(ms, count: 40, leaf: count), 0 as Count, 0 as Count), (ladderOf(ms, count: 40, leaf: lone), 41 as Count, 0 as Count), (ladderOf(ms, count: 40, leaf: closing), 41 as Count, 41 as Count), (meshOf(ms, count: 20, leaf: count), 0 as Count, 0 as Count), (meshOf(ms, count: 20, leaf: lone), 21 as Count, 0 as Count), (meshOf(ms, count: 20, leaf: closing), 21 as Count, 21 as Count)]
 	for (records, uncopied, undropped) in graphs 'graphs'
-		for (need, steps) in [(ast.CapNeed.copyable, uncopied), (ast.CapNeed.oneOwner, uncopied), (ast.CapNeed.droppable, undropped), (ast.CapNeed.droppableButOwners, undropped)] 'needs'
+		for (need, steps) in [(CapNeed.copyable, uncopied), (CapNeed.oneOwner, uncopied), (CapNeed.droppable, undropped), (CapNeed.droppableButOwners, undropped)] 'needs'
 			let top = try records.first() otherwise panic("walked: a graph of no records")
-			let first = lacksCap(c, p: p, ms: ms, need: need, t: top)
+			let first = lacksCap(p, ms: ms, search: caps, boundedFn: noFunc, need: need, t: top)
 			if first.steps.count() != steps then panic("{need.name}: {first.steps.count()} steps, not {steps}")
 			for record in records 'records'
-				let lack = lacksCap(c, p: p, ms: ms, need: need, t: record)
+				let lack = lacksCap(p, ms: ms, search: caps, boundedFn: noFunc, need: need, t: record)
 				if lack.missing != (steps > 0) then panic("{need.name} of a record of the graph is {lack.missing}")
 			end 'records'
 		end 'needs'
 	end 'graphs'
-	ast.giveBack(p, ms: ms)
+	giveBack(p, ms: ms)
 end 'a capability of a graph of more paths than any walk could take is asked once of each type'
 
 typealias SearchDraw = int(0 to 1000000)
@@ -171,16 +167,16 @@ type SearchDraws
 end 'SearchDraws'
 
 // genericType is a type of the kind named name with a type parameter, which it gives too.
-function genericType(mutates ms ast.ModuleState, kind ast.TypeKind, consumes name String) returns (ast.TypeID, ast.TypeID)
-	let owner = ast.allocType(ms.types, module: diag.stdlibID, e: ast.TypeEntry.make(kind, name: name))
-	let param = ast.allocType(ms.types, module: diag.stdlibID, e: ast.TypeEntry.make(ast.TypeKind.typeParam, name: "T"))
-	ast.addTypeParam(ms.types, owner: owner, param: param)
+function genericType(mutates ms ModuleState, kind TypeKind, consumes name String) returns (TypeID, TypeID)
+	let owner = allocType(ms.types, module: diag.stdlibID, e: TypeEntry.make(kind, name: name))
+	let param = allocType(ms.types, module: diag.stdlibID, e: TypeEntry.make(TypeKind.typeParam, name: "T"))
+	addTypeParam(ms.types, owner: owner, param: param)
 	return (owner, param)
 end 'genericType'
 
 // genericFamily is a generic record marked as nesting without end by promises, which holds its argument and the type also.
-function genericFamily(mutates ms ast.ModuleState, consumes name String, also ast.TypeID) returns ast.TypeID
-	let (family, param) = genericType(ms, kind: ast.TypeKind.record, name: name)
+function genericFamily(mutates ms ModuleState, consumes name String, also TypeID) returns TypeID
+	let (family, param) = genericType(ms, kind: TypeKind.record, name: name)
 	holdField(ms, record: family, held: param)
 	holdField(ms, record: family, held: also)
 	ms.types.openEntry(family).nestsByPromise = true
@@ -189,11 +185,11 @@ end 'genericFamily'
 
 // randomRecords are records that hold each other at random, and among what they hold a Count, a noncopyable record, a
 // record with a destructor, promises of two of them and instances over them of two generic records that nest.
-function randomRecords(mutates ms ast.ModuleState, p ast.Project, mutates draws SearchDraws, at Count) returns ast.TypeIDList
+function randomRecords(mutates ms ModuleState, p Project, mutates draws SearchDraws, at Count) returns TypeIDList
 	let lacking = Lacking.make(ms, at: at)
 	let size = try (1 + draws.below(7)) as SearchBound otherwise panic("walked: a graph of no records")
 	let records = recordsNamed(ms, prefix: "Random{at}x", count: size as Count)
-	var families = ast.TypeIDList.create(0)
+	var families = TypeIDList.create(0)
 	for f in 0 upto 2 'families'
 		let also = try records.get(draws.below(size) as Count) otherwise panic("walked: a draw past the records")
 		families.push(genericFamily(ms, name: "Family{at}x{f}", also: also))
@@ -209,12 +205,12 @@ function randomRecords(mutates ms ast.ModuleState, p ast.Project, mutates draws 
 			end 'closing' else if choice == 2 'promise'
 				let result = try records.get(draws.below(size) as Count) otherwise panic("walked: a draw past the records")
 				let error = try records.get(draws.below(size) as Count) otherwise panic("walked: a draw past the records")
-				let outcomes = ast.TypeIDList from [result, error]
-				held = ast.instantiateType(ms.types, reads: p.types, origin: p.builtins.promiseOrigin, args: outcomes)
+				let outcomes = TypeIDList from [result, error]
+				held = instantiateType(ms.types, reads: p.types, origin: p.builtins.promiseOrigin, args: outcomes)
 			end 'promise' else if choice > 2 and choice < 9 'instance'
 				let family = try families.get(draws.below(2) as Count) otherwise panic("walked: a draw past the families")
 				let argument = try records.get(draws.below(size) as Count) otherwise panic("walked: a draw past the records")
-				held = ast.instantiateType(ms.types, reads: p.types, origin: family, args: ast.oneType(argument))
+				held = instantiateType(ms.types, reads: p.types, origin: family, args: oneType(argument))
 			end 'instance' else if choice > 8 'record'
 				held = try records.get(draws.below(size) as Count) otherwise panic("walked: a draw past the records")
 			end 'record'
@@ -227,54 +223,36 @@ end 'randomRecords'
 test 'lacksCap of random graphs answers as a search of every path does'
 	var draws = SearchDraws.new()
 	for at in 0 upto 300 'graphs'
-		var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
-		var ms = ast.lendProject(p)
-		var c = checkerOf(p)
+		var p = Project.new("", home: Home.none(), target: Target.host())
+		var ms = lendProject(p)
+		var caps = CapSearch.new()
 		var search = PathSearch.new()
 		let records = randomRecords(ms, p: p, draws: draws, at: at)
 		let count = try records.count() as SearchBound otherwise panic("walked: a graph of no records")
 		for _ in 0 upto 30 'asks'
 			let record = try records.get(draws.below(count) as Count) otherwise panic("walked: a draw past the records")
-			let need = ast.CapNeed.copyable if draws.below(2) == 0 else ast.CapNeed.droppable
-			let got = stepsOf(lacksCap(c, p: p, ms: ms, need: need, t: record))
+			let need = CapNeed.copyable if draws.below(2) == 0 else CapNeed.droppable
+			let got = stepsOf(lacksCap(p, ms: ms, search: caps, boundedFn: noFunc, need: need, t: record))
 			table.assertEqStr(got, expected: search.ofType(p, ms: ms, need: need, t: record), label: "{need.name} in graph {at}")
 		end 'asks'
-		ast.giveBack(p, ms: ms)
+		giveBack(p, ms: ms)
 	end 'graphs'
 end 'lacksCap of random graphs answers as a search of every path does'
 
-// nestingUnion is the instance at Count of a union `leaf(item T)` or `node(next Promise with (Nest with (Array with T)))`,
-// marked as the check marks one that nests without end by promises.
-function nestingUnion(mutates ms ast.ModuleState, p ast.Project) returns ast.TypeID
-	let (nest, param) = genericType(ms, kind: ast.TypeKind.unionTy, name: "Nest")
-	let array = ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: param)
-	let bigger = ast.instantiateType(ms.types, reads: p.types, origin: nest, args: ast.oneType(array))
-	let outcomes = ast.TypeIDList from [bigger, p.builtins.voidTy]
-	let promise = ast.instantiateType(ms.types, reads: p.types, origin: p.builtins.promiseOrigin, args: outcomes)
-	for (name, ty) in [("leaf", param), ("node", promise)] 'cases'
-		var payload = ast.CaseFieldList.create(0)
-		payload.push(ast.CaseFieldInfo.make("v", ty: ty))
-		ms.types.openEntry(nest).addPlacedCase(name.clone(), payload: payload)
-	end 'cases'
-	ms.types.openEntry(nest).nestsByPromise = true
-	ms.types.openEntry(nest).nestingGives.push(param)
-	return ast.instantiateType(ms.types, reads: p.types, origin: nest, args: ast.oneType(p.builtins.countTy))
-end 'nestingUnion'
-
 test 'a drop of a type that nests without end by promises is refused after any number of other paths'
-	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
-	var ms = ast.lendProject(p)
-	var c = checkerOf(p)
-	let nest = nestingUnion(ms, p: p)
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	var ms = lendProject(p)
+	var caps = CapSearch.new()
+	let nest = nestingOf(ms, p: p, leaf: p.builtins.countTy)
 	let ladder = ladderOf(ms, count: 40, leaf: p.builtins.countTy)
 	let both = try recordsNamed(ms, prefix: "Both", count: 1).first() otherwise panic("walked: no record")
 	holdField(ms, record: both, held: try ladder.first() otherwise panic("walked: a ladder of no records"))
 	holdField(ms, record: both, held: nest)
-	for need in [ast.CapNeed.droppable, ast.CapNeed.droppableButOwners] 'drops'
-		let lack = lacksCap(c, p: p, ms: ms, need: need, t: both)
+	for need in [CapNeed.droppable, CapNeed.droppableButOwners] 'drops'
+		let lack = lacksCap(p, ms: ms, search: caps, boundedFn: noFunc, need: need, t: both)
 		if not lack.nests() then panic("{need.name} of a record that holds a nesting type: {stepsOf(lack)}")
 	end 'drops'
-	let copy = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.copyable, t: nest)
+	let copy = lacksCap(p, ms: ms, search: caps, boundedFn: noFunc, need: CapNeed.copyable, t: nest)
 	if not copy.missing or copy.nests() then panic("copyable of a nesting type: {stepsOf(copy)}")
-	ast.giveBack(p, ms: ms)
+	giveBack(p, ms: ms)
 end 'a drop of a type that nests without end by promises is refused after any number of other paths'

@@ -554,8 +554,9 @@ export function isRegionValue(tt TypeSlot, reads TypeTable, t TypeID, mutates ta
 	end 'k'
 end 'isRegionValue'
 
-// isSendableBoundParam is whether the type t is a type parameter that its declaration bounds `sendable`: what fills it is
-// judged by the bound where the instance is written, so no crossing judges it again.
+// isSendableBoundParam is whether the type t is a type parameter that its declaration bounds `sendable`: the check leaves what
+// fills it to the bound, judged where the instance is written (E3215). A spawn in generic code is judged for it again at
+// each instance of that code (ir.requireSpawnCrossing).
 export function isSendableBoundParam(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	return typeKind(tt, reads: reads, t: t) == TypeKind.typeParam and typeEntry(tt, reads: reads, t: t).regionBounds.contains(RegionWord.sendable)
 end 'isSendableBoundParam'
@@ -810,8 +811,8 @@ export function isServiceFactory(tt TypeSlot, reads TypeTable, f FuncEntry) retu
 	return typeEntry(tt, reads: reads, t: f.retTy).effectiveOrigin() == typeEntry(tt, reads: reads, t: f.ownerTy).effectiveOrigin()
 end 'isServiceFactory'
 
-// CrossingRefusal is a refusal of what an instance of a generic service carries, or of what an interface value owns: its code
-// and its message.
+// CrossingRefusal is a refusal of what a service holds, of what an instance of a generic one carries, or of what an interface
+// value owns: its code and its message.
 export type CrossingRefusal
 	export var code as String
 	export var message as String
@@ -824,11 +825,13 @@ end 'CrossingRefusal'
 export typealias CrossingRefusals = Array with CrossingRefusal
 
 // instanceCrossings are the refusals of what the messages of state, an instance of a generic service, carry at its type
-// arguments, which its declaration left to the instance, the first of each message: a parameter that is a type parameter
-// itself, refused as maxon refuses it, since a send moves what the sender cannot see the layout of (E3217), and a parameter or
-// a reply at a type the parameters build that does not cross at the instance (E3217, E3140). The check judges them at a spawn
-// whose instance it knows, and finding the instances at a spawn in generic code that the instance's arguments fix (Q6).
-export function instanceCrossings(mutates tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, state TypeID) returns CrossingRefusals
+// arguments, which its declaration left to the instance, the first of each message's parameters: one that is a type
+// parameter itself, refused as maxon refuses it, since a send moves what the sender cannot see the layout of (E3217), and a
+// parameter, a reply (E3217) or an error (E3140) at a type the parameters build that does not cross at the instance. Where
+// judgesBounded is false, a value at a bare `sendable`-bounded parameter is left to the bound (E3215). The check judges
+// these at a spawn whose instance it knows, and finding the instances at a spawn in generic code that the instance's
+// arguments fix (Q6).
+export function instanceCrossings(mutates tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, state TypeID, judgesBounded bool) returns CrossingRefusals
 	var out = CrossingRefusals.create(0)
 	let orig = typeEntry(tt, reads: reads, t: state).effectiveOrigin()
 	let params = cloneTypeArgs(typeEntry(tt, reads: reads, t: orig).typeParams)
@@ -841,8 +844,8 @@ export function instanceCrossings(mutates tt TypeSlot, reads TypeTable, ft FuncS
 		var refused = false
 		for spec in entry.params 'specs'
 			if refused then break 'specs'
-			if isSendableBoundParam(tt, reads: reads, t: spec.ty) then continue 'specs'
-			if typeKind(tt, reads: reads, t: spec.ty) == TypeKind.typeParam 'opaque'
+			if not judgesBounded and isSendableBoundParam(tt, reads: reads, t: spec.ty) then continue 'specs'
+			if typeKind(tt, reads: reads, t: spec.ty) == TypeKind.typeParam and not isSendableBoundParam(tt, reads: reads, t: spec.ty) 'opaque'
 				out.push(CrossingRefusal.make(diag.errNotSendable, message: "parameter `{spec.name}` of the message `{name}.{entry.name}` is an opaque type parameter, whose layout is not known at the send, and this `spawn` makes `{name}` a service — whose messages hand their arguments to another green thread. Send a `.clone()`, send the scalar it is derived from, or drop the parameter from the message"))
 				refused = true
 			end 'opaque' else if mentionsTypeParam(tt, reads: reads, t: spec.ty) 'built'
@@ -855,14 +858,53 @@ export function instanceCrossings(mutates tt TypeSlot, reads TypeTable, ft FuncS
 			end 'built'
 		end 'specs'
 		if refused then continue 'methods'
-		let reply = replyTypeOf(entry)
-		if not mentionsTypeParam(tt, reads: reads, t: reply) or isSendableBoundParam(tt, reads: reads, t: reply) then continue 'methods'
-		let at = substituteType(tt, reads: reads, t: reply, params: params, args: args)
-		let refusal = unsendableToService(tt, reads: reads, t: at)
-		if refusal.isSome() then out.push(CrossingRefusal.make(diag.errNotSendable, message: "the message '{entry.name}' replies with a '{typeName(tt, reads: reads, t: at)}', which cannot cross back to the sender: {refusal.unwrap()}; reply with the value it is derived from"))
+		let what = "the message '{entry.name}'"
+		instanceResultCrossing(tt, reads: reads, t: replyTypeOf(entry), params: params, args: args, judgesBounded: judgesBounded, code: diag.errNotSendable, what: what, verb: "replies with", advice: "; reply with the value it is derived from", out: out)
+		instanceResultCrossing(tt, reads: reads, t: replyErrorOf(entry), params: params, args: args, judgesBounded: judgesBounded, code: diag.errReplyNotCarriable, what: what, verb: "throws", advice: "", out: out)
 	end 'methods'
 	return out
 end 'instanceCrossings'
+
+// heldPromiseRefusal is E3216 for the state of a service that holds a promise, or none.
+export function heldPromiseRefusal(p Project, mutates ms ModuleState, state TypeID) returns Option with CrossingRefusal
+	if not holdsPromise(ms.types, reads: p.types, t: state) then return Option.none
+	let name = unbrandedName(ms.types, reads: p.types, t: state)
+	return Option.some(CrossingRefusal.make(diag.errServiceStatePromise, message: "the state of the service '{name}' holds a promise, and each message may run on another green thread while a coroutine belongs to the strand that started it: await the coroutine in the message that starts it, and keep its result"))
+end 'heldPromiseRefusal'
+
+// instanceStateRefusal is why state, an instance of a generic service, may not be held by its service, or none: it holds a
+// promise (E3216), or cannot be dropped and its type does not implement Ends (E3956). Its declaration left both to the
+// instance. The check judges them at a spawn, in the code of the function boundedFn, and finding the instances at a spawn in
+// generic code, where the instance's arguments fix the state (ir.requireSpawnCrossing).
+export function instanceStateRefusal(p Project, mutates ms ModuleState, mutates search CapSearch, boundedFn FuncID, state TypeID) returns Option with CrossingRefusal
+	if typeEntry(ms.types, reads: p.types, t: state).typeArgs.count() == 0 then return Option.none
+	let held = heldPromiseRefusal(p, ms: ms, state: state)
+	if held.isSome() then return held
+	if ends(p, tt: ms.types, reads: p.types, nt: state) then return Option.none
+	let lacking = lacksCap(p, ms: ms, search: search, boundedFn: boundedFn, need: CapNeed.droppable, t: state)
+	if not lacking.missing then return Option.none
+	let why = lackWhyText(p, ms: ms, info: lacking, capName: "Droppable")
+	let name = unbrandedName(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: state))
+	let stateName = unbrandedName(ms.types, reads: p.types, t: state)
+	return Option.some(CrossingRefusal.make(diag.errServiceStateNotEnded, message: "the state of the service '{stateName}' cannot be dropped ({why}), so the service cannot end it when it stops: declare '{typeDeclKeyword(true)} {name} implements Ends' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there"))
+end 'instanceStateRefusal'
+
+// instanceResultCrossing adds to out the refusal under code of the reply or the error that a message gives back at the type
+// t, which args for params make one that does not cross; what, verb and advice word it (resultCrossingText). A type that
+// mentions no parameter was judged at the message's declaration.
+function instanceResultCrossing(mutates tt TypeSlot, reads TypeTable, t TypeID, params TypeIDList, args TypeIDList, judgesBounded bool, code String, what String, verb String, advice String, mutates out CrossingRefusals)
+	if t == noType or not mentionsTypeParam(tt, reads: reads, t: t) then return
+	if not judgesBounded and isSendableBoundParam(tt, reads: reads, t: t) then return
+	let at = substituteType(tt, reads: reads, t: t, params: params, args: args)
+	let refusal = unsendableToService(tt, reads: reads, t: at)
+	if refusal.isSome() then out.push(CrossingRefusal.make(code.clone(), message: resultCrossingText(what, verb: verb, typeName: typeName(tt, reads: reads, t: at), why: refusal.unwrap(), advice: advice)))
+end 'instanceResultCrossing'
+
+// resultCrossingText is the refusal of what a service gives back, which what names and verb says how it gives it, a value of
+// typeName that cannot cross to the sender, for why; advice ends it.
+export function resultCrossingText(what String, verb String, typeName String, why String, advice String) returns String
+	return "{what} {verb} a '{typeName}', which cannot cross back to the sender: {why}{advice}"
+end 'resultCrossingText'
 
 // paramCrossingText is the refusal of the parameter param of what, a factory or a message, which takes a value of typeName
 // that cannot cross into a service, for why.

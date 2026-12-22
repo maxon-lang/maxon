@@ -384,9 +384,9 @@ function requireCapabilities(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	if copies or ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.droppableTy) 'extends'
 		let capName = capabilityName(copies)
 		let own = ast.selfType(ms.types, reads: p.types, declTy: nt)
-		let lacking = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.of(copies), t: own)
+		let lacking = ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.of(copies), t: own)
 		if lacking.missing 'lacks'
-			failAt(c, p: p, ms: ms, node: site, code: lackCode(lacking, copies: copies), msg: "'{nameOfType(p, ms: ms, t: own)}' cannot implement {ifaceName}, which extends {capName}: {lackWhyText(p, ms: ms, info: lacking, capName: capName)}; {lackFixText(p, ms: ms, info: lacking, capName: capName)}", errs: errs)
+			failAt(c, p: p, ms: ms, node: site, code: lackCode(lacking, copies: copies), msg: "'{nameOfType(p, ms: ms, t: own)}' cannot implement {ifaceName}, which extends {capName}: {ast.lackWhyText(p, ms: ms, info: lacking, capName: capName)}; {lackFixText(p, ms: ms, info: lacking, capName: capName)}", errs: errs)
 			return false
 		end 'lacks'
 	end 'extends'
@@ -979,7 +979,7 @@ function regionBoundRefusal(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let notAValue = "the bound takes a value, a service handle, or a `frozen with` type that is not `noncopyable`"
 	if kind == ast.TypeKind.funcTy then return Option.some("'{shown}' is a function type, {head}: {notAValue}")
 	if kind == ast.TypeKind.interfaceTy then return Option.some("'{shown}' is an interface type, {head}: {notAValue}")
-	let moves = lacksCap(c, p: p, ms: ms, need: ast.CapNeed.oneOwner, t: t).missing
+	let moves = ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.oneOwner, t: t).missing
 	if word == ast.RegionWord.isolated 'isolated'
 		if moves or ast.isRegionValue(ms.types, reads: p.types, t: t, targetReads: c.reads) then return Option.none
 		return Option.some("'{shown}' is not isolated, {head}: the bound takes a value, a service handle or a `noncopyable` type")
@@ -993,7 +993,7 @@ function regionBoundRefusal(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	if ast.typeKind(ms.types, reads: p.types, t: held) == ast.TypeKind.funcTy then return Option.some("'{heldName}' is a function type, {head}: {notAValue}")
 	if ast.typeKind(ms.types, reads: p.types, t: held) == ast.TypeKind.interfaceTy then return Option.some("'{heldName}' is an interface type, {head}: {notAValue}")
 	if ast.typeKind(ms.types, reads: p.types, t: held) == ast.TypeKind.builtinPromise then return Option.some("'{heldName}' is a promise, {head}: {notAValue}")
-	if lacksCap(c, p: p, ms: ms, need: ast.CapNeed.oneOwner, t: held).missing then return Option.some("'{heldName}' is `noncopyable`, {head}: a noncopyable value moves between owners instead of being shared; bound '{paramName}' with `isolated` instead")
+	if ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.oneOwner, t: held).missing then return Option.some("'{heldName}' is `noncopyable`, {head}: a noncopyable value moves between owners instead of being shared; bound '{paramName}' with `isolated` instead")
 	for over in ast.mentionedTypeParams(ms.types, reads: p.types, t: held) 'over'
 		if not ast.isSendableBoundParam(ms.types, reads: p.types, t: over) then return Option.some("'{shown}' is built over {ast.unprovenParamNoun(ms.types, reads: p.types, t: over)}, which is not bounded `{word.name}`, {head}: {ast.unprovenParamRemedy(ms.types, reads: p.types, t: over, word: word)}")
 	end 'over'
@@ -1067,12 +1067,12 @@ function conditionsImply(mutates c Checker, p ast.Project, mutates ms ast.Module
 		end 'fixed'
 		if kindOfType(p, ms: ms, t: held) != ast.TypeKind.typeParam then return false
 		if i >= ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).conditionalBounds and not ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: own)).typeParams.contains(held) then return false
-		var have = boundsOfParam(p, ms: ms, boundedFn: ast.noFunc, paramTy: held)
+		var have = ast.boundsOfParam(p, ms: ms, boundedFn: ast.noFunc, paramTy: held)
 		for condition in conditions 'given'
 			if condition.paramTy == held then have.push(condition.ifaceTy)
 		end 'given'
 		if want == p.builtins.copyableTy or want == p.builtins.droppableTy 'capability'
-			if not givesCapability(p, ms: ms, ifaces: have, wantCopy: want == p.builtins.copyableTy) then return false
+			if not ast.givesCapability(p, ms: ms, ifaces: have, wantCopy: want == p.builtins.copyableTy) then return false
 			continue 'each'
 		end 'capability'
 		if not ast.boundsExtend(ms.types, reads: p.types, bounds: have, iface: want) then return false
@@ -1103,7 +1103,7 @@ function requireConformsAsking(mutates c Checker, p ast.Project, mutates ms ast.
 		// A type argument is judged as a part of the values of the generic type, as maxon judges it: a promise is Droppable
 		// there where what it gives is (partLacks), and a promise of its own in a local is must-use.
 		let copies = iface == p.builtins.copyableTy
-		let lacking = partLacks(c, p: p, ms: ms, need: ast.CapNeed.of(copies), t: arg)
+		let lacking = ast.partLacks(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.of(copies), t: arg)
 		if lacking.missing 'lacked'
 			let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
 			failLackedCapability(c, p: p, ms: ms, off: off, names: names, arg: arg, param: param, lacking: lacking, capName: names.iface, extended: "", inFn: inFn, errs: errs)
@@ -1118,7 +1118,7 @@ end 'requireConformsAsking'
 // where param is a promise's own result or error, the value is the one its await gives, which is ended there; where it is
 // the element of a collection that ends empty, a Droppable one, which drops it, the collection's values are ended by the
 // program instead.
-function boundFixText(p ast.Project, ms ast.ModuleState, from diag.ModuleID, param ast.TypeID, info LackInfo, capName String) returns String
+function boundFixText(p ast.Project, ms ast.ModuleState, from diag.ModuleID, param ast.TypeID, info ast.LackInfo, capName String) returns String
 	if not info.unbounded() and not info.nests() 'held'
 		let owner = ast.typeEntry(ms.types, reads: p.types, t: param).paramOwner
 		if owner == p.builtins.promiseOrigin then return awaitAdvice
@@ -1140,7 +1140,7 @@ function refusesLackedCapability(mutates c Checker, p ast.Project, mutates ms as
 		absent gives false
 	end 'source'
 	if not judgedHere then return false
-	let lacking = partLacks(c, p: p, ms: ms, need: ast.CapNeed.of(copies), t: arg)
+	let lacking = ast.partLacks(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.of(copies), t: arg)
 	if not lacking.missing then return false
 	let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
 	failLackedCapability(c, p: p, ms: ms, off: off, names: names, arg: arg, param: param, lacking: lacking, capName: capabilityName(copies), extended: ", which {names.iface} extends", inFn: inFn, errs: errs)
@@ -1150,8 +1150,8 @@ end 'refusesLackedCapability'
 // failLackedCapability refuses the type argument arg, which names names, for param, which lacks capName as lacking says, where
 // extended says which interface asked it, if not the capability itself. Where a borrow keeps arg out whatever bound is added
 // (borrowKeepsOut), the refusal says so in place of the bound, and offers no change.
-function failLackedCapability(c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, names BoundNames, arg ast.TypeID, param ast.TypeID, lacking LackInfo, capName String, extended String, inFn ast.FuncID, mutates errs diag.ErrorList)
-	let why = lackWhyText(p, ms: ms, info: lacking, capName: capName)
+function failLackedCapability(c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, names BoundNames, arg ast.TypeID, param ast.TypeID, lacking ast.LackInfo, capName String, extended String, inFn ast.FuncID, mutates errs diag.ErrorList)
+	let why = ast.lackWhyText(p, ms: ms, info: lacking, capName: capName)
 	let keptOut = borrowKeepsOut(c, p: p, ms: ms, arg: arg, param: param, lacking: lacking, inFn: inFn)
 	if keptOut.isSome() 'borrow'
 		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "{names.subject} must be {capName}{extended}, but {why}, and {keptOut.unwrap()}", errs: errs)
