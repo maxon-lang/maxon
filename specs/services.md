@@ -1043,7 +1043,7 @@ error E2015: <fragment>:15:10: Unsupported: `spawn Box.create(…)` fixes nothin
 ```
 
 <!-- test: error.a-spawn-inside-a-generic-body-is-refused -->
-The same rule one level out: a `spawn` inside another generic's body fixes the service's type arguments to
+The same rule one level out: a `spawn` inside a generic type's method fixes the service's type arguments to
 the ENCLOSING declaration's type parameters, which name no layout. `Box.__behave` is synthesized per
 instantiation and has no dictionary to read one from.
 ```maxon
@@ -16518,9 +16518,67 @@ end 'main'
 error E3005: specs/services/error.a-message-argument-that-does-not-implement-the-interface.maxon:22:8: argument type mismatch for 's': type 'Tally' does not implement interface 'Shape'
 ```
 
-<!-- test: error.a-generic-service-spawned-over-an-interface-type-is-refused -->
-A `spawn` reads a generic service's type arguments off its factory's arguments, and a value held at an interface
-type cannot be one: the instance would stand a two-word fat pointer in a slot a type parameter gives one word.
+<!-- test: services.an-interface-argument-to-a-generic-service-keeps-its-witness -->
+Both a direct spawn and one in a generic function infer `Shape`. Each reply owns a copy of the sign and
+dispatches through the interface after the service has shut down.
+```maxon
+interface Shape extends Copyable requires service
+	function label() returns String
+end 'Shape'
+
+type Sign implements Shape
+	let text as String
+
+	static function create(consumes text String) returns Self
+		return Self{text: text}
+	end 'create'
+
+	function label() returns String
+		return self.text.clone()
+	end 'label'
+end 'Sign'
+
+function sign(consumes text String) returns Shape
+	return Sign.create(text)
+end 'sign'
+
+service Shelf uses T
+	var item as T
+
+	static function create(consumes item T) returns Self
+		return Self{item: item}
+	end 'create'
+
+	export function peek() returns T where T implements Copyable
+		return self.item.clone()
+	end 'peek'
+end 'Shelf'
+
+function through(consumes initial T) uses T returns T where T implements Copyable
+	let h = spawn Shelf.create(initial)
+	let old = try await h.peek() otherwise panic("the shelf is running")
+	h.shutdown()
+	return old
+end 'through'
+
+function main() returns ExitCode
+	let old = through(sign("generic service with interface"))
+	print("{old.label()}\n")
+	let h = spawn Shelf.create(sign("direct service with interface"))
+	let direct = try await h.peek() otherwise panic("the shelf is running")
+	h.shutdown()
+	print("{direct.label()}\n")
+	return 0
+end 'main'
+```
+```stdout
+generic service with interface
+direct service with interface
+```
+
+<!-- test: error.a-generic-service-factory-requires-a-copyable-interface-to-clone -->
+The factory clones its argument. The inferred type `Shape` must itself extend `Copyable` even when the
+particular square it holds can be copied.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -16565,7 +16623,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:37:10: Unsupported: a type argument inferred from a factory argument declared at the interface type 'Shape' — a value held at an interface type is a two-word fat pointer `(value, witness)`, and a slot standing at a type parameter is one machine word. Declare it at a concrete type, or take the interface as a PARAMETER of a plain function, which carries its witness as an adjacent argument
+error E3017: specs/services/error.a-generic-service-factory-requires-a-copyable-interface-to-clone.maxon:37:20: the type argument 'Shape' for 'T' must be Copyable, but a 'Shape' value holds a value of any type that implements 'Shape', which need not be Copyable: declare 'interface Shape extends Copyable', so that only a Copyable type implements it
 ```
 
 <!-- test: services.an-interface-argument-sent-to-a-stopped-service-is-dropped -->

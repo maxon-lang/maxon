@@ -3337,9 +3337,10 @@ maxon's surface, on the records of the service table, behaviours and green threa
   send error with `otherwise (e)` and ends it with `match consumes e`. The declaration is checked once with `T` opaque; what its state holds and what a message takes or replies
   at a type `T` builds is judged at each spawn, at the instance it starts, and told there (`requireInstanceCrossing`,
   `requireInstanceState`: `E3217`, `E3140`, `E3216`, `E3956`); a message parameter that is `T` itself is refused at the
-  spawn, as maxon's is. As maxon does, the spawn reads the type arguments off the factory's arguments, and `E2015` refuses a
-  factory that names one of the type's parameters in none of its parameters, a spawn whose arguments are the enclosing
-  generic code's own parameters, one whose argument is an interface, and a service whose type bounds its parameters with a
+  spawn, as maxon's is. The spawn infers the service's type arguments from the factory's arguments. A value held at
+  an interface type supplies that interface as the type argument, both directly and through a generic function.
+  `E2015` refuses a factory that names one of the type's parameters in none of its parameters, a spawn whose arguments
+  are the enclosing generic type's own parameters, and a service whose type bounds its parameters with a
   `where`. `service` is a reserved word (see "Where it differs from Maxon" in DIFFERENCES.md). A `type` has no messages: `self.handle`, `self.stop()`,
   `reply.later()` and `@policy` are valid in a service alone (`E3222`, `E3946`).
 - `spawn T.f(args)` starts the `service` `T`, whose static factory

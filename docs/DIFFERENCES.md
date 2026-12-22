@@ -87,6 +87,9 @@
 - **A name is bound once in a scope.** A second `let` or `var` of a name in the scope that already binds it is `E3006`; a
   new value takes a new name, or an assignment to a `var`, as Go's `:=` refuses a name its scope declares. maxon allows the
   second `let`, which shadows the first, and refuses it only while the first holds a linear value (`E3223`).
+- **A generic service can be spawned with an interface as its type argument.** A value held at an interface type
+  occupies one word pointing to a box that holds the value and its witness table (see "Services" in SUBSET.md).
+  The original maxon compiler reserves two words for the pair and refuses the inferred argument with `E2015`.
 - **A message's reply may be a float.** A service's reply cell holds a value of any type the message returns, a float
   among them (see "Services" in SUBSET.md), where maxon's reply cell carries one integer word and refuses a float reply (`E3140`), at
   the message or at the instantiation of a generic service that would reply with one.
