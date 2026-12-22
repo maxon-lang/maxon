@@ -9,10 +9,15 @@ let twinForm = "one-module twin"
 
 // modulesGenerated is what the modules generator writes for a seed.
 function modulesGenerated(seed Count) returns SeedPrograms
-	var written = fuzz.generateModules(seed)
+	return modulesPrograms(fuzz.generateModules(seed))
+end 'modulesGenerated'
+
+// modulesPrograms are the two forms of a program of the modules generator as a run judges them.
+function modulesPrograms(consumes programs fuzz.ModulePrograms) returns SeedPrograms
+	var written = programs
 	let split = fuzz.GeneratedProgram.make(exchange(written.split, value: fuzz.GeneratedFileList.create(0)))
 	return SeedPrograms.twinned(split, twin: fuzz.GeneratedProgram.oneFile(exchange(written.joined, value: "")))
-end 'modulesGenerated'
+end 'modulesPrograms'
 
 // modulesSummary is what a run of the modules lane came to, after the line every lane prints.
 function modulesSummary(tally FuzzTally, options FuzzOptions) returns String
@@ -70,29 +75,45 @@ function pushExecutableFault(options FuzzOptions, judged JudgedProgram, form Str
 	return check.ran
 end 'pushExecutableFault'
 
+// JudgedForms are both forms of a program of the modules generator, checked and run.
+type JudgedForms
+	var split as JudgedProgram
+	var twin as JudgedProgram
+
+	static function of(options FuzzOptions, programs SeedPrograms, libraries FixLibraries) returns JudgedForms
+		let split = judgedProgram(options, program: programs.program.clone(), libraries: libraries, runs: true)
+		let twin = judgedProgram(options, program: programs.twin.clone().unwrap(), libraries: libraries, runs: true)
+		return JudgedForms{split: split, twin: twin}
+	end 'of'
+
+	// fault is formsFault of the two runs.
+	function fault(options FuzzOptions) returns Option with String
+		return formsFault(split.outcome, twin: twin.outcome, options: options)
+	end 'fault'
+end 'JudgedForms'
+
 // judgeModules judges the program of a seed of the modules generator and its twin and adds what they came to to the tally.
 function judgeModules(options FuzzOptions, seed Count, library String, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
 	let programs = seedPrograms(options, seed: seed, library: library)
-	let split = judgedProgram(options, program: programs.program.clone(), libraries: libraries, runs: true)
-	let twin = judgedProgram(options, program: programs.twin.clone().unwrap(), libraries: libraries, runs: true)
-	let fault = formsFault(split.outcome, twin: twin.outcome, options: options)
+	let forms = JudgedForms.of(options, programs: programs, libraries: libraries)
+	let fault = forms.fault(options)
 	if fault.isSome() 'failed'
 		fail(tally, options: options, seed: seed, programs: programs, message: fault.unwrap())
 		return
 	end 'failed'
-	if split.outcome.timedOut 'timedOut'
+	if forms.split.outcome.timedOut 'timedOut'
 		ranOutOfSteps(tally, options: options, seed: seed, programs: programs)
 		return
 	end 'timedOut'
-	tally.countClean(split.outcome)
+	tally.countClean(forms.split.outcome)
 	if not options.native then return
 	var faults = ast.StringList.create(0)
-	let splitRan = try pushExecutableFault(options, judged: split, form: splitForm, shared: shared, faults: faults)
-	let twinRan = try pushExecutableFault(options, judged: twin, form: twinForm, shared: shared, faults: faults)
+	let splitRan = try pushExecutableFault(options, judged: forms.split, form: splitForm, shared: shared, faults: faults)
+	let twinRan = try pushExecutableFault(options, judged: forms.twin, form: twinForm, shared: shared, faults: faults)
 	let differ = joinedFaults(faults)
 	if differ.isSome() 'differ'
 		fail(tally, options: options, seed: seed, programs: programs, message: differ.unwrap())
 	end 'differ' else if splitRan and twinRan 'ran'
-		tally.countCompared(split.outcome)
+		tally.countCompared(forms.split.outcome)
 	end 'ran'
 end 'judgeModules'

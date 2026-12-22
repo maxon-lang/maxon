@@ -21,7 +21,7 @@ enum Owner
 end 'Owner'
 
 // ModuleShape is what a program's modules share: each is one thing that two modules may get wrong between them.
-enum ModuleShape
+export enum ModuleShape
 	boxed
 	extended
 	castInterface
@@ -35,13 +35,15 @@ enum ModuleShape
 	widened
 	ownConformance
 	coroutine
+	defaults
+	constants
+	closures
+	judged
+	lentParts
+	lentChain
 end 'ModuleShape'
 
-typealias ModuleShapeList = Array with ModuleShape
-
-function allModuleShapes() returns ModuleShapeList
-	return [ModuleShape.boxed, ModuleShape.extended, ModuleShape.castInterface, ModuleShape.castInstance, ModuleShape.castFunction, ModuleShape.castCapture, ModuleShape.castFloat, ModuleShape.castInteger, ModuleShape.primitive, ModuleShape.lends, ModuleShape.widened, ModuleShape.ownConformance, ModuleShape.coroutine] as ModuleShapeList
-end 'allModuleShapes'
+export typealias ModuleShapeList = Array with ModuleShape
 
 // CastSort is what left and right each name by one name and a box of which a cast is asked about.
 enum CastSort
@@ -253,9 +255,14 @@ type ModuleWriter
 	var holder as String
 	var holderBox as String
 	var casts as CastSiteList
+	// upper is the side that may name the other, one for the whole program, so that left and right make no cycle.
+	var upper as Owner
 
 	static function new(seed Count, form Form) returns ModuleWriter
-		return ModuleWriter{rng: Rand.new(seed), form: form, lines: OwnedLineList.create(0), body: StringList.create(0), taken: StringList.create(0), indent: 0, locals: 0, holder: "", holderBox: "", casts: CastSiteList.create(0)}
+		var rng = Rand.new(seed)
+		var upper = Owner.left
+		if rng.chance(50) then upper = Owner.right
+		return ModuleWriter{rng: rng, form: form, lines: OwnedLineList.create(0), body: StringList.create(0), taken: StringList.create(0), indent: 0, locals: 0, holder: "", holderBox: "", casts: CastSiteList.create(0), upper: upper}
 	end 'new'
 
 	// ---- names ----
@@ -1294,23 +1301,20 @@ type ModuleWriter
 		let store = self.functionName()
 		let later = self.functionName()
 		let moved = self.functionName()
-		let generic = rng.chance(50)
 		let at = Owner.shared
 		self.alias(at, name: small, of: "int(0 {kwTo} 200)", exported: true)
 		self.alias(at, name: smalls, of: "Array {kwWith} {small}", exported: true)
 		self.oneMethodType(at, name: shelf, header: shelf, field: "{kwExport} {kwVar} cells {kwAs} {smalls}", maker: "make", params: "a {small}, b {small}", inits: "cells: [a, b]", method: "second", gives: "{kwBorrowed} {small}", statement: "{kwReturn} {kwTry} {kwSelf}.cells.get(1) {kwOtherwise} panic(\"no cell\")")
 		self.changer(slow, small: small)
-		if generic 'generic'
-			let bound = "{kwWhere} T {kwImplements} Droppable"
-			self.oneMethodType(at, name: stack, header: "{stack} {kwUses} T {bound}", field: "{kwExport} {kwVar} items {kwAs} Array {kwWith} T", maker: "of", params: "{kwConsumes} items Array {kwWith} T", inits: "items: items", method: "top", gives: "{kwBorrowed} T", statement: "{kwReturn} {kwTry} {kwSelf}.items.last() {kwOtherwise} panic(\"none\")")
-			let stored = "{kwReturn} {rng.pick(200)}"
-			self.block(at, header: "{kwExport} {kwFunction} {store}({kwMutates} x T, {kwConsumes} v T) {kwUses} T {kwReturns} {small} {bound}", name: store, statements: ["sleep(1)", "x = v", stored] as StringList)
-			self.block(at, header: "{kwExport} {kwFunction} {later}({kwMutates} b {stack} {kwWith} T, {kwConsumes} v T) {kwUses} T {kwReturns} {small} {bound}", name: later, statements: ["{kwLet} q = {kwAsync} {store}(b.top(), v: v)", "{kwReturn} {kwAwait} q"] as StringList)
-		end 'generic'
+		let bound = "{kwWhere} T {kwImplements} Droppable"
+		self.oneMethodType(at, name: stack, header: "{stack} {kwUses} T {bound}", field: "{kwExport} {kwVar} items {kwAs} Array {kwWith} T", maker: "of", params: "{kwConsumes} items Array {kwWith} T", inits: "items: items", method: "top", gives: "{kwBorrowed} T", statement: "{kwReturn} {kwTry} {kwSelf}.items.last() {kwOtherwise} panic(\"none\")")
+		let stored = "{kwReturn} {rng.pick(200)}"
+		self.block(at, header: "{kwExport} {kwFunction} {store}({kwMutates} x T, {kwConsumes} v T) {kwUses} T {kwReturns} {small} {bound}", name: store, statements: ["sleep(1)", "x = v", stored] as StringList)
+		self.block(at, header: "{kwExport} {kwFunction} {later}({kwMutates} b {stack} {kwWith} T, {kwConsumes} v T) {kwUses} T {kwReturns} {small} {bound}", name: later, statements: ["{kwLet} q = {kwAsync} {store}(b.top(), v: v)", "{kwReturn} {kwAwait} q"] as StringList)
 		for side in self.sides() 'each'
 			let sharedSmall = self.named(small, owner: at, at: side)
 			let held = self.own(stacks, side: side)
-			if generic then self.alias(side, name: held, of: "{self.named(stack, owner: at, at: side)} {kwWith} {sharedSmall}", exported: false)
+			self.alias(side, name: held, of: "{self.named(stack, owner: at, at: side)} {kwWith} {sharedSmall}", exported: false)
 			let name = self.openReport(side, base: moved)
 			var parts = ""
 			let shelved = self.local()
@@ -1320,22 +1324,19 @@ type ModuleWriter
 			self.put(side, text: "{kwLet} {promise} = {kwAsync} {self.named(slow, owner: at, at: side)}({shelved}.second())")
 			self.put(side, text: "{kwLet} {result} = {kwAwait} {promise}")
 			parts = "{parts} {slot(result)} {slot("{shelved}.second()")}"
-			if generic and rng.chance(75) 'lent'
-				let items = self.local()
-				self.put(side, text: "{kwVar} {items} = {held}.of([{rng.pick(200)}, {rng.pick(200)}])")
-				if rng.chance(60) 'later'
-					let given = self.bind(side, expression: "{self.named(later, owner: at, at: side)}({items}, v: {rng.pick(200)})")
-					parts = "{parts} {slot(given)}"
-				end 'later'
-				if rng.chance(60) 'stored'
-					let again = self.local()
-					let waited = self.local()
-					self.put(side, text: "{kwLet} {again} = {kwAsync} {self.named(store, owner: at, at: side)}({items}.top(), v: {rng.pick(200)})")
-					self.put(side, text: "{kwLet} {waited} = {kwAwait} {again}")
-					parts = "{parts} {slot(waited)}"
-				end 'stored'
-				parts = "{parts} {slot("{items}.top()")}"
-			end 'lent'
+			// Both sides call later, so that both build one body of it, which asks for store's stub.
+			let items = self.local()
+			self.put(side, text: "{kwVar} {items} = {held}.of([{rng.pick(200)}, {rng.pick(200)}])")
+			let given = self.bind(side, expression: "{self.named(later, owner: at, at: side)}({items}, v: {rng.pick(200)})")
+			parts = "{parts} {slot(given)}"
+			if rng.chance(60) 'stored'
+				let again = self.local()
+				let waited = self.local()
+				self.put(side, text: "{kwLet} {again} = {kwAsync} {self.named(store, owner: at, at: side)}({items}.top(), v: {rng.pick(200)})")
+				self.put(side, text: "{kwLet} {waited} = {kwAwait} {again}")
+				parts = "{parts} {slot(waited)}"
+			end 'stored'
+			parts = "{parts} {slot("{items}.top()")}"
 			self.report(side, name: name, parts: parts)
 		end 'each'
 		self.showBoth(moved)
@@ -1358,6 +1359,12 @@ type ModuleWriter
 			widened then self.widenedShape()
 			ownConformance then self.ownConformanceShape()
 			coroutine then self.coroutineShape()
+			defaults then self.defaultsShape()
+			constants then self.constantsShape()
+			closures then self.closuresShape()
+			judged then self.judgedShape()
+			lentParts then self.lentPartsShape()
+			lentChain then self.lentChainShape()
 		end 'which'
 	end 'shape'
 
@@ -1404,7 +1411,7 @@ let receiverCount = 5 as Count
 // moduleShapesOf are the shapes of the seed's program, in the order it writes them.
 function moduleShapesOf(seed Count) returns ModuleShapeList
 	var rng = Rand.new(seed)
-	let all = allModuleShapes()
+	let all = ModuleShape.allCases
 	let order = rng.shuffled(all.count())
 	let count = rng.atLeast(moduleMinShapes, extra: moduleExtraShapes)
 	var shapes = ModuleShapeList.create(0)
@@ -1426,7 +1433,7 @@ export type ModulePrograms
 end 'ModulePrograms'
 
 // programsOf writes the program of the shapes in both forms.
-function programsOf(seed Count, shapes ModuleShapeList) returns ModulePrograms
+export function programsOf(seed Count, shapes ModuleShapeList) returns ModulePrograms
 	// The draws of the shapes are apart from the draw of which there are.
 	let drawing = wrapAdd(seed, b: seedMultiplier)
 	var apart = ModuleWriter.new(drawing, form: Form.split)

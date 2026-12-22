@@ -5863,7 +5863,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 - **`fuzz --modules`** writes programs of several modules (`maxon-bin/fuzz/modules.maxon`, judged by
   `maxon-bin/driver/fuzzmodules.maxon`): `main`, `left` and `right`, and `shared` where a shape needs a module that both build from, with the
   program's one-module twin, the same program whose clashing names carry their side. Both are compiled as a user's project is, not staged in
-  the library tier. The generator aims at no refusal, so any compile error of either form fails the run, naming a form that is accepted where
+  the library tier. A program draws a few shapes, each one thing that two modules may get wrong between them: declarations of one name,
+  generic code that both build, the storage and the coroutines that generic code makes, and what one module declares and another uses (its
+  defaults, constants, closures and named functions, a function it keeps and never calls, and the places it lends), for which one of `left`
+  and `right` is drawn as the side that names the other. The generator aims at no refusal, so any compile error of either form fails the run, naming a form that is accepted where
   the other is refused; no code is excused and nothing is fixed. Each form runs under the interpreter, which must report nothing, and the two
   must give one output and exit code; with `--native` (and `--sanitize`) each form's executable must run as the interpreter ran that form. A
   seed whose forms both run out of steps is kept as `timeout<N>`, and one where only one does fails. Under `--keep=DIR` a failed seed is kept

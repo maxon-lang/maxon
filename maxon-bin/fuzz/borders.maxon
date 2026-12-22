@@ -1,0 +1,789 @@
+// The border shapes of the modules generator: what one module declares and another uses, its defaults, constants, closures and
+// the places it lends. The side drawn as upper names the lower one, never the reverse, so that the modules make no cycle.
+
+// apartSpan is the range a side's number is drawn from, left's below it and right's above, so that what one side gives is told
+// from what the other gives.
+let apartSpan = 100 as Count
+
+// The upper bounds of the ranges the sides declare: of the parameters that defaults give, drawn above amountFloor, and
+// of the narrow and wide depths, whose difference decides whether a method lends the depth or gives a value of it.
+let amountFloor = 1000 as Count
+
+let narrowDepthBound = 1000 as Count
+
+let wideDepthBound = 100000 as Count
+
+extension ModuleWriter
+	// ---- what every border shape writes ----
+	function lowerSide() returns Owner
+		if upper == Owner.left then return Owner.right
+		return Owner.left
+	end 'lowerSide'
+
+	// readers are the modules that use what a side declares: main, and the side that may name the other.
+	function readers() returns OwnerList
+		return [Owner.main, upper] as OwnerList
+	end 'readers'
+
+	function apart(mutates self, side Owner) returns Count
+		if side == Owner.right then return rng.atLeast(apartSpan + 1, extra: apartSpan)
+		return rng.atLeast(1, extra: apartSpan)
+	end 'apart'
+
+	// line writes a statement of the module at, which is main's or one of the report that at has open.
+	function line(mutates self, at Owner, text String)
+		if at == Owner.main 'main'
+			self.statement(text)
+		end 'main' else 'side'
+			self.put(at, text: text)
+		end 'side'
+	end 'line'
+
+	function declared(mutates self, at Owner, introducer String, expression String) returns String
+		let name = self.local()
+		self.line(at, text: "{introducer} {name} = {expression}")
+		return name
+	end 'declared'
+
+	// say holds what the expression gives, which main prints and a side's report returns among its parts.
+	function say(mutates self, at Owner, expression String, mutates parts String)
+		let value = self.declared(at, introducer: kwLet, expression: inQuotes(slot(expression)))
+		if at == Owner.main 'main'
+			self.shows(value)
+		end 'main' else 'side'
+			parts = "{parts} {slot(value)}"
+		end 'side'
+	end 'say'
+
+	// openReading opens the report of a reader that is a side, and gives its name; main's statements need none.
+	function openReading(mutates self, at Owner, base String)
+		if at != Owner.main then _ = self.openReport(at, base: base)
+	end 'openReading'
+
+	// closeReading ends the report of a reader that is a side, which main then prints.
+	function closeReading(mutates self, at Owner, base String, parts String)
+		if at == Owner.main then return
+		self.report(at, name: self.own(base, side: at), parts: parts)
+		self.shows("{self.named(base, owner: at, at: Owner.main)}()")
+	end 'closeReading'
+
+	function exportedType(mutates self, owner Owner, header String)
+		self.open(owner, header: "{kwExport} {kwType} {header}")
+	end 'exportedType'
+
+	function field(mutates self, owner Owner, name String, of String)
+		self.put(owner, text: "{kwExport} {kwVar} {name} {kwAs} {of}")
+	end 'field'
+
+	function exportedFunction(mutates self, owner Owner, signature String, name String, statement String)
+		self.oneLiner(owner, header: "{kwExport} {kwFunction} {signature}", name: name, statement: statement)
+	end 'exportedFunction'
+
+	// sidedFunction writes the side's exported function of the name base, of one statement, whose signature follows its name.
+	function sidedFunction(mutates self, side Owner, base String, signature String, statement String)
+		let name = self.own(base, side: side)
+		self.exportedFunction(side, signature: "{name}{signature}", name: name, statement: statement)
+	end 'sidedFunction'
+
+	// sidedBlock is sidedFunction for a function of several statements, declared by keywords.
+	function sidedBlock(mutates self, side Owner, keywords String, base String, signature String, statements StringList)
+		let name = self.own(base, side: side)
+		self.block(side, header: "{keywords} {name}{signature}", name: name, statements: statements)
+	end 'sidedBlock'
+
+	function exportedMethod(mutates self, owner Owner, signature String, name String, statement String)
+		self.method(owner, header: "{kwExport} {kwFunction} {signature}", name: name, statement: statement)
+	end 'exportedMethod'
+
+	// ---- defaults of one name ----
+
+	// Each side's function takes a literal, a call of a function of its own, a constant of its own and a lazy call, none
+	// exported, and both sides name all of them alike.
+	function defaultsShape(mutates self)
+		let amount = self.typeName()
+		let said = self.functionName()
+		let own = self.functionName()
+		let noted = self.functionName()
+		let hidden = self.functionName()
+		let asked = self.functionName()
+		for side in self.sides() 'each'
+			let typed = self.own(amount, side: side)
+			self.alias(side, name: typed, of: "int(0 {kwTo} {rng.atLeast(amountFloor, extra: amountFloor)})", exported: true)
+			let held = self.own(hidden, side: side)
+			self.put(side, text: "{kwLet} {held} = {self.apart(side)} {kwAs} {typed}")
+			self.blank(side)
+			let called = self.own(own, side: side)
+			self.oneLiner(side, header: "{kwFunction} {called}() {kwReturns} {typed}", name: called, statement: "{kwReturn} {self.apart(side)}")
+			let note = self.own(noted, side: side)
+			self.oneLiner(side, header: "{kwFunction} {note}() {kwReturns} String", name: note, statement: "{kwReturn} {inQuotes("{side.name} noted {heapWords}")}")
+			let name = self.own(said, side: side)
+			let params = "n {typed} = {self.apart(side)}, m {typed} = {called}(), k {typed} = {held}, {kwLazy} t String = {note}()"
+			self.exportedFunction(side, signature: "{name}({params}) {kwReturns} String", name: name, statement: "{kwReturn} {inQuotes("{side.name} {slot("n")} {slot("m")} {slot("k")} {slot("t")}")}")
+		end 'each'
+		for at in self.readers() 'readers'
+			self.openReading(at, base: asked)
+			var parts = ""
+			for side in self.drawnSides() 'sides'
+				let calls = rng.atLeast(1, extra: 2)
+				for _ in 0 upto calls 'calls'
+					self.say(at, expression: self.defaultCall(self.named(said, owner: side, at: at)), parts: parts)
+				end 'calls'
+			end 'sides'
+			self.closeReading(at, base: asked, parts: parts)
+		end 'readers'
+	end 'defaultsShape'
+
+	// defaultCall is a call of called that leaves a drawn set of its four parameters to their defaults.
+	function defaultCall(mutates self, called String) returns String
+		var args = StringList.create(0)
+		if rng.chance(40) then args.push("{rng.pick(apartSpan)}")
+		if rng.chance(30) then args.push("m: {rng.pick(apartSpan)}")
+		if rng.chance(30) then args.push("k: {rng.pick(apartSpan)}")
+		if rng.chance(30) then args.push("t: {inQuotes("given {heapWords}")}")
+		return "{called}({args.joined(separator: ", ")})"
+	end 'defaultCall'
+
+	// ---- constants of one name ----
+
+	function constantsShape(mutates self)
+		let names = self.constantNames()
+		let at = Owner.shared
+		self.alias(at, name: names.counts, of: "Array {kwWith} Count", exported: true)
+		self.exportedFunction(at, signature: "{names.told}(t String, n Count) {kwReturns} String", name: names.told, statement: "{kwReturn} {inQuotes("{slot("t")} {slot("n")}")}")
+		self.exportedFunction(at, signature: "{names.total}(values {names.counts}) {kwReturns} Count", name: names.total, statement: "{kwReturn} values.count()")
+		for side in self.sides() 'each'
+			self.constantsOf(side, names: names)
+		end 'each'
+		let asked = self.functionName()
+		for reader in self.readers() 'readers'
+			var declaredDefaults = StringList.create(0)
+			for side in self.sides() 'defaults'
+				declaredDefaults.push(self.defaultingOn(reader, side: side, names: names))
+			end 'defaults'
+			self.openReading(reader, base: asked)
+			var parts = ""
+			var turn = 0 as Count
+			for side in self.sides() 'sides'
+				let reads = rng.atLeast(2, extra: 4)
+				for _ in 0 upto reads 'reads'
+					let call = try declaredDefaults.get(turn) otherwise panic("fuzz: a side without a default")
+					self.readConstant(reader, side: side, names: names, call: call, parts: parts)
+				end 'reads'
+				turn = table.successor(turn)
+			end 'sides'
+			self.closeReading(reader, base: asked, parts: parts)
+		end 'readers'
+	end 'constantsShape'
+
+	function constantNames(mutates self) returns ConstantNames
+		let counts = self.typeName()
+		let told = self.functionName()
+		let total = self.functionName()
+		let record = self.typeName()
+		let width = self.functionName()
+		let title = self.functionName()
+		let spot = self.functionName()
+		let sizes = self.functionName()
+		let limit = self.memberName()
+		let origin = self.memberName()
+		return ConstantNames.make(counts, told: told, total: total, record: record, width: width, title: title, spot: spot, sizes: sizes, limit: limit, origin: origin)
+	end 'constantNames'
+
+	// constantsOf writes a side's record type with its static lets, and its top-level constants of each kind.
+	function constantsOf(mutates self, side Owner, names ConstantNames)
+		let record = self.own(names.record, side: side)
+		self.openType(side, header: record, fields: ["{kwExport} {kwVar} n {kwAs} Count", "{kwExport} {kwVar} label {kwAs} String"] as StringList, maker: "make", params: "n Count, {kwConsumes} label String", inits: "n: n, label: label")
+		self.blank(side)
+		self.put(side, text: "{kwExport} {kwStatic} {kwLet} {names.limit} = {self.apart(side)} {kwAs} Count")
+		self.put(side, text: "{kwExport} {kwStatic} {kwLet} {names.origin} = Self{openBrace}n: {self.apart(side)}, label: {inQuotes("{side.name} origin {heapWords}")}{closeBrace}")
+		self.close(side, name: record)
+		self.put(side, text: "{kwExport} {kwLet} {self.own(names.width, side: side)} = {self.apart(side)} {kwAs} Count")
+		self.put(side, text: "{kwExport} {kwLet} {self.own(names.title, side: side)} = {inQuotes("{side.name} title {heapWords}")}")
+		self.put(side, text: "{kwExport} {kwLet} {self.own(names.spot, side: side)} = {record}.make({self.apart(side)}, label: {inQuotes("{side.name} spot {heapWords}")})")
+		self.put(side, text: "{kwExport} {kwLet} {self.own(names.sizes, side: side)} = [{self.apart(side)}, {self.apart(side)}] {kwAs} {self.named(names.counts, owner: Owner.shared, at: side)}")
+		self.blank(side)
+	end 'constantsOf'
+
+	// defaultingOn writes, in the reader, a function whose default is a constant of the side, and gives the call that leaves
+	// it out.
+	function defaultingOn(mutates self, reader Owner, side Owner, names ConstantNames) returns String
+		let name = self.functionName()
+		let called = self.named(name, owner: reader, at: reader)
+		var head = "{kwFunction} {called}"
+		if reader != Owner.main then head = "{kwExport} {head}"
+		if rng.chance(50) 'number'
+			self.oneLiner(reader, header: "{head}(n Count = {self.named(names.width, owner: side, at: reader)}) {kwReturns} Count", name: called, statement: "{kwReturn} n")
+		end 'number' else 'text'
+			self.oneLiner(reader, header: "{head}(t String = {self.named(names.title, owner: side, at: reader)}) {kwReturns} String", name: called, statement: "{kwReturn} t.clone()")
+		end 'text'
+		return "{called}()"
+	end 'defaultingOn'
+
+	function readConstant(mutates self, reader Owner, side Owner, names ConstantNames, call String, mutates parts String)
+		let record = self.named(names.record, owner: side, at: reader)
+		let width = self.named(names.width, owner: side, at: reader)
+		let title = self.named(names.title, owner: side, at: reader)
+		let spot = self.named(names.spot, owner: side, at: reader)
+		let sizes = self.named(names.sizes, owner: side, at: reader)
+		let told = self.named(names.told, owner: Owner.shared, at: reader)
+		let total = self.named(names.total, owner: Owner.shared, at: reader)
+		let reads = ConstantRead.allCases
+		let expression = match try reads.get(rng.pick(reads.count())) otherwise panic("fuzz: past the reads of a constant") 'read'
+			widthPlusLimit gives "{width} + {record}.{names.limit}"
+			originLabel gives "{record}.{names.origin}.label"
+			originCount gives "{record}.{names.origin}.n"
+			wholeTitle gives title
+			spotCount gives "{spot}.n"
+			spotLabel gives "{spot}.label"
+			sizeCount gives "{total}({sizes})"
+			sizeAt gives "{kwTry} {sizes}.get(1) {kwOtherwise} 0"
+			titleTold gives "{told}({title}, n: {width})"
+			spotTold gives "{told}({spot}.label, n: {record}.{names.limit})"
+			defaulted gives call.clone()
+		end 'read'
+		self.say(reader, expression: expression, parts: parts)
+	end 'readConstant'
+
+	// ---- closures of one module, used by another ----
+
+	// sharedStep writes the alias of the functions that the shared functions take and the one that calls its parameter twice,
+	// and gives their names.
+	function sharedStep(mutates self) returns StringList
+		let at = Owner.shared
+		let step = self.typeName()
+		let twice = self.functionName()
+		self.alias(at, name: step, of: "{kwFunction}(Count) {kwReturns} Count", exported: true)
+		self.exportedFunction(at, signature: "{twice}(step {step}, n Count) {kwReturns} Count", name: twice, statement: "{kwReturn} step(step(n))")
+		return [step, twice] as StringList
+	end 'sharedStep'
+
+	// makerOfSteps writes a side's function that gives a closure which captures nothing.
+	function makerOfSteps(mutates self, side Owner, name String, step String)
+		self.exportedFunction(side, signature: "{name}() {kwReturns} {step}", name: name, statement: "{kwReturn} {kwFunction}(n Count) {kwGives} {kwTry} n + {self.apart(side)} {kwOtherwise} 0")
+	end 'makerOfSteps'
+
+	// namedStep writes a side's function that another module names as a value.
+	function namedStep(mutates self, side Owner, name String)
+		self.exportedFunction(side, signature: "{name}(n Count) {kwReturns} Count", name: name, statement: "{kwReturn} {kwTry} n + {self.apart(side)} {kwOtherwise} 0")
+	end 'namedStep'
+
+	function closuresShape(mutates self)
+		let shared = self.sharedStep()
+		let step = try shared.get(0) otherwise panic("fuzz: no alias of the shared step")
+		let twice = try shared.get(1) otherwise panic("fuzz: no shared twice")
+		let names = self.closureNames(step, twice: twice)
+		let at = Owner.shared
+		self.alias(at, name: names.ticker, of: "{kwFunction}() {kwReturns} Count {kwMutates} {kwCaptures}", exported: true)
+		self.block(at, header: "{kwExport} {kwFunction} {names.drain}({kwMutates} tick {names.ticker}) {kwReturns} String", name: names.drain, statements: ["{kwLet} a = tick()", "{kwLet} b = tick()", "{kwReturn} {inQuotes("{slot("a")} {slot("b")}")}"] as StringList)
+		self.openType(at, header: names.keeper, fields: ["{kwVar} step {kwAs} {names.step}"] as StringList, maker: "make", params: "{kwConsumes} step {names.step}", inits: "step: step")
+		self.exportedMethod(at, signature: "run(n Count) {kwReturns} Count", name: "run", statement: "{kwReturn} {kwSelf}.step(n)")
+		self.close(at, name: names.keeper)
+		for side in self.sides() 'each'
+			self.closuresOf(side, names: names)
+		end 'each'
+		let asked = self.functionName()
+		for reader in self.readers() 'readers'
+			self.openReading(reader, base: asked)
+			var parts = ""
+			for side in self.drawnSides() 'sides'
+				let times = rng.atLeast(2, extra: 3)
+				for _ in 0 upto times 'uses'
+					self.useClosure(reader, side: side, names: names, parts: parts)
+				end 'uses'
+			end 'sides'
+			self.closeReading(reader, base: asked, parts: parts)
+		end 'readers'
+	end 'closuresShape'
+
+	function closureNames(mutates self, step String, twice String) returns ClosureNames
+		let ticker = self.typeName()
+		let drain = self.functionName()
+		let keeper = self.typeName()
+		let sided = self.typeName()
+		let told = self.typeName()
+		let sidedTicker = self.typeName()
+		let plain = self.functionName()
+		let adding = self.functionName()
+		let telling = self.functionName()
+		let advancing = self.functionName()
+		let ticking = self.functionName()
+		let bumped = self.functionName()
+		return ClosureNames.make(step.clone(), twice: twice.clone(), ticker: ticker, drain: drain, keeper: keeper, sided: sided, told: told, sidedTicker: sidedTicker, plain: plain, adding: adding, telling: telling, advancing: advancing, ticking: ticking, bumped: bumped)
+	end 'closureNames'
+
+	// closuresOf writes a side's makers of closures that capture nothing, a value, a String and a count that they advance, and
+	// the function that others name.
+	function closuresOf(mutates self, side Owner, names ClosureNames)
+		let sided = self.own(names.sided, side: side)
+		let told = self.own(names.told, side: side)
+		let ticker = self.own(names.sidedTicker, side: side)
+		self.alias(side, name: sided, of: "{kwFunction}(Count) {kwReturns} Count", exported: true)
+		self.alias(side, name: told, of: "{kwFunction}() {kwReturns} String", exported: true)
+		self.alias(side, name: ticker, of: "{kwFunction}() {kwReturns} Count {kwMutates} {kwCaptures}", exported: true)
+		self.makerOfSteps(side, name: self.own(names.plain, side: side), step: sided)
+		self.sidedFunction(side, base: names.adding, signature: "(k Count) {kwReturns} {sided}", statement: "{kwReturn} {kwFunction}(n Count) {kwGives} {kwTry} n + k + {self.apart(side)} {kwOtherwise} 0")
+		self.sidedFunction(side, base: names.telling, signature: "({kwConsumes} t String) {kwReturns} {told}", statement: "{kwReturn} {kwFunction}() {kwGives} {inQuotes("{side.name} {slot("t")}")}")
+		self.sidedBlock(side, keywords: kwFunction, base: names.advancing, signature: "({kwMutates} c Count) {kwReturns} Count {kwThrows} ArithmeticError", statements: ["c = {kwTry} c + {self.apart(side)}", "{kwReturn} c"] as StringList)
+		let advancing = self.own(names.advancing, side: side)
+		self.sidedBlock(side, keywords: "{kwExport} {kwFunction}", base: names.ticking, signature: "(start Count) {kwReturns} {ticker}", statements: ["{kwLet} at = start", "{kwReturn} {kwFunction}() {kwGives} {kwTry} {advancing}(at) {kwOtherwise} 0"] as StringList)
+		self.namedStep(side, name: self.own(names.bumped, side: side))
+	end 'closuresOf'
+
+	// useClosure has a reader call a side's closure where it is made, keep it in a record, pass it to a shared function, name
+	// a function of the side as a value, or start one.
+	function useClosure(mutates self, reader Owner, side Owner, names ClosureNames, mutates parts String)
+		let step = self.named(names.step, owner: Owner.shared, at: reader)
+		let twice = self.named(names.twice, owner: Owner.shared, at: reader)
+		let ticker = self.named(names.ticker, owner: Owner.shared, at: reader)
+		let drain = self.named(names.drain, owner: Owner.shared, at: reader)
+		let keeper = self.named(names.keeper, owner: Owner.shared, at: reader)
+		let plain = "{self.named(names.plain, owner: side, at: reader)}()"
+		let adding = "{self.named(names.adding, owner: side, at: reader)}({rng.pick(apartSpan)})"
+		let ticking = "{self.named(names.ticking, owner: side, at: reader)}({rng.pick(apartSpan)})"
+		let bumped = self.named(names.bumped, owner: side, at: reader)
+		let n = rng.pick(apartSpan)
+		let ways = ClosureAsk.allCases
+		match try ways.get(rng.pick(ways.count())) otherwise panic("fuzz: past the uses of a closure") 'use'
+			called then self.askHeld(reader, introducer: kwLet, made: adding if rng.chance(50) else plain, before: "", after: "({n})", parts: parts)
+			managed then self.askHeld(reader, introducer: kwLet, made: "{self.named(names.telling, owner: side, at: reader)}({inQuotes("told {heapWords}")})", before: "", after: "()", parts: parts)
+			kept then self.askHeld(reader, introducer: kwLet, made: "{keeper}.make({bumped if rng.chance(30) else "{adding} {kwAs} {step}"})", before: "", after: ".run({n})", parts: parts)
+			passed then self.say(reader, expression: "{twice}({bumped if rng.chance(50) else "{plain} {kwAs} {step}"}, n: {n})", parts: parts)
+			mutated then self.askTwice(reader, made: ticking, parts: parts)
+			drained then self.askHeld(reader, introducer: kwVar, made: "{ticking} {kwAs} {ticker}", before: "{drain}(", after: ")", parts: parts)
+			named then self.askHeld(reader, introducer: kwLet, made: bumped, before: "", after: "({n})", parts: parts)
+			started then self.askHeld(reader, introducer: kwLet, made: "{kwAsync} {bumped}({n})", before: "{kwAwait} ", after: "", parts: parts)
+		end 'use'
+	end 'useClosure'
+
+	// askHeld declares what made gives and says what is asked of it, written between before and after.
+	function askHeld(mutates self, reader Owner, introducer String, made String, before String, after String, mutates parts String)
+		let held = self.declared(reader, introducer: introducer, expression: made)
+		self.say(reader, expression: "{before}{held}{after}", parts: parts)
+	end 'askHeld'
+
+	// askTwice calls a mutating closure twice, so that the second call reads what the first changed.
+	function askTwice(mutates self, reader Owner, made String, mutates parts String)
+		let held = self.declared(reader, introducer: kwVar, expression: made)
+		self.say(reader, expression: "{held}()", parts: parts)
+		self.say(reader, expression: "{held}()", parts: parts)
+	end 'askTwice'
+
+	// ---- a service that judges another module's functions by what their modules published ----
+
+	// One side's function of one name calls the function it is given and the other's keeps it uncalled, so that the service
+	// may give the second a function value that it cannot see into.
+	function judgedShape(mutates self)
+		let shared = self.sharedStep()
+		let step = try shared.get(0) otherwise panic("fuzz: no alias of the shared step")
+		let twice = try shared.get(1) otherwise panic("fuzz: no shared twice")
+		let drive = self.functionName()
+		let bumped = self.functionName()
+		let stepper = self.functionName()
+		let order = self.drawnSides()
+		let caller = try order.get(0) otherwise panic("fuzz: no side that calls")
+		let keeper = try order.get(1) otherwise panic("fuzz: no side that keeps")
+		let through = rng.chance(50)
+		for side in self.sides() 'each'
+			let sharedStep = self.named(step, owner: Owner.shared, at: side)
+			let name = self.own(drive, side: side)
+			var statement = "{kwReturn} n"
+			if side == caller 'calls'
+				statement = "{kwReturn} step(n)"
+				if through then statement = "{kwReturn} {self.named(twice, owner: Owner.shared, at: side)}(step, n: n)"
+			end 'calls'
+			self.exportedFunction(side, signature: "{name}(step {sharedStep}, n Count) {kwReturns} Count", name: name, statement: statement)
+			self.namedStep(side, name: self.own(bumped, side: side))
+			self.makerOfSteps(side, name: self.own(stepper, side: side), step: sharedStep)
+		end 'each'
+		let at = Owner.main
+		let judge = self.typeName()
+		let called = self.named(drive, owner: caller, at: at)
+		let calledStep = self.named(bumped, owner: caller, at: at)
+		let kept = self.named(drive, owner: keeper, at: at)
+		let unseen = "{self.named(stepper, owner: keeper, at: at)}()"
+		self.open(at, header: "{kwService} {judge}")
+		self.put(at, text: "{kwVar} got {kwAs} Count")
+		self.method(at, header: "{kwStatic} {kwFunction} create() {kwReturns} Self", name: "create", statement: "{kwReturn} Self{openBrace}got: 0{closeBrace}")
+		self.blank(at)
+		var started = calledStep.clone()
+		if rng.chance(50) then started = self.named(bumped, owner: keeper, at: at)
+		let statements = ["{kwLet} a = {called}({calledStep}, n: {rng.pick(apartSpan)})", "{kwLet} b = {kept}({unseen}, n: a)", "{kwLet} c = {self.named(twice, owner: Owner.shared, at: at)}({kwFunction}(n Count) {kwGives} {calledStep}(n), n: b)", "{kwLet} p = {kwAsync} {started}(c)", "{kwSelf}.got = {kwAwait} p"] as StringList
+		self.block(at, header: "{kwExport} {kwFunction} ask({kwMutates} {kwSelf})", name: "ask", statements: statements)
+		self.method(at, header: "{kwExport} {kwFunction} value() {kwReturns} Count", name: "value", statement: "{kwReturn} {kwSelf}.got")
+		self.close(at, name: judge)
+		let held = self.declared(at, introducer: kwLet, expression: "{kwSpawn} {judge}.create()")
+		self.statement("{kwTry} {held}.ask() {kwOtherwise} {kwIgnore}")
+		var parts = ""
+		self.say(at, expression: "{kwTry} {kwAwait} {held}.value() {kwOtherwise} 0", parts: parts)
+		self.statement("{held}.handle.shutdown()")
+		self.statement("{held}.wait()")
+	end 'judgedShape'
+
+	// ---- parts that a side's functions and methods lend ----
+
+	function lentPartsShape(mutates self)
+		let names = self.partNames()
+		let ordered = self.drawnSides()
+		let addressed = try ordered.get(0) otherwise panic("fuzz: no side that lends by address")
+		for side in self.sides() 'each'
+			self.partsOf(side, names: names, addressed: side == addressed)
+		end 'each'
+		let asked = self.functionName()
+		for reader in self.readers() 'readers'
+			self.openReading(reader, base: asked)
+			var parts = ""
+			for side in self.drawnSides() 'sides'
+				let held = self.declared(reader, introducer: kwVar, expression: "{self.named(names.tree, owner: side, at: reader)}.make({inQuotes("{side.name} stem {heapWords}")}, spare: {inQuotes("{side.name} spare {heapWords}")})")
+				let reads = rng.atLeast(2, extra: 4)
+				for _ in 0 upto reads 'reads'
+					self.readPart(reader, side: side, names: names, tree: held, addressed: side == addressed, parts: parts)
+				end 'reads'
+			end 'sides'
+			self.closeReading(reader, base: asked, parts: parts)
+		end 'readers'
+	end 'lentPartsShape'
+
+	function partNames(mutates self) returns PartNames
+		let leaf = self.typeName()
+		let leaves = self.typeName()
+		let slot = self.typeName()
+		let narrow = self.typeName()
+		let wide = self.typeName()
+		let tree = self.typeName()
+		let deep = self.functionName()
+		let listed = self.functionName()
+		let slotted = self.functionName()
+		let raise = self.functionName()
+		let stem = self.memberName()
+		let weight = self.memberName()
+		return PartNames.make(leaf, leaves: leaves, slot: slot, narrow: narrow, wide: wide, tree: tree, deep: deep, listed: listed, slotted: slotted, raise: raise, stem: stem, weight: weight)
+	end 'partNames'
+
+	// partsOf writes a side's tree and what lends its parts. The sides lend different fields, elements and fields of them, in
+	// types whose fields lie in different orders; the depth of the addressed side is of the result's type, so weight lends it
+	// by its address, and the other's is narrower, so weight gives a value of it.
+	function partsOf(mutates self, side Owner, names PartNames, addressed bool)
+		let leaf = self.own(names.leaf, side: side)
+		let leaves = self.own(names.leaves, side: side)
+		let slotted = self.own(names.slot, side: side)
+		let narrow = self.own(names.narrow, side: side)
+		let wide = self.own(names.wide, side: side)
+		let tree = self.own(names.tree, side: side)
+		self.alias(side, name: narrow, of: "int(0 {kwTo} {narrowDepthBound})", exported: true)
+		self.alias(side, name: wide, of: "int(0 {kwTo} {wideDepthBound})", exported: true)
+		self.openType(side, header: leaf, fields: ["{kwExport} {kwVar} name {kwAs} String", "{kwExport} {kwVar} n {kwAs} Count"] as StringList, maker: "make", params: "{kwConsumes} name String, n Count", inits: "name: name, n: n")
+		self.close(side, name: leaf)
+		self.alias(side, name: leaves, of: "Array {kwWith} {leaf}", exported: true)
+		self.alias(side, name: slotted, of: "Option {kwWith} {leaf}", exported: true)
+		var depth = narrow.clone()
+		if addressed then depth = wide.clone()
+		self.exportedType(side, header: tree)
+		let fields = [PartField.make("first", of: leaf.clone()), PartField.make("second", of: leaf.clone()), PartField.make("rest", of: leaves.clone()), PartField.make("slot", of: slotted.clone()), PartField.make("depth", of: depth.clone())] as PartFieldList
+		for at in rng.shuffled(fields.count()) 'fields'
+			let each = try fields.get(at) otherwise panic("fuzz: past the fields")
+			self.field(side, name: each.name, of: each.of)
+		end 'fields'
+		self.blank(side)
+		self.open(side, header: "{kwExport} {kwStatic} {kwFunction} make({kwConsumes} stem String, {kwConsumes} spare String) {kwReturns} Self")
+		self.put(side, text: "{kwVar} list = {leaves}.create(0)")
+		self.put(side, text: "list.push({leaf}.make({inQuotes("{side.name} listed {heapWords}")}, n: {self.apart(side)}))")
+		self.put(side, text: "list.push({leaf}.make({inQuotes("{side.name} second {heapWords}")}, n: {self.apart(side)}))")
+		let slotValue = "Option.some({leaf}.make({inQuotes("{side.name} slotted {heapWords}")}, n: {self.apart(side)}))"
+		self.put(side, text: "{kwReturn} Self{openBrace}first: {leaf}.make(stem, n: {self.apart(side)}), second: {leaf}.make(spare, n: {self.apart(side)}), rest: list, slot: {slotValue}, depth: {self.apart(side)} {kwAs} {depth}{closeBrace}")
+		self.close(side, name: "make")
+		var lent = "first"
+		var other = "second"
+		if rng.chance(50) 'swapped'
+			lent = "second"
+			other = "first"
+		end 'swapped'
+		self.exportedMethod(side, signature: "{names.stem}() {kwReturns} {kwBorrowed} {leaf}", name: names.stem, statement: "{kwReturn} {kwSelf}.{lent}")
+		self.exportedMethod(side, signature: "{names.weight}() {kwReturns} {kwBorrowed} {wide}", name: names.weight, statement: "{kwReturn} {kwSelf}.depth")
+		self.close(side, name: tree)
+		self.sidedFunction(side, base: names.deep, signature: "(t {tree}) {kwReturns} {kwBorrowed} String", statement: "{kwReturn} t.{other}.name")
+		self.sidedFunction(side, base: names.listed, signature: "(t {tree}) {kwReturns} {kwBorrowed} {leaf}", statement: "{kwReturn} {kwTry} t.rest.get({rng.pick(2)}) {kwOtherwise} panic(\"one is listed\")")
+		self.sidedFunction(side, base: names.slotted, signature: "(t {tree}) {kwReturns} {kwBorrowed} {slotted}", statement: "{kwReturn} t.slot")
+		self.sidedBlock(side, keywords: "{kwExport} {kwFunction}", base: names.raise, signature: "({kwMutates} x {wide})", statements: ["x = {kwTry} x + {self.apart(side)} {kwOtherwise} 0"] as StringList)
+	end 'partsOf'
+
+	// readPart reads one of the side's lent parts while the tree that lends it lives, or writes through one and reads it.
+	function readPart(mutates self, reader Owner, side Owner, names PartNames, tree String, addressed bool, mutates parts String)
+		let reads = PartRead.allCases
+		match try reads.get(rng.pick(reads.count())) otherwise panic("fuzz: past the reads of a part") 'read'
+			fieldOfField then self.say(reader, expression: "{self.named(names.deep, owner: side, at: reader)}({tree})", parts: parts)
+			element then self.readListed(reader, listed: "{self.named(names.listed, owner: side, at: reader)}({tree})", parts: parts)
+			payload then self.readPayload(reader, slotted: "{self.named(names.slotted, owner: side, at: reader)}({tree})", parts: parts)
+			stemWritten then self.writeThroughStem(reader, side: side, names: names, tree: tree, parts: parts)
+			weight then self.readWeight(reader, side: side, names: names, tree: tree, addressed: addressed, parts: parts)
+		end 'read'
+	end 'readPart'
+
+	function readListed(mutates self, reader Owner, listed String, mutates parts String)
+		self.say(reader, expression: "{listed}.name", parts: parts)
+		self.say(reader, expression: "{listed}.n", parts: parts)
+	end 'readListed'
+
+	// readPayload reads the payload of a lent Option.
+	function readPayload(mutates self, reader Owner, slotted String, mutates parts String)
+		let found = self.declared(reader, introducer: kwVar, expression: inQuotes("none"))
+		let arm = self.local()
+		let held = self.local()
+		self.line(reader, text: "{kwMatch} {slotted} '{arm}'")
+		self.line(reader, text: "\tsome({held}) {kwThen} {found} = {inQuotes("{slot("{held}.name")} {slot("{held}.n")}")}")
+		self.line(reader, text: "\tnone {kwThen} {found} = {inQuotes("nothing")}")
+		self.line(reader, text: "{kwEnd} '{arm}'")
+		self.say(reader, expression: found, parts: parts)
+	end 'readPayload'
+
+	function writeThroughStem(mutates self, reader Owner, side Owner, names PartNames, tree String, mutates parts String)
+		self.say(reader, expression: "{tree}.{names.stem}().name", parts: parts)
+		self.line(reader, text: "{tree}.{names.stem}().n = {self.apart(side)}")
+		self.say(reader, expression: "{tree}.{names.stem}().n", parts: parts)
+		self.say(reader, expression: "{tree}.first.n", parts: parts)
+		self.say(reader, expression: "{tree}.second.n", parts: parts)
+	end 'writeThroughStem'
+
+	function readWeight(mutates self, reader Owner, side Owner, names PartNames, tree String, addressed bool, mutates parts String)
+		if addressed then self.line(reader, text: "{self.named(names.raise, owner: side, at: reader)}({tree}.{names.weight}())")
+		self.say(reader, expression: "{tree}.{names.weight}()", parts: parts)
+		self.say(reader, expression: "{tree}.depth", parts: parts)
+	end 'readWeight'
+
+	// ---- a method that lends what another module's method lends ----
+
+	// The upper side's type holds the lower's, and both lend by methods of the same names; main may hold the upper's and lend
+	// through it in turn.
+	function lentChainShape(mutates self)
+		let cell = self.typeName()
+		let rack = self.typeName()
+		let raise = self.functionName()
+		let cellAt = self.memberName()
+		let depthAt = self.memberName()
+		let labelAt = self.memberName()
+		let names = ChainNames.make(cell, rack: rack, raise: raise, cellAt: cellAt, depthAt: depthAt, labelAt: labelAt)
+		let lower = self.lowerSide()
+		self.exportedFunction(Owner.shared, signature: "{names.raise}({kwMutates} x Count)", name: names.raise, statement: "x = {kwTry} x + {rng.atLeast(1, extra: apartSpan)} {kwOtherwise} 0")
+		self.chainBase(lower, names: names)
+		self.chainLink(upper, names: names, holds: lower)
+		let third = rng.chance(40)
+		var shelf = ""
+		if third 'main'
+			shelf = self.typeName()
+			self.chainThird(shelf, names: names, holds: lower)
+		end 'main'
+		let asked = self.functionName()
+		for reader in self.readers() 'readers'
+			self.openReading(reader, base: asked)
+			var parts = ""
+			var tops = [self.named(names.rack, owner: lower, at: reader), self.named(names.rack, owner: upper, at: reader)] as StringList
+			var deeps = ["", ".held"] as StringList
+			if third and reader == Owner.main 'third'
+				tops.push(shelf.clone())
+				deeps.push(".held.held")
+			end 'third'
+			for i in 0 upto tops.count() 'racks'
+				let top = tops.get(i)
+				let deep = try deeps.get(i) otherwise panic("fuzz: past the depths")
+				let held = self.declared(reader, introducer: kwVar, expression: "{top}.make({inQuotes("{reader.name} rack {i} {heapWords}")})")
+				let reads = rng.atLeast(1, extra: 3)
+				for _ in 0 upto reads 'reads'
+					self.readChain(reader, names: names, rack: held, deep: deep, parts: parts)
+				end 'reads'
+			end 'racks'
+			self.closeReading(reader, base: asked, parts: parts)
+		end 'readers'
+	end 'lentChainShape'
+
+	// chainBase writes the lower side's cell and the type that lends its cell, its depth and its label.
+	function chainBase(mutates self, side Owner, names ChainNames)
+		let cell = self.own(names.cell, side: side)
+		let rack = self.own(names.rack, side: side)
+		self.openType(side, header: cell, fields: ["{kwExport} {kwVar} n {kwAs} Count"] as StringList, maker: "make", params: "n Count", inits: "n: n")
+		self.close(side, name: cell)
+		let inits = "inside: {cell}.make({self.apart(side)}), tall: {self.apart(side)}, tag: tag"
+		self.openType(side, header: rack, fields: ["{kwExport} {kwVar} inside {kwAs} {cell}", "{kwExport} {kwVar} tall {kwAs} Count", "{kwExport} {kwVar} tag {kwAs} String"] as StringList, maker: "make", params: "{kwConsumes} tag String", inits: inits)
+		self.chainLends(side, names: names, cell: cell, cellPlace: "{kwSelf}.inside", depthPlace: "{kwSelf}.tall", labelPlace: "{kwSelf}.tag")
+		self.close(side, name: rack)
+	end 'chainBase'
+
+	// chainLink writes the upper side's type of the same name, whose methods lend what the lower's lend of the value it holds.
+	function chainLink(mutates self, side Owner, names ChainNames, holds Owner)
+		let rack = self.own(names.rack, side: side)
+		let held = self.named(names.rack, owner: holds, at: side)
+		let inits = "pad: {inQuotes("{side.name} pad {heapWords}")}, held: {held}.make(tag)"
+		self.chainHolder(side, name: rack, fields: ["{kwExport} {kwVar} pad {kwAs} String", "{kwExport} {kwVar} held {kwAs} {held}"] as StringList, inits: inits, names: names, holds: holds)
+	end 'chainLink'
+
+	// chainThird writes main's type, which lends what the upper side's lends.
+	function chainThird(mutates self, shelf String, names ChainNames, holds Owner)
+		let held = self.named(names.rack, owner: upper, at: Owner.main)
+		self.chainHolder(Owner.main, name: shelf, fields: ["{kwExport} {kwVar} held {kwAs} {held}"] as StringList, inits: "held: {held}.make(tag)", names: names, holds: holds)
+	end 'chainThird'
+
+	// chainHolder writes a type whose field `held` is a rack, and whose methods lend what that rack's lend of the cell of
+	// holds.
+	function chainHolder(mutates self, owner Owner, name String, fields StringList, inits String, names ChainNames, holds Owner)
+		self.openType(owner, header: name, fields: fields, maker: "make", params: "{kwConsumes} tag String", inits: inits)
+		let held = "{kwSelf}.held"
+		self.chainLends(owner, names: names, cell: self.named(names.cell, owner: holds, at: owner), cellPlace: "{held}.{names.cellAt}()", depthPlace: "{held}.{names.depthAt}()", labelPlace: "{held}.{names.labelAt}()")
+		self.close(owner, name: name)
+	end 'chainHolder'
+
+	function chainLends(mutates self, owner Owner, names ChainNames, cell String, cellPlace String, depthPlace String, labelPlace String)
+		self.exportedMethod(owner, signature: "{names.cellAt}() {kwReturns} {kwBorrowed} {cell}", name: names.cellAt, statement: "{kwReturn} {cellPlace}")
+		self.exportedMethod(owner, signature: "{names.depthAt}() {kwReturns} {kwBorrowed} Count", name: names.depthAt, statement: "{kwReturn} {depthPlace}")
+		self.exportedMethod(owner, signature: "{names.labelAt}() {kwReturns} {kwBorrowed} String", name: names.labelAt, statement: "{kwReturn} {labelPlace}")
+	end 'chainLends'
+
+	// readChain reads or writes through what the rack lends, and reads the field that lies at the end of the chain, deep
+	// fields below it.
+	function readChain(mutates self, reader Owner, names ChainNames, rack String, deep String, mutates parts String)
+		let reads = ChainRead.allCases
+		match try reads.get(rng.pick(reads.count())) otherwise panic("fuzz: past the reads of a chain") 'read'
+			label then self.say(reader, expression: "{rack}.{names.labelAt}()", parts: parts)
+			cellWritten then self.writeThroughCell(reader, names: names, rack: rack, deep: deep, parts: parts)
+			depthRaised then self.raiseDepth(reader, names: names, rack: rack, deep: deep, parts: parts)
+		end 'read'
+	end 'readChain'
+
+	function writeThroughCell(mutates self, reader Owner, names ChainNames, rack String, deep String, mutates parts String)
+		self.line(reader, text: "{rack}.{names.cellAt}().n = {rng.pick(apartSpan)}")
+		self.say(reader, expression: "{rack}.{names.cellAt}().n", parts: parts)
+		self.say(reader, expression: "{rack}{deep}.inside.n", parts: parts)
+	end 'writeThroughCell'
+
+	function raiseDepth(mutates self, reader Owner, names ChainNames, rack String, deep String, mutates parts String)
+		self.line(reader, text: "{self.named(names.raise, owner: Owner.shared, at: reader)}({rack}.{names.depthAt}())")
+		self.say(reader, expression: "{rack}.{names.depthAt}()", parts: parts)
+		self.say(reader, expression: "{rack}{deep}.tall", parts: parts)
+	end 'raiseDepth'
+end 'ModuleWriter'
+
+// ConstantRead is how a reader reads a side's constants: in an expression, as an argument to a function of shared, or as
+// the default of a function of its own.
+enum ConstantRead
+	widthPlusLimit
+	originLabel
+	originCount
+	wholeTitle
+	spotCount
+	spotLabel
+	sizeCount
+	sizeAt
+	titleTold
+	spotTold
+	defaulted
+end 'ConstantRead'
+
+// ClosureAsk is what a reader does with a closure or a named function of a side.
+enum ClosureAsk
+	called
+	managed
+	kept
+	passed
+	mutated
+	drained
+	named
+	started
+end 'ClosureAsk'
+
+// PartRead is which part that a side lends a reader reads.
+enum PartRead
+	fieldOfField
+	element
+	payload
+	stemWritten
+	weight
+end 'PartRead'
+
+// ChainRead is what a reader reads or writes through a chain of lenders.
+enum ChainRead
+	label
+	cellWritten
+	depthRaised
+end 'ChainRead'
+
+// ConstantNames are the names of the constants that both sides declare, and of the shared declarations that take them.
+type ConstantNames
+	var counts as String
+	var told as String
+	var total as String
+	var record as String
+	var width as String
+	var title as String
+	var spot as String
+	var sizes as String
+	var limit as String
+	var origin as String
+
+	static function make(consumes counts String, consumes told String, consumes total String, consumes record String, consumes width String, consumes title String, consumes spot String, consumes sizes String, consumes limit String, consumes origin String) returns ConstantNames
+		return ConstantNames{counts: counts, told: told, total: total, record: record, width: width, title: title, spot: spot, sizes: sizes, limit: limit, origin: origin}
+	end 'make'
+end 'ConstantNames'
+
+// ClosureNames are the names of the shared declarations that take closures, and of what both sides declare to make them.
+type ClosureNames
+	var step as String
+	var twice as String
+	var ticker as String
+	var drain as String
+	var keeper as String
+	var sided as String
+	var told as String
+	var sidedTicker as String
+	var plain as String
+	var adding as String
+	var telling as String
+	var advancing as String
+	var ticking as String
+	var bumped as String
+
+	static function make(consumes step String, consumes twice String, consumes ticker String, consumes drain String, consumes keeper String, consumes sided String, consumes told String, consumes sidedTicker String, consumes plain String, consumes adding String, consumes telling String, consumes advancing String, consumes ticking String, consumes bumped String) returns ClosureNames
+		return ClosureNames{step: step, twice: twice, ticker: ticker, drain: drain, keeper: keeper, sided: sided, told: told, sidedTicker: sidedTicker, plain: plain, adding: adding, telling: telling, advancing: advancing, ticking: ticking, bumped: bumped}
+	end 'make'
+end 'ClosureNames'
+
+// PartNames are the names of the tree whose parts both sides lend.
+type PartNames
+	var leaf as String
+	var leaves as String
+	var slot as String
+	var narrow as String
+	var wide as String
+	var tree as String
+	var deep as String
+	var listed as String
+	var slotted as String
+	var raise as String
+	var stem as String
+	var weight as String
+
+	static function make(consumes leaf String, consumes leaves String, consumes slot String, consumes narrow String, consumes wide String, consumes tree String, consumes deep String, consumes listed String, consumes slotted String, consumes raise String, consumes stem String, consumes weight String) returns PartNames
+		return PartNames{leaf: leaf, leaves: leaves, slot: slot, narrow: narrow, wide: wide, tree: tree, deep: deep, listed: listed, slotted: slotted, raise: raise, stem: stem, weight: weight}
+	end 'make'
+end 'PartNames'
+
+type PartField
+	var name as String
+	var of as String
+
+	static function make(consumes name String, consumes of String) returns PartField
+		return PartField{name: name, of: of}
+	end 'make'
+end 'PartField'
+
+typealias PartFieldList = Array with PartField
+
+// ChainNames are the names of the types that lend through one another.
+type ChainNames
+	var cell as String
+	var rack as String
+	var raise as String
+	var cellAt as String
+	var depthAt as String
+	var labelAt as String
+
+	static function make(consumes cell String, consumes rack String, consumes raise String, consumes cellAt String, consumes depthAt String, consumes labelAt String) returns ChainNames
+		return ChainNames{cell: cell, rack: rack, raise: raise, cellAt: cellAt, depthAt: depthAt, labelAt: labelAt}
+	end 'make'
+end 'ChainNames'
