@@ -1259,6 +1259,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 17:39:42 | 02d102ab | A seed could be published from the middle of a rebase, or from another commit | 344400 | 5781 | 6569 | 6519 | 15349156 | 1398.8 | 1460.2 | eric-pc x64-windows | C2 +6.0% since 313895cd, Cached +17.8% since 42bc844c, Lint +2.6% since f17dd96f | 4205 | 89753 | 0.7 | 0.6 | 1.3 | 15518 | — |
 | 2026-12-22 17:42:26 | 1d2e8dde | CI's `fuzz` and `cross` are two jobs on x64-windows | 344400 | 5721 | 6792 | 6534 | 15349156 | 1388.3 | 1448.8 | eric-pc x64-windows | C2 +6.2% since 313895cd, Cached +17.4% since 42bc844c, Lint +1.9% since f17dd96f | 4192 | 89753 | 0.6 | 1.4 | 0.6 | 15416 | — |
 | 2026-12-22 18:03:59 | 624772f4 | A parallel loop loses no error that must be ended, and writes its reports in index order | 344564 | 5708 | 6604 | 6539 | 15357476 | 1393.7 | 1452.8 | eric-pc x64-windows | C2 +6.2% since 313895cd, Cached +17.4% since 42bc844c, Lint +3.5% since f17dd96f | 4194 | 89937 | 0.7 | 3.6 | 1.3 | 15669 | — |
+| 2026-12-22 18:04:46 | 9393a0d6 | A server test's program names no working directory, which the harness forbids a case to read | 344564 | 5702 | 6791 | 6758 | 15357476 | 1405.3 | 1466.2 | eric-pc x64-windows | busy machine | 4415 | 89937 | 0.2 | 4.6 | 2.3 | 15988 | — |
 
 ## Accepted rises
 
@@ -1690,6 +1691,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 17:39:42 | 02d102ab | eric-pc x64-windows | 6 | 77593085 | 10853.6 | 12390 | 1152.5 | 2.023 | 2.15 | 1.85 | — | 57333019 | 2.028 |
 | 2026-12-22 17:42:26 | 1d2e8dde | eric-pc x64-windows | 6 | 77593085 | 10853.6 | 13187 | 1154.1 | 2.023 | 2.25 | 1.91 | — | 57333019 | 2.028 |
 | 2026-12-22 18:03:59 | 624772f4 | eric-pc x64-windows | 6 | 77636335 | 10856.0 | 12500 | 1155.0 | 2.023 | 2.14 | 1.86 | — | 57333048 | 2.028 |
+| 2026-12-22 18:04:46 | 9393a0d6 | eric-pc x64-windows | 6 | 77636335 | 10856.0 | 12500 | 1155.0 | 2.023 | 2.06 | 1.84 | — | 57333048 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
