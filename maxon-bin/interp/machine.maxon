@@ -626,15 +626,24 @@ function requireHandedOn(mutates vm Vm, src ir.Reg, verb String) throws Halt
 	end 'owned'
 end 'requireHandedOn'
 
-// requireLent is a violation unless the managed register src holds a live value that an owner holds, which a function that
-// lends its result gives the caller to read.
+// lentByCaller is whether the function that runs was lent the object o itself: the statement of its caller that made o holds
+// it, in no place, and drops it once it has read what the call lends. An argument the function owns is its own to drop.
+function lentByCaller(vm Vm, o Count) returns bool
+	for i in 0 upto vm.prog.fnParamsAt(vm.curFn) 'params'
+		if vm.paramRef(i) == o and not ownsArgument(vm.prog, callee: vm.curFn, i: i) then return true
+	end 'params'
+	return false
+end 'lentByCaller'
+
+// requireLent is a violation unless the managed register src holds a live value that an owner or the caller holds, which a
+// function that lends its result gives the caller to read.
 function requireLent(mutates vm Vm, src ir.Reg) throws Halt
 	let o = vm.ref(src)
 	if o == 0 'moved'
 		throw violation(vm, kind: movedUse, message: "the function lends a value that was moved out or never assigned")
 	end 'moved'
 	try requireLive(vm, o: o, what: "lent")
-	if not vm.h.oImmortalAt(o) and not vm.h.oFrameAreaAt(o) and not vm.h.isHeld(o) 'unowned'
+	if not vm.h.oImmortalAt(o) and not vm.h.oFrameAreaAt(o) and not vm.h.isHeld(o) and not lentByCaller(vm, o: o) 'unowned'
 		throw violation(vm, kind: ownership, message: "the function lends {objectText(vm, o: o)}, which nothing owns, so nothing would drop it: a lent result is a place of the caller's")
 	end 'unowned'
 end 'requireLent'

@@ -1470,18 +1470,32 @@ test 'a dropped frozen value that a place still holds'
 	expectViolation("frozen held by a place", out: runMain(p, main: b.idle()), kind: "reference count", fragments: says("still referenced", b: "", c: "", d: ""))
 end 'a dropped frozen value that a place still holds'
 
-// lender is a function that lends its one argument back as its result.
-function lender(mutates p ast.Project) returns ir.IrFunction
-	var body = Fn.new(p, name: "lend", convs: convs1(ast.Convention.convLet))
-	let arg = body.param(0, kind: ir.IrKind.kindManaged)
-	var fn = body.ret(arg)
+// lender is a function that lends its one argument, which it takes as conv says, back as its result, or lends a frozen value
+// that it made where makes says so.
+function lender(mutates p ast.Project, conv ast.Convention, makes bool) returns ir.IrFunction
+	var body = Fn.new(p, name: "lend", convs: convs1(conv))
+	var lent = body.param(0, kind: ir.IrKind.kindManaged)
+	if makes then lent = body.frozenBox()
+	var fn = body.ret(lent)
 	fn.lendsResult = true
 	return fn
 end 'lender'
 
+// lendUnplaced runs main with a call of the lender that conv and makes name, given a frozen value that no place holds, which
+// main drops after the call where the lender does not own it.
+function lendUnplaced(conv ast.Convention, makes bool) returns Outcome
+	var p = ir.irProject()
+	let callee = lender(p, conv: conv, makes: makes)
+	var b = Fn.main(p)
+	let frozen = b.frozenBox()
+	b.call(callee.decl, args: ir.regs1(frozen))
+	if conv != ast.Convention.convConsumes then b.drop(frozen)
+	return runAlone(p, main: b.idle(), other: callee)
+end 'lendUnplaced'
+
 test 'a frozen value that a place holds is lent'
 	var p = ir.irProject()
-	let callee = lender(p)
+	let callee = lender(p, conv: ast.Convention.convLet, makes: false)
 	var b = Fn.main(p)
 	let frozen = b.frozenBox()
 	let s = b.slot(ir.IrKind.kindManaged)
@@ -1491,15 +1505,14 @@ test 'a frozen value that a place holds is lent'
 	expectClean("frozen lent", out: runAlone(p, main: b.endWith(s), other: callee), exit: 0)
 end 'a frozen value that a place holds is lent'
 
-test 'a frozen value that no place holds is not lent'
-	var p = ir.irProject()
-	let callee = lender(p)
-	var b = Fn.main(p)
-	let frozen = b.frozenBox()
-	b.call(callee.decl, args: ir.regs1(frozen))
-	b.drop(frozen)
-	expectViolation("frozen lent unheld", out: runAlone(p, main: b.idle(), other: callee), kind: "ownership", fragments: says("lends", b: "which nothing owns", c: "", d: ""))
-end 'a frozen value that no place holds is not lent'
+test 'a frozen value that the statement of the caller holds is lent'
+	expectClean("frozen lent by its statement", out: lendUnplaced(ast.Convention.convLet, makes: false), exit: 0)
+end 'a frozen value that the statement of the caller holds is lent'
+
+test 'a value that nothing holds is not lent'
+	expectViolation("frozen lent unheld", out: lendUnplaced(ast.Convention.convLet, makes: true), kind: "ownership", fragments: says("lends", b: "which nothing owns", c: "", d: ""))
+	expectViolation("owned argument lent", out: lendUnplaced(ast.Convention.convConsumes, makes: false), kind: "ownership", fragments: says("lends", b: "which nothing owns", c: "", d: ""))
+end 'a value that nothing holds is not lent'
 
 test 'a frozen value that no one drops leaks'
 	var p = ir.irProject()
