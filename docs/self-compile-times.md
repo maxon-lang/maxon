@@ -1157,6 +1157,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | 2507bc7e | A listing that fails after its directory opened frees what it read | 324672 | 5480 | 6244 | 6131 | 14301540 | 1308.0 | 1366.8 | eric-pc x64-windows | C2 +4.6% since 42bc844c, Cached +13.1% since 42bc844c, Lint +13.3% since 42bc844c | 3847 | 88949 | 1.3 | 1.1 | 1.1 | 14029 | — |
 | 2026-12-21 | dfee80f1 | A socket that the event queue refuses is closed only once its connect has ended | 324672 | 5739 | 6571 | 6459 | 14301540 | 1307.7 | 1368.6 | eric-pc x64-windows | C2 +10.2% since 42bc844c, Cached +13.1% since 42bc844c, Lint +15.6% since 42bc844c | 3846 | 88957 | 0.7 | 1.0 | 2.0 | 14316 | — |
 | 2026-12-21 | f109e5c8 | The focused gate runs its quick steps before its long ones | 324672 | 5503 | 6160 | 6117 | 14301540 | 1307.5 | 1366.3 | eric-pc x64-windows | C2 +4.4% since 42bc844c, Cached +13.5% since 42bc844c, Lint +13.7% since 42bc844c | 3861 | 88957 | 0.1 | 0.3 | 0.3 | 14084 | — |
+| 2026-12-21 | c813ba04 | The gate's behaviours run the executables that its corpus step kept | 324999 | 5758 | 6458 | 6445 | 14322916 | 1309.9 | 1364.6 | eric-pc x64-windows | C2 +9.9% since 42bc844c, Cached +15.0% since 42bc844c, Lint +18.5% since 42bc844c | 3916 | 88957 | 1.7 | 3.3 | 0.9 | 14683 | — |
 | 2026-12-22 | 64b359ef | Only an interface parameter its members hand out as a borrowing value may hold a borrow | 318335 | 9493 | 10629 | 9939 | 14101052 | 1258.8 | — | vm x64-linux | C2 +29.6% | 4541 | 88697 | 13.1 | 3.9 | 1.2 | 19511 | — |
 | 2026-12-22 | 75740db7 | A precondition exists only where every caller proves it | 318454 | 9557 | 9939 | 9915 | 14110524 | 1257.7 | — | vm x64-linux | Cached +24.0% | 5524 | 88697 | 3.4 | 12.6 | 1.1 | 22070 | — |
 | 2026-12-22 | 75740db7 | A precondition exists only where every caller proves it | 318454 | 5746 | 6881 | 6122 | 14092964 | 1284.9 | 1339.5 | eric-pc x64-windows |  | 3761 | 88697 | 2.5 | 0.9 | 1.2 | 14075 | — |
@@ -1507,6 +1508,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-21 | 2507bc7e | eric-pc x64-windows | 6 | 77456131 | 10742.2 | 12031 | 1146.2 | 2.023 | 2.04 | 1.82 | — | 58040894 | 2.028 |
 | 2026-12-21 | dfee80f1 | eric-pc x64-windows | 6 | 77458005 | 10742.4 | 13234 | 1133.2 | 2.023 | 1.78 | 1.79 | — | 58040894 | 2.028 |
 | 2026-12-21 | f109e5c8 | eric-pc x64-windows | 6 | 77458005 | 10742.4 | 12125 | 1133.1 | 2.023 | 2.06 | 1.85 | — | 58040894 | 2.028 |
+| 2026-12-21 | c813ba04 | eric-pc x64-windows | 6 | 77458572 | 10742.4 | 13000 | 1133.9 | 2.023 | 2.08 | 1.85 | — | 58041449 | 2.028 |
 | 2026-12-22 | 64b359ef | vm x64-linux | 6 | 71408641 | 10410.9 | 18168 | 1122.6 | 2.025 | 2.50 | 2.15 | — | 52617953 | 2.031 |
 | 2026-12-22 | 75740db7 | vm x64-linux | 6 | 71445934 | 10411.7 | 16634 | 1131.2 | 2.025 | 1.74 | 1.80 | — | 52652141 | 2.031 |
 | 2026-12-22 | 75740db7 | eric-pc x64-windows | 6 | 71505793 | 10417.1 | 12734 | 1123.1 | 2.025 | 2.17 | 1.87 | — | 52655734 | 2.031 |
