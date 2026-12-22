@@ -184,16 +184,22 @@ test 'a sample of the concurrency generator programs passes the checker'
 	requireSampleChecks(FuzzLane.concurrent, generator: "concurrency generator", seeds: seedsFrom(concurrentSampleFirst, count: concurrentSampleCount))
 end 'a sample of the concurrency generator programs passes the checker'
 
-test 'a sample of the modules generator programs passes the checker in both forms'
+test 'a sample of the modules generator programs passes the checker in both forms and after its edit'
 	requireSampleChecks(FuzzLane.modules, generator: "modules generator", seeds: seedsFrom(modulesSampleFirst, count: modulesSampleCount))
-end 'a sample of the modules generator programs passes the checker in both forms'
+end 'a sample of the modules generator programs passes the checker in both forms and after its edit'
+
+// modulesLaneOptions are the options of a run of the modules lane by process.
+function modulesLaneOptions(process TestProcess) returns FuzzOptions
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.modules
+	return options
+end 'modulesLaneOptions'
 
 // requireShapeAlone runs both forms of the programs of the modules generator that draw the shape alone, and panics where one
 // is refused or the two differ.
 function requireShapeAlone(shape fuzz.ModuleShape)
 	var process = TestProcess.start()
-	var options = FuzzOptions.new(process.options(checkoutHome()))
-	options.lane = FuzzLane.modules
+	var options = modulesLaneOptions(process)
 	options.base.target = ast.Target.windowsX64()
 	let libraries = prepareFixLibraries(knownTargetFlags(), programs: borderSampleCount, given: options.base)
 	for seed in seedsFrom(1, count: borderSampleCount) 'seeds'
@@ -247,9 +253,8 @@ end 'refusedRun'
 
 test 'the modules lane fails a seed whose forms the checker or the runs tell apart, naming each form'
 	var process = TestProcess.start()
-	var options = FuzzOptions.new(process.options(checkoutHome()))
+	let options = modulesLaneOptions(process)
 	process.ended()
-	options.lane = FuzzLane.modules
 	if formsFault(runThatEnded("a", exitCode: 0), twin: runThatEnded("a", exitCode: 0), options: options).isSome() then panic("fuzz: forms that agree fail")
 	let splitRefused = formsFault(refusedRun(), twin: runThatEnded("a", exitCode: 0), options: options)
 	if not splitRefused.isSome() or not splitRefused.unwrap().startsWith("the {splitForm} is refused where the {twinForm} is accepted: ") then panic("fuzz: a refused split program is not named")
@@ -267,6 +272,39 @@ test 'the modules lane fails a seed whose forms the checker or the runs tell apa
 	if formsFault(endless.clone(), twin: endless.clone(), options: options).isSome() then panic("fuzz: two forms that run out of steps fail")
 end 'the modules lane fails a seed whose forms the checker or the runs tell apart, naming each form'
 
+// ModulesRun is what a test of the modules lane builds with: the options of a native run of the lane, what it compiles on and
+// the process that holds its files.
+type ModulesRun
+	var process as TestProcess
+	var options as FuzzOptions
+	var shared as SharedRuntime
+	var libraries as FixLibraries
+
+	static function start(programs Count) returns ModulesRun
+		var process = TestProcess.start()
+		var options = modulesLaneOptions(process)
+		options.native = true
+		let shared = nativeRuntime(options)
+		let libraries = prepareFixLibraries(knownTargetFlags(), programs: programs, given: options.base)
+		return ModulesRun{process: process, options: options, shared: shared, libraries: libraries}
+	end 'start'
+end 'ModulesRun'
+
+test 'a warm build of an edited modules program that takes nothing from the build cache is a fault'
+	var run = ModulesRun.start(1)
+	let seed = 1 as Count
+	let programs = modulesPrograms(fuzz.generateModuleEdit(seed))
+	let split = judgedProgram(run.options, program: programs.program.clone(), libraries: run.libraries, runs: true)
+	var directory = try WarmDirectory.make(run.shared, seed: seed) otherwise panic("fuzz: the warm directory cannot be made")
+	var faults = ast.StringList.create(0)
+	// Nothing was built into the directory's cache, so the warm build finds it empty.
+	judgeWarmBuild(run.options, edited: programs.edited.clone().unwrap(), split: split.outcome, directory: directory, shared: run.shared, faults: faults)
+	directory.removed()
+	run.process.ended()
+	let wrong = joinedFaults(faults)
+	if faults.count() != 1 or not wrong.isSome() or not wrong.clone().unwrap().startsWith("the warm build took no module of the program from the build cache") then panic("fuzz: a warm build on an empty cache reports {wrong}")
+end 'a warm build of an edited modules program that takes nothing from the build cache is a fault'
+
 // keptText is the text of the file that was kept at name below dir.
 function keptText(dir String, name String) returns String
 	let found = project.readTextFile(FilePath.joinedSpelling(dir, name: name))
@@ -274,19 +312,22 @@ function keptText(dir String, name String) returns String
 	return found.unwrap()
 end 'keptText'
 
-test 'a kept program of several files is a directory of those files alone, with its twin beside it'
+test 'a kept program of several files is a directory of those files alone, with its twin and its edited program beside it'
 	let dir = try ast.temporaryPath("minimaxon-fuzz-kept-{Process.id()}") otherwise panic("fuzz: no temporary directory")
 	let stale = FilePath.joinedSpelling(dir, name: FilePath.fromSlash("seed7/stale/stale.maxon"))
 	keepFile(stale, text: "")
-	let programs = modulesGenerated(7)
+	let programs = modulesPrograms(fuzz.generateModules(7))
 	keepPrograms(dir, stem: "seed7", programs: programs)
 	for file in programs.program.files 'files'
 		if keptText(dir, name: FilePath.fromSlash("seed7/{file.path}")) != file.text then panic("fuzz: {file.path} is not kept as it was written")
 	end 'files'
 	if keptText(dir, name: "seed7-joined.maxon") != programs.twin.clone().unwrap().onlyText() then panic("fuzz: the twin is not kept")
+	for file in programs.edited.clone().unwrap().program.files 'edited'
+		if keptText(dir, name: FilePath.fromSlash("seed7-edited/{file.path}")) != file.text then panic("fuzz: {file.path} of the edited program is not kept as it was written")
+	end 'edited'
 	if project.readTextFile(stale).isSome() then panic("fuzz: a file of an earlier program is left in the kept directory")
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("fuzz: {dir} is not a path"))
-end 'a kept program of several files is a directory of those files alone, with its twin beside it'
+end 'a kept program of several files is a directory of those files alone, with its twin and its edited program beside it'
 
 // waitsChain is a chain of the waits generator through doors to leaf, numbered number, whose held body is declared at rootLine.
 function waitsChain(number Count, doors fuzz.WaitsDoors, leaf fuzz.WaitsLeaf, rootLine Count) returns fuzz.WaitsChain

@@ -1,28 +1,30 @@
 // The modules lane judges a program of several modules against its one-module twin, the same program whose clashing names
 // carry their side. Both are compiled as a user's project is, not staged in the library tier. The generator aims at no refusal,
 // so each must be accepted, with no code fixed or excused, and each must run clean under the interpreter, where the two give one
-// output and exit code; with --native each form's executable runs as the interpreter ran that form.
+// output and exit code; with --native each form's executable runs as the interpreter ran that form, and the split program after
+// its edit is built twice, warm, on the build cache that the split program's build filled, and clean, with no cache, into two
+// executables that are equal byte for byte. The edited program is not interpreted: its executable's run differing from the
+// split program's is what shows an old copy of a module.
 
 let splitForm = "split program"
 
 let twinForm = "one-module twin"
 
-// modulesGenerated is what the modules generator writes for a seed.
-function modulesGenerated(seed Count) returns SeedPrograms
-	return modulesPrograms(fuzz.generateModules(seed))
-end 'modulesGenerated'
+let editedForm = "split program after its edit"
 
-// modulesPrograms are the two forms of a program of the modules generator as a run judges them.
-function modulesPrograms(consumes programs fuzz.ModulePrograms) returns SeedPrograms
-	var written = programs
+// modulesPrograms are the programs of a seed as the modules generator wrote them.
+function modulesPrograms(consumes generated fuzz.ModulePrograms) returns SeedPrograms
+	var written = generated
 	let split = fuzz.GeneratedProgram.make(exchange(written.split, value: fuzz.GeneratedFileList.create(0)))
-	return SeedPrograms.twinned(split, twin: fuzz.GeneratedProgram.oneFile(exchange(written.joined, value: "")))
+	let edited = fuzz.GeneratedProgram.make(exchange(written.edited, value: fuzz.GeneratedFileList.create(0)))
+	return SeedPrograms.ofModules(split, twin: fuzz.GeneratedProgram.oneFile(exchange(written.joined, value: "")), edited: EditedProgram.make(edited, kind: written.edit))
 end 'modulesPrograms'
 
 // modulesSummary is what a run of the modules lane came to, after the line every lane prints.
 function modulesSummary(tally FuzzTally, options FuzzOptions) returns String
 	var text = "{tally.accepted} programs split into modules and as one module were accepted and gave one output and exit code, {tally.concurrent} of them scheduling behaviours, each under {options.schedules} schedules\n"
-	if tally.failures > 0 then text = "{text}a failed seed N runs alone with {commandline.fuzzModulesFlag} {commandline.fuzzSeedFlag}N {commandline.fuzzCountFlag}1, and {commandline.fuzzDumpFlag} prints its program and its twin\n"
+	if options.native then text = "{text}{tally.warmBuilds} of them were built again after one edit, warm and with no cache, into executables equal byte for byte\n"
+	if tally.failures > 0 then text = "{text}a failed seed N runs alone with {commandline.fuzzModulesFlag} {commandline.fuzzSeedFlag}N {commandline.fuzzCountFlag}1, and {commandline.fuzzDumpFlag} prints its programs\n"
 	return text
 end 'modulesSummary'
 
@@ -42,11 +44,16 @@ function endingText(run GeneratedRun) returns String
 	return "ends with exit code {run.exitCode} and the output:\n{run.stdout}"
 end 'endingText'
 
+// sameEnding is whether two runs that both ended printed the same and exited alike.
+function sameEnding(one GeneratedRun, other GeneratedRun) returns bool
+	return one.exitCode == other.exitCode and one.stdout == other.stdout
+end 'sameEnding'
+
 // differingFormsFault is how the runs of the two forms differ, or none. Two forms that both run out of steps have no ending to
 // compare.
 function differingFormsFault(split GeneratedRun, twin GeneratedRun) returns Option with String
 	if split.timedOut and twin.timedOut then return Option.none
-	if split.timedOut == twin.timedOut and split.exitCode == twin.exitCode and split.stdout == twin.stdout then return Option.none
+	if split.timedOut == twin.timedOut and sameEnding(split, other: twin) then return Option.none
 	return Option.some("the {splitForm} and the {twinForm} differ: the {splitForm} {endingText(split)}\nwhere the {twinForm} {endingText(twin)}")
 end 'differingFormsFault'
 
@@ -69,8 +76,9 @@ function formsFault(split GeneratedRun, twin GeneratedRun, options FuzzOptions) 
 end 'formsFault'
 
 // pushExecutableFault adds how the executable of one form differs from the interpreter's run of it, and is whether it ran.
-function pushExecutableFault(options FuzzOptions, judged JudgedProgram, form String, shared SharedRuntime, mutates faults ast.StringList) returns bool throws ast.OutputRefusal
-	let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: judged.outcome, pins: options.pins)
+// The executable is built into the build cache at cache where there is one.
+function pushExecutableFault(options FuzzOptions, judged JudgedProgram, form String, shared SharedRuntime, cache Option with String, mutates faults ast.StringList) returns bool throws ast.OutputRefusal
+	let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: judged.outcome, pins: options.pins, cache: cache)
 	if check.mismatch != "" then faults.push("the executable of the {form} and the interpreter differ: {check.mismatch}")
 	return check.ran
 end 'pushExecutableFault'
@@ -92,9 +100,155 @@ type JudgedForms
 	end 'fault'
 end 'JudgedForms'
 
+let warmDirectoryUse = "minimaxon-fuzz-warm"
+
+let warmCacheName = "cache"
+
+let warmMetricsName = "warm.metrics"
+
+let warmBuildName = "warm"
+
+let cleanBuildName = "clean"
+
+// WarmDirectory is what the warm build of one seed has of its own: a directory of temporary files that holds its build cache,
+// the metrics of the warm build and the two executables, and the process's writer of the cache.
+type WarmDirectory
+	var root as FilePath
+	var scratches as scratch.Registry.handle
+	var writer as SegmentStore.handle
+
+	static function make(shared SharedRuntime, seed Count) returns WarmDirectory throws ast.OutputRefusal
+		let root = try emptyTemporaryDirectory(shared.scratches, use: warmDirectoryUse, of: "{seed}")
+		let writer = match shared.store.clone() 'store'
+			some(held) gives held.clone()
+			none panic("fuzz: a runtime that compiles executables has a writer of the build cache")
+		end 'store'
+		return WarmDirectory{root: root, scratches: shared.scratches.clone(), writer: writer}
+	end 'make'
+
+	function cache() returns String
+		return FilePath.joinedSpelling(root.path, name: warmCacheName)
+	end 'cache'
+
+	function metrics() returns String
+		return FilePath.joinedSpelling(root.path, name: warmMetricsName)
+	end 'metrics'
+
+	// executable is where the build called name puts its executable: the two have one file name, which an executable holds, so
+	// each has a directory of its own.
+	function executable(name String) returns String
+		let directory = FilePath.joinedSpelling(root.path, name: name)
+		try project.makeDirectories(directory) otherwise panic("fuzz: the directory {directory} cannot be made")
+		return FilePath.joinedSpelling(directory, name: executableName("fuzz.maxon", suffix: executableExtension(hostTarget())))
+	end 'executable'
+
+	// settle waits until the records that the builds so far put in the cache are written.
+	function settle()
+		awaitAppends(writer)
+	end 'settle'
+
+	function removed()
+		self.settle()
+		_ = removeNamingStuck(scratches, directory: root, command: commandline.fuzzCommandName, where: "in the fuzzer's temporary directory")
+	end 'removed'
+end 'WarmDirectory'
+
+// cacheUseFault is why what the compiles of a warm build lowered fails the seed, or none, for a program of modules modules. A
+// module taken from the cache is not lowered, so a build whose last compile lowers as many as the program has took none of
+// them, and one that lowers none built no edited module.
+function cacheUseFault(metrics String, modules Count) returns Option with String
+	let lowered = loweredByCompile(try FilePath.from(metrics) otherwise panic("fuzz: the metrics {metrics} have no path"))
+	var total = 0 as Count
+	var last = 0 as Count
+	for count in lowered 'compiles'
+		total = try total + count otherwise panic("fuzz: more modules lowered than memory")
+		last = count
+	end 'compiles'
+	if total == 0 then return Option.some("the warm build of the edited program built no module again")
+	if last >= modules then return Option.some("the warm build took no module of the program from the build cache that the split program's build filled: it lowered {last} modules, and the program has {modules}")
+	return Option.none
+end 'cacheUseFault'
+
+// builtBytes are the bytes of the executable at exe.
+function builtBytes(exe String) returns ByteArray
+	let path = try FilePath.from(exe) otherwise panic("fuzz: the executable {exe} has no path")
+	return try File.readBinary(path) otherwise panic("fuzz: the executable {exe} cannot be read")
+end 'builtBytes'
+
+// differingOffset is the offset of the first byte at which one and other differ: the length of the shorter where it is the
+// start of the longer, and none where they are equal.
+function differingOffset(one ByteArray, other ByteArray) returns Option with Count
+	if one == other then return Option.none
+	var shorter = one.count()
+	if other.count() < shorter then shorter = other.count()
+	for at in 0 upto shorter 'bytes'
+		let left = one.get(at)
+		let right = other.get(at)
+		if left != right then return Option.some(at)
+	end 'bytes'
+	return Option.some(shorter)
+end 'differingOffset'
+
+// executableEnding is how a run of the executable at exe ended.
+function executableEnding(exe String, pins HashPins) returns String
+	return match consumes executedGenerated(exe, pins: pins, serial: 0) 'run'
+		ran(out) gives "ends with exit code {target.exitCodeOf(out.status)} and the output:\n{out.stdout}"
+		noOutput(why, _) gives "gives no output: {why}"
+	end 'run'
+end 'executableEnding'
+
+// pushEditedOutputFault adds why what a run of the executable of the edited program wrote fails the seed: a defect of the run,
+// or the ending of the split program, with which a copy of what was there before the edit would not show.
+function pushEditedOutputFault(out ProgramOutput, named String, split GeneratedRun, mutates faults ast.StringList)
+	let defect = runDefect(out)
+	if defect.isSome() then faults.push("the {named}: {defect.unwrap()}")
+	if target.exitCodeOf(out.status) == split.exitCode and out.stdout == split.stdout then faults.push("the {named} prints and exits as the {splitForm} does, so the edit changes nothing that shows")
+end 'pushEditedOutputFault'
+
+// pushEditedRunFault adds why the run of the executable of the edited program, at exe, fails the seed.
+function pushEditedRunFault(exe String, named String, split GeneratedRun, pins HashPins, mutates faults ast.StringList)
+	match consumes executedGenerated(exe, pins: pins, serial: 0) 'run'
+		ran(out) then pushEditedOutputFault(out, named: named, split: split, faults: faults)
+		noOutput(why, _) then faults.push("the executable of the {named}: {why}")
+	end 'run'
+end 'pushEditedRunFault'
+
+// judgeWarmBuild adds why the split program after its edit fails the seed. The build of it on directory's cache, which holds
+// what the build of the split program put there, takes modules from it and builds others again, and its executable is byte for
+// byte the one built with no cache, whose run differs from the split program's.
+function judgeWarmBuild(options FuzzOptions, edited EditedProgram, split GeneratedRun, directory WarmDirectory, shared SharedRuntime, mutates faults ast.StringList)
+	let named = "{editedForm} ({edited.kind.name})"
+	var warmOptions = nativeOptions(shared, lane: options.lane)
+	takeCache(warmOptions, dir: directory.cache(), compiler: compilerIdentity())
+	warmOptions.metrics = directory.metrics()
+	let warm = directory.executable(warmBuildName)
+	var warmErrs = diag.ErrorList.create(0)
+	buildGenerated(shared, program: edited.program, output: warm, options: warmOptions, errs: warmErrs)
+	let clean = directory.executable(cleanBuildName)
+	var cleanErrs = diag.ErrorList.create(0)
+	buildGenerated(shared, program: edited.program, output: clean, options: nativeOptions(shared, lane: options.lane), errs: cleanErrs)
+	if cleanErrs.count() > 0 'refused'
+		faults.push("the {named} is refused where the {splitForm} is accepted: {joinErrors(cleanErrs)}")
+		return
+	end 'refused'
+	if warmErrs.count() > 0 'warmRefused'
+		faults.push("the {named} compiles with no cache and not warm: {joinErrors(warmErrs)}")
+		return
+	end 'warmRefused'
+	let unused = cacheUseFault(directory.metrics(), modules: edited.program.files.count())
+	if unused.isSome() then faults.push(unused.unwrap())
+	let warmBytes = builtBytes(warm)
+	let cleanBytes = builtBytes(clean)
+	let offset = differingOffset(warmBytes, other: cleanBytes)
+	if offset.isSome() 'differ'
+		faults.push("the warm and the clean build of the {named} differ, first at offset {offset.unwrap()}: the warm executable has {warmBytes.count()} bytes and the clean one {cleanBytes.count()}.\nThe warm executable {executableEnding(warm, pins: options.pins)}\nwhere the clean one {executableEnding(clean, pins: options.pins)}")
+	end 'differ' else 'alike'
+		pushEditedRunFault(clean, named: named, split: split, pins: options.pins, faults: faults)
+	end 'alike'
+end 'judgeWarmBuild'
+
 // judgeModules judges the program of a seed of the modules generator and its twin and adds what they came to to the tally.
-function judgeModules(options FuzzOptions, seed Count, library String, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
-	let programs = seedPrograms(options, seed: seed, library: library)
+function judgeModules(options FuzzOptions, seed Count, programs SeedPrograms, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
 	let forms = JudgedForms.of(options, programs: programs, libraries: libraries)
 	let fault = forms.fault(options)
 	if fault.isSome() 'failed'
@@ -107,13 +261,17 @@ function judgeModules(options FuzzOptions, seed Count, library String, libraries
 	end 'timedOut'
 	tally.countClean(forms.split.outcome)
 	if not options.native then return
+	var directory = try WarmDirectory.make(shared, seed: seed)
 	var faults = ast.StringList.create(0)
-	let splitRan = try pushExecutableFault(options, judged: forms.split, form: splitForm, shared: shared, faults: faults)
-	let twinRan = try pushExecutableFault(options, judged: forms.twin, form: twinForm, shared: shared, faults: faults)
-	let differ = joinedFaults(faults)
-	if differ.isSome() 'differ'
-		fail(tally, options: options, seed: seed, programs: programs, message: differ.unwrap())
-	end 'differ' else if splitRan and twinRan 'ran'
-		tally.countCompared(forms.split.outcome)
-	end 'ran'
+	let splitRan = try pushExecutableFault(options, judged: forms.split, form: splitForm, shared: shared, cache: Option.some(directory.cache()), faults: faults)
+	let twinRan = try pushExecutableFault(options, judged: forms.twin, form: twinForm, shared: shared, cache: Option.none, faults: faults)
+	if faults.count() == 0 'alike'
+		if splitRan and twinRan then tally.countCompared(forms.split.outcome)
+		directory.settle()
+		judgeWarmBuild(options, edited: programs.edited.clone().unwrap(), split: forms.split.outcome, directory: directory, shared: shared, faults: faults)
+		if faults.count() == 0 then tally.countWarmBuild()
+	end 'alike'
+	directory.removed()
+	let wrong = joinedFaults(faults)
+	if wrong.isSome() then fail(tally, options: options, seed: seed, programs: programs, message: wrong.unwrap())
 end 'judgeModules'

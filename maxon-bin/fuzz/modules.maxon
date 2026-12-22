@@ -1361,7 +1361,7 @@ type ModuleWriter
 		end 'which'
 	end 'shape'
 
-	function write(mutates self, shapes ModuleShapeList)
+	function write(mutates self, shapes ModuleShapeList, last String)
 		for which in shapes 'each'
 			self.shape(which)
 		end 'each'
@@ -1371,6 +1371,7 @@ type ModuleWriter
 		for line in body 'statements'
 			lines.push(OwnedLine.make(Owner.main, text: line.clone()))
 		end 'statements'
+		self.put(Owner.main, text: last)
 		self.put(Owner.main, text: "{kwReturn} {status}")
 		self.close(Owner.main, name: "main")
 	end 'write'
@@ -1416,12 +1417,15 @@ function moduleShapesOf(seed Count) returns ModuleShapeList
 end 'moduleShapesOf'
 
 // ModulePrograms is one program in its two forms: the files of its modules, main.maxon first, and its twin of one module.
+// edited is the split program after its one edit, of the kind edit (moduleedits.maxon).
 export type ModulePrograms
 	export var split as GeneratedFileList
 	export var joined as String
+	export var edited as GeneratedFileList
+	export var edit as ModuleEditKind
 
-	static function make(consumes split GeneratedFileList, consumes joined String) returns ModulePrograms
-		return ModulePrograms{split: split, joined: joined}
+	static function make(consumes split GeneratedFileList, consumes joined String, consumes edited GeneratedFileList, edit ModuleEditKind) returns ModulePrograms
+		return ModulePrograms{split: split, joined: joined, edited: edited, edit: edit}
 	end 'make'
 end 'ModulePrograms'
 
@@ -1429,24 +1433,26 @@ end 'ModulePrograms'
 export function programsOf(seed Count, shapes ModuleShapeList) returns ModulePrograms
 	// The draws of the shapes are apart from the draw of which there are.
 	let drawing = wrapAdd(seed, b: seedMultiplier)
+	let edit = ModuleEdit.draw(seed)
 	var apart = ModuleWriter.new(drawing, form: Form.split)
-	apart.write(shapes)
+	apart.write(shapes, last: edit.mainStatement(Form.split))
 	var files = GeneratedFileList.create(0)
 	for owner in [Owner.main, Owner.left, Owner.right, Owner.shared] as OwnerList 'modules'
 		let text = apart.text(owner)
 		if text.isEmpty() then continue 'modules'
-		var path = "{owner.name}/{owner.name}.maxon"
+		var path = moduleFile(owner.name)
 		if owner == Owner.main then path = "main.maxon"
 		files.push(GeneratedFile.make(path, text: text))
 	end 'modules'
 	var twin = ModuleWriter.new(drawing, form: Form.joined)
-	twin.write(shapes)
+	twin.write(shapes, last: edit.mainStatement(Form.joined))
 	var whole = StringList.create(0)
 	for owner in [Owner.shared, Owner.left, Owner.right, Owner.main] as OwnerList 'parts'
 		let text = twin.text(owner)
 		if not text.isEmpty() then whole.push(text)
 	end 'parts'
-	return ModulePrograms.make(files, joined: whole.joined(separator: "\n"))
+	whole.push(edit.joinedText())
+	return ModulePrograms.make(edit.splitFiles(files, edited: false), joined: whole.joined(separator: "\n"), edited: edit.splitFiles(files, edited: true), edit: edit.kind)
 end 'programsOf'
 
 // generateModules writes the program of the seed.

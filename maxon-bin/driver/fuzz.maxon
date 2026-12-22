@@ -24,7 +24,7 @@ let workerMarker = "@"
 // then the rejected codes.
 let workerTally = "tally "
 
-let tallyWords = 14 as Count
+let tallyWords = 15 as Count
 
 let defaultGeneratedPrograms = 300 as Count
 
@@ -124,24 +124,37 @@ function laneLibrary(home ast.Home, lane FuzzLane) returns Option with String
 	return libraryText(home, name: file.unwrap())
 end 'laneLibrary'
 
-// SeedPrograms is what the generator of a lane writes for a seed: the program, and in the modules lane its one-module twin.
+// EditedProgram is a program of the modules lane after its one edit, and what the edit changed.
+type EditedProgram
+	var program as fuzz.GeneratedProgram
+	var kind as fuzz.ModuleEditKind
+
+	static function make(consumes program fuzz.GeneratedProgram, kind fuzz.ModuleEditKind) returns EditedProgram
+		return EditedProgram{program: program, kind: kind}
+	end 'make'
+end 'EditedProgram'
+
+// SeedPrograms is what the generator of a lane writes for a seed: the program, and in the modules lane its one-module twin
+// and the program after its edit.
 type SeedPrograms
 	var program as fuzz.GeneratedProgram
 	var twin as Option with fuzz.GeneratedProgram
+	var edited as Option with EditedProgram
 
 	static function alone(consumes program fuzz.GeneratedProgram) returns SeedPrograms
-		return SeedPrograms{program: program, twin: Option.none}
+		return SeedPrograms{program: program, twin: Option.none, edited: Option.none}
 	end 'alone'
 
-	static function twinned(consumes program fuzz.GeneratedProgram, consumes twin fuzz.GeneratedProgram) returns SeedPrograms
-		return SeedPrograms{program: program, twin: Option.some(twin)}
-	end 'twinned'
+	static function ofModules(consumes program fuzz.GeneratedProgram, consumes twin fuzz.GeneratedProgram, consumes edited EditedProgram) returns SeedPrograms
+		return SeedPrograms{program: program, twin: Option.some(twin), edited: Option.some(edited)}
+	end 'ofModules'
 
-	// forms are the program and its twin where it has one.
+	// forms are every program the seed writes, each of which the checker accepts.
 	function forms() returns GeneratedPrograms
 		var all = GeneratedPrograms.create(0)
 		all.push(program.clone())
 		if twin.isSome() then all.push(twin.clone().unwrap())
+		if edited.isSome() then all.push(edited.clone().unwrap().program.clone())
 		return all
 	end 'forms'
 end 'SeedPrograms'
@@ -156,7 +169,7 @@ function seedPrograms(options FuzzOptions, seed Count, library String) returns S
 		concurrent gives SeedPrograms.alone(fuzz.generateConcurrent(seed, library: library))
 		waits gives SeedPrograms.alone(waitsGenerated(seed, library: library))
 		ownership gives SeedPrograms.alone(ownershipGenerated(seed, library: library))
-		modules gives modulesGenerated(seed)
+		modules gives modulesPrograms(fuzz.generateModules(seed))
 		services or
 		scheduler panic("fuzz: the services and scheduler lanes write no program of a seed")
 	end 'lane'
@@ -267,7 +280,7 @@ enum FuzzLane
 			concurrent or
 			waits or
 			ownership gives "seed<N>.maxon"
-			modules gives "the directory seed<N>/, with its one-module twin as seed<N>-joined.maxon"
+			modules gives "the directory seed<N>/, with its one-module twin as seed<N>-joined.maxon and the program after its edit as the directory seed<N>-edited/"
 			services or
 			scheduler panic("fuzz: the services and scheduler lanes keep no program of a seed")
 		end 'lane'
@@ -557,22 +570,34 @@ type NativeCheck
 	end 'differs'
 end 'NativeCheck'
 
-// compareNative compiles the program the interpreter just ran and runs the executable. A program that schedules behaviours
-// runs several times, and a run that ends in a trap may have printed more or
-// less of main's output first than the interpreter did, since a behaviour runs beside main: one output must be the start
-// of the other.
-function compareNative(shared SharedRuntime, program fuzz.GeneratedProgram, lane FuzzLane, outcome GeneratedRun, pins HashPins) returns NativeCheck throws ast.OutputRefusal
-	let exe = try temporaryExecutable("fuzz.maxon", suffix: executableExtension(hostTarget()), command: commandline.fuzzCommandName)
-	scratch.registered(shared.scratches, path: exe)
+// nativeOptions are the options of each build of a generated program of the lane.
+function nativeOptions(shared SharedRuntime, lane FuzzLane) returns Options
 	var options = testOptions(shared.blankOptions())
 	options.stagesInLibrary = lane.stagesInLibrary()
 	options.verifyIr = shared.verifiesIr
-	var errs = diag.ErrorList.create(0)
+	return options
+end 'nativeOptions'
+
+// buildGenerated compiles program on the runtime to the executable output, and adds what the compile reports to errs, sorted.
+function buildGenerated(shared SharedRuntime, program fuzz.GeneratedProgram, output String, options Options, mutates errs diag.ErrorList)
 	var p = shared.projectForProgram(options)
 	let first = p.moduleCount()
 	let memory = discoverGenerated(p, program: program, errs: errs)
-	_ = compileDiscovered(p, memory: memory, first: first, ready: shared.readyFor(options), output: exe, options: options, errs: errs)
+	_ = compileDiscovered(p, memory: memory, first: first, ready: shared.readyFor(options), output: output, options: options, errs: errs)
 	diag.sortErrors(errs)
+end 'buildGenerated'
+
+// compareNative compiles the program the interpreter just ran, into the build cache at cache where there is one, and runs the
+// executable. A program that schedules behaviours runs several times, and a run that ends in a trap may have printed more or
+// less of main's output first than the interpreter did, since a behaviour runs beside main: one output must be the start
+// of the other.
+function compareNative(shared SharedRuntime, program fuzz.GeneratedProgram, lane FuzzLane, outcome GeneratedRun, pins HashPins, cache Option with String = Option.none) returns NativeCheck throws ast.OutputRefusal
+	let exe = try temporaryExecutable("fuzz.maxon", suffix: executableExtension(hostTarget()), command: commandline.fuzzCommandName)
+	scratch.registered(shared.scratches, path: exe)
+	var options = nativeOptions(shared, lane: lane)
+	if cache.isSome() then takeCache(options, dir: cache.clone().unwrap(), compiler: compilerIdentity())
+	var errs = diag.ErrorList.create(0)
+	buildGenerated(shared, program: program, output: exe, options: options, errs: errs)
 	let check = NativeCheck.differs("the program did not compile: {joinErrors(errs)}", ran: false) if errs.count() > 0 else nativeRuns(exe, outcome: outcome, pins: pins)
 	removeTemporaryExecutable(shared.scratches, exe: exe)
 	return check
@@ -596,27 +621,49 @@ function nativeRuns(exe String, outcome GeneratedRun, pins HashPins) returns Nat
 	return NativeCheck.agreed(true)
 end 'nativeRuns'
 
-// compareExecutable runs the executable of a generated program under the deadline of every program the driver runs (runExecutable),
-// as the run numbered serial under pins, and compares it with the interpreter's outcome: a program that outlives it, or that leaves a
-// process running, is a difference that says so.
-function compareExecutable(exe String, outcome GeneratedRun, pins HashPins, serial Count) returns NativeCheck
+// GeneratedExecution is what came of a run of the executable of a generated program: what it wrote, or why it has nothing to
+// judge and whether it ran.
+union GeneratedExecution
+	ran(out ProgramOutput)
+	noOutput(why String, started bool)
+end 'GeneratedExecution'
+
+// executedGenerated runs the executable of a generated program under the deadline of every program the driver runs
+// (runExecutable), as the run numbered serial under pins. A program that outlives it, or that leaves a process running, has
+// no output to judge.
+function executedGenerated(exe String, pins HashPins, serial Count) returns GeneratedExecution
 	return match consumes runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: pins, serial: serial, runEnd: Option.none) 'run'
+		ran(out) gives GeneratedExecution.ran(out)
+		leftRunning(_, running) gives GeneratedExecution.noOutput("{exe}: {leftRunningReport(executableReportSubject, entries: running)}", started: true)
+		cannotStart(reason) gives GeneratedExecution.noOutput("cannot run {exe}: {reason}", started: false)
+		timedOut(report) gives GeneratedExecution.noOutput("{exe}: {report}", started: false)
+	end 'run'
+end 'executedGenerated'
+
+// compareExecutable runs the executable of a generated program (executedGenerated) and compares it with the interpreter's
+// outcome.
+function compareExecutable(exe String, outcome GeneratedRun, pins HashPins, serial Count) returns NativeCheck
+	return match consumes executedGenerated(exe, pins: pins, serial: serial) 'run'
 		ran(out) gives compareRun(out, outcome: outcome)
-		leftRunning(_, running) gives NativeCheck.differs("{exe}: {leftRunningReport(executableReportSubject, entries: running)}", ran: true)
-		cannotStart(reason) gives NativeCheck.differs("cannot run {exe}: {reason}", ran: false)
-		timedOut(report) gives NativeCheck.differs("{exe}: {report}", ran: false)
+		noOutput(why, started) gives NativeCheck.differs(why, ran: started)
 	end 'run'
 end 'compareExecutable'
 
-// compareRun is how one run of the executable compares with the interpreter's outcome. A report of the sanitizer is judged
-// first, since it says the interpreter ran clean a program that the executable's own checks refuse.
-function compareRun(out ProgramOutput, outcome GeneratedRun) returns NativeCheck
+// runDefect is what the run of an executable says of itself that no program the checker accepted says, or none: a report of
+// the sanitizer, or a heap box it did not free.
+function runDefect(out ProgramOutput) returns Option with String
 	let report = sanitizerReportOf(out)
-	if report.isSome() then return NativeCheck.differs("the executable's sanitizer reports {report.unwrap()}", ran: true)
-	if findText(out.stderr, needle: leakMessage).isSome() 'leaked'
-		// The interpreter found no leak, so a box the executable still holds is one that it did not free.
-		return NativeCheck.differs("the executable ended with live heap boxes: {out.stderr}", ran: true)
-	end 'leaked'
+	if report.isSome() then return Option.some("the executable's sanitizer reports {report.unwrap()}")
+	if findText(out.stderr, needle: leakMessage).isSome() then return Option.some("the executable ended with live heap boxes: {out.stderr}")
+	return Option.none
+end 'runDefect'
+
+// compareRun is how one run of the executable compares with the interpreter's outcome. A defect of the run (runDefect) is
+// judged first, since it says the interpreter ran clean a program that the executable's own checks refuse, or left a box that
+// it found no leak of.
+function compareRun(out ProgramOutput, outcome GeneratedRun) returns NativeCheck
+	let defect = runDefect(out)
+	if defect.isSome() then return NativeCheck.differs(defect.unwrap(), ran: true)
 	if target.exitCodeOf(out.status) != outcome.exitCode 'exit'
 		return NativeCheck.differs("exit code {target.exitCodeOf(out.status)} against {outcome.exitCode}, standard error: {out.stderr}", ran: true)
 	end 'exit'
@@ -633,6 +680,7 @@ function keepPrograms(dir String, stem String, programs SeedPrograms)
 	if dir == "" then return
 	keepProgram(dir, stem: stem, program: programs.program)
 	if programs.twin.isSome() then keepProgram(dir, stem: "{stem}-joined", program: programs.twin.clone().unwrap())
+	if programs.edited.isSome() then keepProgram(dir, stem: "{stem}-edited", program: programs.edited.clone().unwrap().program)
 end 'keepPrograms'
 
 // keepProgram saves a program of one file as the file stem.maxon of dir, and one of several as the directory stem, which holds
@@ -684,11 +732,13 @@ function listing(program fuzz.GeneratedProgram, numbers bool) returns String
 	return out
 end 'listing'
 
-// seedListing is the listing of what a seed wrote, the twin after the program where there is one.
+// seedListing is the listing of what a seed wrote: the program, and after it the twin and the program after its edit where
+// there are any.
 function seedListing(programs SeedPrograms, numbers bool) returns String
-	let program = listing(programs.program, numbers: numbers)
-	if not programs.twin.isSome() then return program
-	return "{program}\n// the one-module twin\n{listing(programs.twin.clone().unwrap(), numbers: numbers)}"
+	var out = listing(programs.program, numbers: numbers)
+	if programs.twin.isSome() then out = "{out}\n// the one-module twin\n{listing(programs.twin.clone().unwrap(), numbers: numbers)}"
+	if programs.edited.isSome() then out = "{out}\n// the split program after its edit\n{listing(programs.edited.clone().unwrap().program, numbers: numbers)}"
+	return out
 end 'seedListing'
 
 // numbered is the source with the number of each line before it.
@@ -732,11 +782,13 @@ type FuzzTally
 	var proven as Count
 	// judged is what the lanes of units (fuzzjudge.maxon) made of their programs' units.
 	var judged as UnitTally
+	// warmBuilds is how many edited programs of the modules lane built warm and clean to one executable.
+	var warmBuilds as Count
 	var rejectedCodes as ast.StringList
 	var rejectedCounts as table.StringMap with Count
 
 	static function new() returns FuzzTally
-		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, judged: UnitTally.new(), rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new()}
+		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, judged: UnitTally.new(), warmBuilds: 0, rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new()}
 	end 'new'
 
 	// reject counts programs that the checker refused, by the code of the first diagnostic of each.
@@ -766,6 +818,10 @@ type FuzzTally
 		if outcome.behaviours > 0 then comparedConcurrent = table.successor(comparedConcurrent)
 	end 'countCompared'
 
+	function countWarmBuild(mutates self)
+		warmBuilds = table.successor(warmBuilds)
+	end 'countWarmBuild'
+
 	// countAccesses adds the accesses of a proof program and the share the analysis proved: proofAccessTally's two numbers.
 	function countAccesses(mutates self, counts project.CountList)
 		accesses = try accesses + (try counts.get(0) otherwise panic("counts: index out of range")) otherwise panic("fuzz: more accesses than memory")
@@ -774,7 +830,7 @@ type FuzzTally
 
 	// the counts of the worker's line, which ends a worker's output: its numbers in order, then the rejected codes with their counts.
 	function line() returns String
-		var text = "{workerTally}{accepted} {trapped} {timedOut} {failures} {compared} {comparedConcurrent} {concurrent} {behaviours} {accesses} {proven} {judged.units} {judged.refused} {judged.conservative}"
+		var text = "{workerTally}{accepted} {trapped} {timedOut} {failures} {compared} {comparedConcurrent} {concurrent} {behaviours} {accesses} {proven} {judged.units} {judged.refused} {judged.conservative} {warmBuilds}"
 		for i in 0 upto rejectedCodes.count() 'codes'
 			let count = (try rejectedCounts.get(rejectedCodes.get(i)) otherwise panic("table: no value was recorded for the key"))
 			text = "{text} {rejectedCodes.get(i)}:{count}"
@@ -805,6 +861,7 @@ type FuzzTally
 		judged.units = tallied(judged.units, numbers: numbers, at: 10)
 		judged.refused = tallied(judged.refused, numbers: numbers, at: 11)
 		judged.conservative = tallied(judged.conservative, numbers: numbers, at: 12)
+		warmBuilds = tallied(warmBuilds, numbers: numbers, at: 13)
 		for i in tallyWords upto words.count() 'codes'
 			let split = findText(words.get(i), needle: ":")
 			if split.isSome() 'pair'
@@ -979,7 +1036,7 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 		match options.lane 'lane'
 			waits then judgeWaits(options, seed: seed, library: library, tally: tally)
 			ownership then try judgeOwnership(options, seed: seed, library: library, shared: shared, tally: tally)
-			modules then try judgeModules(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: tally)
+			modules then try judgeModules(options, seed: seed, programs: seedPrograms(options, seed: seed, library: library), libraries: libraries, shared: shared, tally: tally)
 			standard or
 			proofs or
 			concurrent then try judgeGeneratedProgram(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: tally)

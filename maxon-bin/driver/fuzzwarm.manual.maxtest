@@ -1,0 +1,31 @@
+// The warm build of the modules lane for each kind of edit, on a program of the edit's addition alone. Manual: it builds
+// several executables a seed.
+
+// seedsOfEachEdit is how many seeds the test builds for each kind of edit.
+let seedsOfEachEdit = 3 as Count
+
+// editSearchSeeds is how many seeds from the first the test searches for those of a kind of edit.
+let editSearchSeeds = 100 as Count
+
+// seedsOfEdit are the first seedsOfEachEdit seeds whose modules program draws the edit kind.
+function seedsOfEdit(kind fuzz.ModuleEditKind) returns project.CountList
+	var seeds = project.CountList.create(0)
+	for seed in 1 upto editSearchSeeds + 1 'seeds'
+		if fuzz.generateModuleEdit(seed).edit == kind then seeds.push(seed)
+		if seeds.count() == seedsOfEachEdit then return seeds
+	end 'seeds'
+	panic("fuzz: fewer than {seedsOfEachEdit} seeds up to {editSearchSeeds} draw the edit {kind.name}")
+end 'seedsOfEdit'
+
+test 'each kind of edit of a modules program builds warm and clean to one executable that prints otherwise'
+	let built = fuzz.ModuleEditKind.allCases.count() * seedsOfEachEdit
+	var run = ModulesRun.start(built)
+	var tally = FuzzTally.new()
+	for kind in fuzz.ModuleEditKind.allCases 'kinds'
+		for seed in seedsOfEdit(kind) 'seeds'
+			try judgeModules(run.options, seed: seed, programs: modulesPrograms(fuzz.generateModuleEdit(seed)), libraries: run.libraries, shared: run.shared, tally: tally) otherwise panic("fuzz: the warm directory of seed {seed} cannot be made")
+		end 'seeds'
+	end 'kinds'
+	run.process.ended()
+	if tally.failures != 0 or tally.warmBuilds != built then panic("fuzz: of {built} edits, {tally.failures} fail and {tally.warmBuilds} build warm and clean to one executable")
+end 'each kind of edit of a modules program builds warm and clean to one executable that prints otherwise'

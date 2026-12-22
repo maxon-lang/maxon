@@ -307,7 +307,7 @@ waits on `pending` and fails at once on `error`, which re-running the failed job
 
 `.github/workflows/nightly-fuzz.yml` runs `fuzz --native`, `fuzz --waits`, `fuzz --ownership --native --sanitize` and `fuzz --modules --native` every night, and on demand over a range given as `start` and `count`, on
 every lane whose row of `tools/scripts/targets/targets.tsv` has the role `nightly-fuzz` (`arm64-macos` and `arm64-linux`). By default a night runs 20,000 seeds from the days since 2026-01-01 times 20,000, so no two nights
-run the same seeds, and each mode runs the whole range but `--modules`, which runs its first 10,000 seeds (a `count` given by hand is every mode's). Its `prepare` job (on the services runner) decides the range, which it prints in its log and summary, from the day
+run the same seeds, and each mode runs the whole range but `--modules`, which runs its first 5,000 seeds (a `count` given by hand is every mode's). Its `prepare` job (on the services runner) decides the range, which it prints in its log and summary, from the day
 GitHub created the run rather than the clock's, so that a re-run after midnight UTC fuzzes the same seeds, and reads those lanes from the table; its `cross-built-compiler`
 job builds the compiler of the lane with no seed by `cross-built-compiler.yml`, as `ci.yml` does. Then the matrix jobs `fuzz` (the native mode), `fuzz-waits` (the waits mode), `fuzz-ownership` (the ownership mode, each seed's executable built with `--sanitize`) and `fuzz-modules` (the modules mode, programs of several files), each one job for each of those lanes, take each lane's compiler
 through the composite action `.github/actions/nightly-fuzz-compiler`: the lane
@@ -5870,10 +5870,21 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   and `right` is drawn as the side that names the other. The generator aims at no refusal, so any compile error of either form fails the run, naming a form that is accepted where
   the other is refused; no code is excused and nothing is fixed. Each form runs under the interpreter, which must report nothing, and the two
   must give one output and exit code; with `--native` (and `--sanitize`) each form's executable must run as the interpreter ran that form. A
-  seed whose forms both run out of steps is kept as `timeout<N>`, and one where only one does fails. Under `--keep=DIR` a failed seed is kept
-  as the directory `seed<N>/` (`main.maxon`, `left/left.maxon`, ...), which `maxon build` compiles as it was judged, and its twin as
-  `seed<N>-joined.maxon`. `--seed=N --count=1` runs the seed alone, and `--dump` and the report write each file under the spec's
-  `// --- file: <path>` marker, the twin after them. The gate runs 100 seeds natively (`fuzz --modules --native --count=100`).
+  seed whose forms both run out of steps is kept as `timeout<N>`, and one where only one does fails.
+
+  With `--native` each seed also builds the split program **warm** after one drawn edit (`maxon-bin/fuzz/moduleedits.maxon`). Every program
+  of the lane holds, beside its shapes, a module `relay` of thin functions that call functions of one name in `left` and `right`, which
+  `main` prints, and the edit is one of: two of relay's calls move to the function of one name in the other module, a side's function
+  body changes, a side's leaf body changes, a side's constant changes, or a side's default changes. The split program is built into a
+  build cache of the seed's own, the edited program is built on that cache (warm) and with no cache (clean), and the two executables must be
+  equal byte for byte; where they differ both are run and the failure names the first offset at which they differ and both outputs. A warm
+  build that takes no module of the program from the cache, or builds no module again, fails the seed, as does an edit whose
+  executable prints and exits as the split program's does. The edited program is not run under the interpreter.
+
+  Under `--keep=DIR` a failed seed is kept as the directory `seed<N>/` (`main.maxon`, `left/left.maxon`, ...), which `maxon build` compiles
+  as it was judged, its twin as `seed<N>-joined.maxon` and the edited program as `seed<N>-edited/`. `--seed=N --count=1` runs the seed
+  alone, and `--dump` and the report write each file under the spec's `// --- file: <path>` marker, the twin after them and then the edited
+  program. The gate runs 100 seeds natively (`fuzz --modules --native --count=100`).
 - **`fuzz --services`** is the brute force of backpressure (`maxon-bin/driver/services.maxon`): every send graph of one to four
   services that service 0 reaches, a service's edge to itself and cycles included, one of each class that renaming the others
   gives (6,898), runs `maxon-bin/fuzz/services.txt` under the interpreter, which reads the graph from its standard input: main

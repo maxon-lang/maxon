@@ -1,0 +1,230 @@
+// The addition that the program of a seed of the modules generator takes, which the lane's warm build (--native) edits:
+// functions of one name in left and right, the module relay whose thin functions call them, and a line of main that prints
+// what relay's give. It is written for both forms, and after one drawn edit for the split program.
+
+// moduleEditSeedOffset keeps the edit's draws apart from those of the seed's shapes and of their bodies.
+let moduleEditSeedOffset = 7919 as Count
+
+let relayModule = "relay"
+
+// editArgument is what main gives every function of relay, past the end of the recursion of a side's tally.
+let editArgument = 3 as Count
+
+// editDraws is how many numbers each draw of a side picks from, few enough that the two sides' ranges never meet.
+let editDraws = 9 as Count
+
+let leastStep = 1 as Count
+
+let leastLift = 20 as Count
+
+let leastPad = 100 as Count
+
+let leastWeight = 1000 as Count
+
+// rightOffset sets the numbers of right apart from left's, so that a call which reaches the other side's function of one name
+// gives another output.
+let rightOffset = 10 as Count
+
+let tallyStem = "Tally"
+
+let liftedStem = "Lifted"
+
+let paddedStem = "Padded"
+
+let weightStem = "Weight"
+
+// ModuleEditKind is what the edit changes.
+export enum ModuleEditKind
+	// movedCall exchanges the sides whose tally two functions of relay call, so that each moves its call to the function of
+	// one name in the other module, and relay names both modules before and after.
+	movedCall
+	// loopedBody changes the body of one side's tally, which calls itself.
+	loopedBody
+	// copiedBody changes the body of one side's lifted, a leaf.
+	copiedBody
+	// constantValue changes one side's constant, which relay reads.
+	constantValue
+	// defaultValue changes the default of a parameter of one side's padded, which relay's call leaves out.
+	defaultValue
+end 'ModuleEditKind'
+
+// SideValues are the numbers in the declarations of one side.
+type SideValues
+	var step as Count
+	var lift as Count
+	var pad as Count
+	var weight as Count
+
+	static function drawn(mutates rng Rand, offset Count) returns SideValues
+		let step = drawnValue(rng, least: leastStep, offset: offset)
+		let lift = drawnValue(rng, least: leastLift, offset: offset)
+		let pad = drawnValue(rng, least: leastPad, offset: offset)
+		let weight = drawnValue(rng, least: leastWeight, offset: offset)
+		return SideValues{step: step, lift: lift, pad: pad, weight: weight}
+	end 'drawn'
+end 'SideValues'
+
+function drawnValue(mutates rng Rand, least Count, offset Count) returns Count
+	return rng.atLeast(wrapAdd(least, b: offset), extra: editDraws)
+end 'drawnValue'
+
+// moduleFile is the path of the one file of the module of that name, which is not main.
+function moduleFile(name String) returns String
+	return "{name}/{name}.maxon"
+end 'moduleFile'
+
+// declaredAs is the name that a declaration of side is written under.
+function declaredAs(stem String, side Owner, form Form) returns String
+	if form == Form.split then return "edit{stem}"
+	return sided("edit{stem}", side: side)
+end 'declaredAs'
+
+// referredAs is how another module names that declaration.
+function referredAs(stem String, side Owner, form Form) returns String
+	let name = declaredAs(stem, side: side, form: form)
+	if form == Form.split then return "{side.name}.{name}"
+	return name
+end 'referredAs'
+
+function addingFailed(sum String) returns String
+	return "{kwTry} {sum} {kwOtherwise} panic(\"past a word\")"
+end 'addingFailed'
+
+// countFunction is an exported function that takes parameters and gives the Count of body's lines.
+function countFunction(name String, parameters String, body String) returns String
+	return "{kwExport} {kwFunction} {name}({parameters}) {kwReturns} Count\n{body}{kwEnd} '{name}'\n\n"
+end 'countFunction'
+
+// RelayFunction is a function of relay: its name, and the expression that it gives for its parameter n.
+type RelayFunction
+	var name as String
+	var value as String
+
+	static function make(consumes name String, consumes value String) returns RelayFunction
+		return RelayFunction{name: name, value: value}
+	end 'make'
+end 'RelayFunction'
+
+typealias RelayFunctionList = Array with RelayFunction
+
+// generateModuleEdit writes the program of the seed's addition and edit alone, with no shape.
+export function generateModuleEdit(seed Count) returns ModulePrograms
+	return programsOf(seed, shapes: ModuleShapeList.create(0))
+end 'generateModuleEdit'
+
+// ModuleEdit is the addition of one seed and the edit drawn for it.
+type ModuleEdit
+	var kind as ModuleEditKind
+	// side is the side whose declaration the edit changes, where it changes one.
+	var side as Owner
+	var leftValues as SideValues
+	var rightValues as SideValues
+	// change is what the edit adds to the number it changes.
+	var change as Count
+
+	static function draw(seed Count) returns ModuleEdit
+		var rng = Rand.new(wrapAdd(seed, b: moduleEditSeedOffset))
+		let kind = chosen(rng, from: ModuleEditKind.allCases)
+		let side = chosen(rng, from: [Owner.left, Owner.right] as OwnerList)
+		let leftValues = SideValues.drawn(rng, offset: 0)
+		let rightValues = SideValues.drawn(rng, offset: rightOffset)
+		let change = rng.atLeast(1, extra: editDraws)
+		return ModuleEdit{kind: kind, side: side, leftValues: leftValues, rightValues: rightValues, change: change}
+	end 'draw'
+
+	// splitFiles is the split program base with the addition as it is before the edit, or after it where edited: each side's
+	// declarations after what base's file of that side holds, in a file of their own where base has none, and relay's file.
+	function splitFiles(base GeneratedFileList, edited bool) returns GeneratedFileList
+		var files = GeneratedFileList.create(0)
+		var written = OwnerList.create(0)
+		for file in base 'files'
+			var text = file.text.clone()
+			for each in [Owner.left, Owner.right] as OwnerList 'sides'
+				if file.path == moduleFile(each.name) 'own'
+					text = "{text}\n{self.sideFileText(each, edited: edited)}"
+					written.push(each)
+				end 'own'
+			end 'sides'
+			files.push(GeneratedFile.make(file.path.clone(), text: text))
+		end 'files'
+		for each in [Owner.left, Owner.right] as OwnerList 'missing'
+			if not written.contains(each) then files.push(GeneratedFile.make(moduleFile(each.name), text: self.sideFileText(each, edited: edited)))
+		end 'missing'
+		files.push(GeneratedFile.make(moduleFile(relayModule), text: "{trimTrailingNewlines(self.relayText(Form.split, edited: edited))}\n"))
+		return files
+	end 'splitFiles'
+
+	// sideFileText is one side's declarations as its file of the split program holds them.
+	function sideFileText(each Owner, edited bool) returns String
+		return "{trimTrailingNewlines(self.sideText(each, form: Form.split, edited: edited))}\n"
+	end 'sideFileText'
+
+	// joinedText is the addition's declarations in the one-module twin.
+	function joinedText() returns String
+		let left = self.sideText(Owner.left, form: Form.joined, edited: false)
+		let right = self.sideText(Owner.right, form: Form.joined, edited: false)
+		return "{trimTrailingNewlines("{left}{right}{self.relayText(Form.joined, edited: false)}")}\n"
+	end 'joinedText'
+
+	// mainStatement is the line of the body of main, the same before and after the edit, that prints what each function of
+	// relay gives.
+	function mainStatement(form Form) returns String
+		var parts = ""
+		for relayed in self.relayFunctions(form, edited: false) 'functions'
+			var name = relayed.name.clone()
+			if form == Form.split then name = "{relayModule}.{relayed.name}"
+			parts = "{parts} {slot("{name}({editArgument})")}"
+		end 'functions'
+		return "{printCall}\"edit{parts}\\n\"{printClose}"
+	end 'mainStatement'
+
+	// valuesOf are the numbers of each, before the edit or after it.
+	function valuesOf(each Owner, edited bool) returns SideValues
+		var values = leftValues.clone() if each == Owner.left else rightValues.clone()
+		if not edited or each != side then return values
+		match kind 'kind'
+			movedCall then break
+			loopedBody then values.step = wrapAdd(values.step, b: change)
+			copiedBody then values.lift = wrapAdd(values.lift, b: change)
+			constantValue then values.weight = wrapAdd(values.weight, b: change)
+			defaultValue then values.pad = wrapAdd(values.pad, b: change)
+		end 'kind'
+		return values
+	end 'valuesOf'
+
+	// sideText is the declarations of one side, under the names that both sides share in the split program.
+	function sideText(each Owner, form Form, edited bool) returns String
+		let values = self.valuesOf(each, edited: edited)
+		let tally = declaredAs(tallyStem, side: each, form: form)
+		let constant = "{kwExport} {kwLet} {declaredAs(weightStem, side: each, form: form)} = {values.weight} {kwAs} Count\n\n"
+		let looped = countFunction(tally, parameters: "n Count", body: "\t{kwIf} n == 0 {kwThen} {kwReturn} 0\n\t{kwReturn} {addingFailed("{tally}(n - 1) + {values.step}")}\n")
+		let leaf = countFunction(declaredAs(liftedStem, side: each, form: form), parameters: "n Count", body: "\t{kwReturn} {addingFailed("n + {values.lift}")}\n")
+		let defaulted = countFunction(declaredAs(paddedStem, side: each, form: form), parameters: "n Count, by Count = {values.pad}", body: "\t{kwReturn} {addingFailed("n + by")}\n")
+		return "{constant}{looped}{leaf}{defaulted}"
+	end 'sideText'
+
+	// relayFunctions are two thin calls of a side's tally, whose sides the edit of a moved call exchanges, and for each side
+	// the functions that call its lifted and its padded and that read its constant.
+	function relayFunctions(form Form, edited bool) returns RelayFunctionList
+		let exchanged = edited and kind == ModuleEditKind.movedCall
+		let picked = Owner.right if exchanged else Owner.left
+		let other = Owner.left if exchanged else Owner.right
+		var functions = RelayFunctionList.create(0)
+		functions.push(RelayFunction.make("relayPicked", value: "{referredAs(tallyStem, side: picked, form: form)}(n)"))
+		functions.push(RelayFunction.make("relayOther", value: "{referredAs(tallyStem, side: other, form: form)}(n)"))
+		for each in [Owner.left, Owner.right] as OwnerList 'sides'
+			functions.push(RelayFunction.make(sided("relayLifted", side: each), value: "{referredAs(liftedStem, side: each, form: form)}(n)"))
+			functions.push(RelayFunction.make(sided("relayPadded", side: each), value: "{referredAs(paddedStem, side: each, form: form)}(n)"))
+			functions.push(RelayFunction.make(sided("relayWeighed", side: each), value: addingFailed("n + {referredAs(weightStem, side: each, form: form)}")))
+		end 'sides'
+		return functions
+	end 'relayFunctions'
+
+	function relayText(form Form, edited bool) returns String
+		var text = ""
+		for relayed in self.relayFunctions(form, edited: edited) 'functions'
+			text = "{text}{countFunction(relayed.name, parameters: "n Count", body: "\t{kwReturn} {relayed.value}\n")}"
+		end 'functions'
+		return text
+	end 'relayText'
+end 'ModuleEdit'
