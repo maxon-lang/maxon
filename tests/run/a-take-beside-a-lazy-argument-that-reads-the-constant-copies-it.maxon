@@ -1,0 +1,68 @@
+// The callee reads a lazy argument after every other argument of the call, so a take of a constant in another one, passed
+// whole or however deep in it, is not the constant's last use where the lazy one reads it, and copies.
+typealias Count = int(0 to 1000)
+
+typealias Reader = function() returns Count
+
+extension Array
+	function size() returns Count
+		return try self.count() as Count otherwise 0
+	end 'size'
+end 'Array'
+
+function eaten(consumes x T) uses T returns Count where T implements Droppable
+	return 1
+end 'eaten'
+
+function apply(f Reader) returns Count
+	return f()
+end 'apply'
+
+function both(lazy x Count, y Count) returns Count
+	return try x + y otherwise 0
+end 'both'
+
+function around(lazy x Count, consumes y T, lazy z Count) uses T returns Count where T implements Droppable
+	return try x + z otherwise 0
+end 'around'
+
+function nested() returns Count
+	let a = [3, 1]
+	return both(eaten(a), y: eaten(a))
+end 'nested'
+
+function read() returns Count
+	let a = [3, 1]
+	return both(a.size(), y: eaten(a))
+end 'read'
+
+function deeper() returns Count
+	let a = [3, 1]
+	return both(both(eaten(a), y: 1), y: apply(function() gives eaten(a)))
+end 'deeper'
+
+function whole() returns Count
+	let a = [3, 1]
+	return around(a.size(), y: a, z: eaten(a))
+end 'whole'
+
+function part() returns Count
+	let t = ([3, 1], 2)
+	return both(eaten(t.0), y: eaten(t))
+end 'part'
+
+function merged(c bool) returns Count
+	let a = [3, 1] if c else [3, 1, 4]
+	var out = 0 as Count
+	for _ in 0 upto 2 'each'
+		out = try out + both(a.size(), y: eaten(a)) otherwise 0
+	end 'each'
+	return out
+end 'merged'
+
+function main() returns ExitCode
+	print("{nested()} {read()} {deeper()} {whole()} {part()} {merged(true)} {merged(false)}\n")
+	return 0
+end 'main'
+
+//> 2 3 3 3 2 6 8

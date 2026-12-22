@@ -2240,7 +2240,8 @@ argument or receiver, a `return`, another `let` or a branch) takes the `let`'s v
 again, so what it computes runs once. It moves the `let` where no later use on any path reads it, as any `let` is moved, and
 where a later use does it copies the value at the move, as `.clone()` does, so the constant is never `E3102`. A part of a
 tuple constant (`t.0`) is taken so too. It copies as well where the `let` cannot be moved from: in a lazy argument, in the
-body of a parallel loop, while something holds it (an earlier part of the same literal), at a capture of a `let` that is
+body of a parallel loop, while something holds it (an earlier part of the same literal), beside a lazy argument of the
+same call that reads it, which the callee may read after, at a capture of a `let` that is
 borrowed, and inside a closure that captured it, since the closure keeps its capture for its next call. A closure inside
 that one takes a copy of its own, except where it is only lent, written as the argument of a `let` parameter or called
 where it is written, and borrows the capture as it does any capture of a capture.
