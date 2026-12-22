@@ -1,0 +1,207 @@
+//> r1-1
+//> r1-1 r2-2 r3-3
+//> r2-2 r1-1
+//> r1-1
+//> r1-1 r1-1
+//> r1-1
+//>  r1-1 r0-0 r0-0 r1-1 r1-1 r2-2
+//> a7
+//> h9 g8
+//> r1-1 r3-3
+// Whatever holds a lent tuple past the expression that gives it holds the words itself: a let or a var bound to what a try falls back to,
+// a name in it, or what it was in the loop pass before, reads the same after the variable it was bound from is given another.
+typealias Num = int(0 to 1000000)
+
+typealias Row = (String, Num)
+
+typealias Rows = Array with Row
+
+enum Miss implements Error
+	absent
+end 'Miss'
+
+function take(rows Rows, i ElementIndex) returns borrowed Row
+	return try rows.get(i) otherwise panic("index")
+end 'take'
+
+function takeOr(rows Rows, i ElementIndex, fails bool) returns borrowed Row throws Miss
+	if fails then throw Miss.absent
+	return take(rows, i: i)
+end 'takeOr'
+
+function show(r Row) returns String
+	return "{r.0}{r.1}"
+end 'show'
+
+type Box uses T where T implements Cloneable
+	static function turn(r (T, T)) returns borrowed (T, T)
+		return (r.1, r.0)
+	end 'turn'
+
+	static function turnOr(r (T, T), fails bool) returns borrowed (T, T) throws Miss
+		if fails then throw Miss.absent
+		return (r.1, r.0)
+	end 'turnOr'
+
+	static function kept(r (T, T)) returns T
+		var z = Self.turn(r)
+		z = Self.turn(z)
+		let k = try Self.turnOr(r, fails: true) otherwise z
+		z = Self.turn(z)
+		return k.0.clone()
+	end 'kept'
+end 'Box'
+
+typealias TextBox = Box with String
+
+typealias NumBox = Box with Num
+
+function deep(rows Rows, i ElementIndex) returns borrowed (Num, (Row, (Num, Num)), Row)
+	return (1, mid(rows, i: i), take(rows, i: 0))
+end 'deep'
+
+function mid(rows Rows, i ElementIndex) returns borrowed (Row, (Num, Num))
+	return (take(rows, i: i), nums(rows, n: 3))
+end 'mid'
+
+function nums(rows Rows, n Num) returns borrowed (Num, Num)
+	return (rows.count() mod 100, n)
+end 'nums'
+
+interface Named
+	function row() returns borrowed Row
+	function deep() returns borrowed (Row, Num)
+end 'Named'
+
+type Held implements Named
+	var r as Row
+
+	static function make(r Row) returns Self
+		return Self{r: r.clone()}
+	end 'make'
+
+	function deep() returns borrowed (Row, Num)
+		return (self.row(), 4)
+	end 'deep'
+
+	function row() returns borrowed Row
+		return (self.r.0, self.r.1)
+	end 'row'
+end 'Held'
+
+function caseLet(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	let a = try takeOr(rows, i: 3, fails: true) otherwise z
+	z = take(rows, i: 2)
+	print("{show(a)}")
+	print("\n")
+end 'caseLet'
+
+function caseVar(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	var a = try takeOr(rows, i: 3, fails: true) otherwise z
+	z = take(rows, i: 2)
+	print("{show(a)}")
+	a = try takeOr(rows, i: 3, fails: true) otherwise z
+	z = take(rows, i: 3)
+	print(" {show(a)} {show(z)}")
+	print("\n")
+end 'caseVar'
+
+function caseVarback(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	var a = try takeOr(rows, i: 3, fails: true) otherwise z
+	a = take(rows, i: 2)
+	print("{show(a)} {show(z)}")
+	print("\n")
+end 'caseVarback'
+
+function caseNested(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	let a = try takeOr(rows, i: 3, fails: true) otherwise try takeOr(rows, i: 2, fails: true) otherwise z
+	z = take(rows, i: 2)
+	print("{show(a)}")
+	print("\n")
+end 'caseNested'
+
+function caseChain(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	let a = try takeOr(rows, i: 3, fails: true) otherwise z
+	let b = try takeOr(rows, i: 3, fails: true) otherwise a
+	z = take(rows, i: 2)
+	print("{show(b)} {show(a)}")
+	print("\n")
+end 'caseChain'
+
+function caseDestructuredname(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	let (a, n) = z
+	z = take(rows, i: 2)
+	print("{a}{n}")
+	print("\n")
+end 'caseDestructuredname'
+
+function caseLoop(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	for i in 0 upto 3 'each'
+		let a = try takeOr(rows, i: 3, fails: true) otherwise z
+		z = take(rows, i: i)
+		print(" {show(a)} {show(z)}")
+	end 'each'
+	print("\n")
+end 'caseLoop'
+
+function caseGeneric(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	print("{TextBox.kept(("a", "b"))}{NumBox.kept((7, 1))}")
+	print("\n")
+end 'caseGeneric'
+
+function caseTable(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	let h = Held.make(("h", 9)) as Named
+	let g = Held.make(("g", 8)) as Named
+	var y = h.row()
+	let a = try takeOr(rows, i: 3, fails: true) otherwise y
+	y = h.row()
+	print("{show(a)} {show(g.row())}")
+	print("\n")
+end 'caseTable'
+
+function caseParallelouter(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	let a = try takeOr(rows, i: 3, fails: true) otherwise z
+	z = take(rows, i: 3)
+	parallel i in 0 upto 1 'p'
+		print("{show(a)} {show(z)}")
+	end 'p'
+	print("\n")
+end 'caseParallelouter'
+
+function main() returns ExitCode
+	var rows = Rows.create(0)
+	for i in 0 upto 4 'rows'
+		rows.push(("r{i}-", i as Num))
+	end 'rows'
+	caseLet(rows)
+	caseVar(rows)
+	caseVarback(rows)
+	caseNested(rows)
+	caseChain(rows)
+	caseDestructuredname(rows)
+	caseLoop(rows)
+	caseGeneric(rows)
+	caseTable(rows)
+	caseParallelouter(rows)
+	return 0
+end 'main'

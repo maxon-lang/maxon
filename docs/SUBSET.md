@@ -1695,9 +1695,13 @@ end 'main'
   lowered with no box: the caller passes a frame area laid out as the tuple's box after the arguments (`ir.FrameArea`,
   `ast.lentTupleElements`), the function writes the borrows there, a view's words among them, and returns it, and a call
   through a requirement or an interface's table does the same at the instance it calls. The area is of the call's place in the
-  code, so it holds what the last run of that call gave and no more: a variable that is given another lent tuple
-  (`z = turned(z)` in a loop) copies the borrows to an area of its own (`ir.keepLentTuple`), and holds them until it is given
-  the next, and nothing else that holds one outlives the run. A record literal of lent places is
+  code, so it holds what the last run of that call gave and no more. Whatever holds a lent tuple past the expression that gives it
+  is a local, and it copies the borrows to an area of its own (`ir.keepLentTuple`): a variable that is given another (`z =
+  turned(z)` in a loop) holds them until it is given the next, and what was bound to it before (`let a = try f() otherwise z`)
+  keeps what `z` had. A `let` of what a call just gave reads the call's area, since that call runs again only once the `let`
+  has ended. An element or a payload that a value owns is read where it lies, and the variable of a `for mutates` or of a
+  `parallel` loop is the element itself, which a write through it changes. A tuple in a lent tuple, which another call lends (`return (turned(p), n)`), has an area of its own inside the
+  caller's (`maxon-bin/ir/lenttuples.maxon`), which the function fills too, at every depth. A record literal of lent places is
   not lent: a borrowed record is one a parameter holds.
 
 A value that must be ended in one of several ways (a transaction that commits or rolls back, a socket, a reply token) is

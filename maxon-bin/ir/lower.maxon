@@ -37,6 +37,8 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	l.pending = PendingList.create(0)
 	l.writeBacks = WriteBackList.create(0)
 	l.slotWords = Array.create(0)
+	l.slotTuples = Array.create(0)
+	l.settledTuple = noReg
 	l.slotAreas = Array.create(0)
 	l.slotScopes = Array.create(0)
 	l.keepScope = Option.none
@@ -111,8 +113,13 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 			end 'dense'
 			try filled.set(slotOf(loc), value: true) otherwise panic("filled: index out of range")
 			try l.b.f.slots.set(slotOf(loc), value: kindOf(l, p: p, ms: ms, t: loc.ty)) otherwise panic("IrFunction.slots: an index past the end")
-			// A local that borrows (a binding of a part, a let of a lent result) holds the lender's address as it is.
-			if not loc.projected 'owns'
+			// A local that borrows (a binding of a part, a let of a lent result) holds the lender's address as it is, but for a lent
+			// tuple, whose words are no lender's (keepLentTuple). The variable of a loop that lends its element to change holds the
+			// element, which a write through it must reach.
+			if loc.projected 'borrows'
+				let t = applyType(l, p: p, ms: ms, t: loc.ty)
+				if ast.isTupleType(ms.types, reads: p.types, t: t) and not bindsToChange(l, p: p, loc: loc) then placeTuple(l, slot: slotOf(loc), shape: tupleShape(p, ms: ms, t: t))
+			end 'borrows' else 'owns'
 				match held(l, p: p, ms: ms, t: loc.ty) 'holding'
 					heldAddress(words) then placeLocal(l, slot: slotOf(loc), words: words)
 					heldWord or
@@ -127,6 +134,13 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	end 'each'
 	if l.b.keepsSpans then declareBindings(l, p: p, ms: ms, ids: ids)
 end 'declareSlots'
+
+// bindsToChange is whether loc is the variable of a loop that lends it each element to change (ast.lendsElementWritably), the
+// one binding a write goes through: the checker refuses a change through any other local that borrows.
+function bindsToChange(l Lowerer, p ast.Project, loc ast.LocalEntry) returns bool
+	let mi = ast.modIndex(l.fnModule)
+	return loc.definedAt != 0 and p.moduleAt(mi).tree.kindOf(loc.definedAt) == ast.NodeKind.forStmt and ast.lendsElementWritably(p.moduleAt(mi).tree, st: loc.definedAt)
+end 'bindsToChange'
 
 // declareBindings names, for the debug info, each local of the function that a parameter or a slot holds, with its type as
 // the instance has it (bindings.maxon).
@@ -669,7 +683,7 @@ function returnPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 end 'returnPlaced'
 
 // lentTuple writes the tuple that a function lends into the frame area its caller passed, laid out as the tuple's box with
-// a borrow of each element (a view's own words, which borrow what the view does), and gives the area: the elements of a
+// a borrow of each element (a view's own words, which borrow what the view does, and a tuple's in its inner area), and gives the area: the elements of a
 // tuple written in the return, or those of the tuple box it lends a place of. Every element is read before any is
 // stored, since a store ends every read the optimizer could otherwise share between them (motion.maxon), and no element
 // reads the area.
@@ -693,6 +707,12 @@ function lentTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	for i in 0 upto elements.count() 'stores'
 		let element = ast.typeEntry(ms.types, reads: p.types, t: tuple).typeArgAt(i)
 		let v = elements.get(i)
+		// A tuple among them may lie in an area of this function (lenttuples.maxon).
+		if ast.isTupleType(ms.types, reads: p.types, t: element) 'tuple'
+			let inner = elementOf(l, p: p, ms: ms, obj: area, owner: tuple, index: i, t: element)
+			fillTuple(l, dst: inner, src: v, shape: tupleShape(p, ms: ms, t: element))
+			continue 'stores'
+		end 'tuple'
 		placeField(l, p: p, ms: ms, obj: area, owner: tuple, index: i, t: element, v: v, borrow: owning(regKind(l, v: v)))
 	end 'stores'
 	return area
@@ -751,9 +771,8 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 			if assignParallelElement(l, p: p, ms: ms, local: name.local, v: v, loc: loc) then return
 			// A var bound to a borrowed result owns nothing: it is given another, which it borrows as its binding did.
 			if loc.isView() 'view'
-				let t = applyType(l, p: p, ms: ms, t: loc.ty)
-				let kept = keepLentTuple(l, p: p, ms: ms, slot: slotOf(loc), v: v, t: t) if ast.isTupleType(ms.types, reads: p.types, t: t) else v
-				emit(l, i: newStoreSlot(slotOf(loc), src: kept, borrow: owning(regKind(l, v: kept))))
+				settleTuple(l, v: noReg)
+				emit(l, i: newStoreSlot(slotOf(loc), src: v, borrow: owning(regKind(l, v: v))))
 				return
 			end 'view'
 			if isByRef(loc) and isVectorKind(regKind(l, v: v)) 'vector'
@@ -801,16 +820,6 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	end 'member'
 	panic("lower: unhandled assignment target")
 end 'assignTo'
-
-// keepLentTuple is the lent tuple v, of the type t, that an assignment gives the local slot slot: a copy of its words in an area
-// of the slot's own. The area of a call's site holds the words of the site's latest run alone, and an assigned variable is what
-// outlives that run: a binding, a temporary and a promise all end before the site runs again.
-function keepLentTuple(mutates l Lowerer, p ast.Project, ms ast.ModuleState, slot Count, v Reg, t ast.TypeID) returns Reg
-	let words = inPlaceWords(ms.types, reads: p.types, t: t)
-	let area = slotArea(l, slot: slot, words: words, kind: regKind(l, v: v))
-	copyWords(l, dst: area, src: v, words: words)
-	return area
-end 'keepLentTuple'
 
 // copyToPlace gives the caller's place at addr of a value held in place in words words a copy of v's words: the place holds
 // the address of the words, a frame area's or a box's, whichever the caller keeps them in.
@@ -1029,6 +1038,7 @@ function visitIndexedFor(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		elem = arrayLoadProven(l, p: p, ms: ms, box: box, arr: walking, index: i)
 	end 'lend'
 	let lent = owning(regKind(l, v: elem)) and not drains
+	settleTuple(l, v: elem)
 	emit(l, i: newStoreSlot(slotOf(sym), src: elem, borrow: lent))
 	giveEnumeratedIndex(l, p: p, s: s, index: index)
 	pushJumps(l, node: s, brk: exit, cont: cont)
@@ -1072,6 +1082,7 @@ function lendElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let arr = load(l, slot: held)
 	let at = load(l, slot: index)
 	let elem = arrayLoadProven(l, p: p, ms: ms, box: box, arr: arr, index: at)
+	settleTuple(l, v: elem)
 	emit(l, i: newStoreSlot(slot, src: elem, borrow: owning(regKind(l, v: elem))))
 end 'lendElement'
 

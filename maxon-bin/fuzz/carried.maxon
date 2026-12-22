@@ -10,6 +10,12 @@ enum CarriedStep
 	crossed
 	picked
 	kept
+	// fellBack binds a let or a var to the variable itself, the fallback of a call that fails, and nested a let to a tuple that
+	// lies in another.
+	fellBack
+	nested
+	// changed changes the tuples of an array of its own through the variable of a for mutates.
+	changed
 end 'CarriedStep'
 
 function carriedStepText(step CarriedStep) returns String
@@ -18,6 +24,9 @@ function carriedStepText(step CarriedStep) returns String
 		crossed gives "given the other's turned round"
 		picked gives "given a row's"
 		kept gives "read through a let after a change"
+		fellBack gives "read after a change through a fallback that is the variable"
+		nested gives "read after a change through a tuple in a tuple"
+		changed gives "beside tuples a for mutates changes"
 	end 'step'
 end 'carriedStepText'
 
@@ -26,6 +35,11 @@ let carriedPasses = 3 as Count
 
 // carriedSteps is the most steps of a case past the first two.
 let carriedSteps = 4 as Count
+
+// changedText and changedNumber are what a case's Change gives the second place of a tuple.
+let changedText = "x"
+
+let changedNumber = 9 as Count
 
 // CarriedVar is a variable of a case and the texts of the two places it holds as the pass that is run reaches them.
 type CarriedVar
@@ -88,11 +102,13 @@ typealias DrawnSteps = Array with DrawnStep
 // CarriedCase is the rows a case lends from and its two variables, as the pass that is run holds them.
 type CarriedCase
 	var helper as String
+	// texts is whether the places are Strings, and not numbers.
+	var texts as bool
 	var rows as CarriedVars
 	var vars as CarriedVars
 
-	static function make(helper String, consumes rows CarriedVars, consumes vars CarriedVars) returns Self
-		return Self{helper: helper.clone(), rows: rows, vars: vars}
+	static function make(helper String, texts bool, consumes rows CarriedVars, consumes vars CarriedVars) returns Self
+		return Self{helper: helper.clone(), texts: texts, rows: rows, vars: vars}
 	end 'make'
 
 	function rowAt(at Count) returns borrowed CarriedVar
@@ -112,8 +128,31 @@ type CarriedCase
 			crossed gives self.given(drawn, name: name, lent: "{helper}Turn({self.varAt(drawn.other()).name})", at: at)
 			picked gives self.given(drawn, name: name, lent: "{helper}Take(rows, at: i)", at: at)
 			kept gives joined(["{kwLet} kept{at} = {own}"], after: joined(self.given(drawn, name: name, lent: own, at: at), after: [noted("kept{at}")]))
+			fellBack gives self.fellBack(drawn, name: name, at: at)
+			nested gives joined(["{kwLet} nest{at} = {helper}Nest({name})"], after: joined(self.given(drawn, name: name, lent: own, at: at), after: ["_ = {helper}Nest({name})", noted("nest{at}.0")]))
+			changed gives self.changed(at)
 		end 'step'
 	end 'lines'
+
+	// changed is the statements of a step that changes each tuple of the array changed through the variable that a for mutates
+	// lends it to, by a call and then by an assignment, and reads it there and in the array.
+	function changed(at Count) returns StringList
+		let first = quoted("m{braced("i")}") if texts else "i {kwAs} Tag"
+		let body = ["{helper}Change(c)", "c.0 = {first}", noted("c")]
+		return joined(labelled("{kwFor} {kwMutates} c {kwIn} changed", label: "changed{at}", body: body), after: ["{kwLet} read{at} = {helper}Take(changed, at: 1)", noted("read{at}")])
+	end 'changed'
+
+	// fellBack is the statements of a step that binds the variable name as a fallback, gives it a row, and reads the binding; one
+	// that is a var is then given another tuple and read again.
+	function fellBack(drawn DrawnStep, name String, at Count) returns StringList
+		let changes = drawn.on == 1
+		let bound = "fell{at}"
+		var lines = ["{introducer(changes)} {bound} = {kwTry} {helper}TurnOr({name}, fails: {kwTrue}) {kwOtherwise} {name}"]
+		lines.append(self.given(drawn, name: name, lent: "{helper}Take(rows, at: i)", at: at))
+		lines.push(noted(bound))
+		if changes then lines.append(["{bound} = {helper}Turn({bound})", noted(bound)])
+		return lines
+	end 'fellBack'
 
 	// given is the assignment of lent to the variable name in the passes the step runs in.
 	function given(drawn DrawnStep, name String, lent String, at Count) returns StringList
@@ -127,14 +166,30 @@ type CarriedCase
 	// run runs the step in the pass numbered at, and is what it reads.
 	function run(mutates self, drawn DrawnStep, at Count) returns String
 		let own = self.varAt(drawn.on).turned("")
+		let before = self.varAt(drawn.on).wanted()
+		if drawn.step == CarriedStep.changed 'loop'
+			let one = "m{at}{changedText};" if texts else "{at}{changedNumber};"
+			return "{one}{one}{one}"
+		end 'loop'
 		let given = match drawn.step 'step'
 			turned or
+			nested or
 			kept gives own.clone()
 			crossed gives self.varAt(drawn.other()).turned("")
-			picked gives self.rowAt(at).clone()
+			picked or
+			changed or
+			fellBack gives self.rowAt(at).clone()
 		end 'step'
 		if drawn.runs(at) then (try vars.get(drawn.on) otherwise panic("fuzz: a variable a case has not")).holding(given)
-		return own.wanted() if drawn.step == CarriedStep.kept else ""
+		return match drawn.step 'read'
+			turned or
+			crossed or
+			changed or
+			picked gives ""
+			kept or
+			nested gives own.wanted()
+			fellBack gives "{before}{own.wanted()}" if drawn.on == 1 else before
+		end 'read'
 	end 'run'
 end 'CarriedCase'
 
@@ -144,13 +199,18 @@ function noted(name String) returns String
 end 'noted'
 
 // carriedHelpers are the row type of a case, of Strings or of numbers, and the functions that lend a tuple: Turn the places
-// of the one it is given in the other order, and Take a row.
+// of the one it is given in the other order, TurnOr too where it does not fail, Take a row, and Nest what Turn lends in a
+// tuple of its own; and Change, which changes one.
 function carriedHelpers(helper String, texts bool) returns Blocks
 	let row = "{helper}Row"
 	let one = "String" if texts else "Tag"
 	let turn = method("{kwFunction} {helper}Turn(p {row}) {kwReturns} {kwBorrowed} {row}", name: "{helper}Turn", body: ["Scheduler.yield()", "{kwReturn} (p.1, p.0)"])
+	let turnOr = method("{kwFunction} {helper}TurnOr(p {row}, fails bool) {kwReturns} {kwBorrowed} {row} {kwThrows} ArrayError", name: "{helper}TurnOr", body: ["{kwIf} fails {kwThen} {kwThrow} ArrayError.emptySlot", "{kwReturn} (p.1, p.0)"])
+	let nest = method("{kwFunction} {helper}Nest(p {row}) {kwReturns} {kwBorrowed} ({row}, Tag)", name: "{helper}Nest", body: ["{kwReturn} ({helper}Turn(p), 1)"])
+	let changed = quoted(changedText) if texts else "{changedNumber}"
+	let change = method("{kwFunction} {helper}Change({kwMutates} p {row})", name: "{helper}Change", body: ["p.1 = {changed}"])
 	let take = method("{kwFunction} {helper}Take(rows {row}s, at ElementIndex) {kwReturns} {kwBorrowed} {row}", name: "{helper}Take", body: ["Scheduler.yield()", "{kwReturn} {kwTry} rows.get(at) {kwOtherwise} {panicking("no row")}"])
-	return [[aliased(row, to: "({one}, {one})")], [aliased("{row}s", to: "Array {kwWith} {row}")], turn, take]
+	return [[aliased(row, to: "({one}, {one})")], [aliased("{row}s", to: "Array {kwWith} {row}")], turn, turnOr, take, nest, change]
 end 'carriedHelpers'
 
 // tupleCarriedCase gives two variables lent tuples in the passes of a loop, in steps that the passes share, and reads both at
@@ -167,8 +227,10 @@ function tupleCarriedCase(d CaseDraw, helper String, number Count) returns CaseT
 	let first = try rows.get(0) otherwise panic("fuzz: a case of no rows")
 	let second = try rows.get(1) otherwise panic("fuzz: a case of one row")
 	let vars = [first.turned("z"), CarriedVar.make("w", first: second.first, second: second.second)]
-	var c = CarriedCase.make(helper, rows: rows.clone(), vars: vars)
+	var c = CarriedCase.make(helper, texts: texts, rows: rows.clone(), vars: vars)
 	body.append(["{kwVar} z = {helper}Turn({helper}Take(rows, at: 0))", "{kwVar} w = {helper}Take(rows, at: 1)", "{kwVar} seen = {quoted("")}"])
+	let made = "({quoted("c")}, {quoted("d")})" if texts else "(3, 4)"
+	body.append(["{kwVar} changed = {helper}Rows.create(0)", "changed.push({made})", "changed.push({made})"])
 	var steps = DrawnSteps.create(0)
 	var passes = StringList.create(0)
 	var names = StringList.create(0)

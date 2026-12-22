@@ -1,0 +1,173 @@
+// A lent tuple is the address of words that borrow what its elements lie in: the words of a frame area, or of the box of a
+// tuple that a value owns. A call that lends one fills an area of its site, which the caller passes, and a local that is bound
+// to one holds the words in an area of its own (keepLentTuple). A tuple among the elements is a word, the address of its own
+// words, so an area has an inner area for each, whose address the area holds before it is filled: whoever fills an area fills
+// its inner areas, and no word of it is left borrowing from an area of the function that filled it.
+
+// TupleWord is one word, or a String's two, of a tuple that is lent: where it lies, its kind, and the shape of the tuple whose
+// words it is the address of, or no shape.
+type TupleWord
+	var offset as Count
+	var kind as IrKind
+	var inner as TupleShapes
+
+	static function make(offset Count, kind IrKind, consumes inner TupleShapes) returns Self
+		return Self{offset: offset, kind: kind, inner: inner}
+	end 'make'
+end 'TupleWord'
+
+typealias TupleWords = Array with TupleWord
+
+// TupleShape is how a tuple that is lent lies in an area: the words of the tuple's box and what each holds.
+type TupleShape
+	var size as Count
+	var words as TupleWords
+
+	static function make(size Count, consumes words TupleWords) returns Self
+		return Self{size: size, words: words}
+	end 'make'
+
+	// none is the shape of a slot that holds no lent tuple.
+	static function none() returns Self
+		return Self{size: 0, words: TupleWords.create(0)}
+	end 'none'
+
+	// boxes is how many frame boxes an area of the shape and its inner areas take.
+	function boxes() returns Count
+		var total = frameAreaBoxes(size)
+		for word in words 'words'
+			for inner in word.inner 'inner'
+				total = try total + inner.boxes() otherwise panic("ir: a frame area past memory")
+			end 'inner'
+		end 'words'
+		return total
+	end 'boxes'
+end 'TupleShape'
+
+typealias TupleShapes = Array with TupleShape
+
+// tupleShape is the shape of the tuple type t, an instance's.
+function tupleShape(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns TupleShape
+	var words = TupleWords.create(0)
+	var at = 0 as Count
+	for i in 0 upto fieldsOf(ms.types, reads: p.types, owner: t) 'elements'
+		let element = ast.typeArgAt(ms.types, reads: p.types, t: t, index: i)
+		let held = holding(ms.types, reads: p.types, b: p.builtins, t: element, holder: Holder.inField(t, index: i))
+		let count = match held 'holding'
+			heldInline(taken) gives taken
+			heldWord or
+			heldString or
+			heldBox or
+			heldTagged gives 0
+			heldAddress(_) gives panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
+			heldPacked gives panic("ir: a tuple element that holds the address of words elsewhere or a byte of a buffer")
+		end 'holding'
+		for k in 0 upto count 'inline'
+			words.push(TupleWord.make(fieldWordOffset(wordOffset(at), i: k), kind: IrKind.kindScalar, inner: TupleShapes.create(0)))
+		end 'inline'
+		if count == 0 'word'
+			var inner = TupleShapes.create(0)
+			if ast.isTupleType(ms.types, reads: p.types, t: element) then inner.push(tupleShape(p, ms: ms, t: element))
+			words.push(TupleWord.make(wordOffset(at), kind: kindOfType(p, ms: ms, t: element), inner: inner))
+		end 'word'
+		at = try at + holdingWords(held) otherwise panic("ir: a box past memory")
+	end 'elements'
+	return TupleShape.make(inPlaceWords(ms.types, reads: p.types, t: t), words: words)
+end 'tupleShape'
+
+// shapeArea is the frame area at the frame box box of a tuple of the shape shape, in a register of the kind kind, which holds
+// the address of each of its inner areas. It names an area again for each store to it, so that however deep the shape is, no
+// two addresses are held at once.
+function shapeArea(mutates l Lowerer, shape TupleShape, kind IrKind, box Count) returns Reg
+	var next = try box + frameAreaBoxes(shape.size) otherwise panic("ir: a frame area past memory")
+	for word in shape.words 'words'
+		for inner in word.inner 'inner'
+			let held = shapeArea(l, shape: inner, kind: word.kind, box: next)
+			let area = areaAt(l, shape: shape, kind: kind, box: box)
+			emit(l, i: newStoreField(area, offset: word.offset, src: held, borrow: owning(word.kind)))
+			next = try next + inner.boxes() otherwise panic("ir: a frame area past memory")
+		end 'inner'
+	end 'words'
+	return areaAt(l, shape: shape, kind: kind, box: box)
+end 'shapeArea'
+
+function areaAt(mutates l Lowerer, shape TupleShape, kind IrKind, box Count) returns Reg
+	let area = newReg(l, kind: kind)
+	emit(l, i: newFrameArea(area, words: shape.size, box: box))
+	return area
+end 'areaAt'
+
+// lentTupleArea is a new frame area of the tuple a call lends, which the callee fills (lentTuple). Its register is of the
+// kind of a variable of the tuple, as the call's result is: a join of the result takes it.
+function lentTupleArea(mutates l Lowerer, p ast.Project, ms ast.ModuleState, tuple ast.TypeID) returns Reg
+	let shape = tupleShape(p, ms: ms, t: tuple)
+	let box = l.b.f.newFrameBoxes(shape.boxes())
+	return shapeArea(l, shape: shape, kind: kindOfType(p, ms: ms, t: tuple), box: box)
+end 'lentTupleArea'
+
+// fillTuple gives the area dst, which holds the addresses of its inner areas, the borrows of the lent tuple src, both of the
+// shape shape, one word after another. src lies apart from dst or is dst itself, whose words then stay as they are: an area
+// and its inner areas are one local's or one site's, and never hold the address of another's.
+function fillTuple(mutates l Lowerer, dst Reg, src Reg, shape TupleShape)
+	var path = TupleWords.create(0)
+	fillInner(l, dst: dst, src: src, shape: shape, path: path)
+end 'fillTuple'
+
+// fillInner is fillTuple of the inner area that path leads to, of the shape shape. It goes the path again for each word, so
+// that a deep tuple holds no more registers at once than a flat one, but where the optimizer finds that they are free.
+function fillInner(mutates l Lowerer, dst Reg, src Reg, shape TupleShape, mutates path TupleWords)
+	for word in shape.words 'words'
+		if word.inner.count() == 0 'own'
+			let from = innerAt(l, tuple: src, path: path)
+			let v = readField(l, obj: from, offset: word.offset, kind: word.kind)
+			let area = innerAt(l, tuple: dst, path: path)
+			emit(l, i: newStoreField(area, offset: word.offset, src: v, borrow: owning(word.kind)))
+		end 'own'
+		for inner in word.inner 'inner'
+			path.push(word.clone())
+			fillInner(l, dst: dst, src: src, shape: inner, path: path)
+			_ = try path.pop() otherwise panic("ir: a path shorter than it was")
+		end 'inner'
+	end 'words'
+end 'fillInner'
+
+// innerAt is the address of the tuple that path leads to from the lent tuple tuple.
+function innerAt(mutates l Lowerer, tuple Reg, path TupleWords) returns Reg
+	var at = tuple
+	for word in path 'path'
+		at = readField(l, obj: at, offset: word.offset, kind: word.kind)
+	end 'path'
+	return at
+end 'innerAt'
+
+// placeTuple makes the slot slot one of a local that is bound to a lent tuple of the shape shape.
+function placeTuple(mutates l Lowerer, slot Count, consumes shape TupleShape)
+	if slot >= l.slotWords.count() then placeLocal(l, slot: slot, words: 0)
+	try l.slotTuples.set(slot, value: shape) otherwise panic("Lowerer.slotTuples: an index past the end")
+end 'placeTuple'
+
+// settleTuple says that no store writes the words at v while the local lives that is bound to it next: v is what a call gave
+// just then, whose site runs again only once the binding's scope has ended, or a place in what a value owns, an element or a
+// payload, which the checker holds while it is lent. A binding of it needs no copy.
+function settleTuple(mutates l Lowerer, v Reg)
+	l.settledTuple = v
+end 'settleTuple'
+
+// storesLentTuple is whether the store i binds a local to a lent tuple whose words may be another's: every one but the settled
+// one (settleTuple).
+function storesLentTuple(l Lowerer, i Instr) returns bool
+	let slot = storeSlotSlot(i)
+	return slot < l.slotTuples.count() and l.slotTuples.get(slot).size > 0 and storeSlotSrc(i) != l.settledTuple
+end 'storesLentTuple'
+
+// keepLentTuple binds the local slot slot to the lent tuple v: its words are copied to an area of the slot's own, so that no
+// store to another variable, and no later run of the call that gave it, writes what the local reads. Whatever holds a lent
+// tuple past the expression that gives it is a local, and a store to its slot is what gives it one. A settled tuple needs no
+// copy (settleTuple), but an assignment always copies, since its variable outlives the loop pass of the call (assignTo).
+function keepLentTuple(mutates l Lowerer, slot Count, v Reg, borrow bool)
+	let shape = (try l.slotTuples.get(slot) otherwise panic("Lowerer.slotTuples: an index past the end")).clone()
+	if l.slotAreaAt(slot) == noArea then try l.slotAreas.set(slot, value: indexOf(l.b.f.newFrameBoxes(shape.boxes()))) otherwise panic("Lowerer.slotAreas: an index past the end")
+	let area = shapeArea(l, shape: shape, kind: regKind(l, v: v), box: slotIndex(l.slotAreaAt(slot)))
+	fillTuple(l, dst: area, src: v, shape: shape)
+	l.b.emit(l.cur, i: newStoreSlot(slot, src: area, borrow: borrow))
+end 'keepLentTuple'

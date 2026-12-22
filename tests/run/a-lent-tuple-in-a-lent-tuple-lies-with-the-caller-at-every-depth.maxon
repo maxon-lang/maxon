@@ -1,0 +1,256 @@
+//> r1-17 r2-2
+//> 1 r2-2 4 3 r0-
+//>  r0-0 r1-1 r1-1 r2-2 r2-2 r3-3
+//> r1-1 r2-2
+//> r1-1 r2-2
+//> r1-1
+//> r1-17
+//> 45 r1-1
+//> t1s1t1 r2-2 r1-1 r2-2 323
+//> h94 g846
+// A lent tuple whose element is a tuple that another call lends holds the inner words too, at every depth, in generic code, through a
+// requirement and with a view's words among them: none lies in the frame of the function that made it.
+typealias Num = int(0 to 1000000)
+
+typealias Row = (String, Num)
+
+typealias Rows = Array with Row
+
+typealias Nums = Array with Num
+
+enum Miss implements Error
+	absent
+end 'Miss'
+
+function take(rows Rows, i ElementIndex) returns borrowed Row
+	return try rows.get(i) otherwise panic("index")
+end 'take'
+
+function show(r Row) returns String
+	return "{r.0}{r.1}"
+end 'show'
+
+function first(v ArrayView with Num) returns Num
+	return try v.get(0) otherwise 0
+end 'first'
+
+typealias Nest = (Row, Num)
+
+function nest(rows Rows, i ElementIndex) returns borrowed Nest
+	return (take(rows, i: i), 7)
+end 'nest'
+
+function nestSame(rows Rows, r Row) returns borrowed Nest
+	return (r, 7)
+end 'nestSame'
+
+function deep(rows Rows, i ElementIndex) returns borrowed (Num, (Row, (Num, Num)), Row)
+	return (1, mid(rows, i: i), take(rows, i: 0))
+end 'deep'
+
+function mid(rows Rows, i ElementIndex) returns borrowed (Row, (Num, Num))
+	return (take(rows, i: i), nums(rows, n: 3))
+end 'mid'
+
+function nums(rows Rows, n Num) returns borrowed (Num, Num)
+	return (rows.count() mod 100, n)
+end 'nums'
+
+function inner(n Nest) returns borrowed Row
+	return n.0
+end 'inner'
+
+function outer(n Nest) returns borrowed Nest
+	return (n.0, n.1)
+end 'outer'
+
+function viewed(xs ArrayView with Num, rows Rows) returns borrowed ((ArrayView with Num, Num), Row)
+	return (viewOf(xs, rows: rows), take(rows, i: 1))
+end 'viewed'
+
+function viewOf(xs ArrayView with Num, rows Rows) returns borrowed (ArrayView with Num, Num)
+	return (xs, 5)
+end 'viewOf'
+
+function nestOr(rows Rows, fails bool) returns borrowed Nest throws Miss
+	if fails then throw Miss.absent
+	return nest(rows, i: 3)
+end 'nestOr'
+
+type Deep uses T
+	static function one(a T, b T) returns borrowed (T, T)
+		return (a, b)
+	end 'one'
+
+	static function two(a T, b T) returns borrowed ((T, T), T)
+		return (Self.one(b, b: a), b)
+	end 'two'
+end 'Deep'
+
+typealias DeepText = Deep with String
+
+typealias DeepRow = Deep with Row
+
+typealias Pair = (Num, Num)
+
+typealias DeepPair = Deep with Pair
+
+function boundDeep(x T) uses T returns borrowed (Nest, Num) where T implements Named
+	return (x.deep(), 6)
+end 'boundDeep'
+
+function clobber(n Num) returns Num
+	if n == 0 then return 0
+	let a = "c{n}"
+	let b = (a, n, n, n)
+	return (clobber(n - 1) + b.1) mod 1000
+end 'clobber'
+
+interface Named
+	function row() returns borrowed Row
+	function deep() returns borrowed (Row, Num)
+end 'Named'
+
+type Held implements Named
+	var r as Row
+
+	static function make(r Row) returns Self
+		return Self{r: r.clone()}
+	end 'make'
+
+	function deep() returns borrowed (Row, Num)
+		return (self.row(), 4)
+	end 'deep'
+
+	function row() returns borrowed Row
+		return (self.r.0, self.r.1)
+	end 'row'
+end 'Held'
+
+function caseNplain(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	let a = nest(rows, i: 1)
+	let b = nest(rows, i: 2)
+	_ = clobber(30)
+	print("{show(inner(a))}{a.1} {show(inner(b))}")
+	print("\n")
+end 'caseNplain'
+
+function caseNdeep(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	let a = deep(rows, i: 2)
+	_ = clobber(30)
+	print("{a.0} {a.1.0.0}{a.1.0.1} {a.1.1.0} {a.1.1.1} {a.2.0}")
+	print("\n")
+end 'caseNdeep'
+
+function caseNloop(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	var y = nest(rows, i: 0)
+	for i in 1 upto 4 'e'
+		let a = outer(y)
+		y = nest(rows, i: i)
+		_ = clobber(30)
+		print(" {show(inner(a))} {show(inner(y))}")
+	end 'e'
+	print("\n")
+end 'caseNloop'
+
+function caseNfallback(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	var y = nest(rows, i: 0)
+	y = nest(rows, i: 1)
+	let a = try nestOr(rows, fails: true) otherwise y
+	y = nest(rows, i: 2)
+	print("{show(inner(a))} {show(inner(y))}")
+	print("\n")
+end 'caseNfallback'
+
+function caseNhelper(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	let a = nestSame(rows, r: z)
+	z = take(rows, i: 2)
+	print("{show(inner(a))} {show(z)}")
+	print("\n")
+end 'caseNhelper'
+
+function caseNinner(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	var y = nest(rows, i: 1)
+	let a = inner(y)
+	y = nest(rows, i: 2)
+	print("{show(a)}")
+	print("\n")
+end 'caseNinner'
+
+function caseNdestructure(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	var y = nest(rows, i: 0)
+	y = nest(rows, i: 1)
+	let (a, n) = y
+	y = nest(rows, i: 2)
+	print("{show(a)}{n}")
+	print("\n")
+end 'caseNdestructure'
+
+function caseNview(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	let xs = Nums from [4, 5]
+	let a = viewed(xs, rows: rows)
+	_ = clobber(30)
+	print("{first(a.0.0)}{a.0.1} {show(a.1)}")
+	print("\n")
+end 'caseNview'
+
+function caseNgeneric(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	let s = "s{z.1}"
+	let t = "t{z.1}"
+	let a = DeepText.two(s, b: t)
+	let b = DeepRow.two(z, b: take(rows, i: 2))
+	let u = (1, 2)
+	let v = (3, 4)
+	let c = DeepPair.two(u, b: v)
+	_ = clobber(30)
+	print("{a.0.0}{a.0.1}{a.1} {show(b.0.0)} {show(b.0.1)} {show(b.1)} {c.0.0.0}{c.0.1.1}{c.1.0}")
+	print("\n")
+end 'caseNgeneric'
+
+function caseNtable2(rows Rows)
+	var z = take(rows, i: 0)
+	z = take(rows, i: 1)
+	let k = Held.make(("g", 8))
+	let h = Held.make(("h", 9)) as Named
+	let a = h.deep()
+	let b = boundDeep(k)
+	_ = clobber(30)
+	print("{show(a.0)}{a.1} {show(b.0.0)}{b.0.1}{b.1}")
+	print("\n")
+end 'caseNtable2'
+
+function main() returns ExitCode
+	var rows = Rows.create(0)
+	for i in 0 upto 4 'rows'
+		rows.push(("r{i}-", i as Num))
+	end 'rows'
+	caseNplain(rows)
+	caseNdeep(rows)
+	caseNloop(rows)
+	caseNfallback(rows)
+	caseNhelper(rows)
+	caseNinner(rows)
+	caseNdestructure(rows)
+	caseNview(rows)
+	caseNgeneric(rows)
+	caseNtable2(rows)
+	return 0
+end 'main'
