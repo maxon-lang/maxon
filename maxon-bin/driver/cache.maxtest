@@ -563,16 +563,13 @@ let erringCaseText = "missing()"
 
 test 'a build that judges a given library whole keeps its staged spec cases in the build cache as any module, and checks a changed one again'
 	var made = TestDirectory.make("cache-uses", of: "staged")
-	let home = stagedHome(made)
+	var options = linkOnlyOptions(made, name: "cache")
 	let specs = made.root.join("specs")
 	let program = made.root.join("program")
 	table.madeDirectory(program)
 	try File.writeText(program.join("main.maxon"), content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n") otherwise panic("the program cannot be written")
-	var options = made.process.options(home)
-	options.answersErrors = true
 	options.checkedTier = diag.CodeTier.lint
-	let cacheDir = made.madeBelow("cache")
-	takeCache(options, dir: cacheDir, compiler: compilerIdentity())
+	let cacheDir = options.cacheDir.clone()
 	let exe = stagedExecutable(made.path, name: "staged", target: hostTarget())
 	let first = settledBuild(program.path, output: exe, options: options)
 	let afterFirst = cachedNames(cacheDir).count()
@@ -593,16 +590,13 @@ end 'hiddenLibraryText'
 
 test 'a spec case staged in a module of the library is checked again after an edit of an unexported function that it calls'
 	var made = TestDirectory.make("cache-staged-hidden", of: "staged")
-	let home = stagedHome(made)
+	var options = linkOnlyOptions(made, name: "cache")
 	let library = made.root.join("stdlib").join("core").join("Core.maxon")
 	try File.writeText(made.root.join("specs").join("first.md"), content: stagedSpecText("first").replace("one()", with: "hidden()")) otherwise panic("the spec file cannot be written")
 	try File.writeText(library, content: hiddenLibraryText("Count", value: "1")) otherwise panic("the library cannot be written")
 	let program = made.madeBelow("program")
 	try File.writeText(made.root.join("program").join("main.maxon"), content: returnsZero) otherwise panic("the program cannot be written")
-	var options = made.process.options(home)
-	options.answersErrors = true
 	options.checkedTier = diag.CodeTier.lint
-	takeCache(options, dir: made.madeBelow("cache"), compiler: compilerIdentity())
 	let exe = stagedExecutable(made.path, name: "staged", target: hostTarget())
 	let sound = settledBuild(program, output: exe, options: options)
 	try File.writeText(library, content: hiddenLibraryText("bool", value: "true")) otherwise panic("the library cannot be written")
@@ -754,11 +748,29 @@ function cachedOptions(made TestDirectory, name String) returns Options
 	return options
 end 'cachedOptions'
 
+let cacheFixtureExitCode = 1 as ExitCode
+
+// Builds that only inspect their artifacts can exercise the runtime ABI and cache without linking the checkout's runtime.
+function linkOnlyOptions(made TestDirectory, name String) returns Options
+	var options = cachedOptions(made, name: name)
+	let runtime = made.root.join(project.runtimeDirName)
+	table.madeDirectory(runtime)
+	let p = ast.Project.new("", home: ast.Home.none(), target: options.target.clone())
+	var source = ByteArray.create(0)
+	for entry in ir.rtFunctions(p.builtins) 'entries'
+		let signature = runtimeSignature(p, want: entry)
+		source.append("{signature}\n\t__Raw.exitProcess({cacheFixtureExitCode})\nend '{entry.name}'\n\n".toByteArray())
+	end 'entries'
+	try File.writeText(runtime.join("cache.maxon"), content: String.from(source)) otherwise panic("the cache test runtime cannot be written")
+	options.home.runtime = Option.some(runtime.path.clone())
+	return options
+end 'linkOnlyOptions'
+
 // A module that a build compiled anew, the first build's among them, keeps its checked state for the next build in which a
 // module it is named by changes, which otherwise lowers it again though its source did not change.
 test 'a build after a touch of one module lowers that module alone, whatever the build before it compiled anew'
 	var made = TestDirectory.make("cache-touch", of: "layered")
-	let options = cachedOptions(made, name: "cache")
+	let options = linkOnlyOptions(made, name: "cache")
 	var program = LayeredProgram.make(made)
 	let cold = program.lowered(options, what: "cold build")
 	program.touch("top", mark: 1)
@@ -776,7 +788,7 @@ end 'a build after a touch of one module lowers that module alone, whatever the 
 
 test 'a touch of one module adds one entry and one checked state under new keys, and the build cache holds the files it held'
 	var made = TestDirectory.make("cache-slots", of: "layered")
-	let options = cachedOptions(made, name: "cache")
+	let options = linkOnlyOptions(made, name: "cache")
 	var program = LayeredProgram.make(made)
 	_ = program.lowered(options, what: "cold build")
 	let held = cachedNames(options.cacheDir).joined(separator: "\n")
@@ -807,7 +819,7 @@ let loopedMain = "function main() returns ExitCode\n\tvar total = 0 as Count\n\t
 
 test 'a build after an edit of the body of a module that no module names runs one compile and keeps its checked state'
 	var made = TestDirectory.make("cache-unnamed", of: "layered")
-	let options = cachedOptions(made, name: "cache")
+	let options = linkOnlyOptions(made, name: "cache")
 	var program = LayeredProgram.make(made)
 	program.write(layeredMain, text: loopedMain)
 	_ = program.lowered(options, what: "cold build")
@@ -824,7 +836,7 @@ end 'a build after an edit of the body of a module that no module names runs one
 
 test 'a build with other options keeps its own checked states and leaves those of the other'
 	var made = TestDirectory.make("cache-options", of: "layered")
-	let plain = cachedOptions(made, name: "cache")
+	let plain = linkOnlyOptions(made, name: "cache")
 	var spanned = plain.clone()
 	spanned.debugInfo = not plain.debugInfo
 	var program = LayeredProgram.make(made)
@@ -868,7 +880,7 @@ let addedExport = "end 'one'\n\nexport function zero() returns Count\n\treturn 0
 
 test 'a build after an edit of one module and then a touch of a module that names it lowers the touched module alone'
 	var made = TestDirectory.make("cache-edit", of: "layered")
-	let options = cachedOptions(made, name: "cache")
+	let options = linkOnlyOptions(made, name: "cache")
 	var program = LayeredProgram.make(made)
 	program.editedAfterCold(Array from [options.clone()], before: "end 'one'\n", after: addedExport, touched: ast.StringList.create(0))
 	program.touch("top", mark: 1)
@@ -884,8 +896,9 @@ let editedBase = "return 2"
 
 test 'a build done again for a summary it took wrongly keeps the checked states that a build which takes none keeps'
 	var made = TestDirectory.make("cache-redo", of: "layered")
-	let speculating = cachedOptions(made, name: "speculating")
-	var plain = cachedOptions(made, name: "plain")
+	let speculating = linkOnlyOptions(made, name: "speculating")
+	var plain = speculating.clone()
+	plain.cacheDir = made.madeBelow("plain")
 	plain.speculates = false
 	var program = LayeredProgram.make(made)
 	program.editedAfterCold(Array from [speculating.clone(), plain.clone()], before: "return 1", after: editedBase, touched: ast.StringList from [layeredMain])
@@ -1057,7 +1070,7 @@ type ChangedCacheRun
 	// kind among kinds in its build cache, and builds it twice more.
 	static function of(dirName String, kinds SealedKinds, change CacheChange) returns ChangedCacheRun
 		var made = TestDirectory.make(dirName, of: "layered")
-		let options = cachedOptions(made, name: "cache")
+		let options = linkOnlyOptions(made, name: "cache")
 		var program = LayeredProgram.make(made)
 		_ = program.lowered(options, what: "cold build")
 		let cold = fileBytes(program.exe)
@@ -1094,7 +1107,7 @@ end 'a record of each kind of the build cache written under another format is a 
 // entry that compile puts anew under its key is what the next build must find first.
 test 'a build over broken entries is done again once, and the build after it takes the entries that compile put anew'
 	var made = TestDirectory.make("cache-newest", of: "layered")
-	let options = cachedOptions(made, name: "cache")
+	let options = linkOnlyOptions(made, name: "cache")
 	var program = LayeredProgram.make(made)
 	_ = program.lowered(options, what: "cold build")
 	let warm = program.lowered(options, what: "warm build")
@@ -1121,7 +1134,7 @@ end 'otherTarget'
 
 test 'two builds that differ only in their target keep an entry each of every module and the runtime, and one names index'
 	var made = TestDirectory.make("cache-targets", of: "layered")
-	let host = cachedOptions(made, name: "cache")
+	let host = linkOnlyOptions(made, name: "cache")
 	var other = host.clone()
 	other.target = otherTarget()
 	var program = LayeredProgram.make(made)
@@ -1152,7 +1165,7 @@ end 'storedKeys'
 
 test 'a project staged again in another directory, as each run of maxon test stages it, finds what the last staging kept'
 	var made = TestDirectory.make("cache-staged", of: "layered")
-	var options = cachedOptions(made, name: "cache")
+	var options = linkOnlyOptions(made, name: "cache")
 	var program = LayeredProgram.make(made)
 	options.stagedFrom = program.root.path.clone()
 	let first = program.stagedCopy("scratch-first").lowered(options, what: "build of the first staged copy")
@@ -1243,7 +1256,7 @@ end 'recordsIn'
 test 'a delivered build to an output in the directory of temporary files keeps a record only where the cache root lies in it too'
 	var made = TestDirectory.make("cache-record", of: "program")
 	let cache = InsideCache.make("cache-record")
-	var options = cachedOptions(made, name: "cache")
+	var options = linkOnlyOptions(made, name: "cache")
 	options.deliversBuild = true
 	let program = writtenProgram(made, run: "built")
 	let exe = stagedExecutable(made.path, name: "program", target: hostTarget())
@@ -1273,11 +1286,28 @@ type BaseEdit
 	end 'make'
 end 'BaseEdit'
 
+// Only the runtime is shared. The library and the program are compiled with each build's own debug and cache options.
+function editRuntime(options Options) returns SharedRuntime
+	var runtime = options.blank()
+	runtime.debugInfo = false
+	var errs = diag.ErrorList.create(0)
+	let shared = SharedRuntime.prepare(runtime, staging: ast.StringList.create(0), errs: errs)
+	if not errs.isEmpty() then panic("the runtime does not compile: {joinErrors(errs)}")
+	return shared
+end 'editRuntime'
+
+function buildCacheEdit(program LayeredProgram, runtime SharedRuntime, options Options) returns PathBuild
+	var errs = diag.ErrorList.create(0)
+	_ = compileProjectWith(runtime, path: program.root.path, output: program.exe, options: options, errs: errs)
+	settledStore(options.store)
+	return PathBuild.settled(errs, options: options)
+end 'buildCacheEdit'
+
 // faultOf is how the build after the edit, in place, differs from what it is to be: the modules it lowers, and the errors, the
 // output and the failure of the program, which are answer, those of a build of the same source that keeps nothing. It is "" for
 // none.
-function faultOf(program LayeredProgram, edit BaseEdit, options Options, answer String) returns String
-	let built = settledBuild(program.root.path, output: program.exe, options: program.measured(options))
+function faultOf(program LayeredProgram, runtime SharedRuntime, edit BaseEdit, options Options, answer String) returns String
+	let built = buildCacheEdit(program, runtime: runtime, options: program.measured(options))
 	let lowered = loweredIn(program.metrics)
 	let kept = program.answerOf(built)
 	if kept != answer then return "{edit.what}: the build from the cache gives\n{kept}\nand one that keeps nothing\n{answer}"
@@ -1288,28 +1318,33 @@ end 'faultOf'
 // expectEdits builds the program of base and top, whose main is main, then for each edit the program with that edit alone, with
 // and without debug info, and stops the test with what faultOf says of each. The build that keeps nothing holds what each task
 // reads to the surfaces of the modules (readRule).
-function expectEdits(use String, base String, top String, main String, edits Array with BaseEdit)
+function expectEdits(use String, base String, top String, main String, edits Array with BaseEdit, shared Option with SharedRuntime = Option.none)
 	var made = TestDirectory.make(use, of: "layered")
-	var program = LayeredProgram.make(made)
+	let program = LayeredProgram.make(made)
 	program.write("top", text: top)
 	program.write(layeredMain, text: main)
 	let anew = uncachedOptions(made)
+	let runtime = match shared 'runtime'
+		some(prepared) gives prepared.atHome(anew.home)
+		none gives editRuntime(anew)
+	end 'runtime'
 	var answers = ast.StringList.create(0)
 	for edit in edits 'answers'
 		program.write("base", text: base)
 		program.edit("base", before: edit.before, after: edit.after)
-		answers.push(program.answerOf(settledBuild(program.root.path, output: program.exe, options: anew)))
+		answers.push(program.answerOf(buildCacheEdit(program, runtime: runtime, options: anew)))
 	end 'answers'
 	var faults = ast.StringList.create(0)
 	for debugInfo in [true, false] 'spans'
 		var options = cachedOptions(made, name: "cache")
 		options.debugInfo = debugInfo
 		program.write("base", text: base)
-		_ = program.lowered(options, what: "cold build")
+		let cold = buildCacheEdit(program, runtime: runtime, options: program.measured(options))
+		if not cold.errors.isEmpty() then panic("the cold build reports {joinErrors(cold.errors)}")
 		for (at, edit) in edits.enumerated() 'edits'
 			program.write("base", text: base)
 			program.edit("base", before: edit.before, after: edit.after)
-			let fault = faultOf(program, edit: edit, options: options, answer: try answers.get(at) otherwise panic("an edit with no answer"))
+			let fault = faultOf(program, runtime: runtime, edit: edit, options: options, answer: try answers.get(at) otherwise panic("an edit with no answer"))
 			if fault != "" then faults.push("{fault} ({"with" if debugInfo else "without"} debug info)")
 		end 'edits'
 	end 'spans'
@@ -1317,11 +1352,14 @@ function expectEdits(use String, base String, top String, main String, edits Arr
 	if not faults.isEmpty() then panic("{faults.joined(separator: "\n")}")
 end 'expectEdits'
 
+// Each field needs a store, past both the leaf and the shared body budgets of opt/inline.maxon.
+let extraFields = 320
+
 // manyFields are the fields after the first of a record that is too large for its factory to be a leaf, and manyValues their
 // values in its literal.
 function manyFields() returns String
 	var fields = ast.StringList.create(0)
-	for i in 0 upto 600 'fields'
+	for i in 0 upto extraFields 'fields'
 		fields.push("\texport var f{i} as Count\n")
 	end 'fields'
 	return fields.joined(separator: "")
@@ -1329,16 +1367,16 @@ end 'manyFields'
 
 function manyValues() returns String
 	var values = ast.StringList.create(0)
-	for i in 0 upto 600 'values'
+	for i in 0 upto extraFields 'values'
 		values.push(", f{i}: 1")
 	end 'values'
 	return values.joined(separator: "")
 end 'manyValues'
 
-// manySteps are the statements of a body that is too large for another module to copy.
+// Each call costs at least four operations, so the body exceeds the 300-operation copy budget.
 function manySteps() returns String
 	var steps = ast.StringList.create(0)
-	for _ in 0 upto 400 'steps'
+	for _ in 0 upto 96 'steps'
 		steps.push("\tnote()\n")
 	end 'steps'
 	return steps.joined(separator: "")
@@ -1399,11 +1437,14 @@ end 'languageReads'
 
 test 'an unexported member that the language finds by its own name is read by the module that uses the type'
 	let main = "function main() returns ExitCode\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n"
+	var process = TestProcess.start()
+	let runtime = editRuntime(process.options(checkoutHome()))
 	var read = [rangeMember]
 	for program in languageReads() 'reads'
 		read.push(program.member.clone())
-		expectEdits("cache-language", base: program.base, top: program.top, main: main, edits: [BaseEdit.make("an edit of the member '{program.member}'", before: program.before, after: program.after, remakesTop: true)])
+		expectEdits("cache-language", base: program.base, top: program.top, main: main, edits: [BaseEdit.make("an edit of the member '{program.member}'", before: program.before, after: program.after, remakesTop: true)], shared: Option.some(runtime.clone()))
 	end 'reads'
+	process.ended()
 	for member in check.languageMembers() 'members'
 		if not read.contains(member) then panic("no program of the test reads the member '{member}' of the language: give languageReads one")
 	end 'members'
@@ -1423,13 +1464,14 @@ test 'an unexported function that the library makes a range with is read by the 
 	program.write("top", text: "export function two() returns Count\n\tlet span = 3 upto 9\n\tprint(\"\{span.start\}\\n\")\n\treturn 1\nend 'two'\n")
 	let options = cachedOptions(made, name: "cache")
 	let anew = uncachedOptions(made)
+	let runtime = editRuntime(anew)
 	let range = made.root.join("stdlib").join("range")
 	table.madeDirectory(range)
 	var answers = ast.StringList.create(0)
 	for start in ["start", "finish"] 'libraries'
 		try File.writeText(range.join("Range.maxon"), content: rangeLibrary(start)) otherwise panic("the library cannot be written")
 		for build in [options.clone(), anew.clone()] 'builds'
-			answers.push(program.answerOf(settledBuild(program.root.path, output: program.exe, options: build)))
+			answers.push(program.answerOf(buildCacheEdit(program, runtime: runtime, options: build)))
 		end 'builds'
 	end 'libraries'
 	made.ended()
@@ -1457,7 +1499,7 @@ test 'a module kept while no interface required its unexported member is not tak
 	let alone = "export function two() returns Count\n\treturn base.Box.of(1).held\nend 'two'\n"
 	let requiring = "interface Maker\n\tstatic function fresh() returns Count\nend 'Maker'\n\nextension base.Box implements Maker\n\texport function spare() returns Count\n\t\treturn held\n\tend 'spare'\nend 'Box'\n\nexport function two() returns Count\n\treturn base.Box.of(1).spare()\nend 'two'\n"
 	var made = TestDirectory.make("cache-required", of: "layered")
-	let options = cachedOptions(made, name: "cache")
+	let options = linkOnlyOptions(made, name: "cache")
 	let program = LayeredProgram.make(made)
 	program.write("top", text: alone)
 	for text in [base.clone(), base.replace(fresh, with: other)] 'kept'
