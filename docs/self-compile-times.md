@@ -1253,6 +1253,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 17:26:39 | 49b493e0 | A panic on arm64 lists its whole stack, and the spec cases of a socket's trace and deadline hold on macOS | 344115 | 5738 | 6679 | 6640 | 15329124 | 1392.9 | 1455.5 | eric-pc x64-windows | busy machine | 4224 | 89753 | 7.9 | 1.7 | 1.5 | 16174 | — |
 | 2026-12-22 17:32:22 | f17dd96f | A typealias of a generic type is named through an alias of an instance, of any kind (#811) | 344196 | 5707 | 6571 | 6536 | 15332772 | 1393.8 | 1456.8 | eric-pc x64-windows | C2 +6.3% since 313895cd, Cached +17.3% since 42bc844c, Lint +2.4% | 4186 | 89753 | 1.1 | 0.7 | 0.7 | 15484 | — |
 | 2026-12-22 17:34:43 | 7c0ba733 | What a lazy argument reads is changed by no other argument of its call, however deep | 344364 | 5663 | 6615 | 6469 | 15344292 | 1390.3 | 1450.3 | eric-pc x64-windows | C2 +5.2% since 313895cd, Cached +18.8% since 42bc844c, Lint +4.2% since f17dd96f | 4241 | 89753 | 0.4 | 1.8 | 1.0 | 15755 | — |
+| 2026-12-22 17:35:33 | 007ba037 | The documented wall times of CI's gate parts are measured ones | 344364 | 5742 | 6559 | 6522 | 15344292 | 1397.8 | 1460.1 | eric-pc x64-windows | C2 +6.1% since 313895cd, Cached +18.0% since 42bc844c, Lint +2.3% since f17dd96f | 4212 | 89753 | 1.0 | 0.4 | 1.0 | 15473 | — |
 
 ## Accepted rises
 
@@ -1678,6 +1679,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 17:26:39 | 49b493e0 | eric-pc x64-windows | 6 | 76932747 | 10834.8 | 13375 | 1156.2 | 2.023 | 1.89 | 1.83 | — | 56694269 | 2.029 |
 | 2026-12-22 17:32:22 | f17dd96f | eric-pc x64-windows | 6 | 76932747 | 10834.8 | 12546 | 1154.5 | 2.023 | 2.04 | 1.84 | — | 56694269 | 2.029 |
 | 2026-12-22 17:34:43 | 7c0ba733 | eric-pc x64-windows | 6 | 77593057 | 10853.6 | 13640 | 1154.2 | 2.023 | 1.87 | 1.82 | — | 57333003 | 2.028 |
+| 2026-12-22 17:35:33 | 007ba037 | eric-pc x64-windows | 6 | 77593057 | 10853.6 | 12609 | 1154.1 | 2.023 | 2.01 | 1.83 | — | 57333003 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
