@@ -1,0 +1,1455 @@
+// The modules generator writes programs of the modules left and right, whose declarations share their names and differ in
+// their bodies, so that a build which takes one module's declaration, or the code made for it, for the other's prints
+// otherwise or stops. A program is a few shapes: things that two modules declare or make alike.
+//
+// Each program is written twice by the same draws: as a directory of modules, main, left, right and shared, which both build
+// from, and as its twin of one module, in which whatever two modules name alike carries its side. Both are accepted, print the
+// same and exit alike. Nothing drawn may depend on the form: only the naming of names and where a declaration is written do.
+
+typealias SeqList = Array with project.CountList
+
+enum Form
+	split
+	joined
+end 'Form'
+
+enum Owner
+	main
+	left
+	right
+	shared
+end 'Owner'
+
+// ModuleShape is what a program's modules share: each is one thing that two modules may get wrong between them.
+enum ModuleShape
+	boxed
+	extended
+	castInterface
+	castInstance
+	castFunction
+	castCapture
+	castFloat
+	castInteger
+	primitive
+	lends
+	widened
+	ownConformance
+	coroutine
+end 'ModuleShape'
+
+typealias ModuleShapeList = Array with ModuleShape
+
+function allModuleShapes() returns ModuleShapeList
+	return [ModuleShape.boxed, ModuleShape.extended, ModuleShape.castInterface, ModuleShape.castInstance, ModuleShape.castFunction, ModuleShape.castCapture, ModuleShape.castFloat, ModuleShape.castInteger, ModuleShape.primitive, ModuleShape.lends, ModuleShape.widened, ModuleShape.ownConformance, ModuleShape.coroutine] as ModuleShapeList
+end 'allModuleShapes'
+
+// CastSort is what left and right each name by one name and a box of which a cast is asked about.
+enum CastSort
+	interfaces
+	instances
+	functions
+	captures
+	floats
+	integers
+end 'CastSort'
+
+// Wrap is how the type that a box is over nests the type a module names.
+enum Wrap
+	bare
+	optional
+	listed
+	frozenList
+	told
+	paired
+end 'Wrap'
+
+let wrapCount = 6 as Count
+
+function wrapOf(n Count) returns Wrap
+	return match n 'n'
+		0 gives Wrap.bare
+		1 gives Wrap.optional
+		2 gives Wrap.listed
+		3 gives Wrap.frozenList
+		4 gives Wrap.told
+		5 gives Wrap.paired
+		default gives panic("fuzz: {n} is no wrapper")
+	end 'n'
+end 'wrapOf'
+
+let moduleMinShapes = 3 as Count
+
+// methodPool is how many methods the two interfaces of one name choose theirs from.
+let methodPool = 3 as Count
+
+let moduleExtraShapes = 3 as Count
+
+let heapWords = "of a name long enough for the heap"
+
+function typeWords() returns StringList
+	return ["Shape", "Crate", "Lamp", "Node", "Token", "Gauge", "Plate", "Frame", "Ring", "Wheel", "Stamp", "Pebble", "Seal", "Dial", "Knob", "Reed", "Latch", "Spool", "Anchor", "Beacon", "Cairn", "Ember"] as StringList
+end 'typeWords'
+
+function functionWords() returns StringList
+	return ["said", "told", "show", "label", "probe", "weigh", "tally", "report", "describe", "tell", "measure", "paint", "visit", "greet", "stir", "fold", "sift"] as StringList
+end 'functionWords'
+
+function memberWords() returns StringList
+	return ["alpha", "beta", "gamma", "delta", "omega", "kappa", "sigma", "theta", "iota", "zeta"] as StringList
+end 'memberWords'
+
+type OwnedLine
+	var owner as Owner
+	var text as String
+
+	static function make(owner Owner, consumes text String) returns OwnedLine
+		return OwnedLine{owner: owner, text: text}
+	end 'make'
+end 'OwnedLine'
+
+typealias OwnedLineList = Array with OwnedLine
+
+// Method is a requirement of the interfaces that left and right name alike: one that takes a Count is called with arg.
+type Method
+	var name as String
+	var takes as bool
+	var arg as Count
+
+	static function make(consumes name String, takes bool, arg Count) returns Method
+		return Method{name: name, takes: takes, arg: arg}
+	end 'make'
+
+	function signature() returns String
+		if takes then return "{kwFunction} {name}(k Count) {kwReturns} String"
+		return "{kwFunction} {name}() {kwReturns} String"
+	end 'signature'
+
+	function call(receiver String) returns String
+		if takes then return "{receiver}.{name}({arg})"
+		return "{receiver}.{name}()"
+	end 'call'
+end 'Method'
+
+typealias MethodList = Array with Method
+
+// Faces are the interfaces of one name of left and right: the methods of the two, and which of them each requires, in order.
+type Faces
+	var name as String
+	var methods as MethodList
+	var required as SeqList
+
+	static function make(consumes name String, consumes methods MethodList, consumes required SeqList) returns Faces
+		return Faces{name: name, methods: methods, required: required}
+	end 'make'
+end 'Faces'
+
+// Use is what one line of a side's report draws: how it asks, the local that holds what it found, a number and the side's word.
+type Use
+	var kind as Count
+	var part as String
+	var n as Count
+	var word as String
+
+	static function make(kind Count, consumes part String, n Count, consumes word String) returns Use
+		return Use{kind: kind, part: part, n: n, word: word}
+	end 'make'
+end 'Use'
+
+// CastSite is, as main writes them, the call that gives a box and the function that asks whether it is its module's box.
+type CastSite
+	var maker as String
+	var probe as String
+
+	static function make(consumes maker String, consumes probe String) returns CastSite
+		return CastSite{maker: maker, probe: probe}
+	end 'make'
+end 'CastSite'
+
+typealias CastSiteList = Array with CastSite
+
+// CastNames are the names of one cast shape, which both modules declare: the type, its implementor or function, and, where
+// the box is made in a module of its own, the maker, the aliases of the wrapped type, of the items and of the box.
+type CastNames
+	var element as String
+	var implementor as String
+	var maker as String
+	var probe as String
+	var wrapped as String
+	var list as String
+	var box as String
+
+	static function make(consumes element String, consumes implementor String, consumes maker String, consumes probe String, consumes wrapped String, consumes list String, consumes box String) returns CastNames
+		return CastNames{element: element, implementor: implementor, maker: maker, probe: probe, wrapped: wrapped, list: list, box: box}
+	end 'make'
+end 'CastNames'
+
+// Primitive is a type that left and right each make conform to the interface of a shared generic function.
+enum Primitive
+	integer
+	real
+	truth
+	text
+	thing
+	array
+end 'Primitive'
+
+typealias PrimitiveList = Array with Primitive
+
+// PrimitiveNames are the names of one shape of conformances of types that neither module declares.
+type PrimitiveNames
+	var face as String
+	var member as String
+	var describe as String
+	var thing as String
+	var id as String
+	var ratio as String
+	var ids as String
+	var says as String
+
+	static function make(consumes face String, consumes member String, consumes describe String, consumes thing String, consumes id String, consumes ratio String, consumes ids String, consumes says String) returns PrimitiveNames
+		return PrimitiveNames{face: face, member: member, describe: describe, thing: thing, id: id, ratio: ratio, ids: ids, says: says}
+	end 'make'
+end 'PrimitiveNames'
+
+// WidenNames are the names of the shared declarations behind a widened interface value.
+type WidenNames
+	var integer as String
+	var cursor as String
+	var bag as String
+	var upCursor as String
+	var upBag as String
+	var first as String
+	var show as String
+
+	static function make(consumes integer String, consumes cursor String, consumes bag String, consumes upCursor String, consumes upBag String, consumes first String, consumes show String) returns WidenNames
+		return WidenNames{integer: integer, cursor: cursor, bag: bag, upCursor: upCursor, upBag: upBag, first: first, show: show}
+	end 'make'
+end 'WidenNames'
+
+// sided is the name that the twin of one module gives what side names base.
+function sided(base String, side Owner) returns String
+	let head = base.sliceBytes(0, endPos: 1)
+	if head.toUpper() == head then return "{side.name.sliceBytes(0, endPos: 1).toUpper()}{side.name.sliceBytes(1, endPos: side.name.byteLength())}{base}"
+	return "{side.name}{head.toUpper()}{base.sliceBytes(1, endPos: base.byteLength())}"
+end 'sided'
+
+// slot is an interpolation of the expression in a generated string.
+function slot(expression String) returns String
+	return "{openBrace}{expression}{closeBrace}"
+end 'slot'
+
+function inQuotes(text String) returns String
+	return "\"{text}\""
+end 'inQuotes'
+
+type ModuleWriter
+	var rng as Rand
+	var form as Form
+	var lines as OwnedLineList
+	var body as StringList
+	var taken as StringList
+	var indent as Count
+	var locals as Count
+	var holder as String
+	var holderBox as String
+	var casts as CastSiteList
+
+	static function new(seed Count, form Form) returns ModuleWriter
+		return ModuleWriter{rng: Rand.new(seed), form: form, lines: OwnedLineList.create(0), body: StringList.create(0), taken: StringList.create(0), indent: 0, locals: 0, holder: "", holderBox: "", casts: CastSiteList.create(0)}
+	end 'new'
+
+	// ---- names ----
+
+	// named is how the module at writes what the module owner names base.
+	function named(base String, owner Owner, at Owner) returns String
+		let apart = owner == Owner.left or owner == Owner.right
+		if form == Form.split 'split'
+			if owner == at then return base.clone()
+			return "{owner.name}.{base}"
+		end 'split'
+		if apart then return sided(base, side: owner)
+		return base.clone()
+	end 'named'
+
+	// own is how a module writes a name of its own where it declares it.
+	function own(base String, side Owner) returns String
+		return self.named(base, owner: side, at: side)
+	end 'own'
+
+	// member is the name of a method that two sides give one type, which the twin tells apart.
+	function member(base String, side Owner) returns String
+		if form == Form.split then return base.clone()
+		return sided(base, side: side)
+	end 'member'
+
+	// copied is how at writes a shared declaration that the twin needs once for each side.
+	function copied(base String, side Owner, at Owner) returns String
+		if form == Form.split then return self.named(base, owner: Owner.shared, at: at)
+		return sided(base, side: side)
+	end 'copied'
+
+	// copies are the sides that such a declaration is written for.
+	function copies() returns OwnerList
+		if form == Form.split then return [Owner.left] as OwnerList
+		return self.sides()
+	end 'copies'
+
+	// alike is how at writes what both sides declare the same way under one name, and which the twin declares once.
+	function alike(base String, side Owner, at Owner) returns String
+		if form == Form.split then return self.named(base, owner: side, at: at)
+		return base.clone()
+	end 'alike'
+
+	function sides() returns OwnerList
+		return [Owner.left, Owner.right] as OwnerList
+	end 'sides'
+
+	// drawnSides are the sides in the order that main uses them.
+	function drawnSides(mutates self) returns OwnerList
+		if rng.chance(50) then return [Owner.right, Owner.left] as OwnerList
+		return self.sides()
+	end 'drawnSides'
+
+	// fresh is one of the words, and no name that the program has given.
+	function fresh(mutates self, words StringList) returns String
+		let word = try words.get(rng.pick(words.count())) otherwise panic("fuzz: no word")
+		var name = word.clone()
+		var n = 1 as Count
+		while taken.contains(name) 'taken'
+			n = table.successor(n)
+			name = "{word}{n}"
+		end 'taken'
+		taken.push(name.clone())
+		return name
+	end 'fresh'
+
+	function typeName(mutates self) returns String
+		return self.fresh(typeWords())
+	end 'typeName'
+
+	function functionName(mutates self) returns String
+		return self.fresh(functionWords())
+	end 'functionName'
+
+	function memberName(mutates self) returns String
+		return self.fresh(memberWords())
+	end 'memberName'
+
+	// local is a variable's name, which no other has.
+	function local(mutates self) returns String
+		locals = table.successor(locals)
+		return "x{locals}"
+	end 'local'
+
+	// ---- lines ----
+
+	function put(mutates self, owner Owner, text String)
+		lines.push(OwnedLine.make(owner, text: "{tabs(indent)}{text}"))
+	end 'put'
+
+	function open(mutates self, owner Owner, header String)
+		self.put(owner, text: header)
+		indent = table.successor(indent)
+	end 'open'
+
+	// close ends the block of the name, and follows one at the top of its module by a blank line.
+	function close(mutates self, owner Owner, name String)
+		indent = table.predecessor(indent)
+		self.put(owner, text: "{kwEnd} '{name}'")
+		if indent == 0 then lines.push(OwnedLine.make(owner, text: ""))
+	end 'close'
+
+	function blank(mutates self, owner Owner)
+		lines.push(OwnedLine.make(owner, text: ""))
+	end 'blank'
+
+	function alias(mutates self, owner Owner, name String, of String, exported bool)
+		var head = kwTypealias.clone()
+		if exported then head = "{kwExport} {kwTypealias}"
+		self.put(owner, text: "{head} {name} = {of}")
+		self.blank(owner)
+	end 'alias'
+
+	function statement(mutates self, text String)
+		body.push("\t{text}")
+	end 'statement'
+
+	// shows writes main's line that prints the String the expression gives.
+	function shows(mutates self, expression String)
+		self.statement("{printCall}\"{slot(expression)}\\n\"{printClose}")
+	end 'shows'
+
+	// oneLiner writes a function of one statement.
+	function oneLiner(mutates self, owner Owner, header String, name String, statement String)
+		self.open(owner, header: header)
+		self.put(owner, text: statement)
+		self.close(owner, name: name)
+	end 'oneLiner'
+
+	// method writes a method of one statement, after the blank line that parts it from what is above.
+	function method(mutates self, owner Owner, header String, name String, statement String)
+		self.blank(owner)
+		self.oneLiner(owner, header: header, name: name, statement: statement)
+	end 'method'
+
+	// openType writes an exported type's header, its fields and the static function that makes it, and leaves it open.
+	function openType(mutates self, owner Owner, header String, fields StringList, maker String, params String, inits String)
+		self.open(owner, header: "{kwExport} {kwType} {header}")
+		for field in fields 'fields'
+			self.put(owner, text: field.clone())
+		end 'fields'
+		self.method(owner, header: "{kwExport} {kwStatic} {kwFunction} {maker}({params}) {kwReturns} Self", name: maker, statement: "{kwReturn} Self{openBrace}{inits}{closeBrace}")
+	end 'openType'
+
+	// oneMethodType writes a whole exported type of one field and one method, which takes nothing.
+	function oneMethodType(mutates self, owner Owner, name String, header String, field String, maker String, params String, inits String, method String, gives String, statement String)
+		self.openType(owner, header: header, fields: [field.clone()] as StringList, maker: maker, params: params, inits: inits)
+		self.method(owner, header: "{kwExport} {kwFunction} {method}() {kwReturns} {gives}", name: method, statement: statement)
+		self.close(owner, name: name)
+	end 'oneMethodType'
+
+	// openReport opens a side's function that gives a String, and gives its name.
+	function openReport(mutates self, side Owner, base String) returns String
+		let name = self.own(base, side: side)
+		self.open(side, header: "{kwExport} {kwFunction} {name}() {kwReturns} String")
+		return name
+	end 'openReport'
+
+	function block(mutates self, owner Owner, header String, name String, statements StringList)
+		self.open(owner, header: header)
+		for each in statements 'each'
+			self.put(owner, text: each.clone())
+		end 'each'
+		self.close(owner, name: name)
+	end 'block'
+
+	// boxingGeneric writes a shared generic function that puts a copy of its value behind an interface and says what it finds.
+	function boxingGeneric(mutates self, name String, params String, made String, found String)
+		let header = "{kwExport} {kwFunction} {name}({params}) {kwUses} T {kwReturns} String {kwWhere} T {kwImplements} Stringable {kwAnd} Cloneable {kwAnd} Droppable"
+		self.block(Owner.shared, header: header, name: name, statements: [made.clone(), "{kwReturn} {inQuotes(found)}"] as StringList)
+	end 'boxingGeneric'
+
+	function drawUse(mutates self, side Owner, kinds Count, numbers Count) returns Use
+		let kind = rng.pick(kinds)
+		let part = self.local()
+		let n = rng.pick(numbers)
+		return Use.make(kind, part: part, n: n, word: inQuotes("{side.name} {rng.pick(100)}"))
+	end 'drawUse'
+
+	// bind declares a local that holds the expression, and gives its name.
+	function bind(mutates self, owner Owner, expression String) returns String
+		let name = self.local()
+		self.put(owner, text: "{kwLet} {name} = {expression}")
+		return name
+	end 'bind'
+
+	// report closes a side's function that returns its name and what it found.
+	function report(mutates self, side Owner, name String, parts String)
+		self.put(side, text: "{kwReturn} {inQuotes("{side.name}:{parts}")}")
+		self.close(side, name: name)
+	end 'report'
+
+	// showBoth writes main's lines that print what the function of each side gives.
+	function showBoth(mutates self, name String)
+		let order = self.drawnSides()
+		for side in order 'calls'
+			self.shows("{self.named(name, owner: side, at: Owner.main)}()")
+		end 'calls'
+	end 'showBoth'
+
+	// boxedLocal declares in main a new value of the type made, held as the interface face.
+	function boxedLocal(mutates self, made String, face String) returns String
+		let name = self.local()
+		self.statement("{kwLet} {name} = {made}.make() {kwAs} {face}")
+		return name
+	end 'boxedLocal'
+
+	// throughBound writes and calls a generic function of main that returns given for a value t of a type that meets face.
+	function throughBound(mutates self, face String, given String, made String)
+		let through = self.functionName()
+		self.oneLiner(Owner.main, header: "{kwFunction} {through}(t T) {kwUses} T {kwReturns} String {kwWhere} T {kwImplements} {face}", name: through, statement: "{kwReturn} {inQuotes(given)}")
+		self.shows("{through}({made}.make())")
+	end 'throughBound'
+
+	// ---- interfaces that share a name ----
+
+	function drawFaces(mutates self) returns Faces
+		let name = self.typeName()
+		var methods = MethodList.create(0)
+		for _ in 0 upto methodPool 'methods'
+			let method = self.memberName()
+			let takes = rng.chance(40)
+			methods.push(Method.make(method, takes: takes, arg: rng.pick(9)))
+		end 'methods'
+		var required = SeqList.create(0)
+		let first = self.drawRequired(methods.count())
+		var second = self.drawRequired(methods.count())
+		if first.count() == second.count() and self.sameOrder(first, b: second) 'same'
+			if second.count() > 1 'turn'
+				second.swap(0, j: 1)
+			end 'turn' else 'other'
+				let at = try second.get(0) otherwise panic("fuzz: an interface of no method")
+				let another = table.successor(at) mod methodPool
+				try second.set(0, value: another) otherwise panic("fuzz: an interface of no method")
+			end 'other'
+		end 'same'
+		required.push(first)
+		required.push(second)
+		return Faces.make(name, methods: methods, required: required)
+	end 'drawFaces'
+
+	function drawRequired(mutates self, methods Count) returns project.CountList
+		let order = rng.shuffled(methods)
+		var chosen = project.CountList.create(0)
+		let count = rng.atLeast(1, extra: methods)
+		for i in 0 upto count 'each'
+			chosen.push(try order.get(i) otherwise panic("fuzz: a shuffle shorter than its list"))
+		end 'each'
+		return chosen
+	end 'drawRequired'
+
+	function sameOrder(a project.CountList, b project.CountList) returns bool
+		for i in 0 upto a.count() 'each'
+			if (a.get(i)) != (try b.get(i) otherwise panic("fuzz: past a list")) then return false
+		end 'each'
+		return true
+	end 'sameOrder'
+
+	function requiredBy(faces Faces, side Owner) returns MethodList
+		var at = 0 as Count
+		if side == Owner.right then at = 1
+		let order = try faces.required.get(at) otherwise panic("fuzz: a side without an interface")
+		var out = MethodList.create(0)
+		for i in 0 upto order.count() 'each'
+			let m = order.get(i)
+			let method = try faces.methods.get(m) otherwise panic("fuzz: past the methods")
+			out.push(Method.make(method.name.clone(), takes: method.takes, arg: method.arg))
+		end 'each'
+		return out
+	end 'requiredBy'
+
+	function faceDeclaration(mutates self, faces Faces, side Owner)
+		let name = self.own(faces.name, side: side)
+		let required = self.requiredBy(faces, side: side)
+		self.open(side, header: "{kwExport} {kwInterface} {name}")
+		for m in required 'each'
+			self.put(side, text: m.signature())
+		end 'each'
+		self.close(side, name: name)
+	end 'faceDeclaration'
+
+	// calls is the text that names the side and calls each method that its interface requires.
+	function calls(faces Faces, side Owner, receiver String) returns String
+		var text = "{side.name}:"
+		let required = self.requiredBy(faces, side: side)
+		for m in required 'each'
+			text = "{text} {slot(m.call(receiver))}"
+		end 'each'
+		return inQuotes(text)
+	end 'calls'
+
+	// methodBodies writes a method for each of the methods, which says its name and what the value holds.
+	function methodBodies(mutates self, owner Owner, methods MethodList, field String, exported bool)
+		for m in methods 'each'
+			var head = m.signature()
+			if exported then head = "{kwExport} {head}"
+			var says = "{m.name} {slot("{kwSelf}.{field}")}"
+			if m.takes then says = "{m.name} {slot("k")} {slot("{kwSelf}.{field}")}"
+			self.blank(owner)
+			self.oneLiner(owner, header: head, name: m.name, statement: "{kwReturn} {inQuotes(says)}")
+		end 'each'
+	end 'methodBodies'
+
+	// implementor writes main's type that implements both interfaces.
+	function implementor(mutates self, faces Faces, name String)
+		let first = self.named(faces.name, owner: Owner.left, at: Owner.main)
+		let second = self.named(faces.name, owner: Owner.right, at: Owner.main)
+		self.open(Owner.main, header: "{kwType} {name} {kwImplements} {first}, {second}")
+		self.put(Owner.main, text: "{kwVar} name {kwAs} String")
+		self.blank(Owner.main)
+		self.oneLiner(Owner.main, header: "{kwStatic} {kwFunction} make() {kwReturns} Self", name: "make", statement: "{kwReturn} Self{openBrace}name: {inQuotes("{heapWords} {rng.pick(100)}")}{closeBrace}")
+		self.methodBodies(Owner.main, methods: faces.methods, field: "name", exported: false)
+		self.close(Owner.main, name: name)
+	end 'implementor'
+
+	// ---- one value boxed as both ----
+
+	function boxedShape(mutates self)
+		let faces = self.drawFaces()
+		let made = self.typeName()
+		let said = self.functionName()
+		let bounded = self.functionName()
+		for side in self.sides() 'each'
+			self.faceDeclaration(faces, side: side)
+			let face = self.own(faces.name, side: side)
+			let name = self.own(said, side: side)
+			self.oneLiner(side, header: "{kwExport} {kwFunction} {name}(s {face}) {kwReturns} String", name: name, statement: "{kwReturn} {self.calls(faces, side: side, receiver: "s")}")
+		end 'each'
+		self.implementor(faces, name: made)
+		let receivers = rng.shuffled(receiverCount)
+		let used = rng.atLeast(2, extra: 3)
+		let order = self.drawnSides()
+		for i in 0 upto used 'receivers'
+			let receiver = try receivers.get(i) otherwise panic("fuzz: a shuffle shorter than its list")
+			if receiver == receiverSideBound 'declare'
+				for side in self.sides() 'bounds'
+					let face = self.own(faces.name, side: side)
+					let name = self.own(bounded, side: side)
+					let called = self.own(said, side: side)
+					self.oneLiner(side, header: "{kwExport} {kwFunction} {name}(t T) {kwUses} T {kwReturns} String {kwWhere} T {kwImplements} {face} {kwAnd} Droppable", name: name, statement: "{kwReturn} {called}(t)")
+				end 'bounds'
+			end 'declare'
+			for side in order 'both'
+				self.receive(receiver, faces: faces, side: side, made: made, said: said, bounded: bounded)
+			end 'both'
+		end 'receivers'
+	end 'boxedShape'
+
+	function receive(mutates self, receiver Count, faces Faces, side Owner, made String, said String, bounded String)
+		let face = self.named(faces.name, owner: side, at: Owner.main)
+		let call = self.named(said, owner: side, at: Owner.main)
+		if receiver == receiverArgument 'argument'
+			self.shows("{call}({made}.make())")
+		end 'argument' else if receiver == receiverCast 'cast'
+			let x = self.boxedLocal(made, face: face)
+			self.shows("{call}({x})")
+		end 'cast' else if receiver == receiverElement 'element'
+			let list = self.typeName()
+			let items = self.local()
+			let one = self.local()
+			self.alias(Owner.main, name: list, of: "Array {kwWith} {face}", exported: false)
+			self.statement("{kwVar} {items} = {list}.create(0)")
+			self.statement("{items}.push({made}.make())")
+			self.statement("{kwFor} {one} {kwIn} {items} 'each{one}'")
+			self.statement("\t{printCall}\"{slot("{call}({one})")}\\n\"{printClose}")
+			self.statement("{kwEnd} 'each{one}'")
+		end 'element' else if receiver == receiverSideBound 'sideBound'
+			let called = self.named(bounded, owner: side, at: Owner.main)
+			self.shows("{called}({made}.make())")
+		end 'sideBound' else if receiver == receiverMainBound 'mainBound'
+			let required = self.requiredBy(faces, side: side)
+			let method = try required.get(rng.pick(required.count())) otherwise panic("fuzz: an interface of no method")
+			self.throughBound(face, given: "{side.name} bound {slot(method.call("t"))}", made: made)
+		end 'mainBound' else 'unknown'
+			panic("fuzz: {receiver} is no receiver")
+		end 'unknown'
+	end 'receive'
+
+	// ---- extensions of both by one module ----
+
+	function extendedShape(mutates self)
+		let faces = self.drawFaces()
+		let made = self.typeName()
+		let added = self.memberName()
+		for side in self.sides() 'each'
+			self.faceDeclaration(faces, side: side)
+		end 'each'
+		self.implementor(faces, name: made)
+		for side in self.sides() 'extensions'
+			let face = self.named(faces.name, owner: side, at: Owner.main)
+			let required = self.requiredBy(faces, side: side)
+			let method = try required.get(rng.pick(required.count())) otherwise panic("fuzz: an interface of no method")
+			let says = "{side.name} {added} {rng.pick(100)} {slot(method.call(kwSelf))}"
+			self.open(Owner.main, header: "{kwExtension} {face}")
+			self.oneLiner(Owner.main, header: "{kwFunction} {added}() {kwReturns} String", name: added, statement: "{kwReturn} {inQuotes(says)}")
+			self.close(Owner.main, name: self.own(faces.name, side: side))
+		end 'extensions'
+		let order = self.drawnSides()
+		let asValue = rng.chance(75)
+		let asBound = not asValue or rng.chance(60)
+		for side in order 'uses'
+			let face = self.named(faces.name, owner: side, at: Owner.main)
+			if asValue 'value'
+				let x = self.boxedLocal(made, face: face)
+				self.shows("{x}.{added}()")
+			end 'value'
+			if asBound then self.throughBound(face, given: slot("t.{added}()"), made: made)
+		end 'uses'
+	end 'extendedShape'
+
+	// ---- casts ----
+
+	// boxType writes the interface and the generic type that every cast shape of the program boxes into.
+	function boxType(mutates self)
+		if not holder.isEmpty() then return
+		holder = self.typeName()
+		holderBox = self.typeName()
+		let at = Owner.shared
+		self.block(at, header: "{kwExport} {kwInterface} {holder}", name: holder.clone(), statements: ["{kwFunction} count() {kwReturns} Count"] as StringList)
+		self.oneMethodType(at, name: holderBox.clone(), header: "{holderBox} {kwUses} T {kwImplements} {holder}", field: "{kwExport} {kwVar} items {kwAs} Array {kwWith} T", maker: "make", params: "{kwConsumes} items Array {kwWith} T", inits: "items: items", method: "count", gives: "Count", statement: "{kwReturn} {kwSelf}.items.count()")
+	end 'boxType'
+
+	function castShape(mutates self, sort CastSort)
+		self.boxType()
+		let wrap = wrapOf(rng.pick(wrapCount))
+		let inMain = rng.chance(35)
+		let element = self.typeName()
+		let implementor = self.typeName()
+		let maker = self.functionName()
+		let probe = self.functionName()
+		let wrapped = self.typeName()
+		let list = self.typeName()
+		let boxed = self.typeName()
+		let names = CastNames.make(element, implementor: implementor, maker: maker, probe: probe, wrapped: wrapped, list: list, box: boxed)
+		self.elements(sort, names: names)
+		var made = StringList.create(0)
+		for side in self.sides() 'makers'
+			if inMain 'main'
+				let mainMaker = self.functionName()
+				let mainWrapped = self.typeName()
+				let mainList = self.typeName()
+				let mainBox = self.typeName()
+				let own = CastNames.make(names.element.clone(), implementor: names.implementor.clone(), maker: mainMaker.clone(), probe: names.probe.clone(), wrapped: mainWrapped, list: mainList, box: mainBox)
+				self.boxMaker(sort, wrap: wrap, names: own, side: side, at: Owner.main)
+				made.push("{mainMaker}()")
+			end 'main' else 'side'
+				self.boxMaker(sort, wrap: wrap, names: names, side: side, at: side)
+				made.push("{self.named(names.maker, owner: side, at: Owner.main)}()")
+			end 'side'
+		end 'makers'
+		for side in self.sides() 'probes'
+			self.boxProbe(sort, wrap: wrap, names: names, side: side, inMain: inMain)
+		end 'probes'
+		let order = self.drawnSides()
+		for maker0 in made 'boxes'
+			for side in order 'asks'
+				let asks = self.named(names.probe, owner: side, at: Owner.main)
+				self.shows("{asks}({maker0})")
+				casts.push(CastSite.make(maker0.clone(), probe: asks))
+			end 'asks'
+		end 'boxes'
+	end 'castShape'
+
+	// elements writes what left and right each name by one name, of the sort.
+	function elements(mutates self, sort CastSort, names CastNames)
+		match sort 'sort'
+			interfaces then self.interfaceElements(names)
+			instances then self.instanceElements(names)
+			functions then self.functionElements(names, captures: false)
+			captures then self.functionElements(names, captures: true)
+			floats then self.numberElements(names, real: true)
+			integers then self.numberElements(names, real: false)
+		end 'sort'
+	end 'elements'
+
+	function interfaceElements(mutates self, names CastNames)
+		var faces = self.drawFaces()
+		faces.name = names.element.clone()
+		for side in self.sides() 'each'
+			self.faceDeclaration(faces, side: side)
+			let face = self.own(faces.name, side: side)
+			let implementor = self.own(names.implementor, side: side)
+			self.openType(side, header: "{implementor} {kwImplements} {face}", fields: ["{kwVar} n {kwAs} Count"] as StringList, maker: "make", params: "", inits: "n: {rng.pick(100)}")
+			let required = self.requiredBy(faces, side: side)
+			self.methodBodies(side, methods: required, field: "n", exported: true)
+			self.close(side, name: implementor)
+		end 'each'
+	end 'interfaceElements'
+
+	function instanceElements(mutates self, names CastNames)
+		let source = self.typeName()
+		self.open(Owner.shared, header: "{kwExport} {kwInterface} {source} {kwUses} T")
+		self.put(Owner.shared, text: "{kwFunction} next() {kwReturns} T")
+		self.close(Owner.shared, name: source)
+		let leftCounts = rng.chance(50)
+		let number = "{rng.pick(10000)}"
+		for side in self.sides() 'each'
+			if (side == Owner.left) == leftCounts 'counts'
+				self.instanceSide(names, source: source, side: side, over: "Count", value: number, given: "{kwSelf}.n")
+			end 'counts' else 'texts'
+				self.instanceSide(names, source: source, side: side, over: "String", value: inQuotes("a text {heapWords}"), given: "{kwSelf}.n.clone()")
+			end 'texts'
+		end 'each'
+	end 'instanceElements'
+
+	// instanceSide writes a side's instance of the shared interface over what it counts in, and its implementor.
+	function instanceSide(mutates self, names CastNames, source String, side Owner, over String, value String, given String)
+		let instance = "{self.named(source, owner: Owner.shared, at: side)} {kwWith} {over}"
+		self.alias(side, name: self.own(names.element, side: side), of: instance, exported: true)
+		let implementor = self.own(names.implementor, side: side)
+		self.oneMethodType(side, name: implementor, header: "{implementor} {kwImplements} {instance}", field: "{kwVar} n {kwAs} {over}", maker: "make", params: "", inits: "n: {value}", method: "next", gives: "{over}", statement: "{kwReturn} {given}")
+	end 'instanceSide'
+
+	// functionElements writes two function typealiases of one shape, one of which may mutate what its functions capture, and a
+	// function of each.
+	function functionElements(mutates self, names CastNames, captures bool)
+		let leftMutates = rng.chance(50)
+		for side in self.sides() 'each'
+			var shape = "{kwFunction}(Count) {kwReturns} Count"
+			if captures and (side == Owner.left) == leftMutates then shape = "{shape} {kwMutates} {kwCaptures}"
+			self.alias(side, name: self.own(names.element, side: side), of: shape, exported: true)
+			let name = self.own(names.implementor, side: side)
+			self.oneLiner(side, header: "{kwExport} {kwFunction} {name}(n Count) {kwReturns} Count", name: name, statement: "{kwReturn} n")
+		end 'each'
+	end 'functionElements'
+
+	// numberElements writes two numeric typealiases of one name. Floats are two types whatever their range; integers of one
+	// range are one to a cast, so the twin declares that alias once.
+	function numberElements(mutates self, names CastNames, real bool)
+		let bound = rng.atLeast(10, extra: 3)
+		let widen = real and rng.chance(25)
+		for side in self.sides() 'each'
+			if not real 'integer'
+				if form == Form.split or side == Owner.left then self.alias(side, name: self.alike(names.element, side: side, at: side), of: "int(0 {kwTo} {bound})", exported: true)
+				continue 'each'
+			end 'integer'
+			var top = bound
+			if widen and side == Owner.right then top = table.successor(bound)
+			self.alias(side, name: self.own(names.element, side: side), of: "float(0.0 {kwTo} {top}.0)", exported: true)
+		end 'each'
+	end 'numberElements'
+
+	function elementName(sort CastSort, names CastNames, side Owner, at Owner) returns String
+		if sort == CastSort.integers then return self.alike(names.element, side: side, at: at)
+		return self.named(names.element, owner: side, at: at)
+	end 'elementName'
+
+	// elementValue is a value of the side's type as at writes it.
+	function elementValue(mutates self, sort CastSort, names CastNames, side Owner, at Owner) returns String
+		let element = self.elementName(sort, names: names, side: side, at: at)
+		let implementor = self.named(names.implementor, owner: side, at: at)
+		return match sort 'sort'
+			interfaces or
+			instances gives "{implementor}.make() {kwAs} {element}"
+			functions or
+			captures gives "{implementor} {kwAs} {element}"
+			floats gives self.realLocal(at, ratio: element, literal: "{rng.pick(10)}.5")
+			integers gives "{rng.pick(10)} {kwAs} {element}"
+		end 'sort'
+	end 'elementValue'
+
+	// wrappedType writes at's aliases of the type that the box is over, where it has any, and gives its name and that of the
+	// array the wrapper holds.
+	function wrappedType(mutates self, sort CastSort, wrap Wrap, names CastNames, side Owner, at Owner) returns StringList
+		let element = self.elementName(sort, names: names, side: side, at: at)
+		var wrapped = self.named(names.wrapped, owner: at, at: at)
+		var inner = self.typeName()
+		inner = self.named(inner, owner: at, at: at)
+		match wrap 'wrap'
+			bare then wrapped = element.clone()
+			optional then self.alias(at, name: wrapped, of: "Option {kwWith} {element}", exported: false)
+			listed then self.alias(at, name: wrapped, of: "Array {kwWith} {element}", exported: false)
+			frozenList then self.frozenAliases(at, inner: inner, wrapped: wrapped, element: element)
+			told then self.alias(at, name: wrapped, of: "{kwFunction}({element}) {kwReturns} Count", exported: false)
+			paired then self.alias(at, name: wrapped, of: "({element}, Count)", exported: false)
+		end 'wrap'
+		return [wrapped, inner] as StringList
+	end 'wrappedType'
+
+	function frozenAliases(mutates self, at Owner, inner String, wrapped String, element String)
+		self.alias(at, name: inner, of: "Array {kwWith} {element}", exported: false)
+		self.alias(at, name: wrapped, of: "{kwFrozen} {kwWith} (Array {kwWith} {element})", exported: false)
+	end 'frozenAliases'
+
+	// boxMaker writes at's function that gives a box over the side's wrapped type, holding a drawn number of values.
+	function boxMaker(mutates self, sort CastSort, wrap Wrap, names CastNames, side Owner, at Owner)
+		let types = self.wrappedType(sort, wrap: wrap, names: names, side: side, at: at)
+		let wrapped = try types.get(0) otherwise panic("fuzz: no wrapped type")
+		let inner = try types.get(1) otherwise panic("fuzz: no inner type")
+		let list = self.named(names.list, owner: at, at: at)
+		let boxed = self.named(names.box, owner: at, at: at)
+		self.alias(at, name: list, of: "Array {kwWith} {wrapped}", exported: false)
+		self.alias(at, name: boxed, of: "{self.named(holderBox, owner: Owner.shared, at: at)} {kwWith} {wrapped}", exported: false)
+		let maker = self.named(names.maker, owner: at, at: at)
+		var head = "{kwFunction} {maker}() {kwReturns} {self.named(holder, owner: Owner.shared, at: at)}"
+		if at != Owner.main then head = "{kwExport} {head}"
+		self.open(at, header: head)
+		let count = rng.pick(3)
+		var items = "{list}.create(0)"
+		if count == 0 'empty'
+			self.put(at, text: "{kwReturn} {boxed}.make({items})")
+		end 'empty' else 'filled'
+			items = self.local()
+			self.put(at, text: "{kwVar} {items} = {list}.create(0)")
+			for _ in 0 upto count 'each'
+				self.pushWrapped(sort, wrap: wrap, names: names, side: side, at: at, items: items, inner: inner, wrapped: wrapped)
+			end 'each'
+			self.put(at, text: "{kwReturn} {boxed}.make({items})")
+		end 'filled'
+		self.close(at, name: maker)
+	end 'boxMaker'
+
+	function pushWrapped(mutates self, sort CastSort, wrap Wrap, names CastNames, side Owner, at Owner, items String, inner String, wrapped String)
+		if wrap == Wrap.told 'told'
+			let element = self.elementName(sort, names: names, side: side, at: at)
+			self.put(at, text: "{items}.push({kwFunction}(taken {element}) {kwGives} {rng.pick(100)} {kwAs} Count)")
+			return
+		end 'told'
+		let value = self.elementValue(sort, names: names, side: side, at: at)
+		match wrap 'wrap'
+			bare then self.put(at, text: "{items}.push({value})")
+			optional then self.put(at, text: "{items}.push(Option.some({value}))")
+			listed then self.pushListed(at, items: items, built: wrapped, value: value, frozen: false)
+			frozenList then self.pushListed(at, items: items, built: inner, value: value, frozen: true)
+			told then panic("fuzz: a function of the type holds no value of it")
+			paired then self.put(at, text: "{items}.push(({value}, {rng.pick(100)} {kwAs} Count))")
+		end 'wrap'
+	end 'pushWrapped'
+
+	function pushListed(mutates self, at Owner, items String, built String, value String, frozen bool)
+		let one = self.local()
+		self.put(at, text: "{kwVar} {one} = {built}.create(0)")
+		self.put(at, text: "{one}.push({value})")
+		var pushed = one.clone()
+		if frozen then pushed = "{kwFreeze}({one})"
+		self.put(at, text: "{items}.push({pushed})")
+	end 'pushListed'
+
+	// boxProbe writes the side's function that asks whether a boxed value is a box of the side's own wrapped type.
+	function boxProbe(mutates self, sort CastSort, wrap Wrap, names CastNames, side Owner, inMain bool)
+		var box0 = self.named(names.box, owner: side, at: side)
+		if inMain 'own'
+			let types = self.wrappedType(sort, wrap: wrap, names: names, side: side, at: side)
+			let wrapped = try types.get(0) otherwise panic("fuzz: no wrapped type")
+			self.alias(side, name: box0, of: "{self.named(holderBox, owner: Owner.shared, at: side)} {kwWith} {wrapped}", exported: false)
+		end 'own'
+		let probe = self.own(names.probe, side: side)
+		let asked = self.named(holder, owner: Owner.shared, at: side)
+		self.open(side, header: "{kwExport} {kwFunction} {probe}({kwConsumes} h {asked}) {kwReturns} String")
+		self.put(side, text: "{kwLet} r = {kwTry} h {kwAs} {box0} {kwOtherwise} {kwReturn} {inQuotes("{side.name} has none")}")
+		self.put(side, text: "{kwReturn} {inQuotes("{side.name} has {slot("r.count()")}")}")
+		self.close(side, name: probe)
+	end 'boxProbe'
+
+	// crossCasts asks a few functions about the boxes of other shapes.
+	function crossCasts(mutates self)
+		if casts.count() == 0 then return
+		let asked = rng.pick(4)
+		for _ in 0 upto asked 'each'
+			let boxed = try casts.get(rng.pick(casts.count())) otherwise panic("fuzz: past the casts")
+			let maker = boxed.maker.clone()
+			let asks = try casts.get(rng.pick(casts.count())) otherwise panic("fuzz: past the casts")
+			self.shows("{asks.probe}({maker})")
+		end 'each'
+	end 'crossCasts'
+
+	// ---- conformances of types of neither module ----
+
+	function primitiveShape(mutates self)
+		let face = self.typeName()
+		let method = self.memberName()
+		let describe = self.functionName()
+		let thing = self.typeName()
+		let id = self.typeName()
+		let ratio = self.typeName()
+		let ids = self.typeName()
+		let says = self.functionName()
+		let names = PrimitiveNames.make(face, member: method, describe: describe, thing: thing, id: id, ratio: ratio, ids: ids, says: says)
+		let targets = self.drawPrimitives()
+		if targets.contains(Primitive.thing) then self.thingType(names.thing)
+		for side in self.copies() 'copies'
+			self.describer(names, side: side)
+		end 'copies'
+		let times = rng.atLeast(1, extra: 2)
+		let bound = rng.atLeast(50, extra: 100)
+		for side in self.sides() 'each'
+			self.primitiveSide(names, side: side, targets: targets, bound: bound, times: times)
+		end 'each'
+		let order = self.drawnSides()
+		for side in order 'calls'
+			self.statement("{self.named(names.says, owner: side, at: Owner.main)}()")
+		end 'calls'
+	end 'primitiveShape'
+
+	// drawPrimitives is int or float, and some of the rest.
+	function drawPrimitives(mutates self) returns PrimitiveList
+		var all = [Primitive.integer, Primitive.real, Primitive.truth, Primitive.text, Primitive.thing, Primitive.array] as PrimitiveList
+		var chosen = PrimitiveList.create(0)
+		var numeric = Primitive.integer
+		if rng.chance(50) then numeric = Primitive.real
+		chosen.push(numeric)
+		for each in all 'each'
+			if each != numeric and rng.chance(35) then chosen.push(each)
+		end 'each'
+		return chosen
+	end 'drawPrimitives'
+
+	function thingType(mutates self, name String)
+		let at = Owner.shared
+		self.openType(at, header: name, fields: ["{kwVar} n {kwAs} Count"] as StringList, maker: "make", params: "", inits: "n: {rng.pick(100)}")
+		self.close(at, name: name)
+	end 'thingType'
+
+	// describer writes the shared interface and the generic function that calls through its bound.
+	function describer(mutates self, names PrimitiveNames, side Owner)
+		let at = Owner.shared
+		let face = self.copied(names.face, side: side, at: at)
+		let describe = self.copied(names.describe, side: side, at: at)
+		let method = self.member(names.member, side: side)
+		self.block(at, header: "{kwExport} {kwInterface} {face}", name: face, statements: ["{kwFunction} {method}() {kwReturns} String"] as StringList)
+		let recursed = "{slot("t.{method}()")};{slot("{describe}(t, times: times - 1)")}"
+		self.block(at, header: "{kwExport} {kwFunction} {describe}(t T, times Count) {kwUses} T {kwReturns} String {kwWhere} T {kwImplements} {face}", name: describe, statements: ["{kwIf} times == 0 {kwThen} {kwReturn} \"\"", "{kwReturn} {inQuotes(recursed)}"] as StringList)
+	end 'describer'
+
+	function primitiveSide(mutates self, names PrimitiveNames, side Owner, targets PrimitiveList, bound Count, times Count)
+		let id = self.own(names.id, side: side)
+		let ratio = self.own(names.ratio, side: side)
+		let ids = self.own(names.ids, side: side)
+		if targets.contains(Primitive.integer) or targets.contains(Primitive.array) then self.alias(side, name: id, of: "int(0 {kwTo} {bound})", exported: false)
+		if targets.contains(Primitive.real) then self.alias(side, name: ratio, of: "float(0.0 {kwTo} 1.0)", exported: false)
+		if targets.contains(Primitive.array) then self.alias(side, name: ids, of: "Array {kwWith} {id}", exported: false)
+		let face = self.copied(names.face, side: side, at: side)
+		let method = self.member(names.member, side: side)
+		let word = "{side.name} {rng.pick(100)}"
+		// An Array conforms only where its elements do, so its shape conforms int with it.
+		var conformed = targets.clone()
+		if targets.contains(Primitive.array) and not targets.contains(Primitive.integer) then conformed.push(Primitive.integer)
+		for target in conformed 'conformances'
+			self.conformance(target, names: names, side: side, face: face, method: method, word: word)
+		end 'conformances'
+		let says = self.own(names.says, side: side)
+		let describe = self.copied(names.describe, side: side, at: side)
+		self.open(side, header: "{kwExport} {kwFunction} {says}()")
+		for target in targets 'calls'
+			var value = ""
+			match target 'target'
+				integer then value = "{rng.pick(50)} {kwAs} {id}"
+				real then value = self.realLocal(side, ratio: ratio, literal: "0.{rng.pick(10)}")
+				truth then value = "{kwTrue}"
+				text then value = inQuotes("text {rng.pick(100)}")
+				thing then value = "{self.named(names.thing, owner: Owner.shared, at: side)}.make()"
+				array then value = "[{rng.pick(50)}] {kwAs} {ids}"
+			end 'target'
+			self.put(side, text: "{printCall}\"{slot("{describe}({value}, times: {times})")}\\n\"{printClose}")
+		end 'calls'
+		self.close(side, name: says)
+	end 'primitiveSide'
+
+	function conformance(mutates self, target Primitive, names PrimitiveNames, side Owner, face String, method String, word String)
+		var extended = ""
+		match target 'target'
+			integer then extended = "int"
+			real then extended = "float"
+			truth then extended = "bool"
+			text then extended = "String"
+			thing then extended = self.named(names.thing, owner: Owner.shared, at: side)
+			array then extended = "Array"
+		end 'target'
+		var says = "{word} {extended} {slot(kwSelf)}"
+		var condition = ""
+		var closing = extended.clone()
+		if target == Primitive.thing 'thing'
+			says = "{word} thing"
+			closing = names.thing.clone()
+		end 'thing' else if target == Primitive.array 'array'
+			condition = " {kwWhere} Element {kwImplements} {face}"
+			says = "{word} Array of {slot("({kwTry} {kwSelf}.get(0) {kwOtherwise} panic(\"one is held\")).{method}()")}"
+		end 'array'
+		self.open(side, header: "{kwExtension} {extended} {kwImplements} {face}{condition}")
+		self.oneLiner(side, header: "{kwFunction} {method}() {kwReturns} String", name: method, statement: "{kwReturn} {inQuotes(says)}")
+		self.close(side, name: closing)
+	end 'conformance'
+
+	// realLocal declares a float of the alias, which a cast of a literal is not known to fit.
+	function realLocal(mutates self, at Owner, ratio String, literal String) returns String
+		let value = self.local()
+		self.put(at, text: "{kwLet} {value} = {kwTry} {literal} {kwAs} {ratio} {kwOtherwise} panic(\"in the range\")")
+		return value
+	end 'realLocal'
+
+	// ---- a shared type boxed where its method lends ----
+
+	function lendsShape(mutates self)
+		let small = self.typeName()
+		let item = self.typeName()
+		let peeks = self.typeName()
+		let shelf = self.typeName()
+		let tops = self.typeName()
+		let pile = self.typeName()
+		let read = self.functionName()
+		let through = self.functionName()
+		let label = self.functionName()
+		let lendsItem = rng.chance(75)
+		let lendsNumber = not lendsItem or rng.chance(60)
+		let generic = rng.chance(60)
+		let at = Owner.shared
+		self.alias(at, name: small, of: "int(0 {kwTo} 200)", exported: true)
+		if lendsItem 'item'
+			self.openType(at, header: item, fields: ["{kwExport} {kwVar} name {kwAs} String"] as StringList, maker: "make", params: "{kwConsumes} name String", inits: "name: name")
+			self.close(at, name: item)
+		end 'item'
+		self.open(at, header: "{kwExport} {kwInterface} {peeks}")
+		if lendsItem then self.put(at, text: "{kwFunction} peek() {kwReturns} {kwBorrowed} {item}")
+		if lendsNumber then self.put(at, text: "{kwFunction} size() {kwReturns} {kwBorrowed} {small}")
+		self.close(at, name: peeks)
+		var fields = StringList.create(0)
+		var inits = "held: held"
+		if lendsItem 'first'
+			fields.push("{kwVar} first {kwAs} {item}")
+			inits = "first: {item}.make(name), held: held"
+		end 'first'
+		fields.push("{kwVar} held {kwAs} {small}")
+		self.openType(at, header: "{shelf} {kwImplements} {peeks}", fields: fields, maker: "make", params: "{kwConsumes} name String, held {small}", inits: inits)
+		var peeked = ""
+		if lendsItem 'peek'
+			self.method(at, header: "{kwExport} {kwFunction} peek() {kwReturns} {kwBorrowed} {item}", name: "peek", statement: "{kwReturn} {kwSelf}.first")
+			peeked = slot("x.peek().name")
+		end 'peek'
+		if lendsNumber 'size'
+			self.method(at, header: "{kwExport} {kwFunction} size() {kwReturns} {kwBorrowed} {small}", name: "size", statement: "{kwReturn} {kwSelf}.held")
+			if not peeked.isEmpty() then peeked = "{peeked} "
+			peeked = "{peeked}{slot("x.size()")}"
+		end 'size'
+		self.close(at, name: shelf)
+		self.oneLiner(at, header: "{kwExport} {kwFunction} {read}(x {peeks}) {kwReturns} String", name: read, statement: "{kwReturn} {inQuotes(peeked)}")
+		if generic 'generic'
+			self.block(at, header: "{kwExport} {kwInterface} {tops} {kwUses} T", name: tops, statements: ["{kwFunction} top() {kwReturns} {kwBorrowed} T"] as StringList)
+			self.oneMethodType(at, name: pile, header: "{pile} {kwUses} T {kwImplements} {tops} {kwWith} T", field: "{kwVar} item {kwAs} T", maker: "make", params: "{kwConsumes} item T", inits: "item: item", method: "top", gives: "{kwBorrowed} T", statement: "{kwReturn} {kwSelf}.item")
+			let made = "{kwLet} one = {pile}.make(t.clone()) {kwAs} {tops} {kwWith} T"
+			let found = "{slot("{read}({shelf}.make({inQuotes("through")}, held: held))")} {slot("one.top()")}"
+			self.boxingGeneric(through, params: "t T, held {small}", made: made, found: found)
+		end 'generic'
+		for side in self.sides() 'each'
+			let sharedSmall = self.named(small, owner: at, at: side)
+			let sharedShelf = self.named(shelf, owner: at, at: side)
+			let sharedRead = self.named(read, owner: at, at: side)
+			let sharedPeeks = self.named(peeks, owner: at, at: side)
+			let name = self.openReport(side, base: label)
+			var parts = ""
+			let picks = rng.atLeast(1, extra: 3)
+			for _ in 0 upto picks 'uses'
+				var kinds = 2 as Count
+				if generic then kinds = 3
+				let use = self.drawUse(side, kinds: kinds, numbers: 200)
+				if use.kind == 0 'read'
+					self.put(side, text: "{kwLet} {use.part} = {sharedRead}({sharedShelf}.make({use.word}, held: {use.n}))")
+				end 'read' else if use.kind == 1 'cast'
+					let value = self.bind(side, expression: "{sharedShelf}.make({use.word}, held: {use.n}) {kwAs} {sharedPeeks}")
+					var said = ""
+					if lendsItem then said = slot("{value}.peek().name")
+					if lendsNumber then said = "{said}{slot("{value}.size()")}"
+					self.put(side, text: "{kwLet} {use.part} = {inQuotes(said)}")
+				end 'cast' else 'generic'
+					let called = self.named(through, owner: at, at: side)
+					var given = use.word.clone()
+					if rng.chance(50) then given = "{rng.pick(200)} {kwAs} {sharedSmall}"
+					self.put(side, text: "{kwLet} {use.part} = {called}({given}, held: {use.n})")
+				end 'generic'
+				parts = "{parts} {slot(use.part)}"
+			end 'uses'
+			self.report(side, name: name, parts: parts)
+		end 'each'
+		self.showBoth(label)
+	end 'lendsShape'
+
+	// ---- a shared type widened ----
+
+	// widenNames draws the names of the shared declarations behind a widened value, and the function each side shows it by.
+	function widenNames(mutates self) returns WidenNames
+		let integer = self.typeName()
+		let cursor = self.typeName()
+		let bag = self.typeName()
+		let upCursor = self.typeName()
+		let upBag = self.typeName()
+		let first = self.functionName()
+		let show = self.functionName()
+		return WidenNames.make(integer, cursor: cursor, bag: bag, upCursor: upCursor, upBag: upBag, first: first, show: show)
+	end 'widenNames'
+
+	// widenTypes writes the integer and the two interfaces.
+	function widenTypes(mutates self, names WidenNames)
+		let at = Owner.shared
+		self.alias(at, name: names.integer, of: "int(i64.min {kwTo} i64.max)", exported: true)
+		self.block(at, header: "{kwExport} {kwInterface} {names.cursor} {kwUses} Element", name: names.cursor, statements: ["{kwFunction} current() {kwReturns} Element"] as StringList)
+		self.block(at, header: "{kwExport} {kwInterface} {names.bag} {kwUses} Element, Iter", name: names.bag, statements: ["{kwFunction} createIterator() {kwReturns} Iter"] as StringList)
+	end 'widenTypes'
+
+	// cursorAndBag writes the cursor, which declares that it is one where declared says so, and the bag over it.
+	function cursorAndBag(mutates self, names WidenNames, upCursor String, upBag String, declared bool)
+		let at = Owner.shared
+		var header = upCursor.clone()
+		if declared then header = "{header} {kwImplements} {names.cursor} {kwWith} {names.integer}"
+		self.openType(at, header: header, fields: ["{kwExport} {kwLet} pos {kwAs} {names.integer}"] as StringList, maker: "create", params: "pos {names.integer}", inits: "pos: pos")
+		if declared then self.method(at, header: "{kwExport} {kwFunction} current() {kwReturns} {names.integer}", name: "current", statement: "{kwReturn} {kwSelf}.pos")
+		self.close(at, name: upCursor)
+		self.oneMethodType(at, name: upBag, header: "{upBag} {kwImplements} {names.bag} {kwWith} ({names.integer}, {upCursor})", field: "{kwLet} start {kwAs} {names.integer}", maker: "create", params: "start {names.integer}", inits: "start: start", method: "createIterator", gives: "{upCursor}", statement: "{kwReturn} {upCursor}.create({kwSelf}.start)")
+	end 'cursorAndBag'
+
+	// widened is the type that a widened value of the bag is held at, over element.
+	function widened(names WidenNames, element String, at Owner) returns String
+		let bag = self.named(names.bag, owner: Owner.shared, at: at)
+		let cursor = self.named(names.cursor, owner: Owner.shared, at: at)
+		return "{bag} {kwWith} ({element}, {cursor} {kwWith} {element})"
+	end 'widened'
+
+	function firstFunction(mutates self, names WidenNames)
+		let at = Owner.shared
+		self.oneLiner(at, header: "{kwExport} {kwFunction} {names.first}(source {self.widened(names, element: names.integer, at: at)}) {kwReturns} {names.integer}", name: names.first, statement: "{kwReturn} source.createIterator().current()")
+	end 'firstFunction'
+
+	function widenedShape(mutates self)
+		let names = self.widenNames()
+		let oneCursor = self.typeName()
+		let one = self.typeName()
+		let firstOf = self.functionName()
+		let at = Owner.shared
+		self.widenTypes(names)
+		self.cursorAndBag(names, upCursor: names.upCursor, upBag: names.upBag, declared: true)
+		self.firstFunction(names)
+		let generic = rng.chance(60)
+		if generic 'generic'
+			let bounds = "{kwWhere} T {kwImplements} Cloneable {kwAnd} Droppable"
+			self.oneMethodType(at, name: oneCursor, header: "{oneCursor} {kwUses} T {kwImplements} {names.cursor} {kwWith} T {bounds}", field: "{kwVar} item {kwAs} T", maker: "make", params: "{kwConsumes} item T", inits: "item: item", method: "current", gives: "T", statement: "{kwReturn} {kwSelf}.item.clone()")
+			self.oneMethodType(at, name: one, header: "{one} {kwUses} T {kwImplements} {names.bag} {kwWith} (T, {oneCursor} {kwWith} T) {bounds}", field: "{kwVar} item {kwAs} T", maker: "make", params: "{kwConsumes} item T", inits: "item: item", method: "createIterator", gives: "{oneCursor} {kwWith} T", statement: "{kwReturn} {oneCursor}.make({kwSelf}.item.clone())")
+			let held = "{kwLet} held = {one}.make(t.clone()) {kwAs} {self.widened(names, element: "T", at: at)}"
+			let found = "{slot("{names.first}({names.upBag}.create(n))")} {slot("held.createIterator().current()")}"
+			self.boxingGeneric(firstOf, params: "n {names.integer}, t T", made: held, found: found)
+		end 'generic'
+		for side in self.sides() 'each'
+			let upBag = self.named(names.upBag, owner: at, at: side)
+			let first = self.named(names.first, owner: at, at: side)
+			let show = self.openReport(side, base: names.show)
+			var parts = ""
+			let picks = rng.atLeast(1, extra: 3)
+			for _ in 0 upto picks 'uses'
+				var kinds = 2 as Count
+				if generic then kinds = 4
+				let use = self.drawUse(side, kinds: kinds, numbers: 1000)
+				if use.kind == 0 'argument'
+					self.put(side, text: "{kwLet} {use.part} = {first}({upBag}.create({use.n}))")
+				end 'argument' else if use.kind == 1 'cast'
+					let value = self.local()
+					let held = self.widened(names, element: self.named(names.integer, owner: at, at: side), at: side)
+					self.put(side, text: "{kwLet} {value} = {upBag}.create({use.n}) {kwAs} {held}")
+					self.put(side, text: "{kwLet} {use.part} = {value}.createIterator().current()")
+				end 'cast' else if use.kind == 2 'own'
+					let value = self.local()
+					let made = self.named(one, owner: at, at: side)
+					let held = self.widened(names, element: "String", at: side)
+					self.put(side, text: "{kwLet} {value} = {made}.make({use.word}) {kwAs} {held}")
+					self.put(side, text: "{kwLet} {use.part} = {value}.createIterator().current()")
+				end 'own' else 'shared'
+					let called = self.named(firstOf, owner: at, at: side)
+					self.put(side, text: "{kwLet} {use.part} = {called}({use.n}, t: {use.word})")
+				end 'shared'
+				parts = "{parts} {slot(use.part)}"
+			end 'uses'
+			self.report(side, name: show, parts: parts)
+		end 'each'
+		self.showBoth(names.show)
+	end 'widenedShape'
+
+	function ownConformanceShape(mutates self)
+		let names = self.widenNames()
+		let at = Owner.shared
+		self.widenTypes(names)
+		for side in self.copies() 'copies'
+			let upCursor = self.copied(names.upCursor, side: side, at: at)
+			let upBag = self.copied(names.upBag, side: side, at: at)
+			self.cursorAndBag(names, upCursor: upCursor, upBag: upBag, declared: false)
+		end 'copies'
+		// first takes any bag of the widened type, whichever side's conformance boxed its cursor.
+		self.firstFunction(names)
+		var step = rng.atLeast(1, extra: 40)
+		for side in self.sides() 'each'
+			let upCursor = self.copied(names.upCursor, side: side, at: side)
+			let upBag = self.copied(names.upBag, side: side, at: side)
+			let cursor = self.named(names.cursor, owner: at, at: side)
+			let integer = self.named(names.integer, owner: at, at: side)
+			let first = self.named(names.first, owner: at, at: side)
+			var op = "+"
+			if rng.chance(50) then op = "-"
+			step = try step + rng.atLeast(1, extra: 40) otherwise panic("fuzz: a step past memory")
+			self.open(side, header: "{kwExtension} {upCursor} {kwImplements} {cursor} {kwWith} {integer}")
+			self.oneLiner(side, header: "{kwFunction} current() {kwReturns} {integer}", name: "current", statement: "{kwReturn} {kwTry} {kwSelf}.pos {op} {step} {kwOtherwise} 0")
+			self.close(side, name: self.copied(names.upCursor, side: side, at: at))
+			let show = self.openReport(side, base: names.show)
+			var parts = ""
+			let picks = rng.atLeast(1, extra: 2)
+			for _ in 0 upto picks 'uses'
+				let part = self.local()
+				let n = rng.pick(1000)
+				if rng.chance(50) 'argument'
+					self.put(side, text: "{kwLet} {part} = {first}({upBag}.create({n}))")
+				end 'argument' else 'cast'
+					let value = self.local()
+					let held = self.widened(names, element: integer, at: side)
+					self.put(side, text: "{kwLet} {value} = {upBag}.create({n}) {kwAs} {held}")
+					self.put(side, text: "{kwLet} {part} = {value}.createIterator().current()")
+				end 'cast'
+				parts = "{parts} {slot(part)}"
+			end 'uses'
+			self.report(side, name: show, parts: parts)
+		end 'each'
+		self.showBoth(names.show)
+	end 'ownConformanceShape'
+
+	// ---- coroutines of a shared function that are lent a byte ----
+
+	// changer writes the shared function that changes the byte it is lent on both sides of a suspension.
+	function changer(mutates self, name String, small String)
+		let first = "x = {rng.pick(100)}"
+		let last = "x = {rng.atLeast(100, extra: 100)}"
+		let answer = "{kwReturn} {rng.pick(200)}"
+		self.block(Owner.shared, header: "{kwExport} {kwFunction} {name}({kwMutates} x {small}) {kwReturns} {small}", name: name, statements: [first, "sleep(1)", last, answer] as StringList)
+	end 'changer'
+
+	function coroutineShape(mutates self)
+		let small = self.typeName()
+		let smalls = self.typeName()
+		let shelf = self.typeName()
+		let stack = self.typeName()
+		let stacks = self.typeName()
+		let slow = self.functionName()
+		let store = self.functionName()
+		let later = self.functionName()
+		let moved = self.functionName()
+		let generic = rng.chance(50)
+		let at = Owner.shared
+		self.alias(at, name: small, of: "int(0 {kwTo} 200)", exported: true)
+		self.alias(at, name: smalls, of: "Array {kwWith} {small}", exported: true)
+		self.oneMethodType(at, name: shelf, header: shelf, field: "{kwExport} {kwVar} cells {kwAs} {smalls}", maker: "make", params: "a {small}, b {small}", inits: "cells: [a, b]", method: "second", gives: "{kwBorrowed} {small}", statement: "{kwReturn} {kwTry} {kwSelf}.cells.get(1) {kwOtherwise} panic(\"no cell\")")
+		self.changer(slow, small: small)
+		if generic 'generic'
+			let bound = "{kwWhere} T {kwImplements} Droppable"
+			self.oneMethodType(at, name: stack, header: "{stack} {kwUses} T {bound}", field: "{kwExport} {kwVar} items {kwAs} Array {kwWith} T", maker: "of", params: "{kwConsumes} items Array {kwWith} T", inits: "items: items", method: "top", gives: "{kwBorrowed} T", statement: "{kwReturn} {kwTry} {kwSelf}.items.last() {kwOtherwise} panic(\"none\")")
+			let stored = "{kwReturn} {rng.pick(200)}"
+			self.block(at, header: "{kwExport} {kwFunction} {store}({kwMutates} x T, {kwConsumes} v T) {kwUses} T {kwReturns} {small} {bound}", name: store, statements: ["sleep(1)", "x = v", stored] as StringList)
+			self.block(at, header: "{kwExport} {kwFunction} {later}({kwMutates} b {stack} {kwWith} T, {kwConsumes} v T) {kwUses} T {kwReturns} {small} {bound}", name: later, statements: ["{kwLet} q = {kwAsync} {store}(b.top(), v: v)", "{kwReturn} {kwAwait} q"] as StringList)
+		end 'generic'
+		for side in self.sides() 'each'
+			let sharedSmall = self.named(small, owner: at, at: side)
+			let held = self.own(stacks, side: side)
+			if generic then self.alias(side, name: held, of: "{self.named(stack, owner: at, at: side)} {kwWith} {sharedSmall}", exported: false)
+			let name = self.openReport(side, base: moved)
+			var parts = ""
+			let shelved = self.local()
+			let promise = self.local()
+			let result = self.local()
+			self.put(side, text: "{kwVar} {shelved} = {self.named(shelf, owner: at, at: side)}.make({rng.pick(200)}, b: {rng.pick(200)})")
+			self.put(side, text: "{kwLet} {promise} = {kwAsync} {self.named(slow, owner: at, at: side)}({shelved}.second())")
+			self.put(side, text: "{kwLet} {result} = {kwAwait} {promise}")
+			parts = "{parts} {slot(result)} {slot("{shelved}.second()")}"
+			if generic and rng.chance(75) 'lent'
+				let items = self.local()
+				self.put(side, text: "{kwVar} {items} = {held}.of([{rng.pick(200)}, {rng.pick(200)}])")
+				if rng.chance(60) 'later'
+					let given = self.bind(side, expression: "{self.named(later, owner: at, at: side)}({items}, v: {rng.pick(200)})")
+					parts = "{parts} {slot(given)}"
+				end 'later'
+				if rng.chance(60) 'stored'
+					let again = self.local()
+					let waited = self.local()
+					self.put(side, text: "{kwLet} {again} = {kwAsync} {self.named(store, owner: at, at: side)}({items}.top(), v: {rng.pick(200)})")
+					self.put(side, text: "{kwLet} {waited} = {kwAwait} {again}")
+					parts = "{parts} {slot(waited)}"
+				end 'stored'
+				parts = "{parts} {slot("{items}.top()")}"
+			end 'lent'
+			self.report(side, name: name, parts: parts)
+		end 'each'
+		self.showBoth(moved)
+	end 'coroutineShape'
+
+	// ---- the program ----
+
+	function shape(mutates self, which ModuleShape)
+		match which 'which'
+			boxed then self.boxedShape()
+			extended then self.extendedShape()
+			castInterface then self.castShape(CastSort.interfaces)
+			castInstance then self.castShape(CastSort.instances)
+			castFunction then self.castShape(CastSort.functions)
+			castCapture then self.castShape(CastSort.captures)
+			castFloat then self.castShape(CastSort.floats)
+			castInteger then self.castShape(CastSort.integers)
+			primitive then self.primitiveShape()
+			lends then self.lendsShape()
+			widened then self.widenedShape()
+			ownConformance then self.ownConformanceShape()
+			coroutine then self.coroutineShape()
+		end 'which'
+	end 'shape'
+
+	function write(mutates self, shapes ModuleShapeList)
+		for which in shapes 'each'
+			self.shape(which)
+		end 'each'
+		self.crossCasts()
+		let status = rng.pick(10)
+		self.open(Owner.main, header: "{kwFunction} main() {kwReturns} ExitCode")
+		for line in body 'statements'
+			lines.push(OwnedLine.make(Owner.main, text: line.clone()))
+		end 'statements'
+		self.put(Owner.main, text: "{kwReturn} {status}")
+		self.close(Owner.main, name: "main")
+	end 'write'
+
+	// text is the lines of the module, or nothing where it has none.
+	function text(owner Owner) returns String
+		var out = StringList.create(0)
+		for line in lines 'each'
+			if line.owner == owner then out.push(line.text.clone())
+		end 'each'
+		if out.count() == 0 then return ""
+		return "{trimTrailingNewlines(out.joined(separator: "\n"))}\n"
+	end 'text'
+end 'ModuleWriter'
+
+typealias OwnerList = Array with Owner
+
+// The ways main hands a value to a function of a module that takes it boxed, or calls it through a bound.
+let receiverArgument = 0 as Count
+
+let receiverCast = 1 as Count
+
+let receiverElement = 2 as Count
+
+let receiverSideBound = 3 as Count
+
+let receiverMainBound = 4 as Count
+
+let receiverCount = 5 as Count
+
+// moduleShapesOf are the shapes of the seed's program, in the order it writes them.
+function moduleShapesOf(seed Count) returns ModuleShapeList
+	var rng = Rand.new(seed)
+	let all = allModuleShapes()
+	let order = rng.shuffled(all.count())
+	let count = rng.atLeast(moduleMinShapes, extra: moduleExtraShapes)
+	var shapes = ModuleShapeList.create(0)
+	for i in 0 upto count 'each'
+		let at = try order.get(i) otherwise panic("fuzz: a shuffle shorter than its list")
+		shapes.push(try all.get(at) otherwise panic("fuzz: past the shapes"))
+	end 'each'
+	return shapes
+end 'moduleShapesOf'
+
+// ModulePrograms is one program in its two forms: the files of its modules, main.maxon first, and its twin of one module.
+export type ModulePrograms
+	export var split as GeneratedFileList
+	export var joined as String
+
+	static function make(consumes split GeneratedFileList, consumes joined String) returns ModulePrograms
+		return ModulePrograms{split: split, joined: joined}
+	end 'make'
+end 'ModulePrograms'
+
+// programsOf writes the program of the shapes in both forms.
+function programsOf(seed Count, shapes ModuleShapeList) returns ModulePrograms
+	// The draws of the shapes are apart from the draw of which there are.
+	let drawing = wrapAdd(seed, b: seedMultiplier)
+	var apart = ModuleWriter.new(drawing, form: Form.split)
+	apart.write(shapes)
+	var files = GeneratedFileList.create(0)
+	for owner in [Owner.main, Owner.left, Owner.right, Owner.shared] as OwnerList 'modules'
+		let text = apart.text(owner)
+		if text.isEmpty() then continue 'modules'
+		var path = "{owner.name}/{owner.name}.maxon"
+		if owner == Owner.main then path = "main.maxon"
+		files.push(GeneratedFile.make(path, text: text))
+	end 'modules'
+	var twin = ModuleWriter.new(drawing, form: Form.joined)
+	twin.write(shapes)
+	var whole = StringList.create(0)
+	for owner in [Owner.shared, Owner.left, Owner.right, Owner.main] as OwnerList 'parts'
+		let text = twin.text(owner)
+		if not text.isEmpty() then whole.push(text)
+	end 'parts'
+	return ModulePrograms.make(files, joined: whole.joined(separator: "\n"))
+end 'programsOf'
+
+// generateModules writes the program of the seed.
+export function generateModules(seed Count) returns ModulePrograms
+	return programsOf(seed, shapes: moduleShapesOf(seed))
+end 'generateModules'

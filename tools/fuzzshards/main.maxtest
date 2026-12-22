@@ -1,0 +1,59 @@
+// What of the programs a shard kept reaches failures/.
+
+function described(kept Kept) returns String
+	return match kept 'what'
+		failed(seed) gives "failed {seed}"
+		timedOut gives "timed out"
+		unknown gives "unknown"
+	end 'what'
+end 'described'
+
+// write makes the file at the path below root, with the path as its text.
+function write(root String, path String)
+	let file = try FilePath.from(FilePath.joinedSpelling(root, name: path)) otherwise panic("{path} is no path")
+	let parent = try file.parent() otherwise panic("{file.path} has no directory")
+	try Directory.createAll(parent) otherwise panic("cannot create {parent.path}")
+	try File.writeText(file, content: path) otherwise panic("cannot write {file.path}")
+end 'write'
+
+test 'a kept name says how its seed ended, in each form a program is kept in'
+	for name in ["seed7.maxon", "seed7", "seed7-joined.maxon", "seed7-edited"] 'failed'
+		let got = described(keptOf(name))
+		if got != "failed 7" then panic("{name} is {got}")
+	end 'failed'
+	for name in ["timeout7.maxon", "timeout7"] 'timedOut'
+		let got = described(keptOf(name))
+		if got != "timed out" then panic("{name} is {got}")
+	end 'timedOut'
+	for name in ["seed", "seed.maxon", "seed7.txt", "seed7-joined", "seed7-edited.maxon", "shard7.log"] 'unknown'
+		let got = described(keptOf(name))
+		if got != "unknown" then panic("{name} is {got}")
+	end 'unknown'
+end 'a kept name says how its seed ended, in each form a program is kept in'
+
+test 'every kept form of a failed seed is collected, directories whole, and an unknown name is reported'
+	let scratch = try Directory.createTemporary("fuzzshards-test.*") otherwise panic("no scratch directory")
+	let keep = keepPath(scratch.path, shard: 1)
+	let failures = FilePath.joinedSpelling(scratch.path, name: "failures")
+	let collected = ["seed3.maxon", "seed4/main.maxon", "seed4/left/left.maxon", "seed4-joined.maxon", "seed4-edited/right/right.maxon"]
+	for path in collected 'failing'
+		write(keep, path: path)
+	end 'failing'
+	for path in ["timeout5.maxon", "timeout6/main.maxon", "notes.txt"] 'others'
+		write(keep, path: path)
+	end 'others'
+	try makeDirectories(failures) otherwise panic("cannot create {failures}")
+	var seeds = Seeds.create(0)
+	let unknowns = collectKept(scratch.path, shard: 1, failures: failures, seeds: seeds)
+	seeds.sort()
+	if seeds.count() != 4 or seeds.get(0) != 3 or seeds.get(1) != 4 or seeds.get(3) != 4 then panic("the seeds are not 3 once and 4 for each of its forms")
+	for path in collected 'copied'
+		let got = readOrEmpty(FilePath.joinedSpelling(failures, name: path))
+		if got != path then panic("failures/{path} holds \"{got}\"")
+	end 'copied'
+	if unknowns.joined(separator: " ") != "shard1-notes.txt" then panic("the unknown names are \"{unknowns.joined(separator: " ")}\"")
+	if readOrEmpty(FilePath.joinedSpelling(failures, name: "shard1-notes.txt")) != "notes.txt" then panic("the unknown file was not copied")
+	let top = namesIn(failures).joined(separator: " ")
+	if top != "seed3.maxon seed4 seed4-edited seed4-joined.maxon shard1-notes.txt" then panic("failures holds {top}")
+	_ = Directory.removeTree(scratch)
+end 'every kept form of a failed seed is collected, directories whole, and an unknown name is reported'

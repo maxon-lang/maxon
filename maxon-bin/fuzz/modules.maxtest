@@ -1,0 +1,79 @@
+// What the modules generator promises without a compiler: whether its programs are accepted and agree is the fuzz lane's.
+
+let modulesTestSeeds = 200 as Count
+
+// seedsToDrawEveryShape is how many seeds from the first draw each shape at least once.
+let seedsToDrawEveryShape = 40 as Count
+
+function declaringWords() returns StringList
+	return ["type", "interface", "typealias", "function", "union", "enum", "service"] as StringList
+end 'declaringWords'
+
+// declaredAtTop is the names that the lines at the margin declare, with each name as often as it is declared.
+function declaredAtTop(text String) returns StringList
+	var names = StringList.create(0)
+	for line in text.split("\n") 'lines'
+		var words = line.split(" ")
+		var at = 0 as Count
+		if (try words.get(at) otherwise "") == "export" then at = 1
+		if not declaringWords().contains(try words.get(at) otherwise "") then continue 'lines'
+		let after = try words.get(table.successor(at)) otherwise panic("a declaration without a name: {line}")
+		let parts = after.split("(")
+		names.push((try parts.get(0) otherwise panic("a declaration without a name: {line}")).clone())
+	end 'lines'
+	return names
+end 'declaredAtTop'
+
+function twiceDeclared(text String) returns StringList
+	let names = declaredAtTop(text)
+	var seen = StringList.create(0)
+	var twice = StringList.create(0)
+	for name in names 'names'
+		if seen.contains(name) then twice.push(name.clone())
+		seen.push(name.clone())
+	end 'names'
+	return twice
+end 'twiceDeclared'
+
+// writtenOut is every file of the program and its twin, as one text.
+function writtenOut(programs ModulePrograms) returns String
+	var parts = StringList.create(0)
+	for file in programs.split 'files'
+		parts.push("{file.path}\n{file.text}")
+	end 'files'
+	parts.push(programs.joined.clone())
+	return parts.joined(separator: "\n")
+end 'writtenOut'
+
+test 'a seed gives the same program'
+	for seed in 1 upto modulesTestSeeds 'seeds'
+		let first = writtenOut(generateModules(seed))
+		if first != writtenOut(generateModules(seed)) then panic("seed {seed} gives two programs")
+	end 'seeds'
+end 'a seed gives the same program'
+
+test 'every shape is drawn within the stated seeds'
+	var drawn = ModuleShapeList.create(0)
+	for seed in 1 upto seedsToDrawEveryShape + 1 'seeds'
+		for which in moduleShapesOf(seed) 'shapes'
+			if not drawn.contains(which) then drawn.push(which)
+		end 'shapes'
+	end 'seeds'
+	for which in allModuleShapes() 'every'
+		if not drawn.contains(which) then panic("no seed up to {seedsToDrawEveryShape} draws {which.name}")
+	end 'every'
+end 'every shape is drawn within the stated seeds'
+
+test 'main is the first file and no name is declared twice in a module'
+	for seed in 1 upto modulesTestSeeds 'seeds'
+		let programs = generateModules(seed)
+		let entry = try programs.split.get(0) otherwise panic("no file")
+		if entry.path != "main.maxon" then panic("seed {seed}: the first file is {entry.path}")
+		for file in programs.split 'files'
+			let twice = twiceDeclared(file.text)
+			if not twice.isEmpty() then panic("seed {seed}: {file.path} declares twice {twice.joined(separator: " ")}")
+		end 'files'
+		let twice = twiceDeclared(programs.joined)
+		if not twice.isEmpty() then panic("seed {seed}: the twin declares twice {twice.joined(separator: " ")}")
+	end 'seeds'
+end 'main is the first file and no name is declared twice in a module'

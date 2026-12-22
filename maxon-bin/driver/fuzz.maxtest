@@ -30,10 +30,14 @@ let waitsSampleFirst = 1 as Count
 
 let waitsSampleCount = 6 as Count
 
+let modulesSampleFirst = 1 as Count
+
+let modulesSampleCount = 4 as Count
+
 // checkoutLibrary is the checkout's library of the options' generator.
 function checkoutLibrary(options FuzzOptions) returns String
-	let found = libraryText(options.base.home, name: options.lane.libraryFile())
-	if not found.isSome() then panic("fuzz: no {options.lane.libraryFile()} in the checkout")
+	let found = laneLibrary(options.base.home, lane: options.lane)
+	if not found.isSome() then panic("fuzz: no library of the lane in the checkout")
 	return found.unwrap()
 end 'checkoutLibrary'
 
@@ -46,9 +50,11 @@ function requireSampleChecks(lane FuzzLane, generator String, seeds project.Coun
 	let library = checkoutLibrary(options)
 	let libraries = prepareFixLibraries(knownTargetFlags(), programs: seeds.count(), given: options.base)
 	for seed in seeds 'seeds'
-		let judged = judgedProgram(options, seed: seed, library: library, libraries: libraries, runs: false)
-		let fault = refusalFault(judged.outcome, options: options)
-		if fault.isSome() then panic("fuzz: the {generator}'s seed {seed}: {fault.unwrap()}")
+		for program in seedPrograms(options, seed: seed, library: library).forms() 'forms'
+			let judged = judgedProgram(options, program: program.clone(), libraries: libraries, runs: false)
+			let fault = refusalFault(judged.outcome, options: options)
+			if fault.isSome() then panic("fuzz: the {generator}'s seed {seed}: {fault.unwrap()}")
+		end 'forms'
 	end 'seeds'
 	process.ended()
 end 'requireSampleChecks'
@@ -175,6 +181,70 @@ test 'a sample of the concurrency generator programs passes the checker'
 	requireSampleChecks(FuzzLane.concurrent, generator: "concurrency generator", seeds: seedsFrom(concurrentSampleFirst, count: concurrentSampleCount))
 end 'a sample of the concurrency generator programs passes the checker'
 
+test 'a sample of the modules generator programs passes the checker in both forms'
+	requireSampleChecks(FuzzLane.modules, generator: "modules generator", seeds: seedsFrom(modulesSampleFirst, count: modulesSampleCount))
+end 'a sample of the modules generator programs passes the checker in both forms'
+
+// runThatEnded is a run that printed stdout and ended with exitCode.
+function runThatEnded(stdout String, exitCode ExitCode) returns GeneratedRun
+	var run = GeneratedRun.new()
+	run.stdout = stdout.clone()
+	run.exitCode = exitCode
+	return run
+end 'runThatEnded'
+
+// refusedRun is a run that the checker refused.
+function refusedRun() returns GeneratedRun
+	var run = GeneratedRun.new()
+	run.rejected = true
+	run.rejectedCodes.push(diag.errExclusivity)
+	run.rejectedText = "the refusal"
+	return run
+end 'refusedRun'
+
+test 'the modules lane fails a seed whose forms the checker or the runs tell apart, naming each form'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	process.ended()
+	options.lane = FuzzLane.modules
+	if formsFault(runThatEnded("a", exitCode: 0), twin: runThatEnded("a", exitCode: 0), options: options).isSome() then panic("fuzz: forms that agree fail")
+	let splitRefused = formsFault(refusedRun(), twin: runThatEnded("a", exitCode: 0), options: options)
+	if not splitRefused.isSome() or not splitRefused.unwrap().startsWith("the {splitForm} is refused where the {twinForm} is accepted: ") then panic("fuzz: a refused split program is not named")
+	let twinRefused = formsFault(runThatEnded("a", exitCode: 0), twin: refusedRun(), options: options)
+	if not twinRefused.isSome() or not twinRefused.unwrap().startsWith("the {twinForm} is refused where the {splitForm} is accepted: ") then panic("fuzz: a refused twin is not named")
+	let bothRefused = formsFault(refusedRun(), twin: refusedRun(), options: options)
+	if not bothRefused.isSome() or not bothRefused.unwrap().startsWith("the {splitForm} and the {twinForm} are both refused") then panic("fuzz: two refused forms pass")
+	for twin in [runThatEnded("b", exitCode: 0), runThatEnded("a", exitCode: 1)] 'twins'
+		let differ = formsFault(runThatEnded("a", exitCode: 0), twin: twin.clone(), options: options)
+		if not differ.isSome() or not differ.unwrap().startsWith("the {splitForm} and the {twinForm} differ: ") then panic("fuzz: forms that differ pass")
+	end 'twins'
+	var endless = GeneratedRun.new()
+	endless.timedOut = true
+	if not formsFault(endless.clone(), twin: runThatEnded("", exitCode: 0), options: options).isSome() then panic("fuzz: a form that alone runs out of steps passes")
+	if formsFault(endless.clone(), twin: endless.clone(), options: options).isSome() then panic("fuzz: two forms that run out of steps fail")
+end 'the modules lane fails a seed whose forms the checker or the runs tell apart, naming each form'
+
+// keptText is the text of the file that was kept at name below dir.
+function keptText(dir String, name String) returns String
+	let found = project.readTextFile(FilePath.joinedSpelling(dir, name: name))
+	if not found.isSome() then panic("fuzz: nothing is kept at {name}")
+	return found.unwrap()
+end 'keptText'
+
+test 'a kept program of several files is a directory of those files alone, with its twin beside it'
+	let dir = try ast.temporaryPath("minimaxon-fuzz-kept-{Process.id()}") otherwise panic("fuzz: no temporary directory")
+	let stale = FilePath.joinedSpelling(dir, name: FilePath.fromSlash("seed7/stale/stale.maxon"))
+	keepFile(stale, text: "")
+	let programs = modulesGenerated(7)
+	keepPrograms(dir, stem: "seed7", programs: programs)
+	for file in programs.program.files 'files'
+		if keptText(dir, name: FilePath.fromSlash("seed7/{file.path}")) != file.text then panic("fuzz: {file.path} is not kept as it was written")
+	end 'files'
+	if keptText(dir, name: "seed7-joined.maxon") != programs.twin.clone().unwrap().onlyText() then panic("fuzz: the twin is not kept")
+	if project.readTextFile(stale).isSome() then panic("fuzz: a file of an earlier program is left in the kept directory")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("fuzz: {dir} is not a path"))
+end 'a kept program of several files is a directory of those files alone, with its twin beside it'
+
 // waitsChain is a chain of the waits generator through doors to leaf, numbered number, whose held body is declared at rootLine.
 function waitsChain(number Count, doors fuzz.WaitsDoors, leaf fuzz.WaitsLeaf, rootLine Count) returns fuzz.WaitsChain
 	var chain = fuzz.WaitsChain.make(fuzz.WaitsRoot.message, holder: 1, number: number, doors: doors.clone(), leaf: leaf)
@@ -281,13 +351,14 @@ test 'a sample of the waits generator programs is refused only at the held bodie
 	var process = TestProcess.start()
 	var options = FuzzOptions.new(process.options(checkoutHome()))
 	options.lane = FuzzLane.waits
+	options.schedules = 1
 	let library = checkoutLibrary(options)
 	for seed in seedsFrom(waitsSampleFirst, count: waitsSampleCount) 'seeds'
 		let program = fuzz.generateWaits(seed, library: library, calmed: project.CountList.create(0))
-		let checked = runGenerated(program.source, schedules: 1, everySchedule: false, runs: false, given: options.base, pins: options.pins)
+		let checked = unitsRun(options, source: program.source, runs: false)
 		let refused = waitsVerdictRefused(checked, chains: program.chains)
 		let calmed = fuzz.generateWaits(seed, library: library, calmed: refused)
-		let again = runGenerated(calmed.source, schedules: 1, everySchedule: false, runs: false, given: options.base, pins: options.pins)
+		let again = unitsRun(options, source: calmed.source, runs: false)
 		if again.rejected then panic("fuzz: the waits generator's seed {seed} is refused with its refused chains calmed: {again.rejectedText}")
 	end 'seeds'
 	process.ended()
@@ -392,6 +463,8 @@ test 'a sample of the ownership generator programs is refused only at its cases 
 	var process = TestProcess.start()
 	var options = FuzzOptions.new(process.options(checkoutHome()))
 	options.lane = FuzzLane.ownership
+	options.schedules = 1
+	options.pins = interpreterPins()
 	let library = checkoutLibrary(options)
 	for seed in seedsFrom(1, count: ownershipSampleSeeds) 'seeds'
 		let program = fuzz.generateOwnership(seed, library: library, calmed: project.CountList.create(0))
@@ -400,7 +473,7 @@ test 'a sample of the ownership generator programs is refused only at its cases 
 		if not verdict.explained or verdict.faults.count() > 0 then panic("fuzz: the ownership generator's seed {seed}: {verdict.faults.joined(separator: "\n")}")
 		if holesOf(program.cases, refused: verdict.refused).count() > 0 then panic("fuzz: the ownership generator's seed {seed} has a hole")
 		let calmed = fuzz.generateOwnership(seed, library: library, calmed: verdict.refused)
-		let again = runGenerated(calmed.source, schedules: 1, everySchedule: false, runs: true, given: options.base, pins: interpreterPins())
+		let again = unitsRun(options, source: calmed.source, runs: true)
 		let fault = calmedFault(again, judged: again.oracleFailures)
 		if fault.isSome() then panic("fuzz: the ownership generator's seed {seed} with its refused cases calmed: {fault.unwrap()}")
 	end 'seeds'
@@ -456,6 +529,12 @@ function readRefused(flags StringArray, sanitizes bool) returns bool
 	return not read.isSome()
 end 'readRefused'
 
+// requireFlagChooses panics where flag does not choose lane.
+function requireFlagChooses(flag String, lane FuzzLane)
+	let chosen = laneOfFlag(flag)
+	if not chosen.isSome() or chosen.unwrap() != lane then panic("fuzz: {flag} does not choose its lane")
+end 'requireFlagChooses'
+
 test 'every lane is chosen by its own flag, and the lane with no flag by none'
 	var flagged = 0 as Count
 	for lane in FuzzLane.allCases 'lanes'
@@ -468,7 +547,7 @@ test 'every lane is chosen by its own flag, and the lane with no flag by none'
 			if not chosen.isSome() or chosen.unwrap() != lane then panic("fuzz: the flag {lane.flag().unwrap()} does not choose its lane")
 		end 'flagged'
 	end 'lanes'
-	if flagged != 6 then panic("fuzz: {flagged} lanes have a flag, not 6")
+	if flagged != 7 then panic("fuzz: {flagged} lanes have a flag, not 7")
 	if laneOfFlag(commandline.fuzzNativeFlag).isSome() then panic("fuzz: --native chooses a lane")
 end 'every lane is chosen by its own flag, and the lane with no flag by none'
 
@@ -513,14 +592,20 @@ test 'the ownership lane is chosen by its flag, runs natively and sanitized, and
 	if not readRefused(["fuzz", commandline.fuzzOwnershipFlag], sanitizes: true) then panic("fuzz: --ownership --sanitize without --native is read as a run")
 	if readRefused(["fuzz", commandline.fuzzOwnershipFlag, "{commandline.fuzzCountFlag}1"], sanitizes: false) then panic("fuzz: --ownership alone is refused")
 	if readRefused(["fuzz", commandline.fuzzOwnershipFlag, commandline.fuzzNativeFlag], sanitizes: true) then panic("fuzz: --ownership --native --sanitize is refused")
-	let chosen = laneOfFlag(commandline.fuzzOwnershipFlag)
-	if not chosen.isSome() or chosen.unwrap() != FuzzLane.ownership then panic("fuzz: --ownership does not choose the ownership lane")
-	if FuzzLane.ownership.libraryFile() != ownershipLibraryFileName then panic("fuzz: the ownership lane's library is not {ownershipLibraryFileName}")
+	requireFlagChooses(commandline.fuzzOwnershipFlag, lane: FuzzLane.ownership)
+	if not FuzzLane.ownership.libraryFile().isSome() or FuzzLane.ownership.libraryFile().unwrap() != ownershipLibraryFileName then panic("fuzz: the ownership lane's library is not {ownershipLibraryFileName}")
 end 'the ownership lane is chosen by its flag, runs natively and sanitized, and is one lane of a run'
 
+test 'the modules lane is chosen by its flag, runs natively and sanitized, stages nothing and is one lane of a run'
+	if FuzzLane.modules.stagesInLibrary() then panic("fuzz: the modules lane stages its programs in the library")
+	if FuzzLane.modules.libraryFile().isSome() then panic("fuzz: the programs of the modules lane start with a library")
+	if readRefused(["fuzz", commandline.fuzzModulesFlag, commandline.fuzzNativeFlag], sanitizes: true) then panic("fuzz: --modules --native --sanitize is refused")
+	if not readRefused(["fuzz", commandline.fuzzModulesFlag, commandline.fuzzOwnershipFlag], sanitizes: false) then panic("fuzz: --modules --ownership is read as a run")
+	requireFlagChooses(commandline.fuzzModulesFlag, lane: FuzzLane.modules)
+end 'the modules lane is chosen by its flag, runs natively and sanitized, stages nothing and is one lane of a run'
+
 test 'the scheduler lane is chosen by its flag, takes its default seeds and is one lane of a run'
-	let chosen = laneOfFlag(commandline.fuzzSchedulerFlag)
-	if not chosen.isSome() or chosen.unwrap() != FuzzLane.scheduler then panic("fuzz: --scheduler does not choose the scheduler lane")
+	requireFlagChooses(commandline.fuzzSchedulerFlag, lane: FuzzLane.scheduler)
 	if readRefused(["fuzz", commandline.fuzzSchedulerFlag, "{commandline.fuzzSeedFlag}0"], sanitizes: false) then panic("fuzz: --scheduler with a seed is refused")
 	if not readRefused(["fuzz", commandline.fuzzSchedulerFlag, commandline.fuzzOwnershipFlag], sanitizes: false) then panic("fuzz: --scheduler --ownership is read as a run")
 	var process = TestProcess.start()
