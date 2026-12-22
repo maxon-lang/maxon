@@ -139,42 +139,75 @@ test 'what a collection, an interface value or a function holds leads back to no
 	giveBack(p, ms: ms)
 end 'what a collection, an interface value or a function holds leads back to nothing'
 
-// rangeAlias is a typealias named name of the range from 0 to most, as a module declares one: a type of its own.
-function rangeAlias(mutates ms ModuleState, consumes name String, most I128) returns TypeID
-	var e = TypeEntry.make(TypeKind.intRange, name: name)
+// moduleType adds to ms the type e, as the declaration of the module `module` at ordinal.
+function moduleType(mutates ms ModuleState, module diag.ModuleID, ordinal DeclOrdinal, consumes e TypeEntry) returns TypeID
+	var entry = e
+	entry.decl = DeclRef.make(module, ordinal: ordinal)
+	entry.hasDecl = true
+	return allocType(ms.types, module: diag.stdlibID, e: entry)
+end 'moduleType'
+
+// moduleRange is a typealias of the kind named name of the range from 0 to most, as the module `module` declares one: a type
+// of its own.
+function moduleRange(mutates ms ModuleState, module diag.ModuleID, kind TypeKind, consumes name String, most I128) returns TypeID
+	var e = TypeEntry.make(kind, name: name)
 	e.setRange(TargetRange.single(I128.zero(), hi: most.clone()))
-	return allocType(ms.types, module: diag.stdlibID, e: e)
-end 'rangeAlias'
+	return moduleType(ms, module: module, ordinal: 0, e: e)
+end 'moduleRange'
 
-// brandOf is a function type that a typealias named name, keyed key, makes a brand of its own.
-function brandOf(mutates ms ModuleState, p Project, consumes key String, consumes name String, result TypeID) returns TypeID
-	var shape = FuncShape.make(ConventionList.create(0), mutatesCaptures: false)
-	shape.brand = FuncBrand.make(key, name: name)
+// genericIn is a type of the kind named name with a type parameter, which the module `module` declares.
+function genericIn(mutates ms ModuleState, module diag.ModuleID, kind TypeKind, consumes name String) returns TypeID
+	let made = moduleType(ms, module: module, ordinal: 1, e: TypeEntry.make(kind, name: name))
+	_ = parameterOf(ms, owner: made, name: "T")
+	return made
+end 'genericIn'
+
+// moduleBrand is a function type that a typealias named Handler of the module `module` makes a brand of its own.
+function moduleBrand(mutates ms ModuleState, p Project, module diag.ModuleID, mutatesCaptures bool, result TypeID) returns TypeID
+	var shape = FuncShape.make(ConventionList.create(0), mutatesCaptures: mutatesCaptures)
+	shape.brand = FuncBrand.make("{declKey(DeclRef.make(module, ordinal: 2))}", name: "Handler")
 	return internFuncType(ms.types, reads: p.types, params: TypeIDList.create(0), shape: shape, result: result)
-end 'brandOf'
+end 'moduleBrand'
 
-test 'two types of one link name are one to the walk'
+// makerOf is a function type of no brand that takes nothing and gives result.
+function makerOf(mutates ms ModuleState, p Project, mutatesCaptures bool, result TypeID) returns TypeID
+	return internFuncType(ms.types, reads: p.types, params: TypeIDList.create(0), shape: FuncShape.make(ConventionList.create(0), mutatesCaptures: mutatesCaptures), result: result)
+end 'makerOf'
+
+test 'two types are one to the walk where they have one link name and nowhere else'
 	var p = Project.new("", home: Home.none(), target: Target.host())
 	let count = p.builtins.countTy
+	let text = p.builtins.stringTy
+	let here = addModule(p, m: pathModule("left"))
+	let there = addModule(p, m: pathModule("right"))
 	var ms = lendProject(p)
-	let small = rangeAlias(ms, name: "Small", most: I128.fromCount(100))
-	let again = rangeAlias(ms, name: "Small", most: I128.fromCount(100))
-	let wider = rangeAlias(ms, name: "Small", most: I128.fromCount(1000))
-	let first = brandOf(ms, p: p, key: "first", name: "First", result: count)
-	let second = brandOf(ms, p: p, key: "second", name: "Second", result: count)
-	let shape = declared(ms, kind: TypeKind.interfaceTy, name: "Shape")
-	let otherShape = declared(ms, kind: TypeKind.interfaceTy, name: "Shape")
+	let hundred = I128.fromCount(100)
+	let small = moduleRange(ms, module: here, kind: TypeKind.intRange, name: "Small", most: hundred)
+	let again = moduleRange(ms, module: there, kind: TypeKind.intRange, name: "Small", most: hundred)
+	let wider = moduleRange(ms, module: here, kind: TypeKind.intRange, name: "Small", most: I128.fromCount(1000))
+	let ratio = moduleRange(ms, module: here, kind: TypeKind.floatRange, name: "Ratio", most: hundred)
+	let otherRatio = moduleRange(ms, module: there, kind: TypeKind.floatRange, name: "Ratio", most: hundred)
+	let handler = moduleBrand(ms, p: p, module: here, mutatesCaptures: false, result: count)
+	let otherHandler = moduleBrand(ms, p: p, module: there, mutatesCaptures: false, result: count)
+	let mutating = moduleBrand(ms, p: p, module: here, mutatesCaptures: true, result: count)
+	let unbranded = makerOf(ms, p: p, mutatesCaptures: true, result: count)
+	let plain = makerOf(ms, p: p, mutatesCaptures: false, result: count)
+	let givesMutating = makerOf(ms, p: p, mutatesCaptures: false, result: unbranded)
+	let mutatingGivesPlain = makerOf(ms, p: p, mutatesCaptures: true, result: plain)
+	let shape = genericIn(ms, module: here, kind: TypeKind.interfaceTy, name: "Shape")
+	let otherShape = genericIn(ms, module: there, kind: TypeKind.interfaceTy, name: "Shape")
+	let ofSmall = instantiateType(ms.types, reads: p.types, origin: shape, args: oneType(small))
+	let ofAgain = instantiateType(ms.types, reads: p.types, origin: shape, args: oneType(again))
+	let ofText = instantiateType(ms.types, reads: p.types, origin: shape, args: oneType(text))
 	// A Node over one spelling of an argument is the holder of a part that is a Node over the other.
-	let node = declared(ms, kind: TypeKind.record, name: "Node")
-	let element = allocType(ms.types, module: diag.stdlibID, e: TypeEntry.make(TypeKind.typeParam, name: "T"))
-	addTypeParam(ms.types, owner: node, param: element)
-	for (held, holding, want, label) in [(small, again, "0 back", "two int aliases of one name and range"), (first, second, "0 back", "two function brands of one signature"), (shape, otherShape, "0 back", "two interfaces of one name"), (small, wider, "0 none", "two int aliases of two ranges")] 'pairs'
+	let node = genericIn(ms, module: here, kind: TypeKind.record, name: "Node")
+	for (held, holding, one, label) in [(small, again, true, "two modules' int aliases of one name and range"), (ofSmall, ofAgain, true, "an interface over each of those"), (small, wider, false, "int aliases of two ranges"), (ratio, otherRatio, false, "two modules' float aliases of one name and range"), (handler, otherHandler, false, "two modules' function typealiases of one name and signature"), (handler, mutating, false, "function types of which one mutates what it captures"), (givesMutating, mutatingGivesPlain, false, "function types of which one mutates and the other gives one that does"), (shape, otherShape, false, "two modules' interfaces of one name"), (ofSmall, ofText, false, "an interface over two types")] 'pairs'
 		let under = instantiateType(ms.types, reads: p.types, origin: node, args: oneType(held))
 		let over = instantiateType(ms.types, reads: p.types, origin: node, args: oneType(holding))
 		if under == over then panic("{label}: the two are one type, which pins nothing")
 		let same = typeLinkNameIn(p, tt: ms.types, reads: p.types, t: held) == typeLinkNameIn(p, tt: ms.types, reads: p.types, t: holding)
-		if same != (want == "0 back") then panic("{label}: the link names do not say what the case does")
-		expectOrder(ms, p: p, holder: over, parts: oneType(under), want: want, label: label)
+		if same != one then panic("{label}: the link names do not say what the case does")
+		expectOrder(ms, p: p, holder: over, parts: oneType(under), want: "0 back" if one else "0 none", label: label)
 	end 'pairs'
 	giveBack(p, ms: ms)
-end 'two types of one link name are one to the walk'
+end 'two types are one to the walk where they have one link name and nowhere else'

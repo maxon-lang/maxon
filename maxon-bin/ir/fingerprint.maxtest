@@ -1,0 +1,33 @@
+// digestOfCall is the digest of a function of the root module that calls scale of the module named called, in a project of a module
+// of each of names, in that order, which decides the handles of their functions.
+function digestOfCall(called String, names ast.StringList) returns table.Digest
+	var p = irProject()
+	var callee = ast.noFunc
+	for name in names 'modules'
+		let module = ast.addModule(p, m: ast.Module.new(0 as diag.ModuleID, path: name.clone(), files: ast.FileSpanList.create(0)))
+		let scale = ast.makeFunc(p, module: module, f: ast.FuncEntry.make("scale", visibility: "", module: module, nodeID: 0 as ast.NodeID))
+		if name == called then callee = scale
+	end 'modules'
+	if callee == ast.noFunc then panic("no module is named {called}")
+	let root = p.rootModule
+	let caller = ast.makeFunc(p, module: root, f: ast.FuncEntry.make("caller", visibility: "", module: root, nodeID: 0 as ast.NodeID))
+	var b = FnBuilder.new(caller, name: "caller", paramCount: 0)
+	let answered = b.callWithConstant(callee, value: 1, errReg: noReg)
+	b.finish(newRet(answered))
+	var h = table.Hasher.new()
+	var shared = ast.lendProject(p)
+	addFunction(h, p: p, ms: shared, f: b.f)
+	ast.giveBack(p, ms: shared)
+	return h.digest()
+end 'digestOfCall'
+
+test 'functions that call two modules functions of one name digest apart'
+	let names = ["left", "right"] as ast.StringList
+	if digestOfCall("left", names: names).equals(digestOfCall("right", names: names)) then panic("a call of left.scale and one of right.scale have one digest")
+end 'functions that call two modules functions of one name digest apart'
+
+test 'a function digests the same whatever the order of the modules it was compiled among'
+	let first = digestOfCall("left", names: ["left", "right"])
+	let second = digestOfCall("left", names: ["right", "left"])
+	if not first.equals(second) then panic("one function has the digests {first.hex()} and {second.hex()}")
+end 'a function digests the same whatever the order of the modules it was compiled among'

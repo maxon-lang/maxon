@@ -1,0 +1,166 @@
+let sharedSymbol = "app::Box.make"
+
+let datumSymbol = "const app::limit"
+
+// loweredAs is the form of a function that was lowered to what name stands for.
+function loweredAs(name String) returns ir.LoweredForm
+	return ir.LoweredForm.shared(table.digestOfBytes(name.toByteArray()))
+end 'loweredAs'
+
+// loweredFirst is the making of sharedSymbol that the tests hold another to.
+function loweredFirst() returns SharedMade
+	return SharedMade.make(1, calls: "app::one", lowered: loweredAs("one"))
+end 'loweredFirst'
+
+// SharedMade is one unit's making of sharedSymbol: its code calls calls after it loads value.
+type SharedMade
+	var value as FullRangeInt
+	var calls as String
+	var lowered as ir.LoweredForm
+	var preemptible as bool
+
+	static function make(value FullRangeInt, calls String, lowered ir.LoweredForm) returns SharedMade
+		return SharedMade{value: value, calls: calls.clone(), lowered: lowered.clone(), preemptible: true}
+	end 'make'
+
+	function unit(origin String) returns CodeUnit
+		var u = CodeUnit.new()
+		u.origin = origin.clone()
+		u.preemptible = preemptible
+		u.beginSection(SectionKind.compiled)
+		u.defineFunction(sharedSymbol, instance: true)
+		(try u.codeSymbols.get(0) otherwise panic("the unit defines nothing")).lowered = lowered.clone()
+		u.asm.movImm(rax, imm: value)
+		u.asm.loadSymbol(rcx, symbol: calls)
+		u.asm.ret()
+		return u
+	end 'unit'
+end 'SharedMade'
+
+// dataUnit is a unit whose one definition is the word value under datumSymbol, which names the type identity by its address.
+function dataUnit(origin String, value Count, identity String) returns CodeUnit
+	var u = CodeUnit.new()
+	u.origin = origin.clone()
+	var def = SymbolDef.make(datumSymbol.clone(), offset: u.data.wordOffset(value), instance: true)
+	def.identity = identity.clone()
+	u.dataSymbols.push(def)
+	return u
+end 'dataUnit'
+
+// faultOf is what the link finds wrong with the one symbol that both units define.
+function faultOf(first CodeUnit, second CodeUnit) returns String
+	var own = UnitList.create(0)
+	own.push(first.clone())
+	own.push(second.clone())
+	let units = LinkUnits.make(freeze(UnitList.create(0)), own: own)
+	var links = LinkUnitList.create(0)
+	var defined = LinkTargetList.filled(3, value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
+	var symbols = SymbolIds.new()
+	for i in 0 upto units.count() 'units'
+		let id = table.successor(i)
+		var l = newLinkUnit(units.at(i))
+		l.firstID = id
+		if units.at(i).codeSymbols.count() > 0 'code'
+			_ = defineAt(symbols, defined: defined, id: id, kind: LinkTargetKind.linkCode, unit: i, starts: l.sectionStarts, def: units.at(i).codeSymbolAt(0))
+		end 'code' else 'data'
+			let def = try units.at(i).dataSymbols.get(0) otherwise panic("the unit defines nothing")
+			_ = defineAt(symbols, defined: defined, id: id, kind: LinkTargetKind.linkData, unit: i, starts: l.pieces, def: def)
+		end 'data'
+		links.push(l)
+	end 'units'
+	return match consumes sharedSymbolFault(links, units: units, defined: defined, first: 1, again: 2) 'fault'
+		some(text) gives text
+		none gives ""
+	end 'fault'
+end 'faultOf'
+
+// expectFault holds the two units to the fault whose text after the symbol and the origins is difference, where the second was made
+// now and where the build cache kept it.
+function expectFault(first CodeUnit, second CodeUnit, symbol String, difference String)
+	let expected = "" if difference == "" else "the symbol '{symbol}' names two different things, one of the module 'left' and one of the module 'right': {difference}"
+	table.assertEqStr(faultOf(first, second: second), expected: expected, label: "two units made now")
+	table.assertEqStr(faultOf(first, second: keptUnit(second)), expected: expected, label: "a unit made now and a kept one")
+end 'expectFault'
+
+let left = "the module 'left'"
+
+let right = "the module 'right'"
+
+test 'an instance that two modules lowered alike is one thing, whatever a pass made of its code in each'
+	let second = SharedMade.make(2, calls: "app::two", lowered: loweredAs("one"))
+	expectFault(loweredFirst().unit(left), second: second.unit(right), symbol: sharedSymbol, difference: "")
+end 'an instance that two modules lowered alike is one thing, whatever a pass made of its code in each'
+
+test 'an instance that two modules lowered differently is a fault that names the symbol, both modules and what their code calls'
+	let second = SharedMade.make(1, calls: "app::two", lowered: loweredAs("two"))
+	expectFault(loweredFirst().unit(left), second: second.unit(right), symbol: sharedSymbol, difference: "they were lowered differently, and as compiled one refers to 'app::one' where the other refers to 'app::two'")
+	let alike = SharedMade.make(1, calls: "app::one", lowered: loweredAs("two"))
+	expectFault(loweredFirst().unit(left), second: alike.unit(right), symbol: sharedSymbol, difference: "they were lowered differently")
+end 'an instance that two modules lowered differently is a fault that names the symbol, both modules and what their code calls'
+
+test 'an instance that a green thread may be stopped in in one module alone is a fault'
+	var second = loweredFirst()
+	second.preemptible = false
+	expectFault(loweredFirst().unit(left), second: second.unit(right), symbol: sharedSymbol, difference: preemptibleDifference)
+end 'an instance that a green thread may be stopped in in one module alone is a fault'
+
+test 'a routine, which has no digest, is compared by its code'
+	let first = SharedMade.make(1, calls: "app::one", lowered: ir.LoweredForm.sole)
+	expectFault(first.unit(left), second: first.unit(right), symbol: sharedSymbol, difference: "")
+	expectFault(first.unit(left), second: SharedMade.make(2, calls: "app::one", lowered: ir.LoweredForm.sole).unit(right), symbol: sharedSymbol, difference: "their code differs")
+	expectFault(first.unit(left), second: SharedMade.make(1, calls: "app::two", lowered: ir.LoweredForm.sole).unit(right), symbol: sharedSymbol, difference: "one refers to 'app::one' where the other refers to 'app::two'")
+end 'a routine, which has no digest, is compared by its code'
+
+test 'a constant is compared by its data, and the name of a type by the type'
+	let first = dataUnit(left, value: 1, identity: "")
+	expectFault(first, second: dataUnit(right, value: 1, identity: ""), symbol: datumSymbol, difference: "")
+	expectFault(first, second: dataUnit(right, value: 2, identity: ""), symbol: datumSymbol, difference: "their data differs")
+	expectFault(dataUnit(left, value: 0, identity: "left::Id"), second: dataUnit(right, value: 0, identity: "right::Id"), symbol: datumSymbol, difference: "one is the type 'left::Id' and the other 'right::Id'")
+end 'a constant is compared by its data, and the name of a type by the type'
+
+// stopsHereOption has the test below, in a second process of this executable, link a unit with a ready one, as the library's are, that
+// defines its symbol differently, which ends that process.
+let stopsHereOption = "stops-at-shared-symbol"
+
+function linkDiffering()
+	var ready = UnitList.create(0)
+	ready.push(dataUnit(right, value: 2, identity: ""))
+	var own = UnitList.create(0)
+	own.push(dataUnit(left, value: 1, identity: ""))
+	_ = link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false), platform: ast.Target.linuxX64(), stamp: ImageStamp.unnamed(), mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
+end 'linkDiffering'
+
+test 'a link of two units that define one symbol differently ends the compiler with an internal error'
+	var arguments = StringArray.create(0)
+	for i in 1 upto CommandLine.args().count() 'arguments'
+		let argument = CommandLine.args().get(i).clone()
+		if argument == "--{stopsHereOption}" 'child'
+			linkDiffering()
+			return
+		end 'child'
+		arguments.push(argument)
+	end 'arguments'
+	arguments.push("--{stopsHereOption}")
+	let running = try Process.executablePath() otherwise panic("the running test has no path")
+	let out = try Subprocess.run(Executable.path(running), arguments: arguments, deadline: imageRunDeadlineMs) otherwise panic("cannot run the test's executable again")
+	if out.exitCode() != testPanicExitCode then panic("the link ends with exit code {out.exitCode()}: {out.stderr}")
+	let expected = "link: the symbol '{datumSymbol}' names two different things, one of {left} and one of {right}: their data differs"
+	if not out.stderr.contains(expected) then panic("the link reports `{out.stderr}`, without `{expected}`")
+end 'a link of two units that define one symbol differently ends the compiler with an internal error'
+
+test 'a routine that a module carries is not preemptible, though the function before it is'
+	for target in counterTargets() 'targets'
+		var p = ir.irProject(target: target.clone())
+		let decl = addFunction(p, name: "strings", errTy: ast.noType)
+		var u = unitOf(p, f: stringRoutines(decl, text: p.builtins.stringTy, routines: true))
+		let compiled = u.sections.count()
+		var ms = ast.lendProject(p)
+		carryRoutines(p, ms: ms, u: u)
+		ast.giveBack(p, ms: ms)
+		if not u.preemptible or compiled == 0 or u.sections.count() == compiled then panic("{target.arch.name}: the unit holds no preemptible function and routines after it")
+		for i in 0 upto u.sections.count() 'sections'
+			let section = u.sections.get(i)
+			if section.preemptible != (section.kind == SectionKind.compiled) then panic("{target.arch.name}: the section {i}, of the kind {section.kind.name}, says {section.preemptible}")
+		end 'sections'
+	end 'targets'
+end 'a routine that a module carries is not preemptible, though the function before it is'

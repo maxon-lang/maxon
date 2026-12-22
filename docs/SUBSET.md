@@ -1523,7 +1523,7 @@ end 'main'
   it is `E3918`, as for any value that cannot be copied. A method that `mutates self` is called through a place the code
   may change, as on a record (`E2013`). Interface values are not compared (`E3005`).
 - **Getting the value back.** `x as Square` takes the value out of the interface value `x`, which the cast consumes, when
-  it holds a `Square`, and fails with `CastError.otherType` when it holds a value of another type, so a `try` covers it
+  it holds a `Square`, or a value that a cast retags as one, and fails with `CastError.otherType` when it holds a value of another type, so a `try` covers it
   (`E3057`), as any operation that can fail. A type that does not implement the interface is `E3009`. **The cast moves the
   value only when it succeeds**: where `x` is a local (`ast.recoveredLocal`), a failed cast leaves the interface value in
   it, so the `otherwise` of `try x as Square otherwise ...` may read it, move it (put it back where it came from) or let it

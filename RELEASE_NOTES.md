@@ -20,6 +20,16 @@ release's version as its heading when the release is cut.
   await is `E3943`. Such a program compiled, and its coroutine read whatever view was there by the time it read.
   Fix: change it after the await, or bind the view to a local first and pass the local.
 
+- A cast out of an interface value (`try h as Box with Halver`) fails with `CastError.otherType` for a value of a generic type
+  over another interface of the same name, another instance of one interface (`Source with Count` for `Source with String`),
+  another function typealias of the same shape, a function type that mutates its captures for one that does not, or another
+  module's float typealias of the same name and range. 0.6.0 took each for the type that the cast names, and read a number as a
+  text where the two hold such values.
+  Fix: cast to the type the value was made with, in one more `try ... as` where it may be of either.
+- A value put in the interfaces of two modules that share a name, the extensions of two such interfaces by one module, and a generic
+  function given an integer or a float typealias of one name and range by two modules that each declare the conformance that it
+  calls, each run the method of their own. In 0.6.0 the second of the two ran the first's, or crashed.
+  Fix: where a program counted on the first one's method, call that one.
 - On Windows, `Directory.list` returns an empty array for an empty drive root even when Windows supplies no dot
   entries. In 0.6.0 it threw `DirectoryListError.notFound` in that case.
   Fix: check `isEmpty()` on the returned array to detect an empty root.

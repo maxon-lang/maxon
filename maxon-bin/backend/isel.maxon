@@ -27,7 +27,13 @@ let signBitShift = 63
 
 typealias CalleeSymbols = table.IntMap with String
 
-typealias TableSet = table.StringMap with bool
+typealias ThunkSet = table.StringMap with bool
+
+// NamedTables and NamedDatums are the tables of interface values and the constants that a unit has, by symbol: those of one symbol are
+// one, or the link stops at the unit's definitions of it (requireSameDefinition).
+typealias NamedTables = table.StringMap with ir.WitnessTableList
+
+typealias NamedDatums = table.StringMap with ir.DatumList
 
 typealias CoroutineWordCounts = table.IntMap with Count
 
@@ -103,17 +109,17 @@ export type Selector
 	var fnSymbol as String
 	// tables are the tables of interface values that the unit has, and due the ones the function being selected names
 	// that the unit does not have yet, which are written after it.
-	var tables as TableSet
+	var tables as NamedTables
 	var due as ir.WitnessTableList
 	// thunks are the thunks of the functions that async calls start which the unit has, and dueThunks the thunks the
 	// function being selected needs and the unit does not have yet, which are written after it.
-	var thunks as TableSet
+	var thunks as ThunkSet
 	var dueThunks as DueThunks
 	// asyncWords is how many argument words an async call of each function that the function being selected starts passes
 	// its coroutine (asyncCallWords), by function.
 	var asyncWords as CoroutineWordCounts
 	// datums are the constants of the executable's data that the unit defines, by symbol.
-	var datums as TableSet
+	var datums as NamedDatums
 	// readCount is how many times the instructions and terminators of the function being selected read each register,
 	// so that a rule fuses an operation only into its one reader; reads is a list the counting reuses.
 	var readCount as project.CountList
@@ -154,7 +160,7 @@ export type Selector
 	var sanitized as bool
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: TableSet.new(), due: ir.WitnessTableList.create(0), thunks: TableSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), datums: TableSet.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), harvestInstrs: 0, sharedWords: WordSharing.new(), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new(), sanitized: false}
+		return Selector{u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), harvestInstrs: 0, sharedWords: WordSharing.new(), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new(), sanitized: false}
 	end 'new'
 
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
@@ -2327,6 +2333,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 		sel.harvest.harvest(f, fn: mir, s: sel.allocator.spiller, c: sel.allocator.colourer)
 	end 'sites'
 	encodeFunction(sel, fn: mir, instance: instance)
+	if instance then sel.u.noteLowered(f)
 	if f.keepsSpans then sel.harvest.finish(sel.u, f: f, fn: mir, lay: sel.layout)
 	sel.spareInstrs = exchange(mir.instrs, value: MInstrList.create(0))
 	sel.allocator.spiller.clock.lap(EmitPhase.encoding)
@@ -2491,23 +2498,37 @@ function reportRefusals(p ast.Project, ms ast.ModuleState, f ir.IrFunction, refu
 end 'reportRefusals'
 
 // firstSeen is whether seen did not hold symbol, which it holds after.
-function firstSeen(mutates seen TableSet, symbol String) returns bool
+function firstSeen(mutates seen ThunkSet, symbol String) returns bool
 	if seen.has(symbol) then return false
 	seen.insert(symbol.clone(), value: true)
 	return true
 end 'firstSeen'
 
-// nameTablesAndDatums asks the unit for the tables of the interface values that f makes, of which tables holds the symbols it has
-// asked for and due the ones it still has to write (emitDueTables), and for the constants f reads, of which datums holds the symbols.
-function nameTablesAndDatums(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, mutates tables TableSet, mutates datums TableSet, mutates due ir.WitnessTableList)
+// firstNamed is whether seen did not hold item under symbol, which it holds after.
+function firstNamed(mutates seen table.StringMap with (Array with T), symbol String, item T) uses T returns bool where T implements Equatable and Copyable and Droppable
+	var slot as Count
+	if seen.find(symbol, slot: slot) and seen.valueAt(slot).contains(item) then return false
+	var list as Array with T
+	list = match consumes seen.remove(symbol) 'others'
+		some(others) gives others
+		none gives Array.create(0)
+	end 'others'
+	list.push(item.clone())
+	seen.insert(symbol.clone(), value: list)
+	return true
+end 'firstNamed'
+
+// nameTablesAndDatums asks the unit for the tables of the interface values that f makes, of which tables holds the ones it has
+// asked for and due the ones it still has to write (emitDueTables), and for the constants f reads, of which datums holds the ones it has.
+function nameTablesAndDatums(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, mutates tables NamedTables, mutates datums NamedDatums, mutates due ir.WitnessTableList)
 	for i in 0 upto f.tables.count() 'tables'
-		if firstSeen(tables, symbol: f.tables.get(i).symbol) 'new'
+		if firstNamed(tables, symbol: f.tables.get(i).symbol, item: f.tables.get(i)) 'new'
 			due.push(f.tables.get(i).clone())
 			_ = u.typeNameOf(p, ms: ms, t: f.tables.get(i).concrete)
 		end 'new'
 	end 'tables'
 	for i in 0 upto f.datums.count() 'datums'
-		if firstSeen(datums, symbol: f.datums.get(i).symbol) then u.defineDatum(f.datums.get(i))
+		if firstNamed(datums, symbol: f.datums.get(i).symbol, item: f.datums.get(i)) then u.defineDatum(f.datums.get(i))
 	end 'datums'
 end 'nameTablesAndDatums'
 
@@ -2645,6 +2666,12 @@ function functionStartOf(p ast.Project, module diag.ModuleID) returns Count
 	return functionAlignment
 end 'functionStartOf'
 
+// unitOrigin says which module's code the unit made of ms holds.
+function unitOrigin(p ast.Project, ms ast.ModuleState) returns String
+	if ms.module < 0 then return "code of no module"
+	return "the module '{ast.moduleLinkPath(p, modID: ms.module)}'"
+end 'unitOrigin'
+
 // emitModule is the unit with the code of a module's functions, and the hot loops E5001 refuses in errs. forms gives the
 // source form of a function where a hot loop of it does not fit. With verifies, register allocation holds each function to
 // its invariants. clock is charged the time of each phase.
@@ -2652,6 +2679,7 @@ export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrF
 	var unrecorded = ast.TargetReads.none()
 	if p.targetReadBy(unrecorded).isWasm() then return wasmEmitModule(p, ms: ms, fns: fns)
 	var sel = Selector.new(verifies, target: p.targetReadBy(unrecorded))
+	sel.u.origin = unitOrigin(p, ms: ms)
 	sel.allocator.spiller.clock = exchange(clock, value: EmitClock.off())
 	sel.allocator.spiller.clock.restart()
 	sel.functionStart = functionStartOf(p, module: ms.module)

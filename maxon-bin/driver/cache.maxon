@@ -40,7 +40,7 @@ let compilersFolder = "compilers"
 // no entry.
 let entryMagic = "maxon module cache entry"
 
-let entryFormat = 9 as Count
+let entryFormat = 10 as Count
 
 // A segment's time on the file system says when a compile last wrote it: a compile that hits a record only in segments
 // older than usedRefreshSeconds copies it forward into its own segment (a file outside the store is written again), so
@@ -586,31 +586,10 @@ type NamedFunctions
 	end 'add'
 end 'NamedFunctions'
 
-// addCopied adds to h what a module that copies f copies: its IR's text, which names functions and types by their link names,
-// never by a handle, and what that text leaves out, the kind of each register, whether a pass lengthened it, and the constants
-// and the tables that the text names by their places alone.
+// addCopied adds to h what a module that copies f copies: what decides what it does (ir.addFunction) and, where the compile keeps
+// spans, what the copy takes of its debug info.
 function addCopied(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
-	h.addText(ir.irText(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f))
-	h.addCount(f.regs.count())
-	for kind in f.regs 'registers'
-		h.addCount(kind.ordinal)
-	end 'registers'
-	h.addCount(f.lengthened.count())
-	for lengthened in f.lengthened 'lengthened'
-		h.addBool(lengthened)
-	end 'lengthened'
-	h.addCount(f.datums.count())
-	for d in f.datums 'datums'
-		ir.addDatum(h, d: d)
-	end 'datums'
-	h.addCount(f.tables.count())
-	for t in f.tables 'tables'
-		h.addText(t.symbol)
-		h.addCount(t.methods.count())
-		for method in t.methods 'methods'
-			h.addText(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: method))
-		end 'methods'
-	end 'tables'
+	ir.addFunction(h, p: p, ms: ms, f: f)
 	if p.keepsSpans then addLeafDebug(h, p: p, ms: ms, f: f)
 end 'addCopied'
 
@@ -635,8 +614,7 @@ end 'addSignature'
 
 // addLeafDebug adds to h what a module that copies the leaf f copies with it where the compile keeps spans, which its IR's text
 // does not print: the span of each instruction, an offset into its module's text that an edit moving the leaf alone changes;
-// the module of each origin by its path, and its site; and its debug list, a type by its debug key and a function by its link
-// name.
+// the module of each origin by its path, and its site; and its debug list, a type and a function by its link name.
 function addLeafDebug(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
 	h.addCount(f.spans.count())
 	for span in f.spans 'spans'
@@ -667,7 +645,7 @@ end 'addDebugSite'
 
 function addDebugLocal(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, entry ir.DebugEntry)
 	h.addText(entry.name)
-	h.addText(ast.debugTypeKeyIn(p, tt: ms.types, reads: p.types, t: entry.ty))
+	h.addText(ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: entry.ty))
 	h.addCount(entry.param)
 	h.addCount(entry.slot)
 	h.addBool(entry.byRef)
@@ -2304,7 +2282,7 @@ end 'cacheRootCure'
 // place it names and every source it reached is the same, and nothing in it is ever relocated or checked after.
 let checkedMagic = "maxon module cache checked state"
 
-let checkedFormat = 7 as Count
+let checkedFormat = 8 as Count
 
 // CheckedKeyBase is what the checked key of every module of one compile holds alike, made once for the compile: the places of
 // the kept modules, by their paths, which the base holds, and the source of each module, as its parse in known gave it, or

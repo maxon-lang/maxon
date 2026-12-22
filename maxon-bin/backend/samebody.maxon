@@ -1,0 +1,268 @@
+// The check that the definitions of one symbol are one thing. Every unit that needs an instance, a routine, a table or a constant defines
+// it under its link name, and the link keeps the first and drops the others, so where two differ one runs in place of the other: the
+// compiler stops there instead. Every definition of a link is compared, whether the unit was made in this compile, kept by the build
+// cache or is the library's, and whether the entry reaches it or not.
+//
+// An instance is compared as it was lowered (SymbolDef.lowered), not as it was compiled: the optimizer copies more into it where a
+// loop of its module calls it, so its code rightly differs between modules, and the check does not see what a pass made of it.
+// Anything else is compared as it was made: the bytes, the names of what they refer to, the contents of the data they read and,
+// for a type's name, which has no contents, the type (ast.typeIdentityIn). The lines and the locals that the debug info
+// describes are not compared.
+
+// requireSameDefinition stops the compiler where the definitions of the ids first and again, which have one symbol, are not one thing.
+function requireSameDefinition(links LinkUnitList, units LinkUnits, defined LinkTargetList, first Count, again Count)
+	match consumes sharedSymbolFault(links, units: units, defined: defined, first: first, again: again) 'fault'
+		some(text) then panic("link: {text}")
+		none then return
+	end 'fault'
+end 'requireSameDefinition'
+
+// sharedSymbolFault is what is wrong where the definitions of the ids first and again, which have one symbol, are not one thing.
+function sharedSymbolFault(links LinkUnitList, units LinkUnits, defined LinkTargetList, first Count, again Count) returns Option with String
+	let one = try defined.get(first) otherwise panic("defined: index out of range")
+	let other = try defined.get(again) otherwise panic("defined: index out of range")
+	let oneDef = definitionOf(links, units: units, t: one, id: first)
+	let otherDef = definitionOf(links, units: units, t: other, id: again)
+	return match consumes definitionDifference(links, units: units, one: one, other: other, oneDef: oneDef, otherDef: otherDef) 'difference'
+		some(text) gives Option.some(ast.sharedSymbolText(oneDef.symbol, first: units.at(one.unit).origin, second: units.at(other.unit).origin, difference: text))
+		none gives Option.none
+	end 'difference'
+end 'sharedSymbolFault'
+
+// definitionOf is the definition of the id, whose target is t, as its unit makes it.
+function definitionOf(links LinkUnitList, units LinkUnits, t LinkTarget, id Count) returns borrowed SymbolDef
+	let at = try id - (try links.get(t.unit) otherwise panic("links: index out of range")).firstID otherwise panic("link: a definition before its unit's first")
+	let codeSymbols = units.at(t.unit).codeSymbols.count()
+	if at < codeSymbols then return units.at(t.unit).codeSymbolAt(at)
+	return try units.at(t.unit).dataSymbols.get(at - codeSymbols) otherwise panic("link: a definition past its unit's last")
+end 'definitionOf'
+
+function definitionDifference(links LinkUnitList, units LinkUnits, one LinkTarget, other LinkTarget, oneDef SymbolDef, otherDef SymbolDef) returns Option with String
+	if oneDef.identity != otherDef.identity then return Option.some("one is the type '{oneDef.identity}' and the other '{otherDef.identity}'")
+	if oneDef.instance != otherDef.instance then return Option.some("only one is defined by every unit that needs it")
+	if one.kind != other.kind then return Option.some("one is code and the other data")
+	let l = try links.get(one.unit) otherwise panic("links: index out of range")
+	let ol = try links.get(other.unit) otherwise panic("links: index out of range")
+	if one.kind == LinkTargetKind.linkData 'data'
+		return dataDifference(l, u: units.at(one.unit), at: one.offset, ol: ol, ou: units.at(other.unit), otherAt: other.offset)
+	end 'data'
+	if loweredAlike(oneDef.lowered, other: otherDef.lowered) 'alike'
+		if l.sectionAt(one.part).preemptible != ol.sectionAt(other.part).preemptible then return Option.some(preemptibleDifference)
+		return Option.none
+	end 'alike'
+	let difference = codeDifference(l, u: units.at(one.unit), t: one, ol: ol, ou: units.at(other.unit), other: other)
+	if isShared(oneDef.lowered) or isShared(otherDef.lowered) then return Option.some(loweredText(difference))
+	return difference
+end 'definitionDifference'
+
+// loweredAlike is whether two functions that every module that needs them makes were lowered to one thing.
+function loweredAlike(form ir.LoweredForm, other ir.LoweredForm) returns bool
+	return match form 'form'
+		sole gives false
+		shared(digest) gives isSharedAs(other, digest: digest)
+	end 'form'
+end 'loweredAlike'
+
+function isSharedAs(form ir.LoweredForm, digest table.Digest) returns bool
+	return match form 'form'
+		sole gives false
+		shared(other) gives other.equals(digest)
+	end 'form'
+end 'isSharedAs'
+
+function isShared(form ir.LoweredForm) returns bool
+	return match form 'form'
+		sole gives false
+		shared(_) gives true
+	end 'form'
+end 'isShared'
+
+// loweredText says that a function was lowered to two things, and what tells its two codes apart where they differ too.
+function loweredText(compiled Option with String) returns String
+	return match compiled 'compiled'
+		some(text) gives "they were lowered differently, and as compiled {text}"
+		none gives "they were lowered differently"
+	end 'compiled'
+end 'loweredText'
+
+let preemptibleDifference = "a green thread may be stopped in only one of them"
+
+// after is how far at is past start, the start of the part that holds it.
+function after(start Count, at Count) returns Count
+	return try at - start otherwise panic("link: a place before the part that holds it")
+end 'after'
+
+// codeDifference is what tells the section of the unit u that holds t from the section of ou that holds other. The names their code refers to
+// come first, since they say the most of where the two part.
+function codeDifference(l LinkUnit, u CodeUnit, t LinkTarget, ol LinkUnit, ou CodeUnit, other LinkTarget) returns Option with String
+	let begin = l.sectionAt(t.part)
+	let finish = l.sectionAt(table.successor(t.part))
+	let otherBegin = ol.sectionAt(other.part)
+	let otherFinish = ol.sectionAt(table.successor(other.part))
+	let references = symbolDifference(u, begin: begin, finish: finish, ou: ou, otherBegin: otherBegin, otherFinish: otherFinish)
+	if references.isSome() then return references
+	let imports = importDifference(u, begin: begin, finish: finish, ou: ou, otherBegin: otherBegin, otherFinish: otherFinish)
+	if imports.isSome() then return imports
+	if after(begin.code, at: t.offset) != after(otherBegin.code, at: other.offset) then return Option.some("they start at different places of their sections")
+	if begin.kind != otherBegin.kind then return Option.some("their code is of different kinds")
+	if begin.alignment != otherBegin.alignment then return Option.some("one starts on a boundary of {begin.alignment} bytes and the other of {otherBegin.alignment}")
+	if begin.preemptible != otherBegin.preemptible then return Option.some(preemptibleDifference)
+	if begin.stackBytes != otherBegin.stackBytes or begin.stackKnown != otherBegin.stackKnown then return Option.some("one takes {begin.stackBytes} bytes of stack and the other {otherBegin.stackBytes}")
+	if after(begin.code, at: finish.code) != after(otherBegin.code, at: otherFinish.code) 'size'
+		return Option.some("one is {after(begin.code, at: finish.code)} bytes of code and the other {after(otherBegin.code, at: otherFinish.code)}")
+	end 'size'
+	if not sameRun(u.asm.code, at: begin.code, other: ou.asm.code, otherAt: otherBegin.code, count: after(begin.code, at: finish.code)) then return Option.some("their code differs")
+	let functions = wasmDifference(u, begin: begin, finish: finish, ou: ou, otherBegin: otherBegin, otherFinish: otherFinish)
+	if functions.isSome() then return functions
+	let count = after(begin.dataFixups, at: finish.dataFixups)
+	if count != after(otherBegin.dataFixups, at: otherFinish.dataFixups) then return Option.some("one refers to more data than the other")
+	for i in 0 upto count 'data'
+		let ref = u.asm.dataFixupAt(target.sum(begin.dataFixups, b: i))
+		let otherRef = ou.asm.dataFixupAt(target.sum(otherBegin.dataFixups, b: i))
+		if ref.kind != otherRef.kind or after(begin.code, at: ref.pos) != after(otherBegin.code, at: otherRef.pos) then return Option.some("they refer to data at different places")
+		let read = dataDifference(l, u: u, at: ref.dataOffset, ol: ol, ou: ou, otherAt: otherRef.dataOffset)
+		if read.isSome() then return read
+	end 'data'
+	return Option.none
+end 'codeDifference'
+
+function symbolDifference(u CodeUnit, begin CodeSection, finish CodeSection, ou CodeUnit, otherBegin CodeSection, otherFinish CodeSection) returns Option with String
+	let count = after(begin.symbolFixups, at: finish.symbolFixups)
+	let otherCount = after(otherBegin.symbolFixups, at: otherFinish.symbolFixups)
+	for i in 0 upto count if count < otherCount else otherCount 'symbols'
+		let ref = u.asm.symbolFixupAt(target.sum(begin.symbolFixups, b: i))
+		let otherRef = ou.asm.symbolFixupAt(target.sum(otherBegin.symbolFixups, b: i))
+		if ref.symbol != otherRef.symbol then return Option.some("one refers to '{ref.symbol}' where the other refers to '{otherRef.symbol}'")
+		if ref.kind != otherRef.kind or ref.addend != otherRef.addend or after(begin.code, at: ref.pos) != after(otherBegin.code, at: otherRef.pos) 'place'
+			return Option.some("they refer to '{ref.symbol}' at different places")
+		end 'place'
+	end 'symbols'
+	if count > otherCount then return Option.some("the first refers to '{u.asm.symbolFixupAt(target.sum(begin.symbolFixups, b: otherCount)).symbol}' and the second has no such reference")
+	if otherCount > count then return Option.some("the second refers to '{ou.asm.symbolFixupAt(target.sum(otherBegin.symbolFixups, b: count)).symbol}' and the first has no such reference")
+	return Option.none
+end 'symbolDifference'
+
+function importDifference(u CodeUnit, begin CodeSection, finish CodeSection, ou CodeUnit, otherBegin CodeSection, otherFinish CodeSection) returns Option with String
+	let count = after(begin.importFixups, at: finish.importFixups)
+	if count != after(otherBegin.importFixups, at: otherFinish.importFixups) then return Option.some("one calls more functions of the system than the other")
+	for i in 0 upto count 'imports'
+		let ref = u.asm.importFixupAt(target.sum(begin.importFixups, b: i))
+		let otherRef = ou.asm.importFixupAt(target.sum(otherBegin.importFixups, b: i))
+		if ref.name != otherRef.name or ref.kind != otherRef.kind or after(begin.code, at: ref.pos) != after(otherBegin.code, at: otherRef.pos) 'import'
+			return Option.some("one calls '{ref.name}' of the system where the other calls '{otherRef.name}'")
+		end 'import'
+	end 'imports'
+	return Option.none
+end 'importDifference'
+
+// wasmDifference is what tells the WebAssembly functions of two sections of the same bytes apart: their types, their locals, the types
+// of their indirect calls and, for a routine, whose bytes only hold the places of its steps (CodeUnit.wasmPlaceholder), its steps.
+function wasmDifference(u CodeUnit, begin CodeSection, finish CodeSection, ou CodeUnit, otherBegin CodeSection, otherFinish CodeSection) returns Option with String
+	if u.wasmFunctions.count() == 0 and ou.wasmFunctions.count() == 0 then return Option.none
+	if stepBytes(u, begin: begin, finish: finish) != stepBytes(ou, begin: otherBegin, finish: otherFinish) then return Option.some("their steps differ")
+	var i = firstWasmFunction(u, offset: begin.code)
+	var j = firstWasmFunction(ou, offset: otherBegin.code)
+	while i < u.wasmFunctions.count() and j < ou.wasmFunctions.count() 'functions'
+		let f = u.wasmFunctions.get(i)
+		let g = ou.wasmFunctions.get(j)
+		if f.at >= finish.code or g.at >= otherFinish.code then break 'functions'
+		if after(begin.code, at: f.at) != after(otherBegin.code, at: g.at) or not sameSignature(f.signature, other: g.signature) or f.locals != g.locals then return Option.some("their functions have different types or locals")
+		if f.indirects.count() != g.indirects.count() then return Option.some("one calls more functions by their addresses than the other")
+		for k in 0 upto f.indirects.count() 'indirects'
+			let call = f.indirects.get(k)
+			let otherCall = g.indirects.get(k)
+			if not sameSignature(call.signature, other: otherCall.signature) or after(begin.code, at: call.pos) != after(otherBegin.code, at: otherCall.pos) then return Option.some("they call functions of different types by their addresses")
+		end 'indirects'
+		i = table.successor(i)
+		j = table.successor(j)
+	end 'functions'
+	if after(firstWasmFunction(u, offset: begin.code), at: firstWasmFunction(u, offset: finish.code)) != after(firstWasmFunction(ou, offset: otherBegin.code), at: firstWasmFunction(ou, offset: otherFinish.code)) 'count'
+		return Option.some("one holds more functions than the other")
+	end 'count'
+	return Option.none
+end 'wasmDifference'
+
+function sameSignature(signature WasmSignature, other WasmSignature) returns bool
+	return signature.words == other.words and signature.throwing == other.throwing
+end 'sameSignature'
+
+// firstWasmFunction is the first function of the unit u that starts at offset of its code or after.
+function firstWasmFunction(u CodeUnit, offset Count) returns Count
+	let (first, _) = u.wasmFunctions.binarySearchBy(function(f WasmFunction) gives Ordering.lessThan if f.at < offset else Ordering.greaterThan)
+	return first as Count
+end 'firstWasmFunction'
+
+// stepBytes are the ops of the steps of a section, laid out as a kept unit lays them out.
+function stepBytes(u CodeUnit, begin CodeSection, finish CodeSection) returns ByteArray
+	var w = table.ByteWriter.new()
+	for i in begin.steps upto finish.steps 'steps'
+		writeOp(w, op: stepAt(u, place: i).op)
+	end 'steps'
+	return w.bytes.clone()
+end 'stepBytes'
+
+// dataDifference is what tells the piece of data of the unit u that holds the offset at, and the place in it, from the piece of ou that
+// holds otherAt.
+function dataDifference(l LinkUnit, u CodeUnit, at Count, ol LinkUnit, ou CodeUnit, otherAt Count) returns Option with String
+	let piece = containing(l.pieces, offset: at)
+	let otherPiece = containing(ol.pieces, offset: otherAt)
+	let begin = l.pieceAt(piece)
+	let finish = l.pieceAt(table.successor(piece))
+	let otherBegin = ol.pieceAt(otherPiece)
+	let otherFinish = ol.pieceAt(table.successor(otherPiece))
+	if after(begin, at: at) != after(otherBegin, at: otherAt) then return Option.some("they name different places of their data")
+	if l.readOnlyAt(piece) != ol.readOnlyAt(otherPiece) or l.wideAt(piece) != ol.wideAt(otherPiece) then return Option.some("the link places their data differently")
+	let size = after(begin, at: finish)
+	let otherSize = after(otherBegin, at: otherFinish)
+	let shared = size if size < otherSize else otherSize
+	let sized = holdsPadding(u.data.bytes, begin: target.sum(begin, b: shared), finish: finish) and holdsPadding(ou.data.bytes, begin: target.sum(otherBegin, b: shared), finish: otherFinish)
+	if not sized then return Option.some("one is {size} bytes of data and the other {otherSize}")
+	if not sameRun(u.data.bytes, at: begin, other: ou.data.bytes, otherAt: otherBegin, count: shared) then return Option.some("their data differs")
+	var i = firstPointer(u, offset: begin)
+	var j = firstPointer(ou, offset: otherBegin)
+	let last = firstPointer(u, offset: finish)
+	if after(i, at: last) != after(j, at: firstPointer(ou, offset: otherFinish)) then return Option.some("one holds more addresses than the other")
+	while i < last 'pointers'
+		let pointer = try u.data.pointers.get(i) otherwise panic("DataSection.pointers: an index past the end")
+		let otherPointer = try ou.data.pointers.get(j) otherwise panic("DataSection.pointers: an index past the end")
+		if after(begin, at: pointer.pos) != after(otherBegin, at: otherPointer.pos) or after(begin, at: pointer.target) != after(otherBegin, at: otherPointer.target) or pointer.addend != otherPointer.addend 'pointer'
+			return Option.some("they hold different addresses")
+		end 'pointer'
+		i = table.successor(i)
+		j = table.successor(j)
+	end 'pointers'
+	if depthsOf(u, begin: begin, finish: finish) != depthsOf(ou, begin: otherBegin, finish: otherFinish) then return Option.some("they hold the stack depths of different functions")
+	return Option.none
+end 'dataDifference'
+
+// firstPointer is the first pointer of the data of the unit u at offset or after.
+function firstPointer(u CodeUnit, offset Count) returns Count
+	let (first, _) = u.data.pointers.binarySearchBy(function(pointer DataPointer) gives Ordering.lessThan if pointer.pos < offset else Ordering.greaterThan)
+	return first as Count
+end 'firstPointer'
+
+// depthsOf names the functions whose stack depths the link writes in the data from begin up to finish, each after its place there.
+function depthsOf(u CodeUnit, begin Count, finish Count) returns String
+	var text = ""
+	for word in u.data.depths 'depths'
+		if word.pos >= begin and word.pos < finish then text = "{text}{after(begin, at: word.pos)} {word.symbol}\n"
+	end 'depths'
+	return text
+end 'depthsOf'
+
+// holdsPadding is whether the bytes from begin up to finish can be the zeros before the piece after them (DataSection.startPiece,
+// DataSection.vectorOffset), which the last piece of a unit's data has none of.
+function holdsPadding(bytes ByteArray, begin Count, finish Count) returns bool
+	if after(begin, at: finish) >= vectorAlignment then return false
+	for i in begin upto finish 'zeros'
+		if (try bytes.get(i) otherwise panic("link: a piece past its unit's data")) != 0 then return false
+	end 'zeros'
+	return true
+end 'holdsPadding'
+
+// sameRun is whether count bytes of bytes from at on are those of other from otherAt on.
+function sameRun(bytes ByteArray, at Count, other ByteArray, otherAt Count, count Count) returns bool
+	let run = try bytes.slice(at, endIndex: target.sum(at, b: count)) otherwise panic("link: a part past its unit")
+	let otherRun = try other.slice(otherAt, endIndex: target.sum(otherAt, b: count)) otherwise panic("link: a part past its unit")
+	return run.equals(otherRun)
+end 'sameRun'

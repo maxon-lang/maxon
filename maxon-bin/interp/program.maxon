@@ -30,7 +30,8 @@ function addFunction(mutates prog Program, mutates paths CountLists, p ast.Proje
 end 'addFunction'
 
 // addTables indexes the tables of the interface values that a function and the bodies in it make, once each, with the
-// function of each method, which every module that boxes such a value has lowered.
+// function of each method, which every module that boxes such a value has lowered, and the types that its casts out of an
+// interface value ask for.
 function addTables(mutates prog Program, p ast.Project, f ir.IrFunction)
 	for i in 0 upto f.tables.count() 'tables'
 		if not prog.tables.has(f.tables.get(i).symbol) 'new'
@@ -41,15 +42,65 @@ function addTables(mutates prog Program, p ast.Project, f ir.IrFunction)
 			end 'methods'
 			prog.tables.insert(f.tables.get(i).symbol.clone(), value: prog.tableMethods.count())
 			prog.tableMethods.push(methods)
-			prog.tableTypes.push(f.tables.get(i).concrete)
+			prog.tableSources.push(f.tables.get(i).clone())
+			let word = typeWordOf(prog, p: p, t: f.tables.get(i).concrete)
+			prog.tableTypes.push(word)
 			var types = ast.TypeSlot.none()
 			prog.tableCopies.push(ast.isCopyable(types, reads: p.types, copyable: p.builtins.copyableTy, t: f.tables.get(i).iface))
-		end 'new'
+		end 'new' else 'known'
+			requireSameTable(prog, p: p, t: f.tables.get(i))
+		end 'known'
 	end 'tables'
+	for x in f.instrs 'casts'
+		if x.op == ir.Opcode.opIsType then _ = typeWordOf(prog, p: p, t: ir.isTypeTy(f, x: x))
+	end 'casts'
 	for b in 0 upto f.bodies.count() 'bodies'
 		addTables(prog, p: p, f: f.bodies.get(b))
 	end 'bodies'
 end 'addTables'
+
+// requireSameTable stops the compiler where t is another table than the one the program has under its symbol, as the link does
+// (backend.requireSameDefinition): of another type or interface, or with methods of other names.
+function requireSameTable(mutates prog Program, p ast.Project, t ir.WitnessTable)
+	let at = try prog.tables.get(t.symbol) otherwise panic("interp: a table the program does not have")
+	let known = (try prog.tableSources.get(at) otherwise panic("Program.tableSources: an index past the end")).clone()
+	if known == t then return
+	_ = typeWordOf(prog, p: p, t: t.concrete)
+	requireSameName(t.symbol, one: identityOf(p, t: known.iface), other: identityOf(p, t: t.iface))
+	requireSameName(t.symbol, one: methodNames(p, t: known), other: methodNames(p, t: t))
+end 'requireSameTable'
+
+function methodNames(p ast.Project, t ir.WitnessTable) returns String
+	var names = ast.StringList.create(0)
+	for method in t.methods 'methods'
+		names.push(ast.funcLinkName(p, fid: method))
+	end 'methods'
+	return names.joined(separator: ", ")
+end 'methodNames'
+
+function identityOf(p ast.Project, t ast.TypeID) returns String
+	return ast.typeIdentityIn(p, tt: ast.TypeSlot.none(), reads: p.types, t: t)
+end 'identityOf'
+
+function requireSameName(symbol String, one String, other String)
+	if one != other then panic("interp: {ast.sharedSymbolText(symbol, first: "the program", second: "the program", difference: "one has '{one}' and the other '{other}'")}")
+end 'requireSameName'
+
+// typeWordOf is the word that names the type t as the program runs, one for each link name, as the word of data is whose
+// address a compiled table gives for its type.
+function typeWordOf(mutates prog Program, p ast.Project, t ast.TypeID) returns Count
+	if prog.typeWords.has(t as Count) then return prog.typeWordAt(t)
+	let link = ast.typeLinkNameIn(p, tt: ast.TypeSlot.none(), reads: p.types, t: t)
+	let identity = identityOf(p, t: t)
+	if not prog.wordsByLink.has(link) 'new'
+		prog.wordsByLink.insert(link.clone(), value: prog.wordsByLink.count())
+		prog.wordIdentities.push(identity.clone())
+	end 'new'
+	let word = try prog.wordsByLink.get(link) otherwise panic("interp: a link name with no word")
+	requireSameName(link, one: try prog.wordIdentities.get(word) otherwise panic("Program.wordIdentities: an index past the end"), other: identity)
+	prog.typeWords.insert(t as Count, value: word)
+	return word
+end 'typeWordOf'
 
 // prepareProgram indexes the functions of a program by their declarations, the first that the modules lower for each: an
 // instance that several modules need is lowered by each, and the first is the one that runs.

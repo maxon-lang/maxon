@@ -41,6 +41,7 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitMo
 		panic("backend: a unit that asks for routines is kept, which another compile could not make")
 	end 'asks'
 	if u.debugTypeRoots.count() > 0 then panic("backend: a unit whose locals' types are not closed is kept, which names them by their handles")
+	w.text(u.origin)
 	w.run(u.asm.code)
 	w.count(u.asm.dataFixups.count())
 	for f in u.asm.dataFixups 'data'
@@ -240,18 +241,29 @@ function readDebugTypes(mutates r table.ByteReader) returns UnitDebugTypes
 	return types
 end 'readDebugTypes'
 
+function writeShared(mutates w table.ByteWriter, digest table.Digest)
+	w.flag(true)
+	w.digest(digest)
+end 'writeShared'
+
 function writeSymbols(mutates w table.ByteWriter, defs SymbolDefList)
 	w.count(defs.count())
 	for i in 0 upto defs.count() 'defs'
 		w.text(defs.get(i).symbol)
 		w.count(defs.get(i).offset)
 		w.flag(defs.get(i).instance)
+		w.text(defs.get(i).identity)
+		match defs.get(i).lowered 'lowered'
+			sole then w.flag(false)
+			shared(digest) then writeShared(w, digest: digest)
+		end 'lowered'
 	end 'defs'
 end 'writeSymbols'
 
 // readUnit reads back a unit that writeUnit laid out, its modules named in modules; r is broken if what it reads is not one.
 export function readUnit(mutates r table.ByteReader, modules UnitModules) returns CodeUnit
 	var u = CodeUnit.new()
+	u.origin = r.text()
 	u.asm.code = r.run()
 	for _ in 0 upto r.items() 'data'
 		let kind = fixupKindOf(r.count())
@@ -345,7 +357,10 @@ function readSymbols(mutates r table.ByteReader) returns SymbolDefList
 	for _ in 0 upto r.items() 'defs'
 		let symbol = r.text()
 		let offset = r.count()
-		defs.push(SymbolDef.make(symbol, offset: offset, instance: r.flag()))
+		var def = SymbolDef.make(symbol, offset: offset, instance: r.flag())
+		def.identity = r.text()
+		if r.flag() then def.lowered = ir.LoweredForm.shared(r.digest())
+		defs.push(def)
 	end 'defs'
 	return defs
 end 'readSymbols'
@@ -518,7 +533,14 @@ let signedBias = 9223372036854775808 as Count
 
 // writeStep lays out a step of a routine: its op, as a KeptOp, and where its code is.
 function writeStep(mutates w table.ByteWriter, step RoutineStep)
-	let k = keptOpOf(step.op)
+	writeOp(w, op: step.op)
+	w.count(step.at)
+	w.count(step.finish)
+end 'writeStep'
+
+// writeOp lays out an op of a routine, as a KeptOp.
+function writeOp(mutates w table.ByteWriter, op RoutineOp)
+	let k = keptOpOf(op)
 	w.count(k.tag.rawValue)
 	w.count(k.first.rawValue)
 	w.count(k.second.rawValue)
@@ -527,9 +549,7 @@ function writeStep(mutates w table.ByteWriter, step RoutineStep)
 	w.count(biasedOf(k.signed))
 	w.text(k.symbol)
 	w.flag(k.float)
-	w.count(step.at)
-	w.count(step.finish)
-end 'writeStep'
+end 'writeOp'
 
 function readStep(mutates r table.ByteReader) returns RoutineStep
 	let tag = try RoutineOpTag.fromRawValue(r.count()) otherwise panic("backend: a kept routine's op of no case")

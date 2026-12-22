@@ -1,0 +1,44 @@
+// What holds a link name to the type it names: every fact of the type, written down without asking the rules of the link names.
+
+// typeIdentityIn says each fact by which the type t is told from another, whatever its kind: two types of one link name
+// (typeLinkNameIn) have one identity, or their code, their tables and the casts to them are merged wrongly. It leaves out what a link
+// name rightly leaves out: the module of an integer alias, which a cast retags (retags), and the bounds that each target gives a
+// range (TypeEntry.boundsVary), since one unit serves several targets.
+export function typeIdentityIn(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
+	let kind = typeKind(tt, reads: reads, t: t)
+	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
+	var b = ByteArray.create(0)
+	b.append("{kind.name} ".toByteArray())
+	if typeEntry(tt, reads: reads, t: origin).hasDecl and kind != TypeKind.intRange 'declared'
+		b.append("{moduleLinkPath(p, modID: typeEntry(tt, reads: reads, t: origin).decl.module)}{linkSeparator}".toByteArray())
+	end 'declared'
+	if typeEntry(tt, reads: reads, t: origin).isBrand 'brand'
+		b.append("{moduleLinkPath(p, modID: funcBrandDecl(tt, reads: reads, t: t).module)}{linkSeparator}".toByteArray())
+	end 'brand'
+	b.append(typeEntry(tt, reads: reads, t: origin).name.toByteArray())
+	if typeEntry(tt, reads: reads, t: t).boundsVary() 'varies'
+		b.append(" of each target's bounds".toByteArray())
+	end 'varies' else if not (typeEntry(tt, reads: reads, t: t).minVal.isZero() and typeEntry(tt, reads: reads, t: t).maxVal.isZero()) 'bounds'
+		b.append(" from {typeEntry(tt, reads: reads, t: t).minVal.toString()} to {typeEntry(tt, reads: reads, t: t).maxVal.toString()}".toByteArray())
+	end 'bounds'
+	if typeEntry(tt, reads: reads, t: t).bitsWidth != 0 then b.append(" in {typeEntry(tt, reads: reads, t: t).bitsWidth} bits".toByteArray())
+	for conv in typeEntry(tt, reads: reads, t: origin).paramConvs 'conventions'
+		b.append(" {conv.keyword()}".toByteArray())
+	end 'conventions'
+	if typeEntry(tt, reads: reads, t: origin).mutatesCaptures then b.append(" mutating".toByteArray())
+	if typeEntry(tt, reads: reads, t: t).family != noType 'family'
+		b.append(" of {typeIdentityIn(p, tt: tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).family)}".toByteArray())
+	end 'family'
+	for i in 0 upto typeEntry(tt, reads: reads, t: t).typeArgs.count() 'args'
+		b.append(" ({typeIdentityIn(p, tt: tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(i))})".toByteArray())
+	end 'args'
+	return String.from(b)
+end 'typeIdentityIn'
+
+// sharedSymbolText is the internal error of two things that need code or data of their own and were given one symbol, first and second
+// saying where each comes from and difference what tells them apart. No program is at fault: a link name leaves out a fact it has to
+// say.
+export function sharedSymbolText(symbol String, first String, second String, difference String) returns String
+	let origins = "both of {first}" if first == second else "one of {first} and one of {second}"
+	return "the symbol '{symbol}' names two different things, {origins}: {difference}"
+end 'sharedSymbolText'

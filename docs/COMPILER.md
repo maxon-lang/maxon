@@ -1072,7 +1072,7 @@ Directives in comments say what the program must do:
 | `// unsupported-targets: t1, t2` | the program does not run on the named targets (`x64-windows`, `arm64-macos`, ...; comma-separated), for a facility they lack: a run for one leaves it out as `unsupported on <target>`, and a line that names a target twice, a name that is no target or every target fails the read of the program, since a case that runs nowhere pins nothing. The lines of a project's files are read in order and the last one binds. A program of the corpus is checked by `lint` and `fix` for the other targets alone, whether it is a file or a project (CLI_REFERENCE.md), so that the lint of a case agrees with `corpus --target=<t>` of it. The runner's skips by the host it runs on (`host:`, a command case, an `expect-ir` of tests/ir) are not part of it |
 | `// schedules: N` | run the program under N schedules of the interpreter (seeds 0 to N - 1) instead of 20; for a program of thousands of behaviours |
 | `// model-gap: <kind>` | a test of the runtime whose run on the machine model ends in a gap the model has no meaning for: `files` (a file, a directory or a mapping of a file), `processes` (a process or a processor affinity), `residue` (the register or stack residue of the machine, which the program inspects and the IR model has no machine state for: the vector registers and the stack that its code leaves behind) or `memory` (more of the host than a run of the model may hold, `model.heldBound`: see "The machine model"). The model job passes only if the run ends in exactly that gap, having written a prefix of the program's standard output; so a directive that a run no longer needs, or that names another kind, fails the test; a program that ends in a gap with no directive fails naming the one that would excuse it, and a gap that no directive excuses (`unmodelled`) fails until the model gains it. The directive is refused outside `tests/runtime/` |
-| `// expect-scheduler: used` or `none` | the link must give the program the scheduler, or must not (see "Main with or without the scheduler"); what a program does cannot show it |
+| `// expect-scheduler: used` or `none` | the link must give the program the scheduler, or must not (see "Main with or without the scheduler"); what a program does cannot show it. On `wasm32-wasi`, which has no scheduler, `used` holds the link to giving none |
 
 **Manual tests.** The gate has no test that runs for long: a test that takes over 2 seconds a run on a quiet machine, on any target, is
 a manual test, which the default runs and the gate leave out, and which is run by name or with `--manual` where a change touches what it tests.
@@ -2026,7 +2026,7 @@ runs the stages that can report an error.
 | lower | `ir` | once the module's verify ended, which made its typing its product and waited on the verify of each module it names, `lowerModule`: it reads of other modules only the typings of those its calls, constants and instances reach, so it waits on no other module's stage. It first finds the instances of generic functions that the module needs (`findInstances`: it starts from the calls recorded by its functions that are not generic, and follows each instance's recorded calls, whichever module declares the generic, with the type arguments bound, until no new instance turns up; `E3906` if the type arguments grow without end), then lowers the module's functions that are not generic, in source order, and the instances, in the order found. A `check` only finds the instances. A module of the standard library that the program reaches is lowered whole too, with the build cache or without it, and its lower waits for its own verify alone, as a module of the program's does: what nothing calls of it is lowered, optimized and emitted, and the link drops it (`backend.markLive`). A place that needs something the backend cannot run yet is noted as a refusal, and the driver reports the first of each function (`E9000`, for example) before the backend, in a task of the project that first holds the runtime to the functions the compiler calls (`checkRuntimeFunctions`) and writes `--emit-ir` |
 | optimize | `opt` | for a native build, in the task that lowers the module, right after it: `opt.optimizeModule` puts each function in SSA form and folds it (see "The IR"); then the module's inline (`inline`, a stage of its own that waits on the module's lower and on the inline of each module it names, since it reads their optimized code and leaves): `opt.inlineModule` expands the primitives of its functions, folds them and decides which are leaves, then replaces the calls of leaves, its own and those of the modules it names, by copies of their bodies and folds again what got one (see "Leaf inlining"), then turns the conditional updates of each function into unconditional ones, rotates its loops, moves what does not change out of them and merges what is computed twice (see "The passes after inlining"); `--emit-ir` and `--verify-ir` see the result. A test keeps the IR as lowered for the interpreter (`Options.keepsLowered`), which tracks borrows by the loads of slots and reports a drop of a register that holds nothing |
 | emit | `backend` | `emitModule`: IR to x64 or arm64 machine code, or for `wasm32-wasi` to wasm function bodies (`wasmEmitModule`, dispatched on the target before any selection; see `backend` in "Modules"), one code unit per module, in module order, calls between units symbolic; an instance that several modules need is emitted by each, and the link keeps one. The emit then makes in the unit the drop and copy routine of every type its code asks for, and of every type those reach (a record's fields, a union's payloads, an array's elements), in the order they are first asked for (`backend.carryRoutines`), so a unit asks the link for nothing and holds no handle, which is what lets the build cache keep it; a routine that several units make is kept once, as an instance is. In the link (`linkProgram`) the entry stub and the runtime's unit come first; `emitTypeRoutines` makes there, in waves, only what units made without the driver ask for (the backend's own tests) |
-| link | `backend` | `link` keeps only the sections of code and the pieces of data that the entry reaches through symbol and data references (every function is compiled; what nothing calls is dropped here), lays the units out in order, patches the references and `writePeImage` writes the executable (for `wasm32-wasi` the link is `wasm_link.maxon`'s, past the same marking of live code, and the file is a core module wrapped in a component by `wasm_component.maxon`). A symbol is its link name (see "Link names"); the one symbol that may be defined more than once is an instance of a generic function, and the table keeps the first unit's definition, so the copies are never reached and drop out like any dead section. Any other symbol defined twice is an internal error |
+| link | `backend` | `link` keeps only the sections of code and the pieces of data that the entry reaches through symbol and data references (every function is compiled; what nothing calls is dropped here), lays the units out in order, patches the references and `writePeImage` writes the executable (for `wasm32-wasi` the link is `wasm_link.maxon`'s, past the same marking of live code, and the file is a core module wrapped in a component by `wasm_component.maxon`). A symbol is its link name (see "Link names"); a symbol that every unit that needs it makes, an instance of a generic function, a drop or copy routine, an interface value's table, a type's word or a constant, may be defined more than once, and the table keeps the first unit's definition, so the copies are never reached and drop out like any dead section. Two definitions of one symbol that are not one thing are an internal error ("The check of a shared symbol"), and so is any other symbol defined twice |
 
 **Errors.** Each task's errors are kept with its stage, and the compile reports those of the earliest stage that has any, from
 every module; a task one of whose inputs failed in an earlier stage, directly or through the tasks it waited on, or was
@@ -2598,22 +2598,40 @@ other:
 | a function | `geometry::area`, `export::helper`, `app::main` |
 | a method | `export::Counter.inc`, `(export::Box with stdlib::Count).make` |
 | an instance of a generic function | `export::swap[stdlib::Count, export::Counter]` |
-| an instance given a conformance outside its type argument's module, or one that carries such a conformance | `lib::describe[shapes::Meter] using app`, the module of each conformance after `using`, each followed by those it carries |
+| an instance given a conformance of another module than the one its type argument's link name says, or one that carries such a conformance | `lib::describe[shapes::Meter] using app`, the module of each conformance after `using`, each followed by those it carries |
 | an instance of a method that an extension of an interface adds | `app::extension shapes::Shape.doubled[export::Square]`, by the extension's module and the interface, never the type's name |
 | a member of an extension of a primitive family (every member of one of `int`, a static of one of `float` or `bool`) | `stdlib.text.parsable::extension Self of <family>.fromString`, its `Self` followed by the link name of the type that names the family |
 | a lookup of an enum by raw value | `export::Op.fromRawValue(Count=int(0 to 18446744073709551615))`, with the type of its argument, as a module makes one for each |
-| a type | `export::Counter`, `export::Box with (geometry::Shape, Count=int(0 to 18446744073709551615))`, `stdlib::FixedArray with 3 Int=int(...)`; a type argument at a position the generic never reads is `erased` (`export::Probe with erased`) |
+| a type | `export::Counter`, `export::Box with (geometry::Shape, Count=int(0 to 18446744073709551615))`, `stdlib::FixedArray with 3 Int=int(...)`, an instance of an interface `export::Source with String`, a float range `export::Ratio=float(...)`, a bit pattern `Octet=bits(8)`, a function type `export::Handler=function(let Count=int(...)) Count=int(...)`, after its typealias where that makes it a type of its own, with `mutating ` before `function` where it mutates its captures; a type argument at a position the generic never reads is `erased` (`export::Probe with erased`) |
 | a drop or copy routine | `drop export::Counter`, `copy stdlib::Array with export::Tree`, and `copy into export::Tree`, which copies a value of a type on a cycle into a place |
-| the table of an interface value | `table export::Square as shapes::Shape by export`, with the module of the conformance after `by`, and after `using` the module of each conformance it carries where one is outside its type argument's module (`table stdlib::Array with shapes::Meter as Stringable by export using export`) |
+| the table of an interface value | `table export::Square as shapes::Shape by export`, with the module of the conformance after `by`, and after `using` the module of each conformance it carries where one is not of the module its type argument's link name says (`table stdlib::Array with shapes::Meter as Stringable by export using export`) |
 | the word that names a type at run time | `type export::Square` |
 | a constant of the data section | `const export::Table`, `const export::Pt.ORIGIN`, `raw export::Op.add` |
 | a runtime entry or global | `runtime::alloc` (the link name of the runtime function that defines the entry), `rt.entry` and `g.heap` (what the entry stub and the linker define) |
 
-An integer type is named by its alias and its range, since the code for it depends on nothing else. The built-in `ExitCode`, whose
-range each target gives, is `ExitCode=int`, which no alias that states its range and no other type of that name is called. The kinds of symbol cannot
-meet: a function's name has `::` before any space, and a routine's starts with `drop ` or `copy `, a table's with `table `,
-the name of a type with `type ` and a constant's with `const ` or `raw `. The text of a function in
-the IR (`--emit-ir`) and in a message is its plain symbol (`ir.funcSymbol`).
+A link name is a type's identity in the program: the link merges by it the code of a type's methods, its tables, its routines
+and its description in the debug info, and a cast out of an interface value and the check of `self.stop()` tell types apart by it.
+So two types have one link name only where they differ in nothing but the modules of integer typealiases of one name, range and
+domain, since a cast retags an instance over one as an instance over the other (`ast.retags`). An integer type is named by its
+alias, its range and its domain (a number or a bit pattern) and by no module, while an interface, a float range and a function
+type of a typealias are named by their modules. `ast.linkNameModule` is the module that a type's link name says, where it says
+one: the names are spelled by it, and the module of a conformance is left out of an instance's name only where its type
+argument's name says it (`ast.saysModule`).
+
+The built-in `ExitCode`, whose range each target gives, is `ExitCode=int`, which no alias that states its range and no other type
+of that name is called. The kinds of symbol cannot meet: a function's name has `::` before any space, and a routine's starts with
+`drop ` or `copy `, a table's with `table `, the name of a type with `type ` and a constant's with `const ` or `raw `. The text
+of a function in the IR (`--emit-ir`) and in a message is its plain symbol (`ir.funcSymbol`).
+
+**The check of a shared symbol** (`samebody.maxon` of `backend`). Where a link finds a symbol defined again, it compares the two
+definitions and stops the compiler with an internal error that names the symbol, the two modules and what differs, since the one it
+keeps would run in place of the other. It compares every definition, on every target, whether the unit was made in this compile, kept by
+the build cache or is the library's. An instance is compared by the digest of its IR as lowered (`ir.noteLowered`, kept in the unit), in
+which every function has its link name and every type its identity (`ast.typeIdentityIn`, which tells types apart where a link name must
+and is spelled by other code); a routine, a table, a constant and a type's word are compared as they are, a reference by the name of its
+target. It compares what was lowered, not what the optimizer made of it: the inliner copies more into an instance where a loop of its
+module calls it, so the code of one instance rightly differs between two modules. The interpreter holds its tables and its functions to the
+same rule (`interp`'s `requireSameTable` and `requireSameName`).
 
 ## Build cache
 
@@ -2881,16 +2899,16 @@ or changes a record without naming the store's layout. None of the four makes a 
   `digest` row refuses a type that holds a position (a handle or a node), since its digest keys a module at any place among
   the modules; a `basis` row's digest (`basisModuleBasis`, the basis of a checked state, below) is of what the record's store
   writes, every position as its word, since it is compared only at one module's own places, which its checked key fixed.
-- **The summary** of a module, made by its inline, is the digest of its shown text, of its facts, of the IR of its leaves (`opt.Leaves`; the
-  IR printer's text, which names functions and types by link name, with the constants, the tables and the kinds of the registers
-  that the text leaves out, `addCopied`) and of the summaries of the modules its stages wait on
+- **The summary** of a module, made by its inline, is the digest of its shown text, of its facts, of the IR of its leaves (`opt.Leaves`; `addCopied`:
+  the IR printer's text and what it leaves out, the link name of each function, the identity of each type, the constants, the tables, the
+  kinds of the registers and the convention, `ir.addFunction`) and of the summaries of the modules its stages wait on
   (`ast.stageReads`, below in "The modules phase"), with the shown text of each module it names by typealiases of instances alone: what another
   module copies of it, its declarations, layouts, constants, generic and extension bodies and the leaves it inlines, and,
   folded in, what those depend on, so the leaf that an instance in the module copies from a module that only a module it
   names names is in its key with nothing added to the key (the inline reads the leaves of exactly the modules the summaries
   fold in). In a build that keeps spans the leaves' part also holds what a module that copies a leaf copies with it and the IR's
   text does not print (`addLeafDebug`): the span of each instruction, the module of each of their origins by its path, and the
-  debug list, a type by its debug key (below, "Debug info"), so an edit that only moves a leaf in its file changes the summary.
+  debug list, a type by its link name, so an edit that only moves a leaf in its file changes the summary.
   A leaf of a function that the surface hides, or of an instance, is in the summary only where a leaf that another module copies
   names it, itself or through others, and such a hidden function's signature with it, which a call in the copy is made by
   (`leafDigest`). Editing any other body changes the module's key, and its summary only where the edit changes its facts.
@@ -2961,7 +2979,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   pointers, symbols and sections, and its rows, their origins and inline sites, its frames, its locals and their types, each
   array written straight), its lint facts and what its stages read whose answer another target may give otherwise
   (`ast.TargetReads`), which a compile that links the entry reads as its own stages' (`loadedReads`). A unit carries its drop and
-  copy routines (`backend.carryRoutines`) and the types of its locals as plain records under their debug keys
+  copy routines (`backend.carryRoutines`) and the types of its locals as plain records under their link names
   (`backend.closeUnitTypes`), and names the module of each origin of its spans by its path (`backend.UnitModules`), so it holds
   no handle and nothing is relocated when it is read back (`backend.readUnit`).
 - **The store** (`maxon-bin/driver/segstore.maxon`) holds every record whose contents a compile loads: entries, checked states,
@@ -3361,10 +3379,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   breakpoint on the loop's function stops once. The code after a jump table opens a row of its own (`CodeUnit.noteTableEnd`).
 - **Types** (`maxon-bin/backend/debugtypes.maxon`, maxon's `MxdbgTypeTable`) are every type a local has, closed over their
   fields, cases and elements, numbered in the order of their names. Each unit closes the types of its locals at its emit, while
-  its module's tables hold every type its code names (`closeUnitTypes`), into plain records under their debug keys
-  (`ast.debugTypeKeyIn`): the link name, which fixes a value's layout, with what tells apart the types the debug info names
-  apart under one link name, a function type's brand and capture mark and an interface's module and type arguments. The link
-  merges the units' records by those keys (`DebugTypeMerge`), and two that differ under one key stop the build with an
+  its module's tables hold every type its code names (`closeUnitTypes`), into plain records under their link names
+  (`ast.typeLinkNameIn`), which fix a value's layout. The link merges the units' records by those keys (`DebugTypeMerge`), and two that differ under one key stop the build with an
   internal error. A value is a word and a String two in place (`stringValueBytes`,
   kind `string`, no fields: a reader takes its words by the layout's constants), a record, a union held in a box and an array the address of a box (`struct` with its fields at their
   offsets, `union` with a field per case at its case index typed by its payload, `array` with its element type; a case that
@@ -4859,8 +4875,7 @@ interface requires, its own and then those of the interfaces it extends (`ast.re
 routine or the method, so calling the entry is calling it with the arguments as they are. The program is closed, so no
 table is made at run time: every module that boxes a value with a conformance writes the table in its unit, and the link
 keeps one, as it does an instance. The table of a value widened to an interface instance (see "Interface values" in SUBSET.md, "Associated types held at an
-interface") ends its link name with `widened to` and the instance with what each interface in it binds, since it calls a
-stub, named for the table it boxes the result with, where the conformance's own table calls the method. Where a method
+interface") ends its link name with `widened`, since it calls a stub, named for the table it boxes the result with, where the conformance's own table calls the method. Where a method
 lends by address and its requirement gives the value (a `let` receiver's lend of a place in `self`), the table's entry is
 a **load stub** (`ast.loadStub`), which calls the method and gives the value at the address as a borrow, loading it only
 after a failure is passed on: a call through a table cannot know which method it runs, while a call that does, through a
@@ -6564,8 +6579,8 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
 The monitor may stop a green thread only in code that holds nothing of the OS thread it runs on, which is maxon's and
 Go's rule that the runtime's own functions are not asynchronously preemptible: a section of code is preemptible when it
 is a function of a program's module, or of a test of the runtime, and not when it is of the runtime's own source, a
-drop or copy routine, or the stub (`CodeSection.preemptible`, set by `ast.preemptibleFunction` and kept in the build
-cache). The leaf inliner holds to the same rule: it copies no leaf of the runtime's own source into a preemptible function
+drop or copy routine, whichever module's unit carries it, or the stub (`CodeSection.preemptible`, set by
+`ast.preemptibleFunction` for a function, and kept in the build cache). The leaf inliner holds to the same rule: it copies no leaf of the runtime's own source into a preemptible function
 (`opt.Preemptible`), whose copy would make that code preemptible.
 Code outside the image, a DLL's, never is. When live code names `g.preemptibleCode`, the link writes after the data of
 every unit the table of the preemptible code: the count of ranges, then each range's start and end as how far below the

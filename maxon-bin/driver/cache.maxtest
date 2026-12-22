@@ -1315,12 +1315,28 @@ function faultOf(program LayeredProgram, runtime SharedRuntime, edit BaseEdit, o
 	return ""
 end 'faultOf'
 
-// expectEdits builds the program of base and top, whose main is main, then for each edit the program with that edit alone, with
-// and without debug info, and stops the test with what faultOf says of each. The build that keeps nothing holds what each task
-// reads to the surfaces of the modules (readRule).
-function expectEdits(use String, base String, top String, main String, edits Array with BaseEdit, shared Option with SharedRuntime = Option.none)
+// BesideModule is a module of a program beside top and base.
+type BesideModule
+	let name as String
+	let text as String
+
+	static function make(name String, text String) returns BesideModule
+		return BesideModule{name: name.clone(), text: text.clone()}
+	end 'make'
+end 'BesideModule'
+
+typealias BesideModules = Array with BesideModule
+
+// expectEdits builds the program of base and top, whose main is main, and of the modules of beside, then for each edit the program
+// with that edit alone, with and without debug info, and stops the test with what faultOf says of each. The build that keeps nothing
+// holds what each task reads to the surfaces of the modules (readRule).
+function expectEdits(use String, base String, top String, main String, edits Array with BaseEdit, shared Option with SharedRuntime = Option.none, beside BesideModules = BesideModules.create(0))
 	var made = TestDirectory.make(use, of: "layered")
 	let program = LayeredProgram.make(made)
+	for module in beside 'beside'
+		table.madeDirectory(program.root.join(module.name))
+		program.write(module.name, text: module.text)
+	end 'beside'
 	program.write("top", text: top)
 	program.write(layeredMain, text: main)
 	let anew = uncachedOptions(made)
@@ -1394,6 +1410,26 @@ test 'an edit of what no other module can name lowers its module alone, and one 
 	let main = "function main() returns ExitCode\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n"
 	expectEdits("cache-surface", base: "{generic}{factory}{reader}{hidden}{long}", top: top, main: main, edits: [BaseEdit.make("an edit of an unexported constant", before: "seven = 7", after: "seven = 8", remakesTop: false), BaseEdit.make("an edit of the body of an unexported function that is a leaf", before: "return n == seven", after: "return n != seven", remakesTop: false), BaseEdit.make("an unexported function more", before: "end 'small'\n", after: "end 'small'\n\nfunction more(n Count) returns Count\n\treturn steps(n)\nend 'more'\n", remakesTop: false), BaseEdit.make("an edit of the body of a function that a constant of top folds", before: "first: 5", after: "first: 6", remakesTop: true), BaseEdit.make("an edit of which constant a leaf reads", before: "try few.get", after: "try more.get", remakesTop: true), BaseEdit.make("an edit of an unexported constant that a leaf reads", before: "few = [11", after: "few = [13", remakesTop: true), BaseEdit.make("a comment above a generic function that top has an instance of", before: "export function stopped", after: "// above\n// it\nexport function stopped", remakesTop: true)])
 end 'an edit of what no other module can name lowers its module alone, and one of what another reads remakes what reads it'
+
+// scaleText is a module's function scale, which no other module copies, that answers step for each of its n.
+function scaleText(step Count) returns String
+	return "export function scale(n Count) returns Count\n\tif n == 0 then return 0\n\treturn try scale(n - 1) + {step} otherwise panic(\"past a word\")\nend 'scale'\n"
+end 'scaleText'
+
+// thinCalls is a module's functions picked and other, thin calls of scale of the modules named first and second.
+function thinCalls(first String, second String) returns String
+	return "export function picked(n Count) returns Count\n\treturn {first}.scale(n)\nend 'picked'\n\nexport function other(n Count) returns Count\n\treturn {second}.scale(n)\nend 'other'\n"
+end 'thinCalls'
+
+// The names of the two modules are of one length and the module names both before and after the edit, so that the called function
+// alone tells its copied bodies apart.
+test 'an edit of which of two modules functions of one name a copied body calls remakes the module that copies it'
+	let base = thinCalls("lefty", second: "right")
+	let top = "export function two() returns Count\n\tprint(\"\{base.picked(3)\} \{base.other(3)\}\\n\")\n\treturn 1\nend 'two'\n"
+	let main = "function main() returns ExitCode\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n"
+	let beside = [BesideModule.make("lefty", text: scaleText(1)), BesideModule.make("right", text: scaleText(2))] as BesideModules
+	expectEdits("cache-namesakes", base: base, top: top, main: main, edits: [BaseEdit.make("a swap of the modules whose functions two copied bodies call", before: base, after: thinCalls("right", second: "lefty"), remakesTop: true)], beside: beside)
+end 'an edit of which of two modules functions of one name a copied body calls remakes the module that copies it'
 
 test 'an unexported member that the conformance or the extension of another module meets is read by that module'
 	let base = "export type Box\n\texport var held as Count\n\n\texport static function of(n Count) returns Box\n\t\treturn Box\{held: n\}\n\tend 'of'\n\n\tstatic function fresh() returns Count\n\t\treturn 4\n\tend 'fresh'\n\n\texport function worth() returns Count\n\t\treturn held\n\tend 'worth'\nend 'Box'\n"

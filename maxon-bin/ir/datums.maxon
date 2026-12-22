@@ -20,7 +20,7 @@ export enum DatumPart
 	taggedEmpty
 end 'DatumPart'
 
-export type DatumWord
+export type DatumWord implements Equatable
 	export var part as DatumPart
 	export var value as Word
 	// key is the key of a tagged word's case (ast.taggedKeyOf), and 0 for every other part.
@@ -29,6 +29,10 @@ export type DatumWord
 	export static function make(part DatumPart, value Word) returns DatumWord
 		return DatumWord{part: part, value: value, key: 0}
 	end 'make'
+
+	export function equals(other Self) returns bool
+		return part == other.part and value == other.value and key == other.key
+	end 'equals'
 
 	export static function taggedBoxOf(box Count, key Count) returns DatumWord
 		return DatumWord{part: DatumPart.taggedBox, value: wordAt(box), key: key}
@@ -91,7 +95,7 @@ end 'DatumShape'
 // DatumBox is one box of a constant: its words are words[first] on, count of them. The box of an array has room for capacity
 // elements, its count and roomBytes of zeros after them, as an array that reserved that room has (`create(n, zeroed:
 // false)`).
-export type DatumBox
+export type DatumBox implements Equatable
 	export var shape as DatumShape
 	export var first as Count
 	export var count as Count
@@ -101,6 +105,10 @@ export type DatumBox
 	export static function make(shape DatumShape, first Count, count Count) returns DatumBox
 		return DatumBox{shape: shape, first: first, count: count, capacity: count, roomBytes: 0}
 	end 'make'
+
+	export function equals(other Self) returns bool
+		return shape == other.shape and first == other.first and count == other.count and capacity == other.capacity and roomBytes == other.roomBytes
+	end 'equals'
 end 'DatumBox'
 
 export typealias DatumBoxList = Array with DatumBox
@@ -108,7 +116,7 @@ export typealias DatumBoxList = Array with DatumBox
 // Datum is a constant laid out before the program runs: boxes[root] is its value, or the payload of a union held as a tagged
 // word whose key is rootKey, and the boxes and strings it reaches are in it too, so the executable holds it as one piece. It is named by symbol, which says which constant it is, so every
 // function and every module that reads it names one datum.
-export type Datum
+export type Datum implements Equatable
 	export var symbol as String
 	export var root as Count
 	// rootKey is the key of the case that the constant, a union held as a tagged word, is (ast.taggedKeyOf), and 0 for any other
@@ -124,6 +132,10 @@ export type Datum
 	export static function make(consumes symbol String) returns Datum
 		return Datum{symbol: symbol, root: 0, rootKey: 0, boxes: DatumBoxList.create(0), words: DatumWordList.create(0), texts: ast.StringList.create(0), shared: false}
 	end 'make'
+
+	export function equals(other Self) returns bool
+		return symbol == other.symbol and root == other.root and rootKey == other.rootKey and shared == other.shared and sameItems(boxes, other: other.boxes) and sameItems(words, other: other.words) and texts == other.texts
+	end 'equals'
 
 	// kind is the kind of the register that holds the constant (datumReg).
 	export function kind() returns IrKind
@@ -141,8 +153,16 @@ end 'Datum'
 
 export typealias DatumList = Array with Datum
 
+function sameItems(items Array with T, other Array with T) uses T returns bool where T implements Equatable
+	if items.count() != other.count() then return false
+	for (i, item) in items.enumerated() 'items'
+		if item != (try other.get(i as Count) otherwise panic("ir: a list shorter than its count")) then return false
+	end 'items'
+	return true
+end 'sameItems'
+
 // addDatum adds d to h as the build cache stores it, which is the same in every compile: a datum names nothing by a handle.
-export function addDatum(mutates h table.Hasher, d Datum)
+function addDatum(mutates h table.Hasher, d Datum)
 	var w = table.CacheWriter.new()
 	storeDatum(w, v: d)
 	h.addBytes(w.finish())

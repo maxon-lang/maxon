@@ -1629,7 +1629,8 @@ end 'declIsConst'
 //	type          export::Counter            export::Box with (geometry::Shape, Count=int(0 to 18446744073709551615))
 export let linkSeparator = "::"
 
-let intLinkAliasMark = "="
+// linkAliasMark stands between the typealias that a link name says and the type it is of.
+let linkAliasMark = "="
 
 // moduleLinkPath is how a link name names the module that declares something.
 export function moduleLinkPath(p Project, modID diag.ModuleID) returns String
@@ -1651,17 +1652,70 @@ export function testDisplayName(p Project, modID diag.ModuleID, prose String) re
 	return qualifiedLinkName(p, modID: modID, name: testHeading(prose))
 end 'testDisplayName'
 
-// TypeNaming is what a name of a type is for: the link name, which the code of a type is named and linked by, or the debug key,
-// which the debug info merges the description of a type under (debugTypeKeyIn).
-enum TypeNaming
-	link
-	debug
-end 'TypeNaming'
+// linkNameModule is the module that the link name of the type t says, where it says one: the names are spelled by it (nameShape), and
+// a link name leaves another module out only where a type's name in it says that module (saysModule). No integer range's name says
+// one, since a cast retags an instance over an alias of one module to one over another module's of its name, range and domain
+// (retags), whose code each then runs.
+function linkNameModule(tt TypeSlot, reads TypeTable, t TypeID) returns Option with diag.ModuleID
+	return match typeKind(tt, reads: reads, t: t) 'k'
+		invalid or
+		primBool or
+		primString or
+		primCharacter or
+		primCString or
+		primVoid or
+		primNever or
+		typeParam or
+		intRange or
+		constInt or
+		constFloat gives Option.none
+		funcTy gives brandModule(tt, reads: reads, t: t)
+		floatRange or
+		interfaceTy or
+		record or
+		enumTy or
+		unionTy or
+		builtinArray or
+		builtinSlotKey or
+		builtinLogSink or
+		builtinVector128 or
+		builtinVector256 or
+		builtinFrozen or
+		builtinCursor or
+		builtinView or
+		builtinGroups or
+		builtinPromise or
+		builtinReply or
+		builtinService or
+		builtinOwner gives declaredModule(tt, reads: reads, t: t)
+	end 'k'
+end 'linkNameModule'
 
-function typeLinkNamesIn(p Project, tt TypeSlot, reads TypeTable, args TypeIDList, naming TypeNaming) returns StringList
+// declaredModule is the module that declares the type t or its generic type, and none for a tuple and an unnamed range.
+function declaredModule(tt TypeSlot, reads TypeTable, t TypeID) returns Option with diag.ModuleID
+	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
+	if typeEntry(tt, reads: reads, t: origin).isTuple or not typeEntry(tt, reads: reads, t: origin).hasDecl then return Option.none
+	return Option.some(typeEntry(tt, reads: reads, t: origin).decl.module)
+end 'declaredModule'
+
+// brandModule is the module of the typealias that makes the function type t a brand of its own, and none for one that is no brand.
+function brandModule(tt TypeSlot, reads TypeTable, t TypeID) returns Option with diag.ModuleID
+	if not funcIsBrand(tt, reads: reads, t: t) then return Option.none
+	return Option.some(funcBrandDecl(tt, reads: reads, t: t).module)
+end 'brandModule'
+
+// saysModule is whether the link name of the type t says module.
+function saysModule(tt TypeSlot, reads TypeTable, t TypeID, module diag.ModuleID) returns bool
+	return match consumes linkNameModule(tt, reads: reads, t: t) 'said'
+		some(m) gives m == module
+		none gives false
+	end 'said'
+end 'saysModule'
+
+function typeLinkNamesIn(p Project, tt TypeSlot, reads TypeTable, args TypeIDList) returns StringList
 	var names = StringList.create(0)
 	for i in 0 upto args.count() 'each'
-		names.push(typeNamedIn(p, tt: tt, reads: reads, t: args.get(i), naming: naming))
+		names.push(typeLinkNameIn(p, tt: tt, reads: reads, t: args.get(i)))
 	end 'each'
 	return names
 end 'typeLinkNamesIn'
@@ -1676,17 +1730,22 @@ enum NameForm
 	function
 end 'NameForm'
 
-// NameShape is the link name of a type taken apart: the text the type gives of itself, the module that declares it where the
-// name spells one, and the types whose names the name is made of, in order. Two types have one link name where their shapes
-// agree and their parts have one link name each, so whatever must tell types apart as the linker does asks this.
+// NameShape is the link name of a type taken apart: the text the type gives of itself, the module that the name says
+// (linkNameModule), and the types whose names the name is made of, in order. The name is spelled from the shape alone
+// (typeLinkNameIn), so two types have one link name where their shapes agree and their parts have one link name each, and whatever
+// must tell types apart as the linker does asks this.
 type NameShape
 	var form as NameForm
 	var declaring as Option with diag.ModuleID
 	var text as String
 	var parts as TypeIDList
+	// conventions and mutatesCaptures are a function type's: the convention of each parameter, and whether it mutates what it
+	// captures, which a closure that may be copied does not.
+	var conventions as StringList
+	var mutatesCaptures as bool
 
 	static function make(form NameForm, consumes declaring Option with diag.ModuleID, consumes text String, consumes parts TypeIDList) returns Self
-		return Self{form: form, declaring: declaring, text: text, parts: parts}
+		return Self{form: form, declaring: declaring, text: text, parts: parts, conventions: StringList.create(0), mutatesCaptures: false}
 	end 'make'
 
 	static function leaf(consumes text String) returns Self
@@ -1700,7 +1759,7 @@ type NameShape
 			some(at) gives "{at}"
 			none gives ""
 		end 'declaring'
-		return "{form.name}\n{module}\n{text}"
+		return "{form.name}\n{module}\n{text}\n{conventions.joined(separator: ",")}\n{mutatesCaptures}"
 	end 'identity'
 end 'NameShape'
 
@@ -1713,13 +1772,13 @@ function nameShape(tt TypeSlot, reads TypeTable, t TypeID) returns NameShape
 		primCharacter or
 		primCString or
 		primVoid or
-		primNever or
-		interfaceTy gives NameShape.leaf(typeEntry(tt, reads: reads, t: t).name.clone())
+		primNever gives NameShape.leaf(typeEntry(tt, reads: reads, t: t).name.clone())
 		typeParam gives typeParamShape(tt, reads: reads, t: t)
 		intRange gives NameShape.leaf(intLinkName(tt, reads: reads, t: t))
 		constInt gives NameShape.leaf("integer constant {typeEntry(tt, reads: reads, t: t).minVal.toString()}")
-		floatRange gives NameShape.leaf(floatLinkName(tt, reads: reads, t: t))
+		floatRange gives NameShape.make(NameForm.plain, declaring: linkNameModule(tt, reads: reads, t: t), text: floatLinkText(tt, reads: reads, t: t), parts: TypeIDList.create(0))
 		constFloat gives NameShape.leaf("float constant {floatLowBits(tt, reads: reads, t: t)}")
+		interfaceTy or
 		record or
 		enumTy or
 		unionTy or
@@ -1740,13 +1799,14 @@ function nameShape(tt TypeSlot, reads TypeTable, t TypeID) returns NameShape
 	end 'k'
 end 'nameShape'
 
-// nominalShape is the shape of a declared type, and of an instance of a generic one.
+// nominalShape is the shape of a declared type or interface, and of an instance of a generic one. Values of all interfaces are laid
+// out alike, but the tables behind them hold other methods in another order.
 function nominalShape(tt TypeSlot, reads TypeTable, t TypeID) returns NameShape
 	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
 	let args = cloneTypeArgs(typeEntry(tt, reads: reads, t: t).typeArgs)
 	if typeEntry(tt, reads: reads, t: origin).isTuple then return NameShape.make(NameForm.tuple, declaring: Option.none, text: "", parts: args)
 	let form = NameForm.counted if statesCount(tt, reads: reads, t: t) else NameForm.declared
-	return NameShape.make(form, declaring: Option.some(declaringModuleIn(tt, reads: reads, t: t)), text: typeEntry(tt, reads: reads, t: origin).name.clone(), parts: args)
+	return NameShape.make(form, declaring: linkNameModule(tt, reads: reads, t: t), text: typeEntry(tt, reads: reads, t: origin).name.clone(), parts: args)
 end 'nominalShape'
 
 // typeParamShape is the shape of a type parameter: its name, and for the Self of an extension of a primitive family the
@@ -1758,7 +1818,8 @@ function typeParamShape(tt TypeSlot, reads TypeTable, t TypeID) returns NameShap
 	return NameShape.make(NameForm.familyParam, declaring: Option.none, text: name, parts: TypeIDList from [family])
 end 'typeParamShape'
 
-// funcShape is the shape of a function type: its conventions, and its parameters and its result as its parts.
+// funcShape is the shape of a function type: the module and the name of the typealias that makes it a brand, its conventions, whether
+// it mutates what it captures, and its parameters and its result as its parts.
 function funcShape(tt TypeSlot, reads TypeTable, t TypeID) returns NameShape
 	var conventions = StringList.create(0)
 	var parts = TypeIDList.create(0)
@@ -1767,97 +1828,77 @@ function funcShape(tt TypeSlot, reads TypeTable, t TypeID) returns NameShape
 		parts.push(funcParamType(tt, reads: reads, t: t, index: i))
 	end 'params'
 	parts.push(funcResult(tt, reads: reads, t: t))
-	return NameShape.make(NameForm.function, declaring: Option.none, text: conventions.joined(separator: ","), parts: parts)
+	var brand = ""
+	if funcIsBrand(tt, reads: reads, t: t) then brand = typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).name.clone()
+	var shape = NameShape.make(NameForm.function, declaring: linkNameModule(tt, reads: reads, t: t), text: brand, parts: parts)
+	shape.conventions = conventions
+	shape.mutatesCaptures = funcMutatesCaptures(tt, reads: reads, t: t)
+	return shape
 end 'funcShape'
 
-// typeLinkName is the link name of a type. Two integer aliases of one name are told apart by their ranges, which is all the
-// code for an integer type depends on.
+// typeLinkNameIn is the link name of a type. Two types have one name only where they differ in nothing but the modules of integer
+// aliases that retag (retags): a cast out of an interface value and self.handle tell types apart by it, and the link merges by it
+// the code of a type's methods, the tables of its values and its description in the debug info.
 export function typeLinkNameIn(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
-	return typeNamedIn(p, tt: tt, reads: reads, t: t, naming: TypeNaming.link)
-end 'typeLinkNameIn'
-
-// debugTypeKeyIn is the key of the type t that the debug info merges the descriptions of its units' types under: one key for
-// each type a description tells apart, where a link name may be several's. It is the link name, which fixes a value's layout,
-// with a function type's brand, by its module and name, and its capture mark, and an interface's module and type arguments,
-// at every depth; no symbol is named by it.
-export function debugTypeKeyIn(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
-	return typeNamedIn(p, tt: tt, reads: reads, t: t, naming: TypeNaming.debug)
-end 'debugTypeKeyIn'
-
-function typeNamedIn(p Project, tt TypeSlot, reads TypeTable, t TypeID, naming TypeNaming) returns String
-	let kind = typeKind(tt, reads: reads, t: t)
-	if naming == TypeNaming.debug and kind == TypeKind.interfaceTy then return interfaceDebugKey(p, tt: tt, reads: reads, t: t)
 	let shape = nameShape(tt, reads: reads, t: t)
-	let names = typeLinkNamesIn(p, tt: tt, reads: reads, args: shape.parts, naming: naming)
-	var base = shape.text.clone()
-	if shape.declaring.isSome() 'declared'
-		let origin = originOf(tt, reads: reads, t: t)
-		if not typeEntry(tt, reads: reads, t: origin).hasDecl 'undeclared'
-			panic("the type {typeEntry(tt, reads: reads, t: origin).name} has no declaration, so no module can be named for its code")
-		end 'undeclared'
-		base = qualifiedLinkName(p, modID: shape.declaring.unwrap(), name: shape.text)
-	end 'declared'
+	let names = typeLinkNamesIn(p, tt: tt, reads: reads, args: shape.parts)
+	if (shape.form == NameForm.declared or shape.form == NameForm.counted) and not shape.declaring.isSome() 'undeclared'
+		panic("the type {shape.text} has no declaration, so no module can be named for its code")
+	end 'undeclared'
+	let base = match shape.declaring 'declaring'
+		some(module) gives qualifiedLinkName(p, modID: module, name: shape.text)
+		none gives shape.text.clone()
+	end 'declaring'
 	return match shape.form 'form'
 		plain gives base
 		familyParam gives "{base}{familyLinkMark}{try names.get(0) otherwise panic("a type parameter's family has no name")}"
 		declared gives base if names.count() == 0 else instanceSpelling(base, args: names)
 		counted gives countedSpelling(base, count: "{statedCount(tt, reads: reads, t: t)}", element: try names.get(0) otherwise panic("a fixed array without an element"))
 		tuple gives "({names.joined(separator: ", ")})"
-		function gives funcTypeName(p, tt: tt, reads: reads, t: t, names: names, naming: naming)
+		function gives funcTypeName(shape, brand: base, names: names)
 	end 'form'
-end 'typeNamedIn'
+end 'typeLinkNameIn'
 
 let familyLinkMark = " of "
 
-// interfaceDebugKey is the debug key of an interface, its module, name and type arguments, which the debug info names it by;
-// its link name is its name alone, which a value of any interface is laid out alike under.
-function interfaceDebugKey(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
-	let name = qualifiedLinkName(p, modID: declaringModuleIn(tt, reads: reads, t: t), name: typeEntry(tt, reads: reads, t: t).name)
-	return instanceSpelling(name, args: typeLinkNamesIn(p, tt: tt, reads: reads, args: typeEntry(tt, reads: reads, t: t).typeArgs, naming: TypeNaming.debug))
-end 'interfaceDebugKey'
+// capturesLinkMark begins the link name of a function type that mutates what it captures.
+let capturesLinkMark = "mutating "
 
-// brandLinkMark and capturesLinkMark begin what a function type's debug key adds to its link name.
-let brandLinkMark = " brand "
-
-let capturesLinkMark = " mutates captures"
-
-// funcTypeName is the name of a function type whose parameters' and result's names are names: its conventions, its
-// parameters and its result. Its debug key adds its brand and whether it mutates what it captures, which its code does not
-// depend on and the debug info names it by.
-function funcTypeName(p Project, tt TypeSlot, reads TypeTable, t TypeID, names StringList, naming TypeNaming) returns String
+// funcTypeName is the link name of the function type of shape, whose parameters' and result's names are names and whose brand's
+// name is brand, "" for one that is no brand. The brand and the mark come first: after the result they could be the result's, which
+// may be a function type too.
+function funcTypeName(shape NameShape, brand String, names StringList) returns String
 	var b = ByteArray.create(0)
+	if shape.declaring.isSome() then b.append("{brand}{linkAliasMark}".toByteArray())
+	if shape.mutatesCaptures then b.append(capturesLinkMark.toByteArray())
 	b.append("function(".toByteArray())
-	for i in 0 upto funcParamCount(tt, reads: reads, t: t) 'params'
+	for (i, convention) in shape.conventions.enumerated() 'params'
 		if i > 0 then b.append(", ".toByteArray())
-		b.append("{funcParamConv(tt, reads: reads, t: t, index: i).keyword()} {try names.get(i) otherwise panic("a parameter of a function type has no name")}".toByteArray())
+		b.append("{convention} {try names.get(i) otherwise panic("a parameter of a function type has no name")}".toByteArray())
 	end 'params'
-	b.append(") {try names.get(funcParamCount(tt, reads: reads, t: t)) otherwise panic("the result of a function type has no name")}".toByteArray())
-	if naming == TypeNaming.debug 'debug'
-		if funcIsBrand(tt, reads: reads, t: t) 'brand'
-			let brand = funcBrandDecl(tt, reads: reads, t: t)
-			b.append("{brandLinkMark}{qualifiedLinkName(p, modID: brand.module, name: typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).name)}".toByteArray())
-		end 'brand'
-		if funcMutatesCaptures(tt, reads: reads, t: t) then b.append(capturesLinkMark.toByteArray())
-	end 'debug'
+	b.append(") {try names.get(shape.conventions.count()) otherwise panic("the result of a function type has no name")}".toByteArray())
 	return String.from(b)
 end 'funcTypeName'
 
-function floatLinkName(tt TypeSlot, reads TypeTable, t TypeID) returns String
+// floatLinkText is what a float range gives its link name of itself: its alias and its bounds.
+function floatLinkText(tt TypeSlot, reads TypeTable, t TypeID) returns String
 	let spelling = "float({floatLowBits(tt, reads: reads, t: t)} to {floatHighBits(tt, reads: reads, t: t)})"
 	if typeEntry(tt, reads: reads, t: t).name == "" then return spelling
-	return "{typeEntry(tt, reads: reads, t: t).name}{intLinkAliasMark}{spelling}"
-end 'floatLinkName'
+	return "{typeEntry(tt, reads: reads, t: t).name}{linkAliasMark}{spelling}"
+end 'floatLinkText'
 
 // varyingBoundsMark stands for the bounds that each target gives a range (TypeEntry.boundsVary) in its link name, so that a module a later
 // target keeps names an instance over it as a module made for that target does. It spells no range, so an alias of that name that states
-// its own is told apart, and the mark before it tells the range from an interface and a type parameter, which go by their names alone.
+// its own is told apart, and the mark before it tells the range from a type parameter, which goes by its name alone.
 let varyingBoundsMark = "int"
 
+// intLinkName is the link name of an integer range: its alias, its bounds and its domain, a number's or a bit pattern's.
 function intLinkName(tt TypeSlot, reads TypeTable, t TypeID) returns String
-	let spelling = intSpelling(tt, reads: reads, t: t)
+	var spelling = intSpelling(tt, reads: reads, t: t)
+	if typeEntry(tt, reads: reads, t: t).bitsWidth > 0 then spelling = "{bitsKeyword}({typeEntry(tt, reads: reads, t: t).bitsWidth})"
 	if typeEntry(tt, reads: reads, t: t).name == "" then return spelling
-	if typeEntry(tt, reads: reads, t: t).boundsVary() then return "{typeEntry(tt, reads: reads, t: t).name}{intLinkAliasMark}{varyingBoundsMark}"
-	return "{typeEntry(tt, reads: reads, t: t).name}{intLinkAliasMark}{spelling}"
+	if typeEntry(tt, reads: reads, t: t).boundsVary() then return "{typeEntry(tt, reads: reads, t: t).name}{linkAliasMark}{varyingBoundsMark}"
+	return "{typeEntry(tt, reads: reads, t: t).name}{linkAliasMark}{spelling}"
 end 'intLinkName'
 
 let extensionLinkWord = "extension"
@@ -1882,7 +1923,7 @@ end 'methodOwnArgs'
 
 // funcLinkName is the link name of a function: the module and the name of a free function, with the type arguments of an
 // instance, and the type and the name of a method, in parentheses where the type is an instance; an instance given a
-// conformance outside its type argument's module ends with the modules of its conformances. A method that an extension of
+// conformance of a module that its type argument's link name does not say ends with the modules of its conformances. A method that an extension of
 // an interface adds is named by its module and the interface, with the type it was made for among its type arguments,
 // so it never takes the name of a method of that type. A lookup by raw value adds the type of its argument, as a module
 // makes one for each.
@@ -1891,7 +1932,7 @@ export function funcLinkNameIn(p Project, tt TypeSlot, reads TypeTable, ft FuncS
 	let owner = funcEntry(ft, funcReads: funcReads, f: fid).ownerTy
 	let iface = funcEntry(ft, funcReads: funcReads, f: fid).extendedIface
 	if iface != noType 'ofInterface'
-		let args = typeLinkNamesIn(p, tt: tt, reads: reads, args: funcEntry(ft, funcReads: funcReads, f: fid).typeArgs, naming: TypeNaming.link).joined(separator: ", ")
+		let args = typeLinkNamesIn(p, tt: tt, reads: reads, args: funcEntry(ft, funcReads: funcReads, f: fid).typeArgs).joined(separator: ", ")
 		return "{qualifiedLinkName(p, modID: funcEntry(ft, funcReads: funcReads, f: fid).module, name: "{extensionLinkWord} {typeLinkNameIn(p, tt: tt, reads: reads, t: iface)}.{name}[{args}]")}{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
 	end 'ofInterface'
 	if owner != noType 'method'
@@ -1903,17 +1944,17 @@ export function funcLinkNameIn(p Project, tt TypeSlot, reads TypeTable, ft FuncS
 		end 'byArgument'
 		let own = methodOwnArgs(tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)
 		if own.count() > 0 'own'
-			text = "{text}[{typeLinkNamesIn(p, tt: tt, reads: reads, args: own, naming: TypeNaming.link).joined(separator: ", ")}]"
+			text = "{text}[{typeLinkNamesIn(p, tt: tt, reads: reads, args: own).joined(separator: ", ")}]"
 		end 'own'
 		let declaring = funcEntry(ft, funcReads: funcReads, f: fid).module
-		if declaring != declaringModuleIn(tt, reads: reads, t: owner) 'extension'
+		if not saysModule(tt, reads: reads, t: owner, module: declaring) 'extension'
 			return "{qualifiedLinkName(p, modID: declaring, name: "{extensionLinkWord} {text}")}{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
 		end 'extension'
 		return "{text}{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
 	end 'method'
 	let base = qualifiedLinkName(p, modID: funcEntry(ft, funcReads: funcReads, f: fid).module, name: name)
 	if funcEntry(ft, funcReads: funcReads, f: fid).typeArgs.count() > 0 'instance'
-		return "{base}[{typeLinkNamesIn(p, tt: tt, reads: reads, args: funcEntry(ft, funcReads: funcReads, f: fid).typeArgs, naming: TypeNaming.link).joined(separator: ", ")}]{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
+		return "{base}[{typeLinkNamesIn(p, tt: tt, reads: reads, args: funcEntry(ft, funcReads: funcReads, f: fid).typeArgs).joined(separator: ", ")}]{witnessSuffix(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: fid)}"
 	end 'instance'
 	return base
 end 'funcLinkNameIn'

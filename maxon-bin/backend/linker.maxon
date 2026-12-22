@@ -423,7 +423,7 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	var symbols = SymbolIds.new()
 	var defined = LinkTargetList.filled(table.successor(codeEnd), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
 	for i in 0 upto links.count() 'define'
-		defineSymbols(links.get(i), u: units.at(i), index: i, symbols: symbols, defined: defined, copies: copies)
+		defineSymbols(links, units: units, index: i, symbols: symbols, defined: defined, copies: copies)
 	end 'define'
 	try defined.set(preemptibleCode, value: LinkTarget.make(LinkTargetKind.linkPreemptibleCode, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
 	_ = defineSymbol(symbols, id: preemptibleCode, symbol: ir.rtSymbol(ir.Rt.rtPreemptibleCode), repeatable: false)
@@ -599,8 +599,7 @@ typealias SymbolIds = table.StringMap with Count
 
 // defineSymbol records the symbol of an id. A symbol that another id defines too is an internal error unless it is
 // repeatable: an instance of a generic function, which every unit that needs it defines. The table finds the first
-// unit's, so the others' code is never reached and the mark drops it. It gives whether the symbol was entered, which is
-// false for such a copy.
+// unit's, so the others' code is never reached and the mark drops it: defineSame holds each to the first. It gives whether the symbol was entered, which is false for such a copy.
 function defineSymbol(mutates symbols SymbolIds, id Count, symbol String, repeatable bool) returns bool
 	if symbols.has(symbol) 'held'
 		if not repeatable then panic("symbol {symbol} is defined twice")
@@ -617,12 +616,15 @@ function lookupSymbol(symbols SymbolIds, symbol String) returns Count
 	return 0
 end 'lookupSymbol'
 
-// defineSymbols enters what the unit defines into the table, and where each definition is.
-function defineSymbols(mutates l LinkUnit, u CodeUnit, index Count, mutates symbols SymbolIds, mutates defined LinkTargetList, mutates copies InstanceCopies)
+// defineSymbols enters what the unit at index defines into the table, and where each definition is, and stops the compiler where a
+// symbol that an earlier definition has names another thing here.
+function defineSymbols(links LinkUnitList, units LinkUnits, index Count, mutates symbols SymbolIds, mutates defined LinkTargetList, mutates copies InstanceCopies)
+	let l = try links.get(index) otherwise panic("links: index out of range")
+	let u = units.at(index)
 	if copies.counts then copies.noteUnit(u.asm.code.count())
 	var id = l.firstID
 	for i in 0 upto u.codeSymbols.count() 'code'
-		let entered = defineAt(symbols, defined: defined, id: id, kind: LinkTargetKind.linkCode, unit: index, starts: l.sectionStarts, def: u.codeSymbols.get(i))
+		let entered = defineSame(links, units: units, symbols: symbols, defined: defined, id: id, kind: LinkTargetKind.linkCode, unit: index, starts: l.sectionStarts, def: u.codeSymbols.get(i))
 		if not entered and copies.counts 'copy'
 			let part = containing(l.sectionStarts, offset: u.codeSymbols.get(i).offset)
 			let next = table.successor(part)
@@ -633,10 +635,17 @@ function defineSymbols(mutates l LinkUnit, u CodeUnit, index Count, mutates symb
 		id = table.successor(id)
 	end 'code'
 	for i in 0 upto u.dataSymbols.count() 'data'
-		_ = defineAt(symbols, defined: defined, id: id, kind: LinkTargetKind.linkData, unit: index, starts: l.pieces, def: u.dataSymbols.get(i))
+		_ = defineSame(links, units: units, symbols: symbols, defined: defined, id: id, kind: LinkTargetKind.linkData, unit: index, starts: l.pieces, def: u.dataSymbols.get(i))
 		id = table.successor(id)
 	end 'data'
 end 'defineSymbols'
+
+// defineSame is defineAt, which stops the compiler where the table holds another thing under the symbol of def.
+function defineSame(links LinkUnitList, units LinkUnits, mutates symbols SymbolIds, mutates defined LinkTargetList, id Count, kind LinkTargetKind, unit Count, starts project.CountList, def SymbolDef) returns bool
+	if defineAt(symbols, defined: defined, id: id, kind: kind, unit: unit, starts: starts, def: def) then return true
+	requireSameDefinition(links, units: units, defined: defined, first: lookupSymbol(symbols, symbol: def.symbol), again: id)
+	return false
+end 'defineSame'
 
 // defineAt enters def, of the unit unit, as the symbol id, in the part of starts that holds it: whether the table took it
 // (defineSymbol).
