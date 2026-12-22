@@ -6934,13 +6934,14 @@ differs from Maxon" in the same change. A change to the syntax touches many prog
   (`Options.reportsOwners`): the ownership pass holds a `T.owner` as a value that cannot be dropped, as every check does (`CapNeed.droppable`)
   and finds every exit of a scope that leaves a local holding one (a block's end, a `return`, a `break` or `continue`, a
   `throw`, a handler `otherwise return ...`), what it would decide as `E3919`, and the fix of each writes, in the reverse
-  order of binding, `x.handle.shutdown()` and `x.wait()` in a task, or `x.shutdown()` in a service's own code (a message, a
-  factory, a finish or a method of the service), before the exit; a return that computes its value takes it into a local
+  order of binding, `x.shutdown()` in a function that a message, a factory, a finish or a method meeting a requirement of an
+  interface that requires service is or runs (`runsHeld`), and `x.handle.shutdown()` and `x.wait()` in any other, a task's,
+  before the exit; a return that computes its value takes it into a local
   first. A return or a throw that is a match arm's action, which is one statement, has its ends on lines before the match
   where every arm of the match leaves the function and nothing in it names the owners (`matchLeavingFix`). A local array of
   owners is walked out by its drain, each element ended so, and a call of `Process.exit` ends the paths through it as a
-  panic does. A bare `spawn` statement, or a `try spawn ...` one, becomes `_ = spawn ...` in a service's code and a binding
-  in a task, and so does a one-shot `_ = spawn ...` in a task, whose end would not wait for it; the next round ends the
+  panic does. A bare `spawn` statement, or a `try spawn ...` one, becomes `_ = spawn ...` in code that may not wait and a
+  binding in a task, and so does a one-shot `_ = spawn ...` in a task, whose end would not wait for it; the next round ends the
   binding. That one-shot is the rewrite's preference, not what `E3919` decides: only the findings that are
   (`reportsOwnerFindings`) are reported by a compile that does not ask for the rewrite's, in every module, the library's
   included. An owner

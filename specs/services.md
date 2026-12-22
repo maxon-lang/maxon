@@ -1996,7 +1996,8 @@ kept a1
 
 `shutdown()` consumes the owner, so a send that follows it reads a moved value (E3102). Where the use goes through the owner's
 handle (a send, `.handle`, or the owner lent where a handle is expected), the message names the two programs the author
-may mean, and `fix --choices` writes `s.handle.shutdown()`. Any other E3102 keeps the message of its move.
+may mean, and `fix --choices` writes `s.handle.shutdown()`. Any other E3102 keeps the message of its move, as every one
+does in code that a message, a factory or a `finish` runs, which may not wait for the service's end (E3221).
 
 <!-- test: error.a-send-after-the-owners-shutdown-names-the-rewrite -->
 The owner is moved by `shutdown()` and then sent to.
@@ -2324,6 +2325,51 @@ end 'main'
 ```
 ```maxoncstderr
 error E3102: specs/services/error.a-send-after-shutdown-in-a-message-names-the-move-alone.maxon:24:7: use of moved value 's': its ownership moved to parameter 'self'
+```
+
+<!-- test: error.a-send-after-shutdown-in-a-helper-a-message-calls-names-the-move-alone -->
+The message `run` calls `helper`, so `helper` may not wait for the service's end either.
+```maxon
+typealias Tally = int(0 to 1000)
+
+service Calc
+	var total as Tally
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, n Tally)
+		self.total = try self.total + n otherwise panic("out of range")
+	end 'add'
+end 'Calc'
+
+function helper()
+	let s = spawn Calc.create()
+	s.shutdown()
+	try s.add(1) otherwise ignore
+end 'helper'
+
+service Boss
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function run()
+		helper()
+	end 'run'
+end 'Boss'
+
+function main() returns ExitCode
+	let b = spawn Boss.create()
+	try b.run() otherwise ignore
+	b.handle.shutdown()
+	b.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: specs/services/error.a-send-after-shutdown-in-a-helper-a-message-calls-names-the-move-alone.maxon:19:6: use of moved value 's': its ownership moved to parameter 'self'
 ```
 
 ### An extension adds no message, factory or finish of a service, and no service or policy interface
@@ -5670,7 +5716,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: <fragment>:33:2: the message 'settle' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: <fragment>:33:2: the message 'settle' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'waitsOnPeer', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: error.a-message-that-starts-a-waiting-coroutine-is-refused -->
@@ -5716,7 +5762,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/services/error.a-message-that-starts-a-waiting-coroutine-is-refused.maxon:27:2: the message 'relay' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.a-message-that-starts-a-waiting-coroutine-is-refused.maxon:27:2: the message 'relay' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'waitsOnPeer', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-request-and-its-reply-are-two-messages -->
@@ -11969,8 +12015,8 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3221: specs/services/error.two-services-that-await-each-other-are-refused.maxon:9:2: the message 'ping' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/services/error.two-services-that-await-each-other-are-refused.maxon:25:2: the message 'pong' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.two-services-that-await-each-other-are-refused.maxon:9:2: the message 'ping' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.two-services-that-await-each-other-are-refused.maxon:25:2: the message 'pong' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-reply-error-type-with-one-member-is-nameable -->
@@ -12464,6 +12510,55 @@ no
 0
 ```
 
+<!-- test: error.a-message-that-calls-a-helper-that-waits-for-a-service-s-end-is-refused-naming-it -->
+`run` waits for nothing itself; the message names `ended`, which waits for the end of the service it started.
+```maxon
+typealias Tally = int(0 to 1000)
+
+service Calc
+	var total as Tally
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, n Tally)
+		self.total = try self.total + n otherwise panic("out of range")
+	end 'add'
+end 'Calc'
+
+function ended()
+	let s = spawn Calc.create()
+	s.handle.shutdown()
+	s.wait()
+end 'ended'
+
+function relay()
+	ended()
+end 'relay'
+
+service Boss
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function run()
+		relay()
+	end 'run'
+end 'Boss'
+
+function main() returns ExitCode
+	let b = spawn Boss.create()
+	try b.run() otherwise ignore
+	b.handle.shutdown()
+	b.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3221: specs/services/error.a-message-that-calls-a-helper-that-waits-for-a-service-s-end-is-refused-naming-it.maxon:31:2: the message 'run' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'ended', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+```
+
 <!-- test: error.a-message-that-waits-through-a-helper-is-refused -->
 A wait is transitive through ordinary functions: `A.ping` calls `relay`, which awaits a `B.handle`, so `A.ping`
 may wait even though its own body names no `B` message.
@@ -12512,8 +12607,8 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3221: specs/services/error.a-message-that-waits-through-a-helper-is-refused.maxon:13:2: the message 'ping' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/services/error.a-message-that-waits-through-a-helper-is-refused.maxon:29:2: the message 'pong' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.a-message-that-waits-through-a-helper-is-refused.maxon:13:2: the message 'ping' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'relay', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.a-message-that-waits-through-a-helper-is-refused.maxon:29:2: the message 'pong' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: error.a-message-that-awaits-a-peer-of-its-own-type-is-refused -->
@@ -12547,7 +12642,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3221: specs/services/error.a-message-that-awaits-a-peer-of-its-own-type-is-refused.maxon:9:2: the message 'ask' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.a-message-that-awaits-a-peer-of-its-own-type-is-refused.maxon:9:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: error.a-message-with-two-awaits-is-refused-at-the-first -->
@@ -12615,8 +12710,8 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3221: specs/services/error.a-message-with-two-awaits-is-refused-at-the-first.maxon:9:2: the message 'ping' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/services/error.a-message-with-two-awaits-is-refused-at-the-first.maxon:27:2: the message 'pong' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.a-message-with-two-awaits-is-refused-at-the-first.maxon:9:2: the message 'ping' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.a-message-with-two-awaits-is-refused-at-the-first.maxon:27:2: the message 'pong' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: error.a-message-that-calls-a-waiting-closure-is-refused -->
@@ -12670,8 +12765,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/services/error.a-message-that-calls-a-waiting-closure-is-refused.maxon:11:2: the message 'kick' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/services/error.a-message-that-calls-a-waiting-closure-is-refused.maxon:28:2: the message 'work' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.a-message-that-calls-a-waiting-closure-is-refused.maxon:11:2: the message 'kick' may wait on another party while holding its own service: it calls what the check cannot see: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/error.a-message-that-calls-a-waiting-closure-is-refused.maxon:28:2: the message 'work' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-scheduler-deadlock-decides-the-same-at-four-processors -->
@@ -15210,7 +15305,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: <fragment>:23:2: the message 'measure' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: <fragment>:23:2: the message 'measure' may wait on another party while holding its own service: it calls what the check cannot see, in 'Worker.build', which it calls: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 error E3900: <fragment>:28:20: 'self.report' is borrowed, not owned, so it cannot be moved into variable 'saved'; use 'self.report.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 error E3900: <fragment>:29:45: 'saved' is borrowed, not owned, so it cannot be moved into the return value; use 'saved.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
@@ -20587,7 +20682,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/services/services.error.a-message-that-spawns-a-throwing-factory-is-refused.maxon:30:2: the message 'launch' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/services/services.error.a-message-that-spawns-a-throwing-factory-is-refused.maxon:30:2: the message 'launch' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: services.a-service-spawns-a-service-and-hands-back-its-handle -->

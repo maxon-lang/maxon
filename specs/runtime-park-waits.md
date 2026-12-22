@@ -37,7 +37,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/runtime-park-waits/runtime-park-waits.error.a-message-that-quiesces-is-refused.maxon:11:2: the message 'settle' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/runtime-park-waits/runtime-park-waits.error.a-message-that-quiesces-is-refused.maxon:11:2: the message 'settle' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: runtime-park-waits.error.a-spawn-factory-that-quiesces-is-refused -->
@@ -62,7 +62,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/runtime-park-waits/runtime-park-waits.error.a-spawn-factory-that-quiesces-is-refused.maxon:7:2: the factory 'create' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/runtime-park-waits/runtime-park-waits.error.a-spawn-factory-that-quiesces-is-refused.maxon:7:2: the factory 'create' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: runtime-park-waits.error.a-message-reaches-the-park-through-a-callee -->
@@ -94,7 +94,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/runtime-park-waits/runtime-park-waits.error.a-message-reaches-the-park-through-a-callee.maxon:15:2: the message 'relay' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/runtime-park-waits/runtime-park-waits.error.a-message-reaches-the-park-through-a-callee.maxon:15:2: the message 'relay' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'drain', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: runtime-park-waits.a-main-may-quiesce -->
@@ -350,7 +350,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: <fragment>:38:2: the message 'ask' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: <fragment>:38:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'Probe.toString', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: runtime-park-waits.error.a-coroutine-of-a-message-that-awaits-a-reply-through-interpolation-is-refused -->
@@ -416,7 +416,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: <fragment>:43:2: the message 'ask' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: <fragment>:43:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'Probe.toString', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: runtime-park-waits.error.a-finish-that-awaits-a-reply-through-interpolation-is-refused -->
@@ -481,7 +481,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: <fragment>:42:2: the finish 'finish' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: <fragment>:42:2: the finish 'finish' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'Probe.toString', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: runtime-park-waits.error.a-factory-that-throws-and-awaits-a-reply-through-interpolation-is-refused -->
@@ -548,5 +548,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: <fragment>:38:2: the factory 'create' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: <fragment>:38:2: the factory 'create' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'Probe.toString', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```

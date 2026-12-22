@@ -27507,7 +27507,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/model-linear/error.a-method-of-an-extension-of-the-owner-that-drops-it-is-refused.maxon:23:3: 'self' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and, outside a service's own code, 'wait()' for its end), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-linear/error.a-method-of-an-extension-of-the-owner-that-drops-it-is-refused.maxon:23:3: 'self' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
 ```
 
 <!-- test: error.an-extension-method-of-the-owner-that-ends-in-a-drop-is-refused -->
@@ -27547,7 +27547,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/model-linear/error.an-extension-method-of-the-owner-that-ends-in-a-drop-is-refused.maxon:22:11: 'self' still holds the owner of a service when its scope ends, which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and, outside a service's own code, 'wait()' for its end), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-linear/error.an-extension-method-of-the-owner-that-ends-in-a-drop-is-refused.maxon:22:11: 'self' still holds the owner of a service when its scope ends, which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
 ```
 
 <!-- test: error.a-message-that-throws-an-error-holding-an-owner-is-refused -->

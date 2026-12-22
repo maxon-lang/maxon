@@ -3233,10 +3233,17 @@ maxon's surface, on the records of the service table, behaviours and green threa
   spawn's or a call's, would be dropped there, so it is `E3919`, whose fix binds it with `let` on the line before and passes
   `x.handle` (`register(spawn Logger.create())`). Its ends consume it: `o.shutdown()` and `o.stopNow()` are a handle's, and
   `o.wait()` waits until the service has ended however it ends, so `x.handle.shutdown()` then `x.wait()` drains it; `wait()` is
-  `E3221` in a message, a factory or a `finish`, which end an owner with `shutdown()` or `stopNow()`. After `o.shutdown()`, a
-  send, `o.handle` or a place that takes a handle reads a moved value (`E3102`); outside a service's own code the message names
-  the two programs the author may mean, sending before the shutdown or writing `o.handle.shutdown()` and ending with
-  `o.wait()`, and its fix, a choice (`maxon fix --choices`), writes `.handle` at the shutdown. `_ = spawn W.f()` is the
+  `E3221` in a message, a factory or a `finish` and in every function one of them runs, which end an owner with `shutdown()` or
+  `stopNow()`. After `o.shutdown()`, a send, `o.handle` or a place that takes a handle reads a moved value (`E3102`); in a
+  task's code the message names the two programs the author may mean, sending before the shutdown or writing
+  `o.handle.shutdown()` and ending with `o.wait()`, and its fix, a choice (`maxon fix --choices`), writes `.handle` at the
+  shutdown. **The ends the compiler writes follow who runs the function** (`runsHeld` in `maxon-bin/check/owners.maxon`): it
+  walks the calls from `E3221`'s own roots (the messages, factories and `finish` of the module's services, and the methods
+  that meet a requirement of an interface that requires service), and a function the walk reaches, from one of them or as
+  one, ends an owner by `shutdown()` alone, has its bare spawn made a one-shot and keeps the move's message alone for a send
+  after a shutdown. Any other function is a task's. A function that a task and a message both call is the message's, so the
+  task does not wait for what it shuts down. A call from another module is not seen: the function has a task's ends, and the
+  message of the other module that calls it is `E3221`. `_ = spawn W.f()` is the
   one-shot; `_ =` of any other value that is or holds an owner, not a place, is `E3919`. An owner may be held by a local, a
   field of an owned value, an element, a union's payload and a service's state, and returned. The owner is linear, as an
   open file is: a scope that holds one ends it on every path out (a block's end, a `return`, a `break` or `continue`, a
@@ -3828,7 +3835,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   a service's messages on one runner, up to 64 a turn; here each is its own behaviour on the one service.
 - **Holders never wait** (`E3221`): a message or a factory of a `service` the module declares, or of a `type` it spawns, that keeps a reply, starts a
   service whose factory throws, calls through a function value or an interface, whose target the check cannot see (an
-  interface that requires service excepted), or calls a function that may do one of these, is refused, so services never wait on each other in a cycle. Where
+  interface that requires service excepted), or calls a function that may do one of these, is refused, so services never wait on each other in a cycle. The error says
+  what waits and names the function that does where the holder only calls it. Where
   what it cannot see is a call through an interface that the program declares, the error names the interface and `fix` declares it
   `requires service` after its `extends` and `where` clauses (`check.requiresServiceFix`), which holds its conformers' methods to a
   message's rules in their place (the bullet "An interface that requires service"). A function of

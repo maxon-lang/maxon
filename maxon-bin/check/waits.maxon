@@ -104,21 +104,23 @@ end 'TooDeep'
 // WalkGoal is what a walk collects: a verdict, which stops at the first wait on another party (waitingOf); every send of a
 // kind that names no policy (sendsReached); or the first such send, which is all a publication keeps (publishFirst); or the
 // first runtime entry the target's runtime lacks, which a publication keeps and a call of another module is refused for
-// (entriesReached, targetreach.maxon).
+// (entriesReached, targetreach.maxon); or every function it runs (functionsRun), which no wait ends.
 enum WalkGoal
 	verdict
 	sends
 	firstSend
 	firstEntry
+	functions
 end 'WalkGoal'
 
 // WalkFrom is where a walk starts. A walk from a root the program holds a service in (a message, a factory, a finish, a
 // posted kind's handler, a method that meets a requirement of an interface that requires service) that the instance finder
 // builds (heldRootWalk) refuses the first call it does not follow (verifyTooDeep). A walk from a held root with a type
-// parameter, and one from every function of the module, for a publication, stop there silently, so a generic that nothing
-// instantiates is not refused: such a root runs only as an instance the finder builds from a concrete function, and a root
-// that reaches the call reaches it at type arguments at least as deep, where its own walk or the instance finder refuses it,
-// so the stop hides no wait and no send of a program that compiles.
+// parameter, one from every function of the module, for a publication, and one that collects functions, made after
+// verifyTooDeep (functionsRun), stop there silently, so a generic that nothing instantiates is not refused: such a root runs
+// only as an instance the finder builds from a concrete function, and a root that reaches the call reaches it at type
+// arguments at least as deep, where its own walk or the instance finder refuses it, so the stop hides no wait and no send of
+// a program that compiles.
 enum WalkFrom
 	builtRoot
 	genericRoot
@@ -134,10 +136,10 @@ end 'heldRootWalk'
 // WaitWalk is what the judging of functions keeps while it reads the facts: its goal and where it starts; the first cause of
 // a wait on another party; each instance it reached (InstanceMemo), with what it may wait for; the parameters a function
 // calls; the first call it did not follow for an instance nested too deep; the type parameters of the function a publication
-// judges (roots), and the bound calls through them left for the publication; the sends it found; and for a publication, the
-// functions of the module it settled (settled) and whether the walk from the root met a call through a bound that stays a
-// type parameter (metParamBound). The checker lends the cause and the parameters to a walk (takeWalk, giveWalk), so that the
-// walk reads the facts it follows without a copy of each.
+// judges (roots), and the bound calls through them left for the publication; the sends it found; the functions it ran, for
+// the goal functions (run); and for a publication, the functions of the module it settled (settled) and whether the walk from
+// the root met a call through a bound that stays a type parameter (metParamBound). The checker lends the cause and the
+// parameters to a walk (takeWalk, giveWalk), so that the walk reads the facts it follows without a copy of each.
 type WaitWalk
 	var goal as WalkGoal
 	var from as WalkFrom
@@ -148,6 +150,7 @@ type WaitWalk
 	var roots as ast.TypeIDList
 	var unresolved as ast.BoundCallList
 	var found as UnpolicedSends
+	var run as BoolIntMap
 	// metEntry is the first runtime entry the target lacks that a walk of the goal firstEntry met, by its symbol; where witnessOnly,
 	// the first met in a function of the library that the walk entered by the witness of a type (witnessDepth, which counts those
 	// the walk is in), since what it met by a call of its own was refused where it was made (targetreach.maxon).
@@ -163,7 +166,7 @@ type WaitWalk
 	var nesting as ast.TypeNesting
 
 	static function make(goal WalkGoal, from WalkFrom, consumes why ast.PartyWhy, consumes paramsCalled ast.FuncParamsMap) returns WaitWalk
-		return WaitWalk{goal: goal, from: from, why: why, instances: InstanceMemo.new(), paramsCalled: paramsCalled, deep: Option.none, roots: ast.TypeIDList.create(0), unresolved: ast.BoundCallList.create(0), found: UnpolicedSends.create(0), metEntry: Option.none, witnessOnly: false, witnessDepth: 0, settled: Settled.new(), metParamBound: false, onPath: BoolIntMap.new(), nesting: 0 as ast.TypeNesting}
+		return WaitWalk{goal: goal, from: from, why: why, instances: InstanceMemo.new(), paramsCalled: paramsCalled, deep: Option.none, roots: ast.TypeIDList.create(0), unresolved: ast.BoundCallList.create(0), found: UnpolicedSends.create(0), run: BoolIntMap.new(), metEntry: Option.none, witnessOnly: false, witnessDepth: 0, settled: Settled.new(), metParamBound: false, onPath: BoolIntMap.new(), nesting: 0 as ast.TypeNesting}
 	end 'make'
 
 	function noteTooDeep(mutates self, call TooDeep)
@@ -212,7 +215,8 @@ type WaitWalk
 			firstSend gives self.found.count() > 0
 			firstEntry gives self.metEntry.isSome()
 			verdict or
-			sends gives panic("check: a walk for a verdict or for every send has no first find")
+			sends or
+			functions gives panic("check: a walk for a verdict, for every send or for every function has no first find")
 		end 'goal'
 	end 'metFirst'
 
@@ -272,7 +276,8 @@ typealias Nestings = Array with ast.TypeNesting
 function stops(walk WaitWalk, most ast.Waiting) returns bool
 	return match walk.goal 'goal'
 		verdict gives most == ast.Waiting.waitsOnParty
-		sends gives false
+		sends or
+		functions gives false
 		firstSend gives walk.found.count() > 0
 		firstEntry gives walk.metEntry.isSome()
 	end 'goal'
@@ -924,10 +929,7 @@ end 'partyVerdict'
 // the module, each at its own type parameters, each instance visited once however many of them reach it.
 function walkSends(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, stored ast.StoredCodeList, from WalkFrom) returns UnpolicedSends
 	var walk = takeWalk(c, goal: WalkGoal.sends, from: from)
-	for f in functions 'functions'
-		let entered = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID
-		_ = reach(c, p: p, ms: ms, fn: f, args: ast.TypeIDList.create(0), at: entered, walk: walk)
-	end 'functions'
+	reachEach(c, p: p, ms: ms, functions: functions, walk: walk)
 	for code in stored 'stored'
 		_ = followStored(c, p: p, ms: ms, code: code, args: code.args, at: code.node, walk: walk)
 	end 'stored'
@@ -958,9 +960,36 @@ function reach(c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.Func
 		sends or
 		firstSend then sendsReached(c, p: p, ms: ms, f: fn, args: keyed, nesting: nesting, entered: at, walk: walk)
 		firstEntry then entriesReached(c, p: p, ms: ms, f: fn, args: keyed, nesting: nesting, entered: at, walk: walk)
+		functions then functionsReached(c, p: p, ms: ms, f: fn, args: keyed, nesting: nesting, entered: at, walk: walk)
 	end 'goal'
 	return ast.Waiting.waitsNever
 end 'reach'
+
+// reachEach follows, for the walk's goal, a call of each of functions, which gives it no type arguments.
+function reachEach(c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, mutates walk WaitWalk)
+	for f in functions 'functions'
+		let entered = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID
+		_ = reach(c, p: p, ms: ms, fn: f, args: ast.TypeIDList.create(0), at: entered, walk: walk)
+	end 'functions'
+end 'reachEach'
+
+// functionsRun is every function that a call of one of roots runs, itself included, by handle: what a walk for a verdict from
+// them would follow if no wait ended it.
+function functionsRun(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, roots ast.FuncIDList) returns BoolIntMap
+	var walk = takeWalk(c, goal: WalkGoal.functions, from: WalkFrom.everyFunction)
+	reachEach(c, p: p, ms: ms, functions: roots, walk: walk)
+	let run = exchange(walk.run, value: BoolIntMap.new())
+	giveWalk(c, walk: walk)
+	return run
+end 'functionsRun'
+
+// functionsReached keeps in the walk's run the function f, which is no instance, entered at the node entered of the module, and
+// follows what it runs (successorsOf).
+function functionsReached(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, args ast.TypeIDList, nesting ast.TypeNesting, entered ast.NodeID, mutates walk WaitWalk)
+	if not visitsFirst(c, p: p, ms: ms, f: f, args: args, nesting: nesting, walk: walk) then return
+	walk.run.insert(f as Count, value: true)
+	_ = successorsOf(c, p: p, ms: ms, fid: f, given: args, entered: entered, walk: walk)
+end 'functionsReached'
 
 // waitingOf is what a call of f, which is no instance, entered at the node entered of the module, may wait for at the type
 // arguments args (none where they are not known): what the function waits for by itself, and the most of what it runs may
@@ -1150,6 +1179,7 @@ function followStored(c Checker, p ast.Project, mutates ms ast.ModuleState, code
 		sends or
 		firstSend then storedSendsReached(c, p: p, ms: ms, code: code, args: args, at: at, walk: walk)
 		firstEntry then storedEntriesReached(c, p: p, ms: ms, code: code, args: args, at: at, walk: walk)
+		functions then storedFunctionsReached(c, p: p, ms: ms, code: code, args: args, at: at, walk: walk)
 	end 'goal'
 	return ast.Waiting.waitsNever
 end 'followStored'
@@ -1200,6 +1230,13 @@ function storedSendsReached(c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'own'
 	followStoredRest(c, p: p, ms: ms, code: code, args: args, at: at, walk: walk)
 end 'storedSendsReached'
+
+// storedFunctionsReached is functionsReached for stored code that the node at runs at the type arguments args, which is no
+// function: what it runs alone.
+function storedFunctionsReached(c Checker, p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, args ast.TypeIDList, at ast.NodeID, mutates walk WaitWalk)
+	if not visitsStoredFirst(c, p: p, code: code, args: args, walk: walk) then return
+	followStoredRest(c, p: p, ms: ms, code: code, args: args, at: at, walk: walk)
+end 'storedFunctionsReached'
 
 // visitsStoredFirst is visitsFirst for stored code that the node at runs at the type arguments args: it has facts to follow
 // (storedHasFacts), the walk has not what it collects, and this is its first visit of that code at those arguments.
@@ -1290,13 +1327,14 @@ function parameterBound(t ast.TypeID, member String, place ast.FuncID, boxed boo
 end 'parameterBound'
 
 // unseenCall is what a call through a bound whose target the check cannot see, which owner makes, may wait for: a wait on
-// another party for a verdict, and nothing for the sends and the entries, which it cannot reach.
+// another party for a verdict, and nothing for any other goal, which it cannot reach.
 function unseenCall(owner ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
 	match walk.goal 'goal'
 		verdict then walk.why.note(ast.PartyCause.callUnseen, place: owner)
 		sends or
 		firstSend or
-		firstEntry then return ast.Waiting.waitsNever
+		firstEntry or
+		functions then return ast.Waiting.waitsNever
 	end 'goal'
 	return ast.Waiting.waitsOnParty
 end 'unseenCall'
@@ -1427,7 +1465,8 @@ type FirstFound
 			firstSend then self.sends.insert(place, value: table.itemAt(walk.found, at: 0).kind)
 			firstEntry then self.entries.insert(place, value: walk.metEntry.clone().unwrap())
 			verdict or
-			sends then panic("check: a walk for a verdict or for every send has no first find")
+			sends or
+			functions then panic("check: a walk for a verdict, for every send or for every function has no first find")
 		end 'goal'
 	end 'keep'
 
@@ -1446,7 +1485,8 @@ function publishStored(mutates c Checker, node ast.NodeID, walk WaitWalk)
 		firstSend then c.typing.facts.storedUnpoliced.insert(node as Count, value: table.itemAt(walk.found, at: 0).kind)
 		firstEntry then c.typing.facts.storedMissingEntry.insert(node as Count, value: walk.metEntry.clone().unwrap())
 		verdict or
-		sends then panic("check: a walk for a verdict or for every send has no first find")
+		sends or
+		functions then panic("check: a walk for a verdict, for every send or for every function has no first find")
 	end 'goal'
 end 'publishStored'
 

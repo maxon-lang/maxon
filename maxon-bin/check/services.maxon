@@ -995,6 +995,22 @@ function verifyHolders(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	end 'declared'
 end 'verifyHolders'
 
+// heldRoots are the functions E3221 judges, each while it holds a service: the messages, the factories and the finish of
+// each service the module declares (verifyHolders), and the methods that meet a requirement of an interface that requires
+// service (verifyRequirements).
+function heldRoots(c Checker, p ast.Project, ms ast.ModuleState) returns ast.FuncIDList
+	var roots = ast.FuncIDList.create(0)
+	for i in 0 upto c.services.count() 'declared'
+		for root in ast.heldMethodsOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: c.serviceAt(i)) 'methods'
+			roots.push(root.fn)
+		end 'methods'
+	end 'declared'
+	for requirement in requirementRoots(c, p: p, ms: ms) 'met'
+		roots.push(requirement.method)
+	end 'met'
+	return roots
+end 'heldRoots'
+
 // verifyHoldersOf is E3221 for the messages, the factories and the finish of the service state, each at its own
 // declaration: a finish runs on the service as its last behaviour.
 function verifyHoldersOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, state ast.TypeID, mutates errs diag.ErrorList)
@@ -1012,15 +1028,17 @@ function verifyHoldersOf(mutates c Checker, p ast.Project, mutates ms ast.Module
 		if not mayWaitOnParty(c, p: p, ms: ms, f: method) or c.crossingsRefused.has(method as Count) 'never'
 			continue 'methods'
 		end 'never'
-		let held = "the {kind} '{entry.name}' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service"
-		let via = c.partyWhy.via
-		if c.partyWhy.cause == ast.PartyCause.callUnseen and via != ast.noType 'interface'
+		let held = "the {kind} '{entry.name}' may wait on another party while holding its own service"
+		let why = c.partyWhy.clone()
+		let via = why.via
+		if why.cause == ast.PartyCause.callUnseen and via != ast.noType 'interface'
 			let name = nameOfType(p, ms: ms, t: via)
-			checkFailFixed(c.modID, off: ms.tree().startOf(entry.nodeID), code: diag.errHolderMayWait, msg: "{held}: it calls through the interface '{name}', whose conformers the check cannot see; declare the interface 'requires service' (after its 'extends' and 'where' clauses), which holds every method that meets its requirements to a message's rules, or send the request with this service's handle and handle the reply in another message", fix: requiresServiceFix(p, ms: ms, iface: via), errs: errs)
+			let chain = inFunction(p, tt: ms.types, ft: ms.funcs, method: method, at: why.at)
+			checkFailFixed(c.modID, off: ms.tree().startOf(entry.nodeID), code: diag.errHolderMayWait, msg: "{held}: it calls through the interface '{name}', whose conformers the check cannot see{chain}; declare the interface 'requires service' (after its 'extends' and 'where' clauses), which holds every method that meets its requirements to a message's rules, or send the request with this service's handle and handle the reply in another message", fix: requiresServiceFix(p, ms: ms, iface: via), errs: errs)
 			continue 'methods'
 		end 'interface'
 		let fix = "send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for"
-		checkFail(c.modID, off: ms.tree().startOf(entry.nodeID), code: diag.errHolderMayWait, msg: "{held}; {fix}", errs: errs)
+		checkFail(c.modID, off: ms.tree().startOf(entry.nodeID), code: diag.errHolderMayWait, msg: "{held}: {partyWaitText(p, tt: ms.types, ft: ms.funcs, method: method, why: why)}; {fix}", errs: errs)
 	end 'methods'
 end 'verifyHoldersOf'
 

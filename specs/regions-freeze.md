@@ -702,7 +702,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: <fragment>:42:2: the message 'run' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service: it calls through the interface 'Stepper', whose conformers the check cannot see; declare the interface 'requires service' (after its 'extends' and 'where' clauses), which holds every method that meets its requirements to a message's rules, or send the request with this service's handle and handle the reply in another message
+error E3221: <fragment>:42:2: the message 'run' may wait on another party while holding its own service: it calls through the interface 'Stepper', whose conformers the check cannot see, in 'Holder.run', which it calls; declare the interface 'requires service' (after its 'extends' and 'where' clauses), which holds every method that meets its requirements to a message's rules, or send the request with this service's handle and handle the reply in another message
 ```
 
 <!-- test: freeze-of-an-interface-whose-generic-conformer-nests-its-own-instance-runs -->

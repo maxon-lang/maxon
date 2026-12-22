@@ -69,17 +69,26 @@ function ownerDropped(mutates o Ownership, p ast.Project, site diag.U32, consume
 	ownerFinding(o, p: p, site: site, msg: msg, fix: diag.Fix.none(), linear: true)
 end 'ownerDropped'
 
-// inServiceCode is whether the function being checked is a service's own code, a message, a factory, a finish or a method
-// they call, which may not wait on another service (E3221): it ends an owner by shutdown, and its service's end waits for
-// what it shut down. Any other function is a task, which ends an owner by a shutdown and a wait for its end.
-function inServiceCode(o Ownership, p ast.Project, ms ast.ModuleState) returns bool
+// runsHeld is whether a held root of the module (heldRoots) is the function being checked or runs it (functionsRun). Such a
+// function may not wait on another party (E3221), so it ends an owner by shutdown alone. Any other is a task, which ends an
+// owner by a shutdown and a wait for its end. A call from another module is not seen: the calling module reports E3221 of
+// the wait. A module's first query makes the walk, so each reader asks its cheaper condition first, which a program that
+// compiles meets only where the owner analysis was asked for.
+function runsHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState) returns bool
 	if o.fn == ast.noFunc then return false
-	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).ownerTy
-	return owner != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).isService
-end 'inServiceCode'
+	if not o.c.heldRun.isSome() 'first'
+		let roots = heldRoots(o.c, p: p, ms: ms)
+		let run = functionsRun(o.c, p: p, ms: ms, roots: roots)
+		o.c.heldRun = Option.some(run)
+	end 'first'
+	match o.c.heldRun 'run'
+		some(functions) then return functions.has(o.fn as Count)
+		none then panic("check: the walk from the held roots kept nothing")
+	end 'run'
+end 'runsHeld'
 
 // ownerEnds adds to calls the statements that end the owner in the local l: in a task `x.handle.shutdown()` then `x.wait()`,
-// so that the task goes on once the service has ended, and in a service's code `x.shutdown()`.
+// so that the task goes on once the service has ended, and where a held root runs the code (runsHeld) `x.shutdown()`.
 // An array of owners is ended by a walk of its drain that ends each element so, the loop's lines one call each, its body's
 // indented one step further.
 function ownerEnds(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, mutates calls ast.StringList)
@@ -115,8 +124,8 @@ function isOwnerArrayLocal(o Ownership, p ast.Project, ms ast.ModuleState, l ast
 end 'isOwnerArrayLocal'
 
 // ownerEndsOf adds the ends of the owner of type ty named name, each line after indent.
-function ownerEndsOf(o Ownership, p ast.Project, ms ast.ModuleState, name String, ty ast.TypeID, indent String, mutates calls ast.StringList)
-	if inServiceCode(o, p: p, ms: ms) 'shutsDown'
+function ownerEndsOf(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, name String, ty ast.TypeID, indent String, mutates calls ast.StringList)
+	if runsHeld(o, p: p, ms: ms) 'shutsDown'
 		calls.push("{indent}{name}.{ownerShutdownMember}()")
 		return
 	end 'shutsDown'
@@ -155,7 +164,7 @@ function ownersLeft(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		names.push("'{o.c.typing.localAt(l as Count).name}'")
 	end 'names'
 	let holds = "holds" if owners.count() == 1 else "hold"
-	let msg = "{names.joined(separator: ", ")} still {holds} the owner of a service {exitText(kind)}, which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and, outside a service's own code, 'wait()' for its end), 'stopNow()' or 'wait()', or move it on"
+	let msg = "{names.joined(separator: ", ")} still {holds} the owner of a service {exitText(kind)}, which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on"
 	var fix = ownerEndsFix(o, p: p, ms: ms, site: site, kind: kind, calls: calls, owners: owners)
 	varDeclarationFix(o, p: p, ms: ms, owners: owners, fix: fix)
 	ownerFinding(o, p: p, site: site, msg: msg, fix: fix, linear: true)
@@ -327,11 +336,11 @@ function statementStart(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	return StatementStart.make(site, start: ast.pastLineBlanks(t.text, at: ast.logicalLineBegin(t, at: site as Count)))
 end 'statementStart'
 
-// spawnStatement is the finding of a bare spawn statement, whose owner nothing ends: in a service's code its fix makes it the
-// one-shot `_ = spawn W.f()`, and in a task it binds the owner, whose ends the next round writes.
+// spawnStatement is the finding of a bare spawn statement, whose owner nothing ends: where a held root runs the code
+// (runsHeld) its fix makes it the one-shot `_ = spawn W.f()`, and in a task it binds the owner, whose ends the next round writes.
 function spawnStatement(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, s OwnState)
 	if s.dead or not reportsOwnersHere(o, p: p, linear: true) then return
-	let shot = inServiceCode(o, p: p, ms: ms)
+	let shot = runsHeld(o, p: p, ms: ms)
 	let name = "" if shot else spawnBindingName(o, p: p, ms: ms, e: e)
 	let line = statementStart(o, p: p, ms: ms, e: e)
 	let t = ms.tree()
@@ -379,7 +388,7 @@ end 'spawnOf'
 // writes `x.handle.shutdown()` (or `stopNow()`) and `x.wait()`, as a task ends an owner (ownerEndsOf). Not E3919: the owner
 // is ended, and whether the task must wait is the program's to say.
 function ownerEndUnwaited(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, receiver ast.NodeID, member String)
-	if receiver == 0 or inServiceCode(o, p: p, ms: ms) or not reportsOwnersHere(o, p: p, linear: false) then return
+	if receiver == 0 or not reportsOwnersHere(o, p: p, linear: false) or runsHeld(o, p: p, ms: ms) then return
 	let t = ms.tree()
 	if t.kindOf(receiver) != ast.NodeKind.nameExpr then return
 	let name = ast.nameExprName(t, id: receiver)
@@ -410,8 +419,8 @@ end 'handleEdit'
 
 // usedAsHandleAfterShutdown is whether the read at node of an owner that fact's `shutdown()` moved goes through its
 // handle, which a shutdown through a handle keeps legal, in code that may then wait for the service's end.
-function usedAsHandleAfterShutdown(o Ownership, p ast.Project, ms ast.ModuleState, node ast.NodeID, fact OwnFact) returns bool
-	return fact.dest.ownerShutdown and not inServiceCode(o, p: p, ms: ms) and readsAsHandle(o, p: p, ms: ms, node: node)
+function usedAsHandleAfterShutdown(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, fact OwnFact) returns bool
+	return fact.dest.ownerShutdown and readsAsHandle(o, p: p, ms: ms, node: node) and not runsHeld(o, p: p, ms: ms)
 end 'usedAsHandleAfterShutdown'
 
 // readsAsHandle is whether node, a name of an owner, is used as its handle is: lent where a handle is expected, or the
@@ -444,11 +453,11 @@ function shutdownThroughHandleFix(ms ast.ModuleState, site diag.U32, name String
 	return diag.Fix.make(diag.FixKind.shutdownThroughHandle, edits: edits)
 end 'shutdownThroughHandleFix'
 
-// spawnDiscarded is the one-shot `_ = spawn W.f()`. In a service's code it is ended so; in a task the rewrite binds the owner,
-// whose ends the next round writes, since the exit of `main` would cut a one-shot off. Not E3919: a one-shot in a task is
-// a program's to write.
+// spawnDiscarded is the one-shot `_ = spawn W.f()`. Where a held root runs the code (runsHeld) it is ended so; in a task the
+// rewrite binds the owner, whose ends the next round writes, since the exit of `main` would cut a one-shot off. Not E3919: a
+// one-shot in a task is a program's to write.
 function spawnDiscarded(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
-	if inServiceCode(o, p: p, ms: ms) or not reportsOwnersHere(o, p: p, linear: false) then return
+	if not reportsOwnersHere(o, p: p, linear: false) or runsHeld(o, p: p, ms: ms) then return
 	let name = spawnBindingName(o, p: p, ms: ms, e: e)
 	let line = statementStart(o, p: p, ms: ms, e: e)
 	let t = ms.tree()

@@ -33,23 +33,33 @@ function noteRequirementMet(mutates c Checker, p ast.Project, ms ast.ModuleState
 	c.pendingRequirements.push(PendingRequirement.make(site, sig: req.sig, method: method))
 end 'noteRequirementMet'
 
-// verifyRequirements refuses each method that meets a requirement of an interface that requires service and is not one a
-// message may call, once however many conformances name it.
-function verifyRequirements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
-	let pending = c.pendingRequirements.clone()
-	var checked = BoolIntMap.new()
-	var sent = BoolIntMap.new()
-	for requirement in pending 'pending'
+// requirementRoots are the methods that meet a requirement of an interface that requires service, each once however many
+// conformances name it, at its origin and with the first of those conformances.
+function requirementRoots(c Checker, p ast.Project, ms ast.ModuleState) returns PendingRequirementList
+	var roots = PendingRequirementList.create(0)
+	var listed = BoolIntMap.new()
+	for requirement in c.pendingRequirements 'pending'
 		let method = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: requirement.method)
-		if checked.has(method as Count) then continue 'pending'
-		checked.insert(method as Count, value: true)
-		verifyRequirement(c, p: p, ms: ms, requirement: requirement, method: method, sent: sent, errs: errs)
+		if listed.has(method as Count) then continue 'pending'
+		listed.insert(method as Count, value: true)
+		roots.push(PendingRequirement.make(requirement.site, sig: requirement.sig, method: method))
 	end 'pending'
+	return roots
+end 'requirementRoots'
+
+// verifyRequirements refuses each method that meets a requirement of an interface that requires service and is not one a
+// message may call.
+function verifyRequirements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+	var sent = BoolIntMap.new()
+	for requirement in requirementRoots(c, p: p, ms: ms) 'roots'
+		verifyRequirement(c, p: p, ms: ms, requirement: requirement, sent: sent, errs: errs)
+	end 'roots'
 end 'verifyRequirements'
 
 // verifyRequirement refuses the method of a requirement for each rule it breaks: at the method where the module declares it,
 // at the conformance where another module does, and a send that names no policy at the send.
-function verifyRequirement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, requirement PendingRequirement, method ast.FuncID, mutates sent BoolIntMap, mutates errs diag.ErrorList)
+function verifyRequirement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, requirement PendingRequirement, mutates sent BoolIntMap, mutates errs diag.ErrorList)
+	let method = requirement.method
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).clone()
 	let own = entry.module == c.modID
 	let site = ms.tree().startOf(entry.nodeID) if own else offsetOf(c, p: p, ms: ms, node: requirement.site)
@@ -97,7 +107,7 @@ end 'partyUnseenText'
 // partyWaitText is how a method waits on another party, by the cause found first.
 export function partyWaitText(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, method ast.FuncID, why ast.PartyWhy) returns String
 	if why.cause == ast.PartyCause.replyKept 'reply'
-		return "it keeps or awaits a reply of a service, or starts a service whose factory throws{inFunction(p, tt: tt, ft: ft, method: method, at: why.at)}"
+		return "it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws{inFunction(p, tt: tt, ft: ft, method: method, at: why.at)}"
 	end 'reply'
 	if why.cause == ast.PartyCause.callUnseen then return partyUnseenText(p, tt: tt, ft: ft, method: method, at: why.at)
 	if why.cause == ast.PartyCause.otherModule and why.at == method 'published'

@@ -82,7 +82,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/model-services/model-finding-z-scc-three-cycle-wait-deep.maxon:24:2: the message 'm' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/model-services/model-finding-z-scc-three-cycle-wait-deep.maxon:24:2: the message 'm' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'c', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: model-finding-z-scc-three-cycle-wait-deep-reordered -->
@@ -152,7 +152,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/model-services/model-finding-z-scc-three-cycle-wait-deep-reordered.maxon:24:2: the message 'm' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/model-services/model-finding-z-scc-three-cycle-wait-deep-reordered.maxon:24:2: the message 'm' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'c', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: model-finding-z-scc-record-methods -->
@@ -233,7 +233,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/model-services/model-finding-z-scc-record-methods.maxon:58:2: the message 'm' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/model-services/model-finding-z-scc-record-methods.maxon:58:2: the message 'm' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'Kb.m', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: model-finding-ae-frozen-field-iso-recv-call-waits -->
@@ -508,7 +508,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3919: specs/model-services/model-hand-ad-d-spawn-in-factory-chain.maxon:34:3: 'qq' still holds the owner of a service at this 'return', which would drop it, and a handle of it is kept where it was handed on: move the owner itself there, into a holder that ends it, and keep its handle where it is needed
-error E3919: specs/model-services/model-hand-ad-d-spawn-in-factory-chain.maxon:41:2: 'p' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and, outside a service's own code, 'wait()' for its end), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-ad-d-spawn-in-factory-chain.maxon:41:2: 'p' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
 ```
 
 <!-- test: model-hand-ae-f-plain -->
@@ -604,7 +604,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/model-services/model-hand-ae-h-msg-await.maxon:27:2: the message 'go' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/model-services/model-hand-ae-h-msg-await.maxon:27:2: the message 'go' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: model-hand-af-p3-holder-await-payload-direct -->
@@ -646,7 +646,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/model-services/model-hand-af-p3-holder-await-payload-direct.maxon:23:2: the message 'go' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/model-services/model-hand-af-p3-holder-await-payload-direct.maxon:23:2: the message 'go' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: model-hand-af-h5-owned-payload-carries-handle -->
@@ -694,7 +694,7 @@ end 'main'
 ```maxoncstderr
 error E2013: specs/model-services/model-hand-af-h5-owned-payload-carries-handle.maxon:29:21: 'self.h' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'
 error E3900: specs/model-services/model-hand-af-h5-owned-payload-carries-handle.maxon:29:25: 'q' is borrowed, not owned, so it cannot be moved into field 'h'; use 'q.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
-error E3919: specs/model-services/model-hand-af-h5-owned-payload-carries-handle.maxon:37:2: 'f' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and, outside a service's own code, 'wait()' for its end), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-af-h5-owned-payload-carries-handle.maxon:37:2: 'f' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
 ```
 
 <!-- test: model-hand-ag-u1-none -->
@@ -911,7 +911,7 @@ error E2013: specs/model-services/model-hand-ag-u2-none.maxon:56:18: 'tV' borrow
 error E2013: specs/model-services/model-hand-ag-u2-none.maxon:63:18: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 error E2013: specs/model-services/model-hand-ag-u2-none.maxon:70:17: 'j' borrows part of the match subject and cannot be changed; 'Tj' cannot be copied ('Tj' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 error E2013: specs/model-services/model-hand-ag-u2-none.maxon:75:3: 'tV.n' cannot be changed because 'tV' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
-error E3919: specs/model-services/model-hand-ag-u2-none.maxon:95:2: 'su' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and, outside a service's own code, 'wait()' for its end), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-ag-u2-none.maxon:95:2: 'su' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
 ```
 
 <!-- test: model-hand-ag-u3-none -->
@@ -1234,7 +1234,7 @@ error E2013: specs/model-services/model-hand-ag-u2-copy.maxon:56:18: 'tV' borrow
 error E2013: specs/model-services/model-hand-ag-u2-copy.maxon:63:18: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 error E2013: specs/model-services/model-hand-ag-u2-copy.maxon:70:17: 'j' borrows part of the match subject and cannot be changed; 'Tj' cannot be copied ('Tj' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 error E2013: specs/model-services/model-hand-ag-u2-copy.maxon:75:3: 'tV.n' cannot be changed because 'tV' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
-error E3919: specs/model-services/model-hand-ag-u2-copy.maxon:95:2: 'su' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and, outside a service's own code, 'wait()' for its end), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-ag-u2-copy.maxon:95:2: 'su' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
 ```
 
 <!-- test: model-hand-ag-u1-call -->
@@ -1467,7 +1467,7 @@ error E2013: specs/model-services/model-hand-ag-u2-call.maxon:63:18: 'tV' borrow
 error E2013: specs/model-services/model-hand-ag-u2-call.maxon:70:17: 'j' borrows part of the match subject and cannot be changed; 'Tj' cannot be copied ('Tj' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
 error E2013: specs/model-services/model-hand-ag-u2-call.maxon:75:3: 'tV.n' cannot be changed because 'tV' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
 error E2013: specs/model-services/model-hand-ag-u2-call.maxon:86:17: 'tV' borrows part of the match subject and cannot be changed; 'Tk' cannot be copied ('Tk' is declared 'is noncopyable'), so change the subject itself instead of a binding of it
-error E3919: specs/model-services/model-hand-ag-u2-call.maxon:102:2: 'su' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and, outside a service's own code, 'wait()' for its end), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-ag-u2-call.maxon:102:2: 'su' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
 ```
 
 <!-- test: model-hand-ag-u3-call -->
@@ -6666,7 +6666,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3900: specs/model-services/model-hand-ar-m10-cond-arm-twice-in-arm.maxon:32:9: 'x' is borrowed, not owned, so it cannot be moved into the return value; 'UT' cannot be copied ('UT' holds 'Tk' in the payload 't' of its case 'have'; 'Tk' is declared 'is noncopyable'), so move the whole value instead of copying it
-error E3919: specs/model-services/model-hand-ar-m10-cond-arm-twice-in-arm.maxon:39:2: 's' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and, outside a service's own code, 'wait()' for its end), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-ar-m10-cond-arm-twice-in-arm.maxon:39:2: 's' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
 ```
 
 <!-- test: model-hand-ar-m11-cond-read-then-arm -->
@@ -7027,7 +7027,7 @@ end 'main'
 ```maxoncstderr
 error E3900: specs/model-services/model-hand-fa15-e10-message-twice.maxon:27:21: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 error E3900: specs/model-services/model-hand-fa15-e10-message-twice.maxon:31:21: 'o' is borrowed, not owned, so it cannot be moved into parameter 'b'; use 'o.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
-error E3919: specs/model-services/model-hand-fa15-e10-message-twice.maxon:47:2: 'k' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and, outside a service's own code, 'wait()' for its end), 'stopNow()' or 'wait()', or move it on
+error E3919: specs/model-services/model-hand-fa15-e10-message-twice.maxon:47:2: 'k' still holds the owner of a service at this 'return', which would drop it, but an owner ends its service and is never dropped: end it with 'shutdown()' (and 'wait()' for its end unless a message, a factory or a finish runs this function), 'stopNow()' or 'wait()', or move it on
 ```
 
 <!-- test: model-hand-fa15-c21-unique-spawn -->

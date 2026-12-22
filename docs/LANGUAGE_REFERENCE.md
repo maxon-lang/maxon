@@ -5780,8 +5780,13 @@ Output: `total=7`.
 - It is never dropped. The scope that holds it ends it on every path out with `o.shutdown()` (the queued messages run,
   then the service ends), `o.stopNow()`, or `o.wait()` (waits until the service has ended however it ends), or moves it
   on, else **E3919**. A bare `spawn W.f()` statement leaves its owner unended and is **E3919** too.
-- `o.shutdown()` consumes it, so a send through `o` after it is **E3102**. Send before the shutdown, or write
-  `o.handle.shutdown()` and end with `o.wait()`; `maxon fix --choices` writes the `.handle`.
+- `o.shutdown()` consumes it, so a send through `o` after it is **E3102**. Send before the shutdown, or, where the
+  code may wait, write `o.handle.shutdown()` and end with `o.wait()`; `maxon fix --choices` writes the `.handle`.
+- `maxon fix` writes a missing end by who runs the function. One that a message, a factory or a `finish` is or runs, or a
+  method meeting a requirement of an interface that `requires service`, may not wait ([Holders Never Wait](#holders-never-wait)),
+  so it gets `o.shutdown()`, even when a task calls it too, which then does not wait for that service. Any other gets
+  `o.handle.shutdown()` and `o.wait()`. A call from another module is not seen: the function has the ends of a task, and
+  the message of the other module that calls it is **E3221**.
 - `_ = spawn W.f()` is a **one-shot**: the service is shut down once it has run what it was sent.
 - It does not cross to another thread, and a closure does not capture it. It may be held by a local, a field, an
   element, a union's payload and a service's state, and returned. A state that holds owners implements `Ends` and
@@ -6011,10 +6016,11 @@ A message or a factory holds its service until it returns, so it never waits on 
 reply, two services could each wait for the other for ever. A message or a factory that may wait is **E3221**:
 
 ```text
-error E3221: the message 'ask' may wait on another party (it awaits a reply from a service, waits for one to end, starts one whose factory throws, or calls what may, or what the check cannot see) while holding its own service; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may
+error E3221: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'askPeer', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
-These wait on another party: an `await` of a message's reply, `o.wait()`, the spawn of a factory that
+The message names the function that waits where the holder only calls it. These wait on another party: an `await` of a
+message's reply, `o.wait()`, `h.stopped()`, `Scheduler.quiesce()`, the spawn of a factory that
 throws, a call through a function value or an interface whose target the check cannot see, and a call of a function
 that does any of these, whether the program writes the call or a form of the language makes it: a `for` calls the
 iterated value's `createIterator`, `current` and `advance`, an interpolation `"{x}"` calls `x.toString()`, a comparison
