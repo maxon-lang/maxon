@@ -644,6 +644,24 @@ type LayeredProgram
 		try File.writeText(fileOf(name), content: text) otherwise panic("{name} cannot be written")
 	end 'write'
 
+	// builtCold is the layered program with the sources base and top for its two modules, built once with options.
+	static function builtCold(made TestDirectory, options Options, base String, top String) returns LayeredProgram
+		let program = LayeredProgram.make(made)
+		program.write("base", text: base)
+		program.write("top", text: top)
+		_ = program.lowered(options, what: "cold build")
+		return program
+	end 'builtCold'
+
+	// refusedByEdit gives base after in place of before, holds the build to the one error of the code, and undoes the edit.
+	function refusedByEdit(options Options, before String, after String, code String)
+		edit("base", before: before, after: after)
+		let refused = settledBuild(root.path, output: exe, options: measured(options))
+		if refused.errors.count() != 1 or not joinErrors(refused.errors).contains(code) then panic("after an edit of base that {code} refuses, the build reports: {joinErrors(refused.errors)}")
+		edit("base", before: after, after: before)
+		_ = lowered(options, what: "build after the edit is undone")
+	end 'refusedByEdit'
+
 	// editedAfterCold builds the program cold with each of builds, then gives base after in place of before, touches each module
 	// of touched, and builds it again with each.
 	function editedAfterCold(builds Array with Options, before String, after String, touched ast.StringList)
@@ -1397,6 +1415,34 @@ test 'an edit of what no other module can name lowers its module alone, and one 
 	let main = "function main() returns ExitCode\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n"
 	expectEdits("cache-surface", base: "{generic}{factory}{reader}{hidden}{long}", top: top, main: main, edits: [BaseEdit.make("an edit of an unexported constant", before: "seven = 7", after: "seven = 8", remakesTop: false), BaseEdit.make("an edit of the body of an unexported function that is a leaf", before: "return n == seven", after: "return n != seven", remakesTop: false), BaseEdit.make("an unexported function more", before: "end 'small'\n", after: "end 'small'\n\nfunction more(n Count) returns Count\n\treturn steps(n)\nend 'more'\n", remakesTop: false), BaseEdit.make("an edit of the body of a function that a constant of top folds", before: "first: 5", after: "first: 6", remakesTop: true), BaseEdit.make("an edit of which constant a leaf reads", before: "try few.get", after: "try more.get", remakesTop: true), BaseEdit.make("an edit of an unexported constant that a leaf reads", before: "few = [11", after: "few = [13", remakesTop: true), BaseEdit.make("a comment above a generic function that top has an instance of", before: "export function stopped", after: "// above\n// it\nexport function stopped", remakesTop: true)])
 end 'an edit of what no other module can name lowers its module alone, and one of what another reads remakes what reads it'
+
+test 'an edit of which parameter a function returns a place of is read by the module that calls it'
+	var made = TestDirectory.make("cache-lent", of: "layered")
+	let options = cachedOptions(made, name: "cache")
+	// pick is too large to copy, so that top holds no body of it and reads of it only what its module publishes.
+	let program = LayeredProgram.builtCold(made, options: options, base: "export typealias Few = Array with Count\n\nfunction note()\n\tprint(\"\")\nend 'note'\n\nexport function numbers(n Count) returns Few\n\treturn [n, 2]\nend 'numbers'\n\nexport function pick(a Few, b Few) returns borrowed Few\n{manySteps()}\treturn a\nend 'pick'\n", top: "export function two() returns Count\n\tlet xs = base.numbers(1)\n\tlet r = base.pick(xs, b: base.numbers(3))\n\tprint(\"\{r.count()\}\\n\")\n\treturn 1\nend 'two'\n")
+	program.edit("base", before: "\treturn a\n", after: "\tnote()\n\treturn a\n")
+	let lowered = program.lowered(options, what: "build after an edit that returns the same parameter")
+	if lowered != 1 then panic("an edit that returns the same parameter lowers {lowered} modules")
+	program.refusedByEdit(options, before: "\treturn a\n", after: "\treturn b\n", code: diag.errBorrowEscapes)
+	// The refused build lowered base, so the next edit of it is taken to make that build's summary and is done again, and the
+	// one after it to make the summary that compile made, though the store held it before the refused build.
+	program.edit("base", before: "\treturn a\n", after: "\tnote()\n\treturn a\n")
+	_ = program.lowered(options, what: "build after an edit that follows the refused build")
+	program.edit("base", before: "\treturn a\n", after: "\tnote()\n\treturn a\n")
+	let settled = program.lowered(options, what: "build after one more such edit")
+	if settled != 1 then panic("the second edit after a refused build lowers {settled} modules")
+	made.ended()
+end 'an edit of which parameter a function returns a place of is read by the module that calls it'
+
+test 'an edit that makes a constant built where it is read refuses the module that lends it from a function'
+	var made = TestDirectory.make("cache-datum", of: "layered")
+	let options = cachedOptions(made, name: "cache")
+	// The constant is in the data while every part of it is; a field's default that runs code makes it built.
+	let program = LayeredProgram.builtCold(made, options: options, base: "export typealias Few = Array with Count\n\nexport function numbers(n Count) returns Few\n\treturn [n, 2]\nend 'numbers'\n\nexport type Box\n\texport var items as Few\n\texport var extra = [3] as Few\n\n\texport static function of(consumes items Few) returns Self\n\t\treturn Self\{items: items\}\n\tend 'of'\nend 'Box'\n\nexport let shared = Box.of([45, 8])\n\nexport function pick(b Box = shared) returns borrowed Box\n\treturn b\nend 'pick'\n", top: "function lent() returns borrowed base.Box\n\treturn base.pick()\nend 'lent'\n\nexport function two() returns Count\n\tprint(\"\{lent().items.count()\}\\n\")\n\treturn 1\nend 'two'\n")
+	program.refusedByEdit(options, before: "extra = [3] as Few", after: "extra = numbers(3) as Few", code: diag.errBorrowedReturn)
+	made.ended()
+end 'an edit that makes a constant built where it is read refuses the module that lends it from a function'
 
 // scaleText is a module's function scale, which no other module copies, that answers step for each of its n.
 function scaleText(step Count) returns String

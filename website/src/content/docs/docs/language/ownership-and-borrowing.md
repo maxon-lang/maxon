@@ -177,6 +177,13 @@ depth, or the result of another such call. A local, a value made in the function
 receiver; a `mutates self` method lends a place to be changed. A string literal, a cast, a conditional and a `try` that gives a
 value on a failure give what is only read, so a `mutates self` method returns none of them (**E3926**).
 
+The caller's place borrows only what the function may return a place of, which the compiler reads from the function's
+body: `s.trim(chars)` borrows `s` and not `chars`, so `chars` may be a temporary, or change while the result is used.
+Through an interface or a type parameter, and where a `return` cannot be followed (a place in a view that is held in a
+`var`, say), the result borrows every argument that could hold it. A function whose body starts to return a place in
+another of its parameters can so make a caller of it fail to compile. A result that holds a borrow, such as an iterator,
+is judged by the signature, and borrows every argument that could hold it, whatever the body does.
+
 A place is changed through a lend only as the declared result's type, the exactness a `mutates` argument has. A method
 with a read-only receiver that returns a place of another type (an `int` field as a `float`, a range as another
 typealias, a subtype as its parent) gives the converted value, to be read only (**E2013** to change it), and a
@@ -431,10 +438,11 @@ A variable, a field of it or `self` is not given a value that borrows that same 
 among them (**E3927**): a later change of `items` would free what `shown` points into. A view may be given a part of itself,
 `p.rest = p.rest.slice(..)`, which borrows what `rest` borrows and nothing of `p`.
 
-An error that holds a borrow borrows what a result of the failing call would have, and a thrown one what its value borrows:
-the name a handler gives it holds those borrows while the handler runs (**E3186** for a change of them there), an error that
-the handler names, whether it uses the name or not, does not borrow a value declared inside the `try`, which has ended by
-then, nor the fallback of a `try` in a block inside it, such as a handler's block or an arm of a `match consumes`, and an
+An error that holds a borrow borrows what a result of the failing call that holds one would, whatever the function does
+with its arguments, and a thrown one what its value borrows: the name a handler gives it holds those borrows while the
+handler runs (**E3186** for a change of them there), an error that the handler names, whether it uses the name or not,
+does not borrow a value declared inside the `try`, which has ended by then, nor the fallback of a `try` in a block
+inside it, such as a handler's block or an arm of a `match consumes`, and an
 error is passed on to the caller only where the caller lent everything it borrows (**E3927**). A handler that
 names no error cannot read it, so there the error may borrow what the `try` declares, and the handler may change it.
 A binding of a match, the variable of a `for` and a `let` bound to a borrowed result borrow what they stand for. Where

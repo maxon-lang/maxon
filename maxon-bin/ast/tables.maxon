@@ -797,6 +797,11 @@ export typealias ParamIndexList = Array with Count
 // FuncParamsMap is, by the function, the function-valued parameters that a call of it calls (check/waits.maxon).
 export typealias FuncParamsMap = table.IntMap with ParamIndexList
 
+// LentPositions are what a call passes, by place: 0 is the receiver and i + 1 the parameter i.
+export typealias LentPositions = Array with Count
+
+export typealias FuncLentFromMap = table.IntMap with LentPositions
+
 export typealias FuncFlagMap = table.IntMap with bool
 
 export typealias TypeFlagMap = table.IntMap with bool
@@ -871,6 +876,107 @@ export typealias ReadPositions = Array with Count
 
 export typealias FuncReadsMap = table.IntMap with ReadPositions
 
+// LentLife is how long what the default of a parameter lends a call that leaves the argument out lives. The call makes the
+// default anew, in the statement of the caller, as it would the argument written there.
+export enum LentLife
+	// lasts is what lies in nothing the statement ends: a constant or a literal of the executable's data.
+	lasts
+	// built is a constant built where it is read, which the statement ends unless a binding keeps it, as any may.
+	built
+	// kept is a value made there, which the statement ends unless a binding keeps it that reaches the call through the
+	// fallback of a lent try.
+	kept
+	// ends is a value that the statement ends and no binding can keep.
+	ends
+end 'LentLife'
+
+// DefaultLends is what the default of a parameter or a field lends the call or the record literal that leaves it out, as the
+// ownership pass judged it in the module that declares it: place is the life of the place it is, and borrows of what it borrows, for a type
+// that holds a borrow. held is whether either may lie in the hold of a lent try in the default, which lives as long as the
+// caller's block, and capturesNothing whether it is a function value that owns nothing what a call of it gives could point into.
+export type DefaultLends
+	export var place as LentLife
+	export var borrows as LentLife
+	export var held as bool
+	export var capturesNothing as bool
+
+	// lasting is what a default lends that ends with nothing.
+	export static function lasting() returns DefaultLends
+		return DefaultLends{place: LentLife.lasts, borrows: LentLife.lasts, held: false, capturesNothing: true}
+	end 'lasting'
+
+	// ending is what a default lends of which nothing is known to last.
+	export static function ending() returns DefaultLends
+		return DefaultLends{place: LentLife.ends, borrows: LentLife.ends, held: false, capturesNothing: false}
+	end 'ending'
+end 'DefaultLends'
+
+export typealias DefaultLendsMap = table.IntMap with DefaultLends
+
+// DefaultSite is a call or a record literal, node of module, that leaves the parameter or the field at place to its default.
+export type DefaultSite
+	export var module as diag.ModuleID
+	export var node as NodeID
+	export var place as Count
+
+	export static function make(module diag.ModuleID, node NodeID, place Count) returns Self
+		return Self{module: module, node: node, place: place}
+	end 'make'
+
+	export function isAt(other DefaultSite) returns bool
+		return module == other.module and node == other.node and place == other.place
+	end 'isAt'
+end 'DefaultSite'
+
+export typealias DefaultSites = Array with DefaultSite
+
+// KeptValue is a value that a binding keeps of what making a default makes: node, of module. sites are the defaults it is
+// made in, outermost first, each by the site that leaves it out: none for a value of the default that is asked of.
+export type KeptValue
+	export var sites as DefaultSites
+	export var module as diag.ModuleID
+	export var node as NodeID
+
+	export static function make(module diag.ModuleID, node NodeID) returns Self
+		return Self{sites: DefaultSites.create(0), module: module, node: node}
+	end 'make'
+
+	// under is the value as made in the default that site leaves out.
+	export function under(site DefaultSite) returns Self
+		var through = DefaultSites.create(0)
+		through.push(site.clone())
+		through.append(sites.clone())
+		return Self{sites: through, module: module, node: node}
+	end 'under'
+
+	// isAt is whether the value is the node of the module home, made through the sites through.
+	export function isAt(through DefaultSites, home diag.ModuleID, at NodeID) returns bool
+		if home != module or at != node or through.count() != sites.count() then return false
+		for (i, site) in sites.enumerated() 'sites'
+			if not site.isAt(try through.get(i as Count) otherwise panic("ast: a kept value's sites are out of step")) then return false
+		end 'sites'
+		return true
+	end 'isAt'
+end 'KeptValue'
+
+export typealias KeptValues = Array with KeptValue
+
+export typealias NodeKeptMap = table.IntMap with KeptValues
+
+// DefaultKeeps are what a binding that keeps a default keeps of what making it makes: place where the default is the place
+// lent, and borrows where its value is borrowed (DefaultLends). The rest ends with the statement, as beside a value written
+// there.
+export type DefaultKeeps
+	export var place as KeptValues
+	export var borrows as KeptValues
+
+	export static function none() returns Self
+		return Self{place: KeptValues.create(0), borrows: KeptValues.create(0)}
+	end 'none'
+end 'DefaultKeeps'
+
+export typealias DefaultKeepsMap = table.IntMap with DefaultKeeps
+
 // CallFacts are what the check of a module infers of its functions from their bodies that the check of a module that calls
 // them reads, by the function. lendsPlace is proven after the declare sealed the entry's segment, so it is kept here and not
 // in FuncFacts.
@@ -878,6 +984,10 @@ export type CallFacts
 	// lendsPlace are the methods, by the function, that lend a place in self at its address, as the module's check proved of
 	// each (check.lendsInSelf, ast.lendsByAddress).
 	export var lendsPlace as FuncFlagMap
+	// lentFrom is, for each function that returns a borrowed place to be read and whose body the module checked, the positions
+	// that some return of it may give a place of (check/lentplaces.maxon), by the function (ast.lendsFrom). No entry: every one
+	// whose convention lends. An empty entry: none.
+	export var lentFrom as FuncLentFromMap
 	// waiting is what each function whose body the module checked may wait for, by its body and every call it makes, which
 	// the check of a module that calls it reads (check/waits.maxon), by the function.
 	export var waiting as FuncWaitingMap
@@ -919,9 +1029,15 @@ export type CallFacts
 	// past is PastFacts by the function, and storedPast by the node of stored code, of those that reach any.
 	export var past as PastFactsMap
 	export var storedPast as PastFactsMap
+	// defaultLends is what each default of a parameter or a field that the module declares lends the site that leaves it out, by
+	// the node of its expression, but for a default that is the position of the call.
+	export var defaultLends as DefaultLendsMap
+	// judgedDefaults is whether the module's check judged every default of the module into defaultLends, which it does unless an
+	// error stopped it.
+	export var judgedDefaults as bool
 
 	export static function none() returns CallFacts
-		return CallFacts{lendsPlace: FuncFlagMap.new(), waiting: FuncWaitingMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindMap.new(), storedWaiting: StoredWaitingMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: StoredFlagMap.new(), storedUnpoliced: StoredKindMap.new(), readPositions: FuncReadsMap.new(), missingEntry: EntryMap.new(), storedMissingEntry: EntryMap.new(), past: PastFactsMap.new(), storedPast: PastFactsMap.new()}
+		return CallFacts{lendsPlace: FuncFlagMap.new(), lentFrom: FuncLentFromMap.new(), waiting: FuncWaitingMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindMap.new(), storedWaiting: StoredWaitingMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: StoredFlagMap.new(), storedUnpoliced: StoredKindMap.new(), readPositions: FuncReadsMap.new(), missingEntry: EntryMap.new(), storedMissingEntry: EntryMap.new(), past: PastFactsMap.new(), storedPast: PastFactsMap.new(), defaultLends: DefaultLendsMap.new(), judgedDefaults: false}
 	end 'none'
 end 'CallFacts'
 
@@ -1095,6 +1211,9 @@ export type Typing
 	export var drains as NodeBoolMap
 	export var expansions as NodeExpansionMap
 	export var funcLocals as NodeLocalListMap
+	// valueLocals are the locals that the default of a parameter or a field, or the value of a constant, declares, by its
+	// expression: each evaluation of it in a function has slots of its own for them.
+	export var valueLocals as NodeLocalListMap
 	export var funcUses as NodeUsesMap
 	export var fieldUses as NodeUsesMap
 	export var consumed as NodeBoolMap
@@ -1119,6 +1238,13 @@ export type Typing
 	// them and names each by a local of its own, and lowering keeps exactly these, until the binding's block ends or the
 	// statement runs again.
 	export var keptValues as NodeLocalMap
+	// keptInDefaults are the values that a binding keeps of the defaults its statement's calls and record literals leave out,
+	// by the call or the literal, each with the sites it is made through, the first of them that call or literal. The ownership
+	// pass decides them, and lowering keeps exactly these, as it keeps a value of keptValues.
+	export var keptInDefaults as NodeKeptMap
+	// defaultKeeps is what a binding keeps of each default of a parameter or a field that the module declares, by the node of
+	// its expression, which the ownership pass of a module that leaves it out reads beside facts.defaultLends.
+	export var defaultKeeps as DefaultKeepsMap
 	// rebrands are the casts of a value to the type it has or to an instance of one layout with it (check.retags), each the
 	// place of its operand under another brand (rebrandsPlace).
 	export var rebrands as NodeBoolMap
@@ -1210,7 +1336,7 @@ export type Typing
 		let bx = NodeBoxMap.new()
 		let si = NodeTypeMap.new()
 		let rr = NodeTypeMap.new()
-		return Typing{module: module, types: tm, arith: am, names: nm, members: mm, calls: cm, structLits: sm, patterns: pm, arms: ak, closures: clm, iterations: im, hooks: hk, jumps: jm, locals: ls, nodeLocals: nlm, indexes: ixm, drains: drm, expansions: exm, funcLocals: flm, funcUses: fum, fieldUses: fdum, consumed: con, copiedConstants: NodeBoolMap.new(), asyncOwned: NodeOwnedLetsMap.new(), asyncWide: table.WideArgs.none, lentTries: lt, fallbackHolds: NodeLocalMap.new(), keptValues: NodeLocalMap.new(), rebrands: NodeBoolMap.new(), castLiterals: NodeBoolMap.new(), boxes: bx, staticInstances: si, parallelCrossings: NodeCrossingsMap.new(), genericStores: NodeStoresMap.new(), ownerHandles: NodeTypeMap.new(), rawReads: rr, mergedStops: NodeSlotMap.new(), mergedBusy: NodeSlotMap.new(), facts: CallFacts.none(), partyCauses: PartyCauses.new(), counts: NodeCountMap.new(), operands: NodeOperandMap.new(), discards: DiscardSites.create(0), flowNotes: NodeFlowNotesMap.new(), unsoundBodies: FuncFlagMap.new(), unsoundValues: NodeBoolMap.new(), refusedTypes: TypeFlagMap.new(), declared: false}
+		return Typing{module: module, types: tm, arith: am, names: nm, members: mm, calls: cm, structLits: sm, patterns: pm, arms: ak, closures: clm, iterations: im, hooks: hk, jumps: jm, locals: ls, nodeLocals: nlm, indexes: ixm, drains: drm, expansions: exm, funcLocals: flm, valueLocals: NodeLocalListMap.new(), funcUses: fum, fieldUses: fdum, consumed: con, copiedConstants: NodeBoolMap.new(), asyncOwned: NodeOwnedLetsMap.new(), asyncWide: table.WideArgs.none, lentTries: lt, fallbackHolds: NodeLocalMap.new(), keptValues: NodeLocalMap.new(), keptInDefaults: NodeKeptMap.new(), defaultKeeps: DefaultKeepsMap.new(), rebrands: NodeBoolMap.new(), castLiterals: NodeBoolMap.new(), boxes: bx, staticInstances: si, parallelCrossings: NodeCrossingsMap.new(), genericStores: NodeStoresMap.new(), ownerHandles: NodeTypeMap.new(), rawReads: rr, mergedStops: NodeSlotMap.new(), mergedBusy: NodeSlotMap.new(), facts: CallFacts.none(), partyCauses: PartyCauses.new(), counts: NodeCountMap.new(), operands: NodeOperandMap.new(), discards: DiscardSites.create(0), flowNotes: NodeFlowNotesMap.new(), unsoundBodies: FuncFlagMap.new(), unsoundValues: NodeBoolMap.new(), refusedTypes: TypeFlagMap.new(), declared: false}
 	end 'new'
 
 	export function allocLocal(mutates self, consumes entry LocalEntry) returns LocalID

@@ -3009,8 +3009,9 @@ or changes a record without naming the store's layout. None of the four makes a 
   that names it reads of it that its shown text leaves out, because its check infers them from bodies: each function's
   `FuncFacts` (whether it diverges or only throws, whether its receiver keeps its tables and stores no keys, its CPU level,
   whether it takes a count), the inferred bits of its parameters' flags (`keepsTables`, `storesNoKeys`) and its typing's
-  `CallFacts` (the places its functions lend, what they wait on, their bound and parameter calls, the calls the check cannot
-  see, the kinds they send that have no policy). A digest names a function or a type by its link name, never by its handle,
+  `CallFacts` (the places its functions lend, which parameters the borrowed result of each may lie in, what they wait
+  on, their bound and parameter calls, the calls the check cannot see, the kinds they send that have no policy). A
+  digest names a function or a type by its link name, never by its handle,
   which counts the modules: the functions in the byte order of their link names, and each map as its count and its entries
   in that order, so every compile of the same source makes the same digest at any place among the modules. A function that the
   surface hides is in none of it, its closures and instances with it, and an instance only where its facts differ from its
@@ -3138,10 +3139,12 @@ or changes a record without naming the store's layout. None of the four makes a 
   their digest at their first use, by the module's emit or by the reader of its lint facts or of its reads: an entry that fails then is a miss
   and has the compile done again (`doneAgain`), as a summary it took wrongly does, and the compile done again holds every entry
   to its digest as it reads it. The runtime's entry (`loadedRuntime`) is held to its digest as it is read, and a miss compiles
-  the runtime. A put appends, except of the bytes that a segment written within the hour already holds under the key (a warm
-  build makes the summaries of modules whose entries it does not link again, and adds nothing, so that a rerun neither grows the
-  store nor makes the next compile read more): a compile after an edit puts the module's entry and state under new keys, a revert of the
-  edit finds the earlier ones while their segments last, and builds with other targets or options put under keys of their own.
+  the runtime. A put appends, except of the bytes that the newest record under the key holds in a segment written within the
+  hour (a warm build makes the summaries of modules whose entries it does not link again, and adds nothing, so that a rerun
+  neither grows the store nor makes the next compile read more). An older record that holds the bytes does not count, since a
+  lookup takes the newest and a speculation's summary may change and change back under its key. A compile after an edit puts
+  the module's entry and state under new keys, a revert of the edit finds the earlier ones while their segments last, and
+  builds with other targets or options put under keys of their own.
 - **Eviction** is Go's, of whole segments: a segment's time on the file system says when a compile last wrote it. A get that
   hits a record whose every copy lies in segments written more than an hour ago copies it into the process's own segment
   (`staleCopies`), so a use costs no write most of the time and at most one an hour; a build record and a lineage, which lie
@@ -4903,7 +4906,8 @@ word is a datum part that names the payload's box and adds the key, or holds the
 default and a literal factory's body, typed later or in another module, are taken as known, and the constant's form is
 assumed: lowering walks it again over every module's typing and body, and may build it where it is read after all, so a
 binding keeps what a read of it makes until its block ends, as it keeps a built constant's (`check.builtAtRead`,
-`ir.keepValue`), and a let lent one that lowering builds owns it, still only read there. A constant built where it is read (a map, a list, an interpolated string, ...) gives a `let` a value of its own, as before. The interpreter makes each datum once by its symbol, as immortal objects, and reports a
+`ir.keepValue`), and a let lent one that lowering builds owns it, still only read there. The ownership pass makes the same
+walk (`ast.constantFormIn`) where it judges a default, which lasts where it lies in the data. A constant built where it is read (a map, a list, an interpolated string, ...) gives a `let` a value of its own, as before. The interpreter makes each datum once by its symbol, as immortal objects, and reports a
 drop of one, a store into one or a move out of one as a violation.
 
 ### The primitives in the IR
@@ -5907,8 +5911,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 - **`fuzz --ownership`** writes programs over the ownership rules (`maxon-bin/fuzz/ownership.maxon`, over the library
   `maxon-bin/fuzz/ownership.txt`, judged by `maxon-bin/driver/fuzzownership.maxon`): one to six cases, each a function of its own
   that borrows through one door (a `var` view of a String or an array, a lent `try`, a value that holds a borrow and where it
-  goes, a move, places that overlap in one call, a destructor, a borrow returned, a place read while a later operand of the same
-  expression or statement moves or replaces it: a part of a string, a compared operand, an argument or a receiver, the target of
+  goes, a move, places that overlap in one call, a destructor, a borrow returned, a borrowed result of a function that returns only
+  some of its parameters, the others left to a default, made in the call or a variable replaced afterwards, a place read while a later
+  operand of the same expression or statement moves or replaces it: a part of a string, a compared operand, an argument or a receiver, the target of
   an assignment or an exchange, a match subject, a loop's collection, each with a twin whose call is given another place),
   changes, frees or moves what was lent, and reads through the borrow after it, printing a digest of every byte or element read, so that a stale native read shows in the
   output. The doors of a method that lends a place (`maxon-bin/fuzz/lends.maxon`) compose a case from what is lent, where it

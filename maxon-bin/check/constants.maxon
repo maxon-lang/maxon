@@ -391,17 +391,41 @@ function constCycle(m ast.Module, path ast.OrdinalList, ord ast.DeclOrdinal) ret
 	return String.from(buf)
 end 'constCycle'
 
+// refuseCircularData refuses each loop of the module's constants whose values reach one another through a literal factory's
+// body or a field's default (ast.constantLoop): such a value would hold itself, which no datum does. It reads the typed
+// bodies and defaults, so it runs where the module's check found no error so far.
+function refuseCircularData(c Checker, p ast.Project, ms ast.ModuleState, constants ast.OrdinalList, mutates errs diag.ErrorList)
+	var said = BoolIntMap.new()
+	for ord in constants 'constants'
+		let ref = ast.DeclRef.make(c.modID, ordinal: ord)
+		if said.has(ord as Count) or not ast.declIsConst(p, ref: ref) then continue 'constants'
+		let found = ast.constantLoop(p, ms: ms, typing: c.typing, tree: ms.tree(), ref: ref)
+		if found.count() == 0 then continue 'constants'
+		var path = ast.OrdinalList.create(0)
+		for member in found 'members'
+			path.push(member.ordinal)
+			said.insert(member.ordinal as Count, value: true)
+		end 'members'
+		let first = try path.get(0) otherwise panic("check: a loop of constants with no member")
+		failConstLoop(c, p: p, ms: ms, path: path, again: first, errs: errs)
+	end 'constants'
+end 'refuseCircularData'
+
+// failConstLoop refuses the loop of constants that path closes by reading again, at the last constant of the path, the one
+// whose value reads it, as maxon reports one.
+function failConstLoop(c Checker, p ast.Project, ms ast.ModuleState, path ast.OrdinalList, again ast.DeclOrdinal, mutates errs diag.ErrorList)
+	let namer = try path.get(table.predecessor(path.count())) otherwise panic("check: a loop of constants with no member")
+	let off = p.moduleAt(c.modIdx).declAt(namer as Count).offset(ms.tree())
+	checkFail(c.modID, off: off, code: diag.errDependsOnItself, msg: diag.circularConstants(constCycle(p.moduleAt(c.modIdx), path: path, ord: again)), errs: errs)
+end 'failConstLoop'
+
 // visitConst puts the constant at ord in the order after the constants of the module that it reads (constReadsOf), and gives
 // whether it could: a constant that reads itself through others is refused.
 function visitConst(mutates w ConstOrder, c Checker, p ast.Project, ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList) returns bool
 	let st = w.stateAt(ord as Count)
 	if st == constDone then return true
 	if st == constVisiting 'cycle'
-		// maxon reports the cycle at the last constant of the path, the one whose value names the constant found again.
-		let lastAt = table.predecessor(w.path.count())
-		let namer = try w.path.get(lastAt) otherwise panic("a constant is visited with no path")
-		let off = p.moduleAt(c.modIdx).declAt(namer as Count).offset(ms.tree())
-		checkFail(c.modID, off: off, code: diag.errDependsOnItself, msg: diag.circularConstants(constCycle(p.moduleAt(c.modIdx), path: w.path, ord: ord)), errs: errs)
+		failConstLoop(c, p: p, ms: ms, path: w.path, again: ord, errs: errs)
 		return false
 	end 'cycle'
 	try w.state.set(ord as Count, value: constVisiting) otherwise panic("check: no element {ord} in state")
@@ -567,6 +591,7 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	// The calls the value makes are made where it is read (typeOfConstant), with the type's parameters bound there when it is
 	// one for each instance (ast.storedConstantParams).
 	finishUses(c)
+	keepValueLocals(c, node: cd.value)
 	if c.constNamesParams 'perInstance'
 		let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner)).typeParams)
 		c.storedNow = Option.some(ast.StoredCode.make(c.modID, node: cd.value, params: params.clone(), args: params, declaredBy: ast.noFunc))
@@ -804,11 +829,11 @@ end 'factorySignature'
 
 // returnsLiteral is whether the body, in tree, is one `return` of a record literal whose fields run no code.
 function returnsLiteral(p ast.Project, ms ast.ModuleState, tree ast.Tree, res ast.Resolution, body diag.U32, mutates members ast.DeclMembersByDecl) returns bool
-	if tree.listLen(body) != 1 then return false
-	let s = tree.listAt(body, index: 0) as ast.NodeID
-	if tree.kindOf(s) != ast.NodeKind.returnStmt then return false
-	let value = ast.returnStmtValue(tree, id: s)
-	if value == 0 or tree.kindOf(value) != ast.NodeKind.structLitExpr then return false
+	var value = 0 as ast.NodeID
+	match ast.returnedLiteral(tree, body: body) 'literal'
+		some(literal) then value = literal
+		none then return false
+	end 'literal'
 	var reads = ConstReads.create()
 	constRefs(p, ms: ms, tree: tree, res: res, e: value, members: members, out: reads)
 	return not reads.runs

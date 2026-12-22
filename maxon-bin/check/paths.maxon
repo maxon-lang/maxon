@@ -354,47 +354,43 @@ function addPlaceBases(o Ownership, p ast.Project, ms ast.ModuleState, e ast.Nod
 end 'addPlaceBases'
 
 // lenders are the arguments that a call of a function returning a borrowed place may lend it from: each one it passes to a
-// let or a mutates parameter, the receiver among them. A built-in's lend and a place lent to be changed lie in the receiver
-// alone. Otherwise which one the place is in is the callee's to decide and is not known at the call, so the place borrows all
-// of them, as a let projection borrows its let arguments in Hylo. A scalar argument lends nothing to a place that is not a
-// scalar.
-function lenders(o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns ast.NodeIDList
+// let or a mutates parameter, the receiver among them, that some return of the callee may give a place of (ast.lendsFrom,
+// which says every one where no body decides). The place borrows all of them, as a let projection borrows its let
+// arguments in Hylo. A built-in's lend and a place lent to be changed lie in the receiver alone. A scalar argument lends
+// nothing to a place that is not a scalar.
+function lenders(o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns Lenders
 	let info = ownCall(o, node: call)
-	return lendersOf(o, p: p, ms: ms, info: info, receiver: ast.callReceiver(ms.tree(), e: call, kind: info.kind), result: ownType(o, node: call))
+	return lendersOf(o, p: p, ms: ms, e: call, info: info, receiver: ast.callReceiver(ms.tree(), e: call, kind: info.kind), result: ownType(o, node: call))
 end 'lenders'
 
-// lendersOf is lenders for the call of info on receiver, whose result is of the type result: a written call's, or one that the
-// code makes with no call syntax, as an interpolation calls toString() on its part.
-function lendersOf(o Ownership, p ast.Project, mutates ms ast.ModuleState, info ast.CallInfo, receiver ast.NodeID, result ast.TypeID) returns ast.NodeIDList
+// lendersOf is lenders for the call of info on receiver that e makes, whose result is of the type result: a written call's, or
+// one that the code makes with no call syntax, as an interpolation calls toString() on its part e.
+function lendersOf(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, result ast.TypeID) returns Lenders
 	let resultLends = ast.lendsPlace(ms.types, reads: p.types, t: result)
-	var out = ast.NodeIDList.create(0)
-	if ast.lendsToChange(info.result, selfConv: info.selfConv) or info.intrinsic != ast.Intrinsic.intrNone or (info.kind != ast.CallKind.callBound and ast.lendsByAddress(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn)) 'inSelf'
-		// A built-in that lends is a row with 'lends'. A place lent to be changed, or one that lies in self, lies in the receiver
-		// (requireLentByParameters, check.lendsInSelf).
-		out.push(receiver)
+	var out = Lenders.create(0)
+	if ast.lendsToChange(info.result, selfConv: info.selfConv) or info.intrinsic != ast.Intrinsic.intrNone 'inSelf'
+		// A built-in that lends is a row with 'lends'. A place lent to be changed lies in the receiver (requireLentToChange).
+		out.push(Lender.written(receiver))
 		return out
 	end 'inSelf'
-	if receiver != 0 and lends(info.selfConv) and mayLend(o, p: p, ms: ms, arg: receiver, resultLends: resultLends) 'receiver'
-		out.push(receiver)
-	end 'receiver'
-	for i in 0 upto info.ordered.count() 'args'
-		if info.ordered.get(i) != 0 and lends(info.paramSpecAt(i).conv) and mayLend(o, p: p, ms: ms, arg: info.ordered.get(i), resultLends: resultLends) 'lent'
-			out.push(info.ordered.get(i))
+	for passed in passedLenders(e, call: info, receiver: receiver) 'passed'
+		if lends(passed.conv) and ast.lendsFrom(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, call: info, position: passed.position) and mayLend(o, p: p, ms: ms, lender: passed.lender, resultLends: resultLends) 'lent'
+			out.push(passed.lender.clone())
 		end 'lent'
-	end 'args'
+	end 'passed'
 	return out
 end 'lendersOf'
 
 // mayLend is whether an argument may hold the place a call lends, whose result lends a place (ast.lendsPlace) or is a scalar.
-function mayLend(o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, resultLends bool) returns bool
-	return not resultLends or ast.lendsPlace(ms.types, reads: p.types, t: ownType(o, node: arg))
+function mayLend(o Ownership, p ast.Project, mutates ms ast.ModuleState, lender Lender, resultLends bool) returns bool
+	return not resultLends or ast.lendsPlace(ms.types, reads: p.types, t: lenderType(o, lender: lender))
 end 'mayLend'
 
 // standsForBorrows is whether lender, which a call lends its result of the type result from, stands for what it borrows: a
 // view, whose own words hold none of an element it lends, of any type, so the element lies in what the view borrows. A view
 // that the call lends may be the lender's own words, which lie in the lender.
-function standsForBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, result ast.TypeID, lender ast.NodeID) returns bool
-	return not isUnmanagedView(o, p: p, ms: ms, t: result) and isUnmanagedView(o, p: p, ms: ms, t: ownType(o, node: lender))
+function standsForBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, result ast.TypeID, lender Lender) returns bool
+	return not isUnmanagedView(o, p: p, ms: ms, t: result) and isUnmanagedView(o, p: p, ms: ms, t: lenderType(o, lender: lender))
 end 'standsForBorrows'
 
 // isUnmanagedView is whether a value of type t holds a borrow and owns nothing, as a view does.
@@ -444,7 +440,7 @@ function hookLentPaths(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	var out = AccessPaths.create(0)
 	var reads = Marks.create(0)
 	let result = p.builtins.stringTy
-	let from = lendersOf(o, p: p, ms: ms, info: hook, receiver: part, result: result)
+	let from = lendersOf(o, p: p, ms: ms, e: part, info: hook, receiver: part, result: result)
 	addPathsFrom(o, p: p, ms: ms, from: from, result: result, paths: out, reads: reads)
 	return out
 end 'hookLentPaths'
@@ -466,17 +462,27 @@ function addLenderPaths(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 end 'addLenderPaths'
 
 // addPathsFrom adds what a place of the type result that a call lends holds, from being its lenders: every place it may lend it
-// from, a view among them standing for what it borrows (standsForBorrows).
-function addPathsFrom(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from ast.NodeIDList, result ast.TypeID, mutates paths AccessPaths, mutates reads Marks)
-	for i in 0 upto from.count() 'each'
-		if standsForBorrows(o, p: p, ms: ms, result: result, lender: from.get(i)) 'view'
-			addBorrowedPaths(o, p: p, ms: ms, e: from.get(i), paths: paths)
-			markAdded(paths, reads: reads, read: true)
-		end 'view' else 'lender'
-			addLentPaths(o, p: p, ms: ms, e: from.get(i), paths: paths, reads: reads)
+// from, a view among them standing for what it borrows (standsForBorrows), and the default of an argument it leaves out for
+// the locals that hold it.
+function addPathsFrom(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from Lenders, result ast.TypeID, mutates paths AccessPaths, mutates reads Marks)
+	for lender in from 'each'
+		let view = standsForBorrows(o, p: p, ms: ms, result: result, lender: lender)
+		match lender 'lender'
+			written(value) then addWrittenPaths(o, p: p, ms: ms, e: value, view: view, paths: paths, reads: reads)
+			omitted(at, place) then addDefaultPaths(o, p: p, ms: ms, site: at, place: place, view: view, paths: paths, reads: reads)
 		end 'lender'
 	end 'each'
 end 'addPathsFrom'
+
+// addWrittenPaths is addPathsFrom of the argument e, which view says stands for what it borrows.
+function addWrittenPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, view bool, mutates paths AccessPaths, mutates reads Marks)
+	if not view 'place'
+		addLentPaths(o, p: p, ms: ms, e: e, paths: paths, reads: reads)
+		return
+	end 'place'
+	addBorrowedPaths(o, p: p, ms: ms, e: e, paths: paths)
+	markAdded(paths, reads: reads, read: true)
+end 'addWrittenPaths'
 
 // addValuePaths adds what e, which no call lends, holds: the place it names, or what a value made here that holds a borrow
 // borrows.

@@ -1,0 +1,133 @@
+// Three results lend from the default of an argument left out although the callee never returns that parameter, as they lend
+// from the argument written there: a value that holds a borrow, a walk or an error among them, which the signature judges; an
+// element of a view that is held in a `var` or taken out of a destructuring, which is not followed; and a tuple with a view in
+// it. Each is accepted where a variable of the caller holds the value and is passed.
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias Rows = Array with Nums
+
+typealias View = ArrayView with Nums
+
+typealias Walk = ArrayIterator with Num
+
+union Bad implements Error
+	held(walk Walk)
+end 'Bad'
+
+function numbers(n Num) returns Nums
+	return [n, 8, 9]
+end 'numbers'
+
+function viewOf(a Rows) returns View
+	return try a.slice(0, endIndex: a.count() as ElementIndex) otherwise panic("out of range")
+end 'viewOf'
+
+function walk(from Nums) returns Walk
+	return try from.createIterator() otherwise panic("no element")
+end 'walk'
+
+function walkOf(from Nums, unused Nums = numbers(5)) returns Walk
+	if unused.count() == 0 then panic("empty")
+	return walk(from)
+end 'walkOf'
+
+function checked(from Nums, unused Nums = numbers(5)) throws Bad
+	if unused.count() > 0 then throw Bad.held(walk(from))
+end 'checked'
+
+function inAVar(a Rows, unused Rows = [numbers(5)]) returns borrowed Nums
+	if unused.count() == 0 then panic("empty")
+	var v = viewOf(a)
+	return try v.get(0) otherwise panic("empty")
+end 'inAVar'
+
+function viewAndCount(a Rows) returns (View, Num)
+	return (viewOf(a), 1)
+end 'viewAndCount'
+
+function takenApart(a Rows, unused Rows = [numbers(5)]) returns borrowed Nums
+	if unused.count() == 0 then panic("empty")
+	let (v, n) = viewAndCount(a)
+	if n == 0 then panic("none")
+	return try v.get(0) otherwise panic("empty")
+end 'takenApart'
+
+function viewInATuple(a Rows, unused Rows = [numbers(5)]) returns borrowed (View, Num)
+	if unused.count() == 0 then panic("empty")
+	return (viewOf(a), 3)
+end 'viewInATuple'
+
+function keptWalk(xs Nums) returns Num
+	let at = walkOf(xs)
+	return at.current()
+end 'keptWalk'
+
+function passedWalk(xs Nums) returns Num
+	let spare = numbers(5)
+	let at = walkOf(xs, unused: spare)
+	return at.current()
+end 'passedWalk'
+
+function namedError(xs Nums) returns Num
+	try checked(xs) otherwise (e) 'handled'
+		match e 'bad'
+			held(at) then return at.current()
+		end 'bad'
+	end 'handled'
+	return 0
+end 'namedError'
+
+function namedErrorOfAVariable(xs Nums) returns Num
+	let spare = numbers(5)
+	try checked(xs, unused: spare) otherwise (e) 'handled'
+		match e 'bad'
+			held(at) then return at.current()
+		end 'bad'
+	end 'handled'
+	return 0
+end 'namedErrorOfAVariable'
+
+function keptFromAVar(rows Rows) returns Count
+	let r = inAVar(rows)
+	return r.count()
+end 'keptFromAVar'
+
+function passedToAVar(rows Rows) returns Count
+	let spare = [numbers(5)] as Rows
+	let r = inAVar(rows, unused: spare)
+	return r.count()
+end 'passedToAVar'
+
+function keptFromADestructuring(rows Rows) returns Count
+	let r = takenApart(rows)
+	return r.count()
+end 'keptFromADestructuring'
+
+function passedToADestructuring(rows Rows) returns Count
+	let spare = [numbers(5)] as Rows
+	let r = takenApart(rows, unused: spare)
+	return r.count()
+end 'passedToADestructuring'
+
+function keptTuple(rows Rows) returns Count
+	let (v, n) = viewInATuple(rows)
+	return v.count() + n as Count
+end 'keptTuple'
+
+function passedToATuple(rows Rows) returns Count
+	let spare = [numbers(5)] as Rows
+	let (v, n) = viewInATuple(rows, unused: spare)
+	return v.count() + n as Count
+end 'passedToATuple'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 63:11
+// expect-error: E3927 at 74:6
+// expect-error: E3927 at 93:10
+// expect-error: E3927 at 104:10
+// expect-error: E3927 at 115:15

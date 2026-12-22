@@ -449,16 +449,15 @@ function storeGet(index StoreIndex, store Option with SegmentStore.handle, kind 
 	return found
 end 'storeGet'
 
-// recordHeld is whether index names a copy of record under key, of kind, in a segment written within usedRefreshSeconds of now
-// that holds exactly record's bytes: a compile that makes again what the store holds, as a warm build makes the summary of a
+// recordHeld is whether the newest copy that index names under key, of kind, is in a segment written within usedRefreshSeconds
+// of now and holds exactly record's bytes: a compile that makes again what a lookup gives, as a warm build makes the summary of a
 // module whose entry it does not link, adds nothing, so that a rerun neither grows the store nor makes the next compile read
-// more. Where now is unknown a copy of any age is held.
+// more. Where now is unknown a copy of any age is held. An older copy does not count: a speculation's summary may change and
+// change back under its key, and a lookup takes the newest.
 function recordHeld(index StoreIndex, kind SealedKind, key table.Digest, record ByteArray, now Option with Count) returns bool
-	let wanted = String.from(record)
-	for at in index.locatorsOf(kind, key: key) 'places'
-		if copyHolds(at, wanted: wanted, now: now) then return true
-	end 'places'
-	return false
+	let locators = index.locatorsOf(kind, key: key)
+	if locators.isEmpty() then return false
+	return copyHolds(locators.get(0), wanted: String.from(record), now: now)
 end 'recordHeld'
 
 // copyHolds is whether the segment of at is fresh at now, where now is known, and the record at at is wanted's bytes.

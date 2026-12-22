@@ -8,7 +8,14 @@ function exprIn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e 
 	if e.builtAs != ast.noType then return builtAgain(l, p: p, ms: ms, literal: e.node, ty: e.builtAs)
 	let saved = l.module
 	enterExpr(l, p: p, e: e)
+	let locals = enterValue(l, p: p, ms: ms, e: e)
+	let keeping = match e.site 'default'
+		some(site) gives enterDefault(l, p: p, site: site)
+		none gives l.keeping.clone()
+	end 'default'
 	let v = lowerExpr(l, p: p, ms: ms, e: e.node)
+	l.keeping = keeping
+	leaveValue(l, outer: locals)
 	setModule(l, m: saved)
 	return v
 end 'exprIn'
@@ -85,7 +92,7 @@ function settle(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e 
 	if consumed and p.typingAt(l.mi).copiedConstants.has(e as Count) then return copyValue(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), v: v, t: ty)
 	if not ast.isStorage(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), node: e) 'fresh'
 		if consumed or isImmortal(l, p: p, e: e) then return v
-		if ast.keptValue(p.typingAt(l.mi), e: e).isSome() 'kept'
+		if ast.keptValue(p.typingAt(l.mi), e: e).isSome() or keptOfDefault(l, e: e) 'kept'
 			keepValue(l, p: p, ms: ms, e: e, v: v, t: ty)
 		end 'kept' else 'temporary'
 			ownTemp(l, p: p, ms: ms, v: v, t: ty)
@@ -118,7 +125,7 @@ function readsDatum(mutates l Lowerer, p ast.Project, ms ast.ModuleState, e ast.
 	end 'raw' else if member.kind != ast.MemberKind.memberCaseRaw 'other'
 		return false
 	end 'other'
-	return rawInData(p, ms: ms, origin: ast.typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin())
+	return ast.rawInData(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, origin: ast.typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin())
 end 'readsDatum'
 
 // readsBuiltConstant is whether e names a constant that is built where it is read, no datum of the executable.
@@ -342,19 +349,20 @@ function visitStructLitExpr(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 		return arrayNew(l, p: p, ms: ms, box: box)
 	end 'emptyArray'
 	if p.typingAt(l.mi).castLiterals.has(e as Count) then return castLiteral(l, p: p, ms: ms, e: e, elements: lit.ordered, ty: ty)
-	return record(l, p: p, ms: ms, t: ty, tag: noTag, values: literalValues(p, ms: ms, lit: lit, module: l.module))
+	return record(l, p: p, ms: ms, t: ty, tag: noTag, values: literalValues(p, ms: ms, e: e, module: l.module))
 end 'visitStructLitExpr'
 
-// literalValues is the value of each field of the struct literal lit, written in module: the expression it gives, or the
+// literalValues is the value of each field of the struct literal e, written in module: the expression it gives, or the
 // field's default.
-function literalValues(p ast.Project, ms ast.ModuleState, lit ast.StructLitInfo, module diag.ModuleID) returns ExprRefList
+function literalValues(p ast.Project, ms ast.ModuleState, e ast.NodeID, module diag.ModuleID) returns ExprRefList
+	let lit = structLitInfoAt(p, module: module, node: e)
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: lit.ty).effectiveOrigin()
 	var values = ExprRefList.create(0)
 	for i in 0 upto lit.ordered.count() 'each'
 		if lit.ordered.get(i) != 0 'given'
 			values.push(ExprRef.make(module, node: lit.ordered.get(i)))
 		end 'given' else 'default'
-			values.push(ExprRef.make(ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module, node: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr))
+			values.push(ExprRef.ofDefault(ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module, node: ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr, site: ast.DefaultSite.make(module, node: e, place: i)))
 		end 'default'
 	end 'each'
 	return values
@@ -702,7 +710,7 @@ end 'visitNameExpr'
 // localRead is the value of the local id that the expression e reads.
 function localRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, id ast.LocalID, e ast.NodeID) returns Reg
 	let loc = localEntry(p, module: l.fnModule, id: id)
-	if not loc.isParam then return ownedRead(l, p: p, ms: ms, slot: slotOf(loc), e: e)
+	if not loc.isParam then return ownedRead(l, p: p, ms: ms, slot: slotOf(l, e: loc), e: e)
 	if loc.isLazy then return lazyRead(l, p: p, ms: ms, loc: loc)
 	if loc.isCapture and not isByRef(loc) then return captureRead(l, p: p, ms: ms, loc: loc)
 	if not isByRef(loc) 'byValue'
@@ -837,11 +845,11 @@ function address(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 		if name.kind == ast.NameKind.nameLocal 'local'
 			let loc = localEntry(p, module: l.fnModule, id: name.local)
 			if isByRef(loc) then return refAddress(l, p: p, ms: ms, loc: loc)
-			let element = parallelElementPlace(l, p: p, ms: ms, local: name.local, slot: slotOf(loc))
+			let element = parallelElementPlace(l, p: p, ms: ms, local: name.local, slot: slotOf(l, e: loc))
 			if element != noReg then return element
-			placeSlot(l, slot: slotOf(loc))
+			placeSlot(l, slot: slotOf(l, e: loc))
 			let d = newReg(l, kind: IrKind.kindScalar)
-			emit(l, i: newSlotAddr(d, slot: slotOf(loc)))
+			emit(l, i: newSlotAddr(d, slot: slotOf(l, e: loc)))
 			return d
 		end 'local'
 		if name.kind == ast.NameKind.nameSelfField 'field'
@@ -1283,14 +1291,18 @@ end 'restoreBindings'
 // lowerDefault lowers the default of a parameter that a call leaves out, in the module that declares the function and with
 // its type parameters bound to the call's type arguments, converted to the parameter's type. A default that is `__line__` or
 // `__file__` is the position of the call at node, in the module that makes it.
-function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, info ast.CallInfo, spec ast.ParamSpec) returns Reg
+function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, info ast.CallInfo, place Count) returns Reg
+	let spec = info.paramSpecAt(place)
 	let saved = l.module
 	let callerIndex = l.mi
 	let args = ast.substituteTypes(ms.types, reads: p.types, ts: info.typeArgs, params: l.bindParams, args: l.bindArgs)
 	let declaring = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module
 	let code = ast.StoredCode.make(declaring, node: spec.defaultExpr, params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).generics), args: ast.cloneTypeArgs(info.typeArgs), declaredBy: info.fn)
 	let reader = bindStored(l, p: p, ms: ms, node: node, code: code, args: args)
-	enterExpr(l, p: p, e: ExprRef.make(declaring, node: spec.defaultExpr))
+	let written = ExprRef.make(declaring, node: spec.defaultExpr)
+	enterExpr(l, p: p, e: written)
+	let locals = enterValue(l, p: p, ms: ms, e: written)
+	let keeping = enterDefault(l, p: p, site: ast.DefaultSite.make(saved, node: node, place: place))
 	var v = match spec.callerLocation 'location'
 		none gives lowerConverted(l, p: p, ms: ms, e: spec.defaultExpr, target: spec.ty)
 		line gives callerLineReg(l, p: p, module: callerIndex, node: node)
@@ -1302,6 +1314,8 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		v = takenDefault(l, p: p, ms: ms, v: v, e: spec.defaultExpr, t: spec.ty)
 	end 'owned'
 	if spec.conv == ast.Convention.convConsumes then v = boxed(l, p: p, ms: ms, v: v, t: spec.ty)
+	l.keeping = keeping
+	leaveValue(l, outer: locals)
 	setModule(l, m: saved)
 	restoreBindings(l, saved: reader)
 	return v
@@ -1348,7 +1362,7 @@ function pushOrderedArgs(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 			continue 'each'
 		end 'lazy'
 		if c.ordered.get(i) == 0 'defaulted'
-			let dv = lowerDefault(l, p: p, ms: ms, node: c.node, info: c.info, spec: c.info.paramSpecAt(i))
+			let dv = lowerDefault(l, p: p, ms: ms, node: c.node, info: c.info, place: i)
 			pushArg(l, v: dv)
 			continue 'each'
 		end 'defaulted'
@@ -1554,9 +1568,8 @@ end 'placesLiteral'
 
 // writeLiteral writes the literal e, one that placesLiteral holds of, to the words at area.
 function writeLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, area Reg)
-	let lit = structLitInfoAt(p, module: l.module, node: e)
 	let t = appliedTypeOf(l, p: p, ms: ms, node: e)
-	placedRecordAt(l, p: p, ms: ms, area: area, t: t, values: literalValues(p, ms: ms, lit: lit, module: l.module))
+	placedRecordAt(l, p: p, ms: ms, area: area, t: t, values: literalValues(p, ms: ms, e: e, module: l.module))
 end 'writeLiteral'
 
 // storeNewField gives the field at index of the new record of the type t, whose box or words are at record, the value of
@@ -1866,7 +1879,7 @@ function rawFieldOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
 	let recordTy = ast.rawTypeOf(p, ms: ms, t: origin)
 	let d = loadField(l, p: p, ms: ms, obj: record, owner: recordTy, index: field, t: ft, moves: false)
-	if not rawInData(p, ms: ms, origin: origin) 'built'
+	if not ast.rawInData(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, origin: origin) 'built'
 		// A value held in place is the address of words the record holds, which leave with it.
 		let value = match fieldHeld(l, p: p, ms: ms, owner: recordTy, index: field, t: ft) 'copied'
 			heldInline(words) gives placedCopy(l, words: words, v: d)
@@ -1911,7 +1924,7 @@ function rawValueOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	let origin = ast.typeEntry(ms.types, reads: p.types, t: t).effectiveOrigin()
 	let kind = ast.rawKindOf(p, ms: ms, t: origin)
 	if kind == ast.RawKind.value 'value'
-		if rawInData(p, ms: ms, origin: origin) 'datums'
+		if ast.rawInData(p, ms: ms, typing: p.typingAt(l.mi), tree: p.moduleAt(l.mi).tree, origin: origin) 'datums'
 			let datums = rawDatums(p, ms: ms, origin: origin, targetReads: l.instances.reads)
 			return datumSelect(l, index: index, ds: datums)
 		end 'datums'

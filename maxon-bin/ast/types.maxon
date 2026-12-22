@@ -4529,6 +4529,56 @@ export function keptValue(typing Typing, e NodeID) returns Option with LocalID
 	return typing.keptValues.copied(e as Count)
 end 'keptValue'
 
+// keptInDefault are the values that a binding keeps of the default that site, a call or a record literal of typing's module,
+// leaves out (Typing.keptInDefaults): none where the statement ends all that making it makes.
+export function keptInDefault(typing Typing, site DefaultSite) returns KeptValues
+	var out = KeptValues.create(0)
+	var slot as Count
+	if not typing.keptInDefaults.find(site.node as Count, slot: slot) then return out
+	for value in typing.keptInDefaults.valueAt(slot) 'values'
+		if (try value.sites.get(0) otherwise panic("ast: a kept value of a default with no site")).isAt(site) then out.push(value.clone())
+	end 'values'
+	return out
+end 'keptInDefault'
+
+// addKept adds to kept each of values, as made in the default that site leaves out, that it does not hold.
+export function addKept(mutates kept KeptValues, values KeptValues, site DefaultSite)
+	for value in values 'values'
+		let made = value.under(site)
+		if not holdsKept(kept, value: made) then kept.push(made)
+	end 'values'
+end 'addKept'
+
+export function holdsKept(kept KeptValues, value KeptValue) returns bool
+	for held in kept 'kept'
+		if held.isAt(value.sites, home: value.module, at: value.node) then return true
+	end 'kept'
+	return false
+end 'holdsKept'
+
+// placedLocal is the local that locals holds for the parameter or the field at place of site, and none where it holds none.
+export function placedLocal(locals NodeLocalListMap, site NodeID, place Count) returns Option with LocalID
+	var slot as Count
+	if not locals.find(site as Count, slot: slot) then return Option.none
+	let local = try locals.valueAt(slot).get(place) otherwise panic("ast: a site has no place {place}")
+	return Option.none if local == noLocal else Option.some(local)
+end 'placedLocal'
+
+// placeLocal makes local what locals holds for the parameter or the field at place of site, which has count of them.
+export function placeLocal(mutates locals NodeLocalListMap, site NodeID, place Count, count Count, local LocalID)
+	var placed = LocalIDList.create(0)
+	var slot as Count
+	if locals.find(site as Count, slot: slot) 'known'
+		placed = locals.valueAt(slot).clone()
+	end 'known' else 'first'
+		for _ in 0 upto count 'each'
+			placed.push(noLocal)
+		end 'each'
+	end 'first'
+	try placed.set(place, value: local) otherwise panic("ast: a site has no place {place}")
+	locals.insert(site as Count, value: placed)
+end 'placeLocal'
+
 // isProjectionCall is whether a call gives a place that its callee borrows from the arguments, as a get gives an
 // element of its collection, rather than a value of its own.
 export function isProjectionCall(typing Typing, call NodeID) returns bool
@@ -4560,6 +4610,27 @@ export function lendsByAddress(p Project, typing Typing, module diag.ModuleID, f
 	// A built-in's module is none (below 0), and its table says what it lends (lendsPlace above).
 	return home >= 0 and modIndex(home) < p.moduleCount() and p.typingAt(modIndex(home)).facts.lendsPlace.has(origin as Count)
 end 'lendsByAddress'
+
+// lendsFrom is whether the borrowed place that the call `call` gives may lie in what it passes at position: 0 is the
+// receiver, and i + 1 the parameter i. It is true wherever nothing is proven (CallFacts.lentFrom): through a bound, an
+// interface value or a function value, and for a callee with no entry. It judges by the body alone, never by a parameter's
+// convention or type, and speaks of a place: what a value that holds a borrow borrows is judged by the signature.
+// typing is the typing of the module module, for the check of that module, whose typing is not the project's yet.
+export function lendsFrom(p Project, typing Typing, module diag.ModuleID, ft FuncSlot, funcReads FuncTable, call CallInfo, position Count) returns bool
+	if not call.kind.runsItsFunction() then return true
+	let origin = funcOrigin(ft, funcReads: funcReads, f: call.fn)
+	let home = funcEntry(ft, funcReads: funcReads, f: origin).module
+	if home == module then return lentFromOf(typing.facts, f: origin, position: position)
+	// A built-in's module is none (below 0), and it has no body.
+	if home < 0 or modIndex(home) >= p.moduleCount() then return true
+	return lentFromOf(p.typingAt(modIndex(home)).facts, f: origin, position: position)
+end 'lendsFrom'
+
+function lentFromOf(facts CallFacts, f FuncID, position Count) returns bool
+	var slot as Count
+	if not facts.lentFrom.find(f as Count, slot: slot) then return true
+	return facts.lentFrom.valueAt(slot).contains(position)
+end 'lentFromOf'
 
 // lendsAsView is whether a value of the type have, given to a let parameter of the type want, is lent as a view of the whole
 // array: have is an `Array with T` or a `FixedArray` of T, whose box is an array's, and want an `ArrayView with T` of the same

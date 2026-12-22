@@ -1,0 +1,62 @@
+// An `async` call takes what it passes into its coroutine, so it takes no borrowed result that may lie in a default, which the
+// statement makes and drops, whether the argument of the default is left out or written. A variable that holds the value
+// lasts as long as the coroutine reads it, and is passed.
+//
+// The calls awaited at once are refused as their written forms are. An `async` call awaited at once is to be accepted
+// wherever the direct call is (the design of issue #866), so these two lines change with it.
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+function numbers(n Num) returns Nums
+	return [n, 8, 9]
+end 'numbers'
+
+function pick(b Nums = numbers(5)) returns borrowed Nums
+	return b
+end 'pick'
+
+function either(a Nums, other bool, b Nums = numbers(5)) returns borrowed Nums
+	if other then return b
+	return a
+end 'either'
+
+function size(a Nums) returns Count
+	return a.count()
+end 'size'
+
+function omittedAtOnce()
+	print("{await async size(pick())}\n")
+end 'omittedAtOnce'
+
+function writtenAtOnce()
+	print("{await async size(pick(numbers(5)))}\n")
+end 'writtenAtOnce'
+
+function awaitedLater()
+	let v = numbers(7)
+	let later = async size(either(v, other: false))
+	print("{await later}\n")
+end 'awaitedLater'
+
+// The variable form, which is accepted.
+function awaitedWithVariable()
+	let v = numbers(7)
+	let held = numbers(5)
+	let kept = async size(either(v, other: false, b: held))
+	print("{await kept}\n")
+end 'awaitedWithVariable'
+
+function main() returns ExitCode
+	omittedAtOnce()
+	writtenAtOnce()
+	awaitedLater()
+	awaitedWithVariable()
+	return 0
+end 'main'
+
+// expect-error: E3901 at 29:27
+// expect-error: E3901 at 33:27
+// expect-error: E3901 at 38:25
+
+// unsupported-targets: wasm32-wasi

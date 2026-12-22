@@ -28,7 +28,8 @@ and gives minimaxon's choice. Changes to the borrowed designs wait until they wo
   there are few of them: a new data structure is built from them, not added to them.
 - **Follow the sources.** Each rule maps to a rule of one of the three designs, so their soundness arguments are
   ours, and a disagreement is a bug, not a new ruling.
-- **Local.** Every check reads one function and the signatures it calls.
+- **Local.** Every check reads one function and the signatures it calls, with what the check of each callee
+  published of it.
 
 ## Why the maxon design grew to fifty rulings
 

@@ -60,6 +60,7 @@ enum OwnershipDoor
 	scalarBesideMutates
 	destructs
 	borrowReturned
+	lentParameter
 	heldPart
 	heldOperand
 	heldArgument
@@ -125,6 +126,7 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		scalarBesideMutates gives "a scalar read beside a mutates argument"
 		destructs gives "a destructor, then a use"
 		borrowReturned gives "a function that returns a borrowed place"
+		lentParameter gives "a call whose callee returns some of its parameters"
 		heldPart gives "a place read as a part of a string that a later part moves or replaces"
 		heldOperand gives "a place read as the left operand of a comparison whose right operand moves or replaces it"
 		heldArgument gives "a place passed as an argument or a receiver beside a later argument that moves or replaces it"
@@ -184,6 +186,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		scalarBesideMutates gives "so b.assign(b.v) ... are fine for integers, and only beside its own place passed mutates (raise(n, by: n)) is it refused"
 		destructs gives "a value of it is ended by calling a destructor, which moves the receiver in ... Using it afterwards is E3102"
 		borrowReturned gives "A local, a match binding ... are E3926"
+		lentParameter gives "The place lies in the parameters, self among them, that some return of the callee may give a place of ..., so the result borrows those of the arguments given to its let and mutates parameters, the receiver among them, for as long as the caller uses it ...; of the default of an argument the call leaves out: What the default makes lives as long as an argument written there would ...: its statement ends it, so what the call borrows of it, or lends of it where the callee may return a place in it, outlives the statement (bound, returned ...) only where a binding keeps it ..., and is E3927 or E3926 otherwise"
 		heldPart gives "Wherever lowering evaluates an operand to a borrow of a managed place, then evaluates the next, then uses the borrow, the place stays borrowed through the next ...: each part of an interpolated string that is joined from what it reads. A later part that moves or changes the place is refused (E3186), whichever part it is"
 		heldOperand gives "the left operand of a string comparison while the right is [evaluated] ...: a call in there that changes an overlapping place is refused (E3186): a.get(0) == wipe(a)"
 		heldArgument gives "An argument that is a borrowed place stays borrowed while the later arguments are evaluated ... so a call nested there that changes an overlapping place is refused too (E3186)"
@@ -232,6 +235,7 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		exclusiveFields or
 		destructs or
 		borrowReturned or
+		lentParameter or
 		heldPart or
 		heldOperand or
 		heldArgument or
@@ -288,7 +292,8 @@ function takesCondition(door OwnershipDoor) returns bool
 		holderBound or
 		moveThenRead or
 		lendHeld or
-		lendTried gives true
+		lendTried or
+		lentParameter gives true
 		viewOuterPlace or
 		viewInnerBlock or
 		viewKept or
@@ -981,6 +986,7 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		scalarBesideMutates or
 		destructs or
 		borrowReturned or
+		lentParameter or
 		heldPart or
 		heldOperand or
 		heldArgument or
@@ -1138,6 +1144,139 @@ function borrowReturnedCase(d CaseDraw, name String, calm bool) returns CaseText
 	return out
 end 'borrowReturnedCase'
 
+// LentShape is how the function of a lentParameter case gives the parameter it returns.
+enum LentShape
+	direct
+	chained
+	triedFallback
+	triedPlace
+	viewElement
+end 'LentShape'
+
+function lentShapeText(shape LentShape) returns String
+	return match shape 'shape'
+		direct gives "as itself"
+		chained gives "through a function it calls"
+		triedFallback gives "on the fallback of a lent try"
+		triedPlace gives "through the lent try of a function it calls"
+		viewElement gives "as an element of a view of it"
+	end 'shape'
+end 'lentShapeText'
+
+// SecondArgument is what a lentParameter case passes as b: nothing, so that its default is made, a value made in the call,
+// or a variable that the case may replace.
+enum SecondArgument
+	omitted
+	temporary
+	variable
+end 'SecondArgument'
+
+function secondArgumentText(second SecondArgument) returns String
+	return match second 'second'
+		omitted gives "left out"
+		temporary gives "a temporary"
+		variable gives "a var"
+	end 'second'
+end 'secondArgumentText'
+
+// lentValue is a value of a parameter of the function of a lentParameter case, its String made at run time: the String, or
+// for a shape that takes an element of a view the array of it.
+function lentArgument(shape LentShape, what String, from String = "pick") returns String
+	let text = made(what, from: from)
+	if shape == LentShape.viewElement then return "[{text}]"
+	return text
+end 'lentArgument'
+
+// lentHelpers declares helper(a, b), which returns a, or b where second, as shape gives it, on the path every run takes, and
+// the function it gives it through where the shape has one. That function returns its second parameter where crossed, and is
+// declared before helper where first.
+function lentHelpers(shape LentShape, helper String, second bool, crossed bool, first bool) returns Blocks
+	let returned = "b" if second else "a"
+	let other = "a" if second else "b"
+	let typeName = "Texts" if shape == LentShape.viewElement else "String"
+	let size = "count()" if shape == LentShape.viewElement else "byteLength()"
+	let next = "{helper}Next"
+	let passed = "{next}({other}, y: {returned})" if crossed else "{next}({returned}, y: {other})"
+	let given = "y" if crossed else "x"
+	let unused = "x" if crossed else "y"
+	let empty = "{kwIf} {other}.{size} == 0 {kwThen} {panicking("empty")}"
+	let lent = "{kwReturns} {kwBorrowed} String"
+	let throwing = "{lent} {kwThrows} ArrayError"
+	let thrown = "{kwThrow} ArrayError.emptySlot"
+	let body = match shape 'body'
+		direct gives [empty, "{kwReturn} {returned}"]
+		chained gives ["{kwReturn} {passed}"]
+		triedFallback gives ["{kwReturn} {tried("{next}({other})", fallback: returned)}"]
+		triedPlace gives ["{kwReturn} {tried(passed, fallback: quoted("none"))}"]
+		viewElement gives [empty, "{kwLet} v = {slice(returned, count: 1)}", "{kwReturn} {tried("v.get(0)", fallback: panicking("empty"))}"]
+	end 'body'
+	let outer = block("{kwFunction} {helper}(a {typeName}, b {typeName} = {lentArgument(shape, what: "default", from: "5")}) {lent}", label: helper, body: body)
+	var inner = Blocks.create(0)
+	match shape 'inner'
+		direct or
+		viewElement then break
+		chained then inner.push(block("{kwFunction} {next}(x String, y String) {lent}", label: next, body: ["{kwIf} {unused}.byteLength() == 0 {kwThen} {panicking("empty")}", "{kwReturn} {given}"]))
+		triedFallback then inner.push(block("{kwFunction} {next}(x String) {throwing}", label: next, body: ["{kwIf} x.byteLength() > 0 {kwThen} {thrown}", "{kwReturn} {quoted("none")}"]))
+		triedPlace then inner.push(block("{kwFunction} {next}(x String, y String) {throwing}", label: next, body: ["{kwIf} {unused}.byteLength() == 0 {kwThen} {thrown}", "{kwReturn} {given}"]))
+	end 'inner'
+	var helpers = Blocks.create(0)
+	if first then helpers.append(inner.clone())
+	helpers.push(outer)
+	if not first then helpers.append(inner.clone())
+	return helpers
+end 'lentHelpers'
+
+// lentParameterCase calls a function of two parameters that returns one of them as a borrowed place, the second argument left
+// to its default, made in the call or a variable, and binds the result to a let or reads it in the call's own statement. The
+// second argument lends exactly where the function returns it: a bound result of one that ends with the statement is E3927,
+// and of a variable replaced before the result is read again E3186. Calmed, the result is a copy.
+function lentParameterCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let shape = chosen(rng, from: LentShape.allCases)
+	let second = chosen(rng, from: SecondArgument.allCases)
+	let returnsSecond = rng.chance(halfTheTime)
+	let bound = rng.chance(writtenPercent)
+	let crossed = rng.chance(halfTheTime)
+	let nextFirst = rng.chance(halfTheTime)
+	let held = second == SecondArgument.variable
+	let call = match second 'call'
+		omitted gives "{helper}(s)"
+		temporary gives "{helper}(s, b: {lentArgument(shape, what: "temporary")})"
+		variable gives "{helper}(s, b: t)"
+	end 'call'
+	var body = ["{kwLet} s = {lentArgument(shape, what: "lender")}"]
+	if held then body.push("{introducer(d.changes)} t = {lentArgument(shape, what: "held")}")
+	let change = onlyIf(held and d.changes, line: "t = {lentArgument(shape, what: "changed")}")
+	if not bound 'statement'
+		body.push(readText(call))
+		body.append(change)
+	end 'statement' else 'kept'
+		body.push("{kwLet} r = {copiedIf(call, calm: calm)}")
+		if held 'variable'
+			body.push(readText("r"))
+			body.append(arranged(d, conflict: change, read: [readText("r")]))
+		end 'variable' else 'ended'
+			// The read is what shows that the argument is gone, so it is written whatever was drawn.
+			var reading = d.clone()
+			reading.readsAfter = true
+			body.push("{kwLet} other = {made("other")}")
+			body.append(arranged(reading, conflict: [readText("other")], read: [readText("r")]))
+		end 'ended'
+	end 'kept'
+	var facts = "returns {"b" if returnsSecond else "a"} {lentShapeText(shape)}, b {secondArgumentText(second)}, {"bound to a let" if bound else "read in the call's statement"}"
+	if held then facts = "{facts}{writtenText(d.changes, what: "change of the var")}"
+	if held and bound then facts = "{facts}{writtenText(d.readsAfter, what: "read after it")}"
+	var out = CaseText.make(body, facts: facts)
+	out.helpers = lentHelpers(shape, helper: helper, second: returnsSecond, crossed: crossed, first: nextFirst)
+	let lends = returnsSecond and bound
+	if held 'replaced'
+		out.judged(lends and d.changes and d.readsAfter, broken: lends and d.straightRead(), code: diag.errExclusivity, shown: staleKinds())
+	end 'replaced' else 'dropped'
+		out.judged(lends, broken: lends and d.condition != OwnershipCondition.untakenBranch, code: diag.errBorrowEscapes, shown: freedKinds())
+	end 'dropped'
+	return out
+end 'lentParameterCase'
+
 // heldSpare is the place a held door's twin hands to the call, which is not the place it reads.
 let heldSpare = "spare"
 
@@ -1175,6 +1314,7 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		scalarBesideMutates or
 		destructs or
 		borrowReturned or
+		lentParameter or
 		lendRead or
 		lendConverted or
 		lendWritten or
@@ -1450,6 +1590,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		scalarBesideMutates gives scalarBesideMutatesCase(d, calm: calm)
 		destructs gives destructsCase(d, calm: calm)
 		borrowReturned gives borrowReturnedCase(d, name: helper, calm: calm)
+		lentParameter gives lentParameterCase(d, helper: helper, calm: calm)
 		heldPart or
 		heldOperand or
 		heldArgument or

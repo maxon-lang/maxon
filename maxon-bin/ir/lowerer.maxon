@@ -15,15 +15,36 @@ type ExprRef
 	var module as diag.ModuleID
 	var node as ast.NodeID
 	var builtAs as ast.TypeID
+	// site is the record literal and the field it leaves to this default, where the expression is one.
+	var site as Option with ast.DefaultSite
 
 	static function make(module diag.ModuleID, node ast.NodeID) returns ExprRef
-		return ExprRef{module: module, node: node, builtAs: ast.noType}
+		return ExprRef{module: module, node: node, builtAs: ast.noType, site: Option.none}
 	end 'make'
 
 	static function again(module diag.ModuleID, node ast.NodeID, builtAs ast.TypeID) returns ExprRef
-		return ExprRef{module: module, node: node, builtAs: builtAs}
+		return ExprRef{module: module, node: node, builtAs: builtAs, site: Option.none}
 	end 'again'
+
+	static function ofDefault(module diag.ModuleID, node ast.NodeID, consumes site ast.DefaultSite) returns ExprRef
+		return ExprRef{module: module, node: node, builtAs: ast.noType, site: Option.some(site)}
+	end 'ofDefault'
 end 'ExprRef'
+
+// DefaultKeeping is what a binding keeps of the default being lowered, values, and the sites that the nodes being lowered
+// are reached through (ast.KeptValue); both empty outside a default.
+type DefaultKeeping
+	var sites as ast.DefaultSites
+	var values as ast.KeptValues
+
+	static function none() returns DefaultKeeping
+		return DefaultKeeping{sites: ast.DefaultSites.create(0), values: ast.KeptValues.create(0)}
+	end 'none'
+
+	static function make(consumes sites ast.DefaultSites, consumes values ast.KeptValues) returns DefaultKeeping
+		return DefaultKeeping{sites: sites, values: values}
+	end 'make'
+end 'DefaultKeeping'
 
 typealias ExprRefList = Array with ExprRef
 
@@ -377,11 +398,12 @@ end 'ChunkState'
 // module's bodies: a body that lowering reaches may be another module's (an instance of its generic, a constant, a
 // field's default), so a node is looked up in the typing of the module it is in, which module names.
 type Lowerer
-	// module is the module of the nodes being lowered, mi its index, and fnModule the module of the function, whose locals the
-	// nodes name.
+	// module is the module of the nodes being lowered, mi its index, and fnModule the module whose locals the nodes name, whose
+	// slots start at slotBase: the function's, or those of a default or a constant's value being lowered in it (enterValue).
 	var module as diag.ModuleID
 	var mi as Count
 	var fnModule as diag.ModuleID
+	var slotBase as Count
 	var fn as ast.FuncID
 	// origin is the function whose declaration the body is: the function itself, or the generic that it is an instance of.
 	var origin as ast.FuncID
@@ -439,6 +461,8 @@ type Lowerer
 	var keepScope as Option with Count
 	// keptSites are the values the binding being lowered keeps (keepValue), settled once its value is made (settleKept).
 	var keptSites as KeptSites
+	// keeping is what a binding keeps of the default being lowered (enterDefault).
+	var keeping as DefaultKeeping
 	// slotBindings are, when the function keeps spans, the binding of the debug info each slot holds (slotNames).
 	var slotBindings as SlotNames
 	// resultWords is how many words the result of the function takes where it writes it to the area its caller passes as its
@@ -465,7 +489,7 @@ type Lowerer
 	var copyables as table.IntMap with bool
 
 	static function new(consumes instances InstanceSet) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), parallelSlots: SlotLoopList.create(0), slotWords: Array.create(0), slotTuples: Array.create(0), settledTuple: noReg, slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new()}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), parallelSlots: SlotLoopList.create(0), slotWords: Array.create(0), slotTuples: Array.create(0), settledTuple: noReg, slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), keeping: DefaultKeeping.none(), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new()}
 	end 'new'
 
 	function handlerAt(at Count) returns borrowed TryHandler
@@ -514,6 +538,54 @@ function enterExpr(mutates l Lowerer, p ast.Project, e ExprRef)
 	ast.enterExpr(p, module: e.module, node: e.node)
 	setModule(l, m: e.module)
 end 'enterExpr'
+
+// NamedLocals are whose locals the nodes being lowered name: those of module, whose slots start at base.
+type NamedLocals
+	var module as diag.ModuleID
+	var base as Count
+
+	static function make(module diag.ModuleID, base Count) returns NamedLocals
+		return NamedLocals{module: module, base: base}
+	end 'make'
+end 'NamedLocals'
+
+// enterValue makes the locals that the nodes being lowered name those of e, where e is a default or a constant's value that
+// declares some (ast.Typing.valueLocals), and gives those it leaves, which leaveValue enters again. Each evaluation has slots
+// of its own, since the function it is lowered in has others at the indexes the checker gave these.
+function enterValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ExprRef) returns NamedLocals
+	let outer = NamedLocals.make(l.fnModule, base: l.slotBase)
+	var at as Count
+	if not p.typingAt(ast.modIndex(e.module)).valueLocals.find(e.node as Count, slot: at) then return outer
+	l.fnModule = e.module
+	l.slotBase = l.b.f.slots.count()
+	declareSlots(l, p: p, ms: ms, ids: p.typingAt(ast.modIndex(e.module)).valueLocals.valueAt(at).clone())
+	return outer
+end 'enterValue'
+
+function leaveValue(mutates l Lowerer, outer NamedLocals)
+	l.fnModule = outer.module
+	l.slotBase = outer.base
+end 'leaveValue'
+
+// enterDefault makes what is lowered next the default that site leaves out, and gives what it leaves, which l.keeping is
+// given again after it. What a binding of a statement keeps of it is what the checker recorded at the site; a default left
+// out within a kept default keeps what that record says of it.
+function enterDefault(mutates l Lowerer, p ast.Project, site ast.DefaultSite) returns DefaultKeeping
+	let recorded = ast.keptInDefault(p.typingAt(ast.modIndex(site.module)), site: site)
+	var sites = ast.DefaultSites.create(0)
+	if recorded.count() == 0 then sites = l.keeping.sites.clone()
+	sites.push(site.clone())
+	let values = l.keeping.values.clone() if recorded.count() == 0 else recorded
+	return exchange(l.keeping, value: DefaultKeeping.make(sites, values: values))
+end 'enterDefault'
+
+// keptOfDefault is whether a binding keeps the value of e, a node of the default being lowered.
+function keptOfDefault(l Lowerer, e ast.NodeID) returns bool
+	for value in l.keeping.values 'kept'
+		if value.isAt(l.keeping.sites, home: l.module, at: e) then return true
+	end 'kept'
+	return false
+end 'keptOfDefault'
 
 // popPending forgets the values in flight past the first n.
 function popPending(mutates l Lowerer, n Count)

@@ -13,16 +13,23 @@ end 'ConstForm'
 
 typealias ConstFormList = Array with ConstForm
 
+typealias WalkedDefaults = Array with Count
+
 // FormWalk is what the walk of a value knows. At check (whole false) it reads the module's own typing and the forms other
 // constants were given, and takes a literal factory's body and a field's default as assumed; whole, it reads every module's
-// typing and body, with the parameters of the literal factory being read bound to the forms of its arguments.
+// typing and body, with the parameters of the literal factory being read bound to the forms of its arguments. open are the
+// assumed constants it is inside the values of, outermost first, and loop the first of them met again, from that one on;
+// defaults are the field's defaults it is inside of, each by its module and node.
 type FormWalk
 	var whole as bool
 	var params as LocalIDList
 	var args as ConstFormList
+	var open as DeclRefList
+	var loop as DeclRefList
+	var defaults as WalkedDefaults
 
 	static function make(whole bool) returns FormWalk
-		return FormWalk{whole: whole, params: LocalIDList.create(0), args: ConstFormList.create(0)}
+		return FormWalk{whole: whole, params: LocalIDList.create(0), args: ConstFormList.create(0), open: DeclRefList.create(0), loop: DeclRefList.create(0), defaults: WalkedDefaults.create(0)}
 	end 'make'
 end 'FormWalk'
 
@@ -35,20 +42,68 @@ end 'checkedForm'
 // constantForm is the form of the constant ref where lowering reads it: the form the checker gave it, an assumed one walked
 // again whole. Since the walk is the same, a form the checker did not assume is the one lowering finds.
 export function constantForm(p Project, ms ModuleState, ref DeclRef) returns ConstForm
-	let form = storedForm(p, ms: ms, ref: ref)
-	if form != ConstForm.assumed then return form
-	let node = constantValueNode(p, ref: ref)
-	enterExpr(p, module: ref.module, node: node)
-	let resolved = expressionForm(p, ms: ms, module: ref.module, e: node)
-	if resolved != ConstForm.box and resolved != ConstForm.built then panic("ast: an assumed constant is neither a box nor built")
-	return resolved
+	return constantFormIn(p, ms: ms, typing: p.typingAt(modIndex(ref.module)), tree: p.moduleAt(modIndex(ref.module)).tree, ref: ref)
 end 'constantForm'
 
-// expressionForm is the form of e, an expression of the module, walked whole.
-export function expressionForm(p Project, ms ModuleState, module diag.ModuleID, e NodeID) returns ConstForm
+// constantFormIn is constantForm asked from the module of typing and tree, whose typing need not be a product yet, as it is
+// not while the module is checked. Every module that the walk then reads is one the module names, through others or not,
+// whose check has ended; and none of those names it, so a walk that leaves the module never comes back to it.
+export function constantFormIn(p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns ConstForm
 	var w = FormWalk.make(true)
+	return resolvedForm(w, p: p, ms: ms, typing: typing, tree: tree, ref: ref)
+end 'constantFormIn'
+
+// constantLoop are the constants through which the value of ref reaches one of them again, each read in the one before it and
+// the first in the last, and none where no value holds itself. The order of a module's constants follows the names their
+// values write, and this walk a literal factory's body and a field's default too.
+export function constantLoop(p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns DeclRefList
+	var w = FormWalk.make(true)
+	_ = resolvedForm(w, p: p, ms: ms, typing: typing, tree: tree, ref: ref)
+	return w.loop.clone()
+end 'constantLoop'
+
+// resolvedForm is constantFormIn as the walk w meets ref. A constant met inside its own value is taken to be in the data,
+// which ends the walk there and refuses nothing that follows: the check of its module refuses it (constantLoop).
+function resolvedForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, ref DeclRef) returns ConstForm
+	let form = storedForm(p, ms: ms, ref: ref)
+	if form != ConstForm.assumed then return form
+	for (i, outer) in w.open.enumerated() 'open'
+		if outer.module != ref.module or outer.ordinal != ref.ordinal then continue 'open'
+		if w.loop.count() == 0 'first'
+			for k in i as Count upto w.open.count() 'inner'
+				w.loop.push(w.open.get(k).clone())
+			end 'inner'
+		end 'first'
+		return ConstForm.box
+	end 'open'
+	let node = constantValueNode(p, ref: ref)
+	if ref.module != typing.module then enterExpr(p, module: ref.module, node: node)
+	w.open.push(ref.clone())
+	let resolved = formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: ref.module, e: node)
+	_ = try w.open.pop() otherwise panic("ast: a walk left a constant it did not enter")
+	if resolved != ConstForm.box and resolved != ConstForm.built then panic("ast: an assumed constant is neither a box nor built")
+	return resolved
+end 'resolvedForm'
+
+// rawInData is whether the raw values of the cases of an enum or a union are datums of the executable, each a box: else
+// every case's is built where it is read, so a read has one owner whichever case it is. It is asked from the module of typing
+// and tree, as constantFormIn is.
+export function rawInData(p Project, ms ModuleState, typing Typing, tree Tree, origin TypeID) returns bool
+	if rawKindOf(p, ms: ms, t: origin) != RawKind.value then return false
+	let module = typeEntry(ms.types, reads: p.types, t: origin).decl.module
+	for case in typeEntry(ms.types, reads: p.types, t: origin).cases 'each'
+		var w = FormWalk.make(true)
+		if formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: case.rawExpr) != ConstForm.box then return false
+	end 'each'
+	return true
+end 'rawInData'
+
+// formIn is formOf for e, of module, walked from typing and tree: theirs while it is their module's, and the products of
+// module otherwise.
+function formIn(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, module diag.ModuleID, e NodeID) returns ConstForm
+	if module == typing.module then return formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: e)
 	return formOf(w, p: p, ms: ms, typing: p.typingAt(modIndex(module)), tree: p.moduleAt(modIndex(module)).tree, e: e)
-end 'expressionForm'
+end 'formIn'
 
 // constantValueNode is the expression that the constant ref is declared with.
 export function constantValueNode(p Project, ref DeclRef) returns NodeID
@@ -97,7 +152,7 @@ function formOf(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tr
 	if (tk == TypeKind.constInt or tk == TypeKind.constFloat) and not branches then return ConstForm.word
 	if k == NodeKind.intLit or k == NodeKind.floatLit or k == NodeKind.boolLit then return ConstForm.word
 	if k == NodeKind.strLit then return ConstForm.word if tree.strIsPlain(strLitPartsRef(tree, id: e)) else ConstForm.built
-	if isNameRead(tree, typing: typing, e: e) then return nameForm(w, p: p, ms: ms, typing: typing, e: e)
+	if isNameRead(tree, typing: typing, e: e) then return nameForm(w, p: p, ms: ms, typing: typing, tree: tree, e: e)
 	if k == NodeKind.memberExpr then return memberForm(p, ms: ms, typing: typing, e: e, ty: ty)
 	if k == NodeKind.castExpr 'cast'
 		let inner = castExprE(tree, id: e)
@@ -126,10 +181,10 @@ end 'formOf'
 
 // nameForm is the form of a name in a value: another constant's, or the argument a parameter of the literal factory being
 // read is bound to. A function named as a value is a closure, which shares a count, and a field of self is no constant.
-function nameForm(w FormWalk, p Project, ms ModuleState, typing Typing, e NodeID) returns ConstForm
+function nameForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns ConstForm
 	if not typing.names.has(e as Count) then return ConstForm.built
 	let name = typing.names.expect(e as Count, what: "name")
-	if name.kind == NameKind.nameConst then return constantForm(p, ms: ms, ref: name.decl) if w.whole else storedForm(p, ms: ms, ref: name.decl)
+	if name.kind == NameKind.nameConst then return resolvedForm(w, p: p, ms: ms, typing: typing, tree: tree, ref: name.decl) if w.whole else storedForm(p, ms: ms, ref: name.decl)
 	if name.kind == NameKind.nameLocal 'param'
 		for i in 0 upto w.params.count() 'each'
 			if w.params.get(i) == name.local then return try w.args.get(i) otherwise panic("ast: a parameter of a factory bound to no argument")
@@ -210,20 +265,21 @@ function factoryForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 	if not w.whole then return ConstForm.assumed
 	let fn = info.fn
 	if not bodyReadable(p, ms: ms, f: fn) then return ConstForm.built
-	let fmi = modIndex(funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module)
+	let module = funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
 	let body = funcEntry(ms.funcs, funcReads: p.funcs, f: fn).bodyRef
-	if p.moduleAt(fmi).tree.listLen(body) != 1 then return ConstForm.built
-	let s = p.moduleAt(fmi).tree.listAt(body, index: 0) as NodeID
-	if p.moduleAt(fmi).tree.kindOf(s) != NodeKind.returnStmt then return ConstForm.built
-	let value = returnStmtValue(p.moduleAt(fmi).tree, id: s)
-	if value == 0 or p.moduleAt(fmi).tree.kindOf(value) != NodeKind.structLitExpr then return ConstForm.built
+	let literal = returnedLiteral(tree, body: body) if module == typing.module else returnedLiteral(p.moduleAt(modIndex(module)).tree, body: body)
+	var value = 0 as NodeID
+	match literal 'literal'
+		some(node) then value = node
+		none then return ConstForm.built
+	end 'literal'
 	var params = LocalIDList.create(0)
 	for i in 0 upto args.count() 'bind'
 		params.push(paramLocal(p, ms: ms, f: fn, index: i))
 	end 'bind'
 	let savedParams = exchange(w.params, value: params)
 	let savedArgs = exchange(w.args, value: args)
-	let form = formOf(w, p: p, ms: ms, typing: p.typingAt(fmi), tree: p.moduleAt(fmi).tree, e: value)
+	let form = formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: value)
 	w.params = savedParams
 	w.args = savedArgs
 	return form
@@ -244,14 +300,24 @@ function literalForm(mutates w FormWalk, p Project, ms ModuleState, typing Typin
 			part = formOf(w, p: p, ms: ms, typing: typing, tree: tree, e: value)
 		end 'given' else if w.whole 'default'
 			let origin = typeEntry(ms.types, reads: p.types, t: lit.ty).effectiveOrigin()
-			let dmi = modIndex(typeEntry(ms.types, reads: p.types, t: origin).decl.module)
-			part = formOf(w, p: p, ms: ms, typing: p.typingAt(dmi), tree: p.moduleAt(dmi).tree, e: typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr)
+			part = defaultForm(w, p: p, ms: ms, typing: typing, tree: tree, module: typeEntry(ms.types, reads: p.types, t: origin).decl.module, e: typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr)
 		end 'default'
 		form = boxWith(form, part: part)
 		if form == ConstForm.built then return form
 	end 'each'
 	return form
 end 'literalForm'
+
+// defaultForm is the form of the field's default e of module, built where the walk is inside it already: such a value holds
+// one of its own kind without end, which no datum does, so it is made where it is read.
+function defaultForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, module diag.ModuleID, e NodeID) returns ConstForm
+	let at = nodeWideKey(modIndex(module), low: e as Count)
+	if w.defaults.contains(at) then return ConstForm.built
+	w.defaults.push(at)
+	let form = formIn(w, p: p, ms: ms, typing: typing, tree: tree, module: module, e: e)
+	_ = try w.defaults.pop() otherwise panic("ast: a walk left a default it did not enter")
+	return form
+end 'defaultForm'
 
 // arrayForm is the form of an array literal e of the type ty: a box where the data lays out the array and each element is
 // known.

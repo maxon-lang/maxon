@@ -253,7 +253,10 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	end 'rebrand'
 	var out = eval(o, p: p, ms: ms, e: e, s: s)
 	if out.dead then return out
-	if ms.tree().kindOf(e) == ast.NodeKind.asyncExpr then out = takePending(o, p: p, ms: ms, e: e, dest: dest, s: out)
+	if ms.tree().kindOf(e) == ast.NodeKind.asyncExpr 'started'
+		out = lendDefaults(o, p: p, ms: ms, e: e, awaited: dest.kind == OwnDestKind.destAwait, s: out)
+		out = takePending(o, p: p, ms: ms, e: e, dest: dest, s: out)
+	end 'started'
 	o.c.typing.consumed.insert(e as Count, value: true)
 	let t = ownType(o, node: e)
 	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.funcTy) and dest.kind != OwnDestKind.destClosure and dest.kind != OwnDestKind.destBinding and dest.kind != OwnDestKind.destCast and dest.kind != OwnDestKind.destBranch 'escapes'
@@ -640,7 +643,7 @@ function heldIn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, 
 	if call != 0 'call'
 		let from = lenders(o, p: p, ms: ms, call: call)
 		if from.count() == 0 then return Option.none
-		return Option.some(ownType(o, node: from.get(0)))
+		return Option.some(lenderType(o, lender: from.get(0)))
 	end 'call'
 	let path = pathOf(o, p: p, ms: ms, e: init)
 	if path.isPlace() and path.root != local then return heldIn(o, p: p, ms: ms, local: path.root)
@@ -1496,6 +1499,9 @@ function textPartOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	var out = s
 	var slot as Count
 	let hooked = o.c.typing.hooks.find(part as Count, slot: slot)
+	// A lender that a call leaves out is found by the call's node (omittedValue), and a hook has none: its method takes nothing,
+	// or the specifier, which lowering passes (check.fitsProtocol).
+	if hooked and o.c.typing.hooks.valueAt(slot).ordered.count() > 0 then panic("ownership: the toString() of an interpolation has arguments")
 	if hooked and o.c.typing.hooks.valueAt(slot).selfConv != ast.Convention.convLet 'changing'
 		let call = o.c.typing.hooks.valueAt(slot).clone()
 		out = userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: part), e: part, call: call, receiver: part, s: out)
@@ -1738,7 +1744,10 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	end 'receiver'
 	for i in 0 upto n 'args'
 		let arg = call.ordered.get(i)
-		if arg == 0 then continue 'args'
+		if arg == 0 'omitted'
+			declareDefault(o, p: p, ms: ms, site: e, place: i)
+			continue 'args'
+		end 'omitted'
 		let conv = call.paramSpecAt(i).conv
 		let name = call.paramSpecAt(i).name.clone()
 		if conv == ast.Convention.convMutates then requireNotReceiver(o, p: p, ms: ms, arg: arg, param: name)
@@ -2263,7 +2272,9 @@ function structLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	var unassigned = Unassigned.none()
 	let held = o.projections.count()
 	for i in 0 upto lit.ordered.count() 'fields'
-		if lit.ordered.get(i) != 0 'given'
+		if lit.ordered.get(i) == 0 'omitted'
+			declareDefault(o, p: p, ms: ms, site: e, place: i)
+		end 'omitted' else 'given'
 			let name = ast.typeEntry(ms.types, reads: p.types, t: orig).fieldAt(i).name.clone()
 			if factory 'deferrable'
 				let hidden = deferredLocalAt(o, node: lit.ordered.get(i))

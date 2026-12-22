@@ -259,6 +259,27 @@ function loadArrayOfDeclRef(mutates r table.CacheReader) returns Array with Decl
 	return a
 end 'loadArrayOfDeclRef'
 
+function storeArrayOfDefaultSite(mutates w table.CacheWriter, v Array with DefaultSite)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeDefaultSite(w, v: item)
+	end 'items'
+end 'storeArrayOfDefaultSite'
+
+function loadArrayOfDefaultSite(mutates r table.CacheReader) returns Array with DefaultSite
+	let n = r.items()
+	var a as Array with DefaultSite
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(20, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 20 otherwise panic("cache: a place past memory")
+		a.push(DefaultSite.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfDefaultSite'
+
 function storeArrayOfDiagU32(mutates w table.CacheWriter, v Array with diag.U32)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -554,6 +575,24 @@ function loadArrayOfIntBounds(mutates r table.CacheReader) returns Array with In
 	end 'items'
 	return a
 end 'loadArrayOfIntBounds'
+
+function storeArrayOfKeptValue(mutates w table.CacheWriter, v Array with KeptValue)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeKeptValue(w, v: item)
+	end 'items'
+end 'storeArrayOfKeptValue'
+
+function loadArrayOfKeptValue(mutates r table.CacheReader) returns Array with KeptValue
+	let n = r.items()
+	var a as Array with KeptValue
+	a = Array.create(0)
+	a.reserve(n)
+	for _ in 0 upto n 'items'
+		a.push(KeptValue.cacheLoad(r))
+	end 'items'
+	return a
+end 'loadArrayOfKeptValue'
 
 function storeArrayOfLocalID(mutates w table.CacheWriter, v Array with LocalID)
 	w.word64(v.count() as Word64)
@@ -976,6 +1015,7 @@ end 'BoundCall'
 
 function storeCallFacts(mutates w table.CacheWriter, v CallFacts)
 	storeIntMapOfBool(w, v: v.lendsPlace)
+	storeIntMapOfArrayOfCount(w, v: v.lentFrom)
 	storeIntMapOfWaiting(w, v: v.waiting)
 	storeIntMapOfArrayOfBoundCall(w, v: v.boundCalls)
 	storeIntMapOfArrayOfCount(w, v: v.paramCalls)
@@ -990,11 +1030,14 @@ function storeCallFacts(mutates w table.CacheWriter, v CallFacts)
 	storeIntMapOfString(w, v: v.storedMissingEntry)
 	storeIntMapOfPastFacts(w, v: v.past)
 	storeIntMapOfPastFacts(w, v: v.storedPast)
+	storeIntMapOfDefaultLends(w, v: v.defaultLends)
+	w.flag(v.judgedDefaults)
 end 'storeCallFacts'
 
 extension CallFacts
 	static function cacheLoad(mutates r table.CacheReader) returns CallFacts
 		let theLendsPlace = loadIntMapOfBool(r)
+		let theLentFrom = loadIntMapOfArrayOfCount(r)
 		let theWaiting = loadIntMapOfWaiting(r)
 		let theBoundCalls = loadIntMapOfArrayOfBoundCall(r)
 		let theParamCalls = loadIntMapOfArrayOfCount(r)
@@ -1009,7 +1052,9 @@ extension CallFacts
 		let theStoredMissingEntry = loadIntMapOfString(r)
 		let thePast = loadIntMapOfPastFacts(r)
 		let theStoredPast = loadIntMapOfPastFacts(r)
-		return CallFacts{lendsPlace: theLendsPlace, waiting: theWaiting, boundCalls: theBoundCalls, paramCalls: theParamCalls, unseen: theUnseen, unpoliced: theUnpoliced, storedWaiting: theStoredWaiting, storedBoundCalls: theStoredBoundCalls, storedUnseen: theStoredUnseen, storedUnpoliced: theStoredUnpoliced, readPositions: theReadPositions, missingEntry: theMissingEntry, storedMissingEntry: theStoredMissingEntry, past: thePast, storedPast: theStoredPast}
+		let theDefaultLends = loadIntMapOfDefaultLends(r)
+		let theJudgedDefaults = r.flag()
+		return CallFacts{lendsPlace: theLendsPlace, lentFrom: theLentFrom, waiting: theWaiting, boundCalls: theBoundCalls, paramCalls: theParamCalls, unseen: theUnseen, unpoliced: theUnpoliced, storedWaiting: theStoredWaiting, storedBoundCalls: theStoredBoundCalls, storedUnseen: theStoredUnseen, storedUnpoliced: theStoredUnpoliced, readPositions: theReadPositions, missingEntry: theMissingEntry, storedMissingEntry: theStoredMissingEntry, past: thePast, storedPast: theStoredPast, defaultLends: theDefaultLends, judgedDefaults: theJudgedDefaults}
 	end 'cacheLoad'
 end 'CallFacts'
 
@@ -1245,6 +1290,51 @@ extension DeclRef
 		return DeclRef{module: theModule, ordinal: theOrdinal}
 	end 'cacheLoadAt'
 end 'DeclRef'
+
+function storeDefaultKeeps(mutates w table.CacheWriter, v DefaultKeeps)
+	storeArrayOfKeptValue(w, v: v.place)
+	storeArrayOfKeptValue(w, v: v.borrows)
+end 'storeDefaultKeeps'
+
+extension DefaultKeeps
+	static function cacheLoad(mutates r table.CacheReader) returns DefaultKeeps
+		let thePlace = loadArrayOfKeptValue(r)
+		let theBorrows = loadArrayOfKeptValue(r)
+		return DefaultKeeps{place: thePlace, borrows: theBorrows}
+	end 'cacheLoad'
+end 'DefaultKeeps'
+
+function storeDefaultLends(mutates w table.CacheWriter, v DefaultLends)
+	w.word8(v.place.ordinal as Word64)
+	w.word8(v.borrows.ordinal as Word64)
+	w.flag(v.held)
+	w.flag(v.capturesNothing)
+end 'storeDefaultLends'
+
+extension DefaultLends
+	static function cacheLoadAt(r table.CacheReader, at Count) returns DefaultLends
+		let thePlace = try LentLife.fromRawValue(r.word8At(at, offset: 0) as Count) otherwise panic("cache: a stored LentLife is out of its range")
+		let theBorrows = try LentLife.fromRawValue(r.word8At(at, offset: 1) as Count) otherwise panic("cache: a stored LentLife is out of its range")
+		let theHeld = r.flagAt(at, offset: 2)
+		let theCapturesNothing = r.flagAt(at, offset: 3)
+		return DefaultLends{place: thePlace, borrows: theBorrows, held: theHeld, capturesNothing: theCapturesNothing}
+	end 'cacheLoadAt'
+end 'DefaultLends'
+
+function storeDefaultSite(mutates w table.CacheWriter, v DefaultSite)
+	w.word64(v.module as Word64)
+	w.word32(v.node as Word64)
+	w.word64(v.place as Word64)
+end 'storeDefaultSite'
+
+extension DefaultSite
+	static function cacheLoadAt(r table.CacheReader, at Count) returns DefaultSite
+		let theModule = try (r.int64At(at, offset: 0) as diag.ModuleID) otherwise panic("cache: a stored diag.ModuleID is out of its range")
+		let theNode = try (r.word32At(at, offset: 8) as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
+		let thePlace = r.word64At(at, offset: 12) as Count
+		return DefaultSite{module: theModule, node: theNode, place: thePlace}
+	end 'cacheLoadAt'
+end 'DefaultSite'
 
 function storeExtAlias(mutates w table.CacheWriter, v ExtAlias)
 	w.word64(v.owner as Word64)
@@ -1765,6 +1855,27 @@ function loadIntMapOfDeclRef(mutates r table.CacheReader) returns table.IntMap w
 	return m
 end 'loadIntMapOfDeclRef'
 
+function storeIntMapOfDefaultLends(mutates w table.CacheWriter, v table.IntMap with DefaultLends)
+	w.word64(v.count() as Word64)
+	for i in v.inKeyOrder() 'entries'
+		w.word64(v.keyAt(i) as Word64)
+		storeDefaultLends(w, v: v.valueAt(i))
+	end 'entries'
+end 'storeIntMapOfDefaultLends'
+
+function loadIntMapOfDefaultLends(mutates r table.CacheReader) returns table.IntMap with DefaultLends
+	let length = r.items()
+	let first = r.block(12, count: length)
+	if r.broken then return table.IntMap.new()
+	var m as table.IntMap with DefaultLends
+	m = table.IntMap.sized(length)
+	for i in 0 upto length 'entries'
+		let at = try first + i * 12 otherwise panic("cache: a place past memory")
+		m.insert(r.word64At(at, offset: 0) as Count, value: DefaultLends.cacheLoadAt(r, at: try at + 8 otherwise panic("cache: a place past memory")))
+	end 'entries'
+	return m
+end 'loadIntMapOfDefaultLends'
+
 function storeIntMapOfDiagModuleID(mutates w table.CacheWriter, v table.IntMap with diag.ModuleID)
 	w.word64(v.count() as Word64)
 	for i in v.inKeyOrder() 'entries'
@@ -2152,6 +2263,7 @@ function storeKeptTyping(mutates w table.CacheWriter, v Typing, keep KeptParts)
 	storeKeptTypingDrains(w, v: v.drains, keep: keep)
 	storeKeptTypingExpansions(w, v: v.expansions, keep: keep)
 	storeKeptTypingFuncLocals(w, v: v.funcLocals, keep: keep)
+	storeKeptTypingValueLocals(w, v: v.valueLocals, keep: keep)
 	storeKeptTypingFuncUses(w, v: v.funcUses, keep: keep)
 	storeKeptTypingFieldUses(w, v: v.fieldUses, keep: keep)
 	storeKeptTypingConsumed(w, v: v.consumed, keep: keep)
@@ -2161,6 +2273,8 @@ function storeKeptTyping(mutates w table.CacheWriter, v Typing, keep KeptParts)
 	storeKeptTypingLentTries(w, v: v.lentTries, keep: keep)
 	storeKeptTypingFallbackHolds(w, v: v.fallbackHolds, keep: keep)
 	storeKeptTypingKeptValues(w, v: v.keptValues, keep: keep)
+	storeKeptTypingKeptInDefaults(w, v: v.keptInDefaults, keep: keep)
+	storeKeptTypingDefaultKeeps(w, v: v.defaultKeeps, keep: keep)
 	storeKeptTypingRebrands(w, v: v.rebrands, keep: keep)
 	storeKeptTypingCastLiterals(w, v: v.castLiterals, keep: keep)
 	storeKeptTypingBoxes(w, v: v.boxes, keep: keep)
@@ -2198,6 +2312,7 @@ extension Typing
 		let theDrains = loadKeptTypingDrains(r)
 		let theExpansions = loadKeptTypingExpansions(r)
 		let theFuncLocals = loadKeptTypingFuncLocals(r)
+		let theValueLocals = loadKeptTypingValueLocals(r)
 		let theFuncUses = loadKeptTypingFuncUses(r)
 		let theFieldUses = loadKeptTypingFieldUses(r)
 		let theConsumed = loadKeptTypingConsumed(r)
@@ -2207,6 +2322,8 @@ extension Typing
 		let theLentTries = loadKeptTypingLentTries(r)
 		let theFallbackHolds = loadKeptTypingFallbackHolds(r)
 		let theKeptValues = loadKeptTypingKeptValues(r)
+		let theKeptInDefaults = loadKeptTypingKeptInDefaults(r)
+		let theDefaultKeeps = loadKeptTypingDefaultKeeps(r)
 		let theRebrands = loadKeptTypingRebrands(r)
 		let theCastLiterals = loadKeptTypingCastLiterals(r)
 		let theBoxes = loadKeptTypingBoxes(r)
@@ -2227,7 +2344,7 @@ extension Typing
 		let theUnsoundValues = NodeBoolMap.new()
 		let theRefusedTypes = TypeFlagMap.new()
 		let theDeclared = r.flag()
-		return Typing{module: theModule, types: theTypes, arith: theArith, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, copiedConstants: theCopiedConstants, asyncOwned: theAsyncOwned, asyncWide: theAsyncWide, lentTries: theLentTries, fallbackHolds: theFallbackHolds, keptValues: theKeptValues, rebrands: theRebrands, castLiterals: theCastLiterals, boxes: theBoxes, staticInstances: theStaticInstances, parallelCrossings: theParallelCrossings, genericStores: theGenericStores, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, partyCauses: thePartyCauses, counts: theCounts, operands: theOperands, discards: theDiscards, flowNotes: theFlowNotes, unsoundBodies: theUnsoundBodies, unsoundValues: theUnsoundValues, refusedTypes: theRefusedTypes, declared: theDeclared}
+		return Typing{module: theModule, types: theTypes, arith: theArith, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, valueLocals: theValueLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, copiedConstants: theCopiedConstants, asyncOwned: theAsyncOwned, asyncWide: theAsyncWide, lentTries: theLentTries, fallbackHolds: theFallbackHolds, keptValues: theKeptValues, keptInDefaults: theKeptInDefaults, defaultKeeps: theDefaultKeeps, rebrands: theRebrands, castLiterals: theCastLiterals, boxes: theBoxes, staticInstances: theStaticInstances, parallelCrossings: theParallelCrossings, genericStores: theGenericStores, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, partyCauses: thePartyCauses, counts: theCounts, operands: theOperands, discards: theDiscards, flowNotes: theFlowNotes, unsoundBodies: theUnsoundBodies, unsoundValues: theUnsoundValues, refusedTypes: theRefusedTypes, declared: theDeclared}
 	end 'cacheLoadKept'
 end 'Typing'
 
@@ -2683,6 +2800,32 @@ function loadKeptTypingFuncLocals(mutates r table.CacheReader) returns table.Int
 	return m
 end 'loadKeptTypingFuncLocals'
 
+function storeKeptTypingValueLocals(mutates w table.CacheWriter, v table.IntMap with (Array with LocalID), keep KeptParts)
+	var kept = 0 as Count
+	let order = v.inKeyOrder()
+	for i in order 'count'
+		if keep.keeps(KeptBy.node, at: v.keyAt(i)) then kept = try kept + 1 otherwise panic("cache: more kept entries than memory")
+	end 'count'
+	w.word64(kept as Word64)
+	for i in order 'entries'
+		if keep.keeps(KeptBy.node, at: v.keyAt(i)) 'kept'
+			w.word64(v.keyAt(i) as Word64)
+			storeArrayOfLocalID(w, v: v.valueAt(i))
+		end 'kept'
+	end 'entries'
+end 'storeKeptTypingValueLocals'
+
+function loadKeptTypingValueLocals(mutates r table.CacheReader) returns table.IntMap with (Array with LocalID)
+	let n = r.items()
+	var m as table.IntMap with (Array with LocalID)
+	m = table.IntMap.sized(n)
+	for _ in 0 upto n 'entries'
+		let key = r.word64() as Count
+		m.insert(key, value: loadArrayOfLocalID(r))
+	end 'entries'
+	return m
+end 'loadKeptTypingValueLocals'
+
 function storeKeptTypingFuncUses(mutates w table.CacheWriter, v table.IntMap with (Array with NodeID), keep KeptParts)
 	var kept = 0 as Count
 	let order = v.inKeyOrder()
@@ -2890,6 +3033,58 @@ function loadKeptTypingKeptValues(mutates r table.CacheReader) returns table.Int
 	end 'entries'
 	return m
 end 'loadKeptTypingKeptValues'
+
+function storeKeptTypingKeptInDefaults(mutates w table.CacheWriter, v table.IntMap with (Array with KeptValue), keep KeptParts)
+	var kept = 0 as Count
+	let order = v.inKeyOrder()
+	for i in order 'count'
+		if keep.keeps(KeptBy.node, at: v.keyAt(i)) then kept = try kept + 1 otherwise panic("cache: more kept entries than memory")
+	end 'count'
+	w.word64(kept as Word64)
+	for i in order 'entries'
+		if keep.keeps(KeptBy.node, at: v.keyAt(i)) 'kept'
+			w.word64(v.keyAt(i) as Word64)
+			storeArrayOfKeptValue(w, v: v.valueAt(i))
+		end 'kept'
+	end 'entries'
+end 'storeKeptTypingKeptInDefaults'
+
+function loadKeptTypingKeptInDefaults(mutates r table.CacheReader) returns table.IntMap with (Array with KeptValue)
+	let n = r.items()
+	var m as table.IntMap with (Array with KeptValue)
+	m = table.IntMap.sized(n)
+	for _ in 0 upto n 'entries'
+		let key = r.word64() as Count
+		m.insert(key, value: loadArrayOfKeptValue(r))
+	end 'entries'
+	return m
+end 'loadKeptTypingKeptInDefaults'
+
+function storeKeptTypingDefaultKeeps(mutates w table.CacheWriter, v table.IntMap with DefaultKeeps, keep KeptParts)
+	var kept = 0 as Count
+	let order = v.inKeyOrder()
+	for i in order 'count'
+		if keep.keeps(KeptBy.node, at: v.keyAt(i)) then kept = try kept + 1 otherwise panic("cache: more kept entries than memory")
+	end 'count'
+	w.word64(kept as Word64)
+	for i in order 'entries'
+		if keep.keeps(KeptBy.node, at: v.keyAt(i)) 'kept'
+			w.word64(v.keyAt(i) as Word64)
+			storeDefaultKeeps(w, v: v.valueAt(i))
+		end 'kept'
+	end 'entries'
+end 'storeKeptTypingDefaultKeeps'
+
+function loadKeptTypingDefaultKeeps(mutates r table.CacheReader) returns table.IntMap with DefaultKeeps
+	let n = r.items()
+	var m as table.IntMap with DefaultKeeps
+	m = table.IntMap.sized(n)
+	for _ in 0 upto n 'entries'
+		let key = r.word64() as Count
+		m.insert(key, value: DefaultKeeps.cacheLoad(r))
+	end 'entries'
+	return m
+end 'loadKeptTypingDefaultKeeps'
 
 function storeKeptTypingRebrands(mutates w table.CacheWriter, v table.IntMap with bool, keep KeptParts)
 	var kept = 0 as Count
@@ -3202,6 +3397,21 @@ function loadKeptTypingOperands(mutates r table.CacheReader) returns table.IntMa
 	end 'entries'
 	return m
 end 'loadKeptTypingOperands'
+
+function storeKeptValue(mutates w table.CacheWriter, v KeptValue)
+	storeArrayOfDefaultSite(w, v: v.sites)
+	w.word64(v.module as Word64)
+	w.word32(v.node as Word64)
+end 'storeKeptValue'
+
+extension KeptValue
+	static function cacheLoad(mutates r table.CacheReader) returns KeptValue
+		let theSites = loadArrayOfDefaultSite(r)
+		let theModule = try (r.int64() as diag.ModuleID) otherwise panic("cache: a stored diag.ModuleID is out of its range")
+		let theNode = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
+		return KeptValue{sites: theSites, module: theModule, node: theNode}
+	end 'cacheLoad'
+end 'KeptValue'
 
 function storeKeyNames(mutates w table.CacheWriter, v KeyNames)
 	storeDeclRef(w, v: v.hashable)
@@ -4034,6 +4244,7 @@ end 'digestBoundCall'
 
 function digestCallFacts(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v CallFacts)
 	digestIntMapByFuncIDOfBool(h, names: names, p: p, ms: ms, v: v.lendsPlace)
+	digestIntMapByFuncIDOfArrayOfCount(h, names: names, p: p, ms: ms, v: v.lentFrom)
 	digestIntMapByFuncIDOfWaiting(h, names: names, p: p, ms: ms, v: v.waiting)
 	digestIntMapByFuncIDOfArrayOfBoundCall(h, names: names, p: p, ms: ms, v: v.boundCalls)
 	digestIntMapByFuncIDOfArrayOfCount(h, names: names, p: p, ms: ms, v: v.paramCalls)
@@ -4048,7 +4259,16 @@ function digestCallFacts(mutates h table.Hasher, mutates names LinkNames, p Proj
 	digestIntMapByNodeIDOfString(h, names: names, p: p, ms: ms, v: v.storedMissingEntry)
 	digestIntMapByFuncIDOfPastFacts(h, names: names, p: p, ms: ms, v: v.past)
 	digestIntMapByNodeIDOfPastFacts(h, names: names, p: p, ms: ms, v: v.storedPast)
+	digestIntMapByNodeIDOfDefaultLends(h, names: names, p: p, ms: ms, v: v.defaultLends)
+	h.addBool(v.judgedDefaults)
 end 'digestCallFacts'
+
+function digestDefaultLends(mutates h table.Hasher, v DefaultLends)
+	h.addCount(v.place.ordinal)
+	h.addCount(v.borrows.ordinal)
+	h.addBool(v.held)
+	h.addBool(v.capturesNothing)
+end 'digestDefaultLends'
 
 function digestFuncFacts(mutates h table.Hasher, v FuncFacts)
 	h.addBool(v.diverges)
@@ -4140,6 +4360,15 @@ function digestIntMapByNodeIDOfBool(mutates h table.Hasher, mutates names LinkNa
 		h.addBool(v.expect(key as Count, what: "a key the map holds"))
 	end 'keys'
 end 'digestIntMapByNodeIDOfBool'
+
+function digestIntMapByNodeIDOfDefaultLends(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v table.IntMap with DefaultLends)
+	let keys = names.inStoredOrder(p, ms: ms, nodes: heldNodes(v))
+	h.addCount(keys.count())
+	for key in keys 'keys'
+		addStoredLinkName(h, p: p, ms: ms, names: names, node: key)
+		digestDefaultLends(h, v: v.expect(key as Count, what: "a key the map holds"))
+	end 'keys'
+end 'digestIntMapByNodeIDOfDefaultLends'
 
 function digestIntMapByNodeIDOfFuncID(mutates h table.Hasher, mutates names LinkNames, p Project, ms ModuleState, v table.IntMap with FuncID)
 	let keys = names.inStoredOrder(p, ms: ms, nodes: heldNodes(v))

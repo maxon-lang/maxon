@@ -139,6 +139,7 @@ function doorCanBreak(door OwnershipDoor) returns bool
 		exclusiveElements or
 		destructs or
 		borrowReturned or
+		lentParameter or
 		heldPart or
 		heldOperand or
 		heldArgument or
@@ -192,6 +193,7 @@ function doorHasTwin(door OwnershipDoor) returns bool
 		scalarBesideMutates or
 		destructs or
 		borrowReturned or
+		lentParameter or
 		heldPart or
 		heldOperand or
 		heldArgument or
@@ -277,6 +279,7 @@ function doorCanRefuse(door OwnershipDoor) returns bool
 		scalarBesideMutates or
 		destructs or
 		borrowReturned or
+		lentParameter or
 		heldPart or
 		heldOperand or
 		heldArgument or
@@ -332,6 +335,7 @@ function doorCanAccept(door OwnershipDoor) returns bool
 		scalarBesideMutates or
 		destructs or
 		borrowReturned or
+		lentParameter or
 		heldPart or
 		heldOperand or
 		heldArgument or
@@ -504,6 +508,37 @@ test 'a key pushed to the table a generic type lends stays a key through a growt
 	end 'draws'
 	if not grown then panic("fuzz: lendProven grows no table through a generic type's lend")
 end 'a key pushed to the table a generic type lends stays a key through a growth of it'
+
+// The truth of tests/run/a-borrowed-result-lies-only-in-what-its-function-returns-a-place-of.maxon, where
+// 'function first(a Nums, b Nums = numbers(5)) returns borrowed Nums' returns only a, so 'let a = first(xs)' and
+// 'let b = first(xs, b: numbers(7))' run, as 'in the statement' does; and of
+// tests/errors/a-default-that-a-callee-may-return-ends-with-the-statement.maxon, where 'either' may return b, so
+// 'let r = either(xs, which: true)' is E3927. A variable passed as b is held only where the function returns b.
+test 'a borrowed result lies in the second argument exactly where the callee returns it'
+	var rng = Rand.new(1)
+	for _ in 0 upto drawnCases * 4 'draws'
+		let written = drawnCase(rng, door: OwnershipDoor.lentParameter)
+		let returnsSecond = containsText(written.facts, needle: "returns b ")
+		let bound = containsText(written.facts, needle: "bound to a let")
+		let held = containsText(written.facts, needle: "b a var")
+		let replaced = containsText(written.facts, needle: ", change of the var") and containsText(written.facts, needle: ", read after it")
+		let refuses = returnsSecond and bound and (not held or replaced)
+		if written.ruled != refuses then panic("fuzz: {written.facts}: refused where the callee gives no place of what ends or changes, or accepted where it does")
+		let code = diag.errExclusivity if held else diag.errBorrowEscapes
+		if refuses and not written.codes.contains(code) then panic("fuzz: {written.facts}: it is refused with a code other than {code}")
+	end 'draws'
+	var shapes = StringList.create(0)
+	for shape in LentShape.allCases 'shapes'
+		for second in SecondArgument.allCases 'seconds'
+			for returned in ["a", "b"] 'returns'
+				for used in ["bound to a let", "read in the call's statement"] 'uses'
+					shapes.push("returns {returned} {lentShapeText(shape)}, b {secondArgumentText(second)}, {used}")
+				end 'uses'
+			end 'returns'
+		end 'seconds'
+	end 'shapes'
+	requireShapes(rng, door: OwnershipDoor.lentParameter, shapes: shapes)
+end 'a borrowed result lies in the second argument exactly where the callee returns it'
 
 test 'a scalar is lent from a view to be read'
 	var rng = Rand.new(1)
