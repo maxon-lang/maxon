@@ -1,0 +1,41 @@
+let DebugInfoCaseDirName = "cli-corpus-debug-info"
+
+let DebugInfoFlag = "--debug-info"
+
+// sidecarSeeker is a program that runs the scheduler and prints whether the debug-info sidecar of its executable is beside it. A
+// run of the behaviours runs it natively alone, whose executable is the one the run built.
+function sidecarSeeker() returns String
+	return harness.sourceText(["//> true", "function main() returns ExitCode", "\tsleep(1)", "\tlet args = CommandLine.args()", "\tlet own = try args.get(0) otherwise panic(\"a program with no name\")", "\tlet sidecar = try FilePath.from(\"\{own\}.mxdbg\") otherwise panic(\"no path\")", "\tprint(\"\{File.exists(sidecar)\}\\n\")", "\treturn 0", "end 'main'", ""])
+end 'sidecarSeeker'
+
+// debugInfoRun is a run of the corpus, given words, over the one program source.
+function debugInfoRun(name String, source String, words StringArray) returns MxCollectedOutput
+	let files = [harness.TreeFile.make("tests/run/a.maxon", content: source.clone())]
+	let home = CorpusHomeCase.staged("{DebugInfoCaseDirName}-{name}", files: files)
+	var arguments = [CorpusWord]
+	arguments.append(words.clone())
+	arguments.push("tests")
+	let ran = home.run(arguments, overrides: harness.pinnedHashOverrides())
+	home.discard()
+	return ran
+end 'debugInfoRun'
+
+function debugInfoSaid(ran MxCollectedOutput) returns String
+	return "exit {ran.exitCode()}, stdout: {ran.stdout}, stderr: {ran.stderr}"
+end 'debugInfoSaid'
+
+test 'corpus builds its programs with debug information where it is asked to'
+	let ran = debugInfoRun("asked", source: sidecarSeeker(), words: ["--target={harness.hostTarget()}", "--behaviours", DebugInfoFlag])
+	if not ran.succeeded() then panic("the run with {DebugInfoFlag} did not pass: {debugInfoSaid(ran)}")
+end 'corpus builds its programs with debug information where it is asked to'
+
+test 'corpus builds its programs with no debug information where it is not asked to'
+	let ran = debugInfoRun("unasked", source: sidecarSeeker(), words: ["--target={harness.hostTarget()}", "--behaviours"])
+	if ran.succeeded() or not ran.stdout.contains("false") then panic("the run did not find a program with no sidecar: {debugInfoSaid(ran)}")
+end 'corpus builds its programs with no debug information where it is not asked to'
+
+test 'corpus builds a WebAssembly program, which has no debug information, when it is asked for it'
+	let program = harness.sourceText(["function main() returns ExitCode", "\treturn 0", "end 'main'", ""])
+	let ran = debugInfoRun("wasm", source: program, words: ["--target=wasm32-wasi", "--compile-only", DebugInfoFlag])
+	if not ran.succeeded() then panic("the compile for wasm32-wasi with {DebugInfoFlag} did not pass: {debugInfoSaid(ran)}")
+end 'corpus builds a WebAssembly program, which has no debug information, when it is asked for it'

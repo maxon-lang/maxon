@@ -179,7 +179,7 @@ corpus.
 | a deleted case of any other kind; any other path | no case |
 | besides: a `.maxon` file outside `tests/` and `stdlib/`, a deleted one too | the files of tests of its own directory but the manual ones (`test files`), as Go runs a package's tests; a directory with none adds nothing. `releases_gen.maxon`, the text of the release notes, runs `releases.maxtest`, which reads it, in their place |
 
-`corpus cases` is one `corpus <cases> --verify-ir` on the host (split where its paths would pass a command line's length on Windows) and
+`corpus cases` is one `corpus <cases> --verify-ir --debug-info` on the host (split where its paths would pass a command line's length on Windows) and
 one `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule). A program that names the host in
 `// unsupported-targets:` is left to `other targets`, which runs it, as `corpus cases` runs the host's, on each other target whose
 executables the host runs (`x64-linux` under WSL on Windows: a Windows machine without WSL fails the step); a host that runs no other

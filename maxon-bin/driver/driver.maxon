@@ -287,13 +287,18 @@ type Options
 
 	// buildsFor makes these the options of the programs that command builds: a runner and execute build theirs to run them
 	// themselves (buildsToRun); build and run deliver theirs, whatever they then run, and no other command runs what it builds.
-	// Build, run and test write the debug info of the program they build unless writesDebugInfo is false (--no-debug-info) or the
-	// target is WebAssembly, whose programs have none; no other command writes any. They take the build cache where the command's row of the roster says (usesCache). Only build
-	// delivers its program (deliversBuild).
-	function buildsFor(mutates self, command String, writesDebugInfo bool)
+	// Build, run and test write the debug info of the program they build unless asked for none (--no-debug-info), and any other
+	// command only where asked for it (--debug-info, which corpus takes); a WebAssembly program has none. They take the build
+	// cache where the command's row of the roster says (usesCache). Only build delivers its program (deliversBuild).
+	function buildsFor(mutates self, command String, asked DebugInfoAsk)
 		usesCache = commandline.takesBuildCache(command)
 		deliversBuild = command == commandline.buildCommandName
-		debugInfo = writesDebugInfo and not target.isWasm() and (command == commandline.buildCommandName or command == commandline.runCommandName or command == commandline.testCommandName)
+		let writes = match asked 'asked'
+			unsaid gives command == commandline.buildCommandName or command == commandline.runCommandName or command == commandline.testCommandName
+			wanted gives true
+			unwanted gives false
+		end 'asked'
+		debugInfo = writes and not target.isWasm()
 		if isRunner(command) then buildsToRun(RunImage.runner)
 		if command == commandline.executeCommandName then buildsToRun(RunImage.executed)
 	end 'buildsFor'
@@ -309,6 +314,13 @@ type Options
 		end 'image'
 	end 'buildsToRun'
 end 'Options'
+
+// DebugInfoAsk is what a command line says of the debug info of the programs it builds.
+enum DebugInfoAsk
+	unsaid
+	wanted
+	unwanted
+end 'DebugInfoAsk'
 
 // RunImage is who runs an executable the compiler builds to run itself: a runner, which starts many programs and waits for
 // them (isRunner), or execute, which runs the user's one program.
@@ -334,7 +346,7 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 	var unknownTarget = ""
 	var malformed = Option.none as Option with MalformedValue
 	var programArguments = false
-	var writesDebugInfo = true
+	var askedDebugInfo = DebugInfoAsk.unsaid
 	for i in 1 upto args.count() 'arguments'
 		let arg = args.get(i)
 		if programArguments 'program'
@@ -390,8 +402,10 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 			end 'debugStream' else if arg == commandline.bootstrapFlag 'bootstrap'
 				options.bootstrap = true
 			end 'bootstrap' else if arg == commandline.noDebugInfoFlag 'noDebugInfo'
-				writesDebugInfo = false
-			end 'noDebugInfo' else if arg == commandline.rebuildFlag 'rebuild'
+				askedDebugInfo = DebugInfoAsk.unwanted
+			end 'noDebugInfo' else if arg == commandline.debugInfoFlag 'debugInfo'
+				askedDebugInfo = DebugInfoAsk.wanted
+			end 'debugInfo' else if arg == commandline.rebuildFlag 'rebuild'
 				options.rebuilds = true
 			end 'rebuild' else if arg == commandline.reverseModulesFlag 'reverse'
 				options.reversesModules = true
@@ -479,7 +493,7 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 	var rest = StringArray.create(0)
 	rest.push(command.clone())
 	rest.append(words.clone())
-	options.buildsFor(command, writesDebugInfo: writesDebugInfo)
+	options.buildsFor(command, asked: askedDebugInfo)
 	if options.sidecarFlag.isSome() and not options.debugInfo then return refusedWithoutSidecar(options.sidecarFlag.unwrap(), projectTurnsOff: false)
 	if options.metrics != "" 'metrics'
 		try ast.writeOutputText(options.metrics, content: "") otherwise (refusal) 'refused'

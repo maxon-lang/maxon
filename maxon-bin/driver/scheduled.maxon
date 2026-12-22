@@ -35,21 +35,31 @@ let keptScheduled = "scheduled"
 
 let keptUnscheduled = "unscheduled"
 
+// The record's lines of what the compiles verified start with this.
+let verificationLead = "verifies-"
+
 // scheduledRecordLines are what the record says of the compiles that made the executables. A run of them must be for the same target, by
-// the same compiler and with the same runtime switches, and may verify the IR only where those compiles did, since it compiles
-// nothing itself.
+// the same compiler and with the same runtime switches, and may verify only what those compiles did (heldToRecord), since it
+// compiles nothing itself.
 function scheduledRecordLines(options CorpusOptions) returns ast.StringList
 	var lines = ast.StringList.create(0)
 	lines.push("target {options.target.name()}")
 	lines.push("compiler {compilerIdentity().hex()}")
 	lines.push("switches {options.runtimeSwitches.text()}")
-	lines.push(verifiedLine(options.verifiesIr))
+	lines.push(verificationLine("ir", verifies: options.verifiesIr))
+	lines.push(verificationLine("spans", verifies: options.verifiesIr and options.base.debugInfo))
 	return lines
 end 'scheduledRecordLines'
 
-function verifiedLine(verifies bool) returns String
-	return "verifies-ir {verifies}"
-end 'verifiedLine'
+function verificationLine(what String, verifies bool) returns String
+	return "{verificationLead}{what} {verifies}"
+end 'verificationLine'
+
+// heldToRecord is whether a run holds its directory to the line that it would record itself: to every one but that of a
+// verification it does not ask for.
+function heldToRecord(wanted String) returns bool
+	return not wanted.startsWith(verificationLead) or wanted.endsWith(" true")
+end 'heldToRecord'
 
 // programDigest is the digest of the files of a program, those its directives are read from, and of the support files of home
 // that each names, which are compiled with it.
@@ -132,12 +142,9 @@ function recordRefusal(dir String, options CorpusOptions) returns Option with St
 	let held = try File.readText(keptPath(dir, name: scheduledRecordName)) otherwise return Option.some("{dir} holds no record: give the directory of a run of the corpus that ran to its end, without {commandline.behavioursFlag}")
 	let lines = held.split(newlineText)
 	let wanted = scheduledRecordLines(options)
-	// The last line says whether the compiles verified, which a run that asks for no verification does not care about.
-	let verified = table.predecessor(wanted.count())
 	for i in 0 upto wanted.count() 'lines'
 		let line = try lines.get(i) otherwise return Option.some("the record of {dir} is cut short")
-		if i == verified and not (options.verifiesIr and line != wanted.get(i)) then continue 'lines'
-		if line != wanted.get(i) then return Option.some("the executables of {dir} were compiled with `{line}`, and this run has `{wanted.get(i)}`")
+		if line != wanted.get(i) and heldToRecord(wanted.get(i)) then return Option.some("the executables of {dir} were compiled with `{line}`, and this run has `{wanted.get(i)}`")
 	end 'lines'
 	return Option.none
 end 'recordRefusal'
