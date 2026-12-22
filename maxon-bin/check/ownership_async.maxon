@@ -113,10 +113,10 @@ function asyncExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let owned = ownedLets(o, p: p, ms: ms, call: call, info: info, site: site)
 	if not owned.isSome() then return passArguments(o, p: p, ms: ms, site: site, e: call, call: info, receiver: 0 as ast.NodeID, fails: false, s: s)
 	let lets = owned.unwrap()
-	if lets != ast.noOwnedLets 'owns'
+	if lets != table.noArgs 'owns'
 		o.c.typing.asyncOwned.insert(e as Count, value: lets)
 		for i in 0 upto info.paramSpecs.count() 'moves'
-			if ast.ownsLet(lets, index: i) then info.paramSpecs.get(i).conv = ast.Convention.convConsumes
+			if table.hasArg(lets, place: i, wide: o.c.typing.asyncWide) then info.paramSpecs.get(i).conv = ast.Convention.convConsumes
 		end 'moves'
 	end 'owns'
 	var out = passArguments(o, p: p, ms: ms, site: site, e: call, call: info, receiver: 0 as ast.NodeID, fails: false, s: s)
@@ -130,8 +130,8 @@ end 'asyncExprOwn'
 // ownedLets is the let parameters of the async call's function whose values its coroutine owns, or none where it refused
 // one: a temporary the statement makes, which it would drop while the coroutine reads it, and a managed default. Each must
 // be Droppable, as what a consumes parameter takes is, since a cancel before the coroutine starts drops it.
-function ownedLets(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, info ast.CallInfo, site diag.U32) returns Option with ast.OwnedLets
-	var owned = ast.noOwnedLets
+function ownedLets(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, info ast.CallInfo, site diag.U32) returns Option with table.ArgSet
+	var owned = table.noArgs
 	var refused = false
 	for i in 0 upto info.ordered.count() 'params'
 		let spec = info.paramSpecAt(i)
@@ -139,11 +139,6 @@ function ownedLets(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 		let arg = info.ordered.get(i)
 		let moves = ast.isManagedType(ms.types, reads: p.types, t: spec.ty) if arg == 0 else movesIntoCoroutine(o, p: p, ms: ms, arg: arg)
 		if not moves then continue 'params'
-		if i >= ast.ownedLetsLimit 'past'
-			fail(o, p: p, site: site, code: diag.errUnsupportedFeature, msg: "`async {calleeText(ms.tree(), call: call)}(…)` gives its coroutine a value the statement makes for the parameter '{spec.name}', and a coroutine owns such values only for its first {ast.ownedLetsLimit} parameters: bind the argument to a local first and pass that")
-			refused = true
-			continue 'params'
-		end 'past'
 		// The argument is what moves in: an array given to a view parameter moves in whole.
 		let ty = spec.ty if arg == 0 else ownType(o, node: arg)
 		if lacksCap(o.c, p: p, ms: ms, need: ast.CapNeed.droppable, t: ty).missing 'undroppable'
@@ -151,7 +146,7 @@ function ownedLets(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 			refused = true
 			continue 'params'
 		end 'undroppable'
-		owned = ast.withOwnedLet(owned, index: i)
+		owned = table.withArg(owned, place: i, places: info.ordered.count(), wide: o.c.typing.asyncWide)
 	end 'params'
 	if refused then return Option.none
 	return Option.some(owned)

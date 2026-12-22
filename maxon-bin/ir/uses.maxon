@@ -18,11 +18,23 @@ export enum OperandUse
 	keeps
 	// takes the value: it moves in, and its new owner frees it. Out of sight to every caller.
 	takes
-	// unstated: the instruction cannot say what it does to this operand (an argument of a runtime entry, an import, a system
-	// call, code or a host call, or of a call through a value or a witness other than its closure or receiver). Out of sight to
-	// every caller, as takes is; only a check that must not refuse what it cannot show tells it from takes.
+	// lent: not taken, and the callee may change what it reaches: an argument that a call of a runtime entry, or through a
+	// value or a witness, does not say it takes. Out of sight to every caller.
+	lent
+	// unstated: the instruction cannot say what it does to this operand (an argument of an import, a system call, code or a
+	// host call). Out of sight to every caller, as takes is; only a check that must not refuse what it cannot show tells it
+	// from takes.
 	unstated
 end 'OperandUse'
+
+// CallResult is who owns what a call gives in a register of an owning kind. What a call throws is the caller's always.
+export union CallResult
+	owned
+	// borrowed: another place owns it, and drops it.
+	borrowed
+	// owned where rt.async.error gives 0 for the promise, and nothing owned where it does not.
+	ownedWhereAsyncSucceeded(promise Reg)
+end 'CallResult'
 
 // Operand is one operand of an instruction: the register at a place among those it reads, in instrReads' order, or the
 // slot it names (instrNamesSlot).
@@ -39,6 +51,14 @@ let pairReads = 2 as Count
 // firstPlace is the place of the first register an instruction reads: the closure of a CallValue, the interface value of a
 // CallWitness.
 let firstPlace = 0 as Count
+
+// DeclTraits is what a declaration says of itself besides the access of its words.
+typealias DeclTraits = bits(8)
+
+// lendsTrait says its result is lent, and sendsTrait that it sends a message.
+let lendsTrait = 1 as DeclTraits
+
+let sendsTrait = 2 as DeclTraits
 
 // The places of the operands of a CompareExchange among its arguments.
 let exchangeAddress = 0 as Count
@@ -260,44 +280,75 @@ function captured(f IrFunction, x Instr, at Count) returns OperandUse
 	return OperandUse.keeps
 end 'captured'
 
-// CallUses answers what a call does to each of its arguments (argument). The function tables cannot be held, so prepare
-// reads, for every function a function calls, the access of each IR parameter word its calls pass, before any is asked.
+// CallUses answers what a call does to each of its arguments (argument), who owns what it gives (result) and which of its
+// parameter words a function owns (ownsParameter). The function tables cannot be held, so what the answers read of a
+// declaration is read before any is asked: the access of each IR parameter word that a call passes or the function loads,
+// whether it lends its result and whether it sends a message.
 export type CallUses
-	// By callee: where its accesses start, how many words its calls pass and whether it lends its result.
+	// By declaration: where its accesses start, how many words are read of it and its traits.
 	var callees as table.IntMap with Count
 	var starts as Array with Count
 	var words as Array with Count
-	var lends as Array with bool
+	var traits as Array with DeclTraits
 	var accesses as Array with ParamAccess
 
 	export static function new() returns CallUses
-		return CallUses{callees: table.IntMap.new(), starts: Array.create(0), words: Array.create(0), lends: Array.create(0), accesses: Array.create(0)}
+		return CallUses{callees: table.IntMap.new(), starts: Array.create(0), words: Array.create(0), traits: Array.create(0), accesses: Array.create(0)}
 	end 'new'
 
-	// prepare reads the accesses of the parameter words of every function that f calls or starts.
+	// prepare forgets what was read, then reads the calls of f alone.
 	export function prepare(mutates self, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
 		callees = table.IntMap.new()
 		starts.clear()
 		words.clear()
-		lends.clear()
+		traits.clear()
 		accesses.clear()
+		self.learnCallsOf(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
+	end 'prepare'
+
+	// learnFunction reads, beside what is read already, what the calls of f and of the bodies in it ask and what
+	// ownsParameter asks of the parameters they load: so one record answers for the functions of a whole module.
+	export function learnFunction(mutates self, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+		self.learnBody(f, outer: ast.noFunc, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
+	end 'learnFunction'
+
+	function learnBody(mutates self, f IrFunction, outer ast.FuncID, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+		self.learnCallsOf(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
+		if not ownsEveryWord(f, outer: outer) 'declared'
+			for k in 0 upto f.instrs.count() 'instrs'
+				let x = f.instrAt(k)
+				if x.op != Opcode.opLoadParam or not owning(f.regAt(regIndex(x.dst))) then continue 'instrs'
+				let loaded = try loadParamParam(x) + 1 otherwise panic("ir: a parameter word past memory")
+				self.learn(f.decl, count: loaded, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
+			end 'instrs'
+		end 'declared'
+		for i in 0 upto f.bodies.count() 'bodies'
+			self.learnBody(f.bodyAt(i), outer: f.decl, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
+		end 'bodies'
+	end 'learnBody'
+
+	function learnCallsOf(mutates self, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k)
 			if x.op == Opcode.opCall then self.learn(callCallee(f, x: x), count: callArgsCount(x), tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
 			if x.op == Opcode.opAsync then self.learn(asyncCallee(f, x: x), count: asyncArgsCount(x), tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
 		end 'instrs'
-	end 'prepare'
+	end 'learnCallsOf'
 
-	// learn reads the accesses of the first count parameter words of callee, unless they are read already.
-	function learn(mutates self, callee ast.FuncID, count Count, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+	// learn reads what is asked of decl and of its first count parameter words, unless it is read already.
+	function learn(mutates self, decl ast.FuncID, count Count, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
 		var slot as Count
-		if callees.find(callee as Count, slot: slot) and table.itemAt(words, at: callees.valueAt(slot)) >= count then return
-		callees.insert(callee as Count, value: starts.count())
+		if callees.find(decl as Count, slot: slot) and table.itemAt(words, at: callees.valueAt(slot)) >= count then return
+		callees.insert(decl as Count, value: starts.count())
 		starts.push(accesses.count())
 		words.push(count)
-		lends.push(ast.funcEntry(ft, funcReads: funcReads, f: callee).result == ast.ResultConv.resultBorrowed)
+		let entry = ast.funcEntry(ft, funcReads: funcReads, f: decl)
+		var said = 0 as DeclTraits
+		if entry.result == ast.ResultConv.resultBorrowed then said = said or lendsTrait
+		if entry.sendsTo != ast.noFunc then said = said or sendsTrait
+		traits.push(said)
 		for w in 0 upto count 'words'
-			accesses.push(paramWordAccess(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: callee, word: w))
+			accesses.push(paramWordAccess(tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: decl, word: w))
 		end 'words'
 	end 'learn'
 
@@ -305,10 +356,10 @@ export type CallUses
 	export function argument(f IrFunction, x Instr, word Count) returns OperandUse
 		return match x.op 'op'
 			opCall gives self.direct(callCallee(f, x: x), word: word)
-			opAsync gives OperandUse.takes if ast.ownsPlace(asyncOwnsMask(x), at: word) else started(self.access(asyncCallee(f, x: x), word: word))
-			opCallWitness gives witnessed(callWitnessRecv(x), word: word)
-			opCallValue gives OperandUse.changes if word == firstPlace else OperandUse.unstated
-			opCallRuntime gives runtimeArgument(callRuntimeSymbol(x))
+			opAsync gives OperandUse.takes if table.hasArg(callOwnership(f, x: x), place: word, wide: f.wideArgs) else started(self.access(asyncCallee(f, x: x), word: word))
+			opCallValue or
+			opCallWitness gives dynamicArgument(callOwnership(f, x: x), wide: f.wideArgs, word: word)
+			opCallRuntime gives runtimeArgument(callRuntimeSymbol(x), word: word)
 			opCallImport or
 			opSyscall or
 			opExitProcess or
@@ -318,27 +369,59 @@ export type CallUses
 		end 'op'
 	end 'argument'
 
+	// result is who owns what the call x of f gives, where its result register is of an owning kind.
+	export function result(f IrFunction, x Instr) returns CallResult
+		return match x.op 'op'
+			opCall gives borrowedWhere(self.hasTrait(callCallee(f, x: x), sought: lendsTrait))
+			opAsync gives CallResult.owned
+			opCallValue or
+			opCallWitness gives borrowedWhere(lendsItsResult(x))
+			opCallRuntime gives runtimeResult(f, x: x)
+			default panic("ir: the result of {opcodeName(x.op)}, which calls nothing that gives a value")
+		end 'op'
+	end 'result'
+
+	// ownsParameter is whether f owns its parameter word `word`, which it loads into a register of an owning kind, where
+	// outer is the function that f is a body of, or ast.noFunc. The stub that sends a message owns what the message carries,
+	// whatever its declaration says.
+	export function ownsParameter(f IrFunction, outer ast.FuncID, word Count) returns bool
+		if ownsEveryWord(f, outer: outer) then return true
+		if self.hasTrait(f.decl, sought: sendsTrait) then return true
+		return self.access(f.decl, word: word) == ParamAccess.owns
+	end 'ownsParameter'
+
 	// direct is what a call of callee does to its argument word `word`: a word it only reads reaches its result where it
 	// lends it.
 	function direct(callee ast.FuncID, word Count) returns OperandUse
 		return match self.access(callee, word: word) 'access'
-			reads gives OperandUse.projects if table.itemAt(lends, at: self.entryOf(callee)) else OperandUse.reads
+			reads gives OperandUse.projects if self.hasTrait(callee, sought: lendsTrait) else OperandUse.reads
 			changes gives OperandUse.changes
 			owns gives OperandUse.takes
 		end 'access'
 	end 'direct'
 
-	// access is what callee does to its parameter word `word`, which prepare read.
+	// access is what callee does to its parameter word `word`, which was read before.
 	function access(callee ast.FuncID, word Count) returns ParamAccess
 		let at = self.entryOf(callee)
-		if word >= table.itemAt(words, at: at) then panic("ir: a call passes word {word} that prepare did not read")
+		if word >= table.itemAt(words, at: at) then panic("ir: parameter word {word} was not read")
 		return table.itemAt(accesses, at: try table.itemAt(starts, at: at) + word otherwise panic("ir: an access past memory"))
 	end 'access'
 
+	function hasTrait(decl ast.FuncID, sought DeclTraits) returns bool
+		return (table.itemAt(traits, at: self.entryOf(decl)) and sought) != 0
+	end 'hasTrait'
+
 	function entryOf(callee ast.FuncID) returns Count
-		return callees.expect(callee as Count, what: "ir: the access of a function that prepare did not read")
+		return callees.expect(callee as Count, what: "ir: a declaration that was not read")
 	end 'entryOf'
 end 'CallUses'
+
+// ownsEveryWord is whether f owns every parameter word it loads, whatever its declaration says: the body of a message
+// owns what the message carried, and a body that the runtime calls for a parallel loop has the declaration of the function
+// around it, outer, whose parameters are not its own.
+function ownsEveryWord(f IrFunction, outer ast.FuncID) returns bool
+	return f.serviceType != ast.noType or f.decl == outer
+end 'ownsEveryWord'
 
 // started is what an async call does to an argument its callee accesses so: the coroutine borrows past the call what
 // the callee reads, and takes the rest.
@@ -350,19 +433,32 @@ function started(access ParamAccess) returns OperandUse
 	end 'access'
 end 'started'
 
-// witnessed is what a call through an interface value's table does to its argument word `word`: the receiver, the
-// interface value, is lent to be changed or moved out of, and the method's own parameters are out of sight.
-function witnessed(recv ReceiverConv, word Count) returns OperandUse
-	if word != firstPlace then return OperandUse.unstated
-	return match recv 'recv'
-		receiverLent gives OperandUse.changes
-		receiverMoved gives OperandUse.takes
-	end 'recv'
-end 'witnessed'
+// dynamicArgument is what a call of a function value or through a table that says owns does to its argument word `word`:
+// the first is the closure or the interface value, which a callee that does not take it may still change.
+function dynamicArgument(owns table.ArgSet, wide table.WideArgs, word Count) returns OperandUse
+	if table.hasArg(owns, place: word, wide: wide) then return OperandUse.takes
+	if word == firstPlace then return OperandUse.changes
+	return OperandUse.lent
+end 'dynamicArgument'
 
-// runtimeArgument is what a call of the runtime entry symbol does to each of its arguments, by the table of entries.
-function runtimeArgument(symbol Rt) returns OperandUse
+// runtimeArgument is what a call of the runtime entry symbol does to its argument word `word`, by the table of entries.
+function runtimeArgument(symbol Rt, word Count) returns OperandUse
+	if table.hasArg(rtTakes(symbol), place: word, wide: table.WideArgs.none) then return OperandUse.takes
 	if onlyReads(symbol) then return OperandUse.reads
 	if writesInPlace(symbol) then return OperandUse.writes
-	return OperandUse.unstated
+	return OperandUse.lent
 end 'runtimeArgument'
+
+// runtimeResult is who owns what the call x of a runtime entry gives, by the table of entries.
+function runtimeResult(f IrFunction, x Instr) returns CallResult
+	return match rtResult(callRuntimeSymbol(x)) 'result'
+		unowned gives CallResult.borrowed
+		owned gives CallResult.owned
+		ownedWhereAsyncSucceeded gives CallResult.ownedWhereAsyncSucceeded(callRuntimeArg(f, x: x, i: 0 as Count))
+	end 'result'
+end 'runtimeResult'
+
+function borrowedWhere(lends bool) returns CallResult
+	if lends then return CallResult.borrowed
+	return CallResult.owned
+end 'borrowedWhere'

@@ -1165,35 +1165,60 @@ end 'loopsFound'
 // unrolledTrips is how many times the loop of the unroll case runs, which the unroller copies whole.
 let unrolledTrips = 2 as ir.Word
 
+// TwiceLoop is a loop that runs unrolledTrips times, its test at its end, being built: what a test puts in its body
+// goes before the count.
+type TwiceLoop
+	var bp as ir.BpFn
+	var body as ir.BlockID
+	var exit as ir.BlockID
+	// x is a value from before the loop, i the count of the trips, and one and trips what it counts by and up to.
+	var x as ir.Reg
+	var i as ir.Reg
+	var one as ir.Reg
+	var trips as ir.Reg
+
+	static function open() returns Self
+		var b = ir.Builder.new()
+		b.keepsSpans = true
+		b.start(0 as ast.FuncID, name: "unrolled", paramCount: 1)
+		let entry = b.newBlock()
+		let body = b.newBlock()
+		let exit = b.newBlock()
+		var bp = ir.BpFn.of(b, decl: 0 as ast.FuncID)
+		let x = bp.loadedParam(entry, param: 0)
+		let zero = bp.konst(entry, value: 0)
+		let trips = bp.konst(entry, value: unrolledTrips)
+		let one = bp.konst(entry, value: 1)
+		bp.jumpTo(entry, target: body, args: ir.regs1(zero))
+		let i = bp.param(body)
+		return Self{bp: bp, body: body, exit: exit, x: x, i: i, one: one, trips: trips}
+	end 'open'
+
+	// unrolled counts the trips at the end of the body, returns x past the loop and unrolls it.
+	function unrolled(mutates self) returns ir.IrFunction
+		let next = self.bp.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.noBlock)
+		let more = self.bp.cmp(body, op: ir.CmpOp.cmpLt, left: next, right: trips)
+		self.bp.branchWith(body, cond: more, ifTrue: body, trueArgs: ir.regs1(next), ifFalse: exit, falseArgs: ir.RegList.create(0))
+		self.bp.b.terminate(exit, t: ir.newRet(x))
+		var analysis as Analysis
+		var facts as LoopFacts
+		var f = loopsFound(self.bp, analysis: analysis, facts: facts)
+		var unroller = Unroller.new()
+		unroller.beginFunction()
+		if not unroller.unroll(f, analysis: analysis, facts: facts) then panic("unroll: the loop of two trips was not unrolled")
+		return f
+	end 'unrolled'
+end 'TwiceLoop'
+
 // A loop that runs twice, its test at its end, defines v to x, a value from before the loop, before it counts: each copy the
 // unroller makes of the body takes the definition at the place in that copy of the instruction it comes before, so v is x
 // in every copy, not in the first alone.
 test 'each copy of an unrolled body takes the definitions anchored in the body, at their places in the copy'
-	var b = ir.Builder.new()
-	b.keepsSpans = true
-	b.start(0 as ast.FuncID, name: "unrolled", paramCount: 1)
-	let entry = b.newBlock()
-	let body = b.newBlock()
-	let exit = b.newBlock()
-	var bp = ir.BpFn.of(b, decl: 0 as ast.FuncID)
-	let x = bp.loadedParam(entry, param: 0)
-	let zero = bp.konst(entry, value: 0)
-	let trips = bp.konst(entry, value: unrolledTrips)
-	let one = bp.konst(entry, value: 1)
-	bp.jumpTo(entry, target: body, args: ir.regs1(zero))
-	let i = bp.param(body)
-	let next = bp.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.noBlock)
-	let more = bp.cmp(body, op: ir.CmpOp.cmpLt, left: next, right: trips)
-	bp.branchWith(body, cond: more, ifTrue: body, trueArgs: ir.regs1(next), ifFalse: exit, falseArgs: ir.RegList.create(0))
-	bp.b.terminate(exit, t: ir.newRet(x))
-	let v = ir.declaredLocal(bp.b.f, name: "v", slot: ir.noBinding)
-	ir.holdIn(bp.b.f, binding: v, r: x, block: ir.blockIndex(body), offset: 0)
-	var analysis as Analysis
-	var facts as LoopFacts
-	var f = loopsFound(bp, analysis: analysis, facts: facts)
-	var unroller = Unroller.new()
-	unroller.beginFunction()
-	if not unroller.unroll(f, analysis: analysis, facts: facts) then panic("unroll: the loop of two trips was not unrolled")
+	var loop = TwiceLoop.open()
+	let x = loop.x
+	let v = ir.declaredLocal(loop.bp.b.f, name: "v", slot: ir.noBinding)
+	ir.holdIn(loop.bp.b.f, binding: v, r: x, block: ir.blockIndex(loop.body), offset: 0)
+	let f = loop.unrolled()
 	var copies = 0 as Count
 	for k in 0 upto f.instrs.count() 'instrs'
 		if f.instrAt(k).op == ir.Opcode.opBin then copies = copies + 1
@@ -1210,3 +1235,22 @@ test 'each copy of an unrolled body takes the definitions anchored in the body, 
 	end 'entries'
 	if defined != copies then panic("unroll: v is defined in {defined} of the {copies} copies of the body")
 end 'each copy of an unrolled body takes the definitions anchored in the body, at their places in the copy'
+
+// The unroller gives each copy of a call a range of arguments of its own, and what the call says of them goes with it.
+test 'each copy of an unrolled call of a value keeps what it says of its arguments'
+	var loop = TwiceLoop.open()
+	// Sets of more places than a word names, whose words are the function's.
+	let floats = table.withArg(table.noArgs, place: 1, places: 70, wide: loop.bp.b.f.wideArgs)
+	let owns = ir.withArgument(ir.ownershipOf(ast.Convention.convLet, places: 70, wide: loop.bp.b.f.wideArgs), place: 69 as Count, places: 70, conv: ast.Convention.convConsumes, wide: loop.bp.b.f.wideArgs)
+	let calling = loop.bp.b.callValueInstr(ir.noReg, target: loop.x, args: ir.regs1(loop.x), sig: ir.FloatSignature.make(floats, result: false), owns: owns)
+	loop.bp.b.emit(loop.body, i: calling)
+	let f = loop.unrolled()
+	var copies = 0 as Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		let y = f.instrAt(k)
+		if y.op != ir.Opcode.opCallValue then continue 'instrs'
+		copies = copies + 1
+		if table.argsText(ir.callOwnership(f, x: y), wide: f.wideArgs) != "[69]" or ir.callFloats(f, x: y) != floats then panic("unroll: the copy of the call at instruction {k} lost what the call says of its arguments")
+	end 'instrs'
+	if copies < 2 then panic("unroll: {copies} copies of the call, not one for each trip")
+end 'each copy of an unrolled call of a value keeps what it says of its arguments'

@@ -10,7 +10,8 @@ let FailsBit = 2 as Word64
 let UnknownBit = 4 as Word64
 
 // SummaryTable is what the join knows of each function or body of a closure, by node (a place in these arrays): its flags;
-// the parameters it calls as closures (called, a bit each); what of its parameters it writes through (written, a row), and
+// the parameters it calls as closures (called, a mask of as many words as a row's parameters take, for each node); what of
+// its parameters it writes through (written, a row), and
 // what of them or from outside it returns at each depth below what it returns (returning, ReachDepths rows), each an effect
 // of a caller only by what the caller binds them to. What it returns of the records it made is no part of returning: a call
 // of it made them, so they are its caller's own. A summary only grows.
@@ -20,45 +21,76 @@ type SummaryTable
 	var written as ReachRows
 	var returning as ReachRows
 
-	static function none() returns SummaryTable
-		return SummaryTable{flags: ReachWords.create(0), called: ReachWords.create(0), written: ReachRows.of(0), returning: ReachRows.of(0)}
+	// none is a table of no nodes, whose masks of parameters take paramWords words.
+	static function none(paramWords Count) returns SummaryTable
+		return SummaryTable{flags: ReachWords.create(0), called: ReachWords.create(0), written: ReachRows.of(0, paramWords: paramWords), returning: ReachRows.of(0, paramWords: paramWords)}
 	end 'none'
+
+	function paramWords() returns Count
+		return written.paramWords
+	end 'paramWords'
 
 	function nodes() returns Count
 		return flags.count()
 	end 'nodes'
 
-	// push adds a node that has the flags and the parameters called, and writes and returns nothing.
-	function push(mutates self, nodeFlags Word64, calledMask Word64)
+	// push adds a node that has the flags, and calls, writes and returns nothing.
+	function push(mutates self, nodeFlags Word64)
 		flags.push(nodeFlags)
-		called.push(calledMask)
+		called.resize(try called.count() + self.paramWords() otherwise panic("opt: nodes past memory"))
 		written.appendNone(1)
 		returning.appendNone(ReachDepths)
 	end 'push'
+
+	// calledPlace is where the word at word of the parameters that the node calls lies in called.
+	function calledPlace(node Count, word Count) returns Count
+		return try node * self.paramWords() + word otherwise panic("opt: nodes past memory")
+	end 'calledPlace'
+
+	// markCalled adds the parameter at param to those the node calls.
+	function markCalled(mutates self, node Count, param Count)
+		let at = self.calledPlace(node, word: param / maskWordBits)
+		table.setItemAt(called, at: at, value: table.itemAt(called, at: at) or maskBit(param mod maskWordBits))
+	end 'markCalled'
 
 	function flagsAt(node Count) returns Word64
 		return table.itemAt(flags, at: node)
 	end 'flagsAt'
 
-	function calledAt(node Count) returns Word64
-		return table.itemAt(called, at: node)
+	// calledAt is the word at word of the parameters that the node calls.
+	function calledAt(node Count, word Count) returns Word64
+		return table.itemAt(called, at: self.calledPlace(node, word: word))
 	end 'calledAt'
+
+	function callsAny(node Count) returns bool
+		for word in 0 upto self.paramWords() 'words'
+			if self.calledAt(node, word: word) != 0 as Word64 then return true
+		end 'words'
+		return false
+	end 'callsAny'
 
 	// bitsAt are the flags of the node as a call of it shows them: its effect bit set where its own facts or what it writes
 	// through or calls as closures show a call of it may have an effect, whatever the calls of functions no facts give do.
 	function bitsAt(node Count) returns Word64
 		var bits = self.flagsAt(node)
-		if self.calledAt(node) != 0 as Word64 or written.paramsAny(node) != 0 as Word64 then bits = bits or EffectBit
+		if self.callsAny(node) or written.anyParam(node) then bits = bits or EffectBit
 		return bits
 	end 'bitsAt'
 
-	// raise adds flags and called to those of the node, and is whether they grew.
-	function raise(mutates self, node Count, nodeFlags Word64, calledMask Word64) returns bool
+	// raise adds flags and the words of calling, a mask of the parameters called, to those of the node, and is whether they
+	// grew.
+	function raise(mutates self, node Count, nodeFlags Word64, calling ReachWords) returns bool
 		let wider = self.flagsAt(node) or nodeFlags
-		let calling = self.calledAt(node) or calledMask
-		let grew = wider != self.flagsAt(node) or calling != self.calledAt(node)
+		var grew = wider != self.flagsAt(node)
 		table.setItemAt(flags, at: node, value: wider)
-		table.setItemAt(called, at: node, value: calling)
+		for word in 0 upto self.paramWords() 'words'
+			let have = self.calledAt(node, word: word)
+			let more = have or table.itemAt(calling, at: word)
+			if more != have 'more'
+				table.setItemAt(called, at: self.calledPlace(node, word: word), value: more)
+				grew = true
+			end 'more'
+		end 'words'
 		return grew
 	end 'raise'
 end 'SummaryTable'
@@ -97,12 +129,12 @@ export type SettledEffects
 	var summaries as SummaryTable
 
 	export static function none() returns SettledEffects
-		return SettledEffects{named: NodesByName.new(), summaries: SummaryTable.none()}
+		return SettledEffects{named: NodesByName.new(), summaries: SummaryTable.none(1)}
 	end 'none'
 
 	export static function of(modules ModuleEffectsList) returns SettledEffects
 		var join = EffectJoin.of(modules, base: freeze(SettledEffects.none()))
-		return SettledEffects{named: exchange(join.named, value: NodesByName.new()), summaries: exchange(join.summaries, value: SummaryTable.none())}
+		return SettledEffects{named: exchange(join.named, value: NodesByName.new()), summaries: exchange(join.summaries, value: SummaryTable.none(1))}
 	end 'of'
 end 'SettledEffects'
 
@@ -115,7 +147,7 @@ typealias ArgKinds = Array with ArgKind
 // written and of returned.
 type JoinWork
 	var flags as Word64
-	var called as Word64
+	var called as ReachWords
 	var written as ReachRows
 	var out as ReachRows
 	var fresh as ReachRows
@@ -123,8 +155,10 @@ type JoinWork
 	var tidy as ReachRows
 	var returning as ReachRows
 
-	static function new() returns JoinWork
-		return JoinWork{flags: 0 as Word64, called: 0 as Word64, written: ReachRows.of(1), out: ReachRows.of(1), fresh: ReachRows.of(1), done: ReachRows.of(1), tidy: ReachRows.of(1), returning: ReachRows.of(ReachDepths)}
+	static function new(paramWords Count) returns JoinWork
+		var called = ReachWords.create(0)
+		called.resize(paramWords)
+		return JoinWork{flags: 0 as Word64, called: called, written: ReachRows.of(1, paramWords: paramWords), out: ReachRows.of(1, paramWords: paramWords), fresh: ReachRows.of(1, paramWords: paramWords), done: ReachRows.of(1, paramWords: paramWords), tidy: ReachRows.of(1, paramWords: paramWords), returning: ReachRows.of(ReachDepths, paramWords: paramWords)}
 	end 'new'
 end 'JoinWork'
 
@@ -163,14 +197,16 @@ type EffectJoin
 	static function of(modules ModuleEffectsList, consumes base frozen with SettledEffects) returns EffectJoin
 		var named = NodesByName.new()
 		var next = 0 as Count
+		var paramWords = base.summaries.paramWords()
 		for facts in modules 'names'
 			for f in facts.functions 'functions'
 				let name = table.itemAt(facts.funcNames, at: f.decl)
 				if not named.has(name) then named.insert(name.clone(), value: next)
 				next = try next + nodesOf(f) otherwise panic("opt: nodes past memory")
+				paramWords = widestOf(f, atLeast: paramWords)
 			end 'functions'
 		end 'names'
-		var join = EffectJoin{summaries: SummaryTable.none(), named: named, base: base, own: try next + 1 otherwise panic("opt: nodes past memory"), refStart: NodeIndexes.create(0), refNodes: NodeIndexes.create(0), nodeCalls: NodeIndexes.create(0), callTargets: NodeIndexes.create(0), callArgs: NodeIndexes.create(0), argKinds: ArgKinds.create(0), argAts: NodeIndexes.create(0), argLevels: ReachRows.of(0), wrote: ReachRows.of(0), gave: ReachRows.of(0)}
+		var join = EffectJoin{summaries: SummaryTable.none(paramWords), named: named, base: base, own: try next + 1 otherwise panic("opt: nodes past memory"), refStart: NodeIndexes.create(0), refNodes: NodeIndexes.create(0), nodeCalls: NodeIndexes.create(0), callTargets: NodeIndexes.create(0), callArgs: NodeIndexes.create(0), argKinds: ArgKinds.create(0), argAts: NodeIndexes.create(0), argLevels: ReachRows.of(0, paramWords: paramWords), wrote: ReachRows.of(0, paramWords: paramWords), gave: ReachRows.of(0, paramWords: paramWords)}
 		join.argLevels.appendNone(ReachDepths)
 		for facts in modules 'refs'
 			let firstName = join.refNodes.count()
@@ -190,7 +226,7 @@ type EffectJoin
 		join.nodeCalls.push(endCalls)
 		let endArgs = join.argKinds.count()
 		join.callArgs.push(endArgs)
-		join.summaries.push(FailsBit or UnknownBit, calledMask: 0 as Word64)
+		join.summaries.push(FailsBit or UnknownBit)
 		join.wrote.appendNone(1)
 		join.gave.appendNone(ReachDepths)
 		join.settle()
@@ -300,14 +336,13 @@ type EffectJoin
 		let at = summaries.nodes()
 		let firstCall = callTargets.count()
 		nodeCalls.push(firstCall)
-		var called = 0 as Word64
-		for param in f.called 'called'
-			called = called or maskBit(param)
-		end 'called'
 		var flags = 0 as Word64
 		if f.effect or not f.drops.isEmpty() then flags = flags or EffectBit
 		if f.fails then flags = flags or FailsBit
-		summaries.push(flags, calledMask: called)
+		summaries.push(flags)
+		for param in f.called 'called'
+			summaries.markCalled(at, param: param)
+		end 'called'
 		wrote.appendFrom(f.writes, row: 0, count: 1)
 		gave.appendFrom(f.returned, row: 0, count: ReachDepths)
 		for call in f.calls 'calls'
@@ -381,7 +416,7 @@ type EffectJoin
 			end 'members'
 		end 'numbered'
 		var pending = table.Places.create(0)
-		var work = JoinWork.new()
+		var work = JoinWork.new(summaries.paramWords())
 		for c in 0 upto components.rowCount() 'components'
 			for e in components.rowStart(c) upto components.rowEnd(c) 'members'
 				pending.push(components.entryAt(e))
@@ -427,7 +462,9 @@ type EffectJoin
 	// swept makes work what the node n's summary becomes, from its own facts and its calls, by what the summaries say now.
 	function swept(n Count, mutates work JoinWork)
 		work.flags = self.summaries.flagsAt(n)
-		work.called = self.summaries.calledAt(n)
+		for word in 0 upto summaries.paramWords() 'words'
+			table.setItemAt(work.called, at: word, value: self.summaries.calledAt(n, word: word))
+		end 'words'
 		work.written.copyRows(0, source: wrote, sourceRow: n, count: 1)
 		for c in table.itemAt(nodeCalls, at: n) upto table.itemAt(nodeCalls, at: table.successor(n)) 'calls'
 			let callee = table.itemAt(callTargets, at: c)
@@ -435,7 +472,7 @@ type EffectJoin
 			let settled = self.tableOf(callee)
 			work.flags = work.flags or settled.flagsAt(local)
 			self.addMapped(c, source: settled.written, sourceRow: local, into: work.written)
-			self.addBoundCalls(c, called: settled.calledAt(local), work: work)
+			self.addBoundCalls(c, callee: settled, node: local, work: work)
 		end 'calls'
 		work.out.copyRows(0, source: work.written, sourceRow: 0, count: 1)
 		self.resolve(n, work: work)
@@ -450,35 +487,41 @@ type EffectJoin
 
 	// absorb adds what work holds to the summary of the node n, and is whether it grew.
 	function absorb(mutates self, n Count, work JoinWork) returns bool
-		var grew = summaries.raise(n, nodeFlags: work.flags, calledMask: work.called)
+		var grew = summaries.raise(n, nodeFlags: work.flags, calling: work.called)
 		grew = summaries.written.unionRows(n, source: work.tidy, sourceRow: 0, count: 1) or grew
 		grew = summaries.returning.unionRows(try n * ReachDepths otherwise panic("opt: nodes past memory"), source: work.returning, sourceRow: 0, count: ReachDepths) or grew
 		return grew
 	end 'absorb'
 
-	// addBoundCalls adds to work a call of what the call c binds each parameter in called, of its callee, to: a closure's body
-	// or a named function by its summary, a named function no facts give as unknown, and a value as a call of what it reaches:
-	// of the one parameter it reaches, alone, that parameter, and of anything else an effect.
-	function addBoundCalls(c Count, called Word64, mutates work JoinWork)
-		var rest = called
-		while rest != 0 as Word64 'called'
-			let param = lowestBit(rest)
-			rest = withoutLowestBit(rest)
-			let args = self.argCount(c)
-			if param >= args 'unbound'
-				work.flags = work.flags or EffectBit
-				continue 'called'
-			end 'unbound'
-			let arg = try table.itemAt(callArgs, at: c) + param otherwise panic("opt: arguments past memory")
-			let at = table.itemAt(argAts, at: arg)
-			match table.itemAt(argKinds, at: arg) 'kind'
-				closure or
-				function then work.flags = work.flags or self.bitsAt(at)
-				absent then work.flags = work.flags or UnknownBit
-				value then self.addCalledOf(at, work: work)
-			end 'kind'
-		end 'called'
+	// addBoundCalls adds to work a call of what the call c binds each parameter that the node of callee, its callee, calls
+	// to: a closure's body or a named function by its summary, a named function no facts give as unknown, and a value as a
+	// call of what it reaches: of the one parameter it reaches, alone, that parameter, and of anything else an effect.
+	function addBoundCalls(c Count, callee SummaryTable, node Count, mutates work JoinWork)
+		for word in 0 upto callee.paramWords() 'words'
+			var rest = callee.calledAt(node, word: word)
+			while rest != 0 as Word64 'called'
+				let param = placeOfBit(rest, word: word)
+				rest = withoutLowestBit(rest)
+				self.addBoundCall(c, param: param, work: work)
+			end 'called'
+		end 'words'
 	end 'addBoundCalls'
+
+	// addBoundCall is addBoundCalls for the one parameter at param.
+	function addBoundCall(c Count, param Count, mutates work JoinWork)
+		if param >= self.argCount(c) 'unbound'
+			work.flags = work.flags or EffectBit
+			return
+		end 'unbound'
+		let arg = try table.itemAt(callArgs, at: c) + param otherwise panic("opt: arguments past memory")
+		let at = table.itemAt(argAts, at: arg)
+		match table.itemAt(argKinds, at: arg) 'kind'
+			closure or
+			function then work.flags = work.flags or self.bitsAt(at)
+			absent then work.flags = work.flags or UnknownBit
+			value then self.addCalledOf(at, work: work)
+		end 'kind'
+	end 'addBoundCall'
 
 	// addCalledOf adds to work a call of the value whose levels start at the row at: of the one parameter it reaches, alone,
 	// that parameter, and of anything else an effect.
@@ -488,7 +531,9 @@ type EffectJoin
 			work.flags = work.flags or EffectBit
 			return
 		end 'unknown'
-		work.called = work.called or maskBit(only.clone().unwrap())
+		let param = only.clone().unwrap()
+		let word = param / maskWordBits
+		table.setItemAt(work.called, at: word, value: table.itemAt(work.called, at: word) or maskBit(param mod maskWordBits))
 	end 'addCalledOf'
 
 	// argCount is how many arguments the call c passes.
@@ -503,22 +548,24 @@ type EffectJoin
 		if source.other(sourceRow) then into.markOther(0)
 		let args = self.argCount(c)
 		for depth in 0 upto ReachDepths 'depths'
-			var rest = source.maskAt(sourceRow, depth: depth, kind: ParamsMask)
-			while rest != 0 as Word64 'params'
-				let param = lowestBit(rest)
-				rest = withoutLowestBit(rest)
-				if param >= args 'unbound'
-					into.markOther(0)
-					continue 'params'
-				end 'unbound'
-				let arg = try table.itemAt(callArgs, at: c) + param otherwise panic("opt: arguments past memory")
-				match table.itemAt(argKinds, at: arg) 'kind'
-					closure then into.markOther(0)
-					function or
-					absent then continue 'params'
-					value then _ = into.unionRows(0, source: argLevels, sourceRow: try table.itemAt(argAts, at: arg) + depth otherwise panic("opt: rows past memory"), count: 1)
-				end 'kind'
-			end 'params'
+			for word in 0 upto source.paramWords 'words'
+				var rest = source.paramsAt(sourceRow, depth: depth, word: word)
+				while rest != 0 as Word64 'params'
+					let param = placeOfBit(rest, word: word)
+					rest = withoutLowestBit(rest)
+					if param >= args 'unbound'
+						into.markOther(0)
+						continue 'params'
+					end 'unbound'
+					let arg = try table.itemAt(callArgs, at: c) + param otherwise panic("opt: arguments past memory")
+					match table.itemAt(argKinds, at: arg) 'kind'
+						closure then into.markOther(0)
+						function or
+						absent then continue 'params'
+						value then _ = into.unionRows(0, source: argLevels, sourceRow: try table.itemAt(argAts, at: arg) + depth otherwise panic("opt: rows past memory"), count: 1)
+					end 'kind'
+				end 'params'
+			end 'words'
 		end 'depths'
 	end 'addMapped'
 
@@ -533,7 +580,7 @@ type EffectJoin
 		while left 'rounds'
 			work.fresh.copyRows(0, source: work.out, sourceRow: 0, count: 1)
 			for depth in 0 upto ReachDepths 'depths'
-				var rest = work.fresh.maskAt(0, depth: depth, kind: ResultsMask) - work.done.maskAt(0, depth: depth, kind: ResultsMask)
+				var rest = work.fresh.resultsAt(0, depth: depth) - work.done.resultsAt(0, depth: depth)
 				while rest != 0 as Word64 'calls'
 					let k = lowestBit(rest)
 					rest = withoutLowestBit(rest)
@@ -564,6 +611,16 @@ function nodesOf(f FunctionEffects) returns Count
 	end 'bodies'
 	return count
 end 'nodesOf'
+
+// widestOf is the most words that a mask of parameters takes in the facts of f and of the bodies it holds, atLeast or
+// more.
+function widestOf(f FunctionEffects, atLeast Count) returns Count
+	var widest = f.writes.paramWords if f.writes.paramWords > atLeast else atLeast
+	for body in f.bodies 'bodies'
+		widest = widestOf(body, atLeast: widest)
+	end 'bodies'
+	return widest
+end 'widestOf'
 
 // bodyNode is the node of the body of f, whose node is at, that body is the index of among its bodies.
 function bodyNode(f FunctionEffects, at Count, body Count) returns Count

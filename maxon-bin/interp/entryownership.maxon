@@ -1,0 +1,165 @@
+// The interpreter holds what the IR states of ownership to what runs: the owns column of the runtime's entries, and what a
+// call of a function value or through a table says of its arguments and its result. A run that contradicts either is a
+// defect of the compiler, which panics.
+
+// Owners is the owners an object has: the places that hold it, and the count of a shared one.
+type Owners
+	var places as Count
+	var count as ir.Word
+
+	static function of(vm Vm, o Count) returns Owners
+		if not vm.h.isShared(o) then return Owners{places: 1 as Count if vm.h.oOwnerAt(o) != 0 else 0 as Count, count: 0 as ir.Word}
+		let at = vm.h.oDataAt(o)
+		return Owners{places: vm.h.sharedAt(at).holders.count(), count: vm.h.sharedAt(at).count}
+	end 'of'
+end 'Owners'
+
+// Given is an argument of a runtime entry that holds an object, as it was before the entry ran.
+type Given
+	var place as Count
+	var o as Count
+	var owner as Count
+	var held as Owners
+	// inFlight is whether an owner the object is yet to have is on its way: no place holds it, or a shared one counts
+	// more owners than places hold it.
+	var inFlight as bool
+
+	static function of(vm Vm, place Count, o Count) returns Given
+		let held = Owners.of(vm, o: o)
+		let coming = inFlight(vm, o: o, held: held)
+		return Given{place: place, o: o, owner: vm.h.ownerPlaceAt(o), held: held, inFlight: coming}
+	end 'of'
+end 'Given'
+
+function inFlight(vm Vm, o Count, held Owners) returns bool
+	let places = try held.places as ir.Word otherwise panic("interp: a count of places past a word")
+	return held.count > places if vm.h.isShared(o) else held.places == 0
+end 'inFlight'
+
+typealias GivenList = Array with Given
+
+// keepInRuntime says the entry that runs keeps the object o outside every cell, where no owner of it shows.
+function keepInRuntime(mutates vm Vm, o Count)
+	if o != 0 then vm.kept.push(o)
+end 'keepInRuntime'
+
+// runEntryHeld runs the call x of a runtime entry, and holds what it did with the objects it was given, and the one it
+// gives, to the table of entries.
+function runEntryHeld(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let before = givenObjects(vm, f: f, x: x)
+	vm.kept.clear()
+	try runtimeEntry(vm, f: f, x: x)
+	// An entry that parks leaves the thread switched, and runs again from the start once it goes on: the run that completes
+	// is the one held.
+	if vm.switched then return
+	let symbol = ir.callRuntimeSymbol(x)
+	var taken = project.CountList.create(0)
+	for given in before 'taken'
+		if table.hasArg(ir.rtTakes(symbol), place: given.place, wide: table.WideArgs.none) then taken.push(given.o)
+	end 'taken'
+	for given in before 'arguments'
+		if table.hasArg(ir.rtTakes(symbol), place: given.place, wide: table.WideArgs.none) 'taking'
+			requireTaken(vm, f: f, x: x, symbol: symbol, given: given)
+		end 'taking' else if not taken.contains(given.o) 'lent'
+			requireUntaken(vm, symbol: symbol, given: given)
+		end 'lent'
+	end 'arguments'
+	requireResult(vm, f: f, x: x, symbol: symbol)
+end 'runEntryHeld'
+
+function givenObjects(vm Vm, f ir.IrFunction, x ir.Instr) returns GivenList
+	var out = GivenList.create(0)
+	for i in 0 upto ir.callRuntimeArgsCount(x) 'args'
+		let r = ir.callRuntimeArg(f, x: x, i: i)
+		if not isManaged(f, r: r) then continue 'args'
+		let o = vm.ref(r)
+		if o == 0 or vm.h.oImmortalAt(o) or vm.h.oFrameAreaAt(o) then continue 'args'
+		out.push(Given.of(vm, place: i, o: o))
+	end 'args'
+	return out
+end 'givenObjects'
+
+// requireUntaken holds an argument a call does not take to be as it was.
+function requireUntaken(vm Vm, symbol ir.Rt, given Given)
+	let o = given.o
+	let freed = vm.h.oFreedFlagAt(o)
+	let kept = vm.kept.contains(o)
+	let now = Owners.of(vm, o: o)
+	let moved = now.places < given.held.places or now.count < given.held.count or (not vm.h.isShared(o) and vm.h.ownerPlaceAt(o) != given.owner)
+	if freed or kept or moved then panic("interp: {ir.rtText(symbol)} does not say it takes argument {given.place}, and {tookWords(freed, kept: kept)} {objectText(vm, o: o)}")
+end 'requireUntaken'
+
+// requireTaken holds an argument a call takes to be given up to it, and then freed or owned elsewhere. An entry that gives
+// it back as its result has handed it on.
+function requireTaken(vm Vm, f ir.IrFunction, x ir.Instr, symbol ir.Rt, given Given)
+	let o = given.o
+	if not given.inFlight then panic("interp: {ir.rtText(symbol)} says it takes argument {given.place}, and {objectText(vm, o: o)} is held already")
+	if vm.h.oFreedFlagAt(o) or vm.kept.contains(o) or isResultOf(vm, f: f, x: x, o: o) then return
+	let now = Owners.of(vm, o: o)
+	let ownedElsewhere = now.places > given.held.places or now.count < given.held.count
+	if not ownedElsewhere then panic("interp: {ir.rtText(symbol)} says it takes argument {given.place}, and left {objectText(vm, o: o)} neither freed nor owned elsewhere")
+end 'requireTaken'
+
+function tookWords(freed bool, kept bool) returns String
+	if freed then return "freed"
+	if kept then return "kept"
+	return "moved"
+end 'tookWords'
+
+function isResultOf(vm Vm, f ir.IrFunction, x ir.Instr, o Count) returns bool
+	let dst = x.dst
+	return dst != ir.noReg and isManaged(f, r: dst) and vm.ref(dst) == o
+end 'isResultOf'
+
+// requireResult holds a result the table says the caller owns to have no owner yet, and one it does not say so of to be
+// owned by someone, or by no one ever: a constant, or words of a frame. One the runtime keeps and lends is owned by it.
+function requireResult(vm Vm, f ir.IrFunction, x ir.Instr, symbol ir.Rt)
+	let dst = x.dst
+	if dst == ir.noReg or not isManaged(f, r: dst) then return
+	let o = vm.ref(dst)
+	if o == 0 or vm.h.oImmortalAt(o) or vm.h.oFrameAreaAt(o) or vm.h.oFreedFlagAt(o) or vm.kept.contains(o) then return
+	let unowned = inFlight(vm, o: o, held: Owners.of(vm, o: o))
+	let stated = ir.rtResult(symbol) != ir.RtResult.unowned
+	if stated == unowned then return
+	if stated then panic("interp: {ir.rtText(symbol)} says its caller owns what it gives, and {objectText(vm, o: o)} is owned already")
+	panic("interp: {ir.rtText(symbol)} does not say its caller owns what it gives, and nothing else owns {objectText(vm, o: o)}")
+end 'requireResult'
+
+// requireCallOwnership holds what the call x says of ownership to the function it runs, callee. Its arguments from the
+// place from are the callee's parameter words, the one at a place being the word unpassed below it, and each object among
+// them is taken as the callee's access says. The interface value of a call through a table is no parameter word
+// (requireReceiverStated).
+function requireCallOwnership(vm Vm, f ir.IrFunction, x ir.Instr, callee Count, start Count, from Count, unpassed Count, count Count)
+	let owns = ir.callOwnership(f, x: x)
+	for place in from upto count 'args'
+		let r = f.argAt(try start + place otherwise panic("interp: an argument past the pool"))
+		if not isManaged(f, r: r) then continue 'args'
+		let taken = ownsArgument(vm.prog, callee: callee, i: try place - unpassed otherwise panic("interp: an argument below the first parameter word"))
+		if table.hasArg(owns, place: place, wide: f.wideArgs) != taken then panic("interp: a call of {vm.prog.symbolAt(callee)} says it {takesWords(not taken)} argument {place}, which the function {takesWords(taken)}")
+	end 'args'
+	requireLentStated(vm, f: f, x: x, callee: callee)
+end 'requireCallOwnership'
+
+// requireReceiverStated holds a call through a table to take the interface value where its method takes the receiver, and
+// the method to own the object the value holds exactly there.
+function requireReceiverStated(vm Vm, f ir.IrFunction, x ir.Instr, callee Count, moved bool, object bool)
+	let taken = table.hasArg(ir.callOwnership(f, x: x), place: 0 as Count, wide: f.wideArgs)
+	if taken != moved then panic("interp: a call of {vm.prog.symbolAt(callee)} says it {takesWords(taken)} the interface value, and its receiver is moved exactly where the call takes it")
+	if object and ownsArgument(vm.prog, callee: callee, i: 0 as Count) != taken then panic("interp: a call of {vm.prog.symbolAt(callee)} says it {takesWords(taken)} the value its interface value holds, which the function {takesWords(not taken)}")
+end 'requireReceiverStated'
+
+function requireLentStated(vm Vm, f ir.IrFunction, x ir.Instr, callee Count)
+	if x.dst == ir.noReg or not isManaged(f, r: x.dst) then return
+	let lends = vm.prog.fnLendsResultAt(callee)
+	if ir.lendsItsResult(x) != lends then panic("interp: a call of {vm.prog.symbolAt(callee)} says its result is {lentWords(not lends)}, which the function {lentWords(lends)}")
+end 'requireLentStated'
+
+function takesWords(taken bool) returns String
+	if taken then return "takes"
+	return "does not take"
+end 'takesWords'
+
+function lentWords(lends bool) returns String
+	if lends then return "lent"
+	return "owned"
+end 'lentWords'

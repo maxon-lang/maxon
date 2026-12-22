@@ -830,40 +830,8 @@ export typealias NodeCountMap = table.IntMap with CountSource
 
 export typealias NodeOperandMap = table.IntMap with Count
 
-// OwnedLets is a set of a function's parameters by index, a bit for each, below ownedLetsLimit.
-export typealias OwnedLets = bits(64)
-
-export typealias NodeOwnedLetsMap = table.IntMap with OwnedLets
-
-export let noOwnedLets = 0 as OwnedLets
-
-// ownedLetsLimit is how many declared parameters an OwnedLets names: the IR's mask of a coroutine's argument places
-// (ownedPlaces) is a Count, whose bits a leading parameter (leadingParams) moves them one past.
-export let ownedLetsLimit = 62 as Count
-
-// ownsLet is whether owned names the parameter at index.
-export function ownsLet(owned OwnedLets, index Count) returns bool
-	if index >= ownedLetsLimit then return false
-	return (owned and ((1 as OwnedLets) shl index)) != noOwnedLets
-end 'ownsLet'
-
-// ownedPlaces is owned as the argument places of a call of a function that takes leading parameters before its declared
-// ones, a bit for each place.
-export function ownedPlaces(owned OwnedLets, leading Count) returns Count
-	return (owned shl leading) as Count
-end 'ownedPlaces'
-
-// ownsPlace is whether places, a mask of ownedPlaces, names the argument place at.
-export function ownsPlace(places Count, at Count) returns bool
-	if at > ownedLetsLimit then return false
-	return ((places as OwnedLets) and ((1 as OwnedLets) shl at)) != noOwnedLets
-end 'ownsPlace'
-
-// withOwnedLet is owned with the parameter at index.
-export function withOwnedLet(owned OwnedLets, index Count) returns OwnedLets
-	if index >= ownedLetsLimit then panic("ast: a parameter past what an OwnedLets names")
-	return owned or ((1 as OwnedLets) shl index)
-end 'withOwnedLet'
+// NodeOwnedLetsMap gives an expression some of its function's declared parameters, a set of their places by index.
+export typealias NodeOwnedLetsMap = table.IntMap with table.ArgSet
 
 // countParamName is the name of the count parameter of a static that takes one (FuncFacts.takesCount), which no program can
 // write.
@@ -1086,6 +1054,8 @@ export type Typing
 	// temporary or a default the statement makes moves in, and the coroutine drops it once its function returns, or on a
 	// cancel before it starts. Lowering, the back end and the interpreter read this and never decide it again.
 	export var asyncOwned as NodeOwnedLetsMap
+	// asyncWide holds the words of the sets of asyncOwned that are wide.
+	export var asyncWide as table.WideArgs
 	// lentTries are the tries over a call that lends a place (lendsPlace) that give a value on a failure (isLentTry): each
 	// lends the place on a success and its fallback on a failure, and copies neither.
 	export var lentTries as NodeBoolMap
@@ -1183,7 +1153,7 @@ export type Typing
 		let bx = NodeBoxMap.new()
 		let si = NodeTypeMap.new()
 		let rr = NodeTypeMap.new()
-		return Typing{module: module, types: tm, arith: am, names: nm, members: mm, calls: cm, structLits: sm, patterns: pm, arms: ak, closures: clm, iterations: im, hooks: hk, jumps: jm, locals: ls, nodeLocals: nlm, indexes: ixm, drains: drm, expansions: exm, funcLocals: flm, funcUses: fum, fieldUses: fdum, consumed: con, asyncOwned: NodeOwnedLetsMap.new(), lentTries: lt, fallbackHolds: NodeLocalMap.new(), keptValues: NodeLocalMap.new(), rebrands: NodeBoolMap.new(), castLiterals: NodeBoolMap.new(), boxes: bx, staticInstances: si, ownerHandles: NodeTypeMap.new(), rawReads: rr, mergedStops: NodeSlotMap.new(), mergedBusy: NodeSlotMap.new(), facts: CallFacts.none(), partyCauses: PartyCauses.new(), counts: NodeCountMap.new(), operands: NodeOperandMap.new(), discards: DiscardSites.create(0), flowNotes: NodeFlowNotesMap.new(), unsoundBodies: FuncFlagMap.new(), unsoundValues: NodeBoolMap.new(), refusedTypes: TypeFlagMap.new(), declared: false}
+		return Typing{module: module, types: tm, arith: am, names: nm, members: mm, calls: cm, structLits: sm, patterns: pm, arms: ak, closures: clm, iterations: im, hooks: hk, jumps: jm, locals: ls, nodeLocals: nlm, indexes: ixm, drains: drm, expansions: exm, funcLocals: flm, funcUses: fum, fieldUses: fdum, consumed: con, asyncOwned: NodeOwnedLetsMap.new(), asyncWide: table.WideArgs.none, lentTries: lt, fallbackHolds: NodeLocalMap.new(), keptValues: NodeLocalMap.new(), rebrands: NodeBoolMap.new(), castLiterals: NodeBoolMap.new(), boxes: bx, staticInstances: si, ownerHandles: NodeTypeMap.new(), rawReads: rr, mergedStops: NodeSlotMap.new(), mergedBusy: NodeSlotMap.new(), facts: CallFacts.none(), partyCauses: PartyCauses.new(), counts: NodeCountMap.new(), operands: NodeOperandMap.new(), discards: DiscardSites.create(0), flowNotes: NodeFlowNotesMap.new(), unsoundBodies: FuncFlagMap.new(), unsoundValues: NodeBoolMap.new(), refusedTypes: TypeFlagMap.new(), declared: false}
 	end 'new'
 
 	export function allocLocal(mutates self, consumes entry LocalEntry) returns LocalID

@@ -1,0 +1,50 @@
+// callingValue is a function that calls the value in a register with one argument, where the call passes the float at the
+// place float and takes the argument at the place taken, each of places.
+function callingValue(mutates p ast.Project, float Count, taken Count, places Count) returns FnBuilder
+	var fb = usesFunction(p)
+	let closure = fb.regOf(IrKind.kindManaged)
+	let argument = fb.regOf(IrKind.kindManaged)
+	let start = fb.pushArgs(regs2(closure, b: argument))
+	let floats = table.withArg(table.noArgs, place: float, places: places, wide: fb.f.wideArgs)
+	let owns = table.withArg(table.noArgs, place: taken, places: places, wide: fb.f.wideArgs)
+	fb.f.keepCallMasks(try start as Count otherwise panic("a start past memory"), floats: floats, owns: owns)
+	fb.emit(newCallValue(noReg, argsStart: start, argsCount: 2 as Reg, floatResult: false))
+	return fb
+end 'callingValue'
+
+function expectMasks(label String, f IrFunction, x Instr, float Count, taken Count)
+	let owns = table.argsText(callOwnership(f, x: x), wide: f.wideArgs)
+	if owns != "[{taken}]" then panic("{label}: the call takes {owns}, not [{taken}]")
+	let floats = table.argsText(callFloats(f, x: x), wide: f.wideArgs)
+	if floats != "[{float}]" then panic("{label}: the call's floats are {floats}, not [{float}]")
+end 'expectMasks'
+
+test 'a call says which places it takes'
+	var wide = table.WideArgs.none
+	var owns = ownershipOf(ast.Convention.convConsumes, places: 4, wide: wide)
+	owns = withArgument(owns, place: 1 as Count, places: 4, conv: ast.Convention.convLet, wide: wide)
+	owns = withArgument(owns, place: 2 as Count, places: 4, conv: ast.Convention.convDestructs, wide: wide)
+	owns = withArgument(owns, place: 3 as Count, places: 4, conv: ast.Convention.convMutates, wide: wide)
+	let text = table.argsText(owns, wide: wide)
+	if text != "[0, 2]" then panic("the places are {text}")
+	if ownershipOf(ast.Convention.convLet, places: 1, wide: wide) != table.noArgs then panic("a call that takes nothing has a set that holds a place")
+end 'a call says which places it takes'
+
+// The inliner appends a function's pools to another's and moves each instruction there, and rotation copies a call to a
+// range of arguments of its own: what a call says of them goes with the arguments.
+test 'what a call says of its arguments goes where its arguments are copied'
+	var p = irProject()
+	var from = callingValue(p, float: 70, taken: 129, places: 130)
+	var names = RegList.create(0)
+	for i in 0 upto from.f.regs.count() 'regs'
+		names.push(try i as Reg otherwise panic("too many registers"))
+	end 'regs'
+	let copy = renamedCopy(from.f, x: from.f.instrAt(0 as Count).clone(), names: names)
+	expectMasks("a renamed copy", f: from.f, x: copy, float: 70, taken: 129)
+	var dest = callingValue(p, float: 1, taken: 65, places: 66)
+	let at = relocationInto(dest.f, from: from.f, names: names, blocks: BlockIDList.create(0))
+	var moved = from.f.instrAt(0 as Count).clone()
+	relocateInstr(moved, at: at)
+	expectMasks("a relocated call", f: dest.f, x: moved, float: 70, taken: 129)
+	expectMasks("the call that was there", f: dest.f, x: dest.f.instrAt(0 as Count), float: 1, taken: 65)
+end 'what a call says of its arguments goes where its arguments are copied'

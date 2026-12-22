@@ -147,6 +147,9 @@ type Gen
 	var specAt as SpecIndex
 	var exported as Keys
 	var exportedAt as Keys
+	// specOnly are the functions, by module and name, that only the spec that writes them calls, so no other file reads them
+	// where the spec's own functions are read.
+	var specOnly as Keys
 	// loaded are the specs whose load something calls: a load of a stored root, which the driver calls, and every load that a
 	// written load calls. Every other spec writes its store alone, as a basis stores what it never loads back.
 	var loaded as Keys
@@ -157,7 +160,7 @@ type Gen
 	var keyTypes as SpecIndex
 
 	static function make(consumes w World, consumes table Table, consumes outside output.Outside) returns Gen
-		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), exportedAt: Keys.create(), loaded: Keys.create(), outside: outside, errs: StringArray.create(0), table: table, only: FieldRows.create(), keyTypes: SpecIndex.create()}
+		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), exportedAt: Keys.create(), specOnly: Keys.create(), loaded: Keys.create(), outside: outside, errs: StringArray.create(0), table: table, only: FieldRows.create(), keyTypes: SpecIndex.create()}
 	end 'make'
 
 	function ty(t Count) returns RType
@@ -411,8 +414,8 @@ type Gen
 	end 'claim'
 
 	// outsideOf names the declarations of the spec at s, whose functions are code, as read from outside their file where a
-	// module other than the spec's own calls them: a function whole, and of an extension the members that a call reaches,
-	// recordLoadAt only where a load at a place calls it.
+	// module other than the spec's own calls them: a function whole unless it is of specOnly, and of an extension the members
+	// that a call reaches, recordLoadAt only where a load at a place calls it.
 	function outsideOf(mutates self, s Count, code String)
 		let spec = (try specs.get(s) otherwise panic("cache: no spec at {s}")).clone()
 		let key = specKey(spec.host, name: mangle(spec.t, home: spec.host), kind: spec.kind)
@@ -421,7 +424,7 @@ type Gen
 		for name in output.topLevelNames(code) 'names'
 			let members = output.memberNames(code, container: name)
 			if members.count() == 0 'whole'
-				outside.add(path, name: name)
+				if not specOnly.contains("{spec.host}.{name}") then outside.add(path, name: name)
 				continue 'names'
 			end 'whole'
 			for member in members 'members'
@@ -777,6 +780,8 @@ type Gen
 	function placedField(mutates self, ft Count, row PartRow, key String, field String, name String, home String, keepType String, writer String, reader String) returns KeptField throws Problem
 		let helper = "{name}{output.upperFirst(field)}"
 		let body = try placedBody(ft, row: row, field: key, home: home, helper: helper, keepType: keepType, writer: writer, reader: reader)
+		specOnly.insert("{home}.store{helper}")
+		specOnly.insert("{home}.load{helper}")
 		let load = loadExpr(ft, home: home, from: ReadPlace.stream) if row.keyField().isSome() else "load{helper}(r)"
 		return KeptField.make("store{helper}(w, v: v.{field}, keep: keep)", load: load, helper: "\n{body}")
 	end 'placedField'
@@ -951,6 +956,7 @@ type Gen
 				params.push("p{j} {render(try cases.get(try first + j otherwise panic("cache: a part with no type")) otherwise panic("cache: a part with no type"), home: home)}")
 			end 'params'
 			let caseStore = "{store}{output.upperFirst(c.name)}"
+			specOnly.insert("{home}.{caseStore}")
 			b = "{b}function {caseStore}(mutates w {writer}, {output.joined(params, separator: ", ")})\n\tw.word{tagBits}({i} as {wordType})\n"
 			for j in 0 upto c.payload.count() 'parts'
 				b = "{b}\t{storeStmt(try cases.get(try first + j otherwise panic("cache: a part with no type")) otherwise panic("cache: a part with no type"), e: "p{j}", home: home)}\n"

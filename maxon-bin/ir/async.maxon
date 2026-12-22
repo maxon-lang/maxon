@@ -10,9 +10,9 @@
 function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let node = ast.asyncExprCall(p.moduleAt(l.mi).tree, id: e)
 	var c = callSite(l, p: p, node: node)
-	let owned = p.typingAt(l.mi).asyncOwned.getOr(e as Count, fallback: ast.noOwnedLets)
+	let owned = p.typingAt(l.mi).asyncOwned.getOr(e as Count, fallback: table.noArgs)
 	for i in 0 upto c.info.paramSpecs.count() 'owned'
-		if ast.ownsLet(owned, index: i) then c.info.paramSpecs.get(i).conv = ast.Convention.convConsumes
+		if table.hasArg(owned, place: i, wide: p.typingAt(l.mi).asyncWide) then c.info.paramSpecs.get(i).conv = ast.Convention.convConsumes
 	end 'owned'
 	let target = callee(l, p: p, ms: ms, node: node, info: c.info, receiver: 0 as ast.NodeID)
 	let mark = l.pending.count()
@@ -25,7 +25,7 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	var args = argsSince(l, base: base)
 	let leading = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target))
 	for i in 0 upto c.ordered.count() 'views'
-		if ast.ownsLet(owned, index: i) and ownsArrayOfView(l, p: p, ms: ms, c: c, index: i) 'view'
+		if table.hasArg(owned, place: i, wide: p.typingAt(l.mi).asyncWide) and ownsArrayOfView(l, p: p, ms: ms, c: c, index: i) 'view'
 			// Every argument is lowered by now, so nothing fails between the box and the async that takes it.
 			let at = try leading + i otherwise panic("lower: an argument past memory")
 			let view = try args.get(at) otherwise panic("lower: an async call's argument past its list")
@@ -39,20 +39,21 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		// frees it where the function throws or never starts (backend.emitAsyncThunk).
 		args.push(unfilledBox(l, words: words, ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy))
 	end 'inPlace'
+	// The arguments its coroutine owns, by their place among the call's, after the leading ones.
+	var owns = table.noArgs
+	let declared = c.info.paramSpecs.count()
+	let ownsPlaces = try leading + declared otherwise panic("lower: an async call's arguments past memory")
+	for i in 0 upto declared 'places'
+		if not table.hasArg(owned, place: i, wide: p.typingAt(l.mi).asyncWide) then continue 'places'
+		owns = table.withArg(owns, place: try leading + i otherwise panic("lower: an argument past memory"), places: ownsPlaces, wide: l.b.f.wideArgs)
+	end 'places'
 	let promise = newReg(l, kind: IrKind.kindManaged)
-	let instr = l.b.asyncInstr(promise, target: target, args: args, owns: ast.ownedPlaces(owned, leading: leading))
+	let instr = l.b.asyncInstr(promise, target: target, args: args, owns: owns)
 	emit(l, i: instr)
 	popArgs(l, n: base)
 	popPending(l, n: mark)
 	return promise
 end 'visitAsyncExpr'
-
-// asyncOwnsMask is the places of the async call x's arguments that its coroutine owns besides what its callee consumes
-// (ast.ownedPlaces), the empty set where it owns no other.
-export function asyncOwnsMask(x Instr) returns Count
-	if not asyncHasOwns(x) then return 0
-	return asyncOwns(x).unwrap()
-end 'asyncOwnsMask'
 
 // ownsArrayOfView is whether the argument at index of an async call is an array that its coroutine owns and that its let
 // parameter takes as a view of the whole array.

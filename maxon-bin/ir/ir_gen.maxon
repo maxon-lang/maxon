@@ -12,8 +12,8 @@ export typealias Index = int(-1 to 2147483647)
 // Word is a 64-bit number an instruction holds.
 export typealias Word = int(i64.min to i64.max)
 
-// FloatMask is which of a call's arguments are floats, a bit for each by its place among them, the first in bit 0.
-export typealias FloatMask = bits(64)
+// FlagBits is the flags of an instruction or a terminator, a bit for each.
+export typealias FlagBits = bits(16)
 
 // noReg is the destination of a call whose value nothing reads.
 export let noReg = -1 as Reg
@@ -796,38 +796,41 @@ end 'vecShaOpOf'
 
 // flagBorrow is on a StoreSlot whose slot only names a part of the match subject for the arm, and owns nothing, on a
 // Box that only lends the value it holds, and on a StoreField of a field that borrows what it holds.
-let flagBorrow = 1 as Byte
+let flagBorrow = 1 as FlagBits
 
 // flagUnsigned is on a Bin or a Cmp that treats its operands as unsigned.
-let flagUnsigned = 2 as Byte
+let flagUnsigned = 2 as FlagBits
 
 // flagChecked is on a Bin or a Neg whose result may not fit the word: when it does not, the instruction goes to its
 // failure block instead of to the next instruction.
-let flagChecked = 4 as Byte
+let flagChecked = 4 as FlagBits
 
 // flagThrows is on a Call of a function that throws: its error register receives 0 when it returned and the
 // error's case plus 1 when it failed.
-let flagThrows = 8 as Byte
+let flagThrows = 8 as FlagBits
 
 // flagProven is on a CallRuntime of an entry that reads, writes, addresses or moves out an element at an index that the
 // checker or a check before it has proved inside the collection: its expansion, where it has one, is the access alone,
 // with no bounds check.
-export let flagProven = 16 as Byte
+export let flagProven = 16 as FlagBits
 
 // flagFloatResult is on a call whose result is a float, which native code returns in an xmm register.
-let flagFloatResult = 32 as Byte
+let flagFloatResult = 32 as FlagBits
 
 // flagFilled is on a LoadAt or an ElemLoad, and the ElemAt a native build splits it into, of an element of an array that is read with no test for an empty slot, since
 // no slot below the count of an array of its type is empty (ir.slotsMayBeEmpty): the interpreter reports one that is.
-let flagFilled = 64 as Byte
+let flagFilled = 64 as FlagBits
 
 // flagCharacter is on a Str of a character literal, which native code holds in its two words when it has few enough bytes
 // (runtime/characters.maxon).
-let flagCharacter = 128 as Byte
+let flagCharacter = 128 as FlagBits
+
+// flagLends is on a CallWitness whose result is a place that the method lends, which the caller only reads and never owns.
+let flagLends = 256 as FlagBits
 
 // flagIndexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed
 // jump of.
-let flagIndexed = 1 as Byte
+let flagIndexed = 1 as FlagBits
 
 export let effectWrites = 2 as Count
 
@@ -1018,10 +1021,10 @@ export type Instr
 	export var c as Index
 	export var imm as Word
 	export var sub as Byte
-	export var flags as Byte
+	export var flags as FlagBits
 
 	export static function make(op Opcode) returns Instr
-		return Instr{op: op, dst: noReg, a: 0 as Reg, b: 0 as Reg, c: 0 as Index, imm: 0 as Word, sub: 0 as Byte, flags: 0 as Byte}
+		return Instr{op: op, dst: noReg, a: 0 as Reg, b: 0 as Reg, c: 0 as Index, imm: 0 as Word, sub: 0 as Byte, flags: 0 as FlagBits}
 	end 'make'
 end 'Instr'
 
@@ -1040,11 +1043,11 @@ export type Term
 	export var args as Index
 	export var targetArgs as Index
 	export var otherArgs as Index
-	export var flags as Byte
+	export var flags as FlagBits
 	export var span as Word
 
 	export static function make(kind TermKind) returns Term
-		return Term{kind: kind, value: 0 as Reg, target: 0 as BlockID, other: 0 as BlockID, first: 0 as Index, count: 0 as Index, args: 0 as Index, targetArgs: 0 as Index, otherArgs: 0 as Index, flags: 0 as Byte, span: noSpan}
+		return Term{kind: kind, value: 0 as Reg, target: 0 as BlockID, other: 0 as BlockID, first: 0 as Index, count: 0 as Index, args: 0 as Index, targetArgs: 0 as Index, otherArgs: 0 as Index, flags: 0 as FlagBits, span: noSpan}
 	end 'make'
 end 'Term'
 
@@ -2056,16 +2059,15 @@ end 'newWhen'
 
 // Async starts Callee with the words Args as a coroutine of the running green thread's strand, and gives its
 // promise: the coroutine runs the thunk of Callee, which calls it with Args and keeps what it returns, and what it
-// failed with, for the await. The coroutine owns each argument a consumes parameter takes, and each of Args whose bit
-// Owns has (ast.Typing.asyncOwned, by its place among them), which it drops once Callee returns; it borrows the others.
+// failed with, for the await. The coroutine owns each argument a consumes parameter takes, and each of Args whose place
+// Owns holds (ast.Typing.asyncOwned), which it drops once Callee returns; it borrows the others.
 // An owned argument of a view parameter is a box of the view's words, which owns the array they see.
-function newAsync(dst Reg, callee Index, argsStart Reg, argsCount Reg, owns Count) returns Instr
+function newAsync(dst Reg, callee Index, argsStart Reg, argsCount Reg) returns Instr
 	var r = Instr.make(Opcode.opAsync)
 	r.dst = dst
 	r.c = callee
 	r.a = argsStart
 	r.b = argsCount
-	r.imm = try owns as Word otherwise panic("ir: async owns is out of range")
 	return r
 end 'newAsync'
 
@@ -2144,7 +2146,7 @@ end 'newFrameWipe'
 
 // CallWitness calls the method in place Slot of the table of the interface value that is the first of Args, with
 // the value the box holds, given as Recv says, and the rest of Args.
-function newCallWitness(dst Reg, recv ReceiverConv, slot Count, argsStart Reg, argsCount Reg, errReg Reg, floatResult bool) returns Instr
+function newCallWitness(dst Reg, recv ReceiverConv, slot Count, argsStart Reg, argsCount Reg, errReg Reg, floatResult bool, lends bool) returns Instr
 	var r = Instr.make(Opcode.opCallWitness)
 	r.dst = dst
 	r.sub = receiverConvCode(recv)
@@ -2156,6 +2158,7 @@ function newCallWitness(dst Reg, recv ReceiverConv, slot Count, argsStart Reg, a
 		r.imm = errReg as Word
 	end 'errReg'
 	if floatResult then r.flags = r.flags or flagFloatResult
+	if lends then r.flags = r.flags or flagLends
 	return r
 end 'newCallWitness'
 
@@ -3605,16 +3608,6 @@ export function asyncArgsCount(x Instr) returns Count
 	return try x.b as Count otherwise panic("ir: async args is out of range")
 end 'asyncArgsCount'
 
-function asyncHasOwns(x Instr) returns bool
-	if x.op != Opcode.opAsync then wrongInstr("asyncHasOwns", found: x.op)
-	return x.imm != 0
-end 'asyncHasOwns'
-
-function asyncOwns(x Instr) returns Option with Count
-	if not asyncHasOwns(x) then return Option.none
-	return Option.some(try x.imm as Count otherwise panic("ir: async owns is out of range"))
-end 'asyncOwns'
-
 export function closureBody(f IrFunction, x Instr) returns Count
 	if x.op != Opcode.opClosure then wrongInstr("closureBody", found: x.op)
 	return try x.imm as Count otherwise panic("ir: closure body is out of range")
@@ -3735,6 +3728,11 @@ function callWitnessFloatResult(x Instr) returns bool
 	if x.op != Opcode.opCallWitness then wrongInstr("callWitnessFloatResult", found: x.op)
 	return (x.flags and flagFloatResult) != 0
 end 'callWitnessFloatResult'
+
+function callWitnessLends(x Instr) returns bool
+	if x.op != Opcode.opCallWitness then wrongInstr("callWitnessLends", found: x.op)
+	return (x.flags and flagLends) != 0
+end 'callWitnessLends'
 
 export function isTypeSrc(x Instr) returns Reg
 	if x.op != Opcode.opIsType then wrongInstr("isTypeSrc", found: x.op)
@@ -7586,7 +7584,7 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 	if x.op == Opcode.opCall 'opCall'
 		var text = "{resultText(x.dst)}call {funcSymbol(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: callCallee(f, x: x))}({f.regsText(callArgsStart(x), count: callArgsCount(x))})"
 		if callHasErrReg(x) then text = "{text} error %{callErrReg(x).unwrap()}"
-		if callFloats(f, x: x) != 0 then text = "{text} floats {floatsText(callFloats(f, x: x))}"
+		if callFloats(f, x: x) != 0 then text = "{text} floats {table.argsText(callFloats(f, x: x), wide: f.wideArgs)}"
 		if callFloatResult(x) then text = "{text} returns float"
 		return text
 	end 'opCall'
@@ -7604,7 +7602,9 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 	end 'opWhen'
 	if x.op == Opcode.opAsync 'opAsync'
 		var text = "{resultText(x.dst)}async {funcSymbol(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: asyncCallee(f, x: x))}({f.regsText(asyncArgsStart(x), count: asyncArgsCount(x))})"
-		if asyncHasOwns(x) then text = "{text} owns {asyncOwns(x).unwrap()}"
+		if callOwnership(f, x: x) != 0 'owns'
+			text = "{text} owns {table.argsText(callOwnership(f, x: x), wide: f.wideArgs)}"
+		end 'owns'
 		return text
 	end 'opAsync'
 	if x.op == Opcode.opClosure 'opClosure'
@@ -7615,8 +7615,11 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 	end 'opFuncValue'
 	if x.op == Opcode.opCallValue 'opCallValue'
 		var text = "{resultText(x.dst)}callvalue({f.regsText(callValueArgsStart(x), count: callValueArgsCount(x))})"
-		if callFloats(f, x: x) != 0 then text = "{text} floats {floatsText(callFloats(f, x: x))}"
+		if callFloats(f, x: x) != 0 then text = "{text} floats {table.argsText(callFloats(f, x: x), wide: f.wideArgs)}"
 		if callValueFloatResult(x) then text = "{text} returns float"
+		if callOwnership(f, x: x) != 0 'owns'
+			text = "{text} takes {table.argsText(callOwnership(f, x: x), wide: f.wideArgs)}"
+		end 'owns'
 		return text
 	end 'opCallValue'
 	if x.op == Opcode.opBox then return "{resultText(x.dst)}box {boxTable(f, x: x).symbol}, %{boxValue(x)}"
@@ -7630,8 +7633,12 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 	if x.op == Opcode.opCallWitness 'opCallWitness'
 		var text = "{resultText(x.dst)}callwitness.{receiverConvText(callWitnessRecv(x))} {callWitnessSlot(x)}({f.regsText(callWitnessArgsStart(x), count: callWitnessArgsCount(x))})"
 		if callWitnessHasErrReg(x) then text = "{text} error %{callWitnessErrReg(x).unwrap()}"
-		if callFloats(f, x: x) != 0 then text = "{text} floats {floatsText(callFloats(f, x: x))}"
+		if callFloats(f, x: x) != 0 then text = "{text} floats {table.argsText(callFloats(f, x: x), wide: f.wideArgs)}"
 		if callWitnessFloatResult(x) then text = "{text} returns float"
+		if callOwnership(f, x: x) != 0 'owns'
+			text = "{text} takes {table.argsText(callOwnership(f, x: x), wide: f.wideArgs)}"
+		end 'owns'
+		if callWitnessLends(x) then text = "{text} lends"
 		return text
 	end 'opCallWitness'
 	if x.op == Opcode.opIsType 'opIsType'

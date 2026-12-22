@@ -179,9 +179,13 @@ export type Selector
 				if ast.heldAsString(ms.types, reads: p.types, t: dropped) and not stringPlaces.contains(dropped as Count) then stringPlaces.push(dropped as Count)
 			end 'drop' else if op == ir.Opcode.opAsync 'async'
 				let started = ir.asyncCallee(f, x: f.instrs.get(k))
-				let owns = ir.asyncOwnsMask(f.instrs.get(k))
-				let thunk = asyncThunkSymbol(self.calleeSymbol(started), owns: owns)
-				if firstSeen(thunks, symbol: thunk) then dueThunks.push(DueThunk.make(started, owns: owns))
+				let owns = ir.callOwnership(f, x: f.instrs.get(k))
+				let thunk = asyncThunkSymbol(self.calleeSymbol(started), owns: owns, wide: f.wideArgs)
+				if firstSeen(thunks, symbol: thunk) 'due'
+					var wide = table.WideArgs.none
+					let owned = table.copiedArgs(owns, from: f.wideArgs, into: wide)
+					dueThunks.push(DueThunk.make(started, owns: owned, wide: wide))
+				end 'due'
 				asyncWords.insert(started as Count, value: asyncCallWords(p, ms: ms, callee: started))
 			end 'async'
 		end 'instrs'
@@ -439,10 +443,10 @@ export type Selector
 	end 'addArg'
 
 	// addArgs adds the arguments args[start] on, count of them, to the call being selected, the floats among them as the
-	// mask floats says from its place first on.
-	function addArgs(mutates self, f ir.IrFunction, start Count, count Count, floats ir.FloatMask, first Count)
+	// set floats of f's wideArgs says from its place first on.
+	function addArgs(mutates self, f ir.IrFunction, start Count, count Count, floats table.ArgSet, first Count)
 		for i in 0 upto count 'args'
-			self.addValue(f.argAt(try start + i otherwise panic("backend: an argument past the pool")), float: ir.isFloatAt(floats, place: try first + i otherwise panic("backend: an argument past the pool")))
+			self.addValue(f.argAt(try start + i otherwise panic("backend: an argument past the pool")), float: table.hasArg(floats, place: try first + i otherwise panic("backend: an argument past the pool"), wide: f.wideArgs))
 		end 'args'
 	end 'addArgs'
 
@@ -474,7 +478,7 @@ export type Selector
 
 	// addWords adds the arguments args[start] on, count of them, to the call being selected, as words.
 	function addWords(mutates self, f ir.IrFunction, start Count, count Count)
-		self.addArgs(f, start: start, count: count, floats: 0 as ir.FloatMask, first: 0)
+		self.addArgs(f, start: start, count: count, floats: table.noArgs, first: 0)
 	end 'addWords'
 
 	// takeResult puts what a call returned in dst, if the IR keeps it: a float from the convention's float result register.
@@ -566,7 +570,7 @@ export type Selector
 			operandsFrom(first) then self.passOperands(f, operands: inputs.operandsOf(), first: first)
 			operand(at) then self.passOperand(f, operands: inputs.operandsOf(), at: at)
 			firstWord then self.passWord(inputs.valueOf().firstWord())
-			subjectValue then self.addArg(boxValue.clone().unwrap(), float: ir.isFloatAt(inputs.operandsOf().floats, place: 0))
+			subjectValue then self.addArg(boxValue.clone().unwrap(), float: table.hasArg(inputs.operandsOf().floats, place: 0, wide: f.wideArgs))
 			subjectWord then self.passWord(self.load(inputs.subjectOf(), disp: imm32Of(ifaceWordOffset)))
 			failureSite then self.passLiteral(inputs.failureOf().site)
 			failureMessage then self.passLiteral(inputs.failureOf().message)
@@ -1643,13 +1647,14 @@ type FailureTexts
 	end 'make'
 end 'FailureTexts'
 
-// OperandRun is the operands of a call in the IR's args: count of them from start, the floats among them as floats says.
+// OperandRun is the operands of a call in the IR's args: count of them from start, the floats among them as floats says, a
+// set of the wideArgs of the function whose args they are.
 type OperandRun
 	var start as Count
 	var count as Count
-	var floats as ir.FloatMask
+	var floats as table.ArgSet
 
-	static function make(start Count, count Count, floats ir.FloatMask) returns OperandRun
+	static function make(start Count, count Count, floats table.ArgSet) returns OperandRun
 		return OperandRun{start: start, count: count, floats: floats}
 	end 'make'
 end 'OperandRun'
@@ -1779,12 +1784,12 @@ function emitBoxReply(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, call
 	let box = sel.newTemp()
 	sel.allocBox(fn, dst: box, bytes: stringValueBytes, kind: ir.recordBoxKind, ty: ast.noType)
 	sel.storeString(box, disp: imm32Of(stringBytesOffset), r: fn.argAt(table.successor(start)))
-	sel.callLowered(call, f: fn, inputs: CallInputs.call(OperandRun.make(start, count: ir.callRuntimeArgsCount(ins), floats: 0 as ir.FloatMask), closure: box))
+	sel.callLowered(call, f: fn, inputs: CallInputs.call(OperandRun.make(start, count: ir.callRuntimeArgsCount(ins), floats: table.noArgs), closure: box))
 end 'emitBoxReply'
 
 // emitBoxedString takes a String the entry gives in a box of its words, and frees the box.
 function emitBoxedString(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, call LoweredCall)
-	let operands = OperandRun.make(ir.callRuntimeArgsStart(ins), count: ir.callRuntimeArgsCount(ins), floats: 0 as ir.FloatMask)
+	let operands = OperandRun.make(ir.callRuntimeArgsStart(ins), count: ir.callRuntimeArgsCount(ins), floats: table.noArgs)
 	sel.callLowered(call, f: fn, inputs: CallInputs.operands(operands))
 	let box = sel.returned()
 	sel.loadString(ins.dst, base: box, disp: imm32Of(stringBytesOffset))
@@ -2070,11 +2075,11 @@ function valueWords(fn ir.IrFunction, first Count, count Count) returns Count
 end 'valueWords'
 
 // asyncThunkSymbol is the link name of the thunk a coroutine of the function with the link name callee runs, which owns the
-// arguments whose places owns names (ir.asyncOwnsMask) besides what the function consumes. It starts with a word and a
-// space, as a routine's does, so no function is named like it.
-function asyncThunkSymbol(callee String, owns Count) returns String
-	if owns == 0 then return "async {callee}"
-	return "async {callee} owns {owns}"
+// arguments whose places owns holds (ir.callOwnership), a set of wide, besides what the function consumes. It starts with
+// a word and a space, as a routine's does, so no function is named like it.
+function asyncThunkSymbol(callee String, owns table.ArgSet, wide table.WideArgs) returns String
+	if owns == table.noArgs then return "async {callee}"
+	return "async {callee} owns {table.argsText(owns, wide: wide)}"
 end 'asyncThunkSymbol'
 
 function emitDropValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
@@ -2198,13 +2203,13 @@ export function layParams(f ir.IrFunction, closure bool, mutates floats Array wi
 	for at in 0 upto f.paramCount 'order'
 		let k = paramAtPosition(at, count: f.paramCount, closure: closure)
 		starts.push(floats.count())
-		pushPlaceWords(floats, args: f.floatParams, strings: f.stringParams, place: k)
+		pushPlaceWords(floats, args: f.floatParams, strings: f.stringParams, wide: f.wideArgs, place: k)
 	end 'order'
 	for k in 0 upto f.paramCount 'params'
 		let start = try starts.get(paramPosition(k, count: f.paramCount, closure: closure)) otherwise panic("starts: index out of range")
 		wordAt.push(positions.count())
 		positions.push(start)
-		if ir.isFloatAt(f.stringParams, place: k) then positions.push(table.successor(start))
+		if table.hasArg(f.stringParams, place: k, wide: f.wideArgs) then positions.push(table.successor(start))
 	end 'params'
 end 'layParams'
 
@@ -2603,7 +2608,8 @@ function selectFunctionTree(mutates sel Selector, p ast.Project, mutates ms ast.
 	let thunks = exchange(sel.dueThunks, value: DueThunks.create(0))
 	for thunk in thunks 'thunks'
 		let started = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: thunk.callee)
-		emitAsyncThunk(sel.u, p: p, ms: ms, symbol: asyncThunkSymbol(started, owns: thunk.owns), callee: thunk.callee, calleeSymbol: started, owns: thunk.owns)
+		let thunkName = asyncThunkSymbol(started, owns: thunk.owns, wide: thunk.wide)
+		emitAsyncThunk(sel.u, p: p, ms: ms, symbol: thunkName, callee: thunk.callee, calleeSymbol: started, owns: thunk.owns, wide: thunk.wide)
 	end 'thunks'
 	for i in 0 upto f.bodies.count() 'bodies'
 		let body = bodySymbol(symbol, index: i)

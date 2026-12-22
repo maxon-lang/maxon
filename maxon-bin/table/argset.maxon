@@ -1,0 +1,136 @@
+// Sets of the argument places of a call, or of the function it calls: which arguments pass a float, which the code that runs
+// takes, which parameters leave an array where it is. A call may pass any number of arguments, so a set is as many words as
+// it needs.
+
+// ArgSet is a set of argument places. One of places below narrowPlaces alone is the bits of the word and needs nothing else.
+// One that holds a place from there on has wideSet set, and the rest of it is where its words lie in its owner's WideArgs:
+// how many there are, then a bit for each place. A set is read and copied with the WideArgs that it was made in.
+export typealias ArgSet = bits(64)
+
+export typealias ArgSetWords = Array with ArgSet
+
+// WideArgs holds the words of an owner's wide sets. The first of them makes the list, so an owner of narrow sets alone
+// allocates none.
+export union WideArgs
+	none
+	some(words ArgSetWords)
+end 'WideArgs'
+
+export let noArgs = 0 as ArgSet
+
+let wideSet = 9223372036854775808 as ArgSet
+
+let narrowPlaces = 63 as Count
+
+let wordPlaces = 64 as Count
+
+// withArg is set with the place, one of the places arguments of its call, which size the words of a set that has to be
+// wide. A wide set grows in place, so nothing is added to a set once another holds it.
+export function withArg(set ArgSet, place Count, places Count, mutates wide WideArgs) returns ArgSet
+	if place >= places then panic("table: an argument past those of its call")
+	let narrow = (set and wideSet) == noArgs
+	if narrow and place < narrowPlaces then return set or argBit(place)
+	var words = takenWords(wide)
+	var start as Count
+	if narrow 'widened'
+		start = words.count()
+		let count = (try places + (wordPlaces - 1) otherwise panic("table: more arguments than memory")) / wordPlaces
+		words.push(count as ArgSet)
+		words.push(set)
+		words.resize(try successor(start) + count otherwise panic("table: more arguments than memory"))
+	end 'widened' else 'held'
+		start = wideStart(set)
+	end 'held'
+	let at = wordOf(words, start: start, place: place)
+	if not at.isSome() then panic("table: an argument past the words of its set")
+	let word = at.unwrap()
+	setItemAt(words, at: word, value: itemAt(words, at: word) or argBit(place mod wordPlaces))
+	wide = WideArgs.some(words)
+	return wideSet or (start as ArgSet)
+end 'withArg'
+
+// hasArg is whether set holds the place.
+export function hasArg(set ArgSet, place Count, wide WideArgs) returns bool
+	if (set and wideSet) == noArgs then return place < narrowPlaces and (set and argBit(place)) != noArgs
+	match wide 'held'
+		some(words) then return wordsHave(words, start: wideStart(set), place: place)
+		none then panic("table: a wide set of arguments with no words")
+	end 'held'
+end 'hasArg'
+
+// argsEnd is a place past every one that set holds.
+function argsEnd(set ArgSet, wide WideArgs) returns Count
+	if (set and wideSet) == noArgs then return narrowPlaces
+	match wide 'held'
+		some(words) then return try wordCount(words, start: wideStart(set)) * wordPlaces otherwise panic("table: more arguments than memory")
+		none then panic("table: a wide set of arguments with no words")
+	end 'held'
+end 'argsEnd'
+
+// copiedArgs is set, made in from, as a set of into.
+export function copiedArgs(set ArgSet, from WideArgs, mutates into WideArgs) returns ArgSet
+	if (set and wideSet) == noArgs then return set
+	match from 'source'
+		some(words) then return appendedSet(words, start: wideStart(set), into: into)
+		none then panic("table: a wide set of arguments with no words")
+	end 'source'
+end 'copiedArgs'
+
+// argsText is how a set of argument places is written: '[0, 2]'.
+export function argsText(set ArgSet, wide WideArgs) returns String
+	var b = ByteArray.create(0)
+	for place in 0 upto argsEnd(set, wide: wide) 'places'
+		if hasArg(set, place: place, wide: wide) 'held'
+			if b.count() > 0 then b.append(", ".toByteArray())
+			b.append("{place}".toByteArray())
+		end 'held'
+	end 'places'
+	return "[{String.from(b)}]"
+end 'argsText'
+
+// appendedSet is the wide set whose words lie at start of words, as a set of into.
+function appendedSet(words ArgSetWords, start Count, mutates into WideArgs) returns ArgSet
+	var held = takenWords(into)
+	let at = held.count()
+	let finish = try successor(start) + wordCount(words, start: start) otherwise panic("table: more arguments than memory")
+	for i in start upto finish 'words'
+		held.push(itemAt(words, at: i))
+	end 'words'
+	into = WideArgs.some(held)
+	return wideSet or (at as ArgSet)
+end 'appendedSet'
+
+// takenWords is the list of wide, taken out of it, or an empty one where no set has made it.
+function takenWords(mutates wide WideArgs) returns ArgSetWords
+	return match consumes exchange(wide, value: WideArgs.none) 'held'
+		some(words) gives words
+		none gives ArgSetWords.create(0)
+	end 'held'
+end 'takenWords'
+
+function argBit(place Count) returns ArgSet
+	return (1 as ArgSet) shl place
+end 'argBit'
+
+// wideStart is where the words of the wide set lie.
+function wideStart(set ArgSet) returns Count
+	return (set and not wideSet) as Count
+end 'wideStart'
+
+// wordCount is how many words of places the set whose words lie at start has.
+function wordCount(words ArgSetWords, start Count) returns Count
+	return itemAt(words, at: start) as Count
+end 'wordCount'
+
+// wordOf is where the word of the place is, in the set whose words lie at start, or none past its last.
+function wordOf(words ArgSetWords, start Count, place Count) returns Option with Count
+	let word = place / wordPlaces
+	if word >= wordCount(words, start: start) then return Option.none
+	return Option.some(try successor(start) + word otherwise panic("table: more arguments than memory"))
+end 'wordOf'
+
+function wordsHave(words ArgSetWords, start Count, place Count) returns bool
+	let at = wordOf(words, start: start, place: place)
+	if not at.isSome() then return false
+	return (itemAt(words, at: at.unwrap()) and argBit(place mod wordPlaces)) != noArgs
+end 'wordsHave'

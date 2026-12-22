@@ -31,7 +31,7 @@ export type ArgBinding
 	export var levels as ReachRows
 
 	export static function of(kind ArgKind, at Count) returns ArgBinding
-		return ArgBinding{kind: kind, at: at, levels: ReachRows.of(0)}
+		return ArgBinding{kind: kind, at: at, levels: ReachRows.of(0, paramWords: 1)}
 	end 'of'
 
 	export static function reaching(consumes levels ReachRows) returns ArgBinding
@@ -80,8 +80,10 @@ export type FunctionEffects
 	export var drops as TypeRefs
 	export var bodies as FunctionEffectsList
 
-	export static function of(decl Count) returns FunctionEffects
-		return FunctionEffects{decl: decl, effect: false, fails: false, writes: ReachRows.of(1), returned: ReachRows.of(ReachDepths), called: ParamIndexes.create(0), calls: EffectCalls.create(0), drops: TypeRefs.create(0), bodies: FunctionEffectsList.create(0)}
+	// of is the facts of the function or body of decl, of params parameters, that says nothing yet.
+	export static function of(decl Count, params Count) returns FunctionEffects
+		let paramWords = maskWords(params)
+		return FunctionEffects{decl: decl, effect: false, fails: false, writes: ReachRows.of(1, paramWords: paramWords), returned: ReachRows.of(ReachDepths, paramWords: paramWords), called: ParamIndexes.create(0), calls: EffectCalls.create(0), drops: TypeRefs.create(0), bodies: FunctionEffectsList.create(0)}
 	end 'of'
 end 'FunctionEffects'
 
@@ -328,12 +330,18 @@ function onErrorLine(tree ast.Tree, errorSites ast.U32List, at diag.U32) returns
 	return false
 end 'onErrorLine'
 
-// trackedParams is how many of a function's parameters a row tells apart; a value that reaches a later one is any value.
-let trackedParams = 64 as Count
-
 // trackedCalls is how many of a function's calls by name a row tells the results of apart; the result of a later one
 // reaches what its arguments reach, at any depth.
 let trackedCalls = 64 as Count
+
+// maskWordBits is how many places a word of a mask holds.
+let maskWordBits = 64 as Count
+
+// maskWords is how many words a mask of params parameters takes, at least one.
+function maskWords(params Count) returns Count
+	if params <= maskWordBits then return 1
+	return (try params + (maskWordBits - 1) otherwise panic("opt: parameters past memory")) / maskWordBits
+end 'maskWords'
 
 function maskBit(index Count) returns Word64
 	return (1 as Word64) shl (index as Word64)
@@ -344,7 +352,7 @@ function lowestBit(mask Word64) returns Count
 	if mask == 0 as Word64 then panic("opt: the lowest bit of no bits")
 	var rest = mask
 	var bit = 0 as Count
-	var width = trackedParams / 2
+	var width = maskWordBits / 2
 	while width > 0 'halves'
 		if (rest and (maskBit(width) - 1)) == 0 as Word64 'low'
 			rest = rest shr (width as Word64)
@@ -360,6 +368,11 @@ function withoutLowestBit(mask Word64) returns Word64
 	return mask and (mask - 1)
 end 'withoutLowestBit'
 
+// placeOfBit is the place of the lowest bit of mask, the word at word of a mask of more than one.
+function placeOfBit(mask Word64, word Count) returns Count
+	return try word * maskWordBits + lowestBit(mask) otherwise panic("opt: a place past memory")
+end 'placeOfBit'
+
 // MaxReachDepth is the deepest below a parameter's record or a call's that a row tells apart. A record that far below or
 // further is at it, so a write at it reaches every record at it or below it. The standard library's iterators hold the
 // records of their collections three below a record that their callers make (a set's over a map's over its tables).
@@ -368,18 +381,6 @@ let MaxReachDepth = 4 as Count
 // ReachDepths is how many depths a row tells apart: from 0, the record itself, to MaxReachDepth.
 let ReachDepths = 5 as Count
 
-// A row is ReachStride words: for each depth, from 0, the word of its parameters' mask and then the word of its calls' (a
-// bit each, by the parameter's or the call's place), and last the flags word, which is at ReachFlagsAt.
-let ParamsMask = 0 as Count
-
-let ResultsMask = 1 as Count
-
-let DepthWords = 2 as Count
-
-let ReachFlagsAt = 10 as Count
-
-let ReachStride = 11 as Count
-
 // FlagOther is the flag of what came from outside the function, and FlagMade the flag of a record the function made.
 let FlagOther = 1 as Word64
 
@@ -387,57 +388,86 @@ let FlagMade = 2 as Word64
 
 typealias ReachWords = Array with Word64
 
-// rowStart is the place of the first word of the row.
-function rowStart(row Count) returns Count
-	return try row * ReachStride otherwise panic("opt: rows past memory")
-end 'rowStart'
+// strideOf is how many words a row of paramWords words of parameters takes.
+function strideOf(paramWords Count) returns Count
+	return try ReachDepths * (paramWords + 1) + 1 otherwise panic("opt: rows past memory")
+end 'strideOf'
 
 // ReachRows are what registers, slots, records and values may hold the address of, as deep as a write through them goes, a
-// row each (ReachStride words, in one array): the record a parameter gives, or one at a depth below it (a bit of the
-// parameters' mask by depth); the record a call by name gave, or one at a depth below it (a bit of the calls' mask, by the
-// call's place among the function's calls, by depth); or what came from outside the function (other); or a record the
-// function made (made), whose contents the function's Reaches know. The depths are apart because a record below a
-// parameter's may be one its caller made, which a write to stays the caller's own while a write further down may not
-// (EffectJoin). The levels of a value are ReachDepths rows one after another: what it reaches at each depth below it.
-// A union is made in place and says whether it grew, so that no step of a fixpoint makes a row.
+// row each (in one array): the record a parameter gives, or one at a depth below it (a bit of the parameters' mask by
+// depth); the record a call by name gave, or one at a depth below it (a bit of the calls' mask, by the call's place among
+// the function's calls, by depth); or what came from outside the function (other); or a record the function made (made),
+// whose contents the function's Reaches know. The depths are apart because a record below a parameter's may be one its
+// caller made, which a write to stays the caller's own while a write further down may not (EffectJoin). The levels of a
+// value are ReachDepths rows one after another: what it reaches at each depth below it. A union is made in place and says
+// whether it grew, so that no step of a fixpoint makes a row.
+//
+// A row is, for each depth from 0, the mask of its parameters, paramWords words with a bit each by the parameter's place,
+// then the word of its calls', and last the flags word. Rows of fewer parameters are copied and added into rows of more,
+// never the other way.
 export type ReachRows
 	var words as ReachWords
+	var paramWords as Count
 
-	// of is rows rows that reach nothing.
-	export static function of(rows Count) returns ReachRows
+	// of is rows rows that reach nothing, each mask of parameters paramWords words.
+	export static function of(rows Count, paramWords Count) returns ReachRows
 		var words = ReachWords.create(0)
-		words.resize(try rows * ReachStride otherwise panic("opt: rows past memory"))
-		return ReachRows{words: words}
+		words.resize(try rows * strideOf(paramWords) otherwise panic("opt: rows past memory"))
+		return ReachRows{words: words, paramWords: paramWords}
 	end 'of'
 
 	// param is the one row that reaches the record the parameter index gives.
 	export static function param(index Count) returns ReachRows
-		var rows = ReachRows.of(1)
+		var rows = ReachRows.of(1, paramWords: maskWords(try index + 1 otherwise panic("opt: parameters past memory")))
 		rows.markParam(0, index: index)
 		return rows
 	end 'param'
 
 	export static function outside() returns ReachRows
-		var rows = ReachRows.of(1)
+		var rows = ReachRows.of(1, paramWords: 1)
 		rows.markOther(0)
 		return rows
 	end 'outside'
 
 	// result is the one row that reaches the record the call at the place call gave.
 	export static function result(call Count) returns ReachRows
-		var rows = ReachRows.of(1)
+		var rows = ReachRows.of(1, paramWords: 1)
 		rows.markResult(0, call: call)
 		return rows
 	end 'result'
 
 	export static function madeHere() returns ReachRows
-		var rows = ReachRows.of(1)
+		var rows = ReachRows.of(1, paramWords: 1)
 		rows.markMade(0)
 		return rows
 	end 'madeHere'
 
+	function stride() returns Count
+		return strideOf(paramWords)
+	end 'stride'
+
+	// depthStride is how many words each depth of a row takes: its parameters' and its calls'.
+	function depthStride() returns Count
+		return try paramWords + 1 otherwise panic("opt: rows past memory")
+	end 'depthStride'
+
+	// flagsPlace is where the flags word lies in a row.
+	function flagsPlace() returns Count
+		return try ReachDepths * self.depthStride() otherwise panic("opt: rows past memory")
+	end 'flagsPlace'
+
+	// rowStart is the place of the first word of the row.
+	function rowStart(row Count) returns Count
+		return try row * self.stride() otherwise panic("opt: rows past memory")
+	end 'rowStart'
+
+	// placeAt is the place of the word at of the depth of the row.
+	function placeAt(row Count, depth Count, at Count) returns Count
+		return try self.rowStart(row) + depth * self.depthStride() + at otherwise panic("opt: rows past memory")
+	end 'placeAt'
+
 	function rows() returns Count
-		return words.count() / ReachStride
+		return try words.count() / self.stride() otherwise panic("opt: a row of no words")
 	end 'rows'
 
 	function wordAt(at Count) returns Word64
@@ -450,37 +480,40 @@ export type ReachRows
 
 	// orWord adds bits to the word at place of the row.
 	function orWord(mutates self, row Count, place Count, bits Word64)
-		let at = try rowStart(row) + place otherwise panic("opt: rows past memory")
+		let at = try self.rowStart(row) + place otherwise panic("opt: rows past memory")
 		self.setWord(at, value: self.wordAt(at) or bits)
 	end 'orWord'
 
 	function markParam(mutates self, row Count, index Count)
-		if index >= trackedParams 'outside'
-			self.markOther(row)
-			return
-		end 'outside'
-		self.orWord(row, place: ParamsMask, bits: maskBit(index))
+		let word = index / maskWordBits
+		if word >= paramWords then panic("opt: a parameter past those the rows tell apart")
+		self.orWord(row, place: word, bits: maskBit(index mod maskWordBits))
 	end 'markParam'
 
 	function markResult(mutates self, row Count, call Count)
-		self.orWord(row, place: ResultsMask, bits: maskBit(call))
+		self.orWord(row, place: paramWords, bits: maskBit(call))
 	end 'markResult'
 
 	function markOther(mutates self, row Count)
-		self.orWord(row, place: ReachFlagsAt, bits: FlagOther)
+		self.orWord(row, place: self.flagsPlace(), bits: FlagOther)
 	end 'markOther'
 
 	function markMade(mutates self, row Count)
-		self.orWord(row, place: ReachFlagsAt, bits: FlagMade)
+		self.orWord(row, place: self.flagsPlace(), bits: FlagMade)
 	end 'markMade'
 
-	// maskAt is the mask of kind (ParamsMask: the parameters, ResultsMask: the calls) that the row reaches at depth.
-	function maskAt(row Count, depth Count, kind Count) returns Word64
-		return self.wordAt(try rowStart(row) + depth * DepthWords + kind otherwise panic("opt: rows past memory"))
-	end 'maskAt'
+	// paramsAt is the word at word of the mask of the parameters that the row reaches at depth.
+	function paramsAt(row Count, depth Count, word Count) returns Word64
+		return self.wordAt(self.placeAt(row, depth: depth, at: word))
+	end 'paramsAt'
+
+	// resultsAt is the mask of the calls whose records the row reaches at depth.
+	function resultsAt(row Count, depth Count) returns Word64
+		return self.wordAt(self.placeAt(row, depth: depth, at: paramWords))
+	end 'resultsAt'
 
 	function flags(row Count) returns Word64
-		return self.wordAt(try rowStart(row) + ReachFlagsAt otherwise panic("opt: rows past memory"))
+		return self.wordAt(try self.rowStart(row) + self.flagsPlace() otherwise panic("opt: rows past memory"))
 	end 'flags'
 
 	function other(row Count) returns bool
@@ -491,37 +524,49 @@ export type ReachRows
 		return (self.flags(row) and FlagMade) != 0 as Word64
 	end 'made'
 
-	// anyAt is the mask of kind of the row at every depth together.
-	function anyAt(row Count, kind Count) returns Word64
-		var at = try rowStart(row) + kind otherwise panic("opt: rows past memory")
+	// anyAt is the word at at of each depth of the row, together.
+	function anyAt(row Count, at Count) returns Word64
 		var any = 0 as Word64
-		for _ in 0 upto ReachDepths 'depths'
-			any = any or self.wordAt(at)
-			at = try at + DepthWords otherwise panic("opt: rows past memory")
+		for depth in 0 upto ReachDepths 'depths'
+			any = any or self.wordAt(self.placeAt(row, depth: depth, at: at))
 		end 'depths'
 		return any
 	end 'anyAt'
 
-	// paramsAny are the parameters the row reaches, at any depth.
-	function paramsAny(row Count) returns Word64
-		return self.anyAt(row, kind: ParamsMask)
+	// paramsAny is the word at word of the mask of the parameters the row reaches, at any depth.
+	function paramsAny(row Count, word Count) returns Word64
+		return self.anyAt(row, at: word)
 	end 'paramsAny'
+
+	// anyParam is whether the row reaches a parameter, at any depth.
+	function anyParam(row Count) returns bool
+		for word in 0 upto paramWords 'words'
+			if self.paramsAny(row, word: word) != 0 as Word64 then return true
+		end 'words'
+		return false
+	end 'anyParam'
 
 	// resultsAny are the calls whose records the row reaches, at any depth.
 	function resultsAny(row Count) returns Word64
-		return self.anyAt(row, kind: ResultsMask)
+		return self.anyAt(row, at: paramWords)
 	end 'resultsAny'
 
 	// onlyParam is the one parameter the row reaches, at any depth, alone, or none.
 	function onlyParam(row Count) returns Option with Count
-		let any = self.paramsAny(row)
-		if self.other(row) or self.made(row) or self.resultsAny(row) != 0 as Word64 or any == 0 as Word64 or withoutLowestBit(any) != 0 as Word64 then return Option.none
-		return Option.some(lowestBit(any))
+		if self.other(row) or self.made(row) or self.resultsAny(row) != 0 as Word64 then return Option.none
+		var only = Option.none as Option with Count
+		for word in 0 upto paramWords 'words'
+			let any = self.paramsAny(row, word: word)
+			if any == 0 as Word64 then continue 'words'
+			if only.isSome() or withoutLowestBit(any) != 0 as Word64 then return Option.none
+			only = Option.some(placeOfBit(any, word: word))
+		end 'words'
+		return only
 	end 'onlyParam'
 
 	function isEmpty(row Count) returns bool
-		let at = rowStart(row)
-		for place in at upto (try at + ReachStride otherwise panic("opt: rows past memory")) 'words'
+		let at = self.rowStart(row)
+		for place in at upto (try at + self.stride() otherwise panic("opt: rows past memory")) 'words'
 			if self.wordAt(place) != 0 as Word64 then return false
 		end 'words'
 		return true
@@ -529,18 +574,24 @@ export type ReachRows
 
 	// same is whether the row of this and the row sourceRow of source reach the same.
 	function same(row Count, source ReachRows, sourceRow Count) returns bool
-		var from = rowStart(sourceRow)
-		let at = rowStart(row)
-		for place in at upto (try at + ReachStride otherwise panic("opt: rows past memory")) 'words'
+		self.requireWidth(source)
+		var from = source.rowStart(sourceRow)
+		let at = self.rowStart(row)
+		for place in at upto (try at + self.stride() otherwise panic("opt: rows past memory")) 'words'
 			if (try words.get(place) otherwise panic("opt: a word past the rows")) != (try source.words.get(from) otherwise panic("opt: a word past the rows")) then return false
 			from = try from + 1 otherwise panic("opt: rows past memory")
 		end 'words'
 		return true
 	end 'same'
 
+	// requireWidth holds source to rows of as many parameters as these, which a step that reads them word for word needs.
+	function requireWidth(source ReachRows)
+		if source.paramWords != paramWords then panic("opt: rows that tell apart another number of parameters")
+	end 'requireWidth'
+
 	// appendNone adds count rows that reach nothing after the last.
 	function appendNone(mutates self, count Count)
-		words.resize(try words.count() + (try count * ReachStride otherwise panic("opt: rows past memory")) otherwise panic("opt: rows past memory"))
+		words.resize(try words.count() + (try count * self.stride() otherwise panic("opt: rows past memory")) otherwise panic("opt: rows past memory"))
 	end 'appendNone'
 
 	// appendFrom adds count rows after the last, those of source from its row.
@@ -552,17 +603,22 @@ export type ReachRows
 
 	// clearRows makes count rows from row reach nothing.
 	function clearRows(mutates self, row Count, count Count)
-		let at = rowStart(row)
-		for place in at upto (try at + (try count * ReachStride otherwise panic("opt: rows past memory")) otherwise panic("opt: rows past memory")) 'words'
+		let at = self.rowStart(row)
+		for place in at upto (try at + (try count * self.stride() otherwise panic("opt: rows past memory")) otherwise panic("opt: rows past memory")) 'words'
 			try words.set(place, value: 0 as Word64) otherwise panic("opt: a word past the rows")
 		end 'words'
 	end 'clearRows'
 
 	// copyRows makes count rows from row those of source from sourceRow.
 	function copyRows(mutates self, row Count, source ReachRows, sourceRow Count, count Count)
-		var from = rowStart(sourceRow)
-		let at = rowStart(row)
-		for place in at upto (try at + (try count * ReachStride otherwise panic("opt: rows past memory")) otherwise panic("opt: rows past memory")) 'words'
+		if source.paramWords != paramWords 'narrower'
+			self.clearRows(row, count: count)
+			_ = self.unionRows(row, source: source, sourceRow: sourceRow, count: count)
+			return
+		end 'narrower'
+		var from = source.rowStart(sourceRow)
+		let at = self.rowStart(row)
+		for place in at upto (try at + (try count * self.stride() otherwise panic("opt: rows past memory")) otherwise panic("opt: rows past memory")) 'words'
 			try words.set(place, value: try source.words.get(from) otherwise panic("opt: a word past the rows")) otherwise panic("opt: a word past the rows")
 			from = try from + 1 otherwise panic("opt: rows past memory")
 		end 'words'
@@ -570,65 +626,90 @@ export type ReachRows
 
 	// unionRows adds to count rows from row what the rows of source from sourceRow reach, and is whether any grew.
 	function unionRows(mutates self, row Count, source ReachRows, sourceRow Count, count Count) returns bool
-		var from = rowStart(sourceRow)
-		let at = rowStart(row)
+		if source.paramWords != paramWords then return self.unionNarrower(row, source: source, sourceRow: sourceRow, count: count)
+		var from = source.rowStart(sourceRow)
+		let at = self.rowStart(row)
 		var grew = false
-		for place in at upto (try at + (try count * ReachStride otherwise panic("opt: rows past memory")) otherwise panic("opt: rows past memory")) 'words'
-			let have = try words.get(place) otherwise panic("opt: a word past the rows")
-			let wider = have or (try source.words.get(from) otherwise panic("opt: a word past the rows"))
-			if wider != have 'wider'
-				try words.set(place, value: wider) otherwise panic("opt: a word past the rows")
-				grew = true
-			end 'wider'
+		for place in at upto (try at + (try count * self.stride() otherwise panic("opt: rows past memory")) otherwise panic("opt: rows past memory")) 'words'
+			if self.addWord(place, bits: source.wordAt(from)) then grew = true
 			from = try from + 1 otherwise panic("opt: rows past memory")
 		end 'words'
 		return grew
 	end 'unionRows'
 
+	// addWord adds bits to the word at place, and is whether it grew.
+	function addWord(mutates self, place Count, bits Word64) returns bool
+		let have = self.wordAt(place)
+		let wider = have or bits
+		if wider == have then return false
+		self.setWord(place, value: wider)
+		return true
+	end 'addWord'
+
+	// unionNarrower is unionRows where source tells fewer parameters apart: each word goes where this row keeps what it
+	// holds.
+	function unionNarrower(mutates self, row Count, source ReachRows, sourceRow Count, count Count) returns bool
+		if source.paramWords > paramWords then panic("opt: rows of more parameters than these tell apart")
+		var grew = false
+		for i in 0 upto count 'rows'
+			let at = try row + i otherwise panic("opt: rows past memory")
+			let from = try sourceRow + i otherwise panic("opt: rows past memory")
+			for depth in 0 upto ReachDepths 'depths'
+				for word in 0 upto source.paramWords 'params'
+					if self.addWord(self.placeAt(at, depth: depth, at: word), bits: source.paramsAt(from, depth: depth, word: word)) then grew = true
+				end 'params'
+				if self.addWord(self.placeAt(at, depth: depth, at: paramWords), bits: source.resultsAt(from, depth: depth)) then grew = true
+			end 'depths'
+			if self.addWord(try self.rowStart(at) + self.flagsPlace() otherwise panic("opt: rows past memory"), bits: source.flags(from)) then grew = true
+		end 'rows'
+		return grew
+	end 'unionNarrower'
+
 	// setHeld makes the row that of what a load out of the records the row sourceRow of source reaches gives, one depth
 	// down, but for what a record the function made holds (Reaches.heldOf): the deepest stays at MaxReachDepth.
 	function setHeld(mutates self, row Count, source ReachRows, sourceRow Count)
-		let at = rowStart(row)
-		let from = rowStart(sourceRow)
-		for place in 0 upto ReachFlagsAt 'masks'
+		self.requireWidth(source)
+		let at = self.rowStart(row)
+		let from = source.rowStart(sourceRow)
+		let depthWords = self.depthStride()
+		let flagsAt = self.flagsPlace()
+		let deepest = try flagsAt - depthWords otherwise panic("opt: a row of no depths")
+		for place in 0 upto flagsAt 'masks'
 			var held = 0 as Word64
-			if place >= DepthWords then held = source.wordAt(try from + (place - DepthWords) otherwise panic("opt: rows past memory"))
-			if place >= ReachFlagsAt - DepthWords then held = held or source.wordAt(try from + place otherwise panic("opt: rows past memory"))
+			if place >= depthWords then held = source.wordAt(try from + (place - depthWords) otherwise panic("opt: rows past memory"))
+			if place >= deepest then held = held or source.wordAt(try from + place otherwise panic("opt: rows past memory"))
 			self.setWord(try at + place otherwise panic("opt: rows past memory"), value: held)
 		end 'masks'
-		self.setWord(try at + ReachFlagsAt otherwise panic("opt: rows past memory"), value: source.wordAt(try from + ReachFlagsAt otherwise panic("opt: rows past memory")))
+		self.setWord(try at + flagsAt otherwise panic("opt: rows past memory"), value: source.flags(sourceRow))
 	end 'setHeld'
 
 	// setDeepened makes the row that of the row sourceRow of source with what the records it reaches hold, at any depth: a
 	// value lent from it, or a record that may hold it.
 	function setDeepened(mutates self, row Count, source ReachRows, sourceRow Count)
-		let at = rowStart(row)
-		let from = rowStart(sourceRow)
-		var params = 0 as Word64
-		var results = 0 as Word64
-		for depth in 0 upto ReachDepths 'depths'
-			let place = depth * DepthWords
-			params = params or source.wordAt(try from + (place + ParamsMask) otherwise panic("opt: rows past memory"))
-			results = results or source.wordAt(try from + (place + ResultsMask) otherwise panic("opt: rows past memory"))
-			self.setWord(try at + (place + ParamsMask) otherwise panic("opt: rows past memory"), value: params)
-			self.setWord(try at + (place + ResultsMask) otherwise panic("opt: rows past memory"), value: results)
-		end 'depths'
-		self.setWord(try at + ReachFlagsAt otherwise panic("opt: rows past memory"), value: source.wordAt(try from + ReachFlagsAt otherwise panic("opt: rows past memory")))
+		self.requireWidth(source)
+		for word in 0 upto self.depthStride() 'masks'
+			var above = 0 as Word64
+			for depth in 0 upto ReachDepths 'depths'
+				above = above or source.wordAt(source.placeAt(sourceRow, depth: depth, at: word))
+				self.setWord(self.placeAt(row, depth: depth, at: word), value: above)
+			end 'depths'
+		end 'masks'
+		self.setWord(try self.rowStart(row) + self.flagsPlace() otherwise panic("opt: rows past memory"), value: source.flags(sourceRow))
 	end 'setDeepened'
 
 	// setParamsOnly makes the row that of what the row sourceRow of source reaches of the parameters, and from outside where
 	// keepsOther, with the records of calls and the function's own left out.
 	function setParamsOnly(mutates self, row Count, source ReachRows, sourceRow Count, keepsOther bool)
-		let at = rowStart(row)
-		let from = rowStart(sourceRow)
+		self.requireWidth(source)
 		for depth in 0 upto ReachDepths 'depths'
-			let place = depth * DepthWords
-			self.setWord(try at + (place + ParamsMask) otherwise panic("opt: rows past memory"), value: source.wordAt(try from + (place + ParamsMask) otherwise panic("opt: rows past memory")))
-			self.setWord(try at + (place + ResultsMask) otherwise panic("opt: rows past memory"), value: 0 as Word64)
+			for word in 0 upto paramWords 'params'
+				self.setWord(self.placeAt(row, depth: depth, at: word), value: source.paramsAt(sourceRow, depth: depth, word: word))
+			end 'params'
+			self.setWord(self.placeAt(row, depth: depth, at: paramWords), value: 0 as Word64)
 		end 'depths'
 		var kept = 0 as Word64
-		if keepsOther then kept = source.wordAt(try from + ReachFlagsAt otherwise panic("opt: rows past memory")) and FlagOther
-		self.setWord(try at + ReachFlagsAt otherwise panic("opt: rows past memory"), value: kept)
+		if keepsOther then kept = source.flags(sourceRow) and FlagOther
+		self.setWord(try self.rowStart(row) + self.flagsPlace() otherwise panic("opt: rows past memory"), value: kept)
 	end 'setParamsOnly'
 end 'ReachRows'
 
@@ -723,7 +804,8 @@ type Reaches
 			table.setItemAt(contentsAt, at: k, value: rootRows)
 			rootRows = try rootRows + ReachDepths otherwise panic("opt: rows past memory")
 		end 'roots'
-		var made = Reaches{regs: ReachRows.of(f.regs.count()), slots: ReachRows.of(f.slots.count()), contents: ReachRows.of(rootRows), contentsAt: contentsAt, stray: ReachRows.of(1), anyHeld: ReachRows.of(1), roots: roots, stores: stores, callPlaces: callPlaces, areas: areas, resultArea: resultArea, numbers: mask.clone(), held: ReachRows.of(ReachDepths), gathered: ReachRows.of(ReachDepths), given: ReachRows.of(1), stepA: ReachRows.of(1), stepB: ReachRows.of(1)}
+		let paramWords = maskWords(f.paramCount)
+		var made = Reaches{regs: ReachRows.of(f.regs.count(), paramWords: paramWords), slots: ReachRows.of(f.slots.count(), paramWords: paramWords), contents: ReachRows.of(rootRows, paramWords: paramWords), contentsAt: contentsAt, stray: ReachRows.of(1, paramWords: paramWords), anyHeld: ReachRows.of(1, paramWords: paramWords), roots: roots, stores: stores, callPlaces: callPlaces, areas: areas, resultArea: resultArea, numbers: mask.clone(), held: ReachRows.of(ReachDepths, paramWords: paramWords), gathered: ReachRows.of(ReachDepths, paramWords: paramWords), given: ReachRows.of(1, paramWords: paramWords), stepA: ReachRows.of(1, paramWords: paramWords), stepB: ReachRows.of(1, paramWords: paramWords)}
 		for r in f.blockParams 'params'
 			if numberAt(mask, r: r) then continue 'params'
 			made.regs.markOther(ir.regIndex(r))
@@ -807,9 +889,9 @@ type Reaches
 	// levelsOf is what a value read through r reaches at each depth below it, all ReachDepths of them, in rows of its own, or
 	// none where it reaches nothing.
 	function levelsOf(mutates self, r ir.Reg) returns ReachRows
-		if self.reachesNothing(r) then return ReachRows.of(0)
+		if self.reachesNothing(r) then return ReachRows.of(0, paramWords: self.held.paramWords)
 		self.levelsInto(r, deepest: MaxReachDepth)
-		var levels = ReachRows.of(ReachDepths)
+		var levels = ReachRows.of(ReachDepths, paramWords: self.held.paramWords)
 		levels.copyRows(0, source: self.held, sourceRow: 0, count: ReachDepths)
 		return levels
 	end 'levelsOf'
@@ -1035,7 +1117,7 @@ end 'rootOf'
 
 // functionEffects are the facts of f and of the bodies of the closures it holds, which name what they call and drop in refs.
 function functionEffects(p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, calls ir.CallRecord, mutates refs EffectRefs) returns FunctionEffects
-	var facts = FunctionEffects.of(refs.funcRef(f.decl))
+	var facts = FunctionEffects.of(refs.funcRef(f.decl), params: f.paramCount)
 	let defs = definitions(f)
 	var reaches = Reaches.of(f, defs: defs, areas: areaArgs(p, ms: ms, f: f), resultArea: ir.resultAreaWord(p, ms: ms, fid: f.decl), numbers: calls.numbersOf(f))
 	var ends = false

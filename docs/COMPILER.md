@@ -2270,7 +2270,8 @@ program's effects, which are computed in two parts:
   or pass of the optimizer. A function's fact holds its effect bit, the parameters it writes, the function-typed parameters it calls and its
   call sites with what each argument is bound to; a call of a built-in holds what its lowering emitted at that call. What a value may
   reach (a parameter's record, a call's result, what came from outside, a record the function made) is a row of words
-  (`opt.ReachRows`: two masks per depth below the value and a flags word), found by a fixpoint that widens the rows of the function's
+  (`opt.ReachRows`: two masks of the function's parameters per depth below the value, as many words as the parameters
+  need, and a flags word), found by a fixpoint that widens the rows of the function's
   registers, slots and records in place. The facts name every
   function and type by its link name, never by a handle, so one form serves a module that was lowered, loaded from the build cache or kept by
   the language server. They are stored in the module's cache entry (`CachedEntry.effects`) and restored with it.
@@ -4290,13 +4291,29 @@ what a later pass such as reference counting or an optimization changes.
   of `reads` (reads what the operand reaches, changes and keeps nothing), `projects` (as `reads`, and the result reaches inside
   the operand, so the asker follows the result), `observes` (the word itself, as a number), `writes` (words already there, so
   nothing grows, moves or is freed), `changes` (may grow, move, replace or free what the operand reaches, not the operand's own
-  box), `keeps` (a borrow of the operand outlives the instruction), `takes` (the value moves in and its new owner frees it) and
-  `unstated` (the instruction cannot say: an argument of a runtime entry that neither only reads nor writes in place, of an
-  import, a system call, code or a host call, or of a call through a value or a witness other than its closure or receiver).
-  `takes` and `unstated` are out of sight to every asker. Of a slot, `writes` replaces its whole value without dropping the one it
+  box), `keeps` (a borrow of the operand outlives the instruction), `takes` (the value moves in and its new owner frees it),
+  `lent` (a call does not take it and may change it) and `unstated` (the instruction cannot say: an argument of an import, a
+  system call, code or a host call). `takes`, `lent` and `unstated` are out of sight to every asker, and only `takes` and
+  `unstated` count as a change of a constant. Of a slot, `writes` replaces its whole value without dropping the one it
   held, and `takes` leaves it holding nothing. The arguments of a direct call or an `async` are answered by what the callee does
-  to the parameter word they pass (`ir.paramWordAccess`, which a pass reads once per function through `ir.CallUses`), and those of
-  a runtime entry by its row's Arrays column (`ir.onlyReads`, `ir.writesInPlace`). A terminator's operand is not asked.
+  to the parameter word they pass (`ir.paramWordAccess`, which a pass reads once per function through `ir.CallUses`), those of
+  a runtime entry by its row's `owns` and Arrays columns (`ir.rtTakes`, `ir.onlyReads`, `ir.writesInPlace`), and those of a
+  call through a value or a witness, and those a coroutine owns, by the arguments the call says (below). A terminator's
+  operand is not asked.
+- **What a call takes, and who owns its result** (`maxon-bin/ir/callownership.maxon`, `maxon-bin/ir/uses.maxon`). Every
+  `callvalue` and `callwitness` states the arguments it takes, a set of their places (below), which the printer writes as
+  ` takes [1, 2]`, and an `async` those its coroutine owns besides what its callee consumes, ` owns [1]`. A `callwitness`
+  whose result the method lends says so with its flag `Lends`, ` lends`; a function type gives its result to the caller, so
+  a `callvalue` lends nothing. Lowering writes them from the function type or the requirement, whose conventions every
+  function the call reaches was lowered with, and, for an `async`, from what the checker says its coroutine owns
+  (`ast.Typing.asyncOwned`); `ir.callOwnership` is the one reader of the set. A call of a runtime entry states the same in
+  its row's `owns` column (`ir.rtTakes`, `ir.rtResult`): the arguments it takes, and whether the caller owns what it
+  gives, only where `rt.async.error` gave 0 for the same promise, or not at all.
+  `ir.CallUses.result` answers for any call whether its result is owned, borrowed or owned under that condition, and
+  `ir.CallUses.ownsParameter` whether a function owns a parameter word it loads. `ir.CallUses.learnFunction` reads
+  what both ask of a function and its bodies, so one record answers for a whole module. The interpreter holds both
+  statements to what runs: a value or witness call's against the parameters of the function it reaches, and a runtime
+  entry's against what became of each object it was given and of the one it gave (`maxon-bin/interp/entryownership.maxon`).
 
 | Group | Instructions |
 |---|---|
@@ -4335,12 +4352,13 @@ system calls that it makes on Linux (`syscall`, `emitSyscall`); System V's host 
 shared library, which no Linux executable makes.
 
 **Floats across calls.** Which arguments of a call and whether its result are floats is its float signature
-(`ir.FloatSignature`, `maxon-bin/ir/convention.maxon`): a bit for each argument by its place (an `ir.FloatMask` of 64) and a
+(`ir.FloatSignature`, `maxon-bin/ir/convention.maxon`): a set of the places of the float arguments (below) and a
 flag (`FloatResult`) of a `call`, a `callvalue` and a `callwitness`, which the printer writes as ` floats [0, 2] returns
-float`, and `floatParams` and `floatResult` on each `IrFunction`. The mask is no field of the instruction: the function's
-float pool (`floatStarts`, `floatMasks`) holds it by where the call's arguments start in `args`, in their order, only for
-a call that passes a float, and `ir.callFloats(f, x)` is its one reader; inlining moves it with the arguments
-(`relocationInto`). The interpreter never reads them; selection passes and takes each value in the class they say, and
+float`, and `floatParams` and `floatResult` on each `IrFunction`. The set is no field of the instruction: the function's
+call pool (`callStarts`, `callMasks`) holds it, beside the arguments the call takes, by where the call's arguments start in
+`args`, in their order, only for a call with a set that is not empty, and `ir.callFloats(f, x)` is its one reader; inlining
+and unrolling move both sets with the arguments (`relocationInto`, `IrFunction.copyArgPools`). The interpreter never reads
+the floats; selection passes and takes each value in the class they say, and
 `--verify-ir` holds each call to the code it reaches where the function shows that code: a `call` to its callee's
 declaration, a `callvalue` of a closure or a named function that the function makes, and a `callwitness` on an interface
 value that it boxes, to the method of the box's table. A call and every function it can reach read them off one static
@@ -4352,6 +4370,13 @@ never a float). A function value of a named function calls its code, whose decla
 parameter passed by address (`mutates`, `sets`) and a result that `returns borrowed` lends are words. A behaviour's body
 takes words, as its thunk passes the words of the behaviour's record, and so do a runtime entry (`runtime`), whose
 signature `check runtime` holds to words, `callcode`, the drop and copy routines, the thread start and the entry stub.
+
+**A set of argument places** (`table.ArgSet`, `maxon-bin/table/argset.maxon`) is what a call or a function says of its
+arguments by place: which are floats, which are Strings, which are taken or owned. It holds any place of a call, so no
+rule limits how many parameters a function has. A set of places below 63 is one word, a bit each. One with a higher place
+is a mark and where its words begin in a `table.WideArgs` of its owner (`IrFunction.wideArgs`, `ast.Typing.asyncWide`),
+as many words as the call's places need, made only for such a set. `table.withArg` adds a place, `table.hasArg` reads one,
+and `table.copiedArgs` copies a set into another owner, which is how inlining and the interpreter's coroutines move one.
 
 Records, and unions held in a box (but a case without a payload, an immortal box of the data, see "The layout table" below),
 are heap boxes of 8-byte words (a union's first word is its case index), allocated by the running
@@ -4585,7 +4610,7 @@ runtime each implement the entries. The element is always visible in the call:
   constant message as its `otherwise`, the accessor of a table's `return try foos.get(at) otherwise panic("Owner.foos: ...")`,
   is the checked element entry, carrying the panic: `runtime rt.recs.elem(%a, %i, %n) fails "Owner.foos: ..."
   at file.maxon:12`. The failure is no field of the instruction but the function's failure pool (`IrFunction.failStarts`,
-  `failTexts`), which holds the strings of the site and the message by where the call's arguments start, as the float pool
+  `failTexts`), which holds the strings of the site and the message by where the call's arguments start, as the call pool
   holds a call's float signature, and moves with the arguments when inlining copies the call. The access is then the
   entry's operations, which the expansion and the range analysis treat as an access's, and no length, compare, branch
   and cold block of its own; where the index is outside, the expansion's trap block (`str`, `str`, `rt.panicAt`, reading

@@ -453,7 +453,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 				operandsFrom(first) then self.addOperandsOf(args, f: f, inputs: inputs, first: first)
 				operand(at) then self.addOperandAt(args, f: f, inputs: inputs, at: at)
 				firstWord then args.add(self.firstWordOf(inputs), float: false)
-				subjectValue then args.add(self.loadWord(ir.wrapAdd(inputs.subjectOf(), b: ifaceValueOffset)), float: ir.isFloatAt(inputs.floatsOf(), place: 0))
+				subjectValue then args.add(self.loadWord(ir.wrapAdd(inputs.subjectOf(), b: ifaceValueOffset)), float: table.hasArg(inputs.floatsOf(), place: 0, wide: f.wideArgs))
 				subjectWord then args.add(self.loadWord(ir.wrapAdd(inputs.subjectOf(), b: backend.ifaceWordOffset)), float: false)
 				failureSite then self.addFailureText(args, inputs: inputs, message: false)
 				failureMessage then self.addFailureText(args, inputs: inputs, message: true)
@@ -516,9 +516,9 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// addOperands adds the call's operands from first on, count of them in all from start of f's arguments, the floats as
 	// the mask says from the place first on.
-	function addOperands(mutates self, mutates args CallWords, f ir.IrFunction, start Count, count Count, floats ir.FloatMask, first Count)
+	function addOperands(mutates self, mutates args CallWords, f ir.IrFunction, start Count, count Count, floats table.ArgSet, first Count)
 		for i in first upto count 'operands'
-			self.addValue(args, f: f, r: operandAt(f, start: start, at: i), float: ir.isFloatAt(floats, place: i))
+			self.addValue(args, f: f, r: operandAt(f, start: start, at: i), float: table.hasArg(floats, place: i, wide: f.wideArgs))
 		end 'operands'
 	end 'addOperands'
 
@@ -743,7 +743,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	function replyBoxed(mutates self, f ir.IrFunction, ins ir.Instr, box Count, call backend.LoweredCall)
 		let start = ir.callRuntimeArgsStart(ins)
 		self.storeValue(f, r: f.argAt(table.successor(start)), address: ir.wrapAdd(box, b: stringBytesOffset))
-		self.callLowered(f, call: call, inputs: CallInputs.call(start, count: ir.callRuntimeArgsCount(ins), floats: noFloats, held: box), after: AfterCall.nothing)
+		self.callLowered(f, call: call, inputs: CallInputs.call(start, count: ir.callRuntimeArgsCount(ins), floats: table.noArgs, held: box), after: AfterCall.nothing)
 	end 'replyBoxed'
 
 	// stringBoxed takes the String that an entry gave in a box of its words, and frees the box.
@@ -1650,7 +1650,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	// boxedString calls an entry that gives a String in a box of its words.
 	function boxedString(mutates self, f ir.IrFunction, x ir.Instr, call backend.LoweredCall)
-		let inputs = CallInputs.operands(ir.callRuntimeArgsStart(x), count: ir.callRuntimeArgsCount(x), floats: noFloats)
+		let inputs = CallInputs.operands(ir.callRuntimeArgsStart(x), count: ir.callRuntimeArgsCount(x), floats: table.noArgs)
 		self.callLowered(f, call: call, inputs: inputs, after: AfterCall.stringBoxed(x.dst))
 	end 'boxedString'
 
@@ -1677,7 +1677,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	function entryCall(mutates self, f ir.IrFunction, x ir.Instr)
 		var args = CallWords.new()
-		self.addOperands(args, f: f, start: ir.callRuntimeArgsStart(x), count: ir.callRuntimeArgsCount(x), floats: noFloats, first: 0)
+		self.addOperands(args, f: f, start: ir.callRuntimeArgsStart(x), count: ir.callRuntimeArgsCount(x), floats: table.noArgs, first: 0)
 		self.callFrom(self.resolve(ir.rtSymbol(ir.callRuntimeSymbol(x))), args: args, after: AfterCall.result(x.dst, float: false, err: ir.noReg))
 	end 'entryCall'
 
@@ -1822,8 +1822,8 @@ union CallInputs
 	value(r ir.Reg)
 	placed(words Words)
 	subject(held Count)
-	call(start Count, count Count, floats ir.FloatMask, held Count)
-	operands(start Count, count Count, floats ir.FloatMask)
+	call(start Count, count Count, floats table.ArgSet, held Count)
+	operands(start Count, count Count, floats table.ArgSet)
 	failure(site String, message String)
 	behaviour(held Count, bytes Count)
 	nothing
@@ -1845,7 +1845,7 @@ union CallInputs
 		end 'inputs'
 	end 'subjectOf'
 
-	function floatsOf() returns ir.FloatMask
+	function floatsOf() returns table.ArgSet
 		return match self 'inputs'
 			call(_, _, floats, _) gives floats
 			operands(_, _, floats) gives floats
@@ -1860,8 +1860,6 @@ let frameAlignment = 16 as Count
 let viewFromOperand = 1 as Count
 
 let viewLengthOperand = 2 as Count
-
-let noFloats = 0 as ir.FloatMask
 
 // widthOfBytes is the RawWidth of a word of bytes bytes, which a lowering gives as 2, 4 or 8.
 function widthOfBytes(bytes Count) returns ir.RawWidth

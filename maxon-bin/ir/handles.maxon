@@ -158,7 +158,12 @@ function lowerInterfaceSend(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	let err = errorRegOf(l, p: p, ms: ms, errTy: c.info.failure)
 	let floats = argumentFloats(l, p: p, ms: ms, c: c)
 	let slot = interfaceSlot(p, ms: ms, handleTy: handleTy, sig: c.info.fn, kept: c.info.replyKept)
-	let call = l.b.callWitness(dst, conv: ReceiverConv.receiverLent, slot: slot, recv: box, args: args, err: err, sig: FloatSignature.make(floats, result: false))
+	let places = args.count() + 1
+	var owns = ownershipOf(ast.Convention.convLet, places: places, wide: l.b.f.wideArgs)
+	for i in 0 upto args.count() 'moved'
+		owns = withArgument(owns, place: i + 1, places: places, conv: ast.Convention.convConsumes, wide: l.b.f.wideArgs)
+	end 'moved'
+	let call = l.b.callWitness(dst, conv: ReceiverConv.receiverLent, slot: slot, recv: box, args: args, err: err, sig: FloatSignature.make(floats, result: false), owns: owns, lends: false)
 	emit(l, i: call)
 	// The stub has the arguments now, and drops them itself where the send fails.
 	popPending(l, n: mark)
@@ -181,7 +186,8 @@ function lowerStop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let received = receivedInterface(l, p: p, ms: ms, c: c)
 	if not received.isSome() then return stopHandle(l, p: p, ms: ms, c: c, handle: recv, symbol: stopEntry(stop))
 	let slot = stopSlot(p, ms: ms, handleTy: received.unwrap(), stop: stop)
-	let call = l.b.callWitness(noReg, conv: ReceiverConv.receiverLent, slot: slot, recv: recv, args: RegList.create(0), err: noReg, sig: FloatSignature.make(0 as FloatMask, result: false))
+	let owns = ownershipOf(ast.Convention.convLet, places: 1, wide: l.b.f.wideArgs)
+	let call = l.b.callWitness(noReg, conv: ReceiverConv.receiverLent, slot: slot, recv: recv, args: RegList.create(0), err: noReg, sig: FloatSignature.make(table.noArgs, result: false), owns: owns, lends: false)
 	emit(l, i: call)
 	return konst(l, value: 0 as Word)
 end 'lowerStop'
@@ -266,7 +272,8 @@ end 'startStub'
 function finishStub(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, result Reg, mutates instances InstanceSet) returns IrFunction
 	l.b.terminate(l.cur, t: newRet(result))
 	var f = l.b.finish()
-	f.takeSignature(funcSignature(p, ms: ms, fid: fn))
+	let sig = funcSignature(p, ms: ms, fid: fn, wide: f.wideArgs)
+	f.takeSignature(sig)
 	instances = exchange(l.instances, value: InstanceSet.new())
 	return f
 end 'finishStub'

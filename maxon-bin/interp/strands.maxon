@@ -235,7 +235,7 @@ function execAsync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	thread.hold = holdOfRunning(vm)
 	thread.startN = vm.argN.clone()
 	thread.startR = vm.argR.clone()
-	thread.moved = ir.asyncOwnsMask(x)
+	thread.moved = table.copiedArgs(ir.callOwnership(f, x: x), from: f.wideArgs, into: thread.movedWide)
 	let t = vm.addThread(thread)
 	let row = vm.promises.add(t)
 	vm.threadAt(t).promise = row
@@ -274,7 +274,7 @@ end 'beginCoroutine'
 function keepOutcome(mutates vm Vm, t Count, row Count) throws Halt
 	for i in 0 upto vm.threadAt(t).startR.count() 'moved'
 		let r = vm.threadAt(t).startRAt(i)
-		if r > 0 and ast.ownsPlace(vm.threadAt(t).moved, at: i) then try drop(vm, o: r as Count)
+		if r > 0 and table.hasArg(vm.threadAt(t).moved, place: i, wide: vm.threadAt(t).movedWide) then try drop(vm, o: r as Count)
 	end 'moved'
 	if vm.prog.fnPlacesResultAt(vm.threadAt(t).name) and vm.threadAt(t).retR == 0 'unreturned'
 		let box = vm.threadAt(t).startRAt(table.predecessor(vm.threadAt(t).startR.count()))
@@ -962,6 +962,7 @@ function entryServicePutPending(mutates vm Vm, f ir.IrFunction, x ir.Instr) thro
 		return
 	end 'closed'
 	let old = exchange(vm.h.sharedAt(at).pendingAt(slot), value: box)
+	keepInRuntime(vm, o: box)
 	if old == 0 'first'
 		vm.h.sharedAt(at).gate = gate + 1
 		noteReserved(vm, receiver: svc)
@@ -1461,6 +1462,7 @@ function setPromiseValue(mutates vm Vm, row Count, r ir.Reg)
 	let at = vm.regAt(r)
 	try vm.promises.valueN.set(row, value: try vm.regN.get(at) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Promises.valueN: an index past the end")
 	try vm.promises.valueR.set(row, value: try vm.regR.get(at) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Promises.valueR: an index past the end")
+	keepInRuntime(vm, o: vm.ref(r))
 end 'setPromiseValue'
 
 // entryReplyGive finishes a reply with what the handler returned or, where the number of its error is not 0, failed with,
@@ -1480,6 +1482,7 @@ function entryReplyGive(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	setPromiseValue(vm, row: row, r: value)
 	try vm.promises.errN.set(row, value: try vm.regN.get(e) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Promises.errN: an index past the end")
 	try vm.promises.errR.set(row, value: try vm.regR.get(e) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Promises.errR: an index past the end")
+	if isManaged(f, r: err) then keepInRuntime(vm, o: vm.ref(err))
 	finishPromise(vm, row: row)
 end 'entryReplyGive'
 

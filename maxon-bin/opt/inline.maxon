@@ -134,34 +134,41 @@ typealias PlaceLists = Array with PlaceList
 // module's entries and the index of a function's entry in that list (two functions of different lists share an index), its
 // place in the module's list plus 1, or noPlace; and its bodies the same way, and in unshared those that only the module's
 // own code copies: those that name a function whose handle another compile may give another function (stableCallee). framed
-// are, the same way, the parameters of each function that leave an array where it is, a mask of their places among its IR's
-// parameters (paramframes.maxon), or 0.
+// are, the same way, the parameters of each function that leave an array where it is, a table.ArgSet of framedWide of their
+// places among its IR's parameters (paramframes.maxon), as a word.
 export type Leaves
 	var slot as Count
 	var places as PlaceLists
 	var bodies as PlaceLists
 	var unshared as PlaceLists
 	var framed as PlaceLists
+	export var framedWide as table.WideArgs
 
 	export static function empty() returns Leaves
-		return Leaves{slot: 0, places: PlaceLists.create(0), bodies: PlaceLists.create(0), unshared: PlaceLists.create(0), framed: PlaceLists.create(0)}
+		return Leaves{slot: 0, places: PlaceLists.create(0), bodies: PlaceLists.create(0), unshared: PlaceLists.create(0), framed: PlaceLists.create(0), framedWide: table.WideArgs.none}
 	end 'empty'
 
 	export static function of(slot Count) returns Leaves
-		return Leaves{slot: slot, places: PlaceLists.create(0), bodies: PlaceLists.create(0), unshared: PlaceLists.create(0), framed: PlaceLists.create(0)}
+		return Leaves{slot: slot, places: PlaceLists.create(0), bodies: PlaceLists.create(0), unshared: PlaceLists.create(0), framed: PlaceLists.create(0), framedWide: table.WideArgs.none}
 	end 'of'
 
-	// framedOf is the mask of the parameters of the function f that leave an array where it is, 0 for a function of another
-	// slot.
-	export function framedOf(f ast.FuncID) returns Count
-		if ast.funcSlotOf(f) != slot then return 0
-		return placeIn(framed, f: f)
-	end 'framedOf'
+	// framedArgs is the parameters of the function f that leave an array where it is, a set of framedWide, empty for a
+	// function of another slot.
+	export function framedArgs(f ast.FuncID) returns table.ArgSet
+		if ast.funcSlotOf(f) != slot then return table.noArgs
+		return placeIn(framed, f: f) as table.ArgSet
+	end 'framedArgs'
 
-	// setFramed makes mask the parameters of the function f that leave an array where it is.
-	function setFramed(mutates self, f ast.FuncID, mask Count)
-		putPlace(framed, f: f, value: mask)
-	end 'setFramed'
+	// framesArg is whether the parameter at place of the function f leaves an array where it is.
+	export function framesArg(f ast.FuncID, place Count) returns bool
+		return table.hasArg(self.framedArgs(f), place: place, wide: framedWide)
+	end 'framesArg'
+
+	// addFramed adds the parameter at place, one of the places of the function f, to those that leave an array where it is.
+	function addFramed(mutates self, f ast.FuncID, place Count, paramCount Count)
+		let set = table.withArg(self.framedArgs(f), place: place, places: paramCount, wide: framedWide)
+		putPlace(framed, f: f, value: set as Count)
+	end 'addFramed'
 
 	// holds is whether the function f is one of the leaves.
 	export function holds(f ast.FuncID) returns bool

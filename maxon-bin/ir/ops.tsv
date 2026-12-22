@@ -74,9 +74,11 @@
 #     table     a table of the function's tables: the table of an interface value
 #     floats    which of a call's args are floats, a bit for each by its place among them, which native code passes in xmm
 #               registers; the interpreter, to which a float is a word like any other, never reads it. It is no field of
-#               the record: the function's float pool holds it by where the call's args start, the field of the list it
+#               the record: the function's mask pool holds it by where the call's args start, the field of the list it
 #               follows, and holds nothing for a call that passes no float. A call's floats and its FloatResult flag are
 #               its float signature, as the static signature of what it calls says (docs/COMPILER.md, "The machine IR").
+#     ownership which of the args of a call of a value, through a table or of an async call the code that runs takes
+#               (ir/callownership.maxon). No field of the record either: the mask pool holds it beside the floats.
 #     failure   the panic a checked element entry makes where its index is outside (docs/COMPILER.md, "The primitives in the IR"): the
 #               strings of the function's strings at which its site and then its message are. Like floats it is no field
 #               of the record: the function's failure pool holds it by where the call's args start, and holds nothing for
@@ -204,6 +206,7 @@ flag	Proven	Proven is on a CallRuntime of an entry that reads, writes, addresses
 flag	FloatResult	FloatResult is on a call whose result is a float, which native code returns in an xmm register.
 flag	Filled	Filled is on a LoadAt or an ElemLoad, and the ElemAt a native build splits it into, of an element of an array that is read with no test for an empty slot, since\nno slot below the count of an array of its type is empty (ir.slotsMayBeEmpty): the interpreter reports one that is.
 flag	Character	Character is on a Str of a character literal, which native code holds in its two words when it has few enough bytes\n(runtime/characters.maxon).
+flag	Lends	Lends is on a CallWitness whose result is a place that the method lends, which the caller only reads and never owns.
 termflag	Indexed	Indexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed\njump of.
 
 instr	Const	value	-	none	const {Value}	Const gives a number.
@@ -558,19 +561,20 @@ instr	When	optional	Reads Writes Calls Allocates	none	when {Body} service [{Serv
 operand	When	Body	body	imm	-	-	-	-
 operand	When	Service	regs	a	b	-	-	-
 operand	When	Captures	moreRegs	c	-	-	-	-
-instr	Async	value	Reads Writes Calls Allocates	none	async {Callee}({Args}){Owns}	Async starts Callee with the words Args as a coroutine of the running green thread's strand, and gives its\npromise: the coroutine runs the thunk of Callee, which calls it with Args and keeps what it returns, and what it\nfailed with, for the await. The coroutine owns each argument a consumes parameter takes, and each of Args whose bit\nOwns has (ast.Typing.asyncOwned, by its place among them), which it drops once Callee returns; it borrows the others.\nAn owned argument of a view parameter is a box of the view's words, which owns the array they see.
+instr	Async	value	Reads Writes Calls Allocates	none	async {Callee}({Args}){Owns}	Async starts Callee with the words Args as a coroutine of the running green thread's strand, and gives its\npromise: the coroutine runs the thunk of Callee, which calls it with Args and keeps what it returns, and what it\nfailed with, for the await. The coroutine owns each argument a consumes parameter takes, and each of Args whose place\nOwns holds (ast.Typing.asyncOwned), which it drops once Callee returns; it borrows the others.\nAn owned argument of a view parameter is a box of the view's words, which owns the array they see.
 operand	Async	Callee	callee	c	-	-	-	-
 operand	Async	Args	regs	a	b	-	-	-
-operand	Async	Owns	int	imm	-	-	-	" owns "
+operand	Async	Owns	ownership	a	-	-	-	" owns "
 instr	Closure	value	Reads Calls Allocates	none	closure {Body} [{Captures}]	Closure gives a new closure of the body Body, holding Captures: it owns each capture that Body says it owns, and\nborrows the others.
 operand	Closure	Body	body	imm	-	-	-	-
 operand	Closure	Captures	regs	a	b	-	-	-
 instr	FuncValue	value	Calls Allocates	none	funcvalue {Callee}	FuncValue gives a new closure of the function Callee, which captures nothing.
 operand	FuncValue	Callee	callee	c	-	-	-	-
-instr	CallValue	optional	Reads Writes Calls Allocates Frees	none	callvalue({Args}){Floats}{FloatResult}	CallValue calls the closure that is the first of Args with all of Args: the code it holds takes the closure\nfirst, to read what it captured, and a named function's code ignores it.
+instr	CallValue	optional	Reads Writes Calls Allocates Frees	none	callvalue({Args}){Floats}{FloatResult}{Owns}	CallValue calls the closure that is the first of Args with all of Args: the code it holds takes the closure\nfirst, to read what it captured, and a named function's code ignores it.
 operand	CallValue	Args	regs	a	b	-	-	-
 operand	CallValue	Floats	floats	a	-	-	-	" floats "
 operand	CallValue	FloatResult	flag	flags	-	-	FloatResult	" returns float"
+operand	CallValue	Owns	ownership	a	-	-	-	" takes "
 instr	Box	value	Calls Allocates	none	box {Table}, {Value}	Box gives a new interface value: a box on the heap of the address of the table Table and the value Value, which\nthe box owns.
 operand	Box	Table	table	c	-	-	-	-
 operand	Box	Value	reg	a	-	-	-	-
@@ -584,13 +588,15 @@ operand	FrameArea	Box	frameBox	imm	c	-	-	-
 instr	FrameWipe	-	Writes	none	framewipe {Words} in frame box {Box}	FrameWipe writes zeros over the Words words of the frame area that starts at frame box Box, as a FrameArea of the same\nwords and box gives its address: the key material of a function's frame buffer, wiped before the function returns. It is a\nwrite that nothing reads afterwards, which no pass may take for a dead store.
 operand	FrameWipe	Words	int	c	-	-	-	-
 operand	FrameWipe	Box	frameBox	imm	c	-	-	-
-instr	CallWitness	optional	Reads Writes Calls Allocates Frees	none	callwitness.{Recv} {Slot}({Args}){ErrReg}{Floats}{FloatResult}	CallWitness calls the method in place Slot of the table of the interface value that is the first of Args, with\nthe value the box holds, given as Recv says, and the rest of Args.
+instr	CallWitness	optional	Reads Writes Calls Allocates Frees	none	callwitness.{Recv} {Slot}({Args}){ErrReg}{Floats}{FloatResult}{Owns}{Lends}	CallWitness calls the method in place Slot of the table of the interface value that is the first of Args, with\nthe value the box holds, given as Recv says, and the rest of Args.
 operand	CallWitness	Recv	enum	sub	-	ReceiverConv	-	-
 operand	CallWitness	Slot	int	c	-	-	-	-
 operand	CallWitness	Args	regs	a	b	-	-	-
 operand	CallWitness	ErrReg	errorReg	imm	-	-	Throws	" error "
 operand	CallWitness	Floats	floats	a	-	-	-	" floats "
 operand	CallWitness	FloatResult	flag	flags	-	-	FloatResult	" returns float"
+operand	CallWitness	Owns	ownership	a	-	-	-	" takes "
+operand	CallWitness	Lends	flag	flags	-	-	Lends	" lends"
 instr	IsType	value	Reads Calls	none	istype {Src} {Ty}	IsType gives 1 when the interface value Src holds a value of the type Ty, and 0 when it holds one of another type.
 operand	IsType	Src	reg	a	-	-	-	-
 operand	IsType	Ty	type	c	-	-	-	-

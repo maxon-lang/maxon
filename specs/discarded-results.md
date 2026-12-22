@@ -3737,3 +3737,58 @@ end 'main'
 ```maxoncstderr
 error E3064: specs/discarded-results/error.a-static-of-a-generic-type-that-clears-a-local-array-is-pure.maxon:24:2: result of pure function 'head' must be used
 ```
+
+<!-- test: error.a-discard-is-judged-by-what-the-callee-does-with-every-parameter -->
+A callee's verdict rests on what it does with each of its parameters, the seventieth as the first. `fillsItsOwn` writes
+through a record that it made and `appliesItsOwn` calls a closure that has no effect, so both are pure (E3064);
+`fillsLent` writes through what it was lent (E3065).
+```maxon
+typealias Count = int(0 to 1000000)
+
+typealias Step = function(Count) returns Count
+
+type Cell
+	export var n as Count
+	export var label as String
+
+	static function make() returns Self
+		return Self{n: 0, label: "cell"}
+	end 'make'
+end 'Cell'
+
+function fill(p0 Count, p1 Count, p2 Count, p3 Count, p4 Count, p5 Count, p6 Count, p7 Count, p8 Count, p9 Count, p10 Count, p11 Count, p12 Count, p13 Count, p14 Count, p15 Count, p16 Count, p17 Count, p18 Count, p19 Count, p20 Count, p21 Count, p22 Count, p23 Count, p24 Count, p25 Count, p26 Count, p27 Count, p28 Count, p29 Count, p30 Count, p31 Count, p32 Count, p33 Count, p34 Count, p35 Count, p36 Count, p37 Count, p38 Count, p39 Count, p40 Count, p41 Count, p42 Count, p43 Count, p44 Count, p45 Count, p46 Count, p47 Count, p48 Count, p49 Count, p50 Count, p51 Count, p52 Count, p53 Count, p54 Count, p55 Count, p56 Count, p57 Count, p58 Count, p59 Count, p60 Count, p61 Count, p62 Count, p63 Count, p64 Count, p65 Count, p66 Count, p67 Count, p68 Count, mutates cell Cell) returns Count
+	cell.n = p68
+	return p0
+end 'fill'
+
+function apply(p0 Count, p1 Count, p2 Count, p3 Count, p4 Count, p5 Count, p6 Count, p7 Count, p8 Count, p9 Count, p10 Count, p11 Count, p12 Count, p13 Count, p14 Count, p15 Count, p16 Count, p17 Count, p18 Count, p19 Count, p20 Count, p21 Count, p22 Count, p23 Count, p24 Count, p25 Count, p26 Count, p27 Count, p28 Count, p29 Count, p30 Count, p31 Count, p32 Count, p33 Count, p34 Count, p35 Count, p36 Count, p37 Count, p38 Count, p39 Count, p40 Count, p41 Count, p42 Count, p43 Count, p44 Count, p45 Count, p46 Count, p47 Count, p48 Count, p49 Count, p50 Count, p51 Count, p52 Count, p53 Count, p54 Count, p55 Count, p56 Count, p57 Count, p58 Count, p59 Count, p60 Count, p61 Count, p62 Count, p63 Count, p64 Count, p65 Count, p66 Count, p67 Count, p68 Count, step Step) returns Count
+	return step(p68)
+end 'apply'
+
+function fillsItsOwn() returns Count
+	var cell = Cell.make()
+	return fill(0, p1: 1, p2: 2, p3: 3, p4: 4, p5: 5, p6: 6, p7: 7, p8: 8, p9: 9, p10: 10, p11: 11, p12: 12, p13: 13, p14: 14, p15: 15, p16: 16, p17: 17, p18: 18, p19: 19, p20: 20, p21: 21, p22: 22, p23: 23, p24: 24, p25: 25, p26: 26, p27: 27, p28: 28, p29: 29, p30: 30, p31: 31, p32: 32, p33: 33, p34: 34, p35: 35, p36: 36, p37: 37, p38: 38, p39: 39, p40: 40, p41: 41, p42: 42, p43: 43, p44: 44, p45: 45, p46: 46, p47: 47, p48: 48, p49: 49, p50: 50, p51: 51, p52: 52, p53: 53, p54: 54, p55: 55, p56: 56, p57: 57, p58: 58, p59: 59, p60: 60, p61: 61, p62: 62, p63: 63, p64: 64, p65: 65, p66: 66, p67: 67, p68: 68, cell: cell)
+end 'fillsItsOwn'
+
+function appliesItsOwn() returns Count
+	return apply(0, p1: 1, p2: 2, p3: 3, p4: 4, p5: 5, p6: 6, p7: 7, p8: 8, p9: 9, p10: 10, p11: 11, p12: 12, p13: 13, p14: 14, p15: 15, p16: 16, p17: 17, p18: 18, p19: 19, p20: 20, p21: 21, p22: 22, p23: 23, p24: 24, p25: 25, p26: 26, p27: 27, p28: 28, p29: 29, p30: 30, p31: 31, p32: 32, p33: 33, p34: 34, p35: 35, p36: 36, p37: 37, p38: 38, p39: 39, p40: 40, p41: 41, p42: 42, p43: 43, p44: 44, p45: 45, p46: 46, p47: 47, p48: 48, p49: 49, p50: 50, p51: 51, p52: 52, p53: 53, p54: 54, p55: 55, p56: 56, p57: 57, p58: 58, p59: 59, p60: 60, p61: 61, p62: 62, p63: 63, p64: 64, p65: 65, p66: 66, p67: 67, p68: 68, step: function(x Count) gives x)
+end 'appliesItsOwn'
+
+function fillsLent(mutates cell Cell) returns Count
+	return fill(0, p1: 1, p2: 2, p3: 3, p4: 4, p5: 5, p6: 6, p7: 7, p8: 8, p9: 9, p10: 10, p11: 11, p12: 12, p13: 13, p14: 14, p15: 15, p16: 16, p17: 17, p18: 18, p19: 19, p20: 20, p21: 21, p22: 22, p23: 23, p24: 24, p25: 25, p26: 26, p27: 27, p28: 28, p29: 29, p30: 30, p31: 31, p32: 32, p33: 33, p34: 34, p35: 35, p36: 36, p37: 37, p38: 38, p39: 39, p40: 40, p41: 41, p42: 42, p43: 43, p44: 44, p45: 45, p46: 46, p47: 47, p48: 48, p49: 49, p50: 50, p51: 51, p52: 52, p53: 53, p54: 54, p55: 55, p56: 56, p57: 57, p58: 58, p59: 59, p60: 60, p61: 61, p62: 62, p63: 63, p64: 64, p65: 65, p66: 66, p67: 67, p68: 68, cell: cell)
+end 'fillsLent'
+
+function main() returns ExitCode
+	var cell = Cell.make()
+	_ = fillsItsOwn()
+	_ = appliesItsOwn()
+	fillsLent(cell)
+	print("{cell.n}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3064: <fragment>:39:2: result of pure function 'fillsItsOwn' must be used
+error E3064: <fragment>:40:2: result of pure function 'appliesItsOwn' must be used
+error E3065: <fragment>:41:2: result of 'fillsLent' is not used (use '_ = expr' to discard)
+```

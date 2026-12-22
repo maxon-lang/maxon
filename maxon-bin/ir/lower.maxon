@@ -1223,11 +1223,12 @@ function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	if dispatched 'table'
 		// An interface value walks through the table it carries: each call is an indirect call of the slot of the requirement.
 		let lends = info.result == ast.ResultConv.resultBorrowed
-		let sig = FloatSignature.make(0 as FloatMask, result: not lends and ast.isFloatType(ms.types, reads: p.types, t: given))
+		let sig = FloatSignature.make(table.noArgs, result: not lends and ast.isFloatType(ms.types, reads: p.types, t: given))
 		let slot = ast.requirementSlot(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, iface: iface, sig: info.method)
 		var rest = RegList.create(0)
 		pushWitnessArea(l, p: p, ms: ms, args: rest, lends: lends, t: given)
-		let call = l.b.callWitness(dst, conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err, sig: sig)
+		let owns = ownershipOf(info.selfConv, places: 1, wide: l.b.f.wideArgs)
+		let call = l.b.callWitness(dst, conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err, sig: sig, owns: owns, lends: lends)
 		emit(l, i: call)
 	end 'table' else 'direct'
 		var args = argsOf1(recv)
@@ -1265,7 +1266,8 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	end 'instance'
 	begin(l, p: p, ms: ms, fn: fn, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).witnesses.clone(), name: "")
 	var f = lowerBody(l, p: p, ms: ms)
-	f.takeSignature(funcSignature(p, ms: ms, fid: fn))
+	let sig = funcSignature(p, ms: ms, fid: fn, wide: f.wideArgs)
+	f.takeSignature(sig)
 	f.linkReplaced = linkReplacedRuntime(p, ms: ms, fn: fn, module: l.fnModule)
 	f.level = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).facts.level
 	if inRuntime then callOwnEntries(p, ms: ms, module: ast.runtimeSourceModule(p), f: f)
@@ -1291,7 +1293,7 @@ function callOwnEntries(p ast.Project, ms ast.ModuleState, module diag.ModuleID,
 		x.op = Opcode.opCall
 		x.c = indexOf(f.callees.count())
 		x.imm = 0 as Word
-		x.flags = 0 as Byte
+		x.flags = 0 as FlagBits
 		f.callees.push(callee)
 		f.instrs.set(k, value: x)
 	end 'instrs'
@@ -1322,7 +1324,8 @@ function ownEntryFunction(p ast.Project, ms ast.ModuleState, module diag.ModuleI
 	let fid = ast.functionNamed(p, ms: ms, module: module, name: try link.cutPrefix(prefix) otherwise return ast.noFunc)
 	if fid == ast.noFunc then return ast.noFunc
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
-	if not funcSignature(p, ms: ms, fid: fid).passesWordsOnly() then return ast.noFunc
+	var wide = table.WideArgs.none
+	if not funcSignature(p, ms: ms, fid: fid, wide: wide).passesWordsOnly() then return ast.noFunc
 	if ast.lentTupleElements(ms.types, reads: p.types, f: entry) > 0 or resultWords(ms.types, reads: p.types, b: p.builtins, f: entry) > 0 then return ast.noFunc
 	return fid
 end 'ownEntryFunction'

@@ -187,6 +187,7 @@ function changesDatum(use OperandUse) returns bool
 		projects or
 		observes or
 		keeps or
+		lent or
 		unstated gives false
 		writes or
 		changes or
@@ -661,18 +662,20 @@ type Verifier
 		for k in 0 upto f.instrs.count() 'instrs'
 			let op = f.instrs.get(k).op
 			if op == Opcode.opCall 'call'
-				let sig = funcSignatureIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: callCallee(f, x: f.instrs.get(k)))
-				self.expectFloats(f, k: k, args: sig.args, result: sig.result, shift: 0, of: "its callee's declaration")
+				var wide = table.WideArgs.none
+				let sig = funcSignatureIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: callCallee(f, x: f.instrs.get(k)), wide: wide)
+				self.expectFloats(f, k: k, args: sig.args, wide: wide, result: sig.result, shift: 0, of: "its callee's declaration")
 			end 'call' else if op == Opcode.opCallValue 'value'
 				let made = flow.defs.instrAt(regIndex(f.argAt(callValueArgsStart(f.instrs.get(k)) as Count)))
 				if made != noDef 'shown'
 					let at = made as Count
 					if f.instrAt(at).op == Opcode.opClosure 'closure'
 						let body = closureBody(f, x: f.instrAt(at))
-						self.expectFloats(f, k: k, args: f.bodyAt(body).floatParams, result: f.bodyAt(body).floatResult, shift: 0, of: "its closure's body")
+						self.expectFloats(f, k: k, args: f.bodyAt(body).floatParams, wide: f.bodyAt(body).wideArgs, result: f.bodyAt(body).floatResult, shift: 0, of: "its closure's body")
 					end 'closure' else if f.instrAt(at).op == Opcode.opFuncValue 'named'
-						let sig = funcSignatureIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: funcValueCallee(f, x: f.instrAt(at)))
-						self.expectFloats(f, k: k, args: sig.args, result: sig.result, shift: 1, of: "the declaration of the function it holds")
+						var wide = table.WideArgs.none
+						let sig = funcSignatureIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: funcValueCallee(f, x: f.instrAt(at)), wide: wide)
+						self.expectFloats(f, k: k, args: sig.args, wide: wide, result: sig.result, shift: 1, of: "the declaration of the function it holds")
 					end 'named'
 				end 'shown'
 			end 'value' else if op == Opcode.opCallWitness 'witness'
@@ -691,17 +694,18 @@ type Verifier
 
 	// expectMethodFloats holds the callwitness f.instrAt(k) to the method that its slot names in the table t.
 	function expectMethodFloats(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, k Count, t WitnessTable)
-		let sig = funcSignatureIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: t.methodAt(callWitnessSlot(f.instrAt(k))))
-		self.expectFloats(f, k: k, args: sig.args, result: sig.result, shift: 0, of: "the method of its interface value's table")
+		var wide = table.WideArgs.none
+		let sig = funcSignatureIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: t.methodAt(callWitnessSlot(f.instrAt(k))), wide: wide)
+		self.expectFloats(f, k: k, args: sig.args, wide: wide, result: sig.result, shift: 0, of: "the method of its interface value's table")
 	end 'expectMethodFloats'
 
-	// expectFloats holds the call f.instrAt(k) to the signature args and result of the code it reaches, whose parameter
-	// i is the call's argument i + shift (the closure a named function's code does not take).
-	function expectFloats(mutates self, f IrFunction, k Count, args FloatMask, result bool, shift Count, of String)
-		let mask = callFloats(f, x: f.instrAt(k))
+	// expectFloats holds the call f.instrAt(k) to the signature args, a set of wide, and result of the code it reaches, whose
+	// parameter i is the call's argument i + shift (the closure a named function's code does not take).
+	function expectFloats(mutates self, f IrFunction, k Count, args table.ArgSet, wide table.WideArgs, result bool, shift Count, of String)
+		let floats = callFloats(f, x: f.instrAt(k))
 		for i in shift upto callArgCount(f.instrAt(k)) 'args'
-			if isFloatAt(mask, place: i) != isFloatAt(args, place: i - shift) 'differs'
-				self.problem("instruction {k} passes the floats {floatsText(mask)}, which {of} does not take")
+			if table.hasArg(floats, place: i, wide: f.wideArgs) != table.hasArg(args, place: i - shift, wide: wide) 'differs'
+				self.problem("instruction {k} passes the floats {table.argsText(floats, wide: f.wideArgs)}, which {of} does not take")
 				return
 			end 'differs'
 		end 'args'

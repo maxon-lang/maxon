@@ -31,10 +31,12 @@ export function relocationInto(mutates dest IrFunction, from IrFunction, consume
 	for i in 0 upto from.args.count() 'args'
 		dest.args.push(renamedReg(names, r: from.args.get(i)))
 	end 'args'
-	// The float signatures go where their calls' arguments went.
-	for i in 0 upto from.floatStarts.count() 'floats'
-		dest.keepFloats(try args + from.floatStarts.get(i) otherwise panic("ir: a call's arguments moved past memory"), mask: from.floatMaskAt(i))
-	end 'floats'
+	// The call masks go where their calls' arguments went.
+	for start in from.callStarts 'masks'
+		let floats = table.copiedArgs(from.floatsAt(start), from: from.wideArgs, into: dest.wideArgs)
+		let owns = table.copiedArgs(from.ownershipAt(start), from: from.wideArgs, into: dest.wideArgs)
+		dest.keepCallMasks(try args + start otherwise panic("ir: a call's arguments moved past memory"), floats: floats, owns: owns)
+	end 'masks'
 	let cases = dest.cases.count()
 	let named = namedCases(from)
 	for i in 0 upto from.cases.count() 'cases'
@@ -114,8 +116,7 @@ export function renamedCopy(mutates f IrFunction, consumes x Instr, names RegLis
 			let r = f.argAt(try start + i otherwise panic("ir: a range of args past memory"))
 			f.args.push(r)
 		end 'args'
-		f.keepFloats(at, mask: f.floatsAt(start))
-		if count > 0 then f.keepFailure(at, text: f.failureAt(start))
+		f.copyArgPools(start, to: at, count: count)
 		movePool(y, by: try at - start otherwise panic("ir: a range of args past the pool"))
 	end 'pooled'
 	renameInstrReads(y, args: f.args, names: names)

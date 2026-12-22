@@ -4,6 +4,9 @@
 // floatsReader is the function of maxon-bin/ir that reads a call's float signature out of its function's float pool.
 let floatsReader = "callFloats"
 
+// ownershipReader is the function of maxon-bin/ir that reads a call's ownership out of its function's mask pool.
+let ownershipReader = "callOwnership"
+
 // failureReader is the function of maxon-bin/ir that reads the failure of a checked element entry out of its function's
 // failure pool.
 let failureReader = "callFailure"
@@ -62,7 +65,8 @@ end 'selectorOf'
 function fieldType(f String) returns String
 	if f == "dst" or f == "a" or f == "b" or f == "value" then return "Reg"
 	if f == "imm" then return "Word"
-	if f == "sub" or f == "flags" then return "Byte"
+	if f == "sub" then return "Byte"
+	if f == "flags" then return "FlagBits"
 	if f == "target" or f == "other" then return "BlockID"
 	return "Index"
 end 'fieldType'
@@ -106,6 +110,7 @@ function maxonType(x Operand) returns String
 		moreRegs or
 		cases or
 		floats or
+		ownership or
 		failure or
 		edgeArgs or
 		moreEdgeArgs panic("ir: operand {x.name} has no single Maxon type")
@@ -156,6 +161,7 @@ function maxonRead(o Op, x Operand) returns String
 		moreRegs or
 		cases or
 		floats or
+		ownership or
 		failure or
 		edgeArgs or
 		moreEdgeArgs panic("ir: operand {x.name} has no Maxon read")
@@ -214,7 +220,7 @@ function emitMaxonTypes(mutates w String, t Table, helpers output.Helpers)
 	w = "{w}// BlockID is a basic block, an index into the blocks of its function, or noBlock.\ntypealias BlockID = int(-1 to 2147483647)\n\n"
 	w = "{w}// Index is a small field of a record: an index into a pool or a count of one.\ntypealias Index = int(-1 to 2147483647)\n\n"
 	w = "{w}// Word is a 64-bit number an instruction holds.\ntypealias Word = int(i64.min to i64.max)\n\n"
-	w = "{w}// FloatMask is which of a call's arguments are floats, a bit for each by its place among them, the first in bit 0.\ntypealias FloatMask = bits(64)\n\n"
+	w = "{w}// FlagBits is the flags of an instruction or a terminator, a bit for each.\ntypealias FlagBits = bits(16)\n\n"
 	w = "{w}// noReg is the destination of a call whose value nothing reads.\nlet noReg = -1 as Reg\n\n"
 	w = "{w}// noBlock is the failure block of an operation that cannot fail.\nlet noBlock = -1 as BlockID\n\n"
 	w = "{w}// noRoutine is the routine of a runtime call that stores none.\nlet noRoutine = -1 as Index\n\n"
@@ -273,7 +279,7 @@ end 'emitMaxonTypes'
 // emitMaxonFlags writes the constants of a record's flags, each doc naming its flag by its constant.
 function emitMaxonFlags(mutates w String, flags Flags)
 	for (i, f) in flags.enumerated() 'flags'
-		w = "{w}// {f.doc.replaceFirst(f.name, with: maxonFlag(f.name))}\nlet {maxonFlag(f.name)} = {bit(i as Count)} as Byte\n\n"
+		w = "{w}// {f.doc.replaceFirst(f.name, with: maxonFlag(f.name))}\nlet {maxonFlag(f.name)} = {bit(i as Count)} as FlagBits\n\n"
 	end 'flags'
 end 'emitMaxonFlags'
 
@@ -320,6 +326,7 @@ function maxonParams(x Operand) returns StringArray
 		table gives ["{n} Index"]
 		// The builder puts it in the function's pool, which no record holds.
 		floats or
+		ownership or
 		failure gives StringArray.create(0)
 		reg or
 		slot or
@@ -366,6 +373,7 @@ function maxonSets(o Op, x Operand) returns String
 		fail gives "\tr.{x.required(OperandCell.field)} = {n} as Index\n{failFlagLines(x, n: n)}"
 		errorReg gives "\tif {n} != noReg '{n}'\n\t{setFlagLine(x)}\t\tr.{x.required(OperandCell.field)} = {n} as Word\n\tend '{n}'\n"
 		floats or
+		ownership or
 		failure gives ""
 	end 'kind'
 end 'maxonSets'
@@ -644,6 +652,15 @@ function printText(mutates pr Printing, o Op, text String) throws Problem
 	pr.pending = "{pr.pending}{text}"
 end 'printText'
 
+// printArgSet writes the printing of a set of argument places that the function's mask pool holds, by reader, where the
+// call's holds one.
+function printArgSet(mutates w String, mutates pr Printing, o Op, x Operand, reader String)
+	let v = maxonVar(o)
+	let n = output.lowerFirst(x.name)
+	flush(w, pr: pr)
+	w = "{w}\t\tif {reader}(f, {v}: {v}) != 0 '{n}'\n\t\t\ttext = \"\{text\}{x.required(OperandCell.text)}\{table.argsText({reader}(f, {v}: {v}), wide: f.wideArgs)\}\"\n\t\tend '{n}'\n"
+end 'printArgSet'
+
 // printOperand writes the printing of the operand name: pending when it is always there, and otherwise a string that grows
 // by it where it is.
 function printOperand(mutates w String, mutates pr Printing, o Op, name String) throws Problem
@@ -651,9 +668,10 @@ function printOperand(mutates w String, mutates pr Printing, o Op, name String) 
 	let x = try operandOf(o, name: name)
 	let n = output.lowerFirst(x.name)
 	if x.kind == Kind.floats 'floats'
-		flush(w, pr: pr)
-		w = "{w}\t\tif {floatsReader}(f, {v}: {v}) != 0 '{n}'\n\t\t\ttext = \"\{text\}{x.required(OperandCell.text)}\{floatsText({floatsReader}(f, {v}: {v}))\}\"\n\t\tend '{n}'\n"
-	end 'floats' else if x.kind == Kind.failure 'failure'
+		printArgSet(w, pr: pr, o: o, x: x, reader: floatsReader)
+	end 'floats' else if x.kind == Kind.ownership 'ownership'
+		printArgSet(w, pr: pr, o: o, x: x, reader: ownershipReader)
+	end 'ownership' else if x.kind == Kind.failure 'failure'
 		flush(w, pr: pr)
 		w = "{w}\t\tif {failureReader}(f, {v}: {v}) != noFailure '{n}'\n\t\t\ttext = \"\{text\}{x.required(OperandCell.text)}\{failureText(f, at: {failureReader}(f, {v}: {v}))\}\"\n\t\tend '{n}'\n"
 	end 'failure' else if x.kind == Kind.flag 'flag'
@@ -720,6 +738,7 @@ function maxonText(o Op, x Operand, unwrap bool) returns String
 		table gives "\{{get}.symbol\}"
 		flag or
 		floats or
+		ownership or
 		failure panic("ir: operand {x.name} has no Maxon text")
 	end 'kind'
 end 'maxonText'
@@ -809,6 +828,7 @@ function relocated(o Op, x Operand, v String) returns String
 		enum or
 		flag or
 		floats or
+		ownership or
 		failure gives ""
 	end 'kind'
 end 'relocated'

@@ -1059,7 +1059,8 @@ function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		let result = appliedTypeOf(l, p: p, ms: ms, node: c.node)
 		pushWitnessArea(l, p: p, ms: ms, args: rest, lends: lends, t: result)
 		let sig = requirementSignature(l, p: p, ms: ms, c: c, lends: lends, result: result)
-		let instr = l.b.callWitness(dst, conv: receiverConv(c.info.selfConv), slot: slot, recv: argAt(args, index: 0), args: rest, err: err, sig: sig)
+		let owns = requirementOwnership(l, c: c)
+		let instr = l.b.callWitness(dst, conv: receiverConv(c.info.selfConv), slot: slot, recv: argAt(args, index: 0), args: rest, err: err, sig: sig, owns: owns, lends: lends)
 		emit(l, i: instr)
 		return
 	end 'witness'
@@ -1079,14 +1080,32 @@ end 'pushWitnessArea'
 
 // argumentFloats is which of the arguments of a call through a table, the value the table holds being the first, pass a float,
 // by their place; the parameters are those of the requirement, as the call sees them.
-function argumentFloats(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns FloatMask
-	var floats = 0 as FloatMask
+function argumentFloats(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns table.ArgSet
+	var floats = table.noArgs
+	let places = requirementPlaces(c)
 	for i in 0 upto c.info.paramSpecs.count() 'params'
 		let t = applyType(l, p: p, ms: ms, t: c.info.paramSpecs.get(i).ty)
-		if passesFloat(p, ms: ms, conv: c.info.paramSpecs.get(i).conv, t: t) then floats = floats or floatBit(i + 1)
+		if passesFloat(p, ms: ms, conv: c.info.paramSpecs.get(i).conv, t: t) then floats = table.withArg(floats, place: i + 1, places: places, wide: l.b.f.wideArgs)
 	end 'params'
 	return floats
 end 'argumentFloats'
+
+// requirementPlaces is how many arguments of a call through a table say something: the value the box holds, then the
+// parameters. The area of a result, which follows them, is a word that the callee only writes.
+function requirementPlaces(c CallSite) returns Count
+	return c.info.paramSpecs.count() + 1
+end 'requirementPlaces'
+
+// requirementOwnership is what a call through the table of an interface value says of ownership, the value the box holds
+// being its first argument, by the requirement's conventions, which every method that meets it has.
+function requirementOwnership(mutates l Lowerer, c CallSite) returns table.ArgSet
+	let places = requirementPlaces(c)
+	var owns = ownershipOf(c.info.selfConv, places: places, wide: l.b.f.wideArgs)
+	for i in 0 upto c.info.paramSpecs.count() 'params'
+		owns = withArgument(owns, place: i + 1, places: places, conv: c.info.paramSpecs.get(i).conv, wide: l.b.f.wideArgs)
+	end 'params'
+	return owns
+end 'requirementOwnership'
 
 // requirementSignature is the float signature of a call through the table of an interface value: the value the box holds
 // first, never a float, since no float meets an interface, then the requirement's parameters as the call sees them, the
@@ -1145,7 +1164,9 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		let fnTy = appliedTypeOf(l, p: p, ms: ms, node: ast.callExprCallee(p.moduleAt(l.mi).tree, id: node))
 		let result = ast.funcResult(ms.types, reads: p.types, t: fnTy)
 		pushResultArea(l, p: p, ms: ms, args: args, t: result)
-		let instr = l.b.callValueInstr(dst, target: closure, args: args, sig: valueSignature(p, ms: ms, t: fnTy))
+		let sig = valueSignature(p, ms: ms, t: fnTy, wide: l.b.f.wideArgs)
+		let owns = valueOwnership(p, ms: ms, t: fnTy, wide: l.b.f.wideArgs)
+		let instr = l.b.callValueInstr(dst, target: closure, args: args, sig: sig, owns: owns)
 		emit(l, i: instr)
 		popArgs(l, n: base)
 		writeBack(l, p: p, ms: ms, mark: places)

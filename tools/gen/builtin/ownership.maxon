@@ -1,0 +1,84 @@
+// The owns column of the table of the runtime's entries (its header says what a cell holds), and maxon-bin/ir's queries of
+// it.
+
+// resultOwnsWord says the value a call gives is owned by the caller.
+let resultOwnsWord = "result"
+
+// awaitedOwnsWord says it is owned only where the await the entry takes from succeeded.
+let awaitedOwnsWord = "result:AsyncError"
+
+let placeSeparator = ","
+
+// TakesMask is the places of an entry's arguments that are taken, a bit for each place.
+typealias TakesMask = bits(64)
+
+// TakenPlace is a place a mask of them holds.
+typealias TakenPlace = int(0 to 62)
+
+// takenPlaces is how many places a set of argument places holds in its own word (table.ArgSet), which is all that
+// rtTakes writes.
+let takenPlaces = 63 as Count
+
+// ResultOwnership is who owns what a call of an entry gives.
+enum ResultOwnership
+	unowned = "unowned"
+	owned = "owned"
+	ownedWhereAsyncSucceeded = "ownedWhereAsyncSucceeded"
+end 'ResultOwnership'
+
+// OwnsCell is an owns cell read: the places of the arguments a call takes, ascending, and who owns its result.
+type OwnsCell
+	export var places as Array with Count
+	export var result as ResultOwnership
+
+	static function make(consumes places Array with Count, result ResultOwnership) returns OwnsCell
+		return OwnsCell{places: places, result: result}
+	end 'make'
+
+	// takes is the cell's mask of the places taken, the word of their table.ArgSet.
+	function takes() returns TakesMask
+		var mask = 0 as TakesMask
+		for at in places 'places'
+			mask = mask or ((1 as TakesMask) shl (try at as TakenPlace otherwise panic("builtin: an entry that takes a place past the mask")))
+		end 'places'
+		return mask
+	end 'takes'
+end 'OwnsCell'
+
+// ownsCellOf reads the owns cell of the entry name: -, or the places taken and the result, the result last.
+function ownsCellOf(name String, cell String) returns OwnsCell throws EntriesError
+	var places as Array with Count
+	places = Array.create(0)
+	var result = ResultOwnership.unowned
+	if cell == tsv.noneCell then return OwnsCell.make(places, result: result)
+	var words = cell.split(placeSeparator)
+	let last = try words.last() otherwise panic("builtin: a cell that splits into nothing")
+	if last == resultOwnsWord or last == awaitedOwnsWord 'result'
+		result = ResultOwnership.owned if last == resultOwnsWord else ResultOwnership.ownedWhereAsyncSucceeded
+		_ = try words.pop() otherwise panic("builtin: a cell that splits into nothing")
+	end 'result'
+	for word in words 'words'
+		let at = try tsv.unsigned(word, line: 0 as Count) otherwise throw EntriesError.owns(name.clone(), cell: cell.clone())
+		let ascending = places.count() == 0 or at > places.last()
+		if not ascending or at >= takenPlaces then throw EntriesError.owns(name.clone(), cell: cell.clone())
+		places.push(at)
+	end 'words'
+	return OwnsCell.make(places, result: result)
+end 'ownsCellOf'
+
+// ownershipText is maxon-bin/ir's rtTakes, RtResult and rtResult, the owns column of every entry with the fresh results,
+// which the caller owns already.
+function ownershipText(runtime RuntimeTable) returns String
+	var sb = "\n// rtTakes is the places of the arguments that a call of the entry symbol takes (the owns column of the table).\nfunction rtTakes(symbol Rt) returns table.ArgSet\n"
+	for e in runtime.entries 'takes'
+		if e.owns.places.count() == 0 then continue 'takes'
+		sb = "{sb}\tif symbol == Rt.rt{e.name} then return {e.owns.takes()} as table.ArgSet\n"
+	end 'takes'
+	sb = "{sb}\treturn table.noArgs\nend 'rtTakes'\n\n// RtResult is who owns what a call of an entry gives (the owns and result columns of the table).\nenum RtResult\n\tunowned\n\towned\n\townedWhereAsyncSucceeded\nend 'RtResult'\n\n// rtResult is who owns what a call of the entry symbol gives.\nfunction rtResult(symbol Rt) returns RtResult\n"
+	for e in runtime.entries 'results'
+		let result = ResultOwnership.owned if e.result == freshResult else e.owns.result
+		if result == ResultOwnership.unowned then continue 'results'
+		sb = "{sb}\tif symbol == Rt.rt{e.name} then return RtResult.{result.rawValue}\n"
+	end 'results'
+	return "{sb}\treturn RtResult.unowned\nend 'rtResult'\n"
+end 'ownershipText'

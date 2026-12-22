@@ -54,10 +54,10 @@ function loadArrayOfBlock(mutates r table.CacheReader) returns Array with Block
 	var a as Array with Block
 	a = Array.create(0)
 	a.reserve(n)
-	let first = r.block(106, count: n)
+	let first = r.block(107, count: n)
 	if r.broken then return a
 	for i in 0 upto n 'items'
-		let at = try first + i * 106 otherwise panic("cache: a place past memory")
+		let at = try first + i * 107 otherwise panic("cache: a place past memory")
 		a.push(Block.cacheLoadAt(r, at: at))
 	end 'items'
 	return a
@@ -183,27 +183,6 @@ function loadArrayOfDebugEntry(mutates r table.CacheReader) returns Array with D
 	return a
 end 'loadArrayOfDebugEntry'
 
-function storeArrayOfFloatMask(mutates w table.CacheWriter, v Array with FloatMask)
-	w.word64(v.count() as Word64)
-	for item in v 'items'
-		w.word64(item as Word64)
-	end 'items'
-end 'storeArrayOfFloatMask'
-
-function loadArrayOfFloatMask(mutates r table.CacheReader) returns Array with FloatMask
-	let n = r.items()
-	var a as Array with FloatMask
-	a = Array.create(0)
-	a.reserve(n)
-	let first = r.block(8, count: n)
-	if r.broken then return a
-	for i in 0 upto n 'items'
-		let at = try first + i * 8 otherwise panic("cache: a place past memory")
-		a.push(r.word64At(at, offset: 0) as FloatMask)
-	end 'items'
-	return a
-end 'loadArrayOfFloatMask'
-
 function storeArrayOfIndex(mutates w table.CacheWriter, v Array with Index)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -237,10 +216,10 @@ function loadArrayOfInstr(mutates r table.CacheReader) returns Array with Instr
 	var a as Array with Instr
 	a = Array.create(0)
 	a.reserve(n)
-	let first = r.block(43, count: n)
+	let first = r.block(44, count: n)
 	if r.broken then return a
 	for i in 0 upto n 'items'
-		let at = try first + i * 43 otherwise panic("cache: a place past memory")
+		let at = try first + i * 44 otherwise panic("cache: a place past memory")
 		a.push(Instr.cacheLoadAt(r, at: at))
 	end 'items'
 	return a
@@ -383,6 +362,27 @@ function loadArrayOfSwitchCase(mutates r table.CacheReader) returns Array with S
 	end 'items'
 	return a
 end 'loadArrayOfSwitchCase'
+
+function storeArrayOfTableArgSet(mutates w table.CacheWriter, v Array with table.ArgSet)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		w.word64(item as Word64)
+	end 'items'
+end 'storeArrayOfTableArgSet'
+
+function loadArrayOfTableArgSet(mutates r table.CacheReader) returns Array with table.ArgSet
+	let n = r.items()
+	var a as Array with table.ArgSet
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(8, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 8 otherwise panic("cache: a place past memory")
+		a.push(r.word64At(at, offset: 0) as table.ArgSet)
+	end 'items'
+	return a
+end 'loadArrayOfTableArgSet'
 
 function storeArrayOfWitnessTable(mutates w table.CacheWriter, v Array with WitnessTable)
 	w.word64(v.count() as Word64)
@@ -590,7 +590,7 @@ function storeInstr(mutates w table.CacheWriter, v Instr)
 	w.word64(v.c as Word64)
 	w.word64(v.imm as Word64)
 	w.word8(v.sub as Word64)
-	w.word8(v.flags as Word64)
+	w.word16(v.flags as Word64)
 end 'storeInstr'
 
 extension Instr
@@ -602,7 +602,7 @@ extension Instr
 		let theC = try (r.int64At(at, offset: 25) as Index) otherwise panic("cache: a stored Index is out of its range")
 		let theImm = r.word64At(at, offset: 33) as Word
 		let theSub = try (r.word8At(at, offset: 41) as Byte) otherwise panic("cache: a stored Byte is out of its range")
-		let theFlags = try (r.word8At(at, offset: 42) as Byte) otherwise panic("cache: a stored Byte is out of its range")
+		let theFlags = try (r.word16At(at, offset: 42) as FlagBits) otherwise panic("cache: a stored FlagBits is out of its range")
 		return Instr{op: theOp, dst: theDst, a: theA, b: theB, c: theC, imm: theImm, sub: theSub, flags: theFlags}
 	end 'cacheLoadAt'
 end 'Instr'
@@ -641,8 +641,9 @@ export function storeIrFunction(mutates w table.CacheWriter, v IrFunction)
 	w.flag(v.floatResult)
 	w.word64(v.stringParams as Word64)
 	w.flag(v.stringResult)
-	storeArrayOfCount(w, v: v.floatStarts)
-	storeArrayOfFloatMask(w, v: v.floatMasks)
+	storeArrayOfCount(w, v: v.callStarts)
+	storeArrayOfTableArgSet(w, v: v.callMasks)
+	table.storeWideArgs(w, v: v.wideArgs)
 	storeArrayOfCount(w, v: v.failStarts)
 	storeArrayOfIndex(w, v: v.failTexts)
 	w.flag(v.keepsSpans)
@@ -687,12 +688,13 @@ extension IrFunction
 		let theLinkReplaced = r.flag()
 		let theLevel = try ast.CpuLevel.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ast.CpuLevel is out of its range")
 		let theLendsResult = r.flag()
-		let theFloatParams = r.word64() as FloatMask
+		let theFloatParams = r.word64() as table.ArgSet
 		let theFloatResult = r.flag()
-		let theStringParams = r.word64() as FloatMask
+		let theStringParams = r.word64() as table.ArgSet
 		let theStringResult = r.flag()
-		let theFloatStarts = loadArrayOfCount(r)
-		let theFloatMasks = loadArrayOfFloatMask(r)
+		let theCallStarts = loadArrayOfCount(r)
+		let theCallMasks = loadArrayOfTableArgSet(r)
+		let theWideArgs = table.loadWideArgs(r)
 		let theFailStarts = loadArrayOfCount(r)
 		let theFailTexts = loadArrayOfIndex(r)
 		let theKeepsSpans = r.flag()
@@ -703,7 +705,7 @@ extension IrFunction
 		let theInlineSites = r.word64() as Count
 		let theLengthened = loadArrayOfBool(r)
 		let theRemovedConstants = loadArrayOfInstr(r)
-		return IrFunction{decl: theDecl, name: theName, paramCount: theParamCount, slots: theSlots, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, serviceType: theServiceType, endsState: theEndsState, threadStart: theThreadStart, linkReplaced: theLinkReplaced, level: theLevel, lendsResult: theLendsResult, floatParams: theFloatParams, floatResult: theFloatResult, stringParams: theStringParams, stringResult: theStringResult, floatStarts: theFloatStarts, floatMasks: theFloatMasks, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened, removedConstants: theRemovedConstants}
+		return IrFunction{decl: theDecl, name: theName, paramCount: theParamCount, slots: theSlots, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, serviceType: theServiceType, endsState: theEndsState, threadStart: theThreadStart, linkReplaced: theLinkReplaced, level: theLevel, lendsResult: theLendsResult, floatParams: theFloatParams, floatResult: theFloatResult, stringParams: theStringParams, stringResult: theStringResult, callStarts: theCallStarts, callMasks: theCallMasks, wideArgs: theWideArgs, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened, removedConstants: theRemovedConstants}
 	end 'cacheLoad'
 end 'IrFunction'
 
@@ -764,7 +766,7 @@ function storeTerm(mutates w table.CacheWriter, v Term)
 	w.word64(v.args as Word64)
 	w.word64(v.targetArgs as Word64)
 	w.word64(v.otherArgs as Word64)
-	w.word8(v.flags as Word64)
+	w.word16(v.flags as Word64)
 	w.word64(v.span as Word64)
 end 'storeTerm'
 
@@ -779,8 +781,8 @@ extension Term
 		let theArgs = try (r.int64At(at, offset: 41) as Index) otherwise panic("cache: a stored Index is out of its range")
 		let theTargetArgs = try (r.int64At(at, offset: 49) as Index) otherwise panic("cache: a stored Index is out of its range")
 		let theOtherArgs = try (r.int64At(at, offset: 57) as Index) otherwise panic("cache: a stored Index is out of its range")
-		let theFlags = try (r.word8At(at, offset: 65) as Byte) otherwise panic("cache: a stored Byte is out of its range")
-		let theSpan = r.word64At(at, offset: 66) as Word
+		let theFlags = try (r.word16At(at, offset: 65) as FlagBits) otherwise panic("cache: a stored FlagBits is out of its range")
+		let theSpan = r.word64At(at, offset: 67) as Word
 		return Term{kind: theKind, value: theValue, target: theTarget, other: theOther, first: theFirst, count: theCount, args: theArgs, targetArgs: theTargetArgs, otherArgs: theOtherArgs, flags: theFlags, span: theSpan}
 	end 'cacheLoadAt'
 end 'Term'

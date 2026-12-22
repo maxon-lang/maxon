@@ -343,13 +343,14 @@ export type Builder
 	end 'pooled'
 
 	// callArguments adds the arguments of a call of a function to the pool, head first unless it is noReg, with which of
-	// them are floats to the float pool, and gives where they start.
-	function callArguments(mutates self, head Reg, args RegList, floats FloatMask) returns Reg
+	// them are floats and which the callee takes to the mask pool, and gives where they start. Both are sets of the
+	// function's wideArgs.
+	function callArguments(mutates self, head Reg, args RegList, floats table.ArgSet, owns table.ArgSet) returns Reg
 		let start = regOf(f.args.count())
 		if head != noReg then f.args.push(head)
 		self.pooled(args)
 		if head != noReg or args.count() > 0 'some'
-			f.keepFloats(try start as Count otherwise panic("ir: arguments before the pool"), mask: floats)
+			f.keepCallMasks(try start as Count otherwise panic("ir: arguments before the pool"), floats: floats, owns: owns)
 		end 'some'
 		return start
 	end 'callArguments'
@@ -389,7 +390,7 @@ export type Builder
 	// is noReg; dst is noReg for one whose value nothing reads, and err the error of one that throws, else noReg.
 	export function call(mutates self, dst Reg, target ast.FuncID, args RegList, area Reg, err Reg, sig FloatSignature) returns Instr
 		let at = self.callee(target)
-		let start = self.callArguments(noReg, args: args, floats: sig.args)
+		let start = self.callArguments(noReg, args: args, floats: sig.args, owns: table.noArgs)
 		var count = args.count()
 		if area != noReg 'area'
 			f.args.push(area)
@@ -431,19 +432,20 @@ export type Builder
 		return newCodeAddress(dst, callee: self.callee(fn))
 	end 'codeAddressInstr'
 
-	// callValueInstr calls the closure in target with args, by the float signature sig of its function type.
-	export function callValueInstr(mutates self, dst Reg, target Reg, args RegList, sig FloatSignature) returns Instr
-		let start = self.callArguments(target, args: args, floats: sig.args)
+	// callValueInstr calls the closure in target with args, by the float signature sig and the ownership owns of its
+	// function type, the closure at place 0.
+	export function callValueInstr(mutates self, dst Reg, target Reg, args RegList, sig FloatSignature, owns table.ArgSet) returns Instr
+		let start = self.callArguments(target, args: args, floats: sig.args, owns: owns)
 		return newCallValue(dst, argsStart: start, argsCount: regOf(table.successor(args.count())), floatResult: sig.result)
 	end 'callValueInstr'
 
-	// asyncInstr starts target with args as a coroutine, which owns the args whose places owns names (ast.ownedPlaces) as
-	// well as what target consumes, and gives its promise in dst. Its arguments are words, which the checker holds to: no
-	// float is passed to a coroutine.
-	export function asyncInstr(mutates self, dst Reg, target ast.FuncID, args RegList, owns Count) returns Instr
+	// asyncInstr starts target with args as a coroutine, which owns the args whose places owns holds as well as what target
+	// consumes, and gives its promise in dst. Its arguments are words, which the checker holds to: no float is passed to a
+	// coroutine.
+	export function asyncInstr(mutates self, dst Reg, target ast.FuncID, args RegList, owns table.ArgSet) returns Instr
 		let at = self.callee(target)
-		let start = self.arguments(args)
-		return newAsync(dst, callee: at, argsStart: start, argsCount: regOf(args.count()), owns: owns)
+		let start = self.callArguments(noReg, args: args, floats: table.noArgs, owns: owns)
+		return newAsync(dst, callee: at, argsStart: start, argsCount: regOf(args.count()))
 	end 'asyncInstr'
 
 	// whenInstr schedules a behaviour that body added on serviceRecord, the record of its service; or, given dst, makes the
@@ -482,10 +484,11 @@ export type Builder
 	end 'frameArea'
 
 	// callWitness calls the method in place slot of the table of the interface value recv, with the value it holds given as
-	// conv says, and args, by the float signature sig of the requirement; err is noReg for a method that does not throw.
-	export function callWitness(mutates self, dst Reg, conv ReceiverConv, slot Count, recv Reg, args RegList, err Reg, sig FloatSignature) returns Instr
-		let start = self.callArguments(recv, args: args, floats: sig.args)
-		return newCallWitness(dst, recv: conv, slot: slot, argsStart: start, argsCount: regOf(table.successor(args.count())), errReg: err, floatResult: sig.result)
+	// conv says, and args, by the float signature sig and the ownership owns of the requirement, the value at place 0; err
+	// is noReg for a method that does not throw, and lends says the requirement lends its result.
+	export function callWitness(mutates self, dst Reg, conv ReceiverConv, slot Count, recv Reg, args RegList, err Reg, sig FloatSignature, owns table.ArgSet, lends bool) returns Instr
+		let start = self.callArguments(recv, args: args, floats: sig.args, owns: owns)
+		return newCallWitness(dst, recv: conv, slot: slot, argsStart: start, argsCount: regOf(table.successor(args.count())), errReg: err, floatResult: sig.result, lends: lends)
 	end 'callWitness'
 
 	// drop drops the owned value in a register, such as a temporary that nothing took, a removed element, or the old
