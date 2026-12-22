@@ -1269,6 +1269,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 19:07:13 | ada77b05 | A death of the compiler on one spec test ended the whole spec-test run | 345579 | 6276 | 7018 | 7084 | 15397092 | 1412.6 | 1477.7 | eric-pc x64-windows | C2 +14.8% since a255eb91, Cached +22.3% since a255eb91, Lint +10.4% since a255eb91 | 4382 | 89968 | 2.9 | 0.8 | 0.4 | 16760 | — |
 | 2026-12-22 19:14:52 | b71f44f6 | Allow an interface type argument at a direct generic service spawn | 345573 | 6242 | 7043 | 6947 | 15396708 | 1395.6 | 1456.2 | eric-pc x64-windows | C2 +12.6% since a255eb91, Cached +22.9% since a255eb91, Lint +10.4% since a255eb91 | 4404 | 89968 | 0.8 | 0.4 | 1.6 | 16750 | — |
 | 2026-12-22 19:25:35 | 246596b0 | Fuzz programs of several modules, each held to the same program written as one | 347144 | 6085 | 6949 | 6976 | 15539300 | 1402.1 | 1464.7 | eric-pc x64-windows | C2 +12.7% since a255eb91, Cached +24.0% since a255eb91, Lint +10.0% since a255eb91 | 4459 | 89968 | 0.4 | 1.3 | 1.9 | 16752 | — |
+| 2026-12-22 19:37:45 | f60d8d1c | A name that the resolve refuses breaks its module, and the project goes on (#457) | 347951 | 5861 | 6769 | 6712 | 15581220 | 1420.2 | 1481.7 | eric-pc x64-windows | C2 +8.2% since a255eb91, Cached +20.0% since a255eb91, Lint +5.8% since a255eb91 | 4323 | 89968 | 0.9 | 0.5 | 1.4 | 16139 | — |
 
 ## Accepted rises
 
@@ -1710,6 +1711,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 19:07:13 | ada77b05 | eric-pc x64-windows | 6 | 77934203 | 10864.7 | 14125 | 1157.1 | 2.023 | 2.01 | 1.84 | — | 57577732 | 2.028 |
 | 2026-12-22 19:14:52 | b71f44f6 | eric-pc x64-windows | 6 | 77934203 | 10864.7 | 15125 | 1156.6 | 2.023 | 1.64 | 1.77 | — | 57577732 | 2.028 |
 | 2026-12-22 19:25:35 | 246596b0 | eric-pc x64-windows | 6 | 77934217 | 10864.7 | 14031 | 1152.1 | 2.023 | 2.01 | 1.84 | — | 57577740 | 2.028 |
+| 2026-12-22 19:37:45 | f60d8d1c | eric-pc x64-windows | 6 | 78036767 | 10864.6 | 13765 | 1160.7 | 2.023 | 1.76 | 1.80 | — | 57675510 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
