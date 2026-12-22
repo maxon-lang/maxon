@@ -1126,6 +1126,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | 6c6a35e8 | The child-parked quit dump test asks for the dump once the child's end is waited on | 318335 | 4050 | 4044 | 3487 | 13700908 | 1300.5 | — | joyces-macbook-pro.local arm64-macos |  | 1801 | 88640 | 1.1 | 0.7 | 1.3 | 6739 | — |
 | 2026-12-21 | 02b4b9e7 | Hold timed-out MCP replies while the HTTP session handles other events | 318352 | 6091 | 6741 | 6714 | 14084132 | 1276.5 | 1330.5 | eric-pc x64-windows | unsettled, C2 +16.6%, Lint +24.6% | 3957 | 88697 | 1.2 | 1.0 | 1.5 | 15148 | — |
 | 2026-12-22 | 64b359ef | Only an interface parameter its members hand out as a borrowing value may hold a borrow | 318335 | 9493 | 10629 | 9939 | 14101052 | 1258.8 | — | vm x64-linux | C2 +29.6% | 4541 | 88697 | 13.1 | 3.9 | 1.2 | 19511 | — |
+| 2026-12-22 | 75740db7 | A precondition exists only where every caller proves it | 318454 | 9557 | 9939 | 9915 | 14110524 | 1257.7 | — | vm x64-linux | Cached +24.0% | 5524 | 88697 | 3.4 | 12.6 | 1.1 | 22070 | — |
 
 ## Growth with the size of a program
 
@@ -1409,6 +1410,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-21 | 6c6a35e8 | joyces-macbook-pro.local arm64-macos | 6 | 71094328 | 10443.7 | 7081 | 1130.7 | 2.025 | 2.10 | 1.89 | — | 52619188 | 2.031 |
 | 2026-12-21 | 02b4b9e7 | eric-pc x64-windows | 6 | 71466702 | 10415.6 | 14093 | 1128.1 | 2.025 | 2.41 | 1.92 | — | 52621295 | 2.031 |
 | 2026-12-22 | 64b359ef | vm x64-linux | 6 | 71408641 | 10410.9 | 18168 | 1122.6 | 2.025 | 2.50 | 2.15 | — | 52617953 | 2.031 |
+| 2026-12-22 | 75740db7 | vm x64-linux | 6 | 71445934 | 10411.7 | 16634 | 1131.2 | 2.025 | 1.74 | 1.80 | — | 52652141 | 2.031 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
