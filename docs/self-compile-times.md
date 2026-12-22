@@ -1268,6 +1268,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 19:00:33 | 50b660f4 | An async call of a function that returns a managed place borrowed is refused | 344888 | 6340 | 7536 | 7215 | 15372900 | 1399.8 | 1460.8 | eric-pc x64-windows | busy machine | 4482 | 89968 | 4.4 | 1.1 | 1.0 | 16921 | — |
 | 2026-12-22 19:07:13 | ada77b05 | A death of the compiler on one spec test ended the whole spec-test run | 345579 | 6276 | 7018 | 7084 | 15397092 | 1412.6 | 1477.7 | eric-pc x64-windows | C2 +14.8% since a255eb91, Cached +22.3% since a255eb91, Lint +10.4% since a255eb91 | 4382 | 89968 | 2.9 | 0.8 | 0.4 | 16760 | — |
 | 2026-12-22 19:14:52 | b71f44f6 | Allow an interface type argument at a direct generic service spawn | 345573 | 6242 | 7043 | 6947 | 15396708 | 1395.6 | 1456.2 | eric-pc x64-windows | C2 +12.6% since a255eb91, Cached +22.9% since a255eb91, Lint +10.4% since a255eb91 | 4404 | 89968 | 0.8 | 0.4 | 1.6 | 16750 | — |
+| 2026-12-22 19:25:35 | 246596b0 | Fuzz programs of several modules, each held to the same program written as one | 347144 | 6085 | 6949 | 6976 | 15539300 | 1402.1 | 1464.7 | eric-pc x64-windows | C2 +12.7% since a255eb91, Cached +24.0% since a255eb91, Lint +10.0% since a255eb91 | 4459 | 89968 | 0.4 | 1.3 | 1.9 | 16752 | — |
 
 ## Accepted rises
 
@@ -1708,6 +1709,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 19:00:33 | 50b660f4 | eric-pc x64-windows | 6 | 77934196 | 10864.7 | 15312 | 1156.6 | 2.023 | 2.20 | 1.83 | — | 57577728 | 2.028 |
 | 2026-12-22 19:07:13 | ada77b05 | eric-pc x64-windows | 6 | 77934203 | 10864.7 | 14125 | 1157.1 | 2.023 | 2.01 | 1.84 | — | 57577732 | 2.028 |
 | 2026-12-22 19:14:52 | b71f44f6 | eric-pc x64-windows | 6 | 77934203 | 10864.7 | 15125 | 1156.6 | 2.023 | 1.64 | 1.77 | — | 57577732 | 2.028 |
+| 2026-12-22 19:25:35 | 246596b0 | eric-pc x64-windows | 6 | 77934217 | 10864.7 | 14031 | 1152.1 | 2.023 | 2.01 | 1.84 | — | 57577740 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
