@@ -1,0 +1,69 @@
+let DeathVariable = "MAXON_CORPUS_DEATH"
+
+let PanicText = "the death of a case that MAXON_CORPUS_DEATH plants"
+
+// PanicDeath starts the text of a failure whose death is a panic.
+let PanicDeath = "the compiler died (exit 2)\npanic at "
+
+// ranWithDeaths is a run of the corpus on lanes lanes over programs of the names below tests/tier, each of which passes, by a
+// compiler that dies as deaths says.
+function ranWithDeaths(caseDirName String, tier String, programs StringArray, deaths String, lanes String) returns MxCollectedOutput
+	var files = harness.TreeFileArray.create(0)
+	let program = harness.sourceText(["function main() returns ExitCode", "\treturn 0", "end 'main'", ""])
+	for name in programs 'programs'
+		files.push(harness.TreeFile.make("tests/{tier}/{name}.maxon", content: program.clone()))
+	end 'programs'
+	let home = CorpusHomeCase.staged(caseDirName, files: files)
+	var overrides = harness.pinnedHashOverrides()
+	overrides.upsert(DeathVariable, value: deaths.clone())
+	overrides.upsert("MAXON_MAX_PROCS", value: lanes.clone())
+	let ran = home.run([CorpusWord, "--target={harness.hostTarget()}", "tests"], overrides: overrides)
+	home.discard()
+	return ran
+end 'ranWithDeaths'
+
+// verdictsOf are the PASS and FAIL lines of the output, in their order.
+function verdictsOf(output String) returns String
+	var found = StringArray.create(0)
+	for line in FilePath.toSlash(output).split("\n") 'lines'
+		if line.startsWith("PASS ") or line.startsWith("FAIL ") then found.push(line.trim().clone())
+	end 'lines'
+	return found.joined(separator: ", ")
+end 'verdictsOf'
+
+function expectRun(ran MxCollectedOutput, verdicts String, holding StringArray)
+	let said = "It exited {ran.exitCode()}, wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	if ran.exitCode() != 1 then panic("the run did not fail as a run of the corpus does. {said}")
+	if verdictsOf(ran.stdout) != verdicts then panic("the verdicts are not {verdicts}. {said}")
+	for text in holding 'texts'
+		if not FilePath.toSlash(ran.stdout).contains(text) then panic("the output holds no '{text}'. {said}")
+	end 'texts'
+end 'expectRun'
+
+test 'a case on which the compiler dies fails with the death and its rerun line'
+	let ran = ranWithDeaths("cli-corpus-death-one", tier: "check", programs: ["a"], deaths: "check/a.maxon=panic", lanes: "1")
+	expectRun(ran, verdicts: "FAIL  check/a.maxon", holding: ["maxon corpus --target={harness.hostTarget()} ", "check/a.maxon): {PanicDeath}", PanicText, "\n0 passed, 1 failed, 0 unsupported on this target\n"])
+end 'a case on which the compiler dies fails with the death and its rerun line'
+
+test 'a death as the paths are read fails the run with its text'
+	let ran = ranWithDeaths("cli-corpus-death-reading", tier: "check", programs: ["a"], deaths: "=panic", lanes: "1")
+	if ran.exitCode() != 1 or not ran.stdout.isEmpty() then panic("the run did not fail with nothing run. It exited {ran.exitCode()} and wrote: {ran.stdout}")
+	if not ran.stderr.startsWith("corpus: {PanicDeath}") or not ran.stderr.contains(PanicText) then panic("the run does not say what died: {ran.stderr}")
+end 'a death as the paths are read fails the run with its text'
+
+test 'a path that the corpus refuses is refused once, by the worker that reads it'
+	var files = harness.TreeFileArray.create(0)
+	files.push(harness.TreeFile.make("tests/support/held.maxon", content: ""))
+	let home = CorpusHomeCase.staged("cli-corpus-death-refused", files: files)
+	let ran = home.run([CorpusWord, "tests/support"], overrides: harness.pinnedHashOverrides())
+	home.discard()
+	let said = ran.stderr.split("is of the support files").count() - 1
+	if ran.exitCode() != 1 or not ran.stdout.isEmpty() or said != 1 then panic("the run exited {ran.exitCode()}, wrote: {ran.stdout} and to stderr: {ran.stderr}")
+end 'a path that the corpus refuses is refused once, by the worker that reads it'
+
+test 'a run with no death prints what a run of the corpus prints, and nothing of its worker'
+	let ran = ranWithDeaths("cli-corpus-death-none", tier: "run", programs: ["a", "b", "c"], deaths: "", lanes: "4")
+	if not ran.succeeded() then panic("the corpus failed: {ran.stdout}{ran.stderr}")
+	let expected = "PASS  run/a.maxon\nPASS  run/b.maxon\nPASS  run/c.maxon\n\n3 passed, 0 failed, 0 unsupported on this target\n"
+	if FilePath.toSlash(ran.stdout) != expected or not ran.stderr.isEmpty() then panic("a run with no death wrote: {ran.stdout} and to stderr: {ran.stderr}")
+end 'a run with no death prints what a run of the corpus prints, and nothing of its worker'

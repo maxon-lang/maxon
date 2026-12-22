@@ -98,20 +98,31 @@ function waitOf(mutates process StreamingSubprocess, deadlineMs WaitDeadlineMs) 
 	return ChildWait.exited(code)
 end 'waitOf'
 
+// orderedWords is a child's words: the order's flag ahead of its command, since every word after `execute` is the program's.
+function orderedWords(arguments StringArray) returns StringArray
+	var words = StringArray.create(0)
+	words.push(commandline.exitOnStdinEofFlag)
+	words.append(arguments.clone())
+	return words
+end 'orderedWords'
+
 // ToolChild is a running `maxon <command>` whose standard input its parent holds. Its process's output and input are the
 // parent's to use; its end is end, or closeInput and settle for several children ended against one shared deadline.
 export type ToolChild
 	export var process as StreamingSubprocess
 
-	// spawn starts the compiler at executable on arguments, given the order's flag ahead of its command, since every word after
-	// `execute` is the program's.
+	// spawn starts the compiler at executable on arguments.
 	export static function spawn(executable FilePath, arguments StringArray) returns ToolChild throws MxSubprocessError
-		var words = StringArray.create(0)
-		words.push(commandline.exitOnStdinEofFlag)
-		words.append(arguments.clone())
-		let process = try StreamingSubprocess.spawn(Executable.path(executable.clone()), arguments: words)
+		let process = try StreamingSubprocess.spawn(Executable.path(executable.clone()), arguments: orderedWords(arguments))
 		return Self{process: process}
 	end 'spawn'
+
+	// spawnEndingTree is spawn in environment, the child's whole tree ended at its exit: for a child that dies with programs
+	// under it, which would hold its output open.
+	export static function spawnEndingTree(executable FilePath, arguments StringArray, environment Environment) returns ToolChild throws MxSubprocessError
+		let process = try StreamingSubprocess.spawnTraceable(Executable.path(executable.clone()), arguments: orderedWords(arguments), workingDirectory: WorkingDirectory.inherit, environment: environment.clone(), traced: false, endsTreeAtExit: true)
+		return Self{process: process}
+	end 'spawnEndingTree'
 
 	// end orders the child to end, waits for its exit and ends what is left of its tree.
 	export function end(mutates self) returns ChildEnd

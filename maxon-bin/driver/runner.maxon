@@ -63,7 +63,8 @@ typealias Jobs = Array with Job
 // CorpusJob is a program or project of the corpus: its path, its name in the output, and what its directives say. A run of
 // the behaviours alone leaves out a test that cannot schedule any without compiling it, and a run leaves out a test that is run
 // by hand (byHand) the same way, which the summary names. A program that --repeat=N makes N jobs of, which are named `name#k`,
-// is told by copying from the job of one copy.
+// is told by copying from the job of one copy. serial is the job's place among the jobs of the whole run, which a worker
+// that has only some of them (selectedJobs) reports it by.
 type CorpusJob
 	var file as String
 	var name as String
@@ -71,10 +72,18 @@ type CorpusJob
 	var leftOut as bool
 	var byHand as bool
 	var copying as Copies
+	var serial as Count
 
 	static function make(consumes file String, consumes name String, consumes expect Expectation, leftOut bool, byHand bool, copying Copies) returns CorpusJob
-		return CorpusJob{file: file, name: name, expect: expect, leftOut: leftOut, byHand: byHand, copying: copying.clone()}
+		return CorpusJob{file: file, name: name, expect: expect, leftOut: leftOut, byHand: byHand, copying: copying.clone(), serial: offsetBy(copying.first, by: table.predecessor(copying.copy))}
 	end 'make'
+
+	// renumbered is the job where its program's copies are those that copies says.
+	function renumbered(copies Copies) returns CorpusJob
+		var job = self.clone()
+		job.copying = copies.clone()
+		return job
+	end 'renumbered'
 end 'CorpusJob'
 
 // Copies is where a job stands among the copies that a run of --repeat=N makes of one program: the copy's number from 1, how
@@ -336,11 +345,13 @@ type StartQueue
 	end 'take'
 end 'StartQueue'
 
-// Tally is what the results of a run add up to, which the board keeps while it takes them in.
+// Tally is what the results of a run add up to, which its Ledger takes them into. A worker of a run of the corpus (reported)
+// adds up nothing: it reports each result to the run that started it (CaseReports).
 union Tally
 	none
 	corpus(value CorpusTally)
 	spec(value SpecRun)
+	reported
 end 'Tally'
 
 // CorpusTally is the tally of a run of the corpus: the failures, to list at the end, the tests unsupported on the target, skipped
@@ -359,9 +370,14 @@ type CorpusTally
 	var slowest as Slowest
 	// copies is how many runs of each program the run was asked for (--repeat=N), or 1 when it was not.
 	var copies as Count
+	// compilerRerun is the command and flags that run a case again on which the compiler died.
+	var compilerRerun as String
+	// deaths are the deaths of the compiler that no case of the run repeats alone, and unrun how many cases they left unrun.
+	var deaths as ast.StringList
+	var unrun as Count
 
 	static function make(tests Count, slowest Count, copies Count, consumes honours RunHonours, consumes pins HashPins) returns CorpusTally
-		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forHost: ast.StringList.create(0), honours: honours, pins: pins, slowest: Slowest.make(slowest), copies: copies}
+		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forHost: ast.StringList.create(0), honours: honours, pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: commandline.corpusCommandName.clone(), deaths: ast.StringList.create(0), unrun: 0}
 	end 'make'
 
 	// take counts the result of the test of job and prints its line, unless the run left it out.
@@ -377,7 +393,7 @@ type CorpusTally
 		var status = "PASS"
 		if result.outcome == TestOutcome.testFailed 'failed'
 			status = "FAIL"
-			failures.push("{job.name}{hashPinNote(job.file, pins: pins, run: result.failedRun)}: {result.detail}")
+			failures.push("{job.name}{hashPinNote(job.file, pins: pins, run: result.failedRun, compilerRerun: compilerRerun)}: {result.detail}")
 		end 'failed' else if result.outcome == TestOutcome.testUnsupported 'unsupported'
 			status = "SKIP"
 			let lacked = honours.hostSkipOf(job.expect.hosts)
@@ -397,30 +413,38 @@ type CorpusTally
 		for i in 0 upto failures.count() 'failures'
 			print("{failures.get(i)}\n")
 		end 'failures'
-		let passed = try tests - failures.count() - unsupported - leftOut - byHand.count() - forHost.count() otherwise panic("test: more failures than tests")
+		for i in 0 upto deaths.count() 'deaths'
+			print("{deaths.get(i)}\n")
+		end 'deaths'
+		let passed = try tests - failures.count() - unsupported - leftOut - byHand.count() - forHost.count() - unrun otherwise panic("test: more failures than tests")
 		var manual = ""
 		if byHand.count() > 0 then manual = ", {byHand.count()} manual, left out: {byHand.joined(separator: ", ")}"
 		var host = ""
 		if forHost.count() > 0 then host = ", {forHost.count()} skipped for this host: {forHost.joined(separator: ", ")}"
-		print("{passed} passed, {failures.count()} failed, {unsupported} unsupported on this target{host}{manual}\n")
+		var died = ""
+		if deaths.count() > 0 then died = ", {counted(deaths.count(), one: "death", many: "deaths")} of the compiler that no case repeats"
+		if unrun > 0 then died = "{died}, {unrun} not run"
+		print("{passed} passed, {failures.count()} failed, {unsupported} unsupported on this target{host}{manual}{died}\n")
 		if copies > 1 then print("{copies} runs of each, {failures.count()} failed runs\n")
 		slowest.report()
-		if failures.count() == 0 then return 0
+		if failures.count() == 0 and deaths.count() == 0 then return 0
 		return diagnosticsExitCode
 	end 'finish'
 end 'CorpusTally'
 
 // hashPinNote is what the line of a failed program says of the hash pins it ran under, with the command that runs it again
 // under them: the run's pins and `execute` for its executable, and with `--sanitize` for its sanitized build, or the interpreted
-// pins and `interp` for the interpreter's run, or `interp` with the model's target for the machine model's. A build flag goes before the command word: `execute` takes the word after it as
+// pins and `interp` for the interpreter's run, or `interp` with the model's target for the machine model's, or compilerRerun
+// for a death of the compiler. A build flag goes before the command word: `execute` takes the word after it as
 // the program's path.
-function hashPinNote(file String, pins HashPins, run FailedRun) returns String
+function hashPinNote(file String, pins HashPins, run FailedRun, compilerRerun String = commandline.corpusCommandName) returns String
 	let pinned = pins.interpreted().reportLine() if run == FailedRun.interpreted else pins.reportLine()
 	let command = match run 'command'
 		native gives "{commandline.hashEnvironmentFlag} {commandline.executeCommandName}"
 		sanitized gives "{commandline.hashEnvironmentFlag} {commandline.sanitizeFlag} {commandline.executeCommandName}"
 		interpreted gives "{commandline.hashEnvironmentFlag} {commandline.interpCommandName}"
 		modelled gives modelCommand(Option.none)
+		compiler gives compilerRerun.clone()
 	end 'command'
 	return " ({pinned}; rerun: {rerunCommand(pinned, command: command, file: file)})"
 end 'hashPinNote'
@@ -519,14 +543,106 @@ typealias SharedCompiles = table.IntMap with SharedCompile
 
 typealias SharingCounts = table.IntMap with Count
 
-// Board is the service of a run of tests: its state is the slot of each test's result, the next test to start, how many are
+// Ledger holds the result of each test of a run until every one before it was taken in, and the tally that they are taken
+// into, so that a run prints and counts in test order however its results come.
+type Ledger
+	var results as ResultSlots
+	var taken as Count
+	var tally as Tally
+
+	static function make(tests Count, consumes tally Tally) returns Ledger
+		var results = ResultSlots.create(0)
+		for _ in 0 upto tests 'slots'
+			results.push(Option.none)
+		end 'slots'
+		return Ledger{results: results, taken: 0, tally: tally}
+	end 'make'
+
+	function tests() returns Count
+		return results.count()
+	end 'tests'
+
+	// store keeps the result of the test at index until it is taken in.
+	function store(mutates self, index Count, consumes result TestResult)
+		try results.set(index, value: Option.some(result)) otherwise panic("results: index out of range")
+	end 'store'
+
+	// holds is whether the result of the test at index is in, or was taken in.
+	function holds(index Count) returns bool
+		return index < taken or (try results.get(index) otherwise panic("results: index out of range")).isSome()
+	end 'holds'
+
+	// takeReady takes in, in test order, the results that every result before them was taken in before.
+	function takeReady(mutates self, jobs Jobs)
+		while taken < results.count() and results.get(taken).isSome() 'ready'
+			self.takeNext(jobs)
+		end 'ready'
+	end 'takeReady'
+
+	function isComplete() returns bool
+		return taken == results.count()
+	end 'isComplete'
+
+	// takeAll takes in every result that is in, past the tests that have none, and is how many those are.
+	function takeAll(mutates self, jobs Jobs) returns Count
+		var missing = 0 as Count
+		while taken < results.count() 'each'
+			if results.get(taken).isSome() 'in'
+				self.takeNext(jobs)
+			end 'in' else 'missing'
+				missing = offsetBy(missing, by: 1)
+				taken = offsetBy(taken, by: 1)
+			end 'missing'
+		end 'each'
+		return missing
+	end 'takeAll'
+
+	function takeNext(mutates self, jobs Jobs)
+		let index = taken
+		let result = exchange(try results.get(index) otherwise panic("results: index out of range"), value: ResultSlot.none).unwrap()
+		taken = offsetBy(taken, by: 1)
+		match consumes exchange(tally, value: Tally.none) 'tally'
+			none then panic("test: a result is taken in while the tally is out")
+			corpus(value) then tally = Tally.corpus(takenByCorpus(value, job: try jobs.get(index) otherwise panic("jobs: index out of range"), result: result))
+			spec(value) then tally = Tally.spec(takenBySpecs(value, job: try jobs.get(index) otherwise panic("jobs: index out of range"), result: result))
+			reported then tally = Tally.reported
+		end 'tally'
+	end 'takeNext'
+
+	// takeCorpusTally takes the tally of a run of the corpus out, for a change that one of its cases does not make.
+	function takeCorpusTally(mutates self) returns CorpusTally
+		return match consumes exchange(tally, value: Tally.none) 'tally'
+			corpus(value) gives value
+			none or
+			spec or
+			reported gives panic("test: the tally is not of a run of the corpus")
+		end 'tally'
+	end 'takeCorpusTally'
+
+	function keepCorpusTally(mutates self, consumes held CorpusTally)
+		tally = Tally.corpus(held)
+	end 'keepCorpusTally'
+
+	// finish prints the summary and gives the code the run exits with.
+	function finish(mutates self) returns ExitCode
+		return match consumes exchange(tally, value: Tally.none) 'tally'
+			none gives panic("test: the run ends with its tally out")
+			corpus(value) gives value.finish()
+			spec(value) gives specsEnded(value)
+			reported gives 0
+		end 'tally'
+	end 'finish'
+end 'Ledger'
+
+// Board is the service of a run of tests: its state is the ledger of their results, the next test to start, how many are
 // under way and how many of their executables run, the tests that run alone and wait for the rest to end, the started tests
-// that wait for a lane to compile them and the compiled tests that wait for their run, the lanes that rest, how many results
-// were taken in, the tally, and the executables that could not be deleted. The copies of a repeated program after the first
+// that wait for a lane to compile them and the compiled tests that wait for their run, the lanes that rest, and, in a worker,
+// what it reports of its cases. The copies of a repeated program after the first
 // (Copies) start when the first has compiled, and take what it gave (compiles): a run of its executable, which the board
 // deletes once the last copy has ended (sharing), or its result.
 service Board
-	var results as ResultSlots
+	var ledger as Ledger
+	var reports as CaseReports
 	var compiles as SharedCompiles
 	var sharing as SharingCounts
 	var next as Count
@@ -541,29 +657,24 @@ service Board
 	var starts as StartQueue
 	var waiting as PendingRuns
 	var resting as Resting
-	var taken as Count
 	var ended as bool
-	var tally as Tally
 	var scratch as Scratch
 	// code is what the process exits with, once the run has ended.
 	var code as ExitCode
 
-	static function create(tests Count, consumes tally Tally, consumes scratch Scratch) returns Self
-		var results = ResultSlots.create(0)
-		for _ in 0 upto tests 'slots'
-			results.push(Option.none)
-		end 'slots'
-		return Self{results: results, compiles: SharedCompiles.new(), sharing: SharingCounts.new(), next: 0, underWay: 0, running: 0, deferred: project.CountList.create(0), deferredAt: 0, starts: StartQueue.new(), waiting: PendingRuns.create(0), resting: Resting.new(), taken: 0, ended: false, tally: tally, scratch: scratch, code: 0}
+	static function create(consumes ledger Ledger, consumes reports CaseReports, consumes scratch Scratch) returns Self
+		return Self{ledger: ledger, reports: reports, compiles: SharedCompiles.new(), sharing: SharingCounts.new(), next: 0, underWay: 0, running: 0, deferred: project.CountList.create(0), deferredAt: 0, starts: StartQueue.new(), waiting: PendingRuns.create(0), resting: Resting.new(), ended: false, scratch: scratch, code: 0}
 	end 'create'
 
 	// start starts the first tests of the run: those that start before the others (startsFirst), and then as fill does.
 	export function start(mutates self, bench frozen with Bench)
-		for index in 0 upto results.count() 'long'
+		for index in 0 upto ledger.tests() 'long'
 			if not startsFirst(bench, index: index) then continue 'long'
 			sayStart(bench, index: index)
 			self.queueCompile(index)
 		end 'long'
 		fill(bench)
+		reports.flush()
 	end 'start'
 
 	// take gives a lane that asks the next run of an executable that may start, else the next test to compile, else nothing
@@ -573,10 +684,16 @@ service Board
 			running = offsetBy(running, by: 1)
 			let at = nextWaiting(waiting)
 			let last = try waiting.pop() otherwise panic("test: a run is taken that does not wait")
-			if at < waiting.count() then return Work.run(exchange(waiting.get(at), value: last))
-			return Work.run(last)
+			var pending = last
+			if at < waiting.count() then pending = exchange(waiting.get(at), value: pending)
+			reportBegun(bench, index: pending.index())
+			return Work.run(pending)
 		end 'run'
-		if starts.waits() then return Work.compile(starts.take())
+		if starts.waits() 'compile'
+			let index = starts.take()
+			reportBegun(bench, index: index)
+			return Work.compile(index)
+		end 'compile'
 		if ended then return Work.done
 		return Work.rest
 	end 'take'
@@ -597,6 +714,7 @@ service Board
 			done(value) then self.stagedDone(bench, index: index, result: value)
 			needsRun(value) then self.stagedRun(bench, index: index, pending: value)
 		end 'stagedValue'
+		reports.flush()
 	end 'staged'
 
 	// released counts the end of an executable's run, which lets another start.
@@ -608,6 +726,7 @@ service Board
 	// settle takes in what became of the test at index, and starts the next.
 	export function settle(mutates self, bench frozen with Bench, index Count, consumes result TestResult)
 		self.settled(bench, index: index, result: result)
+		reports.flush()
 	end 'settle'
 
 	// exitCode is the code the process exits with, once the run has ended.
@@ -632,12 +751,12 @@ service Board
 	// every one that was started has ended; each of those then starts alone, one after another (startDeferred). A copy of a
 	// repeated program after the first starts when the first has compiled, or, for a program that runs alone, in its turn.
 	function fill(mutates self, bench frozen with Bench)
-		while next < results.count() and underWay < bench.width.window 'start'
+		while next < ledger.tests() and underWay < bench.width.window 'start'
 			let index = next
 			next = offsetBy(next, by: 1)
 			if isLeftOut(try bench.jobs.get(index) otherwise panic("jobs: index out of range")) 'leftOut'
 				sayStart(bench, index: index)
-				self.store(index, result: leftOutResult(try bench.jobs.get(index) otherwise panic("jobs: index out of range")))
+				self.store(bench, index: index, result: leftOutResult(try bench.jobs.get(index) otherwise panic("jobs: index out of range")))
 			end 'leftOut' else if copiesOf(bench, index: index).copy > 1 'copy'
 				if runsAloneAt(bench, index: index) then deferred.push(index)
 			end 'copy' else if runsAlone(try bench.jobs.get(index) otherwise panic("jobs: index out of range")) 'alone'
@@ -654,7 +773,7 @@ service Board
 	// startDeferred starts the next test that runs alone, once nothing else is under way: no compile and no executable of another
 	// test goes on beside it, and the test after it waits for it to end.
 	function startDeferred(mutates self, bench frozen with Bench)
-		if next < results.count() or underWay > 0 or deferredAt >= deferred.count() then return
+		if next < ledger.tests() or underWay > 0 or deferredAt >= deferred.count() then return
 		let index = deferred.get(deferredAt)
 		deferredAt = offsetBy(deferredAt, by: 1)
 		if copiesOf(bench, index: index).copy > 1 'copy'
@@ -668,10 +787,19 @@ service Board
 		self.queueCompile(index)
 	end 'startDeferred'
 
-	// store keeps the result of the test at index until it is taken in.
-	function store(mutates self, index Count, consumes result TestResult)
-		try results.set(index, value: Option.some(result)) otherwise panic("results: index out of range")
+	// store keeps the result of the test at index until it is taken in, and a worker reports it.
+	function store(mutates self, bench frozen with Bench, index Count, consumes result TestResult)
+		if reports.isReporting() then reports.hold(WorkerMessage.ended(corpusJobAt(bench.jobs, index: index).serial, result: result.clone()))
+		ledger.store(index, result: result)
 	end 'store'
+
+	// reportBegun says, in a worker, that a lane begins work on the case at index, and dies where a death is planted in it.
+	function reportBegun(bench frozen with Bench, index Count)
+		if not reports.isReporting() then return
+		let job = corpusJobAt(bench.jobs, index: index)
+		reports.say(WorkerMessage.began(job.serial))
+		reports.dieIfPlanted(job.name)
+	end 'reportBegun'
 
 	// startCopy starts the copy at index of a repeated program, which compiles nothing: it ends with the result of the first
 	// copy's compile when that ended without a run, and else runs the first copy's executable.
@@ -683,7 +811,7 @@ service Board
 
 	function takeShared(mutates self, bench frozen with Bench, index Count, consumes shared SharedCompile)
 		match consumes shared 'shared'
-			ended(result) then self.store(index, result: result)
+			ended(result) then self.store(bench, index: index, result: result)
 			built(executable) then self.runShared(bench, index: index, executable: executable)
 		end 'shared'
 	end 'takeShared'
@@ -738,7 +866,12 @@ service Board
 	end 'endCopy'
 
 	function sayStart(bench frozen with Bench, index Count)
-		if bench.verbose then print(startLine(try bench.jobs.get(index) otherwise panic("jobs: index out of range")))
+		if not bench.verbose then return
+		if reports.isReporting() 'worker'
+			reports.say(WorkerMessage.said(corpusJobAt(bench.jobs, index: index).serial))
+			return
+		end 'worker'
+		print(startLine(try bench.jobs.get(index) otherwise panic("jobs: index out of range")))
 	end 'sayStart'
 
 	// stagedDone takes in a test that ended with its compile: the copies of the program after the first end the same way.
@@ -749,6 +882,7 @@ service Board
 
 	// stagedRun queues the run of a compiled test, and with it the runs of the copies of its program after the first.
 	function stagedRun(mutates self, bench frozen with Bench, index Count, consumes pending PendingRun)
+		if reports.isReporting() then reports.hold(WorkerMessage.waiting(corpusJobAt(bench.jobs, index: index).serial))
 		self.shareRun(bench, index: index, pending: pending)
 		queueRun(bench, pending: pending)
 		self.startCopies(bench, first: index)
@@ -763,42 +897,25 @@ service Board
 
 	// settled takes in what became of the test at index, and starts the next.
 	function settled(mutates self, bench frozen with Bench, index Count, consumes result TestResult)
-		self.store(index, result: result)
+		self.store(bench, index: index, result: result)
 		self.endCopy(bench, index: index)
 		underWay = table.predecessor(underWay)
 		fill(bench)
 	end 'settled'
 
-	// takeReady takes in, in test order, the results that every result before them was taken in before, and ends the run
-	// with the last.
+	// takeReady has the ledger take in what it can, and ends the run with the last result.
 	function takeReady(mutates self, bench frozen with Bench)
-		while taken < results.count() and results.get(taken).isSome() 'ready'
-			let index = taken
-			let result = exchange(results.get(index), value: ResultSlot.none).unwrap()
-			taken = offsetBy(taken, by: 1)
-			takeResult(bench, index: index, result: result)
-		end 'ready'
-		if taken == results.count() and not ended 'last'
+		ledger.takeReady(bench.jobs)
+		if ledger.isComplete() and not ended 'last'
 			ended = true
 			finishRun()
 		end 'last'
 	end 'takeReady'
 
-	function takeResult(mutates self, bench frozen with Bench, index Count, consumes result TestResult)
-		match consumes exchange(tally, value: Tally.none) 'tally'
-			none then panic("test: a result is taken in while the tally is out")
-			corpus(value) then tally = Tally.corpus(takenByCorpus(value, job: try bench.jobs.get(index) otherwise panic("jobs: index out of range"), result: result))
-			spec(value) then tally = Tally.spec(takenBySpecs(value, job: try bench.jobs.get(index) otherwise panic("jobs: index out of range"), result: result))
-		end 'tally'
-	end 'takeResult'
-
 	// finishRun prints the summary, keeps the code the process exits with and wakes every lane that rests, which then ends.
 	function finishRun(mutates self)
-		match consumes exchange(tally, value: Tally.none) 'tally'
-			none then panic("test: the run ends with its tally out")
-			corpus(value) then code = value.finish()
-			spec(value) then code = specsEnded(value)
-		end 'tally'
+		reports.writeHeld()
+		code = ledger.finish()
 		resting.wakeAll()
 	end 'finishRun'
 end 'Board'
@@ -845,8 +962,8 @@ function takenBySpecs(consumes tally SpecRun, job Job, result TestResult) return
 	return held
 end 'takenBySpecs'
 
-// startLine is the line a verbose run prints when it reaches a test, so that a crash of the compiler, which ends the run,
-// names the tests that were under way.
+// startLine is the line a verbose run prints when it reaches a test, so that a crash of the compiler names the tests that
+// were under way.
 function startLine(job Job) returns String
 	return match job 'job'
 		corpus(value) gives "RUN   {value.name}\n"
@@ -922,7 +1039,9 @@ end 'probedHonours'
 // that could not remove its own scratch directory ends with an error.
 function runJobs(consumes runtimes RunRuntimes, consumes jobs Jobs, consumes files SpecFiles, consumes corpus CorpusOptions, verbose bool, consumes scratch Scratch, width RunWidth, consumes tally Tally) returns ExitCode
 	let run = scratch.clone()
-	let board = spawn Board.create(jobs.count(), tally: tally, scratch: scratch.clone())
+	var reports = CaseReports.none()
+	if corpus.worker.isSome() then reports = CaseReports.ofWorker(jobs)
+	let board = spawn Board.create(Ledger.make(jobs.count(), tally: tally), reports: reports, scratch: scratch.clone())
 	let lanes = width.window
 	let bench = freeze(Bench.make(runtimes, jobs: jobs, files: files, corpus: corpus, verbose: verbose, scratch: scratch, width: width, board: board.handle))
 	try board.start(share(bench)) otherwise panic("test: the board ended before the run")

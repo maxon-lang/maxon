@@ -1094,6 +1094,19 @@ manual tests when a change touches what they test; the manual tests of the timer
 skipped ticks) are the ones to run on Windows, and on every target, whenever the event wait or the timed wait of the runtime is touched, since the
 tests that stay in the gate hold only what does not depend on how late a wake comes.
 
+**A death of the compiler** on a program of the corpus fails that program and no other. `corpus` reads, compiles and runs no
+program in its own process: a worker does, a child that is a copy of the same compiler in the run's scratch directory, run on the
+same command line with the same environment and the run's `MAXON_HASH_SEED`. The worker lists the programs of the run's paths on
+its standard output, and reports each as it begins it, as its executable waits to run and as its result is in; the run prints and
+counts from those reports. A death is any end of a worker with no verdict: a panic, a fault, a stack overflow or an exit. The
+programs that the dead worker had begun and not finished then each run alone in a worker of their own; the one whose worker dies
+too is a `FAIL` with the death's text (`the compiler died (exit 2)`, then what the runtime wrote) and the command that runs it
+again, `maxon corpus` with the run's flags and its file, and the programs that are left go on in a new worker. A death that no
+program repeats alone fails the run all the same: the summary lists it with the programs that were open and counts it (`1 death of
+the compiler that no case repeats`), and where a death with no program open leaves nothing done, the programs left are counted as
+not run. A death before the list is in fails the run with its text. A run without a death starts one worker and prints what its
+programs give. `spec-test` compiles its tests in its own process, so a death there ends its run.
+
 ### Errors
 
 A diagnostic is `error E….: file:line:col: message`, the layout of the current Maxon compiler, and compiling stops at the
