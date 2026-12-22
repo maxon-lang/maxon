@@ -121,15 +121,25 @@ end 'runnerConditions'
 
 // rosterIn is the roster of the file ending in extension that dir holds, which maxon refuses when the directory holds two, read
 // under the conditions its program is compiled under.
-export function rosterIn(dir String, extension String, conditions syntax.BuildConditions) returns Roster
+export function rosterIn(dir String, extension String, conditions syntax.BuildConditions, climbing bool = false) returns Roster
 	var walk = project.Walk.new()
 	return match consumes driverFileSearchIn(dir, extension: extension, walk: walk) 'search'
 		none gives Roster.noProjectFile
-		found(path) gives rosterOf(path, held: Option.none, walk: walk, conditions: conditions)
+		found(path) gives listedRoster(path, walk: walk, conditions: conditions) if climbing else rosterOf(path, held: Option.none, walk: walk, conditions: conditions)
 		several(first, second) gives Roster.refused(Refusal.saying("error: {first} and {second} are both in one directory, which holds one {extension} file at most. Merge them into one, or move one into a directory of its own\n"))
-		unlisted(path) gives Roster.refused(Refusal.saying("error: directory not found: {path}\n"))
+		unlisted(path) gives Roster.noProjectFile if climbing else Roster.refused(Refusal.saying("error: directory not found: {path}\n"))
 	end 'search'
 end 'rosterIn'
+
+// A directory listing is only a candidate. An explicit path (rosterOf) must still report a missing file.
+function listedRoster(path String, mutates walk project.Walk, conditions syntax.BuildConditions) returns Roster
+	let file = try FilePath.from(path) otherwise return unreadableRoster(path)
+	let text = try File.readText(file) otherwise (failure) 'read'
+		if failure == FileAccessError.notFound then return Roster.noProjectFile
+		return unreadableRoster(path)
+	end 'read'
+	return rosterOf(path, held: Option.some(text), walk: walk, conditions: conditions)
+end 'listedRoster'
 
 // rosterOf is the targets that the project file at path declares, in their order, read off the tokens that its compile under
 // conditions reads: of its text held where one is, and of the file read through walk otherwise. A file that cannot be read is
@@ -146,9 +156,14 @@ export function rosterOf(path String, consumes held Option with String, mutates 
 		some(text) then return rosterOfText(text, path: path, conditions: conditions)
 		none then break
 	end 'read'
+	return unreadableRoster(path)
+end 'rosterOf'
+
+function unreadableRoster(path String) returns Roster
+	var errs = diag.ErrorList.create(0)
 	project.pushUnreadableSource(errs, path: path)
 	return Roster.refused(Refusal.coded(errs, text: ""))
-end 'rosterOf'
+end 'unreadableRoster'
 
 // rosterOfText is the targets that the text of the project file at path declares under conditions; a text that does not lex,
 // or whose directives do not resolve, is refused with the compile's own diagnostic, and so is one that declares no target and

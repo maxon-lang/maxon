@@ -36,7 +36,7 @@ end 'PathProject'
 // declared (its own directory where it declares no target), or its refusal.
 union ProjectRoots
 	described(projectFile String, roots projectfile.DescribedRoots)
-	refused(refusal projectfile.Refusal)
+	refused(refusal projectfile.Refusal, dir String)
 end 'ProjectRoots'
 
 typealias ProjectRootsList = Array with ProjectRoots
@@ -66,16 +66,44 @@ type RootDecisions
 	end 'projectOf'
 
 	function placedBelow(mutates self, path String, dir String) returns PathProject
-		var at as Count
-		var index = decided.count()
-		if byDir.find(dir, slot: at) 'known'
-			index = byDir.valueAt(at)
-		end 'known' else 'decided'
-			decided.push(projectRootsIn(dir, options: options))
-			byDir.insert(dir.clone(), value: index)
-		end 'decided'
-		return rootOfPath(path, roots: try decided.get(index) otherwise panic("projectOfPath: a decision past the list"), dir: dir)
+		let index = self.decisionFor(path, dir: dir)
+		if not index.isSome() then return PathProject.rooted(project.directoryAt(project.absolutePath(path)), settings: projectfile.Settings.undescribed())
+		return rootOfPath(path, roots: self.atIndex(index.unwrap()))
 	end 'placedBelow'
+
+	function atIndex(index Count) returns borrowed ProjectRoots
+		return try decided.get(index) otherwise panic("projectOfPath: a decision past the list")
+	end 'atIndex'
+
+	// Projects do not nest. If the outermost file vanished, the next outermost governs. Retry only below
+	// the directory just tried so a file repeatedly replaced by an editor cannot keep the search going.
+	function decisionFor(mutates self, path String, dir String) returns Option with Count
+		let first = self.decisionIn(dir)
+		if first.isSome() then return first
+		var dirs = project.searchedAround(project.directoryAt(project.absolutePath(path)))
+		var reached = false
+		while not dirs.isEmpty() 'below'
+			let at = dirs.pop()
+			if not reached 'above'
+				reached = project.sameSpelling(at, b: dir)
+				continue
+			end 'above'
+			let decision = self.decisionIn(at)
+			if decision.isSome() then return decision
+		end 'below'
+		return Option.none
+	end 'decisionFor'
+
+	function decisionIn(mutates self, dir String) returns Option with Count
+		var at as Count
+		if byDir.find(dir, slot: at) then return Option.some(byDir.valueAt(at))
+		let roots = projectRootsIn(dir, options: options)
+		if not roots.isSome() then return Option.none
+		let index = decided.count()
+		decided.push(roots.unwrap())
+		byDir.insert(dir.clone(), value: index)
+		return Option.some(index)
+	end 'decisionIn'
 end 'RootDecisions'
 
 // Statement is what states the project of a path: the tier of the home that holds it, at the tier's root (project.tierHolding),
@@ -115,11 +143,11 @@ function projectOfPath(path String, options Options) returns PathProject
 end 'projectOfPath'
 
 // projectRootsIn is what the project file of dir decides: it runs the sources step of each target, in their order.
-function projectRootsIn(dir String, options Options) returns ProjectRoots
-	return match consumes projectfile.rosterIn(dir, extension: project.projectFileExtension, conditions: projectfile.runnerConditions()) 'roster'
-		declared(projectFile, targets) gives describedRoots(projectFile, targets: targets, options: options)
-		refused(refusal) gives ProjectRoots.refused(refusal)
-		noProjectFile panic("projectOfPath: {dir} holds no project file, where the climb found one")
+function projectRootsIn(dir String, options Options) returns Option with ProjectRoots
+	return match consumes projectfile.rosterIn(dir, extension: project.projectFileExtension, conditions: projectfile.runnerConditions(), climbing: true) 'roster'
+		declared(projectFile, targets) gives Option.some(describedRoots(projectFile, targets: targets, options: options))
+		refused(refusal) gives Option.some(ProjectRoots.refused(refusal, dir: dir.clone()))
+		noProjectFile gives Option.none
 	end 'roster'
 end 'projectRootsIn'
 
@@ -132,7 +160,7 @@ function describedRoots(projectFile String, targets projectfile.DeclaredTargets,
 		match consumes describedThroughSteps(projectfile.sourcesStep(projectFile, target: target.name, dir: dir), options: options, streams: options.forwardedStreams(), hold: Option.none) 'step'
 			resolved(described, read) then roots.add(project.absolutePath(projectfile.sourceOf(described)), read: read, places: places)
 			rooted(directory, _) then roots.add(project.absolutePath(directory), read: projectfile.Settings.undescribed(), places: places)
-			refused(refusal, _) then return ProjectRoots.refused(refusal)
+			refused(refusal, _) then return ProjectRoots.refused(refusal, dir: dir.clone())
 			ended(_) then panic("projectOfPath: the runs of a build's sources describe a build or are refused, and never end as a task does")
 			stopped then panic("projectOfPath: a command-line build is never stopped")
 		end 'step'
@@ -172,11 +200,10 @@ function describedSources(consumes step projectfile.Step, options Options) retur
 	end 'step'
 end 'describedSources'
 
-// rootOfPath is the first of the roots that holds path, which lies below the project file of dir.
-function rootOfPath(path String, roots ProjectRoots, dir String) returns PathProject
+function rootOfPath(path String, roots ProjectRoots) returns PathProject
 	return match roots 'roots'
-		described(projectFile, held) gives rootAmong(path, projectFile: projectFile, roots: held, dir: dir)
-		refused(refusal) gives PathProject.refused(refusal.clone(), dir: dir.clone())
+		described(projectFile, held) gives rootAmong(path, projectFile: projectFile, roots: held, dir: project.parentDir(projectFile))
+		refused(refusal, dir) gives PathProject.refused(refusal.clone(), dir: dir.clone())
 	end 'roots'
 end 'rootOfPath'
 
@@ -203,9 +230,12 @@ function programSettings(path String, options Options) returns ProgramSettings
 		unstated then return ProgramSettings.read(projectfile.Settings.undescribed())
 	end 'stated'
 	var places = project.Places.new()
-	return match consumes projectRootsIn(project.parentDir(file), options: options) 'roots'
+	var decisions = RootDecisions.make(options)
+	let index = decisions.decisionFor(full, dir: project.parentDir(file))
+	if not index.isSome() then return ProgramSettings.read(projectfile.Settings.undescribed())
+	return match decisions.atIndex(index.unwrap()) 'roots'
 		described(_, roots) gives ProgramSettings.read(roots.settingsOfRoot(full, places: places))
-		refused(refusal) gives ProgramSettings.refused(refusal)
+		refused(refusal, _) gives ProgramSettings.refused(refusal.clone())
 	end 'roots'
 end 'programSettings'
 

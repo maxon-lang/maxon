@@ -1,3 +1,27 @@
+test 'a project file removed after the climb leaves the next outermost project in charge'
+	var tree = TestDirectory.make("project", of: "removed during discovery")
+	let inner = tree.madeBelow("inner")
+	let path = FilePath.joinedSpelling(inner, name: "source")
+	makeTestDirectory(path)
+	let outerFile = FilePath.joinedSpelling(tree.path, name: "outer.maxproj")
+	writeTestFile(outerFile, text: "")
+	let innerFile = FilePath.joinedSpelling(inner, name: "inner.maxproj")
+	writeTestFile(innerFile, text: "")
+	var decisions = RootDecisions.make(tree.process.options(checkoutHome()))
+	let dir = match consumes statementOf(decisions.options.home, full: path) 'project'
+		projectFile(file) gives project.parentDir(file)
+		unstated or
+		tier panic("the climb missed the outer project")
+	end 'project'
+	if not project.samePlace(dir, b: tree.path) then panic("the climb found {dir}")
+	try File.delete(FilePath.init(outerFile)) otherwise panic("could not remove {outerFile}")
+	expectRootedAt(decisions.placedBelow(path, dir: dir), root: inner)
+	try File.delete(FilePath.init(innerFile)) otherwise panic("could not remove {innerFile}")
+	var fresh = RootDecisions.make(decisions.options)
+	expectRootedAt(fresh.placedBelow(path, dir: inner), root: path)
+	tree.ended()
+end 'a project file removed after the climb leaves the next outermost project in charge'
+
 test 'the JSON report of a test run names the root of the project it compiled'
 	var flags = TestFlags.new(commandline.testCommandName)
 	flags.showTiming = false

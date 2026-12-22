@@ -1124,7 +1124,8 @@ same way for each of them:
 
 - It climbs from the path (from the directory that holds it, for a file) to the outermost directory that holds a `.maxproj` file.
   Projects do not nest (see "One project per tree"), so a project file below another is no project's, and a path below both is
-  part of the outer project.
+  part of the outer project. If a project file disappears before the compiler can read it, the outermost remaining
+  project file governs the path.
 - It runs that project file's targets, in the order they are declared, as far as each describes its sources, and the root is
   the first source root they describe that holds the path. A project file that declares no target has its own directory as
   the root; of its code the command reads only whether it parses, and one that does not is refused with the error.
