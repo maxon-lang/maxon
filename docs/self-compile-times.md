@@ -1192,6 +1192,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 08:08:29 | 5062b4fc | A number stored as a key of a table's owner is proven to be one of the table's | 328341 | 5469 | 6241 | 6143 | 14453860 | 1319.3 | 1376.3 | eric-pc x64-windows | Cached +13.4% since 42bc844c | 3891 | 88959 | 0.9 | 1.5 | 0.8 | 14204 | — |
 | 2026-12-22 08:10:49 | 01cb53d4 | The compiler ends on types that hold themselves through a service or a promise, and a fix keeps the author's comments | 329463 | 5555 | 6290 | 6207 | 14510884 | 1326.3 | 1384.4 | eric-pc x64-windows | C2 +4.7% since 313895cd, Cached +16.1% since 42bc844c | 3997 | 88959 | 0.2 | 0.8 | 0.7 | 14584 | — |
 | 2026-12-22 08:14:55 | 72a06713 | A refused capture and a value a failure would drop say why their type cannot be dropped | 329470 | 5547 | 6231 | 6195 | 14511460 | 1322.3 | 1383.1 | eric-pc x64-windows | C2 +4.5% since 313895cd, Cached +15.0% since 42bc844c | 3957 | 88959 | 0.5 | 1.2 | 1.6 | 14725 | — |
+| 2026-12-22 08:16:29 | 145534ae | Keep uses of abandoned types and literal factories from adding errors | 329488 | 5557 | 6276 | 6209 | 14512420 | 1339.5 | 1397.8 | eric-pc x64-windows | C2 +4.8% since 313895cd, Cached +15.6% since 42bc844c | 3978 | 88959 | 1.9 | 1.3 | 2.2 | 14649 | — |
 
 ## Accepted rises
 
@@ -1556,6 +1557,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 08:08:29 | 5062b4fc | eric-pc x64-windows | 6 | 77545055 | 10746.1 | 12078 | 1136.7 | 2.023 | 2.04 | 1.82 | — | 58041997 | 2.028 |
 | 2026-12-22 08:10:49 | 01cb53d4 | eric-pc x64-windows | 6 | 78136675 | 10760.8 | 12187 | 1149.2 | 2.022 | 2.25 | 1.89 | — | 58722936 | 2.027 |
 | 2026-12-22 08:14:55 | 72a06713 | eric-pc x64-windows | 6 | 78136675 | 10760.8 | 12296 | 1149.2 | 2.022 | 2.19 | 1.86 | — | 58722936 | 2.027 |
+| 2026-12-22 08:16:29 | 145534ae | eric-pc x64-windows | 6 | 78136675 | 10760.8 | 12265 | 1149.2 | 2.022 | 2.11 | 1.86 | — | 58722936 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
