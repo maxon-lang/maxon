@@ -1,0 +1,86 @@
+let CheckWithTestsCaseDirName = "cli-check-with-tests-refuses-what-check-refuses"
+
+let CheckWithTestsOption = "--tests"
+
+let CheckWithTestsMetricsFileName = "check-metrics.tsv"
+
+let CheckWithTestsTraceFileName = "check-trace.json"
+
+let CheckWithTestsMain = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let CheckWithTestsPassingTest = "test 'one'\n\tif 1 > 2 then panic(\"one\")\nend 'one'\n"
+
+let CheckWithTestsBox = "export typealias Tally = int(0 to 1024)\n\nexport type Box\n\texport var n as Tally\n\n\texport static function create() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'create'\nend 'Box'\n"
+
+let CheckWithTestsBoxTests = "export extension Box\n\texport function fromTests() returns Tally\n\t\treturn self.n\n\tend 'fromTests'\nend 'Box'\n\ntest 'one'\n\tif Box.create().fromTests() != 1 then panic(\"one\")\nend 'one'\n"
+
+let CheckWithTestsBoxUse = "export function two(b beta.Box) returns beta.Tally\n\treturn b.fromTests()\nend 'two'\n"
+
+let CheckWithTestsBoxMain = "function main() returns ExitCode\n\tprint(\"\{gamma.two(beta.Box.create())\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// Its source calls a helper that only the file of tests beside it declares.
+let CheckWithTestsCaller = "function main() returns ExitCode\n\tprint(\"\{helped()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let CheckWithTestsProjectCaller = "export function build() returns ExitCode\n\tprint(\"\{helped()\}\\n\")\n\treturn 0\nend 'build'\n"
+
+let CheckWithTestsHelper = "typealias Helped = int(0 to 9)\n\nfunction helped() returns Helped\n\treturn 1\nend 'helped'\n\ntest 'helped'\n\tif helped() != 1 then panic(\"helped\")\nend 'helped'\n"
+
+let CheckWithTestsStrayTest = "\ntest 'stray'\n\tnowhere()\nend 'stray'\n"
+
+let CheckWithTestsStrayCall = "function main() returns ExitCode\n\tnowhere()\n\treturn 0\nend 'main'\n"
+
+let CheckWithTestsSupport = "function supportAnswer() returns ExitCode\n\treturn 0\nend 'supportAnswer'\n"
+
+let CheckWithTestsNamedModule = "export typealias Num = int(0 to 9)\n\nexport function one() returns Num\n\treturn 1\nend 'one'\n"
+
+let CheckWithTestsNamingModule = "export typealias Other = int(0 to 9)\n"
+
+let CheckWithTestsNamingTest = "test 'one'\n\tif b.one() != 1 then panic(\"one\")\nend 'one'\n"
+
+let CheckWithTestsNoMain = "error E3001: No 'main' function found\n"
+
+function checkWithTestsFiles() returns harness.TreeFileArray
+	return [harness.TreeFile.make("reached/beta/One.maxon", content: CheckWithTestsBox), harness.TreeFile.make("reached/beta/One.maxtest", content: CheckWithTestsBoxTests), harness.TreeFile.make("reached/gamma/Two.maxon", content: CheckWithTestsBoxUse), harness.TreeFile.make("reached/main.maxon", content: CheckWithTestsBoxMain), harness.TreeFile.make("helper/main.maxon", content: CheckWithTestsCaller), harness.TreeFile.make("helper/main.maxtest", content: CheckWithTestsHelper), harness.TreeFile.make("project/build.maxproj", content: CheckWithTestsProjectCaller), harness.TreeFile.make("project/build.maxtest", content: "{CheckWithTestsHelper}{CheckWithTestsStrayTest}"), harness.TreeFile.make("both/main.maxon", content: CheckWithTestsStrayCall), harness.TreeFile.make("both/main.maxtest", content: CheckWithTestsPassingTest), harness.TreeFile.make("beside/main.maxon", content: CheckWithTestsCaller), harness.TreeFile.make("beside/main.maxtest", content: "{CheckWithTestsHelper}{CheckWithTestsStrayTest}"), harness.TreeFile.make("tested/support.maxon", content: CheckWithTestsSupport), harness.TreeFile.make("tested/use.maxtest", content: CheckWithTestsPassingTest), harness.TreeFile.make("alone/use.maxtest", content: CheckWithTestsPassingTest), harness.TreeFile.make("neither/support.maxon", content: CheckWithTestsSupport), harness.TreeFile.make("named/main.maxon", content: CheckWithTestsMain), harness.TreeFile.make("named/a/a.maxon", content: CheckWithTestsNamingModule), harness.TreeFile.make("named/a/a.maxtest", content: CheckWithTestsNamingTest), harness.TreeFile.make("named/b/b.maxon", content: CheckWithTestsNamedModule)]
+end 'checkWithTestsFiles'
+
+// expectCompiles holds `check --tests` of path, which exits with exitCode, to the number of compiles it made.
+function expectCompiles(treeCase harness.TreeCase, path String, exitCode Count, compiles Count) throws TestFailure
+	let metrics = treeCase.root.join(CheckWithTestsMetricsFileName)
+	let what = "`maxon check --tests --metrics= {path}`"
+	let ran = harness.spawnCompiler([harness.CheckCommandName, CheckWithTestsOption, "{harness.MetricsFlagPrefix}{metrics.path}", path.clone()], staged: treeCase.tree)
+	try Expect.equal(ran.exitCode() as Count, expected: exitCode, message: "{what} ended with another code: {ran.stderr}")
+	let rows = try harness.compileRowsOf(metrics, what: what)
+	try Expect.equal(rows.count(), expected: compiles, message: "{what} compiled the program another number of times")
+end 'expectCompiles'
+
+test 'check --tests refuses what check refuses'
+	let files = checkWithTestsFiles()
+	let treeCase = harness.TreeCase.staged(CheckWithTestsCaseDirName, files: files)
+	let hidden = "error E4006: reached/gamma/Two.maxon:2:11: Type 'Box' has no method named 'fromTests'\n"
+	treeCase.expectRun([harness.CheckCommandName, "reached"], exitCode: 1, stdout: "", stderr: hidden, left: files, what: "`maxon check reached`, whose source calls a method that only another module's file of tests declares")
+	treeCase.expectRun([harness.CheckCommandName, CheckWithTestsOption, "reached"], exitCode: 1, stdout: "", stderr: hidden, left: files, what: "`maxon check --tests reached`")
+	treeCase.expectRun(["lint", CheckWithTestsOption, "reached"], exitCode: 1, stdout: "", stderr: hidden, left: files, what: "`maxon lint --tests reached`")
+	let fixLeft = "would fix 0 programs, by kind of fix: none, in at most 0 rounds of fixes\nleft with a diagnostic that has no fix that can be made, or one that is a choice, by the code of the first: E4006 1\n"
+	treeCase.expectRun(["fix", "--check", "reached"], exitCode: 0, stdout: fixLeft, stderr: "", left: files, what: "`maxon fix --check reached`")
+	treeCase.expectRun([harness.CheckCommandName, CheckWithTestsOption, "helper"], exitCode: 1, stdout: "", stderr: "error E3004: helper/main.maxon:2:10: call to undefined function 'helped'\n", left: files, what: "`maxon check --tests helper`, whose source calls a helper that its own module's file of tests declares")
+	treeCase.expectRun([harness.CheckCommandName, CheckWithTestsOption, "helper/main.maxon"], exitCode: 1, stdout: "", stderr: "error E3004: helper/main.maxon:2:10: call to undefined function 'helped'\n", left: files, what: "`maxon check --tests helper/main.maxon`, a named source beside the file of tests whose helper it calls")
+	treeCase.expectRun([harness.CheckCommandName, CheckWithTestsOption, "project/build.maxproj"], exitCode: 1, stdout: "", stderr: "error E3004: project/build.maxproj:2:10: call to undefined function 'helped'\n", left: files, what: "`maxon check --tests project/build.maxproj`, to which --tests adds no file")
+	treeCase.expectRun([harness.CheckCommandName, CheckWithTestsOption, "both"], exitCode: 1, stdout: "", stderr: "error E3004: both/main.maxon:2:2: call to undefined function 'nowhere'\n", left: files, what: "`maxon check --tests both`, whose one error both of its checks find")
+	treeCase.expectRun([harness.CheckCommandName, CheckWithTestsOption, "beside"], exitCode: 1, stdout: "", stderr: "error E3004: beside/main.maxon:2:10: call to undefined function 'helped'\nerror E3004: beside/main.maxtest:12:2: call to undefined function 'nowhere'\n", left: files, what: "`maxon check --tests beside`, with an error that only the check of its files of tests finds and one that only the check without them does")
+	treeCase.expectRun([harness.CheckCommandName, "tested"], exitCode: 1, stdout: "", stderr: CheckWithTestsNoMain, left: files, what: "`maxon check tested`, a project of tests with no main")
+	treeCase.expectRun([harness.CheckCommandName, CheckWithTestsOption, "tested"], exitCode: 0, stdout: "", stderr: "", left: files, what: "`maxon check --tests tested`")
+	treeCase.expectRun([harness.CheckCommandName, CheckWithTestsOption, "neither"], exitCode: 1, stdout: "", stderr: CheckWithTestsNoMain, left: files, what: "`maxon check --tests neither`, which holds neither a file of tests nor a main")
+	treeCase.expectRun([harness.CheckCommandName, CheckWithTestsOption, "helper/main.maxtest"], exitCode: 0, stdout: "", stderr: "", left: files, what: "`maxon check --tests helper/main.maxtest`, which reads the file of tests with its project as `test` does")
+	try expectCompiles(treeCase, path: "tested", exitCode: 0, compiles: 2)
+	try expectCompiles(treeCase, path: "helper/main.maxtest", exitCode: 0, compiles: 1)
+	try expectCompiles(treeCase, path: "alone", exitCode: 0, compiles: 1)
+	try expectCompiles(treeCase, path: "neither", exitCode: 1, compiles: 1)
+	try expectCompiles(treeCase, path: "project/build.maxproj", exitCode: 1, compiles: 1)
+	let trace = treeCase.root.join(CheckWithTestsTraceFileName)
+	let traced = "`maxon check --tests --trace= named`"
+	treeCase.expectRun([harness.CheckCommandName, CheckWithTestsOption, "{harness.TraceFlagPrefix}{trace.path}", "named"], exitCode: 0, stdout: "", stderr: "", left: files, what: traced)
+	// Only the file of tests of module `a` names module `b`.
+	let read = try harness.Trace.read(trace, what: traced)
+	try read.expectWaits("declare a", on: "declare b", what: traced)
+	treeCase.discard()
+end 'check --tests refuses what check refuses'

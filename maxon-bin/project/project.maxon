@@ -2703,15 +2703,21 @@ end 'addOneTestFile'
 
 // addEveryTestFile adds to each module of p from first on its files of tests read with files, the files its discovery was
 // given, after its source files, which a check of the project with its tests reads through walk's view. A project named by a
-// file of tests holds that file already, and no other. The library's modules get theirs only where the project is the library:
-// a program's tests are its own, and the library's would make a program of no test one that holds tests.
-export function addEveryTestFile(mutates p ast.Project, first Count, files SourceFiles, mutates walk Walk, mutates errs diag.ErrorList)
-	if ast.endsWithMaxtest(p.root) then return
+// file of tests holds that file already, and no other, and a driver file named as the path is checked alone. The library's
+// modules get theirs only where the project is the library: a program's tests are its own, and the library's would make a
+// program of no test one that holds tests. It is whether files of tests were added beside other files, so that a check
+// without them compiles another program.
+export function addEveryTestFile(mutates p ast.Project, first Count, files SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns bool
+	if ast.endsWithMaxtest(p.root) or isDriverFilePath(p.root) then return false
 	let ofLibrary = p.moduleAt(ast.modIndex(p.rootModule)).tier.isLibrary
+	var sources = 0 as Count
+	var added = 0 as Count
 	for m in first upto p.moduleCount() 'modules'
 		if p.moduleAt(m).tier.isLibrary and not ofLibrary then continue 'modules'
-		_ = addModuleTestFiles(p, m: m, files: files, includesManual: true, walk: walk, errs: errs)
+		sources = try sources + p.moduleAt(m).filePaths.count() otherwise panic("project: more source files than memory")
+		added = try added + addModuleTestFiles(p, m: m, files: files, includesManual: true, walk: walk, errs: errs) otherwise panic("project: more files of tests than memory")
 	end 'modules'
+	return sources > 0 and added > 0
 end 'addEveryTestFile'
 
 // addStagedTestFiles adds to the library module of p at the path module, which a program is staged in

@@ -95,6 +95,7 @@ type FixProgram
 	// name is what a message calls the program.
 	var name as String
 	var single as bool
+	// files are the program's: for a single one, the named file first, then the files of tests read beside it.
 	var files as project.SourceFileList
 	// inLibrary is whether the program is checked in the library tier, as the runner compiles a spec test marked so.
 	var inLibrary as bool
@@ -114,10 +115,11 @@ type FixProgram
 	// program is checked with are (ast.Home), the process's registry, and the defines of its root (Options.checking).
 	var base as Options
 	// onlyFile is the one file fix may change, of a program loaded with more files than the path named: a file of tests, checked
-	// with the source of the module whose directory holds it (testFileProgram). None where it may change every file.
+	// with the source of the module whose directory holds it (testFileProgram), or a .maxon file, checked with the files of tests
+	// beside it (programRead). None where it may change every file.
 	var onlyFile as Option with String
-	// checksOnlyAt are the directories of the only modules that the check is for (Options.checksOnlyAt), or none for all of them.
-	var checksOnlyAt as ast.StringList
+	// leavesOutTests says that files holds the program without its files of tests (Options.leavesOutTests).
+	var leavesOutTests as bool
 	// checkedTier is the widest tier of codes the program is checked for (Options.checkedTier): lint for `lint --fix`.
 	var checkedTier as diag.CodeTier
 	// reportsAll is whether the check reports every error it meets (Options.reportsAll), as the fixes need. A check that
@@ -128,7 +130,7 @@ type FixProgram
 	var entry as ast.ProgramEntry
 
 	static function make(consumes root String, consumes name String, single bool, consumes files project.SourceFileList, candidates ast.TargetList, given Options) returns FixProgram
-		return FixProgram{base: given.checking(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: candidates.clone(), kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, checksOnlyAt: ast.StringList.create(0), checkedTier: diag.CodeTier.build, reportsAll: true, entry: ast.ProgramEntry.main()}
+		return FixProgram{base: given.checking(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: candidates.clone(), kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, leavesOutTests: false, checkedTier: diag.CodeTier.build, reportsAll: true, entry: ast.ProgramEntry.main()}
 	end 'make'
 
 	// ofText is the program of one file of text, path naming it in the diagnostics, for every target of the compiler.
@@ -148,6 +150,20 @@ type FixProgram
 	function fileAt(at Count) returns borrowed project.SourceFile
 		return try files.get(at) otherwise panic("FixProgram.files: an index past the end")
 	end 'fileAt'
+
+	function holdsFilesOfTests() returns bool
+		for file in files 'files'
+			if ast.endsWithMaxtest(file.path) then return true
+		end 'files'
+		return false
+	end 'holdsFilesOfTests'
+
+	function changesOnlyAFileOfTests() returns bool
+		return match onlyFile 'only'
+			some(file) gives ast.endsWithMaxtest(file)
+			none gives false
+		end 'only'
+	end 'changesOnlyAFileOfTests'
 
 	// mayChange is whether fix may change the file at path: one of the program's that no generator writes (a finding in one is
 	// the generator's table to fix), and the only file where the program names one.
@@ -301,9 +317,8 @@ end 'FixCheck'
 typealias TargetChecks = Array with TargetCheck
 
 // checkFixing is the check of the program with its files of tests and, where it has them, as a build reads it without them
-// (testlessProgram): each finds errors that the other cannot. The errors are those of the first, and those of the second where
-// the first has none of their code: at one place the two say one thing, in words that the files of tests may change. The
-// timings of each check are reported once the last has read its heap figures (TimingReport).
+// (testlessProgram): each finds errors that the other cannot (addErrorsAtNewPlaces). The timings of each check are reported
+// once the last has read its heap figures (TimingReport).
 function checkFixing(prog FixProgram, libraries FixLibraries, lanes CheckLanes, checked FixTargets) returns FixCheck
 	var timed = TimingReports.create(0)
 	var result = checkTargets(prog, libraries: libraries, lanes: lanes, checked: checked, timed: timed)
@@ -311,10 +326,7 @@ function checkFixing(prog FixProgram, libraries FixLibraries, lanes CheckLanes, 
 	if testless.isSome() 'testless'
 		let other = checkTargets(testless.unwrap(), libraries: libraries, lanes: lanes, checked: checked, timed: timed)
 		result.reads.merge(other.reads)
-		let withTests = result.errs.clone()
-		for e in other.errs 'errors'
-			if not holdsErrorAt(withTests, e: e) then result.errs.push(e.clone())
-		end 'errors'
+		addErrorsAtNewPlaces(result.errs, found: other.errs)
 	end 'testless'
 	result.errs = check.withoutSilencedAudits(result.errs)
 	reportTimings(timed, errs: result.errs)
@@ -323,23 +335,18 @@ function checkFixing(prog FixProgram, libraries FixLibraries, lanes CheckLanes, 
 end 'checkFixing'
 
 // testlessProgram is prog as a build reads it, without its files of tests, where what a file of tests declares, an anchor among
-// it, is none of its module's. Only the modules that held one, and those they name, are checked again. It is none where the
-// program has no file of tests or nothing else, or where fix may change only a file of tests (onlyFile), which no build reads.
+// it, is none of its module's. It is none where the program has no file of tests or nothing else, or where fix may change
+// only a file of tests (onlyFile), which no build reads.
 function testlessProgram(prog FixProgram) returns Option with FixProgram
-	if prog.onlyFile.isSome() then return Option.none
+	if prog.changesOnlyAFileOfTests() then return Option.none
 	var sources = project.SourceFileList.create(0)
-	var tested = ast.StringList.create(0)
 	for file in prog.files 'files'
-		if ast.endsWithMaxtest(file.path) 'tests'
-			addOnce(tested, word: project.parentDir(file.path))
-		end 'tests' else 'source'
-			sources.push(file.clone())
-		end 'source'
+		if not ast.endsWithMaxtest(file.path) then sources.push(file.clone())
 	end 'files'
-	if tested.isEmpty() or sources.isEmpty() then return Option.none
+	if sources.isEmpty() or sources.count() == prog.files.count() then return Option.none
 	var built = prog.clone()
 	built.files = sources
-	built.checksOnlyAt = tested
+	built.leavesOutTests = true
 	built.checkedTier = diag.CodeTier.build
 	return Option.some(built)
 end 'testlessProgram'
@@ -441,6 +448,16 @@ function sameCodeAndPlace(a diag.CompileError, b diag.CompileError) returns bool
 	return a.code == b.code and a.file == b.file and a.line == b.line and a.col == b.col
 end 'sameCodeAndPlace'
 
+// addErrorsAtNewPlaces adds to errs each error of found at a code and place where errs had none. It merges the check of a
+// program with its files of tests, errs, and the check without them: at one place the two say one thing, in words that the
+// files of tests may change.
+function addErrorsAtNewPlaces(mutates errs diag.ErrorList, found diag.ErrorList)
+	let held = errs.clone()
+	for e in found 'errors'
+		if not holdsErrorAt(held, e: e) then errs.push(e.clone())
+	end 'errors'
+end 'addErrorsAtNewPlaces'
+
 // addNewErrors adds to errs each error of found that it does not hold (holdsError).
 function addNewErrors(mutates errs diag.ErrorList, found diag.ErrorList)
 	for e in found 'errors'
@@ -490,7 +507,7 @@ function fixOptions(prog FixProgram, target ast.Target) returns Options
 	options.everyTarget = true
 	options.reportsOwners = prog.endsOwners
 	options.checkedTier = prog.checkedTier
-	options.checksOnlyAt = prog.checksOnlyAt.clone()
+	options.leavesOutTests = prog.leavesOutTests
 	options.entry = prog.entry.clone()
 	options.reportsAs(prog.base)
 	return options
@@ -530,6 +547,12 @@ function loadFixing(mutates p ast.Project, prog FixProgram, options Options, mut
 	var walk = project.Walk.new()
 	if prog.single 'single'
 		memory = project.discoverSourceInto(p, path: prog.fileAt(0).path, text: prog.fileAt(0).text, errs: errs)
+		if prog.holdsFilesOfTests() 'tests'
+			for at in 1 upto prog.files.count() 'held'
+				memory.add(prog.fileAt(at).clone())
+			end 'held'
+			_ = project.addEveryTestFile(p, first: first, files: project.SourceFiles.disk(), walk: walk, errs: errs)
+		end 'tests'
 	end 'single' else 'project'
 		memory = project.SourceFiles.whole(prog.files.clone())
 		if not project.discoverFilesInto(p, rootPath: prog.root, files: memory, walk: walk, errs: errs) then return memory
@@ -1101,7 +1124,8 @@ union PlacedProgram
 end 'PlacedProgram'
 
 // programAt is the program at path, as its files read: a project's directory, with its files of tests where readsTests, a file
-// of tests read in the project at testsRoot (testFileProgram), or a .maxon file, which is a program of its own.
+// of tests read in the project at testsRoot (testFileProgram), or a .maxon file, which is a program of its own, with the files
+// of tests beside it where given checks them (`--tests`).
 function programAt(path String, testsRoot Option with String, given Options, readsTests bool) returns PlacedProgram
 	var files = project.SourceFileList.create(0)
 	var errs = diag.ErrorList.create(0)
@@ -1120,8 +1144,34 @@ function programAt(path String, testsRoot Option with String, given Options, rea
 		end 'root'
 	end 'tests'
 	readSourceFile(path, files: files, errs: errs)
+	if given.checksTests and errs.count() == 0 'tests'
+		let named = try files.first() otherwise panic("fix: {path} was read and is no file of the program")
+		for name in testFilesBeside(path, text: named.text, given: given) 'files'
+			readSourceFile(name, files: files, errs: errs)
+		end 'files'
+	end 'tests'
 	return programRead(path, files: files, errs: errs, single: true, given: given)
 end 'programAt'
+
+// testFilesBeside are the files of tests that `check --tests` of the .maxon file at path, whose text is text, reads with it
+// (project.addEveryTestFile). What this discovery refuses is reported by the compile of the program, which discovers it again
+// (loadFixing).
+function testFilesBeside(path String, text String, given Options) returns ast.StringList
+	var p = ast.Project.new("", home: given.home.clone(), target: given.target.clone())
+	var walk = project.Walk.new()
+	var reportedByCompile = diag.ErrorList.create(0)
+	_ = project.discoverSourceInto(p, path: path, text: text, errs: reportedByCompile)
+	_ = project.addEveryTestFile(p, first: 0, files: project.SourceFiles.disk(), walk: walk, errs: reportedByCompile)
+	var found = ast.StringList.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		// A test of the library is staged in a module of it with that module's files of tests, which are not beside the file.
+		if p.moduleAt(m).tier.isLibrary then continue 'modules'
+		for file in p.moduleAt(m).filePaths 'files'
+			if ast.endsWithMaxtest(file) then found.push(file.clone())
+		end 'files'
+	end 'modules'
+	return found
+end 'testFilesBeside'
 
 // programPaths are the files that programAt reads of the program at path, in path order: the source files of a project's
 // directory as a check walks them (project.sourceFiles), so that they are spelled as a check spells them, with its files of tests
@@ -1155,6 +1205,7 @@ function programRead(path String, consumes files project.SourceFileList, consume
 	end 'corpus'
 	var prog = FixProgram.make(path.clone(), name: path.clone(), single: single, files: files, candidates: candidates, given: given)
 	prog.entry = projectfile.checkedEntryOf(path, files: project.SourceFiles.disk(), conditions: given.conditions())
+	if single and prog.holdsFilesOfTests() then prog.onlyFile = Option.some(path.clone())
 	return PlacedProgram.read(prog)
 end 'programRead'
 

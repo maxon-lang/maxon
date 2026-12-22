@@ -21,15 +21,17 @@ end 'goalOf'
 type PathBuild
 	var code as ExitCode
 	var errors as diag.ErrorList
+	// testsBesideSources is whether the compile read files of tests beside other files (project.addEveryTestFile).
+	var testsBesideSources as bool
 
 	static function ended(code ExitCode) returns PathBuild
-		return PathBuild{code: code, errors: diag.ErrorList.create(0)}
+		return PathBuild{code: code, errors: diag.ErrorList.create(0), testsBesideSources: false}
 	end 'ended'
 
 	// settled is how a build whose errors are errs ends for options: given back where the options answer them, printed otherwise.
 	static function settled(consumes errs diag.ErrorList, options Options) returns PathBuild
 		var found = errs
-		if options.answersErrors then return PathBuild{code: exitCodeOf(found), errors: found}
+		if options.answersErrors then return PathBuild{code: exitCodeOf(found), errors: found, testsBesideSources: false}
 		return PathBuild.ended(report(found))
 	end 'settled'
 
@@ -160,7 +162,8 @@ function programStep(consumes p ast.Project, path String, output String, mutates
 	if errors.count() > 0 then return BuildStep.refused(errors)
 	let first = program.moduleCount()
 	var memory as project.SourceFiles
-	match consumes discoverChecked(program, rootPath: path, files: project.SourceFiles.disk(), goal: goalOf(output, options: options), options: options, walk: found, errs: errors) 'found'
+	var testsBesideSources as bool
+	match consumes discoverChecked(program, rootPath: path, files: project.SourceFiles.disk(), goal: goalOf(output, options: options), options: options, walk: found, errs: errors, testsBesideSources: testsBesideSources) 'found'
 		some(files) then memory = files
 		none then return BuildStep.refused(errors)
 	end 'found'
@@ -173,7 +176,9 @@ function programStep(consumes p ast.Project, path String, output String, mutates
 	trace.prepare()
 	let compiled = ast.CompiledSet.from(first, count: program.moduleCount())
 	let makesProgram = output != ""
-	return BuildStep.prepared(prepareCompile(program, memory: memory, compiled: compiled, goal: goalOf(output, options: options), makesProgram: makesProgram, output: output, options: options, ready: ready, errs: errors, trace: trace, taker: EndTaker.build, keeping: Keeping.none()))
+	var prepared = prepareCompile(program, memory: memory, compiled: compiled, goal: goalOf(output, options: options), makesProgram: makesProgram, output: output, options: options, ready: ready, errs: errors, trace: trace, taker: EndTaker.build, keeping: Keeping.none())
+	prepared.testsBesideSources = testsBesideSources
+	return BuildStep.prepared(prepared)
 end 'programStep'
 
 // untestedBuild is how a compile of tests ends that found no file of tests under where options say.
@@ -279,6 +284,7 @@ function buildsOf(work BuildWork.handle, path String, output String, options Opt
 		end 'step'
 		at = compile.root()
 		built = compile.options()
+		let testsBesideSources = compile.testsBesideSources
 		let finished = compile.start()
 		built.checkedKeptBefore = finished.checkedKept
 		if not finished.reachesAlso.isEmpty() 'retry'
@@ -289,7 +295,9 @@ function buildsOf(work BuildWork.handle, path String, output String, options Opt
 			built.speculates = false
 			continue 'builds'
 		end 'again'
-		return BuildEnd.built(finished.built.clone())
+		var ended = finished.built.clone()
+		ended.testsBesideSources = testsBesideSources
+		return BuildEnd.built(ended)
 	end 'builds'
 	panic("driver: a build ended without its end")
 end 'buildsOf'

@@ -2439,9 +2439,11 @@ is not made of the same modules for it; and where a module of the library that t
 differs between the two. A check on its caller's own lane (`driver.CheckLanes.ownLane`) compiles the program whole for each target it checks.
 
 A program that holds files of tests is checked so twice (`driver.checkFixing`): with them, and without them as a build reads it
-(`driver.testlessProgram`), where a declaration that only a file of tests holds, a module's anchor among them, is missing, and where only
-the modules that held a file of tests and those they name go past their resolve (`driver.Options.checksOnlyAt`). The errors are those
-of the first, and those of the second at a code and place where the first has none. A fix of one file of tests has no second check.
+(`driver.testlessProgram`), where a declaration that only a file of tests holds, a module's anchor among them, is missing, and no
+`main` is owed (`driver.Options.leavesOutTests`). The errors are those of the first, and those of the second at a code and place where
+the first has none (`driver.addErrorsAtNewPlaces`). A fix of one file of tests has no second check. `check --tests` compiles a program
+twice and merges the errors the same way (`driver.checkedWithTests`), the second time only where the first read files of tests beside
+other files.
 
 `driver.FixCheck` holds, for each target checked, the modules compiled for it and the facts it judged. `latertarget.maxtest`, `laternames.maxtest` and `laterhandles.maxtest` hold, for each way that what a module shows reaches another, a small
 program to the findings and the facts of a whole compile of each target and to the modules it compiles again; `fixtargets.manual.maxtest` holds to them the fix corpus,

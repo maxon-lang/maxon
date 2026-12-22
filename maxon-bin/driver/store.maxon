@@ -340,7 +340,8 @@ type LoadLap
 		discovered = true
 		options.entry = projectfile.checkedEntryOf(root, files: files, conditions: options.conditions())
 		p = projectFor(options)
-		match consumes discoverChecked(p, rootPath: root, files: files, goal: goalOf("", options: options), options: options, walk: walk, errs: errs) 'found'
+		var testsBesideSources as bool
+		match consumes discoverChecked(p, rootPath: root, files: files, goal: goalOf("", options: options), options: options, walk: walk, errs: errs, testsBesideSources: testsBesideSources) 'found'
 			some(memory) then files = memory
 			none then break
 		end 'found'
@@ -560,9 +561,11 @@ end 'compiledMarks'
 
 // discoverChecked adds to p the project at rootPath as `maxon check` reads it for a compile for goal, with files lying over the
 // disk, with every module's files of tests where options check them (`check --tests`), and staged (stageDiscovered), and gives
-// the files the parse reads, or none where the path names no file or directory, or its root cannot be listed. Both `check` and
-// the language server's store load a project through it.
-function discoverChecked(mutates p ast.Project, rootPath String, files project.SourceFiles, goal Goal, options Options, mutates walk project.Walk, mutates errs diag.ErrorList) returns Option with project.SourceFiles
+// the files the parse reads, or none where the path names no file or directory, or its root cannot be listed. testsBesideSources is
+// whether files of tests were added beside other files (project.addEveryTestFile). Both `check` and the language server's store
+// load a project through it.
+function discoverChecked(mutates p ast.Project, rootPath String, files project.SourceFiles, goal Goal, options Options, mutates walk project.Walk, mutates errs diag.ErrorList, sets testsBesideSources bool) returns Option with project.SourceFiles
+	testsBesideSources = false
 	let first = p.moduleCount()
 	let testsRoot = testsRootOf(rootPath, decided: options.testsRoot)
 	var memory as project.SourceFiles
@@ -570,7 +573,7 @@ function discoverChecked(mutates p ast.Project, rootPath String, files project.S
 		some(found) then memory = found
 		none then return Option.none
 	end 'found'
-	if options.checksTests then project.addEveryTestFile(p, first: first, files: files, walk: walk, errs: errs)
+	if options.checksTests then testsBesideSources = project.addEveryTestFile(p, first: first, files: files, walk: walk, errs: errs)
 	stageDiscovered(p, first: first, goal: goal, options: options, memory: memory, walk: walk, errs: errs)
 	return Option.some(memory)
 end 'discoverChecked'

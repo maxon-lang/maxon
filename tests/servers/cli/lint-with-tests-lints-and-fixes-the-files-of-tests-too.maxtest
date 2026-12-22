@@ -8,6 +8,24 @@ let LintTestsRepaired = "test 'counts'\n\tvar xs = Numbers.create(0)\n\txs.push(
 
 let LintTestsFinding = "error E2013: app/main.maxtest:3:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'\n"
 
+let LintTestsBesideCaseDirName = "cli-lint-with-tests-of-a-file-reads-the-files-of-tests-beside-it"
+
+let LintTestsStray = "test 'stray'\n\tnowhere()\nend 'stray'\n"
+
+let LintTestsCaller = "function main() returns ExitCode\n\tprint(\"\{helped()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LintTestsHelper = "typealias Helped = int(0 to 9)\n\nfunction helped() returns Helped\n\treturn 1\nend 'helped'\n\ntest 'helped'\n\tif helped() != 1 then panic(\"helped\")\nend 'helped'\n"
+
+let LintTestsKept = "typealias Kept = int(0 to 9)\n\nfunction keptForTests() returns Kept\n\treturn 1\nend 'keptForTests'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let LintTestsKeeps = "test 'kept'\n\tif keptForTests() != 1 then panic(\"kept\")\nend 'kept'\n"
+
+let LintTestsLetSource = "typealias Totals = Array with Count\n\nfunction main() returns ExitCode\n\tlet totals = Totals.create(0)\n\ttotals.push(1)\n\treturn 0\nend 'main'\n"
+
+let LintTestsVarSource = "typealias Totals = Array with Count\n\nfunction main() returns ExitCode\n\tvar totals = Totals.create(0)\n\ttotals.push(1)\n\treturn 0\nend 'main'\n"
+
+let LintTestsLetTest = "test 'counts'\n\tlet xs = Totals.create(0)\n\txs.push(1)\n\tif xs.count() != 1 then panic(\"one\")\nend 'counts'\n"
+
 test 'lint reads the files of tests only with --tests, and lint --tests --fix repairs them'
 	let files = [harness.TreeFile.make("app/main.maxon", content: LintTestsSource), harness.TreeFile.make("app/main.maxtest", content: LintTestsFile)]
 	let treeCase = harness.TreeCase.staged(LintTestsCaseDirName, files: files)
@@ -19,3 +37,16 @@ test 'lint reads the files of tests only with --tests, and lint --tests --fix re
 	treeCase.expectRun(["lint", "--tests", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/main.maxtest\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --tests --fix app`")
 	treeCase.discard()
 end 'lint reads the files of tests only with --tests, and lint --tests --fix repairs them'
+
+test 'lint --tests of a file reads the files of tests beside it, and --fix rewrites that file alone'
+	let files = [harness.TreeFile.make("stray/main.maxon", content: LintTestsSource), harness.TreeFile.make("stray/main.maxtest", content: LintTestsStray), harness.TreeFile.make("helper/main.maxon", content: LintTestsCaller), harness.TreeFile.make("helper/main.maxtest", content: LintTestsHelper), harness.TreeFile.make("kept/main.maxon", content: LintTestsKept), harness.TreeFile.make("kept/main.manual.maxtest", content: LintTestsKeeps), harness.TreeFile.make("fixes/main.maxon", content: LintTestsLetSource), harness.TreeFile.make("fixes/main.maxtest", content: LintTestsLetTest)]
+	let treeCase = harness.TreeCase.staged(LintTestsBesideCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--tests", "stray/main.maxon"], exitCode: 1, stdout: "", stderr: "error E3004: stray/main.maxtest:2:2: call to undefined function 'nowhere'\n", left: files, what: "`maxon lint --tests stray/main.maxon`, whose one error is in the file of tests beside it")
+	treeCase.expectRun(["fix", "--check", "stray/main.maxon"], exitCode: 0, stdout: "would fix 0 programs, by kind of fix: none, in at most 0 rounds of fixes\nleft with a diagnostic that has no fix that can be made, or one that is a choice, by the code of the first: none\n", stderr: "", left: files, what: "`maxon fix --check stray/main.maxon`, which reads the named file alone")
+	treeCase.expectRun(["lint", "--tests", "helper/main.maxon"], exitCode: 1, stdout: "", stderr: "error E3004: helper/main.maxon:2:10: call to undefined function 'helped'\n", left: files, what: "`maxon lint --tests helper/main.maxon`, whose source calls a helper that only its file of tests declares")
+	treeCase.expectRun(["lint", "kept/main.maxon"], exitCode: 1, stdout: "", stderr: "error E3219: kept/main.maxon:3:10: unused function: 'keptForTests' is not exported and nothing live in its directory names it; delete it\n", left: files, what: "`maxon lint kept/main.maxon`, which reads no file of tests")
+	treeCase.expectRun(["lint", "--tests", "kept/main.maxon"], exitCode: 0, stdout: "Linted kept/main.maxon\n", stderr: "", left: files, what: "`maxon lint --tests kept/main.maxon`, whose declaration a file of tests run by hand names")
+	let repaired = [harness.TreeFile.make("stray/main.maxon", content: LintTestsSource), harness.TreeFile.make("stray/main.maxtest", content: LintTestsStray), harness.TreeFile.make("helper/main.maxon", content: LintTestsCaller), harness.TreeFile.make("helper/main.maxtest", content: LintTestsHelper), harness.TreeFile.make("kept/main.maxon", content: LintTestsKept), harness.TreeFile.make("kept/main.manual.maxtest", content: LintTestsKeeps), harness.TreeFile.make("fixes/main.maxon", content: LintTestsVarSource), harness.TreeFile.make("fixes/main.maxtest", content: LintTestsLetTest)]
+	treeCase.expectRun(["lint", "--tests", "--fix", "fixes/main.maxon"], exitCode: 1, stdout: "Fixed 1 finding(s) in fixes/main.maxon\n", stderr: "error E2013: fixes/main.maxtest:3:2: 'xs' cannot be changed because 'xs' is a let; declare it with 'var'\n", left: repaired, what: "`maxon lint --tests --fix fixes/main.maxon`, whose file of tests has a finding with a repair")
+	treeCase.discard()
+end 'lint --tests of a file reads the files of tests beside it, and --fix rewrites that file alone'
