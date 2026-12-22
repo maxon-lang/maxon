@@ -692,7 +692,7 @@ The compiler reports it as:
 
 ### E3016 — `semanticPartialInterfaceImpl`
 
-A type says it implements an interface but lacks or mismatches a member, or meets a requirement of a conditional conformance with a method that an extension adds under a `where` that neither the conformance's conditions nor the declaration of the type parameter gives: an instance that meets the conditions would have no such method; or meets one with a built-in or library method whose bounds on the type's parameters (a promise's cancel, the awaitAny of Slots) or, for an elementwise one (equals, contains), on its elements the conformance's conditions do not give: a call through the interface sees the requirement alone; or with a built-in method checked where it is called (the awaitAny of an array, the word reads and writes), which a call through the interface skips. Declare the conformance with that `where`, add the method in the extension that declares it, or wrap a built-in type in one of your own whose method calls the built-in one.
+A type says it implements an interface but lacks or mismatches a member, or meets a requirement of a conditional conformance with a method that an extension adds under a `where` that neither the conformance's conditions nor the declaration of the type parameter gives: an instance that meets the conditions would have no such method; or meets one with a built-in or library method whose bounds on the type's parameters (a promise's cancel, the awaitAny of Slots) or, for an elementwise one (equals, contains), on its elements the conformance's conditions do not give: a call through the interface sees the requirement alone; or with a built-in method checked where it is called (the awaitAny of an array, the word reads and writes, the get and set of a Table or a SideTable, whose key nothing tests at run time), which a call through the interface skips. Declare the conformance with that `where`, add the method in the extension that declares it, or wrap a built-in type in one of your own whose method calls the built-in one.
 
 The compiler reports it as:
 
@@ -1575,7 +1575,7 @@ A call of a function that states a precondition with 'requires', or a case of a 
 
 ### E3977 — `requiresRestated`
 
-A method that meets an interface's requirement states 'requires' lines of its own: it inherits the requirement's, which every caller through the interface proves, and may add none.
+A method that meets an interface's requirement states 'requires' lines of its own, or has preconditions other than the requirement's. It has exactly the requirement's, its 'requires' lines and the ties of its key parameters alike, which every caller through the interface proves, and may add none. A method that meets several requirements needs the same preconditions on each, as does one whose preconditions another module or an extension of an interface published without the requirement. Two preconditions are the same where they compare the values at the same places of a call, the receiver or a parameter by its place and not its name, with the same constants. State the precondition on the requirement, give each requirement the same ones or rename one, declare the conformance where the method is declared, or test the condition in the method.
 
 ### E3978 — `requiresUse`
 

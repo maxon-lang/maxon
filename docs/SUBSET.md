@@ -627,16 +627,26 @@ is refused at the site (`E3978`), whatever the range analysis knows: a line of `
 A line of the same method called by name
 names its receiver and is proven as any other. A call that leaves out an argument that a line names does not prove the line,
 since the analysis does not follow the default into the declaration: `E3976` says to write the argument
-(`tests/errors/a-call-that-leaves-out-an-argument-a-requires-line-names-does-not-prove-the-line.maxon`). A requirement of an
-interface states its lines indented under its signature; a method that meets it inherits them, its body knowing them and its
-callers, direct or through the interface, proving them, and may state none of its own (`E3977`), whether its type or an
-extension of its module says it implements the interface. An extension that makes a method of another module meet a
-requirement is refused (`E3977`) where either states lines: that module published the method's entry without the
-extension, so a call through the interface and a call of the method would prove different lines. A call through the
-interface proves the requirement's lines whatever conformance its value came by: through a value of the interface or of one
-that extends it, through a type parameter that the interface bounds, by name or on `self` in a method an extension of the
-interface adds (`tests/errors/a-call-through-a-type-parameter-that-does-not-prove-a-requires-line-is-refused.maxon`). A message
-of a service that meets a requirement, of an interface that requires service or not, inherits its lines too, and they are proven
+(`tests/errors/a-call-that-leaves-out-an-argument-a-requires-line-names-does-not-prove-the-line.maxon`).
+
+A requirement of an interface states its lines indented under its signature, and ties its key parameters to their tables from
+its own parameters, as a function does ("Table keys"). A method that meets a requirement has exactly the requirement's
+preconditions, stated and inferred: its body knows them and its callers, direct or through the interface, prove them. It states
+no line of its own (`E3977`) and no key of it is tied to anything that the requirement does not tie it to, whether its type or
+an extension of its module says it implements the interface. So does a method that an extension of an interface adds, where
+that interface or one it extends requires it. A method that meets several requirements needs the same comparisons on each, in
+any order, since a call through each interface proves that one's alone (`E3977`, at the conformance:
+`tests/errors/a-method-that-meets-requirements-with-different-preconditions-is-refused.maxon`). A method whose preconditions
+were published without the requirement, one of another module or one that an extension of an interface adds for a requirement
+of another interface, needs the same comparisons as the requirement too. Two preconditions compare the values at the
+same places of a call, the receiver or a parameter by its place and not its name, and the same constants. A method that
+takes other parameters than a requirement of its name is given none of its preconditions, and meets it nowhere
+(`E3016`). A call through the interface proves the requirement's preconditions whatever conformance
+its value came by: through a value of the interface or of one that extends it, through a type parameter that the interface
+bounds, by name or on `self` in a method an extension of the interface adds
+(`tests/errors/a-call-through-a-type-parameter-that-does-not-prove-a-requires-line-is-refused.maxon`,
+`tests/errors/a-key-tie-a-requirement-infers-is-proven-at-each-call-through-its-interface.maxon`). A message
+of a service that meets a requirement, of an interface that requires service or not, has its preconditions too, and they are proven
 wherever the message's arguments are fixed: at every send, direct or through the interface's handle, awaited or `async`, and
 at every case of the service's message union, `T.Message.k(args)`, whose arguments a later post delivers; the error at a case
 names "this case of the message 'k'"
@@ -776,8 +786,8 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   `mutates`, and the receiver is held for as long as the place is used, as any change holds it (`check.lendsWritably`);
   called on a receiver the caller may only read (a `let`, a `let` parameter, a `let` receiver), the place is read-only
   and the receiver is shared, so several such reads may be live at once. The others stay read-only and give the value
-  where they lend, as before: a method that meets an interface's requirement (its table calls it as the requirement
-  lends), one whose receiver is passed in registers (a scalar, a String: what it lends is a copy, and a change through it
+  where they lend, as before: a method that meets a requirement of an interface that its type's declaration or an
+  extension of its module says the type implements (its table calls it as the requirement lends), one whose receiver is passed in registers (a scalar, a String: what it lends is a copy, and a change through it
   is `E2013`, saying so), one that lends a String (a view of bytes) or a tuple (a box of borrows), the contents of a
   frozen value, an element of a collection (a byte of a byte array and a record held in place have no word of their own),
   a place in a parameter, and a built-in that lends a view. A read through the address is the load the value's read was.
@@ -1647,6 +1657,9 @@ ends them.
 that leaves on a failure, in the body of a `for` over a run of its keys (below), and in a function whose receiver, parameters and
 their fields, to the depth the analysis follows, hold exactly one table of a key parameter's type: the parameter is tied to it, a
 precondition `requires k < t.count()` that the function states with no line of its own and every call proves (`E3976`).
+A requirement of an interface ties its key parameters from its own parameters in the same way, and a method that meets a
+requirement has the requirement's ties alone ("A function may state preconditions"). A message of a service has no tie to a
+table of the service's state, which no send can name: it converts such a key with `try self.t.check(k)`.
 
 A run of a table's keys is a `KeyRange with K`, two words, from `start` up to `endExclusive` as maxon's `OpenRange` is (its
 fields are the lowering's: only a table makes one, `E3076` otherwise). `t.keys()` is the run from 0 up to the count, `t.keys(from:
@@ -1888,9 +1901,11 @@ alone. One whose row bounds the type's parameters (`Promise`'s `cancel`, `Array`
 conformance's conditions give those bounds (`extension Promise implements Stops where T implements Droppable, E implements
 Droppable`), as a library method whose `where` bounds them does (`Slots`' `awaitAny`), else `E3016`, whose message names
 the `where` to declare (`conditionsImply`). One that the checker judges where it is called, on its element or its
-arguments (`awaitAny`, for an array of promises alone, and the word reads and writes, for a byte array alone: the
-generated `intrinsicJudgedAtCall`, from the facts `checked`, `constant=`, `needsAvx2`, `on=`, `runtimeOnly` and
-`atCall`), is `E3016` whatever the conditions, whose message says to wrap the type in one of the program's own whose
+arguments (`awaitAny`, for an array of promises alone, and the word reads and writes, for a byte array alone), and one
+whose precondition nothing at run time tests (a `Table`'s and a `SideTable`'s `get` and `set`, whose key only the
+analysis of a direct call proves, and which have no checked form) (the generated `intrinsicJudgedAtCall`, from the
+facts `checked`, `constant=`, `needsAvx2`, `on=`, `runtimeOnly` and `atCall`, and from a row that requires something,
+throws nothing and is no other row's twin), is `E3016` whatever the conditions, whose message says to wrap the type in one of the program's own whose
 method calls it (`refusesBuiltInWitness`). Outside the library tiers a raw member that meets one is
 `E3185` at the conformance, in the words of its call, and a hidden one `E3008` (`rawDoorOf` decides both, for the call
 too). The built-in elementwise methods (`equals`, `contains`, `containsSequence`) compare the elements by their own

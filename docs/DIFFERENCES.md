@@ -1980,7 +1980,8 @@
   warns of a Maxon name `requires`, as of any name minimaxon reserves.
 - A function may state preconditions as `requires` lines at the start of its body, and an interface's requirement indented
   under its signature, which every call proves at compile time and the body knows (see "Checked arithmetic" in SUBSET.md); a method that
-  meets a requirement inherits its lines. Maxon has no such clause. Its codes, `E3974` to `E3978`, are minimaxon's own.
+  meets a requirement has exactly the requirement's preconditions. Maxon has no such clause. Its codes, `E3974` to `E3978`, are
+  minimaxon's own.
 - A parameter convention is a verb written before the parameter's name, with the function as its subject:
   `push(consumes item T)`, `swap(mutates a T, mutates b T)`, `parse(sets result Ast)`, and `mutates self` or
   `consumes self` for a receiver, and `destructs self` for a destructor.

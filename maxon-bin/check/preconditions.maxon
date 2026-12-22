@@ -2,44 +2,43 @@
 // (ast.RequireTerm), which every call proves from what the range analysis knows of its arguments and the body knows from
 // its first statement on (docs/SUBSET.md, "A function may state preconditions"). A line is never evaluated.
 
-// declarePreconditions lowers the 'requires' lines of the module's requirements, then of its functions, into their entries,
-// where callers in every module read them, and gives each method that meets a requirement with a precondition the
-// requirement's. It runs after the module's declarations, so the fields a line names are declared.
+// declarePreconditions gives the module's requirements, then its functions, their preconditions, in their entries, where
+// callers in every module read them. It runs after the module's declarations, so the fields a line names and the tables a
+// key parameter is tied to are declared.
 function declarePreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, declared ast.FuncIDList, mutates errs diag.ErrorList)
-	var stating = false
-	for stated in statedRequirements(c, p: p, ms: ms) 'requirements'
-		let terms = lowerPreconditions(c, p: p, ms: ms, fid: stated.sig, lines: stated.lines, errs: errs)
-		stating = stating or terms.count() > 0
-		ms.funcs.openEntry(stated.sig).preconditions = terms
+	for requirement in moduleRequirements(c, p: p, ms: ms) 'requirements'
+		var terms = ast.RequireTermList.create(0)
+		if requirement.lines != 0 then terms = lowerPreconditions(c, p: p, ms: ms, fid: requirement.sig, lines: requirement.lines, errs: errs)
+		terms.append(inferKeyTies(p, ms: ms, fid: requirement.sig))
+		ms.funcs.openEntry(requirement.sig).preconditions = terms
 	end 'requirements'
-	if stating then markStatingInterfaces(c, p: p, ms: ms)
+	let byExtension = requirementsMetByExtensions(c, p: p, ms: ms)
 	for i in 0 upto declared.count() 'functions'
-		declareBodyPreconditions(c, p: p, ms: ms, fid: declared.get(i), errs: errs)
+		declareFunctionPreconditions(c, p: p, ms: ms, fid: declared.get(i), byExtension: byExtension, errs: errs)
 		checkExpandedDeclaration(c, p: p, ms: ms, fid: declared.get(i), errs: errs)
 	end 'functions'
-	declareExtensionPreconditions(c, p: p, ms: ms, errs: errs)
 end 'declarePreconditions'
 
-// StatedRequirement is a requirement of an interface that starts with 'requires' lines, the statements of the list lines.
-type StatedRequirement
+// DeclaredRequirement is a requirement of an interface, and the list whose first statements are its 'requires' lines, or 0
+// where nothing is written under its signature.
+type DeclaredRequirement
 	export var sig as ast.FuncID
 	export var lines as diag.U32
 
-	static function make(sig ast.FuncID, lines diag.U32) returns StatedRequirement
-		return StatedRequirement{sig: sig, lines: lines}
+	static function make(sig ast.FuncID, lines diag.U32) returns DeclaredRequirement
+		return DeclaredRequirement{sig: sig, lines: lines}
 	end 'make'
-end 'StatedRequirement'
+end 'DeclaredRequirement'
 
-typealias StatedRequirements = Array with StatedRequirement
+typealias DeclaredRequirements = Array with DeclaredRequirement
 
-// statedRequirements are the requirements of the module's interfaces that state 'requires' lines, but for one whose
-// declaration was refused.
-function statedRequirements(c Checker, p ast.Project, ms ast.ModuleState) returns StatedRequirements
-	var out = StatedRequirements.create(0)
+// moduleRequirements are the requirements of the module's interfaces, but for one whose declaration was refused.
+function moduleRequirements(c Checker, p ast.Project, ms ast.ModuleState) returns DeclaredRequirements
+	var out = DeclaredRequirements.create(0)
 	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'interfaces'
 		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
 		match p.moduleAt(c.modIdx).declAt(i).clone() 'k'
-			interfaceDecl(ifd) then addStatedRequirements(p, ms: ms, ifd: ifd, it: declTypeOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord)), out: out)
+			interfaceDecl(ifd) then addRequirements(p, ms: ms, ifd: ifd, it: declTypeOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord)), out: out)
 			typeDecl(_) then break
 			funcDecl(_) then break
 			constDecl(_) then break
@@ -50,15 +49,14 @@ function statedRequirements(c Checker, p ast.Project, ms ast.ModuleState) return
 		end 'k'
 	end 'interfaces'
 	return out
-end 'statedRequirements'
+end 'moduleRequirements'
 
-function addStatedRequirements(p ast.Project, ms ast.ModuleState, ifd ast.InterfaceDecl, it ast.TypeID, mutates out StatedRequirements)
+function addRequirements(p ast.Project, ms ast.ModuleState, ifd ast.InterfaceDecl, it ast.TypeID, mutates out DeclaredRequirements)
 	for method in ifd.methods 'sigs'
-		if method.requiresList == 0 then continue 'sigs'
 		let sig = sigNamed(p, ms: ms, it: it, name: method.name)
-		if sig != ast.noFunc then out.push(StatedRequirement.make(sig, lines: method.requiresList))
+		if sig != ast.noFunc then out.push(DeclaredRequirement.make(sig, lines: method.requiresList))
 	end 'sigs'
-end 'addStatedRequirements'
+end 'addRequirements'
 
 // sigNamed is the requirement called name that the interface it declares, or noFunc where its declaration was refused.
 function sigNamed(p ast.Project, ms ast.ModuleState, it ast.TypeID, name String) returns ast.FuncID
@@ -66,59 +64,201 @@ function sigNamed(p ast.Project, ms ast.ModuleState, it ast.TypeID, name String)
 	return ast.typeEntry(ms.types, reads: p.types, t: it).sigAt(at).func
 end 'sigNamed'
 
-// markStatingInterfaces marks each interface of the module that a requirement of it, or of an interface it extends, states a
-// precondition of, so that a method of a type that implements none of them asks nothing more.
-function markStatingInterfaces(mutates c Checker, p ast.Project, mutates ms ast.ModuleState)
-	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'interfaces'
-		if p.moduleAt(c.modIdx).declAt(i).kind() != ast.DeclKind.interfaceDecl then continue 'interfaces'
-		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
-		let it = declTypeOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
-		let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: it)
-		for r in 0 upto reqs.count() 'requirements'
-			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: reqs.get(r).sig).preconditions.count() > 0 'states'
-				ms.types.openEntry(it).statesPreconditions = true
-				continue 'interfaces'
-			end 'states'
-		end 'requirements'
-	end 'interfaces'
-end 'markStatingInterfaces'
-
-// declareBodyPreconditions lowers the leading 'requires' lines of the body of fid, and gives a method that meets a requirement
-// of an interface its type implements the requirement's, which it may not add to.
-function declareBodyPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, mutates errs diag.ErrorList)
+// declareFunctionPreconditions decides the preconditions of fid, a function of the module that has a body. A method or a
+// message that meets a requirement has exactly the requirement's, since a call through the interface proves those alone:
+// it states none of its own, and none of its key ties is inferred. Any other function has its 'requires' lines and its
+// key ties.
+function declareFunctionPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, byExtension RequirementsByMethod, mutates errs diag.ErrorList)
 	let states = statesOwn(p, ms: ms, fid: fid)
-	let ties = inferKeyTies(p, ms: ms, fid: fid)
-	if not states and ties.count() > 0 then ms.funcs.openEntry(fid).preconditions = ties.clone()
-	if states 'own'
-		let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).bodyRef
-		var terms = lowerPreconditions(c, p: p, ms: ms, fid: fid, lines: body, errs: errs)
-		terms.append(ties.clone())
-		ms.funcs.openEntry(fid).preconditions = terms
-		if isMessage(p, ms: ms, method: fid) 'message'
-			failAtBodyStart(c, p: p, ms: ms, fid: fid, code: diag.errRequiresUse, msg: "the message '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' states 'requires' lines of its own, and a message states none: it has only the lines of a requirement it meets, which every send of it and every case of its message union prove; test the condition in the message and throw, or state it on a method the message calls", errs: errs)
-			return
-		end 'message'
+	let met = requirementMetBy(c, p: p, ms: ms, fid: fid, byExtension: byExtension)
+	if states or not met.isSome() 'own'
+		var terms = ast.RequireTermList.create(0)
+		if states then terms = lowerPreconditions(c, p: p, ms: ms, fid: fid, lines: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).bodyRef, errs: errs)
+		terms.append(inferKeyTies(p, ms: ms, fid: fid))
+		if terms.count() > 0 then ms.funcs.openEntry(fid).preconditions = terms
 	end 'own'
+	if states and isMessage(p, ms: ms, method: fid) 'message'
+		failAtBodyStart(c, p: p, ms: ms, fid: fid, code: diag.errRequiresUse, msg: "the message '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' states 'requires' lines of its own, and a message states none: it has only the lines of a requirement it meets, which every send of it and every case of its message union prove; test the condition in the message and throw, or state it on a method the message calls", errs: errs)
+		c.refusedPreconditions.push(fid)
+		return
+	end 'message'
+	if not met.isSome() then return
+	let requirement = met.unwrap()
+	if states 'restated'
+		let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: requirement.iface)).name.clone()
+		failAtBodyStart(c, p: p, ms: ms, fid: fid, code: diag.errRequiresRestated, msg: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' meets the requirement '{ifaceName}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement.sig).name}', whose 'requires' lines it inherits and a caller through '{ifaceName}' proves: it may state none of its own; state the precondition on the requirement, or test the condition in the method", errs: errs)
+		c.refusedPreconditions.push(fid)
+		return
+	end 'restated'
+	let inherited = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement.sig).preconditions.clone()
+	ms.funcs.openEntry(fid).preconditions = inherited
+end 'declareFunctionPreconditions'
+
+typealias RequirementsByMethod = table.IntMap with ast.Requirement
+
+// requirementsMetByExtensions is, for each method that meets a requirement of an interface an extension of the module says
+// its type implements, the first such requirement.
+function requirementsMetByExtensions(c Checker, p ast.Project, ms ast.ModuleState) returns RequirementsByMethod
+	var out = RequirementsByMethod.new()
+	for k in 0 upto ms.tables.partCount() 'parts'
+		for conform in ms.tables.extConformsAt(k) 'conformances'
+			for requirement in ast.requirementsOf(ms.types, reads: p.types, iface: conform.iface) 'requirements'
+				let fid = meetingMethod(c, p: p, ms: ms, owner: conform.owner, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement.sig).name)
+				if fid == ast.noFunc or out.has(fid as Count) then continue 'requirements'
+				if takesWhat(p, ms: ms, fid: fid, sig: requirement.sig) then out.insert(fid as Count, value: requirement.clone())
+			end 'requirements'
+		end 'conformances'
+	end 'parts'
+	return out
+end 'requirementsMetByExtensions'
+
+// requirementMetBy is a requirement that fid, a function of the module, meets, or none: one that takes what fid takes, of
+// an interface that its type says it implements or that an extension of the module says it does (byExtension), and, for a
+// method that an extension of an interface adds, of that interface or of one it extends. A method that meets several has
+// the preconditions of any of them: holdToRequirement refuses the conformance of one whose own differ.
+function requirementMetBy(c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, byExtension RequirementsByMethod) returns Option with ast.Requirement
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
+	let extended = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).extendedIface
+	if extended != ast.noType 'ofInterface'
+		return firstTaken(p, ms: ms, fid: fid, named: ast.requirementsNamed(ms.types, reads: p.types, iface: extended, name: name))
+	end 'ofInterface'
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy
 	let ownerOrigin = originUnlessParam(p, ms: ms, t: owner)
-	if not ownerOrigin.isSome() then return
-	let origin = ownerOrigin.unwrap()
-	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).conforms.count() 'interfaces'
-		let iface = ast.typeEntry(ms.types, reads: p.types, t: origin).conformAt(i)
-		if not states and not ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface)).statesPreconditions then continue 'interfaces'
-		let sig = ifaceRequirement(p, ms: ms, iface: iface, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name)
-		if sig != ast.noFunc 'meets'
-			meetRequirement(c, p: p, ms: ms, fid: fid, sig: sig, iface: iface, errs: errs)
-			return
-		end 'meets'
-	end 'interfaces'
-end 'declareBodyPreconditions'
+	if ownerOrigin.isSome() 'declared'
+		let origin = ownerOrigin.unwrap()
+		for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: origin).conforms.count() 'interfaces'
+			let taken = firstTaken(p, ms: ms, fid: fid, named: ast.requirementsNamed(ms.types, reads: p.types, iface: ast.typeEntry(ms.types, reads: p.types, t: origin).conformAt(i), name: name))
+			if not taken.isSome() then continue 'interfaces'
+			// An extension's method that the type's own method of the name outranks meets nothing.
+			if meetingMethod(c, p: p, ms: ms, owner: owner, name: name) != fid then break 'interfaces'
+			return taken
+		end 'interfaces'
+	end 'declared'
+	var slot as Count
+	if byExtension.find(fid as Count, slot: slot) then return Option.some(byExtension.valueAt(slot).clone())
+	return Option.none
+end 'requirementMetBy'
+
+// firstTaken is the first of the requirements named that takes what the method fid takes.
+function firstTaken(p ast.Project, ms ast.ModuleState, fid ast.FuncID, named ast.RequirementList) returns Option with ast.Requirement
+	for requirement in named 'named'
+		if takesWhat(p, ms: ms, fid: fid, sig: requirement.sig) then return Option.some(requirement.clone())
+	end 'named'
+	return Option.none
+end 'firstTaken'
+
+// takesWhat is whether the method fid takes what the requirement sig does, so that each comparison of the requirement's
+// preconditions names a value of a call of fid. A method that does not is given none of them, and meets the requirement
+// nowhere.
+function takesWhat(p ast.Project, ms ast.ModuleState, fid ast.FuncID, sig ast.FuncID) returns bool
+	let count = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params.count()
+	if count != ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params.count() then return false
+	for i in 0 upto count 'params'
+		if not typeTakes(p, ms: ms, ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(i).ty, wanted: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).paramAt(i).ty) then return false
+	end 'params'
+	return true
+end 'takesWhat'
+
+// typeTakes is whether a parameter of type ty takes what a requirement's parameter of type wanted does: an associated type
+// stands for any type, and an instance that names one for an instance of the same generic type.
+function typeTakes(p ast.Project, ms ast.ModuleState, ty ast.TypeID, wanted ast.TypeID) returns bool
+	if ty == wanted then return true
+	if not ast.mentionsTypeParam(ms.types, reads: p.types, t: wanted) then return false
+	let args = ast.typeArgsOf(ms.types, reads: p.types, t: wanted)
+	if args.count() == 0 then return true
+	if ast.originOf(ms.types, reads: p.types, t: ty) != ast.originOf(ms.types, reads: p.types, t: wanted) then return false
+	let held = ast.typeArgsOf(ms.types, reads: p.types, t: ty)
+	if held.count() != args.count() then return false
+	for i in 0 upto args.count() 'args'
+		if not typeTakes(p, ms: ms, ty: held.get(i), wanted: args.get(i)) then return false
+	end 'args'
+	return true
+end 'typeTakes'
+
+// holdToRequirement refuses, at the conformance site, the method that meets the requirement req for the type called
+// typeName and has not exactly its preconditions: a call through the interface proves the requirement's, and the method's
+// body knows the method's. declareFunctionPreconditions gives a method its requirement's, so they differ where it meets
+// requirements that differ, or where its preconditions were published without this requirement: a method of another
+// module, or one that an extension of an interface adds.
+function holdToRequirement(mutates c Checker, p ast.Project, ms ast.ModuleState, site ast.NodeID, req ast.Requirement, method ast.FuncID, typeName String, mutates errs diag.ErrorList)
+	if c.refusedPreconditions.contains(method) then return
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).preconditions.count() == 0 and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).preconditions.count() == 0 then return
+	let wanted = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).preconditions.clone()
+	let held = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).preconditions.clone()
+	if statesEach(wanted, among: held) and statesEach(held, among: wanted) then return
+	c.refusedPreconditions.push(method)
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).name.clone()
+	let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: req.iface)).name.clone()
+	var fix = "in each requirement named '{name}' that '{typeName}' implements, compare the parameters at the same places with the same constants, the key and table parameters among them, or rename one of the requirements"
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType 'ofInterface'
+		fix = "an extension of an interface adds the method, so declare '{name}' in the declaration of '{typeName}'"
+	end 'ofInterface' else if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).module != c.modID 'elsewhere'
+		fix = "another module declares the method, so declare the conformance where the method is declared"
+	end 'elsewhere'
+	failAt(c, p: p, ms: ms, node: site, code: diag.errRequiresRestated, msg: "'{typeName}.{name}' meets the requirement '{ifaceName}.{name}', whose preconditions are {termsText(wanted)}, but the method's are {termsText(held)}: a method has exactly the preconditions of every requirement it meets, since a call through an interface proves that requirement's alone, and two preconditions are compared by the places of their parameters and the constants they name, not by the parameters' names or the constants' values; {fix}", errs: errs)
+end 'holdToRequirement'
+
+// statesEach is whether each comparison of terms is one of among, either way round.
+function statesEach(terms ast.RequireTermList, among ast.RequireTermList) returns bool
+	for term in terms 'terms'
+		var found = false
+		for other in among 'among'
+			if sameComparison(term, b: other) 'same'
+				found = true
+				break 'among'
+			end 'same'
+		end 'among'
+		if not found then return false
+	end 'terms'
+	return true
+end 'statesEach'
+
+function sameComparison(a ast.RequireTerm, b ast.RequireTerm) returns bool
+	if sameSide(a.x, b: b.x) and sameSide(a.y, b: b.y) then return a.op == b.op
+	return sameSide(a.x, b: b.y) and sameSide(a.y, b: b.x) and a.op == flippedComparison(b.op)
+end 'sameComparison'
+
+// sameSide is whether two sides name one value of a call: a parameter is named by its place, so a type is not compared.
+function sameSide(a ast.RequireSide, b ast.RequireSide) returns bool
+	if a.root != b.root or a.param != b.param or a.counted != b.counted or a.moved != b.moved or not a.by.eq(b.by) then return false
+	if a.depth != b.depth or a.first != b.first or a.second != b.second then return false
+	return a.constant.equals(b.constant) and a.offset.equals(b.offset)
+end 'sameSide'
+
+// termsText is the comparisons of a precondition as an error lists them, each with the places of the parameters it names:
+// preconditions that read alike may compare different ones.
+function termsText(terms ast.RequireTermList) returns String
+	if terms.count() == 0 then return "none"
+	var texts = ast.StringList.create(0)
+	for term in terms 'terms'
+		texts.push("'{term.text}'{placesText(term)}")
+	end 'terms'
+	return texts.joined(separator: " and ")
+end 'termsText'
+
+// placesText says which of a call's values the comparison term names, its parameters by their places counted from 1, or
+// nothing where it names none.
+function placesText(term ast.RequireTerm) returns String
+	var places = ast.StringList.create(0)
+	for side in [term.x.clone(), term.y.clone()] 'sides'
+		match side.root 'root'
+			requireReceiver then places.push("the receiver")
+			requireParam then places.push("parameter {table.successor(side.param)}")
+			requireConstant or
+			requireLiteral then continue 'sides'
+		end 'root'
+	end 'sides'
+	if places.count() == 0 then return ""
+	return " (of {places.joined(separator: " and ")})"
+end 'placesText'
 
 // inferKeyTies are the comparisons that tie each key parameter of fid to its table, which the function states with no line of
 // its own: a parameter whose type is a Table's key is below the count of the one table of that key that the receiver, the
 // parameters and their fields hold, to the depth the range analysis follows, where exactly one does; where two do, a line
-// names the table.
+// names the table. A message has no tie to a table of its receiver, the service's state, which no send and no case of its
+// message union can name.
 function inferKeyTies(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns ast.RequireTermList
+	let message = isMessage(p, ms: ms, method: fid)
 	var ties = ast.RequireTermList.create(0)
 	for (i, param) in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params.enumerated() 'params'
 		let run = ast.isKeyRangeType(ms.types, reads: p.types, b: p.builtins, t: param.ty)
@@ -135,6 +275,7 @@ function inferKeyTies(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns
 		end 'holders'
 		if tables.sides.count() != 1 then continue 'params'
 		var count = tables.sides.get(0).clone()
+		if message and count.root == ast.RequireRoot.requireReceiver then continue 'params'
 		count.counted = true
 		count.ty = p.builtins.countTy
 		let table = try tables.paths.get(0) otherwise panic("check: one table found and no path held")
@@ -212,55 +353,6 @@ function statesOwn(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns bo
 	return body != 0 and ms.tree().listLen(body) > 0 and ms.tree().kindOf(ms.tree().listAt(body, index: 0 as Count) as ast.NodeID) == ast.NodeKind.requiresStmt
 end 'statesOwn'
 
-// ifaceRequirement is the requirement called name of the interface iface, or of one it extends, or noFunc.
-function ifaceRequirement(p ast.Project, ms ast.ModuleState, iface ast.TypeID, name String) returns ast.FuncID
-	let named = ast.requirementsNamed(ms.types, reads: p.types, iface: iface, name: name)
-	if named.count() == 0 then return ast.noFunc
-	return named.get(0).sig
-end 'ifaceRequirement'
-
-// meetRequirement gives fid, a method of the module that meets the requirement sig of the interface iface, the requirement's
-// lines, which a call through the interface proves: it refuses lines of the method's own, which no such call would prove.
-function meetRequirement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, sig ast.FuncID, iface ast.TypeID, mutates errs diag.ErrorList)
-	if statesOwn(p, ms: ms, fid: fid) 'restated'
-		let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface)).name.clone()
-		failAtBodyStart(c, p: p, ms: ms, fid: fid, code: diag.errRequiresRestated, msg: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name}' meets the requirement '{ifaceName}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name}', whose 'requires' lines it inherits and a caller through '{ifaceName}' proves: it may state none of its own; state the precondition on the requirement, or test the condition in the method", errs: errs)
-		return
-	end 'restated'
-	let inherited = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).preconditions.clone()
-	ms.funcs.openEntry(fid).preconditions = inherited
-end 'meetRequirement'
-
-// declareExtensionPreconditions holds each method that meets a requirement of an interface an extension of the module says
-// its type implements to the requirement's lines, as one of a type that says so itself is: a method of the module inherits
-// them; one of another module, whose lines were published before the extension was seen, may neither have lines nor meet a
-// requirement with some, since a call through the interface and a call of the method would prove different lines.
-function declareExtensionPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
-	for k in 0 upto ms.tables.partCount() 'parts'
-		let conforms = ms.tables.extConformsAt(k).clone()
-		for conform in conforms 'conformances'
-			declareConformancePreconditions(c, p: p, ms: ms, owner: conform.owner, iface: conform.iface, site: conform.site, errs: errs)
-		end 'conformances'
-	end 'parts'
-end 'declareExtensionPreconditions'
-
-function declareConformancePreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, iface ast.TypeID, site ast.NodeID, mutates errs diag.ErrorList)
-	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
-	for r in 0 upto reqs.count() 'requirements'
-		let sig = reqs.get(r).sig
-		let fid = meetingMethod(c, p: p, ms: ms, owner: owner, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name)
-		if fid == ast.noFunc then continue 'requirements'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).module == c.modID 'own'
-			if statesOwn(p, ms: ms, fid: fid) or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).preconditions.count() > 0 then meetRequirement(c, p: p, ms: ms, fid: fid, sig: sig, iface: iface, errs: errs)
-			continue 'requirements'
-		end 'own'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.count() == 0 and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).preconditions.count() == 0 then continue 'requirements'
-		let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface)).name.clone()
-		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
-		failAt(c, p: p, ms: ms, node: site, code: diag.errRequiresRestated, msg: "this extension makes '{name}', a method of another module, meet the requirement '{ifaceName}.{name}', but one of them states 'requires' lines, which the method's module published without the other's: a call through '{ifaceName}' and a call of the method would prove different lines; declare the conformance where the method is declared, or meet the requirement with a method of this extension", errs: errs)
-	end 'requirements'
-end 'declareConformancePreconditions'
-
 // meetingMethod is the method called name that a value of the type owner has: its type's own, else one an extension the
 // module sees adds, or noFunc.
 function meetingMethod(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns ast.FuncID
@@ -322,8 +414,8 @@ end 'failForm'
 // it stands no number (termTyping). The lines are lowered before the constants have types, so lowerConjunction judges every
 // other operand there.
 function refuseUntypedPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, mutates errs diag.ErrorList)
-	for stated in statedRequirements(c, p: p, ms: ms) 'requirements'
-		refuseUntypedLines(c, p: p, ms: ms, fid: stated.sig, lines: stated.lines, errs: errs)
+	for requirement in moduleRequirements(c, p: p, ms: ms) 'requirements'
+		if requirement.lines != 0 then refuseUntypedLines(c, p: p, ms: ms, fid: requirement.sig, lines: requirement.lines, errs: errs)
 	end 'requirements'
 	for fid in functions 'functions'
 		if statesOwn(p, ms: ms, fid: fid) then refuseUntypedLines(c, p: p, ms: ms, fid: fid, lines: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).bodyRef, errs: errs)
@@ -331,10 +423,11 @@ function refuseUntypedPreconditions(mutates c Checker, p ast.Project, mutates ms
 end 'refuseUntypedPreconditions'
 
 // refuseUntypedLines refuses the first comparison of the 'requires' lines lines of fid that states no numbers. Its lowered
-// terms stand in the order of the comparisons, the key ties inferKeyTies adds after them.
+// terms stand in the order of the comparisons, the key ties inferKeyTies adds after them. Lines that were refused lowered
+// to no term, which leaves the ties alone.
 function refuseUntypedLines(mutates c Checker, p ast.Project, ms ast.ModuleState, fid ast.FuncID, lines diag.U32, mutates errs diag.ErrorList)
 	let terms = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.clone()
-	if terms.count() == 0 then return
+	if terms.count() <= inferKeyTies(p, ms: ms, fid: fid).count() then return
 	var comparisons = ast.NodeIDList.create(0)
 	for i in 0 upto ms.tree().listLen(lines) 'lines'
 		let s = ms.tree().listAt(lines, index: i) as ast.NodeID

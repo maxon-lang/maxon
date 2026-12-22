@@ -1,0 +1,103 @@
+// A message tests a key of its service's table with 'check', and a send through the service's handle or an interface's
+// handle reaches it. A method that is no message keeps the tie to the service's table, which the message proves; a key tied to
+// a table among a message's own parameters is proven at the send; and a method that an extension of an interface adds meets a
+// requirement with the requirement's tie.
+//> 7 7 0
+//> direct 7
+//> through 7
+//> given 9
+//> extension 9
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Nodes = Table with (NodeKey, Count)
+
+interface Reader
+	function at(k NodeKey) returns Count
+end 'Reader'
+
+interface Picks
+	function pick(t Nodes, k NodeKey) returns Count
+end 'Picks'
+
+interface Forward extends Picks
+	function size() returns Count
+end 'Forward'
+
+extension Forward
+	function pick(t Nodes, k NodeKey) returns Count
+		return t.get(k)
+	end 'pick'
+end 'Forward'
+
+type Picker implements Forward
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function size() returns Count
+		return 0
+	end 'size'
+end 'Picker'
+
+service Holder implements Reader
+	var t as Nodes
+
+	static function create() returns Self
+		var t = Nodes.create()
+		_ = t.push(7)
+		return Self{t: t}
+	end 'create'
+
+	export function at(k NodeKey) returns Count
+		let key = try self.t.check(k) otherwise return 0
+		return self.peek(key)
+	end 'at'
+
+	function peek(k NodeKey) returns Count
+		return self.t.get(k)
+	end 'peek'
+end 'Holder'
+
+service Giver
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function given(t Nodes, k NodeKey) returns Count
+		return t.get(k)
+	end 'given'
+end 'Giver'
+
+function through(r Reader.handle, k NodeKey) returns Count
+	return try await r.at(k) otherwise panic("a running service answers")
+end 'through'
+
+function picked(p Picks, t Nodes, k NodeKey) returns Count
+	return p.pick(t, k: k)
+end 'picked'
+
+function main() returns ExitCode
+	var other = Nodes.create()
+	let first = other.push(8)
+	let second = other.push(9)
+	let h = spawn Holder.create()
+	let mine = try await h.at(first) otherwise panic("a running service answers")
+	let same = through(h as Reader.handle, k: first)
+	let past = try await h.at(second) otherwise panic("a running service answers")
+	print("{mine} {same} {past}\n")
+	print("direct {try await h.at(first) otherwise 0}\n")
+	print("through {through(h as Reader.handle, k: first)}\n")
+	let giver = spawn Giver.create()
+	var sent = Nodes.create()
+	let kept = sent.push(9)
+	let given = try await giver.given(sent, k: kept) otherwise panic("a running service answers")
+	print("given {given}\n")
+	print("extension {picked(Picker.create(), t: other, k: second)}\n")
+	h.handle.shutdown()
+	h.wait()
+	giver.handle.shutdown()
+	giver.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

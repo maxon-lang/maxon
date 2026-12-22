@@ -43,6 +43,23 @@ release's version as its heading when the release is cut.
   `E3927` at the conformance, where 0.6.0 compiled it. Code over such a parameter may store and return its values.
   Fix: bind an owned type, such as the array that a view's `toArray()` gives; or, where the conformer hands the borrowing value
   out, declare a requirement of the interface that returns the parameter by value.
+- A precondition holds only where every caller proves it. A method that meets a requirement of an interface has exactly the
+  requirement's preconditions, its 'requires' lines and the ties of its key parameters, where 0.6.0 tied a key parameter to a
+  table of the method's receiver or parameters, or kept the lines of a second interface's requirement or of an interface
+  extension's method, and let a call through the interface pass any value: the method then read past a table or held a
+  number outside its type. A requirement now ties its key parameters to the tables among its parameters, which each call
+  through the interface proves, and a message of a service ties no key to a table of the service's state. A method that meets
+  several requirements, or one that another module or an extension of an interface declares, needs the same preconditions as
+  each requirement (`E3977`).
+  Fix: test the key where it is used, `let key = try self.t.check(k) otherwise ...`; prove a requirement's line or tie at the
+  call, or with a `requires` line of the calling function; give each requirement of one method the same lines and parameters.
+- A `Table`'s or a `SideTable`'s `get` and `set` meet no requirement of an interface (`E3016`): 0.6.0 compiled a
+  conformance that a `get` met, and a call through the interface read past the table at a key nothing had proved.
+  Fix: wrap the table in a type of your own whose method tests the key, `let key = try self.t.check(k) otherwise ...`.
+- A method that lends a place and meets a requirement by an `extension` of its module lends the value, as one that meets
+  it by its type's declaration does: a write through what a call of it gives is `E2013`, where 0.6.0 compiled it, and
+  0.6.0 gave a wrong value or stopped when such a method was reached through the interface.
+  Fix: change the field where it is held, or declare a `mutates self` method that lends it to be changed.
 - The HTTP server returns `400 Bad Request` before calling the handler for a malformed `Host` field, including
   an invalid IP literal, an incomplete percent escape or a port outside the range 0 to 65535.
   Fix: send a nonempty host, put IPv6 addresses in brackets and use decimal digits for the port, as in `Host: [::1]:8080`.
