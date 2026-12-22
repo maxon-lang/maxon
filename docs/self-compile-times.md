@@ -1289,6 +1289,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 21:08:54 | cb392db0 | Select the compiler chain by input, show gate help and refresh shared error pins | 352156 | 6334 | 7145 | 6992 | 15896868 | 1436.3 | 1500.0 | eric-pc x64-windows | C2 +11.6% since a255eb91, Cached +24.0% since a255eb91, Lint +9.4% since a255eb91 | 4511 | 90207 | 0.6 | 3.4 | 1.6 | 16868 | — |
 | 2026-12-22 21:27:19 | 9fc50c13 | Keep the result of two async error cases within every exit code range | 352156 | 6097 | 7152 | 7052 | 15896868 | 1448.7 | 1511.1 | eric-pc x64-windows | C2 +12.5% since a255eb91, Cached +21.5% since a255eb91, Peak MB +2.6%, Lint +10.1% since a255eb91 | 4422 | 90207 | 5.1 | 0.9 | 1.2 | 16975 | — |
 | 2026-12-22 21:34:26 | 887d3292 | The spiller panicked on a hot loop spilled as other code, and held registers for values nothing reads | 352203 | 6014 | 6858 | 6821 | 15893860 | 1427.1 | 1488.2 | eric-pc x64-windows | C2 +8.8% since a255eb91, Cached +20.6% since a255eb91, Lint +7.2% since a255eb91 | 4388 | 90207 | 1.4 | 2.3 | 2.0 | 16531 | — |
+| 2026-12-22 21:34:48 | 2aa383ca | A breakpoint on a line stops only on code that runs when the line runs | 352343 | 6090 | 6894 | 6955 | 15897188 | 1425.3 | 1485.3 | eric-pc x64-windows | C2 +10.9% since a255eb91, Cached +20.6% since a255eb91, Lint +8.4% since a255eb91 | 4388 | 90207 | 4.7 | 1.4 | 1.3 | 16722 | — |
 
 ## Accepted rises
 
@@ -1750,6 +1751,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 21:08:54 | cb392db0 | eric-pc x64-windows | 6 | 79395382 | 10951.1 | 14218 | 1167.4 | 2.022 | 2.20 | 1.87 | — | 58696642 | 2.028 |
 | 2026-12-22 21:27:19 | 9fc50c13 | eric-pc x64-windows | 6 | 79395382 | 10951.1 | 13953 | 1167.4 | 2.022 | 1.75 | 1.80 | — | 58696642 | 2.028 |
 | 2026-12-22 21:34:26 | 887d3292 | eric-pc x64-windows | 6 | 79398625 | 10951.9 | 13453 | 1170.4 | 2.022 | 1.80 | 1.78 | — | 58696642 | 2.028 |
+| 2026-12-22 21:34:48 | 2aa383ca | eric-pc x64-windows | 6 | 79389521 | 10962.1 | 13359 | 1164.6 | 2.022 | 2.17 | 1.85 | — | 58696642 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
