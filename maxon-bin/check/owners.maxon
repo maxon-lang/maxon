@@ -386,17 +386,63 @@ function ownerEndUnwaited(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	let site = offsetOfOwn(o, p: p, ms: ms, node: receiver)
 	let start = site as Count
 	let lineStart = ast.logicalLineBegin(t, at: start)
+	let through = handleEdit(t, site: site, name: name, member: member)
+	if ast.pastLineBlanks(t.text, at: lineStart) != start or not through.isSome() then return
 	let call = "{name}.{member}()"
 	let past = start + call.byteLength()
-	if ast.pastLineBlanks(t.text, at: lineStart) != start or past > t.text.byteLength() or t.text.sliceBytes(start, endPos: past) != call then return
 	if past < t.text.byteLength() and t.text.byteAt(past) != newlineByte then return
 	let indent = t.text.sliceBytes(lineStart, endPos: start).clone()
-	let nameEnd = start + name.byteLength()
 	var edits = diag.FixEdits.create(0)
-	edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(nameEnd), text: ".{ast.serviceHandleMember}"))
+	edits.push(through.unwrap())
 	edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(past), text: "\n{indent}{name}.{ownerWaitMember}()"))
 	ownerFinding(o, p: p, site: site, msg: "'{call}' ends the owner in a task without waiting for the service's end, which the exit of 'main' would cut off: write '{name}.{ast.serviceHandleMember}.{member}()' and '{name}.{ownerWaitMember}()'", fix: diag.Fix.make(diag.FixKind.ownerEnds, edits: edits), linear: false)
 end 'ownerEndUnwaited'
+
+// handleEdit writes `.handle` into the end `name.member()` of an owner that starts at site, so that the end goes through a
+// handle and the owner stays; none where other text is there.
+function handleEdit(t ast.Tree, site diag.U32, name String, member String) returns Option with diag.FixEdit
+	let start = site as Count
+	let call = "{name}.{member}()"
+	let past = start + call.byteLength()
+	if past > t.text.byteLength() or t.text.sliceBytes(start, endPos: past) != call then return Option.none
+	return Option.some(diag.FixEdit.insert(t.module, at: ast.textOffset(start + name.byteLength()), text: ".{ast.serviceHandleMember}"))
+end 'handleEdit'
+
+// usedAsHandleAfterShutdown is whether the read at node of an owner that fact's `shutdown()` moved goes through its
+// handle, which a shutdown through a handle keeps legal, in code that may then wait for the service's end.
+function usedAsHandleAfterShutdown(o Ownership, p ast.Project, ms ast.ModuleState, node ast.NodeID, fact OwnFact) returns bool
+	return fact.dest.ownerShutdown and not inServiceCode(o, p: p, ms: ms) and readsAsHandle(o, p: p, ms: ms, node: node)
+end 'usedAsHandleAfterShutdown'
+
+// readsAsHandle is whether node, a name of an owner, is used as its handle is: lent where a handle is expected, or the
+// object of a member that is none of the owner's ends.
+function readsAsHandle(o Ownership, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns bool
+	if o.c.typing.ownerHandles.has(node as Count) then return true
+	let t = ms.tree()
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn)
+	for i in (entry.nodeID as Count) upto (entry.endNode as Count) 'nodes'
+		let id = ast.nodeOf(i)
+		if t.kindOf(id) != ast.NodeKind.memberExpr or ast.through(t, e: ast.memberExprObj(t, id: id)) != node then continue 'nodes'
+		let member = ast.memberExprName(t, id: id)
+		return member != ownerShutdownMember and member != stopNowMethod and member != ownerWaitMember
+	end 'nodes'
+	return false
+end 'readsAsHandle'
+
+// shutdownRewriteAdvice is what E3102 says of a use of the owner name after its `shutdown()`: the two programs it may mean.
+function shutdownRewriteAdvice(name String) returns String
+	return "send before '{name}.{ownerShutdownMember}()', or write '{name}.{ast.serviceHandleMember}.{ownerShutdownMember}()' and end with '{name}.{ownerWaitMember}()'"
+end 'shutdownRewriteAdvice'
+
+// shutdownThroughHandleFix writes the shutdown at site, of the owner name, through its handle. A choice: the `wait()` that
+// then ends the owner changes when the task goes on, and the author may have meant to send first.
+function shutdownThroughHandleFix(ms ast.ModuleState, site diag.U32, name String) returns diag.Fix
+	let through = handleEdit(ms.tree(), site: site, name: name, member: ownerShutdownMember)
+	if not through.isSome() then return diag.Fix.none()
+	var edits = diag.FixEdits.create(0)
+	edits.push(through.unwrap())
+	return diag.Fix.make(diag.FixKind.shutdownThroughHandle, edits: edits)
+end 'shutdownThroughHandleFix'
 
 // spawnDiscarded is the one-shot `_ = spawn W.f()`. In a service's code it is ended so; in a task the rewrite binds the owner,
 // whose ends the next round writes, since the exit of `main` would cut a one-shot off. Not E3919: a one-shot in a task is

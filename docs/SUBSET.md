@@ -3233,7 +3233,10 @@ maxon's surface, on the records of the service table, behaviours and green threa
   spawn's or a call's, would be dropped there, so it is `E3919`, whose fix binds it with `let` on the line before and passes
   `x.handle` (`register(spawn Logger.create())`). Its ends consume it: `o.shutdown()` and `o.stopNow()` are a handle's, and
   `o.wait()` waits until the service has ended however it ends, so `x.handle.shutdown()` then `x.wait()` drains it; `wait()` is
-  `E3221` in a message, a factory or a `finish`, which end an owner with `shutdown()` or `stopNow()`. `_ = spawn W.f()` is the
+  `E3221` in a message, a factory or a `finish`, which end an owner with `shutdown()` or `stopNow()`. After `o.shutdown()`, a
+  send, `o.handle` or a place that takes a handle reads a moved value (`E3102`); outside a service's own code the message names
+  the two programs the author may mean, sending before the shutdown or writing `o.handle.shutdown()` and ending with
+  `o.wait()`, and its fix, a choice (`maxon fix --choices`), writes `.handle` at the shutdown. `_ = spawn W.f()` is the
   one-shot; `_ =` of any other value that is or holds an owner, not a place, is `E3919`. An owner may be held by a local, a
   field of an owned value, an element, a union's payload and a service's state, and returned. The owner is linear, as an
   open file is: a scope that holds one ends it on every path out (a block's end, a `return`, a `break` or `continue`, a

@@ -384,6 +384,8 @@ Output: `total=7`.
 - It is never dropped. The scope that holds it ends it on every path out with `o.shutdown()` (the queued messages run,
   then the service ends), `o.stopNow()`, or `o.wait()` (waits until the service has ended however it ends), or moves it
   on, else **E3919**. A bare `spawn W.f()` statement leaves its owner unended and is **E3919** too.
+- `o.shutdown()` consumes it, so a send through `o` after it is **E3102**. Send before the shutdown, or write
+  `o.handle.shutdown()` and end with `o.wait()`; `maxon fix --choices` writes the `.handle`.
 - `_ = spawn W.f()` is a **one-shot**: the service is shut down once it has run what it was sent.
 - It does not cross to another thread, and a closure does not capture it. It may be held by a local, a field, an
   element, a union's payload and a service's state, and returned. A state that holds owners implements `Ends` and

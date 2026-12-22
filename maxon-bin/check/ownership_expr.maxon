@@ -69,8 +69,13 @@ function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		let fix = movedCloneFix(o, p: p, ms: ms, fact: fact)
 		if o.c.reportsAll or not o.movesSaid.has(fact.site as Count) 'unsaid'
 			o.movesSaid.insert(fact.site as Count, value: true)
-			let msg = withCopyChoice(movedReadText(name, site: site, fact: fact), fix: fix)
-			failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: msg, fix: fix)
+			let moved = movedReadText(name, site: site, fact: fact)
+			if usedAsHandleAfterShutdown(o, p: p, ms: ms, node: node, fact: fact) 'shutDown'
+				let msg = "{moved}; {shutdownRewriteAdvice(name)}"
+				failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: msg, fix: shutdownThroughHandleFix(ms, site: fact.site, name: name))
+			end 'shutDown' else 'other'
+				failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: withCopyChoice(moved, fix: fix), fix: fix)
+			end 'other'
 		end 'unsaid'
 		// A value that must be ended stays moved: given back, its scope's end would refuse to drop what the program moved.
 		if isObliged(o, l: l) then return saidOf(s, l: l)
@@ -1519,6 +1524,7 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	let n = call.ordered.count()
 	if receiver != 0 'receiver'
 		var dest = OwnDest.make(OwnDestKind.destParameter, name: "self")
+		dest.ownerShutdown = call.intrinsic == ast.Intrinsic.intrServiceOwnerShutdown
 		if call.intrinsic == ast.Intrinsic.intrPromiseCancel 'cancel'
 			// A cancel waits for the coroutine, so it ends what the promise borrows, as an await does.
 			dest = OwnDest.make(OwnDestKind.destAwait, name: cancelDoor)

@@ -1992,6 +1992,340 @@ refused
 kept a1
 ```
 
+### A send after an owner's `shutdown()` names the rewrite that keeps the owner
+
+`shutdown()` consumes the owner, so a send that follows it reads a moved value (E3102). Where the use goes through the owner's
+handle (a send, `.handle`, or the owner lent where a handle is expected), the message names the two programs the author
+may mean, and `fix --choices` writes `s.handle.shutdown()`. Any other E3102 keeps the message of its move.
+
+<!-- test: error.a-send-after-the-owners-shutdown-names-the-rewrite -->
+The owner is moved by `shutdown()` and then sent to.
+```maxon
+typealias Tally = int(0 to 1000)
+
+service Calc
+	var total as Tally
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, n Tally)
+		self.total = try self.total + n otherwise panic("out of range")
+	end 'add'
+end 'Calc'
+
+function main() returns ExitCode
+	let s = spawn Calc.create()
+	s.shutdown()
+	try s.add(1) otherwise ignore
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: specs/services/error.a-send-after-the-owners-shutdown-names-the-rewrite.maxon:19:6: use of moved value 's': its ownership moved to parameter 'self'; send before 's.shutdown()', or write 's.handle.shutdown()' and end with 's.wait()'
+```
+
+<!-- test: error.a-send-in-a-loop-after-the-owners-shutdown-names-the-rewrite -->
+The send is met again in a later lap, after the shutdown below it.
+```maxon
+typealias Tally = int(0 to 1000)
+
+service Calc
+	var total as Tally
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, n Tally)
+		self.total = try self.total + n otherwise panic("out of range")
+	end 'add'
+end 'Calc'
+
+function main() returns ExitCode
+	let s = spawn Calc.create()
+	var lap = 0 as Tally
+	while lap < 2 'laps'
+		try s.add(1) otherwise ignore
+		s.shutdown()
+		lap = lap + 1
+	end 'laps'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: specs/services/error.a-send-in-a-loop-after-the-owners-shutdown-names-the-rewrite.maxon:20:7: use of moved value 's': it was moved in an earlier iteration of this loop; send before 's.shutdown()', or write 's.handle.shutdown()' and end with 's.wait()'
+```
+
+<!-- test: error.a-send-after-a-shutdown-on-one-path-names-the-rewrite -->
+Only one path shut the owner down, and no path ended it any other way.
+```maxon
+typealias Tally = int(0 to 1000)
+
+service Calc
+	var total as Tally
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, n Tally)
+		self.total = try self.total + n otherwise panic("out of range")
+	end 'add'
+end 'Calc'
+
+function pick() returns bool
+	return false
+end 'pick'
+
+function main() returns ExitCode
+	let s = spawn Calc.create()
+	if pick() 'many'
+		s.shutdown()
+	end 'many'
+	try s.add(1) otherwise ignore
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: specs/services/error.a-send-after-a-shutdown-on-one-path-names-the-rewrite.maxon:25:6: use of moved value 's': its ownership moved to parameter 'self'; send before 's.shutdown()', or write 's.handle.shutdown()' and end with 's.wait()'
+```
+
+<!-- test: error.a-send-after-stop-now-names-the-move-alone -->
+`stopNow()` drops what is queued, so no rewrite of it keeps the send.
+```maxon
+typealias Tally = int(0 to 1000)
+
+service Calc implements StopsNow
+	var total as Tally
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, n Tally)
+		self.total = try self.total + n otherwise panic("out of range")
+	end 'add'
+end 'Calc'
+
+function main() returns ExitCode
+	let s = spawn Calc.create()
+	s.stopNow()
+	try s.add(1) otherwise ignore
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: specs/services/error.a-send-after-stop-now-names-the-move-alone.maxon:19:6: use of moved value 's': its ownership moved to parameter 'self'
+```
+
+<!-- test: error.a-send-after-wait-names-the-move-alone -->
+`wait()` has returned once the service ended, so no rewrite keeps the send.
+```maxon
+typealias Tally = int(0 to 1000)
+
+service Calc
+	var total as Tally
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, n Tally)
+		self.total = try self.total + n otherwise panic("out of range")
+	end 'add'
+end 'Calc'
+
+function main() returns ExitCode
+	let s = spawn Calc.create()
+	s.wait()
+	try s.add(1) otherwise ignore
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: specs/services/error.a-send-after-wait-names-the-move-alone.maxon:19:6: use of moved value 's': its ownership moved to parameter 'self'
+```
+
+<!-- test: error.a-send-after-a-shutdown-or-a-wait-names-the-move-alone -->
+One path's `wait()` moved the owner, which a shutdown through the handle would not keep.
+```maxon
+typealias Tally = int(0 to 1000)
+
+service Calc
+	var total as Tally
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, n Tally)
+		self.total = try self.total + n otherwise panic("out of range")
+	end 'add'
+end 'Calc'
+
+function pick() returns bool
+	return false
+end 'pick'
+
+function main() returns ExitCode
+	let s = spawn Calc.create()
+	if pick() 'many'
+		s.shutdown()
+	end 'many' else 'few'
+		s.wait()
+	end 'few'
+	try s.add(1) otherwise ignore
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: specs/services/error.a-send-after-a-shutdown-or-a-wait-names-the-move-alone.maxon:27:6: use of moved value 's': its ownership moved to parameter 'self'
+```
+
+<!-- test: error.a-wait-after-shutdown-names-the-move-alone -->
+The use is another end of the owner and not one through its handle.
+```maxon
+typealias Tally = int(0 to 1000)
+
+service Calc
+	var total as Tally
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, n Tally)
+		self.total = try self.total + n otherwise panic("out of range")
+	end 'add'
+end 'Calc'
+
+function main() returns ExitCode
+	let s = spawn Calc.create()
+	s.shutdown()
+	s.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: specs/services/error.a-wait-after-shutdown-names-the-move-alone.maxon:19:2: use of moved value 's': its ownership moved to parameter 'self'
+```
+
+<!-- test: error.a-shutdown-met-again-in-a-loop-names-the-move-alone -->
+The use met again in a later lap is the shutdown itself, which is not one through the handle.
+```maxon
+typealias Tally = int(0 to 1000)
+
+service Calc
+	var total as Tally
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, n Tally)
+		self.total = try self.total + n otherwise panic("out of range")
+	end 'add'
+end 'Calc'
+
+function main() returns ExitCode
+	let s = spawn Calc.create()
+	var lap = 0 as Tally
+	while lap < 2 'laps'
+		s.shutdown()
+		lap = lap + 1
+	end 'laps'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: specs/services/error.a-shutdown-met-again-in-a-loop-names-the-move-alone.maxon:20:3: use of moved value 's': it was moved in an earlier iteration of this loop
+```
+
+<!-- test: error.an-owner-field-used-after-its-shutdown-names-the-move-alone -->
+A field's owner is ended by what holds it, so `wait()` on it is not the rewrite's to name.
+```maxon
+typealias Tally = int(0 to 1000)
+
+service Calc
+	var total as Tally
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, n Tally)
+		self.total = try self.total + n otherwise panic("out of range")
+	end 'add'
+end 'Calc'
+
+type Holder
+	export var s as Calc.owner
+
+	static function create() returns Self
+		return Self{s: spawn Calc.create()}
+	end 'create'
+
+	function close(consumes self)
+		self.s.shutdown()
+	end 'close'
+end 'Holder'
+
+function main() returns ExitCode
+	let h = Holder.create()
+	h.s.shutdown()
+	try h.s.add(1) otherwise ignore
+	h.close()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: specs/services/error.an-owner-field-used-after-its-shutdown-names-the-move-alone.maxon:31:8: 'h.s' was moved into parameter 'self' at line 30; assign 'h.s' again before using it
+error E3102: specs/services/error.an-owner-field-used-after-its-shutdown-names-the-move-alone.maxon:32:2: 'h' lost 'h.s', which was moved into parameter 'self' at line 30, so it cannot be used as a whole; use its other fields, or assign 'h.s' again first
+```
+
+<!-- test: error.a-send-after-shutdown-in-a-message-names-the-move-alone -->
+A message may not wait for another service's end (E3221), so it is not told to.
+```maxon
+typealias Tally = int(0 to 1000)
+
+service Calc
+	var total as Tally
+
+	static function create() returns Self
+		return Self{total: 0}
+	end 'create'
+
+	export function add(mutates self, n Tally)
+		self.total = try self.total + n otherwise panic("out of range")
+	end 'add'
+end 'Calc'
+
+service Boss
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function run()
+		let s = spawn Calc.create()
+		s.shutdown()
+		try s.add(1) otherwise ignore
+	end 'run'
+end 'Boss'
+
+function main() returns ExitCode
+	let b = spawn Boss.create()
+	try b.run() otherwise ignore
+	b.handle.shutdown()
+	b.wait()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3102: specs/services/error.a-send-after-shutdown-in-a-message-names-the-move-alone.maxon:24:7: use of moved value 's': its ownership moved to parameter 'self'
+```
+
 ### An extension adds no message, factory or finish of a service, and no service or policy interface
 
 A service's messages, its factories and its `finish` are the wire format and the life of the service its declaration
