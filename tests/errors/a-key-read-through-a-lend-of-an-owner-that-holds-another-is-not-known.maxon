@@ -1,0 +1,140 @@
+// What a method lends of an owner that holds another owner of the same key may be the inner one's, whose keys need not be below
+// the count of the outer's table, so a key read through it is not known to be the outer's: by a call, a let, a loop, a match, a copy
+// and a cursor. A cursor that a loop makes lends what it holds itself.
+// expect-error: E3057 at 91:20
+// expect-error: E3057 at 97:20
+// expect-error: E3057 at 102:22
+// expect-error: E3057 at 108:35
+// expect-error: E3057 at 114:20
+// expect-error: E3057 at 118:20
+// expect-error: E3057 at 123:22
+// expect-error: E3057 at 129:22
+// expect-error: E3057 at 135:2
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+type Link
+	export var to as NodeKey
+
+	static function make(to NodeKey) returns Self
+		return Self{to: to}
+	end 'make'
+end 'Link'
+
+typealias Links = Array with Link
+
+type Owner
+	export var nodes as Nodes
+	export var links as Links
+	export var up as Option with NodeKey
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create(), links: Links.create(0), up: Option.none}
+	end 'make'
+end 'Owner'
+
+// Walk is a cursor that lends the links of the owner it holds.
+type Walk implements Iterator with Link
+	export var owner as Owner
+	var at as ElementIndex
+
+	static function make() returns Self
+		return Self{owner: Owner.make(), at: 0}
+	end 'make'
+
+	function current() returns borrowed Link
+		return try self.owner.links.get(self.at) otherwise panic("past the links")
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		self.at = try self.at + 1 otherwise throw IterationError.exhausted
+		if self.at >= self.owner.links.count() then throw IterationError.exhausted
+	end 'advance'
+end 'Walk'
+
+// Ring makes a cursor over links that are not its own.
+type Ring
+	export var last as Option with NodeKey
+
+	static function make() returns Self
+		return Self{last: Option.none}
+	end 'make'
+
+	function createIterator() returns Walk
+		return Walk.make()
+	end 'createIterator'
+end 'Ring'
+
+type Outer
+	export var nodes as Nodes
+	export var inner as Owner
+	export var walk as Walk
+	export var ring as Ring
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create(), inner: Owner.make(), walk: Walk.make(), ring: Ring.make()}
+	end 'make'
+
+	function links() returns borrowed Links
+		return self.inner.links
+	end 'links'
+
+	function up() returns borrowed Option with NodeKey
+		return self.inner.up
+	end 'up'
+end 'Outer'
+
+function called(o Outer) returns Tag
+	return o.nodes.get((try o.links().get(0) otherwise panic("empty")).to)
+end 'called'
+
+function bound(o Outer) returns Tag
+	let links = o.links()
+	let link = try links.get(0) otherwise panic("empty")
+	return o.nodes.get(link.to)
+end 'bound'
+
+function looped(o Outer)
+	for link in o.links() 'links'
+		print("{o.nodes.get(link.to)}\n")
+	end 'links'
+end 'looped'
+
+function matched(o Outer)
+	match o.up() 'up'
+		some(k) then print("{o.nodes.get(k)}\n")
+		none then break
+	end 'up'
+end 'matched'
+
+function copied(o Outer) returns Tag
+	return o.nodes.get((try o.links().clone().get(0) otherwise panic("empty")).to)
+end 'copied'
+
+function current(o Outer) returns Tag
+	return o.nodes.get(o.walk.current().to)
+end 'current'
+
+function walked(mutates o Outer)
+	for link in o.walk 'walk'
+		print("{o.nodes.get(link.to)}\n")
+	end 'walk'
+end 'walked'
+
+function made(o Outer)
+	for link in o.ring 'ring'
+		print("{o.nodes.get(link.to)}\n")
+	end 'ring'
+end 'made'
+
+function stored(mutates o Outer)
+	let k = o.nodes.push(1)
+	(try o.links().get(0) otherwise panic("empty")).to = k
+end 'stored'
+
+function main() returns ExitCode
+	return 0
+end 'main'

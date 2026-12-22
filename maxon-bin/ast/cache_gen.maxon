@@ -474,6 +474,24 @@ function loadArrayOfFuncLocals(mutates r table.CacheReader) returns Array with F
 	return a
 end 'loadArrayOfFuncLocals'
 
+function storeArrayOfGenericStore(mutates w table.CacheWriter, v Array with GenericStore)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeGenericStore(w, v: item)
+	end 'items'
+end 'storeArrayOfGenericStore'
+
+function loadArrayOfGenericStore(mutates r table.CacheReader) returns Array with GenericStore
+	let n = r.items()
+	var a as Array with GenericStore
+	a = Array.create(0)
+	a.reserve(n)
+	for _ in 0 upto n 'items'
+		a.push(GenericStore.cacheLoad(r))
+	end 'items'
+	return a
+end 'loadArrayOfGenericStore'
+
 function storeArrayOfGroupedNode(mutates w table.CacheWriter, v Array with GroupedNode)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -838,6 +856,27 @@ function storeArrayOfUnboundName(mutates w table.CacheWriter, v Array with Unbou
 		storeUnboundName(w, v: item)
 	end 'items'
 end 'storeArrayOfUnboundName'
+
+function storeArrayOfUnreadLend(mutates w table.CacheWriter, v Array with UnreadLend)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeUnreadLend(w, v: item)
+	end 'items'
+end 'storeArrayOfUnreadLend'
+
+function loadArrayOfUnreadLend(mutates r table.CacheReader) returns Array with UnreadLend
+	let n = r.items()
+	var a as Array with UnreadLend
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(16, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 16 otherwise panic("cache: a place past memory")
+		a.push(UnreadLend.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfUnreadLend'
 
 function storeArrayOfWitness(mutates w table.CacheWriter, v Array with Witness)
 	w.word64(v.count() as Word64)
@@ -1414,6 +1453,23 @@ extension FuncLocals
 		return FuncLocals{receiver: theReceiver, params: theParams}
 	end 'cacheLoad'
 end 'FuncLocals'
+
+function storeGenericStore(mutates w table.CacheWriter, v GenericStore)
+	w.word32(v.at as Word64)
+	w.text(v.part)
+	w.word64(v.ty as Word64)
+	storeArrayOfUnreadLend(w, v: v.lends)
+end 'storeGenericStore'
+
+extension GenericStore
+	static function cacheLoad(mutates r table.CacheReader) returns GenericStore
+		let theAt = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
+		let thePart = r.text()
+		let theTy = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theLends = loadArrayOfUnreadLend(r)
+		return GenericStore{at: theAt, part: thePart, ty: theTy, lends: theLends}
+	end 'cacheLoad'
+end 'GenericStore'
 
 function storeGroupedNode(mutates w table.CacheWriter, v GroupedNode)
 	w.word32(v.node as Word64)
@@ -2030,6 +2086,7 @@ function storeKeptTyping(mutates w table.CacheWriter, v Typing, keep KeptParts)
 	storeKeptTypingBoxes(w, v: v.boxes, keep: keep)
 	storeKeptTypingStaticInstances(w, v: v.staticInstances, keep: keep)
 	storeKeptTypingParallelCrossings(w, v: v.parallelCrossings, keep: keep)
+	storeKeptTypingGenericStores(w, v: v.genericStores, keep: keep)
 	storeKeptTypingOwnerHandles(w, v: v.ownerHandles, keep: keep)
 	storeKeptTypingRawReads(w, v: v.rawReads, keep: keep)
 	storeKeptTypingMergedStops(w, v: v.mergedStops, keep: keep)
@@ -2075,6 +2132,7 @@ extension Typing
 		let theBoxes = loadKeptTypingBoxes(r)
 		let theStaticInstances = loadKeptTypingStaticInstances(r)
 		let theParallelCrossings = loadKeptTypingParallelCrossings(r)
+		let theGenericStores = loadKeptTypingGenericStores(r)
 		let theOwnerHandles = loadKeptTypingOwnerHandles(r)
 		let theRawReads = loadKeptTypingRawReads(r)
 		let theMergedStops = loadKeptTypingMergedStops(r)
@@ -2089,7 +2147,7 @@ extension Typing
 		let theUnsoundValues = NodeBoolMap.new()
 		let theRefusedTypes = TypeFlagMap.new()
 		let theDeclared = r.flag()
-		return Typing{module: theModule, types: theTypes, arith: theArith, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, copiedConstants: theCopiedConstants, asyncOwned: theAsyncOwned, asyncWide: theAsyncWide, lentTries: theLentTries, fallbackHolds: theFallbackHolds, keptValues: theKeptValues, rebrands: theRebrands, castLiterals: theCastLiterals, boxes: theBoxes, staticInstances: theStaticInstances, parallelCrossings: theParallelCrossings, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, partyCauses: thePartyCauses, counts: theCounts, operands: theOperands, discards: theDiscards, flowNotes: theFlowNotes, unsoundBodies: theUnsoundBodies, unsoundValues: theUnsoundValues, refusedTypes: theRefusedTypes, declared: theDeclared}
+		return Typing{module: theModule, types: theTypes, arith: theArith, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, copiedConstants: theCopiedConstants, asyncOwned: theAsyncOwned, asyncWide: theAsyncWide, lentTries: theLentTries, fallbackHolds: theFallbackHolds, keptValues: theKeptValues, rebrands: theRebrands, castLiterals: theCastLiterals, boxes: theBoxes, staticInstances: theStaticInstances, parallelCrossings: theParallelCrossings, genericStores: theGenericStores, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, partyCauses: thePartyCauses, counts: theCounts, operands: theOperands, discards: theDiscards, flowNotes: theFlowNotes, unsoundBodies: theUnsoundBodies, unsoundValues: theUnsoundValues, refusedTypes: theRefusedTypes, declared: theDeclared}
 	end 'cacheLoadKept'
 end 'Typing'
 
@@ -2882,6 +2940,32 @@ function loadKeptTypingParallelCrossings(mutates r table.CacheReader) returns ta
 	end 'entries'
 	return m
 end 'loadKeptTypingParallelCrossings'
+
+function storeKeptTypingGenericStores(mutates w table.CacheWriter, v table.IntMap with (Array with GenericStore), keep KeptParts)
+	var kept = 0 as Count
+	let order = v.inKeyOrder()
+	for i in order 'count'
+		if keep.keeps(KeptBy.node, at: v.keyAt(i)) then kept = try kept + 1 otherwise panic("cache: more kept entries than memory")
+	end 'count'
+	w.word64(kept as Word64)
+	for i in order 'entries'
+		if keep.keeps(KeptBy.node, at: v.keyAt(i)) 'kept'
+			w.word64(v.keyAt(i) as Word64)
+			storeArrayOfGenericStore(w, v: v.valueAt(i))
+		end 'kept'
+	end 'entries'
+end 'storeKeptTypingGenericStores'
+
+function loadKeptTypingGenericStores(mutates r table.CacheReader) returns table.IntMap with (Array with GenericStore)
+	let n = r.items()
+	var m as table.IntMap with (Array with GenericStore)
+	m = table.IntMap.sized(n)
+	for _ in 0 upto n 'entries'
+		let key = r.word64() as Count
+		m.insert(key, value: loadArrayOfGenericStore(r))
+	end 'entries'
+	return m
+end 'loadKeptTypingGenericStores'
 
 function storeKeptTypingOwnerHandles(mutates w table.CacheWriter, v table.IntMap with TypeID, keep KeptParts)
 	var kept = 0 as Count
@@ -3759,6 +3843,19 @@ function storeUnboundName(mutates w table.CacheWriter, v UnboundName)
 	w.text(v.name)
 	w.word32(v.offset as Word64)
 end 'storeUnboundName'
+
+function storeUnreadLend(mutates w table.CacheWriter, v UnreadLend)
+	w.word64(v.receiver as Word64)
+	w.word64(v.lent as Word64)
+end 'storeUnreadLend'
+
+extension UnreadLend
+	static function cacheLoadAt(r table.CacheReader, at Count) returns UnreadLend
+		let theReceiver = try (r.word64At(at, offset: 0) as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		let theLent = try (r.word64At(at, offset: 8) as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
+		return UnreadLend{receiver: theReceiver, lent: theLent}
+	end 'cacheLoadAt'
+end 'UnreadLend'
 
 function storeWitness(mutates w table.CacheWriter, v Witness)
 	w.word64(v.argTy as Word64)

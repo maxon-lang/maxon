@@ -153,6 +153,7 @@ function doorCanBreak(door OwnershipDoor) returns bool
 		lendWalked or
 		lendProven or
 		keyStored or
+		keyHidden or
 		hookText or
 		hookCompare or
 		hookWalk or
@@ -207,6 +208,7 @@ function doorHasTwin(door OwnershipDoor) returns bool
 		lendWalked or
 		lendProven or
 		keyStored or
+		keyHidden or
 		hookText or
 		hookCompare or
 		hookWalk or
@@ -288,6 +290,7 @@ function doorCanRefuse(door OwnershipDoor) returns bool
 		lendWalked or
 		lendProven or
 		keyStored or
+		keyHidden or
 		hookText or
 		hookCompare or
 		hookWalk or
@@ -343,6 +346,7 @@ function doorCanAccept(door OwnershipDoor) returns bool
 		lendWalked or
 		lendProven or
 		keyStored or
+		keyHidden or
 		hookText or
 		hookCompare or
 		hookWalk or
@@ -428,6 +432,14 @@ test 'every place, reach, fact, change and store of the lending doors is drawn'
 		end 'sources'
 	end 'stores'
 	requireShapes(rng, door: OwnershipDoor.keyStored, shapes: stored)
+	var hidden = StringList.create(0)
+	for store in HiddenStore.allCases 'hidden'
+		hidden.push(hiddenStoreText(store))
+	end 'hidden'
+	for reach in LentReach.allCases 'hiding'
+		if hidesOwner(reach) then hidden.push("the lend hides, {reachText(reach)}")
+	end 'hiding'
+	requireShapes(rng, door: OwnershipDoor.keyHidden, shapes: hidden)
 	var given = StringList.create(0)
 	for way in AsyncGiven.allCases 'ways'
 		given.push("read by a coroutine given {asyncGivenText(way)}")
@@ -436,38 +448,38 @@ test 'every place, reach, fact, change and store of the lending doors is drawn'
 	requireShapes(rng, door: OwnershipDoor.lendWalked, shapes: ["grown after it", "inside the inner one", "its row grown inside the inner one", "passed to be changed beside its row"])
 end 'every place, reach, fact, change and store of the lending doors is drawn'
 
-// heldSeeds is how many seeds it takes for every shape of a held door to be written by each of its calls: a seed passes half of
-// the doors, and the door that has the most shapes has seven.
-let heldSeeds = 2000 as Count
+// heldDraws is how many cases of each held door are drawn for every shape of it to be written by each of its calls: the door that has
+// the most shapes has seven. Each door is drawn by itself, so that what is seen of it does not rest on the other doors.
+let heldDraws = 2000 as Count
 
 function heldDoors() returns OwnershipDoors
 	return [OwnershipDoor.heldPart, OwnershipDoor.heldOperand, OwnershipDoor.heldArgument, OwnershipDoor.heldTarget, OwnershipDoor.heldSubject, OwnershipDoor.heldLoop]
 end 'heldDoors'
 
 test 'a held shape is refused where its call is given the place it reads, which breaks where the place is read through a handle the call ends'
-	let doors = heldDoors()
+	var rng = Rand.new(1)
 	var given = HeldShapes.create(0)
 	var twin = HeldShapes.create(0)
 	var moving = HeldShapes.create(0)
 	var replacing = HeldShapes.create(0)
-	for seed in 1 to heldSeeds 'seeds'
-		for c in ownershipProgramOf(seed).cases 'cases'
-			if not doors.contains(c.doorOf()) then continue 'cases'
-			for shape in heldShapesOf(c.doorOf()) 'shapes'
+	for door in heldDoors() 'doors'
+		for _ in 0 upto heldDraws 'draws'
+			let c = drawnCase(rng, door: door)
+			for shape in heldShapesOf(door) 'shapes'
 				if not c.facts.startsWith(heldShapeText(shape)) then continue 'shapes'
 				let onPlace = containsText(c.facts, needle: "the call moves the place") or containsText(c.facts, needle: "the call replaces the place")
 				let moves = containsText(c.facts, needle: "the call moves")
-				if c.refused() != onPlace then panic("fuzz: seed {seed}, {c.text()}: refused where its call is given another place, or accepted where it is given the place")
+				if c.ruled != onPlace then panic("fuzz: {ownershipDoorName(door)}, {c.facts}: refused where its call is given another place, or accepted where it is given the place")
 				if onPlace and not given.contains(shape) then given.push(shape)
 				if not onPlace and not twin.contains(shape) then twin.push(shape)
 				if onPlace and moves and not moving.contains(shape) then moving.push(shape)
 				if onPlace and not moves and not replacing.contains(shape) then replacing.push(shape)
 				let leavesPlace = shape == HeldShape.appended or shape == HeldShape.exchanged
-				if leavesPlace and c.breaks() != (onPlace and moves) then panic("fuzz: seed {seed}, {c.text()}: a place read as itself breaks where the call moves it, and not where it replaces it")
-				if not leavesPlace and shape != HeldShape.subject and c.breaks() != onPlace then panic("fuzz: seed {seed}, {c.text()}: a place read through a handle breaks where the call is given it")
+				if leavesPlace and c.breaks != (onPlace and moves) then panic("fuzz: {ownershipDoorName(door)}, {c.facts}: a place read as itself breaks where the call moves it, and not where it replaces it")
+				if not leavesPlace and shape != HeldShape.subject and c.breaks != onPlace then panic("fuzz: {ownershipDoorName(door)}, {c.facts}: a place read through a handle breaks where the call is given it")
 			end 'shapes'
-		end 'cases'
-	end 'seeds'
+		end 'draws'
+	end 'doors'
 	for shape in HeldShape.allCases 'every'
 		if not given.contains(shape) then panic("fuzz: no seed refuses {heldShapeText(shape)}")
 		if not twin.contains(shape) then panic("fuzz: no seed accepts the twin of {heldShapeText(shape)}")

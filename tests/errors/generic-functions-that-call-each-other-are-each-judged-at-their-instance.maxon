@@ -1,0 +1,77 @@
+// Two generic functions store through one requirement and call each other: each is refused where it runs with an owner of the key.
+// expect-error: E3057 at 61:6
+// expect-error: E3057 at 66:6
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+typealias Keys = Array with NodeKey
+
+typealias KeyOption = Option with NodeKey
+
+type Link
+	export var to as NodeKey
+
+	static function make(to NodeKey) returns Self
+		return Self{to: to}
+	end 'make'
+end 'Link'
+
+typealias Links = Array with Link
+
+interface Lends
+	function lent(mutates self) returns borrowed Keys
+end 'Lends'
+
+interface Slot uses Held
+	function slot(mutates self) returns borrowed Held
+end 'Slot'
+
+type Owner implements Lends, Slot with Keys
+	export var nodes as Nodes
+	export var kids as Keys
+	export var links as Links
+	export var up as KeyOption
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create(), kids: Keys.create(0), links: Links.create(0), up: Option.none}
+	end 'make'
+
+	function lent(mutates self) returns borrowed Keys
+		return self.kids
+	end 'lent'
+
+	function slot(mutates self) returns borrowed Keys
+		return self.kids
+	end 'slot'
+end 'Owner'
+
+function filled() returns Owner
+	var o = Owner.make()
+	let k = o.nodes.push(1)
+	o.kids.push(k)
+	o.links.push(Link.make(k))
+	return o
+end 'filled'
+
+function ping(mutates s S, consumes v T, n Count) uses S, T where S implements Slot with T, T implements Droppable, T implements Cloneable
+	if n > 0 then pong(s, v: v.clone(), n: 0)
+	_ = exchange(s.slot(), value: v)
+end 'ping'
+
+function pong(mutates s S, consumes v T, n Count) uses S, T where S implements Slot with T, T implements Droppable, T implements Cloneable
+	if n > 0 then ping(s, v: v.clone(), n: 0)
+	_ = exchange(s.slot(), value: v)
+end 'pong'
+
+function first(mutates o Owner)
+	pong(o, v: [4000 as NodeKey], n: 1)
+end 'first'
+
+function main() returns ExitCode
+	var o = filled()
+	first(o)
+	return 0
+end 'main'

@@ -1613,6 +1613,7 @@ enum KeyStore
 	recordPushed
 	option
 	lentPushed
+	lentField
 end 'KeyStore'
 
 // KeyFrom is where a stored key comes from: the push that gave it, a number, a cast of one, or a let of one.
@@ -1637,12 +1638,7 @@ function keyStoredCase(d CaseDraw, number Count, calm bool) returns CaseText
 	let link = "Link{number}"
 	let keys = "Keys{number}"
 	let links = "Links{number}"
-	let key = match from 'key'
-		push gives "k"
-		number gives "4000"
-		cast gives "4000 {kwAs} NodeKey"
-		named gives "n"
-	end 'key'
+	let key = keyText(from)
 	var body = ["{kwVar} s = {owner}.make()", "{kwLet} k = s.nodes.push(3)"]
 	if from == KeyFrom.named then body.push("{kwLet} n = 4000 {kwAs} NodeKey")
 	body.append(keyStored(store, key: key, link: link))
@@ -1652,11 +1648,326 @@ function keyStoredCase(d CaseDraw, number Count, calm bool) returns CaseText
 	out.helpers.push([aliased(keys, to: "Array {kwWith} NodeKey")])
 	out.helpers.push([aliased(links, to: "Array {kwWith} {link}")])
 	var owned = joined(["{kwVar} nodes {kwAs} Nodes", "{kwVar} kids {kwAs} {keys}", "{kwVar} links {kwAs} {links}", "{kwVar} root {kwAs} Option {kwWith} NodeKey"], after: makeMethod("", fields: "nodes: Nodes.create(), kids: {keys}.create(0), links: {links}.create(0), root: Option.none"))
-	owned.append(member(block("{kwFunction} list() {kwReturns} {kwBorrowed} {keys}", label: "list", body: ["{kwReturn} {kwSelf}.kids"])))
+	owned.append(member(block("{kwFunction} list({"{kwMutates} {kwSelf}" if d.lent.mutating else ""}) {kwReturns} {kwBorrowed} {keys}", label: "list", body: ["{kwReturn} {kwSelf}.kids"])))
+	owned.append(member(block("{kwFunction} first({kwMutates} {kwSelf}) {kwReturns} {kwBorrowed} {link}", label: "first", body: ["{kwReturn} {tried("{kwSelf}.links.get(0)", fallback: panicking("no link"))}"])))
 	out.helpers.push(block("{kwType} {owner}", label: owner, body: owned))
 	out.judged(ruled, broken: ruled, code: diag.errUncheckedFailure, shown: provenKinds())
 	return out
 end 'keyStoredCase'
+
+// HiddenStore is a way to store a key in a part of an owner that a lend gives without naming the owner, or to read one there.
+enum HiddenStore
+	pushed
+	set
+	exchanged
+	walked
+	given
+	started
+	recordField
+	// valued is a store of a value of a type parameter, which holds a key where the function runs.
+	valued
+	// replaced is a change of the owner's table for a new one, whose keys the owner holds elsewhere.
+	replaced
+	// read is a key read as one of the table that the receiver owns itself.
+	read
+	// outer is a change of the table that the receiver owns itself for a new one, where it holds keys of it and an owner that holds
+	// none.
+	outer
+	// emptied and tabled change a part that holds keys by what holds none.
+	emptied
+	tabled
+
+	// holdsNoKey is whether what is stored holds no key.
+	function holdsNoKey() returns bool
+		return self == HiddenStore.emptied or self == HiddenStore.tabled
+	end 'holdsNoKey'
+end 'HiddenStore'
+
+function hiddenStoreText(store HiddenStore) returns String
+	return match store 'store'
+		pushed gives "pushed to an array that is lent"
+		set gives "set in an array that is lent"
+		exchanged gives "in an array exchanged for one that is lent"
+		walked gives "assigned to an element of an array that is lent"
+		given gives "stored by a function given an array that is lent"
+		started gives "stored by a coroutine given an array that is lent"
+		recordField gives "assigned to a field of a record that is lent"
+		valued gives "in a value of a type parameter exchanged for one that is lent"
+		replaced gives "of a table that is lent and replaced"
+		read gives "read out of an array that is lent"
+		outer gives "of its own table that the receiver lends and that is replaced"
+		emptied gives "none, an array that is lent exchanged for an empty one"
+		tabled gives "none, a table that is lent pushed to"
+	end 'store'
+end 'hiddenStoreText'
+
+// hidesOwner is whether a caller that reaches a lend so does not name the owner inside whose part it lends.
+function hidesOwner(reach LentReach) returns bool
+	return match reach 'reach'
+		extended or
+		bound or
+		interfaceValue or
+		generic or
+		rackAfter or
+		rackBefore or
+		boundRack gives true
+		direct or
+		declared or
+		genericChain or
+		innerFirst or
+		outerFirst gives false
+	end 'reach'
+end 'hidesOwner'
+
+// HiddenCase is a case of a key at an owner that a lend hides: the store, how the caller reaches the lend, what the names of its
+// types end in, and whether the owner lends its parts to a caller that cannot change it.
+type HiddenCase
+	var store as HiddenStore
+	var reach as LentReach
+	var number as Count
+	var mutating as bool
+
+	static function make(store HiddenStore, reach LentReach, number Count, mutating bool) returns HiddenCase
+		return HiddenCase{store: store, reach: reach, number: number, mutating: mutating}
+	end 'make'
+
+	function named(what String) returns String
+		return "{what}{number}"
+	end 'named'
+
+	// abstract is whether the caller names the owner by what it implements, and not a type that holds it.
+	function abstract() returns bool
+		return reach == LentReach.bound or reach == LentReach.interfaceValue
+	end 'abstract'
+
+	// owner is the owner, named in the function that makes the receiver s.
+	function owner() returns String
+		if self.abstract() then return "s"
+		return "s.shelf"
+	end 'owner'
+
+	// lendHead is the head of a method that lends a part of the type given.
+	function lendHead(name String, given String) returns String
+		let receiver = "{kwMutates} {kwSelf}" if mutating else ""
+		return "{kwFunction} {name}({receiver}) {kwReturns} {kwBorrowed} {given}"
+	end 'lendHead'
+
+	function lendMethod(name String, given String, place String) returns StringList
+		return member(block(self.lendHead(name, given: given), label: name, body: ["{kwReturn} {kwSelf}.{place}"]))
+	end 'lendMethod'
+end 'HiddenCase'
+
+// keyHiddenCase stores a key through a lend that hides the owner whose part it gives, or reads one out of such a part, and then
+// has the owner index its table with every key it holds, which no test checks. It is E3057 whatever the key, and breaks where the
+// key is none of the table's; a store of what holds no key is refused nowhere. Calmed, the owner is named, or takes the key itself and checks it.
+function keyHiddenCase(d CaseDraw, number Count, calm bool) returns CaseText
+	let stores = HiddenStore.allCases
+	let store = try stores.get(d.lent.formOf(stores.count())) otherwise panic("fuzz: a form past the stores of a hidden owner")
+	let sources = KeyFrom.allCases
+	let source = try sources.get(d.lent.formAfter(stores.count(), count: sources.count())) otherwise panic("fuzz: a form past where a key comes from")
+	var reach = d.lent.reach if hidesOwner(d.lent.reach) else LentReach.rackAfter
+	if store == HiddenStore.valued then reach = LentReach.bound
+	if store == HiddenStore.outer then return keyOuterCase(number, calm: calm, extended: reach == LentReach.extended, elements: d.lent.listed)
+	if store == HiddenStore.read and (reach == LentReach.bound or reach == LentReach.interfaceValue or reach == LentReach.boundRack) then reach = LentReach.rackAfter
+	// A key is read beside a borrow of the table, which a lend to be changed would overlap.
+	let mutating = store != HiddenStore.read and (d.lent.mutating or reach == LentReach.bound or reach == LentReach.interfaceValue or reach == LentReach.boundRack)
+	let c = HiddenCase.make(store, reach: reach, number: number, mutating: mutating)
+	let key = keyText(source)
+	var out = CaseText.make(hiddenBody(c, key: key, foreign: source != KeyFrom.push, calm: calm), facts: "{keyFromText(source)}, {hiddenStoreText(store)}, of an owner that the lend hides, {reachText(reach)}")
+	out.helpers = hiddenDeclarations(c)
+	out.helpers.append(hiddenHelpers(c, calm: calm))
+	let ruled = not store.holdsNoKey()
+	out.judged(ruled, broken: ruled and (source != KeyFrom.push or store == HiddenStore.replaced), code: diag.errUncheckedFailure, shown: provenKinds())
+	// The instances of generic code are judged once every module checks.
+	out.late = store == HiddenStore.valued
+	return out
+end 'keyHiddenCase'
+
+// keyOuterCase replaces the table of the receiver, which holds keys of it, through the receiver's own lend, where an owner inside it, or
+// each of its elements, owns a table of the same key and holds no key: the lend may give the one or the other. It is E3057, and breaks
+// the read of the keys. Calmed, the table grows.
+function keyOuterCase(number Count, calm bool, extended bool, elements bool) returns CaseText
+	let bare = "Bare{number}"
+	let outer = "Outer{number}"
+	let keys = "Keys{number}"
+	let inner = "Array {kwWith} {bare}" if elements else bare.clone()
+	let change = "_ = s.table().push(9)" if calm else "_ = exchange(s.table(), value: Nodes.create())"
+	var body = ["{kwVar} s = {outer}.make()", "{kwLet} k = s.nodes.push(3)", "s.kids.push(k)", change]
+	body.append(held("s.kids", body: [printed("s.nodes.get(s.kids.get(0))")]))
+	var out = CaseText.make(body, facts: "{hiddenStoreText(HiddenStore.outer)}, beside {"owners in an array" if elements else "an owner"} that holds no key")
+	out.helpers.push([aliased(keys, to: "Array {kwWith} NodeKey")])
+	out.helpers.push(block("{kwType} {bare}", label: bare, body: joined(["{kwVar} nodes {kwAs} Nodes"], after: makeMethod("", fields: "nodes: Nodes.create()"))))
+	let lent = block("{kwFunction} table({kwMutates} {kwSelf}) {kwReturns} {kwBorrowed} Nodes", label: "table", body: ["{kwReturn} {kwSelf}.nodes"])
+	var owned = joined(["{kwVar} nodes {kwAs} Nodes", "{kwVar} kids {kwAs} {keys}", "{kwVar} inner {kwAs} {inner}"], after: makeMethod("", fields: "nodes: Nodes.create(), kids: {keys}.create(0), inner: {"Array.create(0)" if elements else "{bare}.make()"}"))
+	if not extended then owned.append(member(lent))
+	out.helpers.push(block("{kwType} {outer}", label: outer, body: owned))
+	if extended then out.helpers.push(block("{kwExtension} {outer}", label: outer, body: lent))
+	out.judged(true, broken: true, code: diag.errUncheckedFailure, shown: provenKinds())
+	return out
+end 'keyOuterCase'
+
+// hiddenBody makes the receiver s, whose owner holds a key in each part already, stores the key and has the owner read them all.
+// foreign is whether the key is none of the owner's.
+function hiddenBody(c HiddenCase, key String, foreign bool, calm bool) returns StringList
+	let owner = c.owner()
+	let made = "{c.named("Owner")}.make()"
+	let first = "o" if c.reach == LentReach.interfaceValue else owner.clone()
+	var body = ["{kwVar} o = {made}"] if c.reach == LentReach.interfaceValue else ["{kwVar} s = {made if c.abstract() else "{c.named("Rack")}.make({made})"}"]
+	body.append(["{kwLet} k = {first}.nodes.push(3)", "{first}.kids.push(k)", "{first}.links.push({c.named("Link")}.make(k))"])
+	if c.reach == LentReach.interfaceValue then body.push("{kwVar} s = o {kwAs} {c.named("Lends")}")
+	if c.store == HiddenStore.read then return joined(body, after: hiddenRead(foreign, calm: calm))
+	if key == "n" then body.push("{kwLet} n = 4000 {kwAs} NodeKey")
+	if calm 'calm'
+		body.push("{owner}.add({key})")
+	end 'calm' else if c.store == HiddenStore.valued 'valued'
+		body.append(["{kwVar} fresh = {c.named("Keys")}.create(0)", "fresh.push({key})", "{caseFunction(c.number)}Put(s, value: fresh)"])
+	end 'valued' else if c.abstract() 'inner'
+		body.push("{caseFunction(c.number)}In(s, k: {key})")
+	end 'inner' else 'here'
+		body.append(hiddenStore(c, key: key))
+	end 'here'
+	body.push("{owner}.show()")
+	return body
+end 'hiddenBody'
+
+// hiddenRead indexes the table that the receiver owns itself with a key of the owner inside it, the last of three where foreign
+// and else the first, which is below the count of both. Calmed, the inner owner reads its own.
+function hiddenRead(foreign bool, calm bool) returns StringList
+	var lines = ["{kwLet} mine = s.nodes.push(8)", printed("s.nodes.get(mine)")]
+	if foreign then lines.append(["_ = s.shelf.nodes.push(4)", "s.shelf.kids.clear()", "s.shelf.kids.push(s.shelf.nodes.push(5))"])
+	if calm then return joined(lines, after: ["s.shelf.show()"])
+	return joined(lines, after: [printed("s.nodes.get({cellOf("s.outer()", index: 0)})")])
+end 'hiddenRead'
+
+// hiddenStore is the statements that store key through a lend of s.
+function hiddenStore(c HiddenCase, key String) returns StringList
+	let keys = "s.outer()"
+	return match c.store 'store'
+		pushed gives ["{keys}.push({key})"]
+		set gives [tried("{keys}.set(0, value: {key})", fallback: panicking("no key"))]
+		exchanged gives ["{kwVar} fresh = {c.named("Keys")}.create(0)", "fresh.push({key})", "_ = exchange({keys}, value: fresh)"]
+		walked gives labelled("{kwFor} {kwMutates} each {kwIn} {keys}", label: "each", body: ["each = {key}"])
+		given gives ["{caseFunction(c.number)}Add({keys}, k: {key})"]
+		started gives ["{kwLet} q = {kwAsync} {caseFunction(c.number)}Add({keys}, k: {key})", "{kwAwait} q"]
+		recordField gives ["({tried("s.chain().get(0)", fallback: panicking("no link"))}).to = {key}"]
+		replaced gives ["_ = exchange(s.table(), value: Nodes.create())"]
+		emptied gives ["_ = exchange({keys}, value: {c.named("Keys")}.create(0))"]
+		tabled gives ["_ = s.table().push(9)"]
+		valued or
+		outer or
+		read gives panic("fuzz: a store of a hidden owner that has a body of its own")
+	end 'store'
+end 'hiddenStore'
+
+// hiddenHelpers is the functions the case calls: the one that is given the receiver by what it implements, the one that is given
+// what is lent, and the one that stores a value of its type parameter.
+function hiddenHelpers(c HiddenCase, calm bool) returns Blocks
+	var out = Blocks.create(0)
+	let keys = c.named("Keys")
+	let add = "{caseFunction(c.number)}Add"
+	out.push(block("{kwFunction} {add}({kwMutates} x {keys}, k NodeKey)", label: add, body: ["x.push(k)"]))
+	if calm then return out
+	if c.store == HiddenStore.valued 'valued'
+		let put = "{caseFunction(c.number)}Put"
+		out.push(block("{kwFunction} {put}({kwMutates} s S, {kwConsumes} value T) {kwUses} S, T {kwWhere} S {kwImplements} {c.named("Slot")} {kwWith} T, T {kwImplements} Droppable", label: put, body: ["_ = exchange(s.slot(), value: value)"]))
+	end 'valued' else if c.abstract() 'inner'
+		let inner = "{caseFunction(c.number)}In"
+		let held = "T" if c.reach == LentReach.bound else c.named("Lends")
+		let bound = " {kwUses} T {kwWhere} T {kwImplements} {c.named("Lends")}" if c.reach == LentReach.bound else ""
+		out.push(block("{kwFunction} {inner}({kwMutates} s {held}, k NodeKey){bound}", label: inner, body: hiddenStore(c, key: "k")))
+	end 'inner'
+	return out
+end 'hiddenHelpers'
+
+// hiddenDeclarations is the types of the case: the owner, what it implements, and the type that holds it and lends its parts.
+function hiddenDeclarations(c HiddenCase) returns Blocks
+	let keys = c.named("Keys")
+	let link = c.named("Link")
+	let links = c.named("Links")
+	let lends = c.named("Lends")
+	let slot = c.named("Slot")
+	var out = Blocks.create(0)
+	out.push(block("{kwType} {link}", label: link, body: joined(["{kwVar} to {kwAs} NodeKey"], after: makeMethod("to NodeKey", fields: "to: to"))))
+	out.push([aliased(keys, to: "Array {kwWith} NodeKey")])
+	out.push([aliased(links, to: "Array {kwWith} {link}")])
+	out.push(block("{kwInterface} {lends}", label: lends, body: [c.lendHead("outer", given: keys), c.lendHead("chain", given: links), c.lendHead("table", given: "Nodes"), "{kwFunction} add({kwMutates} {kwSelf}, k NodeKey)", "{kwFunction} show()"]))
+	out.push(block("{kwInterface} {slot} {kwUses} Held", label: slot, body: ["{kwFunction} slot({kwMutates} {kwSelf}) {kwReturns} {kwBorrowed} Held"]))
+	if c.reach == LentReach.rackBefore then out.append(hiddenRack(c))
+	out.push(hiddenOwner(c))
+	if not c.abstract() and c.reach != LentReach.rackBefore then out.append(hiddenRack(c))
+	return out
+end 'hiddenDeclarations'
+
+// hiddenOwner is the owner of a table, which lends each of its parts, takes a key it checks, and indexes its table with every key
+// it holds.
+function hiddenOwner(c HiddenCase) returns StringList
+	let keys = c.named("Keys")
+	let links = c.named("Links")
+	let owner = c.named("Owner")
+	var body = joined(["{kwVar} nodes {kwAs} Nodes", "{kwVar} kids {kwAs} {keys}", "{kwVar} links {kwAs} {links}"], after: makeMethod("", fields: "nodes: Nodes.create(), kids: {keys}.create(0), links: {links}.create(0)"))
+	body.append(hiddenLends(c, within: ""))
+	body.append(member(block("{kwFunction} slot({kwMutates} {kwSelf}) {kwReturns} {kwBorrowed} {keys}", label: "slot", body: ["{kwReturn} {kwSelf}.kids"])))
+	body.append(member(block("{kwFunction} add({kwMutates} {kwSelf}, k NodeKey)", label: "add", body: ["{kwSelf}.kids.push({tried("{kwSelf}.nodes.check(k)", fallback: kwReturn)})"])))
+	let shown = joined(labelled("{kwFor} i {kwIn} 0 {kwUpto} {kwSelf}.kids.count()", label: "kids", body: [printed("{kwSelf}.nodes.get({kwSelf}.kids.get(i))")]), after: labelled("{kwFor} i {kwIn} 0 {kwUpto} {kwSelf}.links.count()", label: "links", body: [printed("{kwSelf}.nodes.get({kwSelf}.links.get(i).to)")]))
+	body.append(member(block("{kwFunction} show()", label: "show", body: shown)))
+	return block("{kwType} {owner} {kwImplements} {c.named("Lends")}, {c.named("Slot")} {kwWith} {keys}", label: owner, body: body)
+end 'hiddenOwner'
+
+// hiddenLends is the methods that lend the parts of the owner, which lies at within in their receiver.
+function hiddenLends(c HiddenCase, within String) returns StringList
+	return joined(joined(c.lendMethod("outer", given: c.named("Keys"), place: "{within}kids"), after: c.lendMethod("chain", given: c.named("Links"), place: "{within}links")), after: c.lendMethod("table", given: "Nodes", place: "{within}nodes"))
+end 'hiddenLends'
+
+// hiddenRack is the type that holds the owner, by its type or by the bound of a type parameter, and lends its parts by methods of
+// its own or of an extension. Where a key is read, it owns a table of the same key itself.
+function hiddenRack(c HiddenCase) returns Blocks
+	let name = c.named("Rack")
+	let bounded = c.reach == LentReach.boundRack
+	let owns = c.store == HiddenStore.read
+	let shelf = "T" if bounded else c.named("Owner")
+	let parameter = match c.reach 'parameter'
+		boundRack gives " {kwUses} T {kwWhere} T {kwImplements} {c.named("Lends")} {kwAnd} Droppable"
+		generic gives " {kwUses} T {kwWhere} T {kwImplements} Droppable" if not owns else ""
+		direct or
+		declared or
+		extended or
+		bound or
+		interfaceValue or
+		genericChain or
+		innerFirst or
+		outerFirst or
+		rackAfter or
+		rackBefore gives ""
+	end 'parameter'
+	let generic = c.reach == LentReach.generic and not owns
+	let own = c.named("Kept") if bounded or generic else name.clone()
+	var fields = "shelf: shelf"
+	var body = ["{kwVar} shelf {kwAs} {shelf}"]
+	if owns 'owns'
+		body.push("{kwVar} nodes {kwAs} Nodes")
+		fields = "{fields}, nodes: Nodes.create()"
+	end 'owns'
+	if generic 'generic'
+		body.push("{kwVar} tag {kwAs} Option {kwWith} T")
+		fields = "{fields}, tag: Option.none"
+	end 'generic'
+	body.append(makeMethod("{kwConsumes} shelf {shelf}", fields: fields))
+	let lends = joined(joined(member(rackLend(c, name: "outer", given: c.named("Keys"), bounded: bounded, place: "kids")), after: member(rackLend(c, name: "chain", given: c.named("Links"), bounded: bounded, place: "links"))), after: member(rackLend(c, name: "table", given: "Nodes", bounded: bounded, place: "nodes")))
+	if c.reach != LentReach.extended then body.append(lends.clone())
+	var out = Blocks.create(0)
+	out.push(block("{kwType} {own}{parameter}", label: own, body: body))
+	if bounded then out.push([aliased(name, to: "{own} {kwWith} {c.named("Owner")}")])
+	if generic then out.push([aliased(name, to: "{own} {kwWith} Tag")])
+	if c.reach == LentReach.extended then out.push(block("{kwExtension} {name}", label: name, body: lends))
+	return out
+end 'hiddenRack'
+
+// rackLend is a method of the type that holds the owner, which lends the owner's field place, or through the owner's own method
+// where the type knows it by a bound alone.
+function rackLend(c HiddenCase, name String, given String, bounded bool, place String) returns StringList
+	let from = "{name}()" if bounded else place.clone()
+	return block(c.lendHead(name, given: given), label: name, body: ["{kwReturn} {kwSelf}.shelf.{from}"])
+end 'rackLend'
 
 function keyStoreText(store KeyStore) returns String
 	return match store 'store'
@@ -1670,8 +1981,19 @@ function keyStoreText(store KeyStore) returns String
 		recordPushed gives "in a record pushed to an array"
 		option gives "in an Option"
 		lentPushed gives "pushed to an array a method lends"
+		lentField gives "assigned to a field of an element a mutates self method lends"
 	end 'store'
 end 'keyStoreText'
+
+// keyText is the expression of a key from source, in a case that holds the table's in k and a number of a key in n.
+function keyText(source KeyFrom) returns String
+	return match source 'key'
+		push gives "k"
+		number gives "4000"
+		cast gives "4000 {kwAs} NodeKey"
+		named gives "n"
+	end 'key'
+end 'keyText'
 
 function keyFromText(source KeyFrom) returns String
 	return match source 'source'
@@ -1695,6 +2017,7 @@ function keyStored(store KeyStore, key String, link String) returns StringList
 		recordPushed gives ["s.links.push({link}.make({key}))"]
 		option gives ["s.root = Option.some({key})"]
 		lentPushed gives ["s.list().push({key})"]
+		lentField gives ["s.links.push({link}.make(k))", "s.first().to = {key}"]
 	end 'store'
 end 'keyStored'
 
@@ -1710,7 +2033,8 @@ function keyRead(store KeyStore) returns StringList
 		inserted or
 		lentPushed gives held("s.kids", body: ["{kwLet} back = s.kids.get(0)", access])
 		recordField or
-		recordPushed gives held("s.links", body: ["{kwLet} back = s.links.get(0).to", access])
+		recordPushed or
+		lentField gives held("s.links", body: ["{kwLet} back = s.links.get(0).to", access])
 		option gives ["{kwLet} back = s.root.clone().unwrap()", access]
 	end 'store'
 end 'keyRead'

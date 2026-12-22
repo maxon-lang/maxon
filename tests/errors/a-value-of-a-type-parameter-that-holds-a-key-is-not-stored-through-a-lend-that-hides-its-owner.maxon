@@ -1,0 +1,121 @@
+// A store of generic code through a requirement's lend, or a method's that lends through one, is judged where the code runs with a
+// type that holds a key: it is refused there where the lend gives a place in an owner of a table of that key, and runs with a
+// type that owns none.
+// expect-error: E3057 at 72:7
+// expect-error: E3057 at 81:6
+// expect-error: E3057 at 93:2
+// expect-error: E3057 at 102:6
+// expect-error: E3057 at 106:6
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+typealias Keys = Array with NodeKey
+
+interface Slot uses Held
+	function slot(mutates self) returns borrowed Held
+end 'Slot'
+
+type Owner implements Slot with Keys
+	export var nodes as Nodes
+	export var kids as Keys
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create(), kids: Keys.create(0)}
+	end 'make'
+
+	function slot(mutates self) returns borrowed Keys
+		return self.kids
+	end 'slot'
+end 'Owner'
+
+type TableOwner implements Slot with Nodes
+	export var nodes as Nodes
+	export var kids as Keys
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create(), kids: Keys.create(0)}
+	end 'make'
+
+	function slot(mutates self) returns borrowed Nodes
+		return self.nodes
+	end 'slot'
+end 'TableOwner'
+
+// Bag owns no table, so any key may lie in it.
+type Bag implements Slot with Keys
+	export var kids as Keys
+
+	static function make() returns Self
+		return Self{kids: Keys.create(0)}
+	end 'make'
+
+	function slot(mutates self) returns borrowed Keys
+		return self.kids
+	end 'slot'
+end 'Bag'
+
+type Shelf uses S, T where S implements Slot with T, S implements Droppable, T implements Droppable
+	export var held as S
+
+	static function make(consumes held S) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function through(mutates self) returns borrowed T
+		return self.held.slot()
+	end 'through'
+
+	function put(mutates self, consumes value T)
+		_ = exchange(self.through(), value: value)
+	end 'put'
+end 'Shelf'
+
+typealias OwnerShelf = Shelf with (Owner, Keys)
+
+typealias BagShelf = Shelf with (Bag, Keys)
+
+function put(mutates s S, consumes value T) uses S, T where S implements Slot with T, T implements Droppable
+	_ = exchange(s.slot(), value: value)
+end 'put'
+
+function putInBag(mutates s S, consumes value T) uses S, T where S implements Slot with T, T implements Droppable
+	_ = exchange(s.slot(), value: value)
+end 'putInBag'
+
+function replace(mutates place T, consumes value T) uses T where T implements Droppable
+	place = value
+end 'replace'
+
+function putBy(mutates s S, consumes value T) uses S, T where S implements Slot with T, T implements Droppable
+	replace(s.slot(), value: value)
+end 'putBy'
+
+// It runs with an owner through another generic function.
+function putDeep(mutates s S, consumes value T) uses S, T where S implements Slot with T, T implements Droppable
+	putInside(s, value: value)
+end 'putDeep'
+
+function putInside(mutates s S, consumes value T) uses S, T where S implements Slot with T, T implements Droppable
+	_ = exchange(s.slot(), value: value)
+end 'putInside'
+
+function putTable(mutates s S, consumes value T) uses S, T where S implements Slot with T, T implements Droppable
+	_ = exchange(s.slot(), value: value)
+end 'putTable'
+
+function main() returns ExitCode
+	var o = Owner.make()
+	put(o, value: Keys.create(0))
+	putBy(o, value: Keys.create(0))
+	putDeep(o, value: Keys.create(0))
+	var shelf = OwnerShelf.make(o)
+	shelf.put(Keys.create(0))
+	var t = TableOwner.make()
+	putTable(t, value: Nodes.create())
+	var bag = Bag.make()
+	putInBag(bag, value: Keys.create(0))
+	return 0
+end 'main'

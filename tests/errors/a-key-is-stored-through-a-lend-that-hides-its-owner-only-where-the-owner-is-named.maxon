@@ -1,0 +1,250 @@
+// A key that is stored in a part of an owner of a table is proven one of its keys, and a lend whose body may give a place inside an
+// owner that the code does not name proves none, by any door (docs/SUBSET.md, "Tables", "A lend may hide the owner"). A table
+// reached so is not replaced where the owner may hold keys of it elsewhere.
+// expect-error: E3057 at 174:15
+// expect-error: E3057 at 178:2
+// expect-error: E3057 at 182:18
+// expect-error: E3057 at 186:14
+// expect-error: E3057 at 191:3
+// expect-error: E3057 at 196:5
+// expect-error: E3057 at 200:35
+// expect-error: E3057 at 204:15
+// expect-error: E3057 at 208:16
+// expect-error: E3057 at 212:19
+// expect-error: E3057 at 216:15
+// expect-error: E3057 at 220:15
+// expect-error: E3057 at 224:18
+// expect-error: E3057 at 228:18
+// expect-error: E3057 at 233:20
+// expect-error: E3057 at 237:17
+// expect-error: E3057 at 241:7
+// expect-error: E3057 at 245:17
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+typealias Keys = Array with NodeKey
+
+type Link
+	export var to as NodeKey
+
+	static function make(to NodeKey) returns Self
+		return Self{to: to}
+	end 'make'
+end 'Link'
+
+typealias Links = Array with Link
+
+typealias Marked = (Keys, Tag)
+
+interface Lends
+	function lent(mutates self) returns borrowed Keys
+end 'Lends'
+
+type Owner implements Lends
+	export var nodes as Nodes
+	export var kids as Keys
+	export var links as Links
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create(), kids: Keys.create(0), links: Links.create(0)}
+	end 'make'
+
+	function lent(mutates self) returns borrowed Keys
+		return self.kids
+	end 'lent'
+end 'Owner'
+
+type Wrap
+	export var owner as Owner
+
+	static function make() returns Self
+		return Self{owner: Owner.make()}
+	end 'make'
+
+	function keys(mutates self) returns borrowed Keys
+		return self.owner.kids
+	end 'keys'
+
+	function links() returns borrowed Links
+		return self.owner.links
+	end 'links'
+
+	function first(mutates self) returns borrowed Link
+		return try self.owner.links.get(0) otherwise panic("no link")
+	end 'first'
+
+	function table(mutates self) returns borrowed Nodes
+		return self.owner.nodes
+	end 'table'
+end 'Wrap'
+
+extension Wrap
+	function added() returns borrowed Keys
+		return self.owner.kids
+	end 'added'
+end 'Wrap'
+
+type MarkedOwner
+	export var nodes as Nodes
+	export var marked as Marked
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create(), marked: (Keys.create(0), 0)}
+	end 'make'
+end 'MarkedOwner'
+
+type MarkedWrap
+	export var owner as MarkedOwner
+
+	static function make() returns Self
+		return Self{owner: MarkedOwner.make()}
+	end 'make'
+
+	function marked(mutates self) returns borrowed Marked
+		return self.owner.marked
+	end 'marked'
+end 'MarkedWrap'
+
+// Outer owns a table of the key of the owner inside it.
+type Outer
+	export var nodes as Nodes
+	export var inner as Owner
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create(), inner: Owner.make()}
+	end 'make'
+
+	function innerKeys() returns borrowed Keys
+		return self.inner.kids
+	end 'innerKeys'
+end 'Outer'
+
+type Box uses T where T implements Lends, T implements Droppable
+	export var held as T
+
+	static function make(consumes held T) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function through(mutates self) returns borrowed Keys
+		return self.held.lent()
+	end 'through'
+end 'Box'
+
+typealias OwnerBox = Box with Owner
+
+type Crate
+	export var held as Lends
+
+	static function make(consumes held Lends) returns Self
+		return Self{held: held}
+	end 'make'
+
+	function through(mutates self) returns borrowed Keys
+		return self.held.lent()
+	end 'through'
+end 'Crate'
+
+typealias Act = function() returns bool mutates captures
+
+typealias Change = function(mutates Keys) returns bool
+
+function run(mutates act Act) returns bool
+	return act()
+end 'run'
+
+function add(mutates ks Keys, k NodeKey)
+	ks.push(k)
+end 'add'
+
+function added(mutates ks Keys, k NodeKey) returns bool
+	ks.push(k)
+	return true
+end 'added'
+
+function fresh(mutates ns Nodes)
+	ns = Nodes.create()
+end 'fresh'
+
+function pushed(mutates w Wrap)
+	let k = w.owner.nodes.push(1)
+	w.keys().push(k)
+end 'pushed'
+
+function assigned(mutates w Wrap, k NodeKey)
+	w.first().to = k
+end 'assigned'
+
+function set(mutates w Wrap, k NodeKey)
+	try w.keys().set(0, value: k) otherwise panic("empty")
+end 'set'
+
+function exchanged(mutates w Wrap, consumes ks Keys)
+	_ = exchange(w.keys(), value: ks)
+end 'exchanged'
+
+function walked(mutates w Wrap, k NodeKey)
+	for mutates link in w.links() 'links'
+		link.to = k
+	end 'links'
+end 'walked'
+
+function given(mutates w Wrap, k NodeKey)
+	add(w.keys(), k: k)
+end 'given'
+
+function captured(mutates w Wrap, k NodeKey) returns bool
+	return run(function() gives added(w.keys(), k: k))
+end 'captured'
+
+function calledBack(mutates w Wrap, change Change) returns bool
+	return change(w.keys())
+end 'calledBack'
+
+function extended(mutates w Wrap, k NodeKey)
+	w.added().push(k)
+end 'extended'
+
+function inTuple(mutates w MarkedWrap, k NodeKey)
+	w.marked().0.push(k)
+end 'inTuple'
+
+function bounded(mutates s T, k NodeKey) uses T where T implements Lends
+	s.lent().push(k)
+end 'bounded'
+
+function ofValue(mutates v Lends, k NodeKey)
+	v.lent().push(k)
+end 'ofValue'
+
+function ofInstance(mutates b OwnerBox, k NodeKey)
+	b.through().push(k)
+end 'ofInstance'
+
+function ofHeldValue(mutates c Crate, k NodeKey)
+	c.through().push(k)
+end 'ofHeldValue'
+
+function nested(mutates o Outer)
+	let k = o.nodes.push(1)
+	o.innerKeys().push(k)
+end 'nested'
+
+function zeroed(mutates w Wrap)
+	w.keys().resize(4)
+end 'zeroed'
+
+function replaced(mutates w Wrap)
+	fresh(w.table())
+end 'replaced'
+
+function tableOut(mutates w Wrap) returns Nodes
+	return exchange(w.table(), value: Nodes.create())
+end 'tableOut'
+
+function main() returns ExitCode
+	return 0
+end 'main'

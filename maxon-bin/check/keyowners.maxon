@@ -4,145 +4,11 @@
 // owner and knows it at each read out of one: a key read out of an owner is one of its table's with no test. A store the
 // analysis cannot judge, a call that may store a key in a part of an owner, is refused, so no unproven key reaches an owner.
 
-// mentionsKey is whether a value of the type t names a table's key type anywhere: as a key, a type argument, a field or a payload,
-// to any depth. Every rule of owners asks it first, and a program with no table never passes it; known keeps the answers by type,
-// and a search that finds no key keeps false for each type it passed, which reaches none either.
-function mentionsKey(p ast.Project, ms ast.ModuleState, t ast.TypeID, mutates known BoolIntMap) returns bool
-	if t == ast.noType then return false
-	var slot as Count
-	if known.find(t as Count, slot: slot) then return known.valueAt(slot)
-	var search = KeySearch.make(ast.noType)
-	let found = search.reaches(p, ms: ms, from: t, known: known)
-	if found 'found'
-		known.insert(t as Count, value: true)
-		return true
-	end 'found'
-	for u in search.seen 'seen'
-		known.insert(u as Count, value: false)
-	end 'seen'
-	return false
-end 'mentionsKey'
-
 // rangeMentionsKey is mentionsKey for the range analysis, which keeps its answers, and false at once in a module that holds no
 // table (Ranges.tables), where no type names a key.
 function rangeMentionsKey(mutates r Ranges, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	return r.tables and mentionsKey(p, ms: ms, t: t, known: r.keyMentions)
+	return r.tables and ast.mentionsKey(p, ms: ms, t: t, known: r.keyMentions)
 end 'rangeMentionsKey'
-
-// holdsKey is whether a value of the type t can hold a key of the type key that an owner of the key around it owns: a key, an
-// Option of one, a run of them, or a value that holds one in a field, a payload or an element, to any depth, but for what an
-// owner of the key inside it holds, which is that owner's, and for a table's own key argument, which is no value.
-function holdsKey(p ast.Project, ms ast.ModuleState, t ast.TypeID, key ast.TypeID) returns bool
-	var search = KeySearch.make(key)
-	var none = BoolIntMap.new()
-	return search.reaches(p, ms: ms, from: t, known: none)
-end 'holdsKey'
-
-// KeySearch is a search of the types a value holds for a key: the key it looks for, or none for any key type, which also counts a
-// table's key argument and passes into owners.
-type KeySearch
-	export var key as ast.TypeID
-	export var seen as ast.TypeIDList
-	export var marks as BoolIntMap
-	export var stack as ast.TypeIDList
-
-	static function make(key ast.TypeID) returns KeySearch
-		return KeySearch{key: key, seen: ast.TypeIDList.create(0), marks: BoolIntMap.new(), stack: ast.TypeIDList.create(0)}
-	end 'make'
-
-	// reaches is whether the search finds its key from the type from, where known says of a type whether it mentions any key.
-	function reaches(mutates self, p ast.Project, ms ast.ModuleState, from ast.TypeID, known BoolIntMap) returns bool
-		self.visit(from)
-		while stack.count() > 0 'search'
-			let u = stack.pop()
-			var slot as Count
-			if known.find(u as Count, slot: slot) 'known'
-				if known.valueAt(slot) then return true
-				continue 'search'
-			end 'known'
-			if self.isSought(p, ms: ms, t: u) then return true
-			self.visitParts(p, ms: ms, t: u)
-		end 'search'
-		return false
-	end 'reaches'
-
-	function isSought(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-		let content = ast.contentType(ms.types, reads: p.types, t: t)
-		if key != ast.noType then return content == key
-		return ast.typeKind(ms.types, reads: p.types, t: content) == ast.TypeKind.intRange and isKeyType(p, ms: ms, t: content)
-	end 'isSought'
-
-	// visitParts adds the types a value of the type t holds: its type arguments, but a table's key, which only the search for any
-	// key counts, its fields and its payloads, and its generic's, unless it is an owner of the sought key.
-	function visitParts(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID)
-		let content = ast.contentType(ms.types, reads: p.types, t: t)
-		let kind = ast.typeKind(ms.types, reads: p.types, t: content)
-		if kind == ast.TypeKind.typeParam then return
-		if key != ast.noType and ownerTableField(p, ms: ms, t: content, key: key).isSome() then return
-		let table = isGrowOnlyTable(p, ms: ms, t: content)
-		for (i, arg) in ast.typeEntry(ms.types, reads: p.types, t: content).typeArgs.enumerated() 'args'
-			if table and i == 1 and key != ast.noType then continue 'args'
-			self.visit(arg)
-		end 'args'
-		self.visitMembers(p, ms: ms, t: content)
-		let origin = ast.originOf(ms.types, reads: p.types, t: content)
-		if origin != content and origin != ast.noType then self.visitMembers(p, ms: ms, t: origin)
-	end 'visitParts'
-
-	function visitMembers(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID)
-		for field in ast.typeEntry(ms.types, reads: p.types, t: t).fields 'fields'
-			self.visit(field.ty)
-		end 'fields'
-		for c in ast.typeEntry(ms.types, reads: p.types, t: t).cases 'cases'
-			for payload in c.payload 'payload'
-				self.visit(payload.ty)
-			end 'payload'
-		end 'cases'
-	end 'visitMembers'
-
-	function visit(mutates self, t ast.TypeID)
-		if t == ast.noType or marks.has(t as Count) then return
-		marks.insert(t as Count, value: true)
-		seen.push(t)
-		stack.push(t)
-	end 'visit'
-end 'KeySearch'
-
-// ownerTableField is the field of the record t that holds its Table of the key, where t owns one: a record of no type
-// parameters, whose fields every module knows.
-function ownerTableField(p ast.Project, ms ast.ModuleState, t ast.TypeID, key ast.TypeID) returns Option with Count
-	let content = ast.contentType(ms.types, reads: p.types, t: t)
-	if not isOwnerRecord(p, ms: ms, t: content) then return Option.none
-	for (f, field) in ast.typeEntry(ms.types, reads: p.types, t: content).fields.enumerated() 'fields'
-		if tableKeyOf(p, ms: ms, t: field.ty) == key then return Option.some(f as Count)
-	end 'fields'
-	return Option.none
-end 'ownerTableField'
-
-// ownedKeys are the keys of the tables the record t owns, one for each table.
-function ownedKeys(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeIDList
-	var keys = ast.TypeIDList.create(0)
-	let content = ast.contentType(ms.types, reads: p.types, t: t)
-	if not isOwnerRecord(p, ms: ms, t: content) then return keys
-	for field in ast.typeEntry(ms.types, reads: p.types, t: content).fields 'fields'
-		let key = tableKeyOf(p, ms: ms, t: field.ty)
-		if key != ast.noType then keys.push(key)
-	end 'fields'
-	return keys
-end 'ownedKeys'
-
-// isOwnerRecord is whether a record of the type t may own a table: a record that is neither generic nor an instance of one.
-function isOwnerRecord(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.record then return false
-	return ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 and ast.typeEntry(ms.types, reads: p.types, t: t).typeParams.count() == 0
-end 'isOwnerRecord'
-
-// tableKeyOf is the key of the Table t, or none where t is no Table.
-function tableKeyOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
-	let content = ast.contentType(ms.types, reads: p.types, t: t)
-	if ast.typeKind(ms.types, reads: p.types, t: content) != ast.TypeKind.builtinArray or ast.originOf(ms.types, reads: p.types, t: content) != p.builtins.tableOrigin then return ast.noType
-	return ast.tableKeyType(ms.types, reads: p.types, t: content)
-end 'tableKeyOf'
 
 // verifyOwners refuses a record of the module that holds two tables of one key type: each key an owner stores names its one
 // table of that key (rule 1 of the owners).
@@ -162,7 +28,7 @@ function verifyOwners(c Checker, p ast.Project, ms ast.ModuleState, mutates errs
 		if node == 0 then continue 'decls'
 		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
 		let tid = declTypeOf(p, ms: ms, ref: ast.DeclRef.make(c.modID, ordinal: ord))
-		if not isOwnerRecord(p, ms: ms, t: tid) then continue 'decls'
+		if not ast.isOwnerRecord(p, ms: ms, t: tid) then continue 'decls'
 		verifyOwner(c, p: p, ms: ms, tid: tid, at: ms.tree().startOf(node), errs: errs)
 	end 'decls'
 end 'verifyOwners'
@@ -172,7 +38,7 @@ function verifyOwner(c Checker, p ast.Project, ms ast.ModuleState, tid ast.TypeI
 	var keys = ast.TypeIDList.create(0)
 	var names = ast.StringList.create(0)
 	for field in ast.typeEntry(ms.types, reads: p.types, t: tid).fields 'fields'
-		let key = tableKeyOf(p, ms: ms, t: field.ty)
+		let key = ast.tableKeyOf(p, ms: ms, t: field.ty)
 		if key == ast.noType then continue 'fields'
 		for (j, earlier) in keys.enumerated() 'earlier'
 			if earlier != key then continue 'earlier'
@@ -187,28 +53,47 @@ function verifyOwner(c Checker, p ast.Project, ms ast.ModuleState, tid ast.TypeI
 end 'verifyOwner'
 
 // Holder is what holds a part of a value: the expression whose part it is, or, for a field written bare in a method, the local
-// that holds it, the receiver.
+// that holds it, the receiver. unread says what of the step from the part to it nothing reads, and lent is the type of the part
+// that such a step lends.
 type Holder
 	export var found as bool
 	export var node as ast.NodeID
 	export var local as ast.LocalID
+	export var unread as Unread
+	export var lent as ast.TypeID
 
 	static function none() returns Holder
-		return Holder{found: false, node: 0 as ast.NodeID, local: ast.noLocal}
+		return Holder{found: false, node: 0 as ast.NodeID, local: ast.noLocal, unread: Unread.nothing, lent: ast.noType}
 	end 'none'
 
 	static function at(node ast.NodeID) returns Holder
-		return Holder{found: true, node: node, local: ast.noLocal}
+		return Holder{found: true, node: node, local: ast.noLocal, unread: Unread.nothing, lent: ast.noType}
 	end 'at'
 
 	static function bare(local ast.LocalID) returns Holder
-		return Holder{found: true, node: 0 as ast.NodeID, local: local}
+		return Holder{found: true, node: 0 as ast.NodeID, local: local, unread: Unread.nothing, lent: ast.noType}
 	end 'bare'
+
+	// lending is the receiver node of a function that lends a place of the type lent somewhere in it, which only its body says.
+	static function lending(node ast.NodeID, lent ast.TypeID, unread Unread) returns Holder
+		return Holder{found: true, node: node, local: ast.noLocal, unread: unread, lent: lent}
+	end 'lending'
 end 'Holder'
+
+// Unread is what of a step from a part to what holds it the walk does not read: an owner may lie between the two there
+// (hiddenOwnersAt).
+enum Unread
+	nothing
+	// place is a method that lends a place in its receiver: its body says which.
+	place
+	// function is a call through a requirement, or a cursor that a loop has made: not even the type of what lends the place is known.
+	function
+end 'Unread'
 
 // holderOf is what the expression part is a part of, where it is one the analysis follows: the record of a field, the collection
 // or receiver a call lends a place of (ast.lendsByAddress), of a view of a value what the value is a part of (viewedValue), the value a let bound to a lend was lent from, and, where reads
-// says the part is only read, the value a copy or an Option's unwrap is taken from.
+// says the part is only read, the value a copy or an Option's unwrap is taken from. A step through a function that the program or
+// the library writes is unread (Holder.unread): every walk up from a part asks what it hides.
 function holderOf(r Ranges, p ast.Project, ms ast.ModuleState, part ast.NodeID, reads bool) returns Holder
 	if r.fn == ast.noFunc then return Holder.none()
 	let t = ms.tree()
@@ -233,18 +118,54 @@ function holderOf(r Ranges, p ast.Project, ms ast.ModuleState, part ast.NodeID, 
 	var slot as Count
 	if not r.typing.calls.find(e as Count, slot: slot) then return Holder.none()
 	let kind = r.typing.calls.valueAt(slot).kind
-	if kind == ast.CallKind.callBound or kind == ast.CallKind.callValue then return Holder.none()
 	let receiver = ast.callReceiver(t, e: e, kind: kind)
 	if receiver == 0 then return Holder.none()
+	if kind == ast.CallKind.callBound 'requirement'
+		if r.typing.calls.valueAt(slot).result != ast.ResultConv.resultBorrowed then return Holder.none()
+		return Holder.lending(receiver, lent: typeOf(r, e: e), unread: Unread.function)
+	end 'requirement'
 	if kind == ast.CallKind.callCopy 'copy'
 		if reads then return Holder.at(receiver)
 		return Holder.none()
 	end 'copy'
 	let fn = r.typing.calls.valueAt(slot).fn
-	if ast.lendsByAddress(p, typing: r.typing, module: r.modID, ft: ms.funcs, funcReads: p.funcs, f: fn) then return Holder.at(receiver)
-	if reads and isOptionUnwrap(p, ms: ms, fn: fn) then return Holder.at(receiver)
-	return Holder.none()
+	let lends = ast.lendsByAddress(p, typing: r.typing, module: r.modID, ft: ms.funcs, funcReads: p.funcs, f: fn)
+	let unwraps = isOptionUnwrap(p, ms: ms, fn: fn)
+	if not lends and not (reads and unwraps) then return Holder.none()
+	// A built-in lends an element of its receiver, and an unwrap the payload.
+	if unwraps or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).intrinsic != ast.Intrinsic.intrNone then return Holder.at(receiver)
+	return Holder.lending(receiver, lent: typeOf(r, e: e), unread: Unread.place)
 end 'holderOf'
+
+// hiddenOwnersAt is what the step to h hides of the owners between it and the part, none where the walk reads the step whole.
+function hiddenOwnersAt(mutates r Ranges, p ast.Project, ms ast.ModuleState, h Holder) returns ast.HiddenOwners
+	match h.unread 'unread'
+		nothing then return ast.HiddenOwners.nowhere()
+		function then return ast.HiddenOwners.anywhere()
+		place then return keptHiddenOwners(r, p: p, ms: ms, receiver: holderType(r, h: h), lent: h.lent)
+	end 'unread'
+end 'hiddenOwnersAt'
+
+function keptHiddenOwners(mutates r Ranges, p ast.Project, ms ast.ModuleState, receiver ast.TypeID, lent ast.TypeID) returns ast.HiddenOwners
+	for kept in r.hiddenOwners 'kept'
+		if kept.lend.receiver == receiver and kept.lend.lent == lent then return kept.owners.clone()
+	end 'kept'
+	let owners = ast.HiddenOwners.within(p, ms: ms, receiver: receiver, lent: lent)
+	r.hiddenOwners.push(KnownHidden.make(ast.UnreadLend.make(receiver, lent: lent), owners: owners.clone()))
+	return owners
+end 'keptHiddenOwners'
+
+// KnownHidden is what the unread lend lend hides.
+type KnownHidden
+	export var lend as ast.UnreadLend
+	export var owners as ast.HiddenOwners
+
+	static function make(consumes lend ast.UnreadLend, consumes owners ast.HiddenOwners) returns KnownHidden
+		return KnownHidden{lend: lend, owners: owners}
+	end 'make'
+end 'KnownHidden'
+
+typealias KnownHiddenList = Array with KnownHidden
 
 // rangeMemberKind is the kind of the member the expression e names, which a name the bodies made of it has none of.
 function rangeMemberKind(r Ranges, e ast.NodeID) returns ast.MemberKind
@@ -263,9 +184,22 @@ function lentFrom(r Ranges, ms ast.ModuleState, local ast.LocalID) returns Holde
 	let t = ms.tree()
 	let at = entry.definedAt
 	if t.kindOf(at) == ast.NodeKind.letStmt and ast.letStmtInit(t, id: at) != 0 then return Holder.at(ast.letStmtInit(t, id: at))
-	if t.kindOf(at) == ast.NodeKind.forStmt and ast.forStmtTo(t, id: at) == 0 then return Holder.at(ast.forStmtFrom(t, id: at))
+	if t.kindOf(at) == ast.NodeKind.forStmt and ast.forStmtTo(t, id: at) == 0 'loop'
+		return walkedHolder(r, ms: ms, loop: at, element: r.typing.localType(local))
+	end 'loop'
 	return Holder.none()
 end 'lentFrom'
+
+// walkedHolder is what the loop at loop walks, whose elements, of the type element, it lends its variable: a built-in collection
+// lends its own, and a cursor lends what its current() does, in itself where the loop walks the cursor and in one that nothing
+// names where the loop has made it.
+function walkedHolder(r Ranges, ms ast.ModuleState, loop ast.NodeID, element ast.TypeID) returns Holder
+	let walked = ast.forStmtFrom(ms.tree(), id: loop)
+	var slot as Count
+	if not r.typing.iterations.find(loop as Count, slot: slot) then return Holder.at(walked)
+	let made = r.typing.iterations.valueAt(slot).hasFactory or r.typing.iterations.valueAt(slot).current.kind == ast.CallKind.callBound
+	return Holder.lending(walked, lent: element, unread: Unread.function if made else Unread.place)
+end 'walkedHolder'
 
 // isOptionUnwrap is whether the function fn is the library Option's unwrap, which gives the value the Option holds.
 function isOptionUnwrap(p ast.Project, ms ast.ModuleState, fn ast.FuncID) returns bool
@@ -308,11 +242,12 @@ end 'tablePlaceOf'
 
 // ownerKeyTable is the place of the table every key of the type key that the expression e reads out of an owner is below the
 // count of: the table of the key of the nearest owner of the key that holds e, through fields, lent places, lets bound to a lend,
-// copies and an Option's unwrap, where the analysis follows it (rule 3 of the owners).
-function ownerKeyTable(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, key ast.TypeID) returns Option with Place
+// copies and an Option's unwrap, where the analysis follows it and no step may hide a nearer owner (rule 3 of the owners).
+function ownerKeyTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, key ast.TypeID) returns Option with Place
 	var h = holderOf(r, p: p, ms: ms, part: e, reads: true)
 	while h.found 'up'
-		match consumes ownerTableField(p, ms: ms, t: holderType(r, h: h), key: key) 'owner'
+		if hiddenOwnersAt(r, p: p, ms: ms, h: h).hidesOwner(p, ms: ms, key: key) then return Option.none
+		match consumes ast.ownerTableField(p, ms: ms, t: holderType(r, h: h), key: key) 'owner'
 			some(f) then return tablePlaceOf(r, p: p, ms: ms, h: h, f: f)
 			none then break
 		end 'owner'
@@ -325,7 +260,7 @@ end 'ownerKeyTable'
 // storedKeyTable is ownerKeyTable for an integer expression of a key type that a program with tables reads, or none.
 function storedKeyTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Place
 	let t = ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: e))
-	if not rangeMentionsKey(r, p: p, ms: ms, t: t) or not isKeyType(p, ms: ms, t: t) then return Option.none
+	if not rangeMentionsKey(r, p: p, ms: ms, t: t) or not ast.isKeyType(p, ms: ms, t: t) then return Option.none
 	return ownerKeyTable(r, p: p, ms: ms, e: e, key: t)
 end 'storedKeyTable'
 
@@ -342,7 +277,7 @@ function provesStoredKey(mutates r Ranges, p ast.Project, ms ast.ModuleState, at
 end 'provesStoredKey'
 
 // storedRunEnd is the end of a run of keys read out of an owner: the count of the owner's table, which the run ends at or below.
-function storedRunEnd(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Offset
+function storedRunEnd(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Offset
 	let t = ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: e))
 	if not isKeyRun(p, ms: ms, t: t) then return Option.none
 	return match consumes ownerKeyTable(r, p: p, ms: ms, e: e, key: ast.keyRangeKeyType(ms.types, reads: p.types, t: t)) 'table'
@@ -382,13 +317,15 @@ function unprovenStored(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	if e == 0 then return e
 	let viewed = viewedValue(r, ms: ms, e: e)
 	if viewed != e then return unprovenStored(r, p: p, ms: ms, e: viewed, place: place, proof: proof)
+	if ast.rebrandsPlace(ms.tree(), typing: r.typing, e: e) and unprovenStored(r, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e), place: place, proof: proof) == 0 then return 0 as ast.NodeID
 	let own = typeOf(r, e: e)
-	let t = own if holdsKey(p, ms: ms, t: own, key: proof.key) else place
-	if t != own and (t == ast.noType or not holdsKey(p, ms: ms, t: t, key: proof.key)) then return 0 as ast.NodeID
+	let held = ast.holdsKey(p, ms: ms, t: own, key: proof.key)
+	let t = own if held else place
+	if not held and (t == ast.noType or not ast.holdsKey(p, ms: ms, t: t, key: proof.key)) then return 0 as ast.NodeID
 	let current = not proof.followed or isLetName(r, ms: ms, e: uncast(ms.tree(), e: e))
 	if current and readsSameTable(r, p: p, ms: ms, e: e, proof: proof) then return 0 as ast.NodeID
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
-	if isGrowOnlyTable(p, ms: ms, t: content) and (isNewTable(r, ms: ms, e: e) or (current and isEmptyTable(r, p: p, ms: ms, table: rangePlaceOf(r, p: p, ms: ms, e: e)))) then return 0 as ast.NodeID
+	if ast.isGrowOnlyTable(p, ms: ms, t: content) and (isNewTable(r, ms: ms, e: e) or (current and isEmptyTable(r, p: p, ms: ms, table: rangePlaceOf(r, p: p, ms: ms, e: e)))) then return 0 as ast.NodeID
 	if content == proof.key 'key'
 		if current and storedKeyProven(r, p: p, ms: ms, e: e, proof: proof) then return 0 as ast.NodeID
 		return e
@@ -462,7 +399,7 @@ function letValue(r Ranges, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
 end 'letValue'
 
 // readsSameTable is whether e is read out of the owner of the store's table.
-function readsSameTable(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, proof StoreProof) returns bool
+function readsSameTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, proof StoreProof) returns bool
 	if not proof.table.isSome() then return false
 	return match consumes ownerKeyTable(r, p: p, ms: ms, e: e, key: proof.key) 'read'
 		some(at) gives at.same(proof.table.clone().unwrap())
@@ -521,7 +458,7 @@ function unprovenLiteral(mutates r Ranges, p ast.Project, ms ast.ModuleState, at
 		end 'field'
 		given.push(try f as diag.U32 otherwise panic("ranges: a field past a word"))
 		let ty = (try fields.get(f) otherwise panic("ranges: a field past its record's")).ty
-		if not holdsKey(p, ms: ms, t: ty, key: proof.key) then continue 'inits'
+		if not ast.holdsKey(p, ms: ms, t: ty, key: proof.key) then continue 'inits'
 		let value = ast.structFieldValue(at, id: init)
 		if value == 0 or at.kindOf(value) == ast.NodeKind.nameExpr 'param'
 			let param = name.clone() if value == 0 else ast.nameExprName(at, id: value).clone()
@@ -535,7 +472,7 @@ function unprovenLiteral(mutates r Ranges, p ast.Project, ms ast.ModuleState, at
 		return e
 	end 'inits'
 	for (f, field) in fields.enumerated() 'defaults'
-		if not given.contains(try f as diag.U32 otherwise panic("ranges: a field past a word")) and holdsKey(p, ms: ms, t: field.ty, key: proof.key) then return e
+		if not given.contains(try f as diag.U32 otherwise panic("ranges: a field past a word")) and ast.holdsKey(p, ms: ms, t: field.ty, key: proof.key) then return e
 	end 'defaults'
 	return 0 as ast.NodeID
 end 'unprovenLiteral'
@@ -582,7 +519,7 @@ end 'heldPayloadType'
 // fieldHoldsKey is whether the field i of the record t can hold a key of the type key.
 function fieldHoldsKey(p ast.Project, ms ast.ModuleState, t ast.TypeID, i Count, key ast.TypeID) returns bool
 	if i >= ast.typeEntry(ms.types, reads: p.types, t: t).fields.count() then return true
-	return holdsKey(p, ms: ms, t: ast.typeEntry(ms.types, reads: p.types, t: t).fieldAt(i).ty, key: key)
+	return ast.holdsKey(p, ms: ms, t: ast.typeEntry(ms.types, reads: p.types, t: t).fieldAt(i).ty, key: key)
 end 'fieldHoldsKey'
 
 // storedKeyProven is whether the key e is below the count of the store's table, or at it for a push: as a push or a check of the
@@ -621,18 +558,19 @@ end 'storedRunProven'
 function rangeCheckStore(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, target ast.NodeID, value ast.NodeID, since Count)
 	if not rangeJudges(r) then return
 	let ty = typeOf(r, e: target)
+	if isGenericCode(r, p: p, ms: ms) and ast.mentionsTypeParam(ms.types, reads: p.types, t: ty) and ast.mentionsTypeParam(ms.types, reads: p.types, t: typeOf(r, e: value)) then noteGenericStore(r, p: p, ms: ms, at: s, part: target)
 	if not rangeMentionsKey(r, p: p, ms: ms, t: ty) then return
 	var w = KeyHolders.over(r, p: p, ms: ms, part: target)
 	while w.advance(r, p: p, ms: ms) 'keys'
-		if w.mayBeTable(p, ms: ms) and w.keysElsewhere(p, ms: ms).isSome() 'table'
+		if w.mayBeTable(p, ms: ms) and w.strandsKeys(p, ms: ms) 'table'
 			rangeRaiseReplaced(r, p: p, ms: ms, node: s, w: w, what: "the assignment to '{exprText(ms.tree(), e: target)}' replaces")
 			return
 		end 'table'
-		if not holdsKey(p, ms: ms, t: ty, key: w.key) then continue 'keys'
-		let proof = StoreProof.make(w.key, table: tablePlaceOf(r, p: p, ms: ms, h: w.h, f: w.table), inclusive: false, since: since)
+		if not ast.holdsKey(p, ms: ms, t: ty, key: w.key) then continue 'keys'
+		let proof = StoreProof.make(w.key, table: w.tablePlace(r, p: p, ms: ms), inclusive: false, since: since)
 		let bad = unprovenStored(r, p: p, ms: ms, e: value, place: ty, proof: proof)
 		if bad != 0 'unproven'
-			rangeRaiseUnproven(r, p: p, ms: ms, node: s, w: w, what: "the assignment to '{exprText(ms.tree(), e: target)}'", bad: bad)
+			rangeRaiseUnproven(r, p: p, ms: ms, node: s, w: w, what: "the assignment to '{exprText(ms.tree(), e: target)}'", bad: bad, changed: target)
 			return
 		end 'unproven'
 	end 'keys'
@@ -640,8 +578,14 @@ end 'rangeCheckStore'
 
 // KeyHolders walks up from a part through the owners of keys that hold it, nearest first, and gives each key type that one of
 // them owns and no nearer one does, with that owner and the field of its table: a key the part holds is one of the table of
-// the nearest owner of its type.
+// the nearest owner of its type. Where a step may hide an owner of a key that the part holds, that owner is the nearest: hidden is
+// set and there is no field of its table, lend is the part that the step lends, and between the owners the step hides.
 type KeyHolders
+	export var hidden as bool
+	export var lend as ast.NodeID
+	export var between as ast.HiddenOwners
+	var hiding as bool
+	var partKeys as ast.TypeIDList
 	export var h as Holder
 	export var holderTy as ast.TypeID
 	export var key as ast.TypeID
@@ -654,25 +598,40 @@ type KeyHolders
 	var keys as ast.TypeIDList
 	var at as Count
 
-	static function over(r Ranges, p ast.Project, ms ast.ModuleState, part ast.NodeID) returns KeyHolders
-		var w = KeyHolders{h: holderOf(r, p: p, ms: ms, part: part, reads: false), holderTy: ast.noType, key: ast.noType, table: noField, first: true, whole: true, partTy: ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: part)), partAt: partField(r, ms: ms, part: part), claimed: ownedKeys(p, ms: ms, t: typeOf(r, e: part)), keys: ast.TypeIDList.create(0), at: 0 as Count}
+	static function over(mutates r Ranges, p ast.Project, ms ast.ModuleState, part ast.NodeID) returns KeyHolders
+		var w = KeyHolders{hidden: false, lend: part, between: ast.HiddenOwners.nowhere(), hiding: false, partKeys: ast.TypeIDList.create(0), h: holderOf(r, p: p, ms: ms, part: part, reads: false), holderTy: ast.noType, key: ast.noType, table: noField, first: true, whole: true, partTy: ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: ast.throughPlace(ms.tree(), typing: r.typing, e: part))), partAt: partField(r, ms: ms, part: part), claimed: ast.ownedKeys(p, ms: ms, t: typeOf(r, e: part)), keys: ast.TypeIDList.create(0), at: 0 as Count}
 		if w.h.found then w.enter(r, p: p, ms: ms)
 		return w
 	end 'over'
 
 	// advance moves to the next key type and its owner, and says whether there is one.
-	function advance(mutates self, r Ranges, p ast.Project, ms ast.ModuleState) returns bool
+	function advance(mutates self, mutates r Ranges, p ast.Project, ms ast.ModuleState) returns bool
 		while h.found 'up'
+			if hiding 'unread'
+				for i in at upto partKeys.count() 'hidden'
+					at = i + 1
+					if claimed.contains(partKeys.get(i)) or not between.hidesOwner(p, ms: ms, key: partKeys.get(i)) then continue 'hidden'
+					// The owner may be the hidden one or one that holds the receiver, so each that owns the key is asked too.
+					key = partKeys.get(i)
+					table = noField
+					hidden = true
+					return true
+				end 'hidden'
+				hiding = false
+				hidden = false
+				at = 0 as Count
+			end 'unread'
 			for i in at upto keys.count() 'keys'
 				at = i + 1
 				if claimed.contains(keys.get(i)) then continue 'keys'
 				key = keys.get(i)
 				claimed.push(key)
-				table = ownerTableField(p, ms: ms, t: holderTy, key: key).unwrap()
+				table = ast.ownerTableField(p, ms: ms, t: holderTy, key: key).unwrap()
 				return true
 			end 'keys'
 			if h.node == 0 then return false
 			let part = h.node
+			lend = part
 			h = holderOf(r, p: p, ms: ms, part: part, reads: false)
 			first = false
 			whole = whole and ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: part)) == partTy
@@ -681,29 +640,42 @@ type KeyHolders
 		return false
 	end 'advance'
 
-	function enter(mutates self, r Ranges, p ast.Project, ms ast.ModuleState)
+	function enter(mutates self, mutates r Ranges, p ast.Project, ms ast.ModuleState)
 		holderTy = holderType(r, h: h)
-		keys = ownedKeys(p, ms: ms, t: holderTy)
+		between = hiddenOwnersAt(r, p: p, ms: ms, h: h)
+		hiding = h.unread != Unread.nothing
+		if hiding and partKeys.count() == 0 then partKeys = ast.mentionedKeys(p, ms: ms, t: partTy)
+		keys = ast.ownedKeys(p, ms: ms, t: holderTy)
 		at = 0 as Count
 	end 'enter'
 
 	// isTable is whether the part is the owner's table itself.
 	function isTable() returns bool
-		return first and partAt == table
+		return not hidden and first and partAt == table
 	end 'isTable'
 
 	// mayBeTable is whether the part is the owner's table itself, or what a method lends that has the table's type and may be it.
 	function mayBeTable(p ast.Project, ms ast.ModuleState) returns bool
-		return whole and tableKeyOf(p, ms: ms, t: partTy) == key
+		return whole and ast.tableKeyOf(p, ms: ms, t: partTy) == key and (hidden or ast.isTableField(p, ms: ms, owner: holderTy, f: table, t: partTy))
 	end 'mayBeTable'
+
+	// strandsKeys is whether the owner may hold keys of its table elsewhere, which a replacement of the table would leave naming
+	// elements of one it no longer holds.
+	function strandsKeys(p ast.Project, ms ast.ModuleState) returns bool
+		if hidden then return between.keysElsewhere(p, ms: ms, key: key, table: partTy)
+		return self.keysElsewhere(p, ms: ms).isSome()
+	end 'strandsKeys'
 
 	// keysElsewhere is the first field of the owner but its table that can hold a key of the table.
 	function keysElsewhere(p ast.Project, ms ast.ModuleState) returns Option with Count
-		for (f, field) in ast.typeEntry(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: holderTy)).fields.enumerated() 'fields'
-			if f as Count != table and holdsKey(p, ms: ms, t: field.ty, key: key) then return Option.some(f as Count)
-		end 'fields'
-		return Option.none
+		return ast.keysOutsideTable(p, ms: ms, t: holderTy, table: table, key: key)
 	end 'keysElsewhere'
+
+	// tablePlace is the place of the owner's table, where the analysis follows it, which it does of no hidden owner's.
+	function tablePlace(r Ranges, p ast.Project, ms ast.ModuleState) returns Option with Place
+		if hidden then return Option.none
+		return tablePlaceOf(r, p: p, ms: ms, h: h, f: table)
+	end 'tablePlace'
 end 'KeyHolders'
 
 // partField is the field of its record that the expression part names, or the count of no field where it names none.
@@ -729,19 +701,19 @@ function rangeCheckLiteral(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 	if not rangeJudges(r) then return
 	let ty = typeOf(r, e: e)
 	if not rangeMentionsKey(r, p: p, ms: ms, t: ty) then return
-	let keys = ownedKeys(p, ms: ms, t: ty)
+	let keys = ast.ownedKeys(p, ms: ms, t: ty)
 	if keys.count() == 0 then return
 	let ordered = (try r.typing.structLits.get(e as Count) otherwise panic("ranges: a record literal with no record of its fields")).ordered.clone()
 	let fields = ast.typeEntry(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: ty)).fields.clone()
 	for key in keys 'keys'
-		let f = ownerTableField(p, ms: ms, t: ty, key: key).unwrap()
+		let f = ast.ownerTableField(p, ms: ms, t: ty, key: key).unwrap()
 		let tableValue = orderedAt(ordered, i: f)
 		var table as Option with Place
 		table = Option.none
 		if tableValue != 0 and not isNewTable(r, ms: ms, e: tableValue) 'given'
 			table = rangePlaceOf(r, p: p, ms: ms, e: tableValue)
 			let element = ast.typeArgAt(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: (try fields.get(f) otherwise panic("ranges: a field past its record's")).ty), index: 0)
-			if holdsKey(p, ms: ms, t: element, key: key) and not isEmptyTable(r, p: p, ms: ms, table: table) 'elements'
+			if ast.holdsKey(p, ms: ms, t: element, key: key) and not isEmptyTable(r, p: p, ms: ms, table: table) 'elements'
 				rangeRaise(r, p: p, ms: ms, node: tableValue, code: diag.errUncheckedFailure, msg: "'{exprText(ms.tree(), e: tableValue)}' gives '{nameOfType(p, ms: ms, t: ty)}' a table whose elements hold keys that no store into an owner proved are its own; make the owner with 'Table.create()' and push the elements into its table, which proves each")
 				return
 			end 'elements'
@@ -750,7 +722,7 @@ function rangeCheckLiteral(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 		for (g, value) in ordered.enumerated() 'fields'
 			if g as Count == f then continue 'fields'
 			let fieldTy = (try fields.get(g) otherwise panic("ranges: a field past its record's")).ty
-			if not holdsKey(p, ms: ms, t: fieldTy, key: key) then continue 'fields'
+			if not ast.holdsKey(p, ms: ms, t: fieldTy, key: key) then continue 'fields'
 			let bad = e if value == 0 else unprovenStored(r, p: p, ms: ms, e: value, place: fieldTy, proof: proof)
 			if bad != 0 'unproven'
 				rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: "'{exprText(ms.tree(), e: e)}' makes an owner of a table of '{nameOfType(p, ms: ms, t: key)}' whose field '{(try fields.get(g) otherwise panic("ranges: a field past its record's")).name}' holds a key the range analysis does not know is below the count of its table '{(try fields.get(f) otherwise panic("ranges: a field past its record's")).name}' here: an owner holds only keys of its table, so give the field no key yet, as 'Option.none', and store one after the push that gives it")
@@ -779,7 +751,7 @@ function rangeArmKeys(mutates r Ranges, p ast.Project, ms ast.ModuleState, from 
 		for local in bindings 'bindings'
 			if local == ast.noLocal then continue 'bindings'
 			let ty = ast.contentType(ms.types, reads: p.types, t: r.typing.localType(local))
-			if ast.typeKind(ms.types, reads: p.types, t: ty) != ast.TypeKind.intRange or not isKeyType(p, ms: ms, t: ty) then continue 'bindings'
+			if ast.typeKind(ms.types, reads: p.types, t: ty) != ast.TypeKind.intRange or not ast.isKeyType(p, ms: ms, t: ty) then continue 'bindings'
 			match consumes ownerKeyTable(r, p: p, ms: ms, e: subject, key: ty) 'table'
 				some(table) then out = relateKeyBelow(r, from: from, out: out, key: Place.local(slotOf(r, local: local)), table: table)
 				none then break
@@ -805,21 +777,47 @@ function isNewTable(r Ranges, ms ast.ModuleState, e ast.NodeID) returns bool
 	return r.typing.calls.find(e as Count, slot: slot) and r.typing.calls.valueAt(slot).intrinsic == ast.Intrinsic.intrTableCreate
 end 'isNewTable'
 
+// StoreSince is the count of the places written when the values that a call may store in a part it is given began: after the
+// part's own expression, whose lend changes what holds it before any of them is read, for a receiver and for the first
+// argument of a call that has no receiver, and when the call began for any other.
+type StoreSince
+	var arguments as Count
+	var receiver as Count
+	var first as Count
+
+	static function make(arguments Count, receiver Count, first Count) returns StoreSince
+		return StoreSince{arguments: arguments, receiver: receiver, first: first}
+	end 'make'
+
+	// all is the StoreSince of a call whose receiver and arguments are walked as one.
+	static function all(since Count) returns StoreSince
+		return StoreSince{arguments: since, receiver: since, first: since}
+	end 'all'
+
+	function of(index Count) returns Count
+		if index == ast.selfIndex then return receiver
+		if index == 0 then return first
+		return arguments
+	end 'of'
+end 'StoreSince'
+
 // rangeCheckCallStores judges what a call may store in the parts of owners it is given to change, its receiver and the arguments
 // of its mutates and sets parameters: a built-in stores what it is given, so each key among its other arguments is proven one of
 // the owner's table (rule 2), and any other function is given such a part only where it is inferred to store no key there
 // (ParamFlag.storesNoKeys), and the owner's table itself only where it keeps it or the owner holds none of its keys elsewhere
-// (rule 4). since is the count of the places written when the arguments began.
-function rangeCheckCallStores(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, since Count)
-	if not r.tables or not rangeJudges(r) then return
+// (rule 4).
+function rangeCheckCallStores(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, since StoreSince)
+	if not rangeJudges(r) then return
+	if isGenericCode(r, p: p, ms: ms) then noteGenericCallStores(r, p: p, ms: ms, e: e, info: info, receiver: receiver)
+	if not r.tables then return
 	if receiverChanges(info, receiver: receiver) and rangeMentionsKey(r, p: p, ms: ms, t: typeOf(r, e: receiver)) 'receiver'
-		rangeCheckGiven(r, p: p, ms: ms, e: e, info: info, receiver: receiver, given: receiver, index: ast.selfIndex, since: since)
+		rangeCheckGiven(r, p: p, ms: ms, e: e, info: info, receiver: receiver, given: receiver, index: ast.selfIndex, since: since.of(ast.selfIndex))
 	end 'receiver'
 	for i in 0 upto info.ordered.count() 'args'
 		if r.failed then return
 		if not argumentChanges(info, i: i) then continue 'args'
 		let arg = info.ordered.get(i)
-		if rangeMentionsKey(r, p: p, ms: ms, t: typeOf(r, e: arg)) then rangeCheckGiven(r, p: p, ms: ms, e: e, info: info, receiver: receiver, given: arg, index: i, since: since)
+		if rangeMentionsKey(r, p: p, ms: ms, t: typeOf(r, e: arg)) then rangeCheckGiven(r, p: p, ms: ms, e: e, info: info, receiver: receiver, given: arg, index: i, since: since.of(i))
 	end 'args'
 end 'rangeCheckCallStores'
 
@@ -829,21 +827,21 @@ function rangeCheckGiven(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 	var w = KeyHolders.over(r, p: p, ms: ms, part: given)
 	let builtin = info.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic != ast.Intrinsic.intrNone
 	while w.advance(r, p: p, ms: ms) 'keys'
-		if w.mayBeTable(p, ms: ms) and not (builtin and index == ast.selfIndex) and not keepsGiven(p, ms: ms, info: info, index: index) and w.keysElsewhere(p, ms: ms).isSome() 'replaced'
-			rangeRaiseReplaced(r, p: p, ms: ms, node: e, w: w, what: "'{exprText(ms.tree(), e: e)}' may replace")
+		if w.mayBeTable(p, ms: ms) and not (builtin and index == ast.selfIndex) and not keepsGiven(p, ms: ms, info: info, index: index) and w.strandsKeys(p, ms: ms) 'replaced'
+			rangeRaiseReplaced(r, p: p, ms: ms, node: e, w: w, what: "{callText(ms, e: e)} may replace")
 			return
 		end 'replaced'
-		if not holdsKey(p, ms: ms, t: ty, key: w.key) then continue 'keys'
+		if not ast.holdsKey(p, ms: ms, t: ty, key: w.key) then continue 'keys'
 		if builtin and index == ast.selfIndex and info.intrinsic == ast.Intrinsic.intrArrayResize 'zeros'
 			rangeRaise(r, p: p, ms: ms, node: e, code: diag.errUncheckedFailure, msg: zeroKeysText(r, p: p, ms: ms, e: e, given: given, w: w))
 			return
 		end 'zeros'
 		if builtin 'builtin'
 			let inclusive = w.isTable() and info.intrinsic == ast.Intrinsic.intrTablePush
-			let proof = StoreProof.make(w.key, table: tablePlaceOf(r, p: p, ms: ms, h: w.h, f: w.table), inclusive: inclusive, since: since)
+			let proof = StoreProof.make(w.key, table: w.tablePlace(r, p: p, ms: ms), inclusive: inclusive, since: since)
 			let bad = unprovenArguments(r, p: p, ms: ms, info: info, receiver: receiver, given: given, proof: proof)
 			if bad != 0 'unproven'
-				rangeRaiseUnproven(r, p: p, ms: ms, node: e, w: w, what: "'{exprText(ms.tree(), e: e)}'", bad: bad)
+				rangeRaiseUnproven(r, p: p, ms: ms, node: e, w: w, what: callText(ms, e: e), bad: bad, changed: e)
 				return
 			end 'unproven'
 			continue 'keys'
@@ -882,41 +880,273 @@ function keepsGiven(p ast.Project, ms ast.ModuleState, info ast.CallInfo, index 
 	return argumentKeepsTables(info, i: index)
 end 'keepsGiven'
 
-// rangeRaiseUnproven reports a store into the owner w is at, what, of a value whose part bad holds a key the analysis does not
-// know is one of the owner's table.
-function rangeRaiseUnproven(mutates r Ranges, p ast.Project, ms ast.ModuleState, node ast.NodeID, w KeyHolders, what String, bad ast.NodeID)
+// rangeRaiseUnproven reports the store that unprovenStoreText words, and rangeRaiseReplaced the change of a table that
+// replacedTableText does.
+function rangeRaiseUnproven(mutates r Ranges, p ast.Project, ms ast.ModuleState, node ast.NodeID, w KeyHolders, what String, bad ast.NodeID, changed ast.NodeID)
+	rangeRaise(r, p: p, ms: ms, node: node, code: diag.errUncheckedFailure, msg: unprovenStoreText(r, p: p, ms: ms, w: w, what: what, bad: bad, changed: changed))
+end 'rangeRaiseUnproven'
+
+function rangeRaiseReplaced(mutates r Ranges, p ast.Project, ms ast.ModuleState, node ast.NodeID, w KeyHolders, what String)
+	rangeRaise(r, p: p, ms: ms, node: node, code: diag.errUncheckedFailure, msg: replacedTableText(r, p: p, ms: ms, w: w, what: what))
+end 'rangeRaiseReplaced'
+
+// unprovenStoreText is the error of a store into the owner w is at, what, of a value whose part bad holds a key the analysis does not
+// know is one of the owner's table. changed is what the code writes of the store that names the part.
+function unprovenStoreText(r Ranges, p ast.Project, ms ast.ModuleState, w KeyHolders, what String, bad ast.NodeID, changed ast.NodeID) returns String
+	if w.hidden then return "{what} stores '{exprText(ms.tree(), e: bad)}', which holds a key of '{nameOfType(p, ms: ms, t: w.key)}', through {hiddenText(r, p: p, ms: ms, w: w)}, so nothing proves that the key is one of that table's: {namedStoreText(r, p: p, ms: ms, w: w, changed: changed)}"
 	let owner = holderText(r, ms: ms, h: w.h)
 	let tableText = "{owner}.{ownerFieldName(p, ms: ms, t: w.holderTy, f: w.table)}"
 	let t = ms.tree()
-	rangeRaise(r, p: p, ms: ms, node: node, code: diag.errUncheckedFailure, msg: "{what} stores '{exprText(t, e: bad)}' in '{owner}', which holds only keys of its table '{tableText}', and the range analysis does not know it is one here: a key is the table's where its push gave it, after a 'try {tableText}.check(k)' that leaves on a failure, and where it is read out of '{owner}'; convert it with 'try {tableText}.check({exprText(t, e: bad)})'")
-end 'rangeRaiseUnproven'
+	return "{what} stores '{exprText(t, e: bad)}' in '{owner}', which holds only keys of its table '{tableText}', and the range analysis does not know it is one here: a key is the table's where its push gave it, after a 'try {tableText}.check(k)' that leaves on a failure, and where it is read out of '{owner}'; convert it with 'try {tableText}.check({exprText(t, e: bad)})'"
+end 'unprovenStoreText'
 
-// rangeRaiseReplaced reports a change, what, of the table of the owner w is at, whose other fields hold keys of it.
-function rangeRaiseReplaced(mutates r Ranges, p ast.Project, ms ast.ModuleState, node ast.NodeID, w KeyHolders, what String)
+// replacedTableText is the error of a change, what, of the table of the owner w is at, whose other fields hold keys of it.
+function replacedTableText(r Ranges, p ast.Project, ms ast.ModuleState, w KeyHolders, what String) returns String
+	if w.hidden then return "{what} a table of '{nameOfType(p, ms: ms, t: w.key)}' through {hiddenText(r, p: p, ms: ms, w: w)}, and an owner that holds keys beside its table would hold keys of one it no longer has: replace the owner whole, with a value made from its parts"
 	let owner = holderText(r, ms: ms, h: w.h)
 	let tableName = ownerFieldName(p, ms: ms, t: w.holderTy, f: w.table)
 	let holding = ownerFieldName(p, ms: ms, t: w.holderTy, f: w.keysElsewhere(p, ms: ms).unwrap())
-	rangeRaise(r, p: p, ms: ms, node: node, code: diag.errUncheckedFailure, msg: "{what} the table '{owner}.{tableName}' while '{owner}' holds keys of it in '{holding}', which would name elements of a table it no longer holds: replace '{owner}' whole, with a value made from its parts")
-end 'rangeRaiseReplaced'
+	return "{what} the table '{owner}.{tableName}' while '{owner}' holds keys of it in '{holding}', which would name elements of a table it no longer holds: replace '{owner}' whole, with a value made from its parts"
+end 'replacedTableText'
 
 // zeroKeysText is the error of a call that gives a part of the owner w is at a length, whose new elements are zeros: keys that
 // no store proves.
 function zeroKeysText(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, given ast.NodeID, w KeyHolders) returns String
+	if w.hidden then return "{callText(ms, e: e)} may fill '{exprText(ms.tree(), e: given)}' with zeros, keys of '{nameOfType(p, ms: ms, t: w.key)}', through {hiddenText(r, p: p, ms: ms, w: w)}, and 0 need not be one of that table's: shorten it with 'truncate', or push keys that the table gave through the owner"
 	let owner = holderText(r, ms: ms, h: w.h)
 	let t = ms.tree()
 	let part = exprText(t, e: given)
-	return "'{exprText(t, e: e)}' may fill '{part}' with zeros, and '{part}' holds keys of the table '{owner}.{ownerFieldName(p, ms: ms, t: w.holderTy, f: w.table)}', of which 0 need not be one: shorten it with 'truncate', or push keys that the table gave"
+	return "{callText(ms, e: e)} may fill '{part}' with zeros, and '{part}' holds keys of the table '{owner}.{ownerFieldName(p, ms: ms, t: w.holderTy, f: w.table)}', of which 0 need not be one: shorten it with 'truncate', or push keys that the table gave"
 end 'zeroKeysText'
 
 // partGivenText is the error of a call that gives a part of the owner w is at, which holds keys of its table, to a function that
 // may store a key in it.
 function partGivenText(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, given ast.NodeID, w KeyHolders) returns String
+	let called = exprText(ms.tree(), e: ast.callExprCallee(ms.tree(), id: e)) if info.kind == ast.CallKind.callValue else callTargetName(p, ms: ms, info: info)
+	if w.hidden then return "{callText(ms, e: e)} gives '{exprText(ms.tree(), e: given)}' to '{called}', which may store a key of '{nameOfType(p, ms: ms, t: w.key)}' in it, through {hiddenText(r, p: p, ms: ms, w: w)}, so nothing proves that the key is one of that table's: {namedStoreText(r, p: p, ms: ms, w: w, changed: 0 as ast.NodeID)}"
 	let owner = holderText(r, ms: ms, h: w.h)
 	let t = ms.tree()
-	return "'{exprText(t, e: e)}' gives '{exprText(t, e: given)}', a part of '{owner}' that holds keys of its table '{owner}.{ownerFieldName(p, ms: ms, t: w.holderTy, f: w.table)}', to '{callTargetName(p, ms: ms, info: info)}', which may store a key in it that no store into '{owner}' proves: pass '{owner}' itself, whose stores the range analysis proves, or change a copy and store it with 'set'"
+	return "{callText(ms, e: e)} gives '{exprText(t, e: given)}', a part of '{owner}' that holds keys of its table '{owner}.{ownerFieldName(p, ms: ms, t: w.holderTy, f: w.table)}', to '{called}', which may store a key in it that no store into '{owner}' proves: pass '{owner}' itself, whose stores the range analysis proves, or change a copy and store it with 'set'"
 end 'partGivenText'
+
+// callText names the code e that makes a call: the call as it is written, or the loop that makes it of its own.
+function callText(ms ast.ModuleState, e ast.NodeID) returns String
+	if ms.tree().kindOf(e) == ast.NodeKind.forStmt then return "the 'for' over '{exprText(ms.tree(), e: ast.forStmtFrom(ms.tree(), id: e))}'"
+	return "'{exprText(ms.tree(), e: e)}'"
+end 'callText'
 
 // ownerFieldName is the name of the field f of the record t.
 function ownerFieldName(p ast.Project, ms ast.ModuleState, t ast.TypeID, f Count) returns String
 	return (try ast.typeEntry(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t)).fields.get(f) otherwise panic("ranges: a field past its record's")).name.clone()
 end 'ownerFieldName'
+
+// hiddenText names the lend that w stands past and says where the owner of its key may lie that the lend hides.
+function hiddenText(r Ranges, p ast.Project, ms ast.ModuleState, w KeyHolders) returns String
+	let lend = lendText(r, ms: ms, w: w)
+	let receiver = nameOfType(p, ms: ms, t: w.holderTy)
+	let owner = w.between.ownerOf(p, ms: ms, key: w.key)
+	if owner != ast.noType then return "'{lend}', which may lend a place inside the '{nameOfType(p, ms: ms, t: owner)}' that '{receiver}' holds, whose table such a key must be of"
+	if w.h.unread == Unread.function then return "'{lend}', which lends the place that whatever meets the requirement gives, inside an owner of a table that such a key must be of"
+	return "'{lend}', which may lend a place inside what '{receiver}' holds as a type parameter or an interface value, an owner of a table that such a key must be of"
+end 'hiddenText'
+
+// lendText is how the code writes the lend that w stands past.
+function lendText(r Ranges, ms ast.ModuleState, w KeyHolders) returns String
+	return exprText(ms.tree(), e: ast.throughPlace(ms.tree(), typing: r.typing, e: w.lend))
+end 'lendText'
+
+// namedStoreText is how to store a key where the owner of its table is named, instead of through the lend that w stands past. changed
+// is what writes the store, which the lend is a part of, or 0 where no built-in stores the key there.
+function namedStoreText(r Ranges, p ast.Project, ms ast.ModuleState, w KeyHolders, changed ast.NodeID) returns String
+	let method = "takes the key, 'function add(mutates self, k {nameOfType(p, ms: ms, t: w.key)})'"
+	let route = lentRoute(p, ms: ms, w: w)
+	let follows = route.found and followsRoute(r, p: p, ms: ms, w: w, route: route)
+	var named = ""
+	if changed != 0 and follows 'named'
+		let place = "{holderText(r, ms: ms, h: w.h)}{route.place}"
+		let written = exprText(ms.tree(), e: changed)
+		let lend = lendText(r, ms: ms, w: w)
+		var store = place.clone()
+		if written.contains(lend) then store = written.replaceFirst(lend, with: place)
+		named = "store it through the owner's own name, '{store}', or "
+		if route.owner == ast.noType then named = "where the lend gives '{place}', name that, '{store}', and else "
+	end 'named'
+	if w.between.unnamed then return "{named}store it by a requirement that {method}, which the owner meets with a store of 'try self.t.check(k)', where 't' is its table"
+	let start = "{named}in" if route.owner != ast.noType and not named.isEmpty() else "{named}store it in"
+	let proven = "which every call proves is one of the table's"
+	if follows and isTiedTo(p, ms: ms, t: w.holderTy, key: w.key, table: route.table) then return "{start} a method of '{nameOfType(p, ms: ms, t: w.holderTy)}' that {method}, {proven}"
+	let owner = route.owner if route.owner != ast.noType else w.between.ownerOf(p, ms: ms, key: w.key)
+	let table = ".{ownerFieldName(p, ms: ms, t: owner, f: ast.ownerTableField(p, ms: ms, t: owner, key: w.key).unwrap())}"
+	if isTiedTo(p, ms: ms, t: owner, key: w.key, table: table) and followsOwners(r, p: p, ms: ms, w: w) then return "{start} a method of '{nameOfType(p, ms: ms, t: owner)}', the owner, that {method}, {proven}"
+	return "{named}store it by a requirement that {method}, which '{nameOfType(p, ms: ms, t: owner)}', the owner, meets with a store of 'try self{table}.check(k)'"
+end 'namedStoreText'
+
+// isTiedTo is whether a method of the type t that takes a key has it tied to the table that code names self and then table
+// (inferKeyTies).
+function isTiedTo(p ast.Project, ms ast.ModuleState, t ast.TypeID, key ast.TypeID, table String) returns bool
+	var tables = KeyTables.new()
+	findKeyTables(p, ms: ms, holder: ast.RequireSide.placed(ast.RequireRoot.requireReceiver, param: 0 as Count, ty: t), path: "self", key: key, tables: tables)
+	return tables.paths.count() == 1 and tables.paths.get(0) == "self{table}"
+end 'isTiedTo'
+
+typealias CountSteps = Array with Count
+
+// followsOwners is whether the analysis follows the table of each owner of the key that the lend w stands past may hide, so that a call
+// of a method of the owner can prove its key: every one is reached by fields alone, and not too deep.
+function followsOwners(r Ranges, p ast.Project, ms ast.ModuleState, w KeyHolders) returns bool
+	let fields = fieldPaths(p, ms: ms, t: w.holderTy)
+	for owner in w.between.owners 'owners'
+		let owned = ast.ownerTableField(p, ms: ms, t: owner, key: w.key)
+		if not owned.isSome() then continue 'owners'
+		let f = owned.unwrap()
+		for field in fields 'fields'
+			if field.opaque and ast.hasPlaceOf(p, ms: ms, t: field.ty, lent: owner) then return false
+			if field.ty != owner or field.path.isEmpty() then continue 'fields'
+			var steps = field.steps.clone()
+			steps.push(f)
+			if not followsSteps(r, p: p, ms: ms, w: w, steps: steps) then return false
+		end 'fields'
+	end 'owners'
+	return true
+end 'followsOwners'
+
+// LentRoute is the one place that a lend may give, where the types say which: how code names it after the receiver, the nearest owner
+// of the key that holds it, or none where no owner between it and the receiver does, and how code names that owner's table, with
+// the fields that lead to it.
+type LentRoute
+	export var found as bool
+	export var place as String
+	export var owner as ast.TypeID
+	export var table as String
+	export var steps as CountSteps
+
+	static function none() returns LentRoute
+		return LentRoute{found: false, place: "", owner: ast.noType, table: "", steps: CountSteps.create(0)}
+	end 'none'
+end 'LentRoute'
+
+// lentRoute is the place that the lend w stands past gives, where the receiver's type has one of the lent type and names it by its
+// fields alone: of two, or of one in an element, a payload or a part of a tuple, only the lend's body says which it gives.
+function lentRoute(p ast.Project, ms ast.ModuleState, w KeyHolders) returns LentRoute
+	let fields = fieldPaths(p, ms: ms, t: w.holderTy)
+	let lent = ast.contentType(ms.types, reads: p.types, t: w.h.lent)
+	var route = LentRoute.none()
+	for field in fields 'fields'
+		if field.opaque and ast.hasPlaceOf(p, ms: ms, t: field.ty, lent: lent) then return LentRoute.none()
+		if field.path.isEmpty() or field.ty != lent then continue 'fields'
+		if route.found then return LentRoute.none()
+		route.found = true
+		route.place = field.path.clone()
+	end 'fields'
+	if not route.found then return route
+	for field in fields 'owners'
+		let owned = ast.ownerTableField(p, ms: ms, t: field.ty, key: w.key)
+		if not owned.isSome() or not route.place.startsWith("{field.path}.") then continue 'owners'
+		// The fields come after the record that holds them, so the last is the nearest.
+		let f = owned.unwrap()
+		route.owner = field.ty
+		route.table = "{field.path}.{ownerFieldName(p, ms: ms, t: field.ty, f: f)}"
+		route.steps = field.steps.clone()
+		route.steps.push(f)
+	end 'owners'
+	return route
+end 'lentRoute'
+
+// followsRoute is whether the analysis follows the table of the owner on the route, so that a key can be known to be one of it, or
+// the route passes no owner.
+function followsRoute(r Ranges, p ast.Project, ms ast.ModuleState, w KeyHolders, route LentRoute) returns bool
+	return route.owner == ast.noType or followsSteps(r, p: p, ms: ms, w: w, steps: route.steps)
+end 'followsRoute'
+
+// followsSteps is whether the analysis follows the place that the fields steps lead to from the receiver of the lend w stands past.
+function followsSteps(r Ranges, p ast.Project, ms ast.ModuleState, w KeyHolders, steps CountSteps) returns bool
+	var at = heldPlace(r, p: p, ms: ms, h: w.h)
+	for step in steps 'steps'
+		if not at.isSome() then return false
+		at = placeField(at.unwrap(), field: step)
+	end 'steps'
+	return at.isSome()
+end 'followsSteps'
+
+// FieldPath is a value that the fields of a record reach, at any depth through records, as code names it after the record,
+// '.owner.kids', and by the fields' indexes; opaque is whether code names none of what lies in it by a field.
+type FieldPath
+	export var path as String
+	export var ty as ast.TypeID
+	export var steps as CountSteps
+	export var opaque as bool
+
+	static function make(consumes path String, ty ast.TypeID, consumes steps CountSteps, opaque bool) returns FieldPath
+		return FieldPath{path: path, ty: ty, steps: steps, opaque: opaque}
+	end 'make'
+end 'FieldPath'
+
+typealias FieldPaths = Array with FieldPath
+
+// fieldPaths are what the fields of a value of the type t reach, the value itself first, and a record always before its fields.
+function fieldPaths(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns FieldPaths
+	var paths = FieldPaths.create(0)
+	addFieldPaths(p, ms: ms, t: t, before: "", steps: CountSteps.create(0), around: ast.TypeIDList.create(0), paths: paths)
+	return paths
+end 'fieldPaths'
+
+function addFieldPaths(p ast.Project, ms ast.ModuleState, t ast.TypeID, before String, steps CountSteps, around ast.TypeIDList, mutates paths FieldPaths)
+	let content = ast.contentType(ms.types, reads: p.types, t: t)
+	let named = ast.typeKind(ms.types, reads: p.types, t: content) == ast.TypeKind.record and not ast.isTupleType(ms.types, reads: p.types, t: content) and not around.contains(content)
+	paths.push(FieldPath.make(before.clone(), ty: content, steps: steps.clone(), opaque: not named))
+	if not named then return
+	var within = around.clone()
+	within.push(content)
+	for (f, field) in ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: content)).fields.enumerated() 'fields'
+		var inner = steps.clone()
+		inner.push(f as Count)
+		addFieldPaths(p, ms: ms, t: ast.boundType(ms.types, reads: p.types, owner: content, declared: field.ty), before: "{before}.{field.name}", steps: inner, around: within, paths: paths)
+	end 'fields'
+end 'addFieldPaths'
+
+// noteGenericCallStores notes the stores that a call of generic code may make into what an unread lend gives it to change: those of
+// a built-in that is given a value whose type names a type parameter, and those of any other function that is not inferred to
+// store no key there.
+function noteGenericCallStores(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID)
+	let builtin = info.fn != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic != ast.Intrinsic.intrNone
+	if receiverChanges(info, receiver: receiver) and ast.mentionsTypeParam(ms.types, reads: p.types, t: typeOf(r, e: receiver)) 'receiver'
+		if givesTypeParam(r, p: p, ms: ms, info: info, given: receiver) if builtin else not storesNoKeys(p, ms: ms, info: info, index: ast.selfIndex) 'stores'
+			noteGenericStore(r, p: p, ms: ms, at: e, part: receiver)
+		end 'stores'
+	end 'receiver'
+	for i in 0 upto info.ordered.count() 'args'
+		if not argumentChanges(info, i: i) or not ast.mentionsTypeParam(ms.types, reads: p.types, t: typeOf(r, e: info.ordered.get(i))) then continue 'args'
+		if givesTypeParam(r, p: p, ms: ms, info: info, given: info.ordered.get(i)) if builtin else not storesNoKeys(p, ms: ms, info: info, index: i) 'stores'
+			noteGenericStore(r, p: p, ms: ms, at: e, part: info.ordered.get(i))
+		end 'stores'
+	end 'args'
+end 'noteGenericCallStores'
+
+// isGenericCode is whether the function being walked, or the one around a closure, has type parameters.
+function isGenericCode(r Ranges, p ast.Project, ms ast.ModuleState) returns bool
+	return r.declared != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.declared).generics.count() > 0
+end 'isGenericCode'
+
+// givesTypeParam is whether an argument of the call but given is a value whose type names a type parameter.
+function givesTypeParam(r Ranges, p ast.Project, ms ast.ModuleState, info ast.CallInfo, given ast.NodeID) returns bool
+	for arg in info.ordered 'args'
+		if arg != 0 and arg != given and ast.mentionsTypeParam(ms.types, reads: p.types, t: typeOf(r, e: arg)) then return true
+	end 'args'
+	return false
+end 'givesTypeParam'
+
+// noteGenericStore records the store at at into part, a place whose type names a type parameter, where an unread lend gives the
+// place: at an instance the value may hold a key, and the lend hide its owner (ir.requireGenericStores).
+function noteGenericStore(mutates r Ranges, p ast.Project, ms ast.ModuleState, at ast.NodeID, part ast.NodeID)
+	var lends = ast.UnreadLendList.create(0)
+	var h = holderOf(r, p: p, ms: ms, part: part, reads: false)
+	while h.found 'up'
+		if h.unread != Unread.nothing then lends.push(ast.UnreadLend.make(holderType(r, h: h), lent: h.lent))
+		if h.node == 0 then break 'up'
+		h = holderOf(r, p: p, ms: ms, part: h.node, reads: false)
+	end 'up'
+	if lends.count() == 0 or r.declared == ast.noFunc then return
+	let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.declared).nodeID as Count
+	if not r.typing.genericStores.has(body) then r.typing.genericStores.insert(body, value: ast.GenericStoreList.create(0))
+	r.typing.genericStores.expect(body, what: "generic store").push(ast.GenericStore.make(at, part: exprText(ms.tree(), e: part), ty: typeOf(r, e: ast.throughPlace(ms.tree(), typing: r.typing, e: part)), lends: lends))
+end 'noteGenericStore'

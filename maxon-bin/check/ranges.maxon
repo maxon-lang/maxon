@@ -121,7 +121,9 @@ type Ranges
 	export var unfitArms as ast.U32List
 	// keyMentions says by type whether a value of it names a table's key type anywhere (mentionsKey): what the rules of the
 	// owners of tables ask first.
-	export var keyMentions as BoolIntMap
+	export var keyMentions as ast.TypeFlagMap
+	// hiddenOwners says of each unread lend met which owners of tables it may hide (hiddenOwnersAt).
+	export var hiddenOwners as KnownHiddenList
 	// tables is the checker's (Checker.tables): false where no type the module meets holds a table.
 	export var tables as bool
 	// declMembers are the checker's (Checker.declMembers), which the walk holds until it gives them back.
@@ -132,7 +134,7 @@ type Ranges
 
 	// lentBy is a walk of the module that c checks, holding its typing and the members of its declarations until handBack.
 	static function lentBy(mutates c Checker) returns Ranges
-		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: BoolIntMap.new(), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: NeedlessTries.new()}
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: NeedlessTries.new()}
 	end 'lentBy'
 
 	// handBack gives c back what lentBy took, and into the errors the walk found.
@@ -716,23 +718,27 @@ function rangeLetStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast
 end 'rangeLetStmt'
 
 function rangeAssignStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
-	let since = r.written.count()
+	var since = r.written.count()
 	match consumes rangeAccumulation(r, p: p, ms: ms, s: s) 'accumulation'
 		some(a) then rangeAccumulate(r, p: p, ms: ms, s: s, a: a)
-		none then rangeAssign(r, p: p, ms: ms, s: s)
+		none then since = rangeAssign(r, p: p, ms: ms, s: s)
 	end 'accumulation'
 	let target = ast.assignStmtTarget(ms.tree(), id: s)
 	rangeCheckStore(r, p: p, ms: ms, s: s, target: target, value: ast.assignStmtValue(ms.tree(), id: s), since: since)
 	rangeForgetAssigned(r, p: p, ms: ms, target: target)
 end 'rangeAssignStmt'
 
-function rangeAssign(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
+// rangeAssign walks the assignment s, and is the count of the places written when its value began: a target that calls a
+// lend changes what holds it before the value is read.
+function rangeAssign(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID) returns Count
 	let target = ast.assignStmtTarget(ms.tree(), id: s)
 	let value = ast.assignStmtValue(ms.tree(), id: s)
+	var since = r.written.count()
 	match consumes rangePlaceOf(r, p: p, ms: ms, e: target) 'place'
 		some(place) then rangeAssignPlace(r, p: p, ms: ms, place: place, target: target, value: value)
-		none then rangeAssignOther(r, p: p, ms: ms, target: target, value: value)
+		none then since = rangeAssignOther(r, p: p, ms: ms, target: target, value: value)
 	end 'place'
+	return since
 end 'rangeAssign'
 
 function rangeAssignPlace(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, target ast.NodeID, value ast.NodeID)
@@ -851,9 +857,11 @@ function rangeAssignOffset(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 end 'rangeAssignOffset'
 
 // rangeAssignOther analyses an assignment to a place the analysis does not follow, whose change rangeForgetAssigned finds.
-function rangeAssignOther(mutates r Ranges, p ast.Project, ms ast.ModuleState, target ast.NodeID, value ast.NodeID)
+function rangeAssignOther(mutates r Ranges, p ast.Project, ms ast.ModuleState, target ast.NodeID, value ast.NodeID) returns Count
 	_ = rangeEval(r, p: p, ms: ms, e: target)
+	let since = r.written.count()
 	_ = rangeEval(r, p: p, ms: ms, e: value)
+	return since
 end 'rangeAssignOther'
 
 function rangeExprStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)

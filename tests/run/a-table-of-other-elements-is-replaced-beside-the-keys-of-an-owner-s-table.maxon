@@ -1,0 +1,76 @@
+// A table of the same key with other elements is not the table whose keys an owner holds, so it is replaced through a lend: one whose
+// elements are such tables themselves, and one that only the instance of generic code names.
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+typealias Nested = Table with (NodeKey, Nodes)
+
+typealias Names = Table with (NodeKey, String)
+
+typealias Keys = Array with NodeKey
+
+interface Holding uses Held
+	function held(mutates self) returns borrowed Held
+end 'Holding'
+
+type Nest
+	export var nested as Nested
+
+	static function make() returns Self
+		return Self{nested: Nested.create()}
+	end 'make'
+end 'Nest'
+
+type Named
+	export var names as Names
+
+	static function make() returns Self
+		return Self{names: Names.create()}
+	end 'make'
+end 'Named'
+
+type Owner implements Holding with Names
+	export var nodes as Nodes
+	export var kids as Keys
+	export var nest as Nest
+	export var named as Named
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create(), kids: Keys.create(0), nest: Nest.make(), named: Named.make()}
+	end 'make'
+
+	function nested(mutates self) returns borrowed Nested
+		return self.nest.nested
+	end 'nested'
+
+	function held(mutates self) returns borrowed Names
+		return self.named.names
+	end 'held'
+end 'Owner'
+
+function replaced(mutates s S, consumes value H) uses S, H where S implements Holding with H, H implements Droppable
+	_ = exchange(s.held(), value: value)
+end 'replaced'
+
+function show(o Owner)
+	for i in 0 upto o.kids.count() 'kids'
+		print("{o.nodes.get(o.kids.get(i))}\n")
+	end 'kids'
+end 'show'
+
+function main() returns ExitCode
+	var o = Owner.make()
+	let k = o.nodes.push(5)
+	o.kids.push(k)
+	_ = exchange(o.nested(), value: Nested.create())
+	show(o)
+	replaced(o, value: Names.create())
+	show(o)
+	return 0
+end 'main'
+
+//> 5
+//> 5

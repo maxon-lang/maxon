@@ -1,0 +1,399 @@
+// mentionsKey is whether a value of the type t names a table's key type anywhere: as a key, a type argument, a field or a payload,
+// to any depth. Every rule of owners asks it first, and a program with no table never passes it; known keeps the answers by type,
+// and a search that finds no key keeps false for each type it passed, which reaches none either.
+export function mentionsKey(p Project, ms ModuleState, t TypeID, mutates known TypeFlagMap) returns bool
+	if t == noType then return false
+	var slot as Count
+	if known.find(t as Count, slot: slot) then return known.valueAt(slot)
+	var search = KeySearch.make(noType)
+	let found = search.reaches(p, ms: ms, from: t, known: known)
+	if found 'found'
+		known.insert(t as Count, value: true)
+		return true
+	end 'found'
+	for u in search.seen 'seen'
+		known.insert(u as Count, value: false)
+	end 'seen'
+	return false
+end 'mentionsKey'
+
+// holdsKey is whether a value of the type t can hold a key of the type key that an owner of the key around it owns: a key, an
+// Option of one, a run of them, or a value that holds one in a field, a payload or an element, to any depth, but for what an
+// owner of the key inside it holds, which is that owner's, and for a table's own key argument, which is no value.
+export function holdsKey(p Project, ms ModuleState, t TypeID, key TypeID) returns bool
+	var search = KeySearch.make(key)
+	var none = TypeFlagMap.new()
+	return search.reaches(p, ms: ms, from: t, known: none)
+end 'holdsKey'
+
+// KeySearch is a search of the types a value holds for a key: the key it looks for, or none for any key type, which also counts a
+// table's key argument and passes into owners.
+export type KeySearch
+	export var key as TypeID
+	export var seen as TypeIDList
+	export var marks as TypeFlagMap
+	export var stack as TypeIDList
+
+	export static function make(key TypeID) returns KeySearch
+		return KeySearch{key: key, seen: TypeIDList.create(0), marks: TypeFlagMap.new(), stack: TypeIDList.create(0)}
+	end 'make'
+
+	// reaches is whether the search finds its key from the type from, where known says of a type whether it mentions any key.
+	export function reaches(mutates self, p Project, ms ModuleState, from TypeID, known TypeFlagMap) returns bool
+		self.visit(from)
+		while stack.count() > 0 'search'
+			let u = stack.pop()
+			var slot as Count
+			if known.find(u as Count, slot: slot) 'known'
+				if known.valueAt(slot) then return true
+				continue 'search'
+			end 'known'
+			if self.isSought(p, ms: ms, t: u) then return true
+			self.visitParts(p, ms: ms, t: u)
+		end 'search'
+		return false
+	end 'reaches'
+
+	function isSought(p Project, ms ModuleState, t TypeID) returns bool
+		let content = contentType(ms.types, reads: p.types, t: t)
+		if key != noType then return content == key
+		return typeKind(ms.types, reads: p.types, t: content) == TypeKind.intRange and isKeyType(p, ms: ms, t: content)
+	end 'isSought'
+
+	// visitParts adds the types a value of the type t holds: its type arguments, but a table's key, which only the search for any
+	// key counts, its fields and its payloads, and its generic's, unless it is an owner of the sought key.
+	export function visitParts(mutates self, p Project, ms ModuleState, t TypeID)
+		let content = contentType(ms.types, reads: p.types, t: t)
+		let kind = typeKind(ms.types, reads: p.types, t: content)
+		if kind == TypeKind.typeParam then return
+		if key != noType and ownerTableField(p, ms: ms, t: content, key: key).isSome() then return
+		let table = isGrowOnlyTable(p, ms: ms, t: content)
+		for (i, arg) in typeEntry(ms.types, reads: p.types, t: content).typeArgs.enumerated() 'args'
+			if table and i == 1 and key != noType then continue 'args'
+			self.visit(arg)
+		end 'args'
+		self.visitMembers(p, ms: ms, t: content)
+		let origin = originOf(ms.types, reads: p.types, t: content)
+		if origin != content and origin != noType then self.visitMembers(p, ms: ms, t: origin)
+	end 'visitParts'
+
+	function visitMembers(mutates self, p Project, ms ModuleState, t TypeID)
+		for field in typeEntry(ms.types, reads: p.types, t: t).fields 'fields'
+			self.visit(field.ty)
+		end 'fields'
+		for c in typeEntry(ms.types, reads: p.types, t: t).cases 'cases'
+			for payload in c.payload 'payload'
+				self.visit(payload.ty)
+			end 'payload'
+		end 'cases'
+	end 'visitMembers'
+
+	export function visit(mutates self, t TypeID)
+		if t == noType or marks.has(t as Count) then return
+		marks.insert(t as Count, value: true)
+		seen.push(t)
+		stack.push(t)
+	end 'visit'
+end 'KeySearch'
+
+// mentionedKeys are the key types that a value of the type t names anywhere, inside the owners in it too, each once.
+export function mentionedKeys(p Project, ms ModuleState, t TypeID) returns TypeIDList
+	var keys = TypeIDList.create(0)
+	var search = KeySearch.make(noType)
+	search.visit(t)
+	while search.stack.count() > 0 'search'
+		let content = contentType(ms.types, reads: p.types, t: search.stack.pop())
+		if search.isSought(p, ms: ms, t: content) and not keys.contains(content) then keys.push(content)
+		search.visitParts(p, ms: ms, t: content)
+	end 'search'
+	return keys
+end 'mentionedKeys'
+
+// ownerTableField is the field of the record t that holds its Table of the key, where t owns one: a record of no type
+// parameters, whose fields every module knows.
+export function ownerTableField(p Project, ms ModuleState, t TypeID, key TypeID) returns Option with Count
+	let content = contentType(ms.types, reads: p.types, t: t)
+	if not isOwnerRecord(p, ms: ms, t: content) then return Option.none
+	for (f, field) in typeEntry(ms.types, reads: p.types, t: content).fields.enumerated() 'fields'
+		if tableKeyOf(p, ms: ms, t: field.ty) == key then return Option.some(f as Count)
+	end 'fields'
+	return Option.none
+end 'ownerTableField'
+
+// ownedKeys are the keys of the tables the record t owns, one for each table.
+export function ownedKeys(p Project, ms ModuleState, t TypeID) returns TypeIDList
+	var keys = TypeIDList.create(0)
+	let content = contentType(ms.types, reads: p.types, t: t)
+	if not isOwnerRecord(p, ms: ms, t: content) then return keys
+	for field in typeEntry(ms.types, reads: p.types, t: content).fields 'fields'
+		let key = tableKeyOf(p, ms: ms, t: field.ty)
+		if key != noType then keys.push(key)
+	end 'fields'
+	return keys
+end 'ownedKeys'
+
+// isOwnerRecord is whether a record of the type t may own a table: a record that is neither generic nor an instance of one.
+export function isOwnerRecord(p Project, ms ModuleState, t TypeID) returns bool
+	if typeKind(ms.types, reads: p.types, t: t) != TypeKind.record then return false
+	return typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 and typeEntry(ms.types, reads: p.types, t: t).typeParams.count() == 0
+end 'isOwnerRecord'
+
+// tableKeyOf is the key of the Table t, or none where t is no Table.
+export function tableKeyOf(p Project, ms ModuleState, t TypeID) returns TypeID
+	let content = contentType(ms.types, reads: p.types, t: t)
+	if typeKind(ms.types, reads: p.types, t: content) != TypeKind.builtinArray or originOf(ms.types, reads: p.types, t: content) != p.builtins.tableOrigin then return noType
+	return tableKeyType(ms.types, reads: p.types, t: content)
+end 'tableKeyOf'
+
+// isKeyType is whether t is a key of a Table: an alias that implements TableKey over its whole range.
+export function isKeyType(p Project, ms ModuleState, t TypeID) returns bool
+	if not isSubtypeOf(ms.types, reads: p.types, sub: t, sup: p.builtins.tableKeyTy) then return false
+	return typeEntry(ms.types, reads: p.types, t: t).sameRange(typeEntry(ms.types, reads: p.types, t: p.builtins.tableKeyTy))
+end 'isKeyType'
+
+// isGrowOnlyTable is whether the type t is a Table or a SideTable, which only grow: nothing shrinks either but its
+// replacement.
+export function isGrowOnlyTable(p Project, ms ModuleState, t TypeID) returns bool
+	if typeKind(ms.types, reads: p.types, t: t) != TypeKind.builtinArray then return false
+	let origin = originOf(ms.types, reads: p.types, t: t)
+	return origin == p.builtins.tableOrigin or origin == p.builtins.sideTableOrigin
+end 'isGrowOnlyTable'
+
+// isTableField is whether the place of the type t may be the table at the field f of the owner. A place is lent and changed as its own type
+// alone, whatever the typealiases that name it, so a table of the same key and of other elements is another; t names a type
+// parameter where only an instance says what its elements are.
+export function isTableField(p Project, ms ModuleState, owner TypeID, f Count, t TypeID) returns bool
+	let content = contentType(ms.types, reads: p.types, t: t)
+	let field = typeEntry(ms.types, reads: p.types, t: contentType(ms.types, reads: p.types, t: owner)).fieldAt(f).ty
+	return contentType(ms.types, reads: p.types, t: field) == content or mentionsTypeParam(ms.types, reads: p.types, t: content)
+end 'isTableField'
+
+// keysOutsideTable is the first field of the record t but table, its Table of the key, that can hold a key of the key.
+export function keysOutsideTable(p Project, ms ModuleState, t TypeID, table Count, key TypeID) returns Option with Count
+	for (f, field) in typeEntry(ms.types, reads: p.types, t: contentType(ms.types, reads: p.types, t: t)).fields.enumerated() 'fields'
+		if f as Count != table and holdsKey(p, ms: ms, t: field.ty, key: key) then return Option.some(f as Count)
+	end 'fields'
+	return Option.none
+end 'keysOutsideTable'
+
+// HiddenOwners are the owners of tables that may lie between the place a call lends and the call's receiver, which nothing reads of
+// the function that the call runs (docs/SUBSET.md, "Tables"): the owners inside the receiver's type that have a place of the lent
+// type, and whether there may be one that no type names, behind a type parameter or an interface value.
+export type HiddenOwners
+	export var owners as TypeIDList
+	export var unnamed as bool
+
+	export static function nowhere() returns HiddenOwners
+		return HiddenOwners{owners: TypeIDList.create(0), unnamed: false}
+	end 'nowhere'
+
+	// anywhere is what a call through a requirement hides, whose function the receiver's type does not say.
+	export static function anywhere() returns HiddenOwners
+		return HiddenOwners{owners: TypeIDList.create(0), unnamed: true}
+	end 'anywhere'
+
+	// within is what a method hides that lends a place of the type lent in a receiver of the type receiver.
+	export static function within(p Project, ms ModuleState, receiver TypeID, lent TypeID) returns HiddenOwners
+		let content = contentType(ms.types, reads: p.types, t: receiver)
+		let place = contentType(ms.types, reads: p.types, t: lent)
+		var hidden = HiddenOwners{owners: TypeIDList.create(0), unnamed: mentionsTypeParam(ms.types, reads: p.types, t: content) or typeEntry(ms.types, reads: p.types, t: content).typeParams.count() > 0}
+		if hidden.unnamed then return hidden
+		if lendsAcross(p, ms: ms, t: content, lent: place) then return HiddenOwners.anywhere()
+		var inside = PlaceSearch.from(content)
+		while inside.advance(p, ms: ms) 'inside'
+			let t = inside.current().content
+			if lendsAcross(p, ms: ms, t: t, lent: place) then return HiddenOwners.anywhere()
+			if ownedKeys(p, ms: ms, t: t).count() > 0 and not hidden.owners.contains(t) and hasPlaceOf(p, ms: ms, t: t, lent: place) then hidden.owners.push(t)
+		end 'inside'
+		return hidden
+	end 'within'
+
+	// hidesOwner is whether an owner of the key may be among them.
+	export function hidesOwner(p Project, ms ModuleState, key TypeID) returns bool
+		return unnamed or self.ownerOf(p, ms: ms, key: key) != noType
+	end 'hidesOwner'
+
+	// ownerOf is the first of the named owners that owns a table of the key, or none.
+	export function ownerOf(p Project, ms ModuleState, key TypeID) returns TypeID
+		for owner in owners 'owners'
+			if ownerTableField(p, ms: ms, t: owner, key: key).isSome() then return owner
+		end 'owners'
+		return noType
+	end 'ownerOf'
+
+	// keysElsewhere is whether one of them that owns a table of the key, of the type table, may hold keys of it beside the table.
+	export function keysElsewhere(p Project, ms ModuleState, key TypeID, table TypeID) returns bool
+		if unnamed then return true
+		for owner in owners 'owners'
+			if strandsKeys(p, ms: ms, owner: owner, key: key, table: table) then return true
+		end 'owners'
+		return false
+	end 'keysElsewhere'
+end 'HiddenOwners'
+
+// strandsKeys is whether the owner owns a table of the key that a place of the type table may be, and may hold keys of it beside it, which
+// would name elements of a table it no longer holds where the place is given another.
+function strandsKeys(p Project, ms ModuleState, owner TypeID, key TypeID, table TypeID) returns bool
+	let held = ownerTableField(p, ms: ms, t: owner, key: key)
+	if not held.isSome() then return false
+	let f = held.unwrap()
+	return isTableField(p, ms: ms, owner: owner, f: f, t: table) and keysOutsideTable(p, ms: ms, t: owner, table: f, key: key).isSome()
+end 'strandsKeys'
+
+// lendsAcross is whether t is an interface a value of which may lend a place of the type lent, out of whatever it holds.
+function lendsAcross(p Project, ms ModuleState, t TypeID, lent TypeID) returns bool
+	return typeKind(ms.types, reads: p.types, t: t) == TypeKind.interfaceTy and hasPlaceOf(p, ms: ms, t: t, lent: lent)
+end 'lendsAcross'
+
+// hasPlaceOf is whether a value of the type t may have a place of the type lent inside it, strictly.
+export function hasPlaceOf(p Project, ms ModuleState, t TypeID, lent TypeID) returns bool
+	var places = PlaceSearch.from(t)
+	while places.advance(p, ms: ms) 'places'
+		if places.current().standsFor(p, ms: ms, t: lent) then return true
+	end 'places'
+	return false
+end 'hasPlaceOf'
+
+// PlaceType is the type of a place that a search passes, content, what it holds, written over the type parameters of the type owner
+// where it names one that owner does not say what it stands for.
+type PlaceType
+	export var owner as TypeID
+	export var content as TypeID
+
+	static function make(owner TypeID, content TypeID) returns PlaceType
+		return PlaceType{owner: owner, content: content}
+	end 'make'
+
+	// standsFor is whether the place may be of the type t. An instance that the declaration writes over its type parameters is
+	// taken for t where t is one of the same generic at arguments that the parameters may stand for: nothing here makes a type.
+	export function standsFor(p Project, ms ModuleState, t TypeID) returns bool
+		if content == t then return true
+		if typeKind(ms.types, reads: p.types, t: content) == TypeKind.typeParam then return false
+		return mayBe(p, ms: ms, owner: owner, declared: content, t: t)
+	end 'standsFor'
+end 'PlaceType'
+
+// mayBe is whether declared, written in the type owner, may be the type t.
+function mayBe(p Project, ms ModuleState, owner TypeID, declared TypeID, t TypeID) returns bool
+	let content = contentType(ms.types, reads: p.types, t: boundType(ms.types, reads: p.types, owner: owner, declared: contentType(ms.types, reads: p.types, t: declared)))
+	let want = contentType(ms.types, reads: p.types, t: t)
+	if content == want or typeKind(ms.types, reads: p.types, t: content) == TypeKind.typeParam then return true
+	if not mentionsTypeParam(ms.types, reads: p.types, t: content) or originOf(ms.types, reads: p.types, t: content) != originOf(ms.types, reads: p.types, t: want) then return false
+	for (i, arg) in typeEntry(ms.types, reads: p.types, t: content).typeArgs.enumerated() 'args'
+		if i >= typeEntry(ms.types, reads: p.types, t: want).typeArgs.count() or not mayBe(p, ms: ms, owner: owner, declared: arg, t: typeArgAt(ms.types, reads: p.types, t: want, index: i as Count)) then return false
+	end 'args'
+	return true
+end 'mayBe'
+
+typealias PlaceTypes = Array with PlaceType
+
+// PlaceSearch walks the types of the places inside a value, strictly, to any depth: its fields, elements, payloads and type arguments,
+// into the owners of tables, and what the requirements of an interface value lend.
+type PlaceSearch
+	var seen as PlaceTypes
+	var at as Count
+	var start as TypeID
+
+	export static function from(t TypeID) returns PlaceSearch
+		return PlaceSearch{seen: PlaceTypes.create(0), at: 0 as Count, start: t}
+	end 'from'
+
+	// advance moves to the next place, and says whether there is one.
+	export function advance(mutates self, p Project, ms ModuleState) returns bool
+		let part = self.current() if at > 0 else PlaceType.make(noType, content: start)
+		self.visitParts(p, ms: ms, t: part.content, owner: part.owner)
+		if at >= seen.count() then return false
+		at = at + 1
+		return true
+	end 'advance'
+
+	export function current() returns PlaceType
+		let last = try at - 1 otherwise panic("ast: a search of places read before it moved")
+		return (try seen.get(last) otherwise panic("ast: a search of places past those it met")).clone()
+	end 'current'
+
+	function visitParts(mutates self, p Project, ms ModuleState, t TypeID, owner TypeID)
+		if typeKind(ms.types, reads: p.types, t: t) == TypeKind.typeParam then return
+		for arg in typeEntry(ms.types, reads: p.types, t: t).typeArgs.clone() 'args'
+			self.visit(p, ms: ms, declared: arg, owner: owner)
+		end 'args'
+		if typeKind(ms.types, reads: p.types, t: t) == TypeKind.interfaceTy 'lends'
+			for req in requirementsOf(ms.types, reads: p.types, iface: t) 'requirements'
+				if funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).result != ResultConv.resultBorrowed then continue 'requirements'
+				self.visit(p, ms: ms, declared: funcEntry(ms.funcs, funcReads: p.funcs, f: req.sig).retTy, owner: t)
+				for binding in req.bindings 'bindings'
+					self.visit(p, ms: ms, declared: binding, owner: t)
+				end 'bindings'
+			end 'requirements'
+			return
+		end 'lends'
+		self.visitMembers(p, ms: ms, t: t, owner: t)
+		let origin = originOf(ms.types, reads: p.types, t: t)
+		if origin != t and origin != noType then self.visitMembers(p, ms: ms, t: origin, owner: t)
+	end 'visitParts'
+
+	function visitMembers(mutates self, p Project, ms ModuleState, t TypeID, owner TypeID)
+		for field in typeEntry(ms.types, reads: p.types, t: t).fields 'fields'
+			self.visit(p, ms: ms, declared: field.ty, owner: owner)
+		end 'fields'
+		for c in typeEntry(ms.types, reads: p.types, t: t).cases 'cases'
+			for payload in c.payload 'payload'
+				self.visit(p, ms: ms, declared: payload.ty, owner: owner)
+			end 'payload'
+		end 'cases'
+	end 'visitMembers'
+
+	function visit(mutates self, p Project, ms ModuleState, declared TypeID, owner TypeID)
+		if declared == noType then return
+		var content = contentType(ms.types, reads: p.types, t: declared)
+		if owner != noType then content = contentType(ms.types, reads: p.types, t: boundType(ms.types, reads: p.types, owner: owner, declared: content))
+		// An instance written over no type parameter is one type wherever it is written.
+		let within = owner if mentionsTypeParam(ms.types, reads: p.types, t: content) else noType
+		for earlier in seen 'seen'
+			if earlier.content == content and earlier.owner == within then return
+		end 'seen'
+		seen.push(PlaceType.make(within, content: content))
+	end 'visit'
+end 'PlaceSearch'
+
+// UnreadLend is a call that lends a place of the type lent in its receiver, of the type receiver, by a function whose body the
+// owner walk does not read (check.holderOf).
+export type UnreadLend
+	export var receiver as TypeID
+	export var lent as TypeID
+
+	export static function make(receiver TypeID, lent TypeID) returns UnreadLend
+		return UnreadLend{receiver: receiver, lent: lent}
+	end 'make'
+end 'UnreadLend'
+
+export typealias UnreadLendList = Array with UnreadLend
+
+// GenericStore is a store of generic code at the node at into part, a place of the type ty that names a type parameter, through
+// the unread lends lends: whether the value may hold a key whose owner a lend hides is known only at each instance
+// (ir.requireGenericStores).
+export type GenericStore
+	export var at as NodeID
+	export var part as String
+	export var ty as TypeID
+	export var lends as UnreadLendList
+
+	export static function make(at NodeID, consumes part String, ty TypeID, consumes lends UnreadLendList) returns GenericStore
+		return GenericStore{at: at, part: part, ty: ty, lends: lends}
+	end 'make'
+end 'GenericStore'
+
+export typealias GenericStoreList = Array with GenericStore
+
+// hiddenKeyOf is a key that a value stored in place may hold, where the unread lend lend may give the place inside the owner of that
+// key's table, its receiver among them, or none. The table itself holds none, and may be replaced where the owner holds no key of it
+// elsewhere.
+export function hiddenKeyOf(p Project, ms ModuleState, place TypeID, lend UnreadLend) returns TypeID
+	let hidden = HiddenOwners.within(p, ms: ms, receiver: lend.receiver, lent: lend.lent)
+	for key in mentionedKeys(p, ms: ms, t: place) 'keys'
+		if holdsKey(p, ms: ms, t: place, key: key) and (ownerTableField(p, ms: ms, t: lend.receiver, key: key).isSome() or hidden.hidesOwner(p, ms: ms, key: key)) then return key
+		if tableKeyOf(p, ms: ms, t: place) != key then continue 'keys'
+		if hidden.keysElsewhere(p, ms: ms, key: key, table: place) or strandsKeys(p, ms: ms, owner: lend.receiver, key: key, table: place) then return key
+	end 'keys'
+	return noType
+end 'hiddenKeyOf'

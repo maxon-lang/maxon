@@ -1842,13 +1842,33 @@ proves it at each store into an owner and knows it at each read out of one:
   union cases and arrays of such parts; a static factory whose body is one return of a record literal (`check.isLiteralFactory`)
   is read as that literal with the arguments written in. A `let` (never assigned after it is bound) is read as the value it was
   bound to, whose keys, runs and reads count only where each is a `let` or a parameter taken to read, as the analysis knows them at
-  the store: `let up = Option.some(k)` stores as `Option.some(k)` does while `k` is still the table's. A part that holds a key the
+  the store: `let up = Option.some(k)` stores as `Option.some(k)` does while `k` is still the table's. A call of a
+  `mutates self` method that lends the part (`t.first().up = Option.some(k)`) changes the owner before the stored value is
+  read, so the key is proven of what the owner holds after it: where the method may replace the table, no key known before
+  the call is the table's. A part that holds a key the
   analysis cannot see into, a `var` record or `Option` or an array a function made, is refused (`E3057`, naming `try t.check(k)`). An owner's literal takes a new table, or
   one the analysis knows is empty, and its other fields hold no key yet (`Option.none`); the keys come with the pushes after it.
 - **A read knows its keys.** A key read out of an owner, through fields, a get's lent element, a method that lends a place in
-  its receiver, a let bound to such a lend, `clone()` and an `Option`'s `unwrap` or a `match` that binds its payload, is below
-  the count of the nearest owner's table of its key where the analysis follows the owner as a place, so a get by it has no test;
+  its receiver and hides no owner of its key (below), a let bound to such a lend, `clone()` and an `Option`'s `unwrap` or a
+  `match` that binds its payload, is below the count of the nearest owner's table of its key where the analysis follows the
+  owner as a place, so a get by it has no test;
   a run of keys read out of one ends at most at the count, so a `for` over it gives keys of the table.
+- **A lend may hide the owner.** A call through a requirement, on a value of a type parameter or an interface, hides
+  every owner. A method that lends a place, and is no built-in, hides the owners of a key `K` that its receiver's type
+  holds inside it (or a type parameter, or an interface value whose requirements lend, that may be one), where one of them
+  has a place of the lent type: the method's body says which place it lends, and the analysis does not read it. So does the
+  `current()` of a cursor that a `for` walks, and a cursor that the loop makes with `createIterator()` hides
+  every owner, whatever it holds: its elements may be of a value made there, so a key read out of one is converted even where the
+  collection itself is the owner and the cursor holds a copy of its elements (`o.nodes.get(try o.nodes.check(link.to) ...)`).
+  A hidden owner that holds no key of `K` beside its table does not shield the ones that the code names: the receiver's own
+  table is replaced through its lend only where the receiver holds no keys of it elsewhere either.
+  Through such a call a store of a value that holds a key of `K` is refused (`E3057`), whatever the key, and so is a
+  replacement of a table of `K` where such an owner holds keys of it elsewhere. A key of `K` read through it is not known
+  to be any table's. Store the key through the owner by name (`w.owner.kids.push(k)`), in a method of the holder whose key
+  parameter is tied to the table, or through a requirement that the owner meets with `try self.t.check(k)`. A store of a
+  value that holds no key (`Option.none`, an empty array) is as it is anywhere. In generic code a store of a value of a type
+  parameter (`exchange(s.slot(), value: v)`) is judged where the code runs with a type that holds a key, by the type the
+  receiver has there (`ir.requireGenericStores`).
 - **A call is given a part to change only where it stores no key there.** The declare stage infers of each parameter taken
   `mutates` or `sets` and each receiver taken `mutates` whose type names a key whether the body may store a key in it, by any
   path, as it infers whether it keeps its tables (`check.inferFlags`, `ParamFlag.storesNoKeys`, `FuncFacts.selfStoresNoKeys`,

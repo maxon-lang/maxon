@@ -68,10 +68,10 @@ typealias FlagSubjects = Array with FlagSubject
 // (followsTable), and whether it names a table's key (mentionsKey).
 type FlagKnown
 	export var tables as BoolIntMap
-	export var keys as BoolIntMap
+	export var keys as ast.TypeFlagMap
 
 	static function new() returns FlagKnown
-		return FlagKnown{tables: BoolIntMap.new(), keys: BoolIntMap.new()}
+		return FlagKnown{tables: BoolIntMap.new(), keys: ast.TypeFlagMap.new()}
 	end 'new'
 end 'FlagKnown'
 
@@ -168,7 +168,7 @@ let elementMethod = "get"
 function takesSubject(p ast.Project, ms ast.ModuleState, flow FlagFlow, conv ast.Convention, t ast.TypeID, mutates known FlagKnown) returns bool
 	return match flow 'flow'
 		keepsTables gives conv == ast.Convention.convMutates and followsTable(p, ms: ms, t: t, known: known.tables)
-		storesNoKeys gives (conv == ast.Convention.convMutates or conv == ast.Convention.convSets) and mentionsKey(p, ms: ms, t: t, known: known.keys)
+		storesNoKeys gives (conv == ast.Convention.convMutates or conv == ast.Convention.convSets) and ast.mentionsKey(p, ms: ms, t: t, known: known.keys)
 	end 'flow'
 end 'takesSubject'
 
@@ -196,7 +196,7 @@ end 'followsTable'
 function holdsTable(p ast.Project, ms ast.ModuleState, t ast.TypeID, depth Count, unknown bool) returns bool
 	if t == ast.noType then return false
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
-	if isGrowOnlyTable(p, ms: ms, t: content) then return true
+	if ast.isGrowOnlyTable(p, ms: ms, t: content) then return true
 	let kind = ast.typeKind(ms.types, reads: p.types, t: content)
 	if kind == ast.TypeKind.typeParam then return unknown
 	if kind != ast.TypeKind.record or depth == 0 then return false
@@ -356,7 +356,7 @@ function judgedPlace(p ast.Project, ms ast.ModuleState, flow FlagFlow, place Sub
 	let deepest = placeDepth as Count
 	let breaks = match flow 'flow'
 		keepsTables gives place.depth <= deepest and (place.ty == ast.noType or holdsTable(p, ms: ms, t: place.ty, depth: deepest - place.depth, unknown: true))
-		storesNoKeys gives place.ty == ast.noType or mentionsKey(p, ms: ms, t: place.ty, known: known.keys)
+		storesNoKeys gives place.ty == ast.noType or ast.mentionsKey(p, ms: ms, t: place.ty, known: known.keys)
 	end 'flow'
 	return place.clone() if breaks else SubjectPlace.none()
 end 'judgedPlace'
@@ -453,7 +453,7 @@ function calleeBeforeBodies(c Checker, p ast.Project, ms ast.ModuleState, fn ast
 	let held = declaredPlaceType(c, p: p, ms: ms, fn: fn, e: ast.memberExprObj(ms.tree(), id: callee))
 	if held == ast.noType then return ast.noFunc
 	let content = ast.contentType(ms.types, reads: p.types, t: held)
-	if not isGrowOnlyTable(p, ms: ms, t: content) then return ast.noFunc
+	if not ast.isGrowOnlyTable(p, ms: ms, t: content) then return ast.noFunc
 	return uniqueMethod(c, p: p, ms: ms, t: content, name: ast.memberExprName(ms.tree(), id: callee))
 end 'calleeBeforeBodies'
 
@@ -485,7 +485,7 @@ end 'receiverBreaks'
 // receiverReplaces is whether the method name of the type t may replace a table of its receiver: no method of a table does,
 // and a method of a record may unless it reads its receiver or is marked to keep it.
 function receiverReplaces(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
-	if isGrowOnlyTable(p, ms: ms, t: t) then return false
+	if ast.isGrowOnlyTable(p, ms: ms, t: t) then return false
 	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.record then return true
 	return match consumes ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findMethod(name) 'found'
 		some(m) gives changesReceiver(p, ms: ms, m: m, flag: ast.ParamFlag.keepsTables)

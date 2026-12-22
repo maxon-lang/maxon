@@ -531,6 +531,7 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	let sinceArgs = r.written.count()
 	if receiver != 0 then _ = rangeEval(r, p: p, ms: ms, e: receiver)
 	if call.kind == ast.CallKind.callValue then _ = rangeEval(r, p: p, ms: ms, e: ast.callExprCallee(ms.tree(), id: e))
+	let afterReceiver = r.written.count()
 	var first = anySpan()
 	var afterFirst = r.written.count()
 	var second = anySpan()
@@ -547,7 +548,7 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 			end 'second'
 		end 'given'
 	end 'args'
-	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: receiver, since: sinceArgs)
+	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: receiver, since: sinceArgs, stored: StoreSince.make(sinceArgs, receiver: afterReceiver, first: afterFirst if receiver == 0 else sinceArgs))
 	var chosen = ast.Intrinsic.intrNone
 	var runs = ast.Intrinsic.intrNone
 	if receiver != 0 'receiver'
@@ -572,10 +573,10 @@ end 'rangeCallFailure'
 
 // rangeCallChecks holds the call e, which site makes, to what every call, written or made with no call syntax, proves where it
 // is made: the precondition of its function and the stores of keys into what it changes. since is where the places written
-// since its arguments began are.
-function rangeCallChecks(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, site CallSite, info ast.CallInfo, receiver ast.NodeID, since Count)
+// since its arguments began are, and stored where those written since each stored value began are.
+function rangeCallChecks(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, site CallSite, info ast.CallInfo, receiver ast.NodeID, since Count, stored StoreSince)
 	rangeProvePreconditions(r, p: p, ms: ms, e: e, site: site, info: info, receiver: receiver, since: since)
-	rangeCheckCallStores(r, p: p, ms: ms, e: e, info: info, receiver: receiver, since: since)
+	rangeCheckCallStores(r, p: p, ms: ms, e: e, info: info, receiver: receiver, since: stored)
 end 'rangeCallChecks'
 
 // rangeCallEffects forgets what a call may change: each argument taken to change, and a receiver taken to change, by the count
@@ -600,7 +601,7 @@ end 'rangeArgumentEffects'
 // rangeImplicitCall walks a call that site makes with no call syntax, at the node e, whose arguments and receiver have been
 // walked since since: it proves and changes what a written call does.
 function rangeImplicitCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, site CallSite, info ast.CallInfo, receiver ast.NodeID, since Count)
-	rangeCallChecks(r, p: p, ms: ms, e: e, site: site, info: info, receiver: receiver, since: since)
+	rangeCallChecks(r, p: p, ms: ms, e: e, site: site, info: info, receiver: receiver, since: since, stored: StoreSince.all(since))
 	rangeCallEffects(r, p: p, ms: ms, info: info, receiver: receiver, chosen: ast.Intrinsic.intrNone)
 end 'rangeImplicitCall'
 
@@ -661,7 +662,7 @@ function rangeAsyncCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	let call = r.typing.calls.expect(e as Count, what: "async call").clone()
 	let sinceArgs = r.written.count()
 	rangeEvalEach(r, p: p, ms: ms, values: call.ordered)
-	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: ast.callReceiver(ms.tree(), e: e, kind: call.kind), since: sinceArgs)
+	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: ast.callReceiver(ms.tree(), e: e, kind: call.kind), since: sinceArgs, stored: StoreSince.all(sinceArgs))
 	rangeArgumentEffects(r, p: p, ms: ms, info: call)
 end 'rangeAsyncCall'
 
@@ -1107,7 +1108,7 @@ end 'tablesWithin'
 function addTablesWithin(p ast.Project, ms ast.ModuleState, place Place, t ast.TypeID, mutates records ast.TypeIDList, mutates tables PlaceList)
 	if t == ast.noType then return
 	let content = contentWithin(p, ms: ms, t: t, records: records)
-	if isGrowOnlyTable(p, ms: ms, t: content) 'table'
+	if ast.isGrowOnlyTable(p, ms: ms, t: content) 'table'
 		tables.push(place.clone())
 		return
 	end 'table'

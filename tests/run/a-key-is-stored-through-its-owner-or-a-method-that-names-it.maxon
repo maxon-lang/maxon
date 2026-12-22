@@ -1,0 +1,189 @@
+// A key reaches an owner of a table by the owner's own name, by a method whose key parameter is tied to the table, and by a
+// requirement that the owner meets with a check of it. A lend that may hide the owner still changes what holds no key, a method
+// that lends the owner itself hides nothing, and neither does one of an owner that holds no other.
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+typealias Keys = Array with NodeKey
+
+type Link
+	export var to as NodeKey
+
+	static function make(to NodeKey) returns Self
+		return Self{to: to}
+	end 'make'
+end 'Link'
+
+typealias Links = Array with Link
+
+interface Lends
+	function lent(mutates self) returns borrowed Keys
+end 'Lends'
+
+type Owner implements Lends
+	export var nodes as Nodes
+	export var kids as Keys
+	export var links as Links
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create(), kids: Keys.create(0), links: Links.create(0)}
+	end 'make'
+
+	function lent(mutates self) returns borrowed Keys
+		return self.kids
+	end 'lent'
+end 'Owner'
+
+type Wrap
+	export var owner as Owner
+
+	static function make() returns Self
+		return Self{owner: Owner.make()}
+	end 'make'
+
+	function keys(mutates self) returns borrowed Keys
+		return self.owner.kids
+	end 'keys'
+
+	function links() returns borrowed Links
+		return self.owner.links
+	end 'links'
+
+	function table(mutates self) returns borrowed Nodes
+		return self.owner.nodes
+	end 'table'
+end 'Wrap'
+
+extension Wrap
+	// The key is tied to the one table of its type that a Wrap holds.
+	function addKid(mutates self, k NodeKey)
+		self.owner.kids.push(k)
+	end 'addKid'
+
+	function whole(mutates self) returns borrowed Owner
+		return self.owner
+	end 'whole'
+end 'Wrap'
+
+interface Adds
+	function addKey(mutates self, k NodeKey)
+end 'Adds'
+
+extension Owner implements Adds
+	function addKey(mutates self, k NodeKey)
+		self.kids.push(try self.nodes.check(k) otherwise return)
+	end 'addKey'
+end 'Owner'
+
+function addThrough(mutates s T, k NodeKey) uses T where T implements Adds
+	s.addKey(k)
+end 'addThrough'
+
+// A requirement's lend changes what holds no key.
+function countThrough(mutates s T) uses T returns Count where T implements Lends
+	s.lent().reserve(8)
+	return s.lent().count()
+end 'countThrough'
+
+// Bare owns a table and holds no key of it elsewhere, so what lends the table may replace it.
+type Bare
+	export var nodes as Nodes
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create()}
+	end 'make'
+end 'Bare'
+
+type BareWrap
+	export var bare as Bare
+
+	static function make() returns Self
+		return Self{bare: Bare.make()}
+	end 'make'
+
+	function table(mutates self) returns borrowed Nodes
+		return self.bare.nodes
+	end 'table'
+end 'BareWrap'
+
+function refill(mutates ns Nodes)
+	ns = Nodes.create()
+	_ = ns.push(6)
+end 'refill'
+
+function clear(mutates ks Keys)
+	ks.clear()
+end 'clear'
+
+typealias Tags = Array with Tag
+
+// Pair holds an owner, which has no place of the type that its method lends.
+type Pair
+	export var owner as Owner
+	export var tags as Tags
+
+	static function make() returns Self
+		return Self{owner: Owner.make(), tags: Tags.create(0)}
+	end 'make'
+
+	function lentTags(mutates self) returns borrowed Tags
+		return self.tags
+	end 'lentTags'
+end 'Pair'
+
+function show(o Owner)
+	for i in 0 upto o.kids.count() 'kids'
+		print("{o.nodes.get(o.kids.get(i))}\n")
+	end 'kids'
+	for i in 0 upto o.links.count() 'links'
+		print("{o.nodes.get(o.links.get(i).to)}\n")
+	end 'links'
+end 'show'
+
+function main() returns ExitCode
+	var w = Wrap.make()
+	let first = w.owner.nodes.push(1)
+	w.owner.kids.push(first)
+	let second = w.owner.nodes.push(2)
+	w.addKid(second)
+	_ = w.whole().nodes.push(4)
+	show(w.owner)
+	// Through a lend that may hide the owner: what holds no key.
+	_ = w.table().push(3)
+	w.keys().reserve(16)
+	show(w.owner)
+	clear(w.keys())
+	_ = exchange(w.keys(), value: Keys.create(0))
+	show(w.owner)
+	print("{w.owner.nodes.count()}\n")
+	var o = Owner.make()
+	let k = o.nodes.push(5)
+	o.lent().reserve(4)
+	addThrough(o, k: k)
+	addThrough(o, k: 4000 as NodeKey)
+	print("{countThrough(o)} through the lend\n")
+	show(o)
+	var b = BareWrap.make()
+	_ = b.bare.nodes.push(5)
+	refill(b.table())
+	b.bare.nodes = Nodes.create()
+	_ = exchange(b.table(), value: Nodes.create())
+	print("{b.bare.nodes.count()}\n")
+	var p = Pair.make()
+	p.lentTags().push(7)
+	print("{p.tags.count()}\n")
+	return 0
+end 'main'
+
+//> 1
+//> 2
+//> 1
+//> 2
+//> 4
+//> 1 through the lend
+//> 5
+//> 0
+//> 1

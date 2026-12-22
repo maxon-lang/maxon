@@ -1,0 +1,96 @@
+// A store of generic code goes through what one requirement lends of what another does, and is judged at the types of both.
+// expect-error: E3057 at 88:6
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+typealias Keys = Array with NodeKey
+
+typealias KeyOption = Option with NodeKey
+
+type Link
+	export var to as NodeKey
+
+	static function make(to NodeKey) returns Self
+		return Self{to: to}
+	end 'make'
+end 'Link'
+
+typealias Links = Array with Link
+
+interface Lends
+	function lent(mutates self) returns borrowed Keys
+end 'Lends'
+
+interface Slot uses Held
+	function slot(mutates self) returns borrowed Held
+end 'Slot'
+
+type Owner implements Lends, Slot with Keys
+	export var nodes as Nodes
+	export var kids as Keys
+	export var links as Links
+	export var up as KeyOption
+
+	static function make() returns Self
+		return Self{nodes: Nodes.create(), kids: Keys.create(0), links: Links.create(0), up: Option.none}
+	end 'make'
+
+	function lent(mutates self) returns borrowed Keys
+		return self.kids
+	end 'lent'
+
+	function slot(mutates self) returns borrowed Keys
+		return self.kids
+	end 'slot'
+end 'Owner'
+
+function show(o Owner)
+	for i in 0 upto o.kids.count() 'kids'
+		print("kid {o.nodes.get(o.kids.get(i))}\n")
+	end 'kids'
+	for i in 0 upto o.links.count() 'links'
+		print("link {o.nodes.get(o.links.get(i).to)}\n")
+	end 'links'
+	match o.up 'up'
+		some(k) then print("up {o.nodes.get(k)}\n")
+		none then break
+	end 'up'
+end 'show'
+
+function filled() returns Owner
+	var o = Owner.make()
+	let k = o.nodes.push(1)
+	o.kids.push(k)
+	o.links.push(Link.make(k))
+	return o
+end 'filled'
+
+interface HasSlot uses H
+	function inner(mutates self) returns borrowed H
+end 'HasSlot'
+
+type Hold implements HasSlot with Owner
+	export var o as Owner
+
+	static function make(consumes o Owner) returns Self
+		return Self{o: o}
+	end 'make'
+
+	function inner(mutates self) returns borrowed Owner
+		return self.o
+	end 'inner'
+end 'Hold'
+
+function put(mutates h H, like S, consumes v T) uses H, S, T where H implements HasSlot with S, S implements Slot with T, T implements Droppable
+	_ = exchange(h.inner().slot(), value: v)
+end 'put'
+
+function main() returns ExitCode
+	var h = Hold.make(filled())
+	put(h, like: Owner.make(), v: [4000 as NodeKey])
+	show(h.o)
+	return 0
+end 'main'

@@ -70,6 +70,26 @@ release's version as its heading when the release is cut.
 - An `async` call of a function that returns a managed place `borrowed` (`async pick(tags)`) is `E2015`: whoever awaited the
   promise dropped a value that still had its owner. Such a program compiled, and read or freed memory that was freed.
   Fix: start a function that returns a value of its own, `return tags.clone()` in one that `returns Tags`.
+- A key of a table that is stored, by any door, through a method that lends a place in a value that holds the table's owner inside it
+  (`w.keys().push(k)`, where `w` holds the owner whose array `keys()` lends), or through a requirement on a value of a type
+  parameter or an interface (`s.lent().push(k)`), is `E3057`, whatever the key: the call does not name the owner, so nothing
+  proves that the key is one of its table's. So is a table replaced through such a call where the owner may hold keys of it
+  elsewhere, and a table indexed by a key that is read through such a call. These programs compiled, and a key that was not the
+  table's read past its end.
+  Fix: store the key through the owner by name (`w.owner.kids.push(k)`), in a method of the holder that takes the key
+  (`function addKid(mutates self, k NodeKey)`), or by a requirement that takes the key, which the owner meets with
+  `try self.nodes.check(k)`. Index the table by a key that is read so with `try t.check(k)`.
+- A key of a table that is stored through a method of a value that has a field of an interface type (`c.through().push(k)`, which lends
+  what a requirement of `c.held` does) is `E3057`: the interface value may hold the owner of the table.
+  Fix: add a requirement that takes the key to the interface, which the owner meets with `try self.nodes.check(k)`, and call it
+  (`c.held.addKid(k)`).
+- A generic function that stores a value of its type parameter through a requirement's lend (`exchange(s.slot(), value: v)`) is
+  `E3057` where a call runs it with a type that holds a key and with an owner of a table of that key. The error is at the store,
+  and names the types and the call.
+  Fix: call a requirement that takes the value in place of the one that lends, whose method stores only keys it has checked.
+- A table indexed by a key that comes from the variable of a `for` over a cursor, where the cursor holds an owner of a table of that key or
+  `createIterator()` makes it, is `E3057`: the key may be of the cursor's own table.
+  Fix: convert the key with `try t.check(k)` before it indexes the table.
 - On Windows, `Directory.list` returns an empty array for an empty drive root even when Windows supplies no dot
   entries. In 0.6.0 it threw `DirectoryListError.notFound` in that case.
   Fix: check `isEmpty()` on the returned array to detect an empty root.

@@ -23,6 +23,8 @@ export type InstanceSet
 	var frames as FrameList
 	var frameOf as table.IntMap with Count
 	var around as Option with Count
+	// keyMentions says by type whether a value of it names a table's key (ast.mentionsKey).
+	var keyMentions as ast.TypeFlagMap
 	// heldTypes are the types, as the code at the site writes them, of what each stub of the table being noted there boxes.
 	var heldTypes as table.IntMap with ast.TypeID
 	// reads are what the lowering read whose answer another target gives otherwise (ast.TargetRead), which each lowered function
@@ -30,7 +32,7 @@ export type InstanceSet
 	export var reads as ast.TargetReads
 
 	export static function new() returns InstanceSet
-		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), expanding: ast.FuncIDList.create(0), recordsCalls: false, soundOnly: false, discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredWalk.new(), frames: FrameList.create(0), frameOf: table.IntMap.new(), around: Option.none, heldTypes: table.IntMap.new(), reads: ast.TargetReads.none()}
+		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), expanding: ast.FuncIDList.create(0), recordsCalls: false, soundOnly: false, discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredWalk.new(), frames: FrameList.create(0), keyMentions: ast.TypeFlagMap.new(), frameOf: table.IntMap.new(), around: Option.none, heldTypes: table.IntMap.new(), reads: ast.TargetReads.none()}
 	end 'new'
 
 	// hasExpanded is whether the module found the expanded function f.
@@ -721,6 +723,53 @@ function requireParallelCrossings(p ast.Project, mutates ms ast.ModuleState, mod
 	end 'crossings'
 end 'requireParallelCrossings'
 
+// requireGenericStores refuses each store of the body of the instance into what a lend gives, where the place holds a key at the
+// instance's type arguments and lies, by the lend's types, inside the owner of the table of that key: the check judged every other
+// where it was written (check.noteGenericStore). It names the instance and the call that needs it, whose author need not be the
+// generic's.
+function requireGenericStores(p ast.Project, mutates ms ast.ModuleState, instance ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList)
+	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).genericOrigin
+	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
+	let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).nodeID
+	let bindParams = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
+	let bindArgs = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).typeArgs)
+	for store in p.typingAt(ast.modIndex(module)).genericStores.expect(body as Count, what: "generic store").clone() 'stores'
+		let place = ast.substituteType(ms.types, reads: p.types, t: store.ty, params: bindParams, args: bindArgs)
+		if not ast.mentionsKey(p, ms: ms, t: place, known: found.keyMentions) then continue 'stores'
+		for lend in store.lends 'lends'
+			let receiver = ast.substituteType(ms.types, reads: p.types, t: lend.receiver, params: bindParams, args: bindArgs)
+			let lent = ast.substituteType(ms.types, reads: p.types, t: lend.lent, params: bindParams, args: bindArgs)
+			let key = ast.hiddenKeyOf(p, ms: ms, place: place, lend: ast.UnreadLend.make(receiver, lent: lent))
+			if key == ast.noType then continue 'lends'
+			let placeName = ast.typeName(ms.types, reads: p.types, t: place)
+			let keyName = ast.typeName(ms.types, reads: p.types, t: key)
+			let message = "this may store a key of '{keyName}' in '{store.part}' where '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).name}' runs with {boundText(p, ms: ms, params: bindParams, args: bindArgs)}, as {callText(p, instance: instance, found: found)} needs it: that part is then of the type '{placeName}' and '{ast.typeName(ms.types, reads: p.types, t: receiver)}' is or holds the owner of a table of that key, and the lend hides which table the key must be of, so nothing proves that the key is one of that table's; store it by a requirement that takes the '{placeName}', which the owner meets with a store of what 'try self.t.check(k)' gives, where 't' is its table"
+			pushInstanceError(p, module: module, site: store.at, code: diag.errUncheckedFailure, message: message, errs: errs)
+			break 'lends'
+		end 'lends'
+	end 'stores'
+end 'requireGenericStores'
+
+// boundText names what each type parameter of an instance stands for.
+function boundText(p ast.Project, ms ast.ModuleState, params ast.TypeIDList, args ast.TypeIDList) returns String
+	var parts = ast.StringList.create(0)
+	for i in 0 upto params.count() 'params'
+		let arg = try args.get(i) otherwise panic("ir: an instance with no argument for a type parameter")
+		parts.push("'{ast.typeName(ms.types, reads: p.types, t: params.get(i))}' as '{ast.typeName(ms.types, reads: p.types, t: arg)}'")
+	end 'params'
+	return parts.joined(separator: ", ")
+end 'boundText'
+
+// callText names the use, in code with no type parameters, by which the search came to the instance.
+function callText(p ast.Project, instance ast.FuncID, found InstanceSet) returns String
+	var frame = table.itemAt(found.frames, at: found.frameOf.expect(instance as Count, what: "instance")).clone()
+	while frame.around.isSome() 'outward'
+		frame = table.itemAt(found.frames, at: frame.around.clone().unwrap()).clone()
+	end 'outward'
+	let m = p.moduleAt(ast.modIndex(frame.module))
+	return "the call at {ast.placeText(m, offset: m.tree.reportStartOf(frame.site))}"
+end 'callText'
+
 // requireBoxCrossing is whether a value of the type t, which the code writes as written, put in a value of iface at site, crosses
 // between threads as an interface value does, whole; it refuses one that does not. The value is boxed there, or a method of
 // the value boxed there gives it. The check judged each whose type names no type parameter where it was written
@@ -1183,6 +1232,7 @@ function visitInstanceUses(p ast.Project, mutates ms ast.ModuleState, instance a
 	let args = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).typeArgs)
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
 	let witnesses = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).witnesses.clone()
+	if p.typingAt(ast.modIndex(owner)).genericStores.has(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).nodeID as Count) then requireGenericStores(p, ms: ms, instance: instance, found: found, errs: errs)
 	let place = found.frameOf.expect(instance as Count, what: "instance")
 	let around = found.around.clone()
 	found.around = Option.some(place)
