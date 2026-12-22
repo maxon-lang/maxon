@@ -1,0 +1,55 @@
+// The record that one iteration sends to a service and another gets back is read after it was written: the service's
+// messages order the two iterations.
+//> shelf 8 7
+// No generic, no bound, no extension: a record moves into a service and comes back as another iteration's reply.
+// unsupported-targets: wasm32-wasi
+typealias Tally = int(0 to 1024)
+
+typealias Tallies = Array with Tally
+
+typealias Jobs = Array with Job
+
+type Job
+	var pad as String
+	var n as Tally
+
+	static function make() returns Self
+		return Self{pad: "a string that is long enough for the heap", n: 7}
+	end 'make'
+
+	function act(consumes self) returns Tally
+		return self.n
+	end 'act'
+end 'Job'
+
+service Shelf
+	var items as Jobs
+
+	static function create() returns Self
+		return Self{items: Jobs.create(0)}
+	end 'create'
+
+	export function put(mutates self, consumes item Job) returns Tally
+		self.items.push(item)
+		return 1
+	end 'put'
+
+	export function swap(mutates self, consumes item Job) returns Job
+		let old = try self.items.pop() otherwise panic("empty")
+		self.items.push(item)
+		return old
+	end 'swap'
+end 'Shelf'
+
+function main() returns ExitCode
+	let shelf = spawn Shelf.create()
+	_ = try await shelf.put(Job.make()) otherwise panic("stopped")
+	var got = Tallies.filled(8, value: 0)
+	parallel (i, r) in got.enumerated() 'each'
+		let other = try await shelf.swap(Job.make()) otherwise panic("stopped")
+		r = other.act()
+	end 'each'
+	shelf.shutdown()
+	print("shelf {got.count()} {try got.get(0) otherwise 0}\n")
+	return 0
+end 'main'

@@ -1,0 +1,76 @@
+// iterationWork is how many instructions a chunk of loopWritingOneSlot runs before it writes, more than the longest burst of a
+// thread, so that a second worker has a turn before the first has taken every chunk.
+let iterationWork = 200 as ir.Word
+
+// loopWritingOneSlot is main whose parallel loop of two indices writes one slot of main in every chunk, which is a data race
+// where two workers take them. The checker refuses such a loop, so it is built as IR. Its program prints nothing and exits 0.
+function loopWritingOneSlot() returns CompiledProgram
+	var p = ir.irProject()
+	let decl = ir.interpFunction(p, name: "main", convs: ir.convs0())
+	var chunk = ir.Builder.new()
+	chunk.start(decl, name: "", paramCount: 1)
+	let body = chunk.newBlock()
+	let part = chunk.f.newReg(ir.IrKind.kindScalar)
+	chunk.emit(body, i: ir.newLoadParam(part, param: 0))
+	let env = chunk.f.newReg(ir.IrKind.kindScalar)
+	chunk.emit(body, i: ir.newLoadField(env, obj: part, offset: ir.partEnvOffset))
+	let one = chunk.f.newReg(ir.IrKind.kindScalar)
+	chunk.emit(body, i: ir.newConst(one, value: 1))
+	for k in 0 upto iterationWork 'work'
+		let filler = chunk.f.newReg(ir.IrKind.kindScalar)
+		chunk.emit(body, i: ir.newConst(filler, value: k))
+	end 'work'
+	chunk.emit(body, i: ir.newStoreAt(env, src: one))
+	chunk.terminate(body, t: ir.newRet(one))
+	var main = ir.Builder.new()
+	main.start(decl, name: "", paramCount: 0)
+	let entry = main.newBlock()
+	let code = main.f.newReg(ir.IrKind.kindScalar)
+	let loopBody = main.body(chunk.finish())
+	main.emit(entry, i: ir.newBodyAddress(code, body: loopBody))
+	let slot = main.f.newSlot(ir.IrKind.kindScalar)
+	let zero = main.f.newReg(ir.IrKind.kindScalar)
+	main.emit(entry, i: ir.newConst(zero, value: 0))
+	main.emit(entry, i: ir.newStoreSlot(slot, src: zero, borrow: false))
+	let lent = main.f.newReg(ir.IrKind.kindScalar)
+	main.emit(entry, i: ir.newSlotAddr(lent, slot: slot))
+	let indices = main.f.newReg(ir.IrKind.kindScalar)
+	main.emit(entry, i: ir.newConst(indices, value: 2))
+	let partArea = main.f.newReg(ir.IrKind.kindScalar)
+	let area = main.frameArea(partArea, words: ir.partBytes / ir.wordBytes)
+	main.emit(entry, i: area)
+	var args = ir.RegList.create(0)
+	for arg in [code, lent, indices, zero, partArea] 'args'
+		args.push(arg)
+	end 'args'
+	let failed = main.f.newReg(ir.IrKind.kindScalar)
+	let run = main.callRuntime(failed, symbol: ir.Rt.rtParallelRun, args: args, routine: ast.noFunc, proven: false)
+	main.emit(entry, i: run)
+	main.terminate(entry, t: ir.newRet(zero))
+	var functions = ir.IrFunctionList.create(0)
+	functions.push(main.finish())
+	var modules = backend.FunctionLists.create(0)
+	modules.push(functions)
+	return CompiledProgram.make(p, generated: Generated.make(decl, modules: modules, scheduled: false, startsHostProcess: false, irText: ""))
+end 'loopWritingOneSlot'
+
+test 'a race that only a later schedule of a parallel loop shows fails the program that has no other concurrency'
+	let result = runInterpreted(loopWritingOneSlot(), expect: Expectation.new(), pins: HashPins.forRun())
+	if result.outcome != TestOutcome.testFailed then panic("schedules: a loop whose iterations write one slot passes")
+	for fragment in ["an oracle of the interpreter failed under the schedule of seed 1:", "the data race oracle failed", "writes slot s0 of main"] 'fragments'
+		if not result.detail.contains(fragment) then panic("schedules: the failure holds no `{fragment}`: {result.detail}")
+	end 'fragments'
+end 'a race that only a later schedule of a parallel loop shows fails the program that has no other concurrency'
+
+test 'a program is run under the schedules that what its seed chooses asks for'
+	var out = interp.Outcome.new()
+	if schedulesHeldTo(out, full: scheduleSeeds) != 1 then panic("schedules: a run the seed chose nothing of is repeated")
+	out.splitLoops = 1
+	if schedulesHeldTo(out, full: scheduleSeeds) != loopScheduleSeeds then panic("schedules: a program of loops alone is not run {loopScheduleSeeds} times")
+	if schedulesHeldTo(out, full: 1) != 1 then panic("schedules: a program of loops alone takes more schedules than it asks for")
+	out.behaviours = 1
+	if schedulesHeldTo(out, full: scheduleSeeds) != scheduleSeeds then panic("schedules: a program of loops and services loses schedules")
+	out.behaviours = 0
+	out.choices = 1
+	if schedulesHeldTo(out, full: scheduleSeeds) != scheduleSeeds then panic("schedules: a program of loops and draws loses schedules")
+end 'a program is run under the schedules that what its seed chooses asks for'

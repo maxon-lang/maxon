@@ -85,6 +85,18 @@ test 'a join orders what the joined thread and what it joined did'
 	if c.active(root) then panic("a family whose forks are joined is still active")
 end 'a join orders what the joined thread and what it joined did'
 
+test 'a family whose forks are all joined keeps no clock of them, and what they did comes before its next fork'
+	var c = Clocks.new()
+	var s = Shadow.new()
+	c.fork(root, k: left)
+	expectRace("left writes", got: s.access(place, t: left, write: true, clocks: c), want: 0)
+	c.join(root, k: left)
+	if not c.knownAt(root).threads.isEmpty() then panic("the root keeps the clock of a thread it joined last")
+	c.fork(root, k: right)
+	expectRace("right writes", got: s.access(place, t: right, write: true, clocks: c), want: 0)
+	expectRace("root reads", got: s.access(place, t: root, write: false, clocks: c), want: right)
+end 'a family whose forks are all joined keeps no clock of them, and what they did comes before its next fork'
+
 test 'an access from another family starts the place again'
 	let c = forkedTwo()
 	var s = Shadow.new()
@@ -103,6 +115,15 @@ function lentWriter(mutates p ast.Project) returns ir.IrFunction
 	return w.idle()
 end 'lentWriter'
 
+// lentSlot is a new slot that holds 0, and its address.
+function lentSlot(mutates b Fn) returns (Count, ir.Reg)
+	let s = b.slot(ir.IrKind.kindScalar)
+	let zero = b.konst(0)
+	b.store(s, v: zero)
+	let addr = b.addr(s)
+	return (s, addr)
+end 'lentSlot'
+
 // lendingMain lends a slot to an async call of writer and writes the slot itself, before the await or after it. The slot comes
 // after spare others, which puts its cell past the end of the table of objects, as the cell of an array's element is.
 function lendingMain(mutates p ast.Project, writer ir.IrFunction, beforeAwait bool, spare Count) returns ir.IrFunction
@@ -110,16 +131,13 @@ function lendingMain(mutates p ast.Project, writer ir.IrFunction, beforeAwait bo
 	for _ in 0 upto spare 'spare'
 		_ = b.slot(ir.IrKind.kindScalar)
 	end 'spare'
-	let s = b.slot(ir.IrKind.kindScalar)
-	let zero = b.konst(0)
-	b.store(s, v: zero)
-	let addr = b.addr(s)
+	let (s, addr) = lentSlot(b)
 	let d = startAsync(b, target: writer.decl, args: ir.regs1(addr))
 	let one = b.konst(1)
 	if beforeAwait then b.store(s, v: one)
 	awaitPromise(b, promise: d)
 	if not beforeAwait then b.store(s, v: one)
-	return b.ret(zero)
+	return b.idle()
 end 'lendingMain'
 
 // lentRun is the run, under the oracles, of lendingMain with a lentWriter.

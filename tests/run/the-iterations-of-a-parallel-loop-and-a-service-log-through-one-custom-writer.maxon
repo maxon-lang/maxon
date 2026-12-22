@@ -1,0 +1,53 @@
+// The writes of a parallel loop's iterations and of a service's messages to one custom writer change its state one after
+// another, under the sink's lock.
+//> lines 10 bytes 200
+//> ended 1
+// unsupported-targets: wasm32-wasi
+type Counted implements LogWriter
+	var lines as Count
+	var kept as ByteArray
+
+	static function create() returns Self
+		return Self{lines: 0, kept: ByteArray.create(0)}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		self.lines = try self.lines + 1 otherwise panic("more lines than a count")
+		self.kept.append(bytes.clone())
+	end 'write'
+
+	function finish(consumes self)
+		print("lines {self.lines} bytes {self.kept.count()}\n")
+	end 'finish'
+end 'Counted'
+
+service Talker
+	let log as Logger
+
+	static function create(consumes log Logger) returns Self
+		return Self{log: log}
+	end 'create'
+
+	export function talk() returns Count
+		self.log.info("line")
+		return 1
+	end 'talk'
+end 'Talker'
+
+function main() returns ExitCode
+	let plain = LogOptions.create(addTime: false, addSource: false)
+	var root = LogRoot.create()
+	try root.addWriter("kept", writer: Counted.create(), format: LogFormat.text(plain)) otherwise panic("the sink was not added")
+	let log = root.logger()
+	let talker = spawn Talker.create(root.logger())
+	let first = try talker.talk() otherwise panic("stopped")
+	parallel i in 0 upto 8 'each'
+		log.info("line")
+	end 'each'
+	_ = await first
+	_ = try await talker.talk() otherwise panic("stopped")
+	talker.shutdown()
+	let ended = try root.end() otherwise panic("the sink did not end")
+	print("ended {ended}\n")
+	return 0
+end 'main'

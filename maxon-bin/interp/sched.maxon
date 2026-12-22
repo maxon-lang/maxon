@@ -187,6 +187,7 @@ function addBehaviour(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Count 
 	vm.behaviours.pairSeq.push(0)
 	vm.behaviours.handled.push(0)
 	vm.scheduled = table.successor(vm.scheduled)
+	raceRelease(vm, kind: PointKind.message, id: b)
 	return b
 end 'addBehaviour'
 
@@ -218,7 +219,10 @@ function beginBehaviour(mutates vm Vm, b Count) returns Count
 	takeFront(vm, b: b)
 	vm.pending = try vm.pending - 1 otherwise panic("interp: a behaviour started that was not pending")
 	let t = vm.addThread(Thread.new(vm.behaviours.bodyAt(b), behaviour: b))
-	vm.h.sharedAt(vm.h.oDataAt(vm.behaviours.serviceAt(b))).running = b
+	let svc = vm.behaviours.serviceAt(b)
+	vm.h.sharedAt(vm.h.oDataAt(svc)).running = b
+	raceTake(vm, kind: PointKind.message, id: b, t: t)
+	raceAcquire(vm, kind: PointKind.turn, id: svc, t: t)
 	return t
 end 'beginBehaviour'
 
@@ -247,6 +251,8 @@ end 'frontPlace'
 
 // finishBehaviour releases the service of a behaviour that has run, unless backpressure mutes it (keepMuted).
 function finishBehaviour(mutates vm Vm, b Count) throws Halt
+	// The behaviour's own thread releases the turn: a muted one's service is given back by the thread that unmutes it.
+	raceRelease(vm, kind: PointKind.turn, id: vm.behaviours.serviceAt(b))
 	let svc = vm.threadAt(vm.cur).svc
 	if mutes(vm, b: b, svc: svc) 'muted'
 		let kept = try keepMuted(vm, b: b, svc: svc)

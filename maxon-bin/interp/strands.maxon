@@ -321,6 +321,7 @@ function finishThread(mutates vm Vm, t Count)
 	vm.live.remove(t)
 	let row = vm.threadAt(t).promise
 	if row != 0 then finishPromise(vm, row: row)
+	if vm.threadAt(t).behaviour != 0 then _ = vm.race.clocks.takeKnown(t)
 	releaseStrand(vm, t: t)
 end 'finishThread'
 
@@ -926,7 +927,9 @@ end 'entryServiceRecord'
 // entryServiceIsStopRequested gives whether a service was asked to stop or has ended: the ended record's gate is closed.
 function entryServiceIsStopRequested(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = try handleService(vm, f: f, x: x, i: 0, what: "a query of a stop")
-	giveFlag(vm, x: x, b: vm.h.sharedAt(vm.h.oDataAt(svc)).gate >= serviceClosed)
+	let asked = vm.h.sharedAt(vm.h.oDataAt(svc)).gate >= serviceClosed
+	if asked then raceAcquire(vm, kind: PointKind.stop, id: serviceAt(vm, f: f, x: x, i: 0), t: vm.cur)
+	giveFlag(vm, x: x, b: asked)
 end 'entryServiceIsStopRequested'
 
 // entryServiceMostQueued gives the most messages a slowed send to a service found queued with its own.
@@ -996,6 +999,8 @@ function entryServicePutPending(mutates vm Vm, f ir.IrFunction, x ir.Instr) thro
 	end 'closed'
 	let old = exchange(vm.h.sharedAt(at).pendingAt(slot), value: box)
 	keepInRuntime(vm, o: box)
+	raceTake(vm, kind: PointKind.pending, id: old, t: vm.cur)
+	raceRelease(vm, kind: PointKind.pending, id: box)
 	if old == 0 'first'
 		vm.h.sharedAt(at).gate = gate + 1
 		noteReserved(vm, receiver: svc)
@@ -1008,6 +1013,7 @@ function entryServiceTakePending(mutates vm Vm, f ir.IrFunction, x ir.Instr) thr
 	let target = StateSlot.from(vm, f: f, x: x, what: "rt.service.takePending")
 	let box = exchange(vm.h.sharedAt(target.at).pendingAt(target.slot), value: 0)
 	if box == 0 then panic("interp: a pending message's behaviour found its word empty")
+	raceTake(vm, kind: PointKind.pending, id: box, t: vm.cur)
 	giveRef(vm, x: x, o: box)
 end 'entryServiceTakePending'
 
@@ -1303,6 +1309,7 @@ function closeService(mutates vm Vm, svc Count) returns bool throws Halt
 	let at = vm.h.oDataAt(svc)
 	if vm.h.sharedAt(at).gate >= serviceClosed then return false
 	vm.h.sharedAt(at).gate = try vm.h.sharedAt(at).gate + serviceClosed + 1 otherwise panic("interp: a gate past a word")
+	raceRelease(vm, kind: PointKind.stop, id: svc)
 	try caughtUp(vm, svc: svc)
 	return true
 end 'closeService'
@@ -1318,6 +1325,7 @@ function entryServiceStopped(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws 
 	let o = vm.h.newObject(kindPromise, site: vm.site())
 	try vm.h.oData.set(o, value: row) otherwise panic("Heap.oData: an index past the end")
 	if isEndedRecord(vm, svc: svc) 'completed'
+		raceServiceEnd(vm, svc: serviceAt(vm, f: f, x: x, i: 0), kind: PointKind.reply, id: row)
 		finishPromise(vm, row: row)
 	end 'completed' else 'watched'
 		vm.h.sharedAt(vm.h.oDataAt(svc)).watchers.push(row)
@@ -1356,11 +1364,13 @@ function completed(mutates vm Vm, svc Count)
 		vm.h.sharedAt(at).generation = table.successor(vm.h.sharedAt(at).generation)
 		let rows = exchange(vm.h.sharedAt(at).watchers, value: project.CountList.create(0))
 		for i in 0 upto rows.count() 'rows'
+			raceServiceEnd(vm, svc: s, kind: PointKind.reply, id: rows.get(i))
 			finishPromise(vm, row: rows.get(i))
 		end 'rows'
 		givePostedWatches(vm, svc: s)
 		let parent = vm.h.sharedAt(at).parent
 		if vm.h.sharedAt(at).released then markFreed(vm, o: s)
+		if parent != 0 then raceServiceEnd(vm, svc: s, kind: PointKind.turn, id: parent)
 		s = 0
 		if parent != 0 'parented'
 			let pa = vm.h.oDataAt(parent)
@@ -1534,6 +1544,7 @@ function entryReplyGive(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	try vm.promises.errN.set(row, value: try vm.regN.get(e) otherwise panic("Vm.regN: an index past the end")) otherwise panic("Promises.errN: an index past the end")
 	try vm.promises.errR.set(row, value: try vm.regR.get(e) otherwise panic("Vm.regR: an index past the end")) otherwise panic("Promises.errR: an index past the end")
 	if isManaged(f, r: err) then keepInRuntime(vm, o: vm.ref(err))
+	raceRelease(vm, kind: PointKind.reply, id: row)
 	finishPromise(vm, row: row)
 end 'entryReplyGive'
 
@@ -1628,6 +1639,7 @@ function entryReplyAnswer(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 		setPromiseValue(vm, row: row, r: value)
 		try vm.promises.errN.set(row, value: 0) otherwise panic("Promises.errN: an index past the end")
 		try vm.promises.errR.set(row, value: 0) otherwise panic("Promises.errR: an index past the end")
+		raceRelease(vm, kind: PointKind.reply, id: row)
 		finishPromise(vm, row: row)
 	end 'first'
 	try drop(vm, o: o)
@@ -1641,6 +1653,7 @@ function dropDeferredReply(mutates vm Vm, row Count)
 	try vm.promises.valueR.set(row, value: 0) otherwise panic("Promises.valueR: an index past the end")
 	try vm.promises.errN.set(row, value: replyStoppedError) otherwise panic("Promises.errN: an index past the end")
 	try vm.promises.errR.set(row, value: 0) otherwise panic("Promises.errR: an index past the end")
+	raceRelease(vm, kind: PointKind.reply, id: row)
 	finishPromise(vm, row: row)
 end 'dropDeferredReply'
 
@@ -1795,6 +1808,7 @@ function entryServiceViewMessages(mutates vm Vm, f ir.IrFunction, x ir.Instr) th
 	for i in 0 upto vm.viewAt(view).count() 'messages'
 		let b = try vm.viewAt(view).get(i) otherwise panic("viewAt: index out of range")
 		let message = try messageBox(vm, b: b)
+		raceAcquire(vm, kind: PointKind.message, id: b, t: vm.cur)
 		pushOwned(vm, arr: arr, o: message)
 	end 'messages'
 	while vm.viewArrays.count() <= view 'grow'

@@ -2,40 +2,96 @@
 // element, a value lent to an async call is not used before the await, and a service's state is its behaviours' alone. The
 // oracle checks the claim at run time, as a vector-clock detector (FastTrack's): every read and write of a place, and every
 // change to an array's structure and read of it, is attributed to the thread that made it, and two accesses of one place by
-// different threads, one of them a write, that no fork and join orders is a failure, which the run makes an internal error
+// different threads, one of them a write, that nothing orders is a failure, which the run makes an internal error
 // naming the place, the two threads and the seed.
 //
-// The orderings are the fork of a coroutine or of a parallel loop's worker, which comes after what its maker did before
-// it, and the join of one, by the await, take or drop of its promise or by the end of its loop, after which its maker has
-// what it did. The handing over of the strand is no ordering: members of a strand never run at once, but a coroutine that a
-// value was lent to and the caller that uses the value before the await are unordered all the same, as the checker's rule
-// says. A thread, its coroutines and its loops' workers are one family, from the thread no one forked, and the oracle
-// orders only accesses of one family: what threads of different families share, the state of a service or a message's
+// What orders two threads is what a program hands a value over by, or waits for a thread's or a service's end by, and
+// that the native runtime orders. A coroutine or a parallel loop's worker is forked, after what its maker did before
+// it, and joined, by the await, take or drop of its promise or by the end of its loop, after which its maker has what it did.
+// Every other ordering is a point (PointKind) that one thread releases and another acquires: the second has what the first
+// did before it released the point, and nothing it did after.
+//
+// The orderings that the runtime makes and hands nothing over by are none here, since no program the checker accepts rests
+// on one and each would hide a race: the handing over of a strand, whose members never run at once, though a coroutine that a
+// value was lent to and the caller that uses the value before the await are unordered as the checker's rule says; the
+// chunk a loop's worker takes after another's; a cancel; a finish that isComplete or awaitAny sees, until the await; a
+// receiver that lets a sender it slowed go on; and quiesce.
+//
+// A thread, its coroutines and its loops' workers are one family, from the thread no one forked, and the oracle
+// judges only accesses of one family: what threads of different families share, the state of a service or a message's
 // payload, is the domain rule's (sched.maxon), which refuses a touch from outside the owner's family at the touch, so an
-// access from another family starts the place's history again. A family whose forks have all been joined has one thread
-// left, which every earlier access of the family comes before, so it records nothing: a program with no async call and no
-// parallel loop pays one branch an access.
+// access from another family starts the place's history again. The points pass through every family all the same: a record
+// that one worker of a loop sends to a service, which hands it to another, is ordered by the service's messages. A
+// family whose forks have all been joined has one thread left, which every earlier access of the family comes before, so it
+// records nothing: a program with no async call and no parallel loop pays one branch an access.
 
-// Clocks are the vector clocks, by thread: the thread's own clock, and what it has of the others', as a list sorted by
-// thread; the family each thread is of, 0 for a thread that is its own root; and the forks of each family not yet joined.
+// Known is what a thread or a point has of the threads' clocks, sorted by thread.
+type Known
+	var threads as project.CountList
+	var clocks as project.CountList
+
+	static function none() returns Known
+		return Known{threads: project.CountList.create(0), clocks: project.CountList.create(0)}
+	end 'none'
+
+	// position is where u is, or would go, among the threads.
+	function position(u Count) returns Count
+		let (at, _) = threads.binarySearch(u)
+		return at as Count
+	end 'position'
+
+	// holds is whether the clock of u is at position at.
+	function holds(at Count, u Count) returns bool
+		return at < threads.count() and threads.get(at) == u
+	end 'holds'
+
+	// of is the clock of u, 0 for none.
+	function of(u Count) returns Count
+		let at = self.position(u)
+		if not self.holds(at, u: u) then return 0
+		return try clocks.get(at) otherwise panic("Known.clocks: an index past the end")
+	end 'of'
+
+	// learn raises the clock of u to c.
+	function learn(mutates self, u Count, c Count)
+		let at = self.position(u)
+		if self.holds(at, u: u) 'found'
+			if (try clocks.get(at) otherwise panic("Known.clocks: an index past the end")) < c then try clocks.set(at, value: c) otherwise panic("Known.clocks: an index past the end")
+			return
+		end 'found'
+		threads.insert(at, value: u)
+		clocks.insert(at, value: c)
+	end 'learn'
+end 'Known'
+
+typealias KnownList = Array with Known
+
+// Clocks are the vector clocks, by thread: the thread's own clock, and what it has of the others'; the family each thread is
+// of, 0 for a thread that is its own root; the forks of each family not yet joined; the thread that joined each, 0 for none,
+// and that one's clock then, which stands for all the joined thread did, so that no clock of a joined thread is kept; and the
+// floor of a root, its clock at the last join of its family, up to which all it did comes before whatever the family does.
 type Clocks
 	var clock as project.CountList
-	var otherT as CountLists
-	var otherC as CountLists
+	var known as KnownList
 	var family as project.CountList
 	var open as project.CountList
+	var joiner as project.CountList
+	var joinedAt as project.CountList
+	var floor as project.CountList
 
 	static function new() returns Clocks
-		return Clocks{clock: project.CountList.create(0), otherT: CountLists.create(0), otherC: CountLists.create(0), family: project.CountList.create(0), open: project.CountList.create(0)}
+		return Clocks{clock: project.CountList.create(0), known: KnownList.create(0), family: project.CountList.create(0), open: project.CountList.create(0), joiner: project.CountList.create(0), joinedAt: project.CountList.create(0), floor: project.CountList.create(0)}
 	end 'new'
 
 	function ensure(mutates self, t Count)
 		while clock.count() <= t 'grow'
 			clock.push(1)
-			otherT.push(project.CountList.create(0))
-			otherC.push(project.CountList.create(0))
+			known.push(Known.none())
 			family.push(0)
 			open.push(0)
+			joiner.push(0)
+			joinedAt.push(0)
+			floor.push(0)
 		end 'grow'
 	end 'ensure'
 
@@ -57,74 +113,126 @@ type Clocks
 		return f < open.count() and open.get(f) > 0
 	end 'active'
 
-	// position is where u is, or would go, among the threads t has a clock of.
-	function position(t Count, u Count) returns Count
-		let (at, _) = (try otherT.get(t) otherwise panic("otherT: index out of range")).binarySearch(u)
-		return at as Count
-	end 'position'
+	function knownAt(t Count) returns borrowed Known
+		return try known.get(t) otherwise panic("Clocks.known: an index past the end")
+	end 'knownAt'
 
-	// knows is the clock of u that t has, 0 for none.
-	function knows(t Count, u Count) returns Count
-		if t >= otherT.count() then return 0
-		let at = self.position(t, u: u)
-		if self.holds(t, at: at, u: u) 'known'
-			return try otherC.get(t).get(at) otherwise panic("otherC: index out of range")
-		end 'known'
-		return 0
-	end 'knows'
-
-	// holds is whether the clock t has of u is at position at.
-	function holds(t Count, at Count, u Count) returns bool
-		return at < (try otherT.get(t) otherwise panic("otherT: index out of range")).count() and (try otherT.get(t).get(at) otherwise panic("otherT: index out of range")) == u
-	end 'holds'
+	// includes is whether what u did by its clock c comes before what t does with has for what it has of the others: by the
+	// clock of u there, or, where u has been joined, by that of the thread that joined it. A point is no thread, 0.
+	function includes(has Known, t Count, u Count, c Count) returns bool
+		var by = u
+		var at = c
+		while by != t 'joiners'
+			if has.of(by) >= at then return true
+			if by >= clock.count() then return false
+			if (try floor.get(by) otherwise panic("Clocks.floor: an index past the end")) >= at then return true
+			at = try joinedAt.get(by) otherwise panic("Clocks.joinedAt: an index past the end")
+			by = try joiner.get(by) otherwise panic("Clocks.joiner: an index past the end")
+			if by == 0 then return false
+		end 'joiners'
+		return true
+	end 'includes'
 
 	// ordered is whether the access of u at clock c comes before what t does now.
 	function ordered(u Count, c Count, t Count) returns bool
-		return u == t or self.knows(t, u: u) >= c
+		if u == t then return true
+		if t < known.count() then return self.includes(self.knownAt(t), t: t, u: u, c: c)
+		return self.includes(Known.none(), t: t, u: u, c: c)
 	end 'ordered'
 
-	// learn raises what t has of u's clock to c.
-	function learn(mutates self, t Count, u Count, c Count)
-		let at = self.position(t, u: u)
-		if self.holds(t, at: at, u: u) 'found'
-			if (try otherC.get(t).get(at) otherwise panic("otherC: index out of range")) < c then try otherC.get(t).set(at, value: c) otherwise panic("otherC: index out of range")
-			return
-		end 'found'
-		(try otherT.get(t) otherwise panic("otherT: index out of range")).insert(at, value: u)
-		(try otherC.get(t) otherwise panic("otherC: index out of range")).insert(at, value: c)
-	end 'learn'
+	// addTo raises what into, which t or a point has, has of each clock to what from has of it.
+	function addTo(mutates into Known, t Count, from Known)
+		for i in 0 upto from.threads.count() 'threads'
+			let u = from.threads.get(i)
+			let c = try from.clocks.get(i) otherwise panic("Known.clocks: an index past the end")
+			if not self.includes(into, t: t, u: u, c: c) then into.learn(u, c: c)
+		end 'threads'
+	end 'addTo'
+
+	// release adds what t has done and has of the others to into, which a point or a new thread has, and moves t's clock on, so
+	// that what t does from here is unordered with whoever acquires it. A thread whose family has no fork open did nothing that
+	// another may race with.
+	function release(mutates self, t Count, mutates into Known)
+		if t >= clock.count() then return
+		let runs = self.active(t)
+		if runs then into.learn(t, c: self.now(t))
+		self.addTo(into, t: 0, from: self.knownAt(t))
+		if runs then table.countUp(clock, at: t)
+	end 'release'
+
+	// acquire gives t what from has.
+	function acquire(mutates self, t Count, from Known)
+		if from.threads.isEmpty() then return
+		self.ensure(t)
+		// What t had is added after, since the joins that from knows of may stand for some of it.
+		var has = Known.none()
+		self.addTo(has, t: t, from: from)
+		self.addTo(has, t: t, from: self.knownAt(t))
+		try known.set(t, value: has) otherwise panic("Clocks.known: an index past the end")
+	end 'acquire'
+
+	// takeKnown takes what t, which does nothing more, has of the others' clocks, and leaves it none.
+	function takeKnown(mutates self, t Count) returns Known
+		if t >= known.count() then return Known.none()
+		return exchange(known.get(t), value: Known.none())
+	end 'takeKnown'
 
 	// fork makes k a thread that parent forked: k has what parent has done so far, and parent's clock moves on, so that
 	// what it does from here is unordered with k.
 	function fork(mutates self, parent Count, k Count)
-		let top = parent if parent > k else k
-		self.ensure(top)
+		self.ensure(parent if parent > k else k)
 		let f = self.familyOf(parent)
-		try family.set(k, value: f) otherwise panic("family: index out of range")
+		try family.set(k, value: f) otherwise panic("Clocks.family: an index past the end")
 		table.countUp(open, at: f)
-		try otherT.set(k, value: (try otherT.get(parent) otherwise panic("otherT: index out of range")).clone()) otherwise panic("otherT: index out of range")
-		try otherC.set(k, value: (try otherC.get(parent) otherwise panic("otherC: index out of range")).clone()) otherwise panic("otherC: index out of range")
-		let at = try clock.get(parent) otherwise panic("clock: index out of range")
-		self.learn(k, u: parent, c: at)
-		try clock.set(k, value: 1) otherwise panic("clock: index out of range")
-		table.countUp(clock, at: parent)
+		var given = Known.none()
+		self.release(parent, into: given)
+		try known.set(k, value: given) otherwise panic("Clocks.known: an index past the end")
 	end 'fork'
 
-	// join gives w what k, which has finished, did.
+	// join gives w what k, which has finished, did. The last join of a family leaves its root its one thread, whose floor rises.
 	function join(mutates self, w Count, k Count)
-		let top = w if w > k else k
-		self.ensure(top)
-		let ts = (try otherT.get(k) otherwise panic("otherT: index out of range")).clone()
-		let cs = (try otherC.get(k) otherwise panic("otherC: index out of range")).clone()
-		for i in 0 upto ts.count() 'others'
-			if ts.get(i) != w then self.learn(w, u: ts.get(i), c: try cs.get(i) otherwise panic("cs: index out of range"))
-		end 'others'
-		let done = try clock.get(k) otherwise panic("clock: index out of range")
-		self.learn(w, u: k, c: done)
+		self.ensure(w if w > k else k)
+		let done = self.takeKnown(k)
+		self.acquire(w, from: done)
+		try joiner.set(k, value: w) otherwise panic("Clocks.joiner: an index past the end")
+		try joinedAt.set(k, value: self.now(w)) otherwise panic("Clocks.joinedAt: an index past the end")
 		let f = self.familyOf(k)
-		try open.set(f, value: table.predecessor(try open.get(f) otherwise panic("open: index out of range"))) otherwise panic("open: index out of range")
+		let left = table.predecessor(try open.get(f) otherwise panic("Clocks.open: an index past the end"))
+		try open.set(f, value: left) otherwise panic("Clocks.open: an index past the end")
+		if left > 0 then return
+		try floor.set(f, value: self.now(f)) otherwise panic("Clocks.floor: an index past the end")
+		table.countUp(clock, at: f)
 	end 'join'
 end 'Clocks'
+
+// PointKind is what orders two threads besides a fork and a join, by what is handed over and how the runtime orders it: the
+// thread that releases a point writes what it hands over before an atomic step or an unlock that the one that acquires it
+// reads or locks first.
+enum PointKind
+	// message is a message queued or posted, from its send, or its making and each arm of the timer, socket or watch that
+	// posts it, to its start.
+	message
+	// turn is a service, from the end of each message, factory or finish of it to the start of the next, and to who waits for
+	// the service's end.
+	turn
+	// reply is the promise of a reply, from its answer, or the drop of its Reply, to the await, and of a watch of a stop,
+	// from the service's end.
+	reply
+	// pending is the box of a message that waits in its kind's pending word, from its sender to the behaviour that takes it or the
+	// sender whose message replaces it.
+	pending
+	// stop is a service's stop, from who asks it to who reads isStopRequested as true, which the runtime orders as Go's Context.Err
+	// (runtime/service.maxon, serviceIsStopRequested).
+	stop
+	// logLock is the lock of a custom writer's log sink, from the end of a write to the next write or the take of the writer.
+	logLock
+end 'PointKind'
+
+let pointKinds = 6 as Count
+
+function pointKey(kind PointKind, id Count) returns Count
+	return try id * pointKinds + kind.ordinal otherwise panic("interp: a point past a word")
+end 'pointKey'
 
 // Shadow is the history of the places of one kind, cells or objects, by handle: the last write's thread and clock, 0 for
 // none, and the reads since it: one read's thread and clock, or, where reads that no ordering separates came after it,
@@ -260,20 +368,37 @@ type Shadow
 	end 'addRead'
 end 'Shadow'
 
-// Race is the oracle's state: enabled for a run that asks for the oracle, on once such a run has forked a thread, the clocks, the history of cells and of objects (the
-// structure of an array), and by promise row whether it is a fork that has not been joined.
+// Race is the oracle's state: enabled for a run that asks for the oracle, on once such a run has forked a thread, the clocks,
+// what each point that a thread released has of them, by its pointKey, the history of cells and of objects (the structure of an
+// array), and by promise row whether it is a fork that has not been joined.
 type Race
 	var enabled as bool
 	var on as bool
 	var failed as bool
 	var clocks as Clocks
+	var points as table.IntMap with Known
 	var cells as Shadow
 	var objects as Shadow
 	var forked as BoolList
 
 	static function new() returns Race
-		return Race{enabled: false, on: false, failed: false, clocks: Clocks.new(), cells: Shadow.new(), objects: Shadow.new(), forked: BoolList.create(0)}
+		return Race{enabled: false, on: false, failed: false, clocks: Clocks.new(), points: table.IntMap.new(), cells: Shadow.new(), objects: Shadow.new(), forked: BoolList.create(0)}
 	end 'new'
+
+	// takePoint takes what the point of a key has, which leaves none there.
+	function takePoint(mutates self, key Count) returns Known
+		return match consumes points.remove(key) 'point'
+			some(held) gives held
+			none gives Known.none()
+		end 'point'
+	end 'takePoint'
+
+	// putPoint gives the point of a key what it has.
+	function putPoint(mutates self, key Count, has Known)
+		var kept = Known.none()
+		clocks.addTo(kept, t: 0, from: has)
+		if not kept.threads.isEmpty() then points.insert(key, value: kept)
+	end 'putPoint'
 end 'Race'
 
 // raceFork records that the thread that runs forked thread k, whose promise row is row.
@@ -287,12 +412,54 @@ function raceFork(mutates vm Vm, k Count, row Count)
 	vm.race.forked.set(row, value: true)
 end 'raceFork'
 
-// raceJoin records that the thread that runs has what the coroutine or worker of promise row did, once.
+// raceJoin records that the thread that runs has what finished the promise of row, once: what the coroutine or the worker did,
+// or what came before the reply or the end of a watched service.
 function raceJoin(mutates vm Vm, row Count)
-	if not vm.race.on or row >= vm.race.forked.count() or not vm.race.forked.get(row) then return
+	if not vm.race.on then return
+	if row >= vm.race.forked.count() or not vm.race.forked.get(row) 'reply'
+		raceTake(vm, kind: PointKind.reply, id: row, t: vm.cur)
+		return
+	end 'reply'
 	vm.race.forked.set(row, value: false)
 	vm.race.clocks.join(vm.cur, k: vm.promises.threadAt(row))
 end 'raceJoin'
+
+// raceRelease records that the thread that runs releases a point: who acquires it has what the thread did up to here, and
+// what the point has already.
+function raceRelease(mutates vm Vm, kind PointKind, id Count)
+	if not vm.race.on then return
+	let key = pointKey(kind, id: id)
+	var has = vm.race.takePoint(key)
+	vm.race.clocks.release(vm.cur, into: has)
+	vm.race.putPoint(key, has: has)
+end 'raceRelease'
+
+// raceAcquire records that thread t acquires a point, which others may acquire after it.
+function raceAcquire(mutates vm Vm, kind PointKind, id Count, t Count)
+	if not vm.race.on then return
+	var at as Count
+	if not vm.race.points.find(pointKey(kind, id: id), slot: at) then return
+	vm.race.clocks.acquire(t, from: vm.race.points.valueAt(at))
+end 'raceAcquire'
+
+// raceTake records that thread t acquires a point that no other will.
+function raceTake(mutates vm Vm, kind PointKind, id Count, t Count)
+	if not vm.race.on then return
+	let has = vm.race.takePoint(pointKey(kind, id: id))
+	vm.race.clocks.acquire(t, from: has)
+end 'raceTake'
+
+// raceServiceEnd records that who acquires a point has what came before the end of the service svc.
+function raceServiceEnd(mutates vm Vm, svc Count, kind PointKind, id Count)
+	if not vm.race.on then return
+	var at as Count
+	if not vm.race.points.find(pointKey(PointKind.turn, id: svc), slot: at) then return
+	let key = pointKey(kind, id: id)
+	let ended = vm.race.points.valueAt(at).clone()
+	var has = vm.race.takePoint(key)
+	vm.race.clocks.addTo(has, t: 0, from: ended)
+	vm.race.putPoint(key, has: has)
+end 'raceServiceEnd'
 
 // raceCell records a read or a write of the cell c by the thread that runs.
 function raceCell(mutates vm Vm, c Count, write bool)
@@ -331,5 +498,5 @@ function raceAccess(mutates vm Vm, at Count, onCells bool, write bool)
 	end 'objectPlace'
 	let verb = "writes" if write else "reads"
 	let before = "wrote" if otherWrote else "read"
-	oracleFails(vm, oracle: Oracle.dataRace, found: "{describeThread(vm, t: t)} {verb} {place} at {siteText(vm, site: vm.site())}, which {describeThread(vm, t: other)} {before} with no fork, join or await between them")
+	oracleFails(vm, oracle: Oracle.dataRace, found: "{describeThread(vm, t: t)} {verb} {place} at {siteText(vm, site: vm.site())}, which {describeThread(vm, t: other)} {before} with no fork, join, await, message or lock that orders them")
 end 'raceAccess'

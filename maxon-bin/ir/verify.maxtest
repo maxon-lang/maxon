@@ -205,6 +205,39 @@ test 'an address of the frame stored where the caller reads it is refused'
 	bpRefused("stored", p: p, f: b.b.finish(), fragment: "stores %1, an address in the function's own frame, through %0")
 end 'an address of the frame stored where the caller reads it is refused'
 
+// chunkOfLender is a function that lends its result, with the chunk of a loop of it, which returns word, a datum or else the
+// address of a slot of its own frame.
+function chunkOfLender(mutates p ast.Project, datum bool) returns IrFunction
+	var b = BpFn.lending(p)
+	var inner = Builder.new()
+	inner.start(b.decl, name: "lend$fn0", paramCount: 0 as Count)
+	inner.f.declIsEnclosing = true
+	var chunk = BpFn.of(inner, decl: b.decl)
+	let only = chunk.block()
+	var word = noReg
+	if datum 'datum'
+		word = chunk.b.f.newReg(IrKind.kindManaged)
+		chunk.b.emit(only, i: newDatum(word, item: 0 as Count))
+	end 'datum' else 'slot'
+		word = chunk.b.f.newReg(IrKind.kindScalar)
+		chunk.b.emit(only, i: newSlotAddr(word, slot: 0))
+	end 'slot'
+	chunk.b.terminate(only, t: newRet(word))
+	_ = b.b.body(chunk.b.finish())
+	let start = b.block()
+	b.returnsConstant(start, value: 0)
+	return b.b.finish()
+end 'chunkOfLender'
+
+// A chunk names the declaration it sits in, whose result is not the chunk's.
+test 'the chunk of a loop in a function that lends its result lends nothing'
+	var p = irProject()
+	let datum = chunkOfLender(p, datum: true)
+	bpRefused("a datum", p: p, f: datum, fragment: "b0 returns %0, a datum, from a function that lends nothing")
+	let number = chunkOfLender(p, datum: false)
+	expectVerified("a number", p: p, f: number, optimized: true)
+end 'the chunk of a loop in a function that lends its result lends nothing'
+
 // datumMain starts main with a datum in %0.
 function datumMain(mutates p ast.Project) returns FnBuilder
 	var fb = FnBuilder.new(interpFunction(p, name: "main", convs: convs0()), name: "main", paramCount: 0 as Count)

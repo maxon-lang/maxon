@@ -1,18 +1,23 @@
 // A Program is the lowered IR of a whole program, as the modules' lists of functions; the interpreter indexes every function in
 // it, a behaviour's body included, by a number from 1, in the order it finds them.
 
-// addFunction indexes a function and the bodies of the behaviours and closures it holds.
-function addFunction(mutates prog Program, mutates paths CountLists, p ast.Project, f ir.IrFunction, path project.CountList, consumes accesses ir.ParamAccessList)
+// addFunction indexes a function and the bodies of the behaviours, closures and parallel loops it holds.
+function addFunction(mutates prog Program, mutates paths CountLists, p ast.Project, f ir.IrFunction, path project.CountList)
 	let fi = prog.symbols.count()
+	let declared = f.ownDecl()
+	var accesses = ir.ParamAccessList.create(0)
+	if declared.isSome() 'declared'
+		let decl = declared.clone().unwrap()
+		if ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl).isClosure 'closure'
+			accesses = ir.closureAccesses(ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f)
+		end 'closure' else 'function'
+			accesses = ir.paramAccesses(ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: decl)
+		end 'function'
+	end 'declared'
 	prog.add(ir.irSymbol(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f), slots: f.slots.count(), regs: f.regs.count(), frameBoxes: f.frameBoxes, accesses: accesses)
-	try prog.fnTakesClosure.set(fi, value: ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl).isClosure) otherwise panic("Program.fnTakesClosure: an index past the end")
-	try prog.fnHasReceiver.set(fi, value: ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl).hasReceiver) otherwise panic("Program.fnHasReceiver: an index past the end")
 	try prog.fnPlacesResult.set(fi, value: f.takesArea and not f.lendsResult) otherwise panic("Program.fnPlacesResult: an index past the end")
+	if declared.isSome() then addDeclared(prog, p: p, fi: fi, decl: declared.unwrap())
 	try prog.fnCaptureOwned.set(fi, value: f.captureOwned.clone()) otherwise panic("Program.fnCaptureOwned: an index past the end")
-	try prog.fnHolder.set(fi, value: ast.heldRootOf(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl)) otherwise panic("Program.fnHolder: an index past the end")
-	let hook = ast.isPolicyHook(p, f: ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl))
-	try prog.fnHook.set(fi, value: hook) otherwise panic("Program.fnHook: an index past the end")
-	if hook then try prog.fnHookKey.set(fi, value: ast.policyHookKey(p, f: ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.decl))) otherwise panic("Program.fnHookKey: an index past the end")
 	try prog.fnEndsState.set(fi, value: f.endsState) otherwise panic("Program.fnEndsState: an index past the end")
 	try prog.fnLendsResult.set(fi, value: f.lendsResult) otherwise panic("Program.fnLendsResult: an index past the end")
 	try prog.fnWaitName.set(fi, value: ir.waitName(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, start: ir.startIn(f))) otherwise panic("Program.fnWaitName: an index past the end")
@@ -21,13 +26,21 @@ function addFunction(mutates prog Program, mutates paths CountLists, p ast.Proje
 		var child = path.clone()
 		child.push(b)
 		prog.fnChildrenAt(fi).push(prog.symbols.count())
-		var bodyAccesses = ir.ParamAccessList.create(0)
-		if ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: f.bodies.get(b).decl).isClosure 'closure'
-			bodyAccesses = ir.closureAccesses(ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f.bodies.get(b))
-		end 'closure'
-		addFunction(prog, paths: paths, p: p, f: f.bodies.get(b), path: child, accesses: bodyAccesses)
+		addFunction(prog, paths: paths, p: p, f: f.bodies.get(b), path: child)
 	end 'bodies'
 end 'addFunction'
+
+// addDeclared notes what the declaration decl says of the function fi, which is its code.
+function addDeclared(mutates prog Program, p ast.Project, fi Count, decl ast.FuncID)
+	let funcs = ast.FuncSlot.none()
+	let entry = ast.funcEntry(funcs, funcReads: p.funcs, f: decl)
+	try prog.fnTakesClosure.set(fi, value: entry.isClosure) otherwise panic("Program.fnTakesClosure: an index past the end")
+	try prog.fnHasReceiver.set(fi, value: entry.hasReceiver) otherwise panic("Program.fnHasReceiver: an index past the end")
+	try prog.fnHolder.set(fi, value: ast.heldRootOf(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: decl)) otherwise panic("Program.fnHolder: an index past the end")
+	let hook = ast.isPolicyHook(p, f: entry)
+	try prog.fnHook.set(fi, value: hook) otherwise panic("Program.fnHook: an index past the end")
+	if hook then try prog.fnHookKey.set(fi, value: ast.policyHookKey(p, f: entry)) otherwise panic("Program.fnHookKey: an index past the end")
+end 'addDeclared'
 
 // addTables indexes the tables of the interface values that a function and the bodies in it make, once each, with the
 // function of each method, which every module that boxes such a value has lowered, and the types that its casts out of an
@@ -118,7 +131,7 @@ function prepareProgram(mutates prog Program, mutates paths CountLists, p ast.Pr
 			path.push(m)
 			path.push(k)
 			prog.fnByFunc.insert(decl as Count, value: fi)
-			addFunction(prog, paths: paths, p: p, f: modules.get(m).get(k), path: path, accesses: ir.paramAccesses(ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: decl))
+			addFunction(prog, paths: paths, p: p, f: modules.get(m).get(k), path: path)
 		end 'functions'
 	end 'modules'
 	var tt = ast.TypeSlot.scratch()
@@ -224,6 +237,8 @@ export type Outcome
 	// choices is how many draws of the run had more than one answer to give (the count of a partial transfer, the order of a
 	// listing): the seed picked among them, so a run that scheduled no behaviour may still give another result under another seed.
 	export var choices as Count
+	// splitLoops is how many parallel loops could have had more than one worker.
+	export var splitLoops as Count
 	export var steps as Count
 	// turns are the scheduler's turns, and visits the threads and queued behaviours its walks for the next step looked at.
 	export var turns as Count
@@ -237,14 +252,19 @@ export type Outcome
 	export var oracleFailures as OracleFailures
 
 	export static function new() returns Outcome
-		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: Option.none, deadlocked: false, signalled: Option.none, uncheckedAccess: false, leaksAlone: false, violations: ViolationReports.create(0), frees: ast.StringList.create(0), behaviours: 0, choices: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
+		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: Option.none, deadlocked: false, signalled: Option.none, uncheckedAccess: false, leaksAlone: false, violations: ViolationReports.create(0), frees: ast.StringList.create(0), behaviours: 0, choices: 0, splitLoops: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
 	end 'new'
 
-	// seedMatters is whether the seed could have given the run another result: it scheduled behaviours or drew among answers, so a
-	// caller that checks a program holds it to every seed, not to one.
+	// seedMatters is whether the seed could have given the run another result: it scheduled behaviours, drew among answers or split
+	// a loop among workers, so a caller that checks a program holds it to more seeds than one.
 	export function seedMatters() returns bool
-		return behaviours > 0 or choices > 0
+		return behaviours > 0 or choices > 0 or splitLoops > 0
 	end 'seedMatters'
+
+	// onlyLoopsChoose is whether the seed chose nothing but the workers of parallel loops.
+	export function onlyLoopsChoose() returns bool
+		return splitLoops > 0 and behaviours == 0 and choices == 0
+	end 'onlyLoopsChoose'
 
 	function freeAt(at Count) returns borrowed String
 		return try frees.get(at) otherwise panic("Outcome.frees: an index past the end")
@@ -421,6 +441,7 @@ export function runChecked(p ast.Project, modules backend.FunctionLists, entry a
 	out.hookRuns = job.m.vm.hookRuns.clone()
 	out.behaviours = job.m.vm.scheduled
 	out.choices = job.m.vm.choices
+	out.splitLoops = job.m.vm.splitLoops
 	if job.m.vm.fatal == fatalNone 'finished'
 		out.exitCode = job.m.vm.mainExit
 		if job.m.vm.setExit then out.exitCode = job.m.vm.setExitValue

@@ -1609,29 +1609,33 @@ function workerCountText() returns String
 end 'workerCountText'
 
 // runInterpreted runs a program under the tracking interpreter, which must give what the program expects and break no rule of
-// the memory model. A program that schedules behaviours, or that draws among answers (a partial read), runs under several
-// schedules, and each must give the same output. A program whose marker (`// native-only`) names its target's system is held to
-// the marker instead: the first schedule that does not pass decides, and the test passes only when the marker names how it did not.
+// the memory model. A program whose seed matters runs under several schedules (schedulesHeldTo), and each must give the same
+// output. A program whose marker (`// native-only`) names its target's system is held to the marker instead: the first schedule
+// that does not pass decides, and the test passes only when the marker names how it did not.
 function runInterpreted(compiled CompiledProgram, expect Expectation, pins HashPins) returns TestResult
 	let marker = expect.markers.appliedTo(interp.targetOf(compiled.p).system)
-	for schedule in 0 upto expect.schedules 'schedules'
-		var seedMatters as bool
+	var held = 1 as Count
+	var schedule = 0 as Count
+	while schedule < held 'schedules'
 		match consumes interpretedSchedule(compiled, expect: expect, pins: pins, schedule: schedule) 'ran'
 			departed(departure) then return departureResult(departure, marker: marker)
-			passed(matters) then seedMatters = matters
+			passed(asked) then held = asked
 		end 'ran'
-		if not seedMatters then break 'schedules'
+		schedule = table.successor(schedule)
 	end 'schedules'
 	return unneededMarkerResult(marker)
 end 'runInterpreted'
 
 // interpretedSchedule is the interpreter's run of the program under the schedule of seed number schedule, which departs from passing
-// at the first of: a violation of the memory model, the step limit, a halt at what the interpreter does not model, a deadlock chain
+// at the first of: a failure of an oracle, a violation of the memory model, the step limit, a halt at what the interpreter does not model, a deadlock chain
 // the program does not expect, another exit code than it expects, other standard output than it expects.
 function interpretedSchedule(compiled CompiledProgram, expect Expectation, pins HashPins, schedule Count) returns ScheduleRun
-	let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, seed: interp.seedOf(schedule), wantFrees: false, races: true, stdin: expect.stdin, hash: pins.forInterpreter())
+	let out = interp.runChecked(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, seed: interp.seedOf(schedule), wantFrees: false, races: true, stdin: expect.stdin, hash: pins.forInterpreter())
 	var atSeed = ""
 	if out.seedMatters() then atSeed = " under the schedule of seed {schedule}"
+	if out.oracleFailures.count() > 0 'oracle'
+		return ScheduleRun.departed(Departure.violated("an oracle of the interpreter failed{atSeed}:{interp.oracleFailuresText(out.oracleFailures)}"))
+	end 'oracle'
 	var code = interpretedExitCode(out)
 	if out.violations.count() > 0 'violated'
 		// A program that expects the leak exit is held to a report of leaks alone, as its sanitized run is (SanitizedHold).
@@ -1652,8 +1656,15 @@ function interpretedSchedule(compiled CompiledProgram, expect Expectation, pins 
 	if out.stdout != expect.stdout 'stdout'
 		return ScheduleRun.departed(Departure.differed("the interpreter's stdout differs{atSeed}\n--- expected\n{expect.stdout}--- actual\n{out.stdout}"))
 	end 'stdout'
-	return ScheduleRun.passed(out.seedMatters())
+	return ScheduleRun.passed(schedulesHeldTo(out, full: expect.schedules))
 end 'interpretedSchedule'
+
+// schedulesHeldTo is how many schedules, of the full number, a program is run under for what a run of it ended in.
+function schedulesHeldTo(out interp.Outcome, full Count) returns Count
+	if not out.seedMatters() then return 1
+	if not out.onlyLoopsChoose() or full < loopScheduleSeeds then return full
+	return loopScheduleSeeds
+end 'schedulesHeldTo'
 
 // interpretedTimeout is the failure of a run under the interpreter that used its steps, a count that the program alone decides, where
 // the executable's "timed out" is its run deadline.
@@ -1696,6 +1707,10 @@ let programReportSubject = "program"
 
 // How many schedules of its behaviours a program that schedules any is run under: the seeds from 0 up to this.
 let scheduleSeeds = 20 as Count
+
+// How many of them a program whose seed chooses only the workers of its parallel loops is run under: more than one split of
+// each loop, at the cost of as many runs of the program.
+let loopScheduleSeeds = 3 as Count
 
 // interpretedExitCode is the exit code of a run under the interpreter as the process it models would have, a signal that ended
 // it the code that target.exitCodeOf gives a child that one ended.

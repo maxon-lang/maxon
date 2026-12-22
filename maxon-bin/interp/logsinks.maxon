@@ -209,6 +209,7 @@ function entryLogTake(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	if vm.logSinks.hasEnded(row) or vm.logSinks.kindAt(row) != logKindCustom then throw logFatal(vm, message: "a take of a log sink that is no live custom writer's")
 	vm.logSinks.markEnded(row)
 	let o = vm.logSinks.writerAt(row)
+	raceTake(vm, kind: PointKind.logLock, id: row, t: vm.cur)
 	vm.logSinks.setWriter(row, o: 0)
 	giveRef(vm, x: x, o: o)
 end 'entryLogTake'
@@ -236,6 +237,7 @@ function entryLogEnter(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		return
 	end 'ended'
 	vm.logSinks.setHolder(row, thread: vm.cur)
+	raceAcquire(vm, kind: PointKind.logLock, id: row, t: vm.cur)
 	// The writer it lends stays the sink's.
 	let writer = vm.logSinks.writerAt(row)
 	keepInRuntime(vm, o: writer)
@@ -245,6 +247,7 @@ end 'entryLogEnter'
 // entryLogLeave gives back the lock that entryLogEnter took, and readies the threads parked on it.
 function entryLogLeave(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let row = logSinkRow(vm, f: f, x: x, index: 0)
+	raceRelease(vm, kind: PointKind.logLock, id: row)
 	vm.logSinks.setHolder(row, thread: 0)
 	readyHeldWaiters(vm, kind: ParkKind.logSink, key: row)
 end 'entryLogLeave'

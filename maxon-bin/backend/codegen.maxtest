@@ -727,6 +727,28 @@ function unitOf(mutates p ast.Project, consumes f ir.IrFunction) returns CodeUni
 	return unit
 end 'unitOf'
 
+// chunked is a function that traps, with the chunk of a loop of it, which returns a number.
+function chunked(decl ast.FuncID) returns ir.IrFunction
+	var chunk = ir.FnBuilder.new(decl, name: "chunked$fn0", paramCount: 0)
+	chunk.f.declIsEnclosing = true
+	let zero = chunk.constant(0)
+	chunk.finish(ir.newRet(zero))
+	var b = ir.FnBuilder.new(decl, name: "chunked", paramCount: 0)
+	b.f.bodies.push(chunk.f.clone())
+	b.finish(ir.newTrap())
+	return b.f
+end 'chunked'
+
+// A chunk names the declaration it sits in, whose error is not the chunk's: its returns set no error beside their value.
+test 'the chunk of a loop in a function that throws is selected as in one that does not'
+	var p = ir.irProject()
+	let plain = addFunction(p, name: "plain", errTy: ast.noType)
+	let throwing = addFunction(p, name: "throwing", errTy: p.builtins.countTy)
+	let want = unitOf(p, f: chunked(plain)).asm.code.count()
+	let got = unitOf(p, f: chunked(throwing)).asm.code.count()
+	if got != want then panic("the code of a function and its chunk is {got} bytes where it throws, and {want} where it does not")
+end 'the chunk of a loop in a function that throws is selected as in one that does not'
+
 // vexWindow is how many bytes from a place a VEX prefix and its opcode are read from: the longest, three bytes of prefix and
 // the opcode.
 let vexWindow = 4 as Count

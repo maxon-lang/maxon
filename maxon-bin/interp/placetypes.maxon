@@ -335,13 +335,30 @@ end 'Role'
 
 typealias RoleList = Array with Role
 
-// addRoles gives the function fi, which the declaration decl is of, the roles of its parameter words, then that of the result it lends,
-// and then those of what its closure captures.
+// addRoles gives the function fi, whose code f is, the roles of its parameter words, then that of the result it lends, and
+// then those of what its closure captures. The first two are what the code's own declaration says, and unknown where it has
+// none (ir.IrFunction.ownDecl).
 function addRoles(mutates prog Program, mutates tt ast.TypeSlot, p ast.Project, f ir.IrFunction, fi Count)
-	let none = ast.FuncSlot.none()
-	let entry = ast.funcEntry(none, funcReads: p.funcs, f: f.decl)
-	let leading = ast.leadingParams(entry)
 	try prog.fnFirstRole.set(fi, value: prog.roles.count()) otherwise panic("Program.fnFirstRole: an index past the end")
+	let declared = f.ownDecl()
+	if declared.isSome() 'declared'
+		addDeclaredRoles(prog, tt: tt, p: p, decl: declared.unwrap(), fi: fi)
+	end 'declared' else 'undeclared'
+		for _ in 0 upto table.successor(prog.fnParamsAt(fi)) 'unknown'
+			prog.roles.push(Role.unknown())
+		end 'unknown'
+	end 'undeclared'
+	for i in 0 upto f.captureTypes.count() 'captures'
+		prog.roles.push(prog.places.roleOf(tt, p: p, t: f.captureTypeAt(i), exact: try f.captureOwned.get(i) otherwise panic("IrFunction.captureOwned: an index past the end")))
+	end 'captures'
+end 'addRoles'
+
+// addDeclaredRoles gives the function fi, the code of the declaration decl, the roles of its parameter words and of the result
+// it lends.
+function addDeclaredRoles(mutates prog Program, mutates tt ast.TypeSlot, p ast.Project, decl ast.FuncID, fi Count)
+	let none = ast.FuncSlot.none()
+	let entry = ast.funcEntry(none, funcReads: p.funcs, f: decl)
+	let leading = ast.leadingParams(entry)
 	for word in 0 upto prog.fnParamsAt(fi) 'words'
 		if word < leading and entry.hasReceiver 'receiver'
 			prog.roles.push(prog.places.roleOf(tt, p: p, t: entry.ownerTy, exact: ast.excludesOtherAccess(entry.selfConv)))
@@ -356,10 +373,7 @@ function addRoles(mutates prog Program, mutates tt ast.TypeSlot, p ast.Project, 
 	end 'words'
 	let lent = entry.retTy if entry.result == ast.ResultConv.resultBorrowed else ast.noType
 	prog.roles.push(prog.places.roleOf(tt, p: p, t: lent, exact: entry.lendsPlace or ast.lendsToChange(entry.result, selfConv: entry.selfConv)))
-	for i in 0 upto f.captureTypes.count() 'captures'
-		prog.roles.push(prog.places.roleOf(tt, p: p, t: f.captureTypeAt(i), exact: try f.captureOwned.get(i) otherwise panic("IrFunction.captureOwned: an index past the end")))
-	end 'captures'
-end 'addRoles'
+end 'addDeclaredRoles'
 
 // addPlaceMaps makes the maps of the objects that the code of f and of the bodies in it makes, and those of its closures, each by the
 // index of its body's function, fi being f's.

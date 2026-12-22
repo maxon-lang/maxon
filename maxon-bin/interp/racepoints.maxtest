@@ -1,0 +1,441 @@
+// What orders two threads of one family across a service, a timer, a watch or a lock (PointKind): on IR in which a coroutine
+// writes a place that main lent it, and main reads the place before it awaits the coroutine, which only what passes between
+// the two orders. Each crossing accepts the write that comes before it, and fails the same program where the write comes after
+// it or the read before it, which nothing orders.
+
+// Crossing is what passes from the coroutine to main.
+enum Crossing
+	sent
+	spawned
+	replied
+	answered
+	replyDropped
+	endWatched
+	endWatchedLate
+	parentWatched
+	timerArmed
+	timerMoved
+	endNoticed
+	endNoticeAsked
+	endNoticedLate
+	pendingTaken
+	pendingReplaced
+	stopAsked
+	logWritten
+	logWriterTaken
+	queueViewed
+end 'Crossing'
+
+typealias Crossings = Array with Crossing
+
+let crossings = Crossings from [Crossing.sent, Crossing.spawned, Crossing.replied, Crossing.answered, Crossing.replyDropped, Crossing.endWatched, Crossing.endWatchedLate, Crossing.parentWatched, Crossing.timerArmed, Crossing.timerMoved, Crossing.endNoticed, Crossing.endNoticeAsked, Crossing.endNoticedLate, Crossing.pendingTaken, Crossing.pendingReplaced, Crossing.stopAsked, Crossing.logWritten, Crossing.logWriterTaken, Crossing.queueViewed]
+
+// Flaw is what is wrong with a program: nothing, the coroutine's write after the crossing, or main's read before it.
+enum Flaw
+	none
+	writesAfter
+	readsBefore
+end 'Flaw'
+
+// Ends are the two ends of a crossing: what the coroutine is given, and what main keeps.
+type Ends
+	var first as ir.Reg
+	var second as ir.Reg
+	var kept as ir.Reg
+
+	static function make(first ir.Reg, second ir.Reg, kept ir.Reg) returns Ends
+		return Ends{first: first, second: second, kept: kept}
+	end 'make'
+end 'Ends'
+
+// settles is how long main sleeps for the coroutine, which waits for nothing, to run and what it started to pass.
+let settles = 100 as ir.Word
+
+// crossingSeeds are the schedules each crossing runs under: the coroutine waits for nothing, so few differ.
+let crossingSeeds = 6 as Count
+
+// opensAfter is how long a message sleeps for the coroutine to act while it runs.
+let opensAfter = 50 as ir.Word
+
+// viewedPolicy is the number of the shedding policy of the messages that a view gives.
+let viewedPolicy = 1 as ir.Word
+
+function plainMessage(mutates p ast.Project, name String) returns ir.IrFunction
+	var b = message(p, name: name, convs: convs1(ast.Convention.convMutates))
+	return b.idle()
+end 'plainMessage'
+
+// plainPosted is the body of a posted record that holds nothing.
+function plainPosted(mutates p ast.Project) returns ir.IrFunction
+	var b = postedMessage(p, name: "posted", convs: convs1(ast.Convention.convMutates))
+	return b.idle()
+end 'plainPosted'
+
+function recordTo(mutates p ast.Project, mutates b Fn, handle ir.Reg) returns ir.Reg
+	return postedFor(b, body: plainPosted(p), handle: handle, captures: ir.RegList.create(0))
+end 'recordTo'
+
+// newTimer arms a new timer with a posted record.
+function newTimer(mutates b Fn, record ir.Reg, ms ir.Word) returns ir.Reg
+	let due = b.konst(ms)
+	let once = b.konst(0)
+	return b.runtime(ir.Rt.rtTimerNew, kind: ir.IrKind.kindScalar, args: regs3(due, b: once, c: record))
+end 'newTimer'
+
+// noticesEnd has the end of the service of watched queue a posted record.
+function noticesEnd(mutates b Fn, watched ir.Reg, record ir.Reg)
+	_ = b.runtime(ir.Rt.rtServiceNotifyStopped, kind: ir.IrKind.kindScalar, args: ir.regs2(watched, b: record))
+end 'noticesEnd'
+
+function watchEnd(mutates b Fn, handle ir.Reg) returns ir.Reg
+	return b.runtime(ir.Rt.rtServiceStopped, kind: ir.IrKind.kindManaged, args: ir.regs1(handle))
+end 'watchEnd'
+
+// newCell is the cell of a reply that no message gives.
+function newCell(mutates p ast.Project, mutates b Fn) returns ir.Reg
+	let asked = b.service(1)
+	let record = b.record(asked)
+	return b.scheduleKeeping(idleFunction(p, name: "asked", convs: convs1(ast.Convention.convMutates)), record: record, captures: ir.RegList.create(0), captured: false)
+end 'newCell'
+
+// putPending puts a new box in the pending word of the service of handle, and drops what it replaced.
+function putPending(mutates b Fn, handle ir.Reg, replaces bool)
+	let slot = b.konst(0)
+	let box = b.alloc(1)
+	let old = b.runtime(ir.Rt.rtServicePutPending, kind: ir.IrKind.kindManaged, args: regs3(handle, b: slot, c: box))
+	if replaces then b.drop(old)
+end 'putPending'
+
+// pendingService is a service with a number of pending words.
+function pendingService(mutates b Fn, words ir.Word) returns ir.Reg
+	let state = b.alloc(1)
+	let count = b.konst(words)
+	let ofType = b.serviceType()
+	return b.runtime(ir.Rt.rtServiceNewPending, kind: ir.IrKind.kindScalar, args: regs3(state, b: count, c: ofType))
+end 'pendingService'
+
+// coalescing is a service with a pending word that holds a box.
+function coalescing(mutates b Fn) returns ir.Reg
+	let handle = pendingService(b, words: 1)
+	putPending(b, handle: handle, replaces: false)
+	return handle
+end 'coalescing'
+
+// takesPending is the message of a pending box, which sleeps before it takes the box.
+function takesPending(mutates p ast.Project) returns ir.IrFunction
+	var b = message(p, name: "taker", convs: convs1(ast.Convention.convMutates))
+	b.sleep(opensAfter)
+	let state = b.param(0, kind: ir.IrKind.kindScalar)
+	let slot = b.konst(0)
+	let box = b.runtime(ir.Rt.rtServiceTakePending, kind: ir.IrKind.kindManaged, args: ir.regs2(state, b: slot))
+	b.drop(box)
+	return b.idle()
+end 'takesPending'
+
+// viewsQueue is a message that sleeps, reads the messages queued behind it through a view, and gives its reply.
+function viewsQueue(mutates p ast.Project) returns ir.IrFunction
+	var b = message(p, name: "viewer", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+	b.sleep(opensAfter)
+	let state = b.param(0, kind: ir.IrKind.kindScalar)
+	let reply = b.param(1, kind: ir.IrKind.kindManaged)
+	let slot = b.konst(1)
+	let policy = b.konst(viewedPolicy)
+	let view = b.runtime(ir.Rt.rtServiceViewOpen, kind: ir.IrKind.kindScalar, args: regs3(state, b: slot, c: policy))
+	let messages = b.runtime(ir.Rt.rtServiceViewMessages, kind: ir.IrKind.kindManaged, args: ir.regs1(view))
+	_ = b.runtime(ir.Rt.rtServiceViewClose, kind: ir.IrKind.kindScalar, args: ir.regs1(view))
+	b.drop(messages)
+	givesZero(b, reply: reply)
+	return b.idle()
+end 'viewsQueue'
+
+// viewed is a message of the policy viewedPolicy: it captures its mark, when it was queued, and its case.
+function viewed(mutates p ast.Project) returns ir.IrFunction
+	var convs = convs2(ast.Convention.convMutates, b: ast.Convention.convLet)
+	convs.push(ast.Convention.convLet)
+	convs.push(ast.Convention.convLet)
+	var b = message(p, name: "viewed", convs: convs)
+	return b.idle()
+end 'viewed'
+
+// adopting is a message, given the handle of a service, that makes its own service the parent of that one.
+function adopting(mutates p ast.Project) returns ir.IrFunction
+	var b = message(p, name: "adopting", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+	let child = b.param(1, kind: ir.IrKind.kindScalar)
+	_ = b.runtime(ir.Rt.rtServiceAdopt, kind: ir.IrKind.kindScalar, args: ir.regs1(child))
+	return b.idle()
+end 'adopting'
+
+// prepared is what main makes before it starts the coroutine.
+function prepared(mutates p ast.Project, mutates b Fn, crossing Crossing) returns Ends
+	let none = b.konst(0)
+	if crossing == Crossing.sent or crossing == Crossing.spawned or crossing == Crossing.endWatched or crossing == Crossing.endWatchedLate or crossing == Crossing.stopAsked 'one'
+		let handle = b.service(1)
+		if crossing == Crossing.endWatched then return Ends.make(handle, second: none, kept: watchEnd(b, handle: handle))
+		return Ends.make(handle, second: none, kept: handle)
+	end 'one'
+	if crossing == Crossing.replied or crossing == Crossing.answered or crossing == Crossing.replyDropped 'cell'
+		let cell = newCell(p, b: b)
+		return Ends.make(none, second: cell, kept: cell)
+	end 'cell'
+	if crossing == Crossing.parentWatched 'parent'
+		let parent = b.service(1)
+		let child = b.service(1)
+		b.send(adopting(p), handle: parent, captures: ir.regs1(child))
+		b.sleep(1)
+		let watch = watchEnd(b, handle: parent)
+		shutDownOnly(p, b: b, handle: parent)
+		b.sleep(1)
+		return Ends.make(child, second: none, kept: watch)
+	end 'parent'
+	if crossing == Crossing.timerArmed 'record'
+		let handle = b.service(1)
+		let record = recordTo(p, b: b, handle: handle)
+		return Ends.make(record, second: none, kept: handle)
+	end 'record'
+	if crossing == Crossing.timerMoved 'timer'
+		let handle = b.service(1)
+		let record = recordTo(p, b: b, handle: handle)
+		// Armed for a time after main's sleep, before which only a move fires it.
+		let timer = newTimer(b, record: record, ms: settles + settles)
+		return Ends.make(timer, second: none, kept: handle)
+	end 'timer'
+	if crossing == Crossing.endNoticed or crossing == Crossing.endNoticeAsked or crossing == Crossing.endNoticedLate 'noticed'
+		let told = b.service(1)
+		let ends = b.service(1)
+		if crossing == Crossing.endNoticedLate then return Ends.make(ends, second: none, kept: told)
+		let record = recordTo(p, b: b, handle: told)
+		if crossing == Crossing.endNoticeAsked then return Ends.make(ends, second: record, kept: told)
+		noticesEnd(b, watched: ends, record: record)
+		return Ends.make(ends, second: none, kept: told)
+	end 'noticed'
+	if crossing == Crossing.pendingTaken 'taken'
+		let handle = coalescing(b)
+		let record = b.record(handle)
+		b.schedule(takesPending(p), record: record, captures: ir.RegList.create(0))
+		return Ends.make(handle, second: none, kept: handle)
+	end 'taken'
+	if crossing == Crossing.pendingReplaced 'replaced'
+		let handle = coalescing(b)
+		return Ends.make(handle, second: none, kept: handle)
+	end 'replaced'
+	if crossing == Crossing.logWritten or crossing == Crossing.logWriterTaken 'sink'
+		let sink = openSink(b)
+		return Ends.make(sink, second: none, kept: sink)
+	end 'sink'
+	if crossing == Crossing.queueViewed 'viewed'
+		let handle = pendingService(b, words: 2)
+		let reply = b.sendKeeping(viewsQueue(p), handle: handle, captures: ir.RegList.create(0))
+		return Ends.make(handle, second: none, kept: reply)
+	end 'viewed'
+	panic("no crossing {crossing.name}")
+end 'prepared'
+
+// passes is the coroutine's end of a crossing.
+function passes(mutates p ast.Project, mutates b Fn, crossing Crossing, first ir.Reg, second ir.Reg)
+	let none = ir.RegList.create(0)
+	if crossing == Crossing.sent 'sends'
+		b.send(plainMessage(p, name: "sent"), handle: first, captures: none)
+		return
+	end 'sends'
+	if crossing == Crossing.spawned 'spawned'
+		let factory = idleFunction(p, name: "factory", convs: convs1(ast.Convention.convMutates))
+		let record = b.record(first)
+		b.schedule(factory, record: record, captures: none)
+		return
+	end 'spawned'
+	if crossing == Crossing.replied 'given'
+		givesZero(b, reply: second)
+		return
+	end 'given'
+	if crossing == Crossing.answered 'answered'
+		let reply = b.runtime(ir.Rt.rtReplyDefer, kind: ir.IrKind.kindManaged, args: ir.regs1(second))
+		let zero = b.konst(0)
+		_ = b.runtime(ir.Rt.rtReplyAnswer, kind: ir.IrKind.kindScalar, args: ir.regs2(reply, b: zero))
+		return
+	end 'answered'
+	if crossing == Crossing.replyDropped 'dropped'
+		let reply = b.runtime(ir.Rt.rtReplyDefer, kind: ir.IrKind.kindManaged, args: ir.regs1(second))
+		b.drop(reply)
+		return
+	end 'dropped'
+	if crossing == Crossing.endWatched or crossing == Crossing.endWatchedLate or crossing == Crossing.parentWatched or crossing == Crossing.endNoticed or crossing == Crossing.endNoticedLate or crossing == Crossing.stopAsked 'shuts'
+		shutDownOnly(p, b: b, handle: first)
+		return
+	end 'shuts'
+	if crossing == Crossing.timerArmed 'arms'
+		_ = newTimer(b, record: first, ms: 1)
+		return
+	end 'arms'
+	if crossing == Crossing.timerMoved 'moved'
+		let soon = b.konst(1)
+		_ = b.runtime(ir.Rt.rtTimerReset, kind: ir.IrKind.kindScalar, args: ir.regs2(first, b: soon))
+		return
+	end 'moved'
+	if crossing == Crossing.endNoticeAsked 'asks'
+		noticesEnd(b, watched: first, record: second)
+		return
+	end 'asks'
+	if crossing == Crossing.pendingTaken or crossing == Crossing.pendingReplaced 'puts'
+		putPending(b, handle: first, replaces: true)
+		return
+	end 'puts'
+	if crossing == Crossing.logWritten or crossing == Crossing.logWriterTaken 'written'
+		_ = enterSink(b, sink: first)
+		leaveSink(b, sink: first)
+		return
+	end 'written'
+	if crossing == Crossing.queueViewed 'queued'
+		let mark = b.konst(viewedPolicy * (markPolicyUnit as ir.Word))
+		let zero = b.konst(0)
+		b.send(viewed(p), handle: first, captures: regs3(mark, b: zero, c: zero))
+		return
+	end 'queued'
+	panic("no crossing {crossing.name}")
+end 'passes'
+
+// receives is main's end of a crossing, once the coroutine's has passed.
+function receives(mutates p ast.Project, mutates b Fn, crossing Crossing, ends Ends)
+	// What came before a message of a service is ordered before the next, and before the reply to that one.
+	if crossing == Crossing.sent or crossing == Crossing.spawned or crossing == Crossing.timerArmed or crossing == Crossing.timerMoved or crossing == Crossing.endNoticed or crossing == Crossing.pendingTaken 'replies'
+		awaitsReply(b, get: giver(p, name: "get"), handle: ends.kept)
+		return
+	end 'replies'
+	if crossing == Crossing.endNoticeAsked 'asked'
+		shutDownOnly(p, b: b, handle: ends.first)
+		b.sleep(1)
+		awaitsReply(b, get: giver(p, name: "get"), handle: ends.kept)
+		return
+	end 'asked'
+	if crossing == Crossing.endNoticedLate 'late'
+		let record = recordTo(p, b: b, handle: ends.kept)
+		noticesEnd(b, watched: ends.first, record: record)
+		b.sleep(1)
+		awaitsReply(b, get: giver(p, name: "get"), handle: ends.kept)
+		return
+	end 'late'
+	if crossing == Crossing.replied or crossing == Crossing.answered or crossing == Crossing.replyDropped or crossing == Crossing.endWatched or crossing == Crossing.parentWatched or crossing == Crossing.queueViewed 'awaits'
+		awaitPromise(b, promise: ends.kept)
+		return
+	end 'awaits'
+	if crossing == Crossing.endWatchedLate 'watches'
+		waitForEnd(b, handle: ends.kept)
+		return
+	end 'watches'
+	if crossing == Crossing.pendingReplaced 'puts'
+		putPending(b, handle: ends.kept, replaces: true)
+		return
+	end 'puts'
+	if crossing == Crossing.stopAsked 'shuts'
+		_ = b.runtime(ir.Rt.rtServiceIsStopRequested, kind: ir.IrKind.kindScalar, args: ir.regs1(ends.kept))
+		return
+	end 'shuts'
+	if crossing == Crossing.logWritten 'written'
+		_ = enterSink(b, sink: ends.kept)
+		leaveSink(b, sink: ends.kept)
+		return
+	end 'written'
+	if crossing == Crossing.logWriterTaken 'takes'
+		takeSink(b, sink: ends.kept)
+		return
+	end 'takes'
+	panic("no crossing {crossing.name}")
+end 'receives'
+
+// crossingRun is the run, under the oracles, of a coroutine that writes what main reads across a crossing.
+function crossingRun(crossing Crossing, flaw Flaw, seed Count) returns Outcome
+	var p = ir.irProject()
+	var convs = convs2(ast.Convention.convMutates, b: ast.Convention.convLet)
+	convs.push(ast.Convention.convLet)
+	var w = Fn.new(p, name: "writer", convs: convs)
+	let place = w.param(0, kind: ir.IrKind.kindScalar)
+	let first = w.param(1, kind: ir.IrKind.kindScalar)
+	let givesCell = crossing == Crossing.replied or crossing == Crossing.answered or crossing == Crossing.replyDropped
+	let second = w.param(2, kind: ir.IrKind.kindManaged if givesCell else ir.IrKind.kindScalar)
+	let seven = w.konst(7)
+	if flaw != Flaw.writesAfter then w.emit(ir.newStoreAt(place, src: seven))
+	passes(p, b: w, crossing: crossing, first: first, second: second)
+	if flaw == Flaw.writesAfter then w.emit(ir.newStoreAt(place, src: seven))
+	let writerFn = w.idle()
+	var b = Fn.main(p)
+	let (s, lent) = lentSlot(b)
+	let ends = prepared(p, b: b, crossing: crossing)
+	let promise = startAsync(b, target: writerFn.decl, args: regs3(lent, b: ends.first, c: ends.second))
+	b.sleep(settles)
+	if flaw == Flaw.readsBefore then _ = b.load(s)
+	receives(p, b: b, crossing: crossing, ends: ends)
+	if flaw != Flaw.readsBefore then _ = b.load(s)
+	awaitPromise(b, promise: promise)
+	return runOracles(p, main: b.idle(), others: others1(writerFn), seed: seedOfTest(seed))
+end 'crossingRun'
+
+// requireWhole stops a test whose program did not run to its end: only what it leaves live may be wrong with it.
+function requireWhole(label String, out Outcome)
+	for v in out.violations 'violations'
+		if v.kind != leak then panic("{label}: {violationReportsText(out.violations, separator: "; ")}")
+	end 'violations'
+	if out.exitCode != 0 or out.deadlocked or out.stderr != "" then panic("{label}: exit {out.exitCode}, stderr {out.stderr}")
+end 'requireWhole'
+
+test 'what passes from one thread of a family to another orders what came before it'
+	for crossing in crossings 'crossings'
+		for seed in 0 upto crossingSeeds 'seeds'
+			let label = "{crossing.name}, seed {seed}"
+			let out = crossingRun(crossing, flaw: Flaw.none, seed: seed)
+			requireWhole(label, out: out)
+			for failure in out.oracleFailures 'failures'
+				if failure.oracle == Oracle.dataRace then panic("{label}: {failure.found}")
+			end 'failures'
+		end 'seeds'
+	end 'crossings'
+end 'what passes from one thread of a family to another orders what came before it'
+
+test 'a write after what passes to another thread and a read before it race'
+	for crossing in crossings 'crossings'
+		for seed in 0 upto crossingSeeds 'seeds'
+			for flaw in [Flaw.writesAfter, Flaw.readsBefore] 'flaws'
+				expectOracle("{crossing.name}, {flaw.name}, seed {seed}", out: crossingRun(crossing, flaw: flaw, seed: seed), oracle: Oracle.dataRace, fragment: "reads slot s0 of main")
+			end 'flaws'
+		end 'seeds'
+	end 'crossings'
+end 'a write after what passes to another thread and a read before it race'
+
+// The messages of two services are not ordered: a message sent after the write to one says nothing to the other.
+test 'a message to one service orders nothing before a message to another'
+	for seed in 0 upto crossingSeeds 'seeds'
+		var p = ir.irProject()
+		var w = Fn.new(p, name: "writer", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+		let place = w.param(0, kind: ir.IrKind.kindScalar)
+		let handle = w.param(1, kind: ir.IrKind.kindScalar)
+		let seven = w.konst(7)
+		w.emit(ir.newStoreAt(place, src: seven))
+		w.send(plainMessage(p, name: "sent"), handle: handle, captures: ir.RegList.create(0))
+		let writerFn = w.idle()
+		var b = Fn.main(p)
+		let (s, lent) = lentSlot(b)
+		let one = b.service(1)
+		let other = b.service(1)
+		let promise = startAsync(b, target: writerFn.decl, args: ir.regs2(lent, b: one))
+		b.sleep(settles)
+		awaitsReply(b, get: giver(p, name: "get"), handle: other)
+		_ = b.load(s)
+		awaitPromise(b, promise: promise)
+		expectOracle("two services, seed {seed}", out: runOracles(p, main: b.idle(), others: others1(writerFn), seed: seedOfTest(seed)), oracle: Oracle.dataRace, fragment: "reads slot s0 of main")
+	end 'seeds'
+end 'a message to one service orders nothing before a message to another'
+
+// The runtime publishes a finish to isComplete, which hands nothing over: what the coroutine was lent is its own until the await.
+test 'a finish that isComplete sees orders nothing before the await'
+	var p = ir.irProject()
+	let writerFn = lentWriter(p)
+	var b = Fn.main(p)
+	let (s, lent) = lentSlot(b)
+	let promise = startAsync(b, target: writerFn.decl, args: ir.regs1(lent))
+	b.sleep(settles)
+	let finished = b.runtime(ir.Rt.rtAsyncComplete, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
+	b.writeAnswer(finished)
+	_ = b.load(s)
+	awaitPromise(b, promise: promise)
+	let out = runOracles(p, main: b.idle(), others: others1(writerFn), seed: 0)
+	if out.stdout != "1 " then panic("the coroutine has not finished: {out.stdout}")
+	expectOracle("isComplete", out: out, oracle: Oracle.dataRace, fragment: "reads slot s0 of main")
+end 'a finish that isComplete sees orders nothing before the await'

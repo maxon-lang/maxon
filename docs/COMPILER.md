@@ -364,7 +364,7 @@ held to their invariants and with its source positions, the same as CI's native 
 built, and not run, for `arm64-linux` and `arm64-macos` (`build maxon-bin --target=<target> --verify-ir` with `MAXON_RUN_CACHE_ROOT=off`), the corpus and every unit of the table of every target (below) but the library compiled, and none run, for each target whose executables the host does not run (`compiles for <target>`: `arm64-linux` and `arm64-macos` on Windows and x64 Linux, `x64-windows` on x64 Linux and the Mac, `x64-linux` on the Mac and in a `--host-only` run; `corpus --compile-only --target=<target> --verify-ir`: a compiler panic fails it), every function of the standard library and of its files of tests, and every instance of a generic that they make, carried through code generation for every target, whether or not a program calls it, as maxon's `check-stdlib` does (`stdlib compiles for <target>`, `check stdlib --tests --codegen --verify-ir --target=<target>`, under a second a target: a program compiles only what it reaches, and the library's tests run only on their host, so a library function that none reaches, or a branch of the library or of its tests that only another target compiles, would otherwise never meet the back end), and every spec test compiled, and none run, for the one foreign target that `specsCompiledFor` in `tools/gate/suites` names for the host, the one no other lane runs them for (`x64-windows` on the Mac, none on Windows or Linux, since the Mac's gate and CI run `arm64-macos`'s spec tests natively on every push; `spec-test specs --compile-only --target=<target>`: a spec test must compile as its blocks say wherever the host's compile of it does), the build cache (a project whose main inlines a leaf of the module it names, built cold, warm and after
 an edit of the leaf that the order mispredicts, on every worker and on one, each executable held to the uncached build of the same
 source, and `--verify-cache`), the debug info (programs built for each target and `maxon-bin` for x64 Windows with and without `--no-debug-info`, each executable the same and every span verified, and a stack overflow's `rip=` and `diag_base=` symbolized to its line on x64 Windows, x64 Linux, arm64 macOS and, on CI's native arm64 job, arm64 Linux; see "Debug info"), every spec test (`spec-test specs --sanitize --require-passed`, which fails when a test that `specs/passed.txt` lists does not pass,
-counts the new passes, and runs each test that passes under the interpreter too, for a proven access out of range alone), the tests that expect a compile error again on a library of their own each (`specs unshared`: `spec-test specs --require-passed --no-shared-library --only-errors`, see below), `fuzz` (300 generated programs, each one the checker accepts run clean under the interpreter), and `fuzz --proofs --native` (180 programs that aim at the range analysis's proofs, run under the interpreter and as executables), `fuzz --services --count=200` (200 send graphs of up to four services under the oracles of backpressure), `fuzz --waits --count=200` (200 programs of the waits lane, run under the interpreter alone) and `fuzz --concurrent --native --count=40` (40 programs of parallel loops, lends and services, each under six schedules and natively). It stops at the
+and counts the new passes), the tests that expect a compile error again on a library of their own each (`specs unshared`: `spec-test specs --require-passed --no-shared-library --only-errors`, see below), `fuzz` (300 generated programs, each one the checker accepts run clean under the interpreter), and `fuzz --proofs --native` (180 programs that aim at the range analysis's proofs, run under the interpreter and as executables), `fuzz --services --count=200` (200 send graphs of up to four services under the oracles of backpressure), `fuzz --waits --count=200` (200 programs of the waits lane, run under the interpreter alone) and `fuzz --concurrent --native --count=40` (40 programs of parallel loops, lends and services, each under six schedules and natively). It stops at the
 first step that fails. A run whose parts include `main` ends with the step `compiler reproduces itself`: the host's seed builds
 C1 of the tree, C1 builds C2 and C2 builds C3, which must be byte-identical to C2 (about 8 seconds on a desktop). It runs on
 every gate rather than only after a renewal, and is how CI proves each platform's seed (`maxon-bin/AGENTS.md`, "Building and testing").
@@ -855,14 +855,15 @@ order of the tests, as soon as every one before them is in: the lines print as t
 same at any number of workers (`MAXON_MAX_PROCS`, which the executables inherit). A program under `tests/check/` is only
 compiled: one that expects no error must compile clean, and none is run. Any other program that compiles is run twice, as the executable and under the tracking interpreter
 (see "The interpreter"), from the IR that the native build lowered, and both must give the stdout and the exit code the
-directives say; the interpreter must also find no violation of the memory model, but for a program that expects the leak exit
+directives say; the interpreter must also find no violation of the memory model and no oracle failure, but for a program that expects the leak exit
 (`// expect-exit: 99`), whose interpreted run must report leaks and nothing else, as its run of `--sanitize` must, and the executable, built with
-`--count-allocations`, must end with no heap box live (a program that traps skips that check). A program that schedules behaviours runs under 20 schedules of the interpreter
-(seeds 0 to 19), and every one must give the same stdout and exit code and no violation, as must the executable, whose
+`--count-allocations`, must end with no heap box live (a program that traps skips that check). A program whose seed matters runs under more schedules
+of the interpreter than the first: 20 (seeds 0 to 19) for one that schedules behaviours or draws among answers, 3 for one whose only choice is the
+workers of its parallel loops ("How the tests use it"). Every one must give the same stdout and exit code and no violation, as must the executable, whose
 workers schedule it as the machine does, so the directives of such a program must say an output that does not depend
 on the schedule: print only from messages that a service puts in order, such as one chain, or messages to one service.
 A program that schedules so many behaviours that 20 schedules of the interpreter would cost seconds says how many it
-runs under (`// schedules: N`).
+runs under (`// schedules: N`, which no run exceeds).
 
 A program that runs the scheduler runs natively more than once, each run another schedule, and every run must give
 what the directives say: the runner knows it does from the link, which gives the scheduler only to a program whose code
@@ -1071,7 +1072,7 @@ Directives in comments say what the program must do:
 | `// stdin: <text>` | a line of the program's standard input, which ends after the last: each directive is one more line, its text after the one space as `//>`'s is. A program without one reads the end of its input at once. The runner gives each executable its input as maxon's `Configuration` with an `InputSource.bytes` does (the library's `MxSubprocess`), and the interpreter reads the same text |
 | `// host: ipv6` | the program needs a capability of the host it runs on, which no run chooses (`HostCapability`, as a spec test's `host:` line): on a host that lacks it the program is skipped, before any other skip, and the summary names it with its reason apart from the programs unsupported on the target, `1 passed, 0 failed, 0 unsupported on this target, 1 skipped for this host: run/a.maxon (needs a host with IPv6 (host: ipv6), which this host lacks)`. The run probes once, and only when a program it runs names a capability; a run that only compiles compiles the program everywhere. `ipv6` is the only value, and any other fails the read of the program |
 | `// unsupported-targets: t1, t2` | the program does not run on the named targets (`x64-windows`, `arm64-macos`, ...; comma-separated), for a facility they lack: a run for one leaves it out as `unsupported on <target>`, and a line that names a target twice, a name that is no target or every target fails the read of the program, since a case that runs nowhere pins nothing. The lines of a project's files are read in order and the last one binds. A program of the corpus is checked by `lint` and `fix` for the other targets alone, whether it is a file or a project (CLI_REFERENCE.md), so that the lint of a case agrees with `corpus --target=<t>` of it. The runner's skips by the host it runs on (`host:`, a command case, an `expect-ir` of tests/ir) are not part of it |
-| `// schedules: N` | run the program under N schedules of the interpreter (seeds 0 to N - 1) instead of 20; for a program of thousands of behaviours |
+| `// schedules: N` | run the program under N schedules of the interpreter (seeds 0 to N - 1) instead of 20, and under no more than N where its only choice is the workers of its parallel loops; for a program of thousands of behaviours |
 | `// model-gap: <kind>` | a test of the runtime whose run on the machine model ends in a gap the model has no meaning for: `files` (a file, a directory or a mapping of a file), `processes` (a process or a processor affinity), `residue` (the register or stack residue of the machine, which the program inspects and the IR model has no machine state for: the vector registers and the stack that its code leaves behind) or `memory` (more of the host than a run of the model may hold, `model.heldBound`: see "The machine model"). The model job passes only if the run ends in exactly that gap, having written a prefix of the program's standard output; so a directive that a run no longer needs, or that names another kind, fails the test; a program that ends in a gap with no directive fails naming the one that would excuse it, and a gap that no directive excuses (`unmodelled`) fails until the model gains it. The directive is refused outside `tests/runtime/` |
 | `// expect-scheduler: used` or `none` | the link must give the program the scheduler, or must not (see "Main with or without the scheduler"); what a program does cannot show it. On `wasm32-wasi`, which has no scheduler, `used` holds the link to giving none |
 
@@ -5363,7 +5364,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   the interleaving, which is where a data race would show. The seed draws from a PCG generator (`words.maxon`). The program ends
   when `main` has returned, with `main`'s exit code: after it nothing starts but the end of a service's state and a message that is only dropped (`onlyDropped`), nothing that waits is
   woken, and the threads that have begun go on until they finish or wait, and a behaviour, coroutine or message still left is then a violation (main did not wait
-  for what it started), as the native count of allocations reports it; a trap in any thread ends it at once. `maxon interp --seed=N` runs the schedule of seed N, the test runner seeds 0 up to 20 (`// schedules:`).
+  for what it started), as the native count of allocations reports it; a trap in any thread ends it at once. `maxon interp --seed=N` runs the schedule of seed N, the test runner the seeds from 0 up to the number the program's run calls for (below, "How the tests use it").
 - **Strands, timers and services** (`strands.maxon`), as the runtime runs them. An async call makes a coroutine, a thread of
   the caller's strand (the first makes the caller the strand's root): a strand's members run one at a time, only the one
   that holds it takes turns, and it gives the strand to the member that waited first only where it waits, yields or
@@ -5410,15 +5411,34 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   is a vector-clock detector (FastTrack's): every read and write of a place by an instruction, and every change and read of
   an array's structure, is attributed to the thread that made it, and two accesses of one place by different threads, one
   of them a write, with no ordering between them, is a failure, which the run makes an internal error naming the place, the
-  two threads, the instruction and the seed (a fuzz lane's run, data, as the held wait oracle's below). What orders them is a fork (an async call, a loop's worker), after what its
-  maker did before it, and a join (the await, take or drop of a coroutine's promise, the end of a loop), after which its
-  maker has what the joined thread did; the handing over of a strand is none, so a caller that writes a place it lent
-  before the await races with the coroutine although the two never run at once. A thread, its coroutines and its workers
-  are one family; what families share is the domain rule's above, so an access from another family starts a place's
-  history again, and a family whose forks are all joined records nothing. It costs a run that forks about a tenth of its
+  two threads, the instruction and the seed (a fuzz lane's run, data, as the held wait oracle's below). What orders two threads
+  is what a program hands a value over by, or waits for a thread's or a service's end by, and that the native runtime orders:
+
+  | Ordering | From | To | In the runtime |
+  |---|---|---|---|
+  | fork | what the maker did before an async call or a loop | the coroutine, each worker | the queue of the new green thread |
+  | join | what the coroutine or the worker did | the await, take or drop of the promise; the end of the loop | the exchange of the promise's waiter; the job's count of its parts |
+  | message | a send, a spawn's factory, a stop's last behaviour; the making of a posted message and each arm of its timer, socket or watch, a `reset` too | the start of the message, and a shedding policy's view of the queue | the exchange of the service's tail and the link behind it; the timers' lock |
+  | turn | the end of a message, a factory or a finish | the start of the service's next | the release's link or tail |
+  | end of a service | its last behaviour, and the end of each service it ended as an owner | the await of `stopped()` and of an owner's wait, a `notifyStopped` message, one asked for after the end too | the step of the handle's generation; the watchers' lock |
+  | reply | the answer, deferred or not, or the drop of an unanswered `Reply` | the await of the reply | the exchange of the cell's waiter |
+  | pending message | the send that puts a message in its kind's pending word | the message's behaviour, or the send whose message replaces it | the exchange of the word |
+  | stop asked | `shutdown()`, `stopNow()`, `self.stop()` | an `isStopRequested()` that says true | the service's gate |
+  | log lock | a write of a custom writer | the sink's next write, and `end`, which takes the writer back | the sink's mutex |
+
+  The thread that comes second has what the first did up to there, and nothing the first does after. An ordering passes
+  through every family: a record that an iteration of a loop sends to a service, which hands it to another iteration, is
+  ordered by the two messages, the service's turns and the reply. What the runtime orders and hands nothing over by is no
+  ordering to the oracle, since no accepted program rests on it and it would hide a race: the handing over of a strand (so a caller that writes a
+  place it lent before the await races with the coroutine although the two never run at once), the next chunk a worker takes, a
+  cancel, a finish that `isComplete` or `awaitAny` sees before the await, a send refused or let go again, a socket's bytes, a lock of a file, and quiesce. A thread, its coroutines and its workers
+  are one family, and the oracle judges accesses of one family alone; what families share is the domain rule's above, so an access from another family starts a place's
+  history again, and a family whose forks are all joined records nothing. The clock of a joined thread is not kept: that
+  of the thread that joined it stands for it, so the clocks are as long as the threads that run. It costs a run that forks about a tenth of its
   time (a parallel loop over a large array: 690 ms to 740 ms) and nothing otherwise, so the test runner, the spec run, the
   oracles of `fuzz` and `fuzz --services` run it and `interp` only with `--race`. The tests are in `race.maxtest`, on
-  traces of accesses and on IR that uses a lent place before its await.
+  traces of accesses and on IR that uses a lent place before its await, and in `racepoints.maxtest`, on IR for each
+  ordering: accepted, and reported where the write comes after it or the read before it.
 - **The held wait oracle** (`heldwait.maxon`) checks the checker's claim that no message, factory or finish waits on
   another party while it holds its service (E3221), at the wait itself rather than at the deadlock it can cause (Linux
   lockdep's design), so it finds two services that wait on each other while main still runs, which the deadlock check
@@ -5641,7 +5661,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   room until the socket's write deadline (`timedOut`), gives 0 at the end of the file, and fails `sendFailed` for a handle not open to
   read, one of a directory, and a peer that has gone. A draw that had more than one count to
   give is counted in the outcome (`Outcome.choices`), so a program that schedules no behaviour but draws among counts is
-  one the seed matters to (`Outcome.seedMatters`), which the corpus and `fuzz` run under every schedule. Name resolution follows the target, as the library's does: on macOS and Windows the
+  one the seed matters to (`Outcome.seedMatters`), which the corpus and `fuzz` run under every schedule they give one of behaviours. Name resolution follows the target, as the library's does: on macOS and Windows the
   system's resolver, `rt.socket.resolve`, gives `localhost` as 127.0.0.1 and then ::1 and stops the run at any other name; on
   Linux the library's own resolver runs as it does natively, its reads of `/etc/hosts` and `/etc/resolv.conf` reading the
   machine's own (above), its probe of an address (a datagram socket connected to it) answered on the loopback, and a query to
@@ -5649,8 +5669,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   no model of does. The machine's name (`Process.hostname()`) is `maxon-interpreted` on every host, and the calendar is the
   simulated clock's, from 2027-01-01T00:00:00Z, so a run reads neither the host's name nor its date.
   `fuzz` generates none of these: its programs are drawn from `maxon-bin/fuzz/library.txt`, which names none.
-- **How the tests use it.** `maxon corpus` runs every program under it, under 20 schedules when the program schedules
-  behaviours or the seed otherwise matters to it (`Outcome.seedMatters`), and requires the same stdout and exit code as the directives and no violation, or leaks alone where the
+- **How the tests use it.** `maxon corpus` runs every program under it: under the schedule of seed 0 alone where the seed
+  could give no other result; under 20 when the program schedules behaviours or draws among answers; and under 3 when the seed
+  chooses nothing but the workers of its parallel loops (`Outcome.splitLoops`, the loops that could have had more than one:
+  how many chunks and workers a loop has, and which worker takes which chunk, is the seed's). The race oracle sees a race between
+  two iterations only where two workers take them, which the fewer of a loop's schedules do the shorter an iteration is, so 3
+  schedules find some of these races and miss others. `// schedules: N` lowers either number to N. It requires the same stdout and exit code as the directives, no oracle failure and no violation, or leaks alone where the
   directives expect the leak exit, which the executable gives in their place. `maxon-bin/interp/interp.maxtest` tests it on
   IR that is written to break each rule (and to schedule behaviours: their order, their interleaving, the counts). `maxon fuzz` (`maxon-bin/fuzz`) writes random well-formed programs over records, unions,
   strings, the four conventions, calls with overlapping and disjoint arguments, match bindings, loops, generics with bounds,

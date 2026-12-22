@@ -468,8 +468,10 @@ end 'clearHorizon'
 // registers a watch, and queues it at once where the handle is stale. The watch holds no count on the service it watches.
 function entryServiceNotifyStopped(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let record = recordArg(vm, f: f, x: x, i: 1)
+	raceRelease(vm, kind: PointKind.message, id: record)
 	let svc = try handleService(vm, f: f, x: x, i: 0, what: "a watch of a stop")
 	if isEndedRecord(vm, svc: svc) 'completed'
+		raceServiceEnd(vm, svc: serviceAt(vm, f: f, x: x, i: 0), kind: PointKind.message, id: record)
 		postedQueue(vm, record: record)
 		return
 	end 'completed'
@@ -500,6 +502,7 @@ function givePostedWatches(mutates vm Vm, svc Count)
 	vm.postedWatches.watched = watched
 	vm.postedWatches.records = records
 	for r in given 'given'
+		raceServiceEnd(vm, svc: svc, kind: PointKind.message, id: r)
 		postedQueue(vm, record: r)
 	end 'given'
 end 'givePostedWatches'
@@ -544,6 +547,7 @@ end 'armsEnded'
 // listArmed lists a record armed on a timer on the service it posts to, and says whether it did: a service that has ended
 // lists none, and the record is marked cancelled, for its caller to queue at once in place of arming it.
 function listArmed(mutates vm Vm, record Count) returns bool
+	raceRelease(vm, kind: PointKind.message, id: record)
 	let at = try vm.h.oData.get(vm.posted.svc(record)) otherwise panic("interp: a service past the heap")
 	if armsEnded(vm.h.sharedAt(at)) 'ended'
 		vm.posted.set(record, bit: postedCancelledBit)
@@ -646,6 +650,7 @@ function entryTimerReset(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		giveFlag(vm, x: x, b: false)
 		return
 	end 'spent'
+	raceRelease(vm, kind: PointKind.message, id: vm.timers.armed(t))
 	vm.timers.setWhen(t, at: timerDue(vm, ms: ms))
 	giveFlag(vm, x: x, b: true)
 end 'entryTimerReset'

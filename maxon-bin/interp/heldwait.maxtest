@@ -10,10 +10,15 @@ function giver(mutates p ast.Project, name String) returns ir.IrFunction
 	var b = message(p, name: name, convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
 	let reply = b.param(1, kind: ir.IrKind.kindManaged)
 	b.sleep(answerAfter)
-	let zero = b.konst(0)
-	_ = b.runtime(ir.Rt.rtReplyGive, kind: ir.IrKind.kindScalar, args: regs3(reply, b: zero, c: zero))
+	givesZero(b, reply: reply)
 	return b.idle()
 end 'giver'
+
+// givesZero gives a reply the value 0.
+function givesZero(mutates b Fn, reply ir.Reg)
+	let zero = b.konst(0)
+	_ = b.runtime(ir.Rt.rtReplyGive, kind: ir.IrKind.kindScalar, args: regs3(reply, b: zero, c: zero))
+end 'givesZero'
 
 // asks sends body to the service of handle with a new reply cell, as a send whose reply is kept does, and gives the cell.
 function asks(mutates b Fn, body ir.IrFunction, handle ir.Reg) returns ir.Reg
@@ -131,13 +136,19 @@ function selfAsker(mutates p ast.Project, get ir.IrFunction) returns Fn
 	return ask
 end 'selfAsker'
 
-// readyAsker is the body of a posted record armed on a socket's reading: it starts as a posted message does and, given the
-// handle of another service, asks that service's get as awaitsReplyToSelf does.
-function readyAsker(mutates p ast.Project, name String, get ir.IrFunction) returns ir.IrFunction
-	var b = Fn.new(p, name: name, convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+// postedMessage is the body so far of a posted record, which starts as a posted message does.
+function postedMessage(mutates p ast.Project, name String, convs ir.ConvList) returns Fn
+	var b = Fn.new(p, name: name, convs: convs)
 	let state = b.param(0, kind: ir.IrKind.kindScalar)
 	let horizon = b.konst(0)
 	_ = b.runtime(ir.Rt.rtServicePostedStart, kind: ir.IrKind.kindScalar, args: ir.regs2(state, b: horizon))
+	return b
+end 'postedMessage'
+
+// readyAsker is the body of a posted record armed on a socket's reading: it starts as a posted message does and, given the
+// handle of another service, asks that service's get as awaitsReplyToSelf does.
+function readyAsker(mutates p ast.Project, name String, get ir.IrFunction) returns ir.IrFunction
+	var b = postedMessage(p, name: name, convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
 	let t = b.param(1, kind: ir.IrKind.kindScalar)
 	awaitsReplyToSelf(b, get: get, handle: t)
 	return b.idle()
