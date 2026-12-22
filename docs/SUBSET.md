@@ -3139,7 +3139,10 @@ What the body may do is proved by the checker from the borrow rules, with no run
 - `continue` of the loop ends one iteration; `break` of it, a jump to a loop around it, and `return` are `E3961`,
   which says to throw an error to stop the loop or to record what was found in the element. A `break` or `continue`
   of a loop inside the body is a plain one.
-- A body that throws makes the loop throw the error of the lowest index that failed, and no iteration past it starts.
+- A body that throws makes the loop throw the error of the lowest index that failed. Every iteration below that index
+  runs, and one past it may run too: a chunk (see "Lowering" below) ends at its first iteration that throws, a chunk
+  that has begun otherwise runs to its end, and a chunk that has not begun and starts past a failed index is not run. A
+  loop of one chunk (1 index, one processor, or `@workers 1`) runs no iteration past the failed one.
 - It walks a range of integers or an `Array` (`E3960` for a String's clusters, a range of characters, `drain()` and
   a type with the iteration protocol).
 - It may await, sleep, send to a service and nest another parallel loop; a parallel loop in a service's handler waits only
@@ -3156,9 +3159,15 @@ What the body may do is proved by the checker from the borrow rules, with no run
 order. The chunk has the function's slots as they are at the loop, so the body is lowered as it would be in place; the
 slots and parameters it reads and never stores are copied into an environment, a frame area of the caller, and from
 there into the chunk's slots as it starts, each a borrow, since the checker holds the body to reading them. The walked
-array is such a slot, from which each element is lent to its iteration. A failure in the body ends the chunk with its
-error's word and stores its index in the part; the runtime keeps the lowest index's error, which the loop then fails
-with where it stands, and drops the others by a second body of the function. A loop of 0 or 1 indices, one run off a
+array is such a slot, from which each element is lent to its iteration. A failure in the body ends the chunk with one
+word and stores its index in the part; the runtime keeps the lowest index's word, which the loop then fails with where it
+stands. What the word is depends on who takes the loop's error (`LoopFailure`), since a body may fail with several error
+types and the runtime drops every word but the lowest index's by one routine. Where a handler that names the error, or the
+function's caller, takes it, the body fails with one type (`E3991`, `E3059`): the word is the error's, and a second body of the
+function drops the others. Under a `try` block whose handler names no error, each error is dropped in the iteration that fails,
+as its own type, and the word says only that it failed. In a `test`, the word is the number of a report, one for each case
+of each operation that fails, and the test writes the report of the lowest index. A loop in the body of another takes what
+that one does. A loop of 0 or 1 indices, one run off a
 green thread or with one processor (`MAXON_MAX_PROCS=1`) makes no job and allocates nothing: it is one call of the
 chunk, in a part area of the caller's frame. A function with no parallel loop is lowered as before, to the same IR. A helper's
 green thread is the caller's cancel child while it takes chunks (`attachChild` and `detachChild` in `runtime/strand.maxon`, Go's

@@ -4,8 +4,8 @@
 // what it reads of the function's slots and parameters is copied into the environment, a frame area of the caller, and from
 // there into the chunk's own slots as it starts, each a borrow, since the checker holds the body to reading them. The array
 // a loop walks is such a slot, and each element is lent to its iteration from it. A failure in the body ends the chunk with
-// its error's word and stores its index in the part; the runtime keeps the lowest index's error, which the loop then fails
-// with where it stands. A loop that cannot fail is a call and nothing more.
+// a word of its error (chunkError) and stores its index in the part; the runtime keeps the lowest index's word, which the loop
+// then fails with where it stands. A loop that cannot fail is a call and nothing more.
 
 // visitParallelFor lowers a parallel loop over an integer range or the elements of an array.
 function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
@@ -39,6 +39,7 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let past = readField(chunk, obj: part, offset: partHighOffset, kind: IrKind.kindScalar)
 	emit(chunk, i: newStoreSlot(high, src: past, borrow: false))
 	let failed = chunk.b.newBlock()
+	chunk.chunk.errors = ChunkErrors.make(loopFailure(l))
 	chunk.handlers.push(TryHandler.make(true, target: failed, depth: 0 as Count, mark: 0 as Count, pending: 0 as Count, binding: noSlot))
 	let top = chunk.b.newBlock()
 	chunk.cur = top
@@ -89,8 +90,7 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		end 'read'
 	end 'params'
 	chunk.b.terminate(chunk.cur, t: newJump(top))
-	let errorDrop = chunk.chunk.errorDrop
-	let errorBias = chunk.chunk.errorBias
+	let errors = exchange(chunk.chunk.errors, value: ChunkErrors.make(LoopFailure.failureTaken))
 	let fails = chunk.chunk.errorSlot != noSlot
 	var body = finishChunk(l, chunk: chunk)
 	body.threadStart = GreenStart.running(l.fn)
@@ -113,8 +113,8 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	let code = newReg(l, kind: IrKind.kindScalar)
 	emit(l, i: newBodyAddress(code, body: bodyIndex))
 	var drop = konst(l, value: 0 as Word)
-	if errorDrop != ast.noType 'drops'
-		let dropBody = errorDropBody(l, p: p, ms: ms, t: errorDrop)
+	if errors.errorDrop != ast.noType 'drops'
+		let dropBody = errorDropBody(l, p: p, ms: ms, t: errors.errorDrop)
 		let dropIndex = l.b.body(dropBody)
 		drop = newReg(l, kind: IrKind.kindScalar)
 		emit(l, i: newBodyAddress(drop, body: dropIndex))
@@ -128,11 +128,11 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		args.push(load(l, slot: cap.unwrap()))
 		symbol = Rt.rtParallelRunCapped
 	end 'capped'
-	let word = runtime(l, symbol: symbol, kind: errorDropKind(p, ms: ms, errDrop: errorDrop), args: args)
+	let word = runtime(l, symbol: symbol, kind: errorDropKind(p, ms: ms, errDrop: errors.errorDrop), args: args)
 	if fails 'rethrow'
 		let failedLoop = notZero(l, element: word)
 		let added = enterPropagating(l)
-		let stub = failureBiased(l, p: p, ms: ms, errorCase: 0 as Count, err: word, errDrop: errorDrop, bias: errorBias)
+		let stub = loopFailed(l, p: p, ms: ms, word: word, errors: errors)
 		if added then leaveTry(l)
 		let after = l.b.newBlock()
 		branch(l, cond: failedLoop, ifTrue: stub, ifFalse: after, next: after)
@@ -325,15 +325,122 @@ function chunkParam(mutates l Lowerer, index Count, kind IrKind) returns Reg
 	return d
 end 'chunkParam'
 
-// keepChunkError stores the error of a failure in a chunk's body in the slot the chunk gives back, made at the first.
-function keepChunkError(mutates l Lowerer, error Reg, errDrop ast.TypeID, bias Word)
+// loopFailure is what becomes of the failure of a parallel loop at the code being lowered, as the innermost try around it
+// takes it; a loop in the body of another fails as that one does.
+function loopFailure(l Lowerer) returns LoopFailure
+	let trys = l.handlers.count()
+	if trys == 0 then return LoopFailure.failureTaken
+	let innermost = l.handlerAt(table.predecessor(trys))
+	if innermost.propagates 'propagates'
+		if innermost.target == noBlock then return LoopFailure.failureTaken
+		return l.chunk.errors.failure
+	end 'propagates'
+	if innermost.ofTest then return LoopFailure.failureReported
+	if innermost.binding == noSlot then return LoopFailure.failureDropped
+	return LoopFailure.failureTaken
+end 'loopFailure'
+
+// leaveChunk ends an iteration that failed: the word that chunkError gave of its error goes in the slot the chunk gives back,
+// made at the first.
+function leaveChunk(mutates l Lowerer, p ast.Project, ms ast.ModuleState, word Reg, target BlockID)
+	if l.chunk.errorSlot == noSlot then l.chunk.errorSlot = indexOf(l.b.f.newSlot(regKind(l, v: word)))
+	emit(l, i: newStoreSlot(slotIndex(l.chunk.errorSlot), src: word, borrow: false))
+	leaveThrough(l, p: p, ms: ms, dest: ExitDest.jump(target, depth: 0 as Count))
+end 'leaveChunk'
+
+// chunkError is the word that a failure in a chunk's body with the error error, which errDrop drops and whose word is counted
+// from bias, leaves for the loop. The runtime keeps one word of all that fail and drops the others by one routine, so only
+// an error that is taken, which has one type, reaches it as itself; any other is dropped here, where its type is known.
+function chunkError(mutates l Lowerer, p ast.Project, ms ast.ModuleState, error Reg, errDrop ast.TypeID, bias Word) returns Reg
+	return match l.chunk.errors.failure 'failure'
+		failureTaken gives takenError(l, error: error, errDrop: errDrop, bias: bias)
+		failureDropped gives droppedError(l, error: error, errDrop: errDrop, word: droppedWord)
+		failureReported gives chunkReport(l, p: p, ms: ms, error: error, errDrop: errDrop, bias: bias)
+	end 'failure'
+end 'chunkError'
+
+// droppedWord is the word of a failure whose error is dropped. In a test, unhandledWord is that of a failure whose error its
+// operation does not name (Lowerer.thrownTy), which ends the test with no report, and firstReportWord that of the loop's first
+// report.
+let droppedWord = 1 as Word
+
+let unhandledWord = 1 as Word
+
+let firstReportWord = 2 as Word
+
+// takenError is the error of a failure whose loop's error is taken, itself.
+function takenError(mutates l Lowerer, error Reg, errDrop ast.TypeID, bias Word) returns Reg
 	if l.chunk.errorSlot == noSlot 'first'
-		l.chunk.errorSlot = indexOf(l.b.f.newSlot(regKind(l, v: error)))
-		l.chunk.errorDrop = errDrop
-		l.chunk.errorBias = bias
+		l.chunk.errors.errorDrop = errDrop
+		l.chunk.errors.errorBias = bias
 	end 'first'
-	emit(l, i: newStoreSlot(slotIndex(l.chunk.errorSlot), src: error, borrow: false))
-end 'keepChunkError'
+	if errDrop != l.chunk.errors.errorDrop or bias != l.chunk.errors.errorBias then panic("ir: a parallel loop whose error is taken fails with two error types")
+	return error
+end 'takenError'
+
+// droppedError drops the error of a failure, before the iteration ends what the error may borrow, and gives word.
+function droppedError(mutates l Lowerer, error Reg, errDrop ast.TypeID, word Word) returns Reg
+	if errDrop != ast.noType then emitDropReg(l, src: error, ty: errDrop)
+	return konst(l, value: word)
+end 'droppedError'
+
+// chunkReport is the word of the report that a failure in a loop of a test makes, of the operation being lowered and the case
+// of its error, which is dropped: the test writes the one of the lowest index that failed.
+function chunkReport(mutates l Lowerer, p ast.Project, ms ast.ModuleState, error Reg, errDrop ast.TypeID, bias Word) returns Reg
+	if l.thrownTy == ast.noType 'unhandled'
+		l.chunk.errors.unhandled = true
+		return droppedError(l, error: error, errDrop: errDrop, word: unhandledWord)
+	end 'unhandled'
+	let reports = testReports(l, p: p, ms: ms)
+	let report = thrownCase(l, p: p, ms: ms, err: error, errDrop: errDrop, bias: bias)
+	return addReports(l, reports: reports, report: report)
+end 'chunkReport'
+
+// addReports adds reports to those of the chunk being lowered, and gives the word of the one that report is the index of.
+function addReports(mutates l Lowerer, reports ast.StringList, report Reg) returns Reg
+	let first = firstReportWord + (l.chunk.errors.reports.count() as Word)
+	l.chunk.errors.reports.append(reports.clone())
+	return binConst(l, op: BinOp.binAdd, a: report, value: first, unsigned: true)
+end 'addReports'
+
+// loopFailed is the block a parallel loop goes to that failed with word, which one of the failures of its body left as errors
+// says.
+function loopFailed(mutates l Lowerer, p ast.Project, ms ast.ModuleState, word Reg, errors ChunkErrors) returns BlockID
+	return match errors.failure 'failure'
+		failureTaken gives failureBiased(l, p: p, ms: ms, errorCase: 0 as Count, err: word, errDrop: errors.errorDrop, bias: errors.errorBias)
+		failureDropped gives failure(l, p: p, ms: ms, errorCase: 0 as Count, err: word, errDrop: ast.noType)
+		failureReported gives reportFailed(l, p: p, ms: ms, word: word, errors: errors)
+	end 'failure'
+end 'loopFailed'
+
+// reportFailed is loopFailed of a loop in a test: the report that word picks is the test's, or, where the loop is in the
+// body of another, one of that loop's.
+function reportFailed(mutates l Lowerer, p ast.Project, ms ast.ModuleState, word Reg, errors ChunkErrors) returns BlockID
+	let stub = l.b.newBlock()
+	let resume = l.cur
+	l.cur = stub
+	if errors.unhandled 'unhandled'
+		let toTest = failure(l, p: p, ms: ms, errorCase: 0 as Count, err: word, errDrop: ast.noType)
+		if errors.reports.count() == 0 'only'
+			l.b.terminate(l.cur, t: newJump(toTest))
+			l.cur = resume
+			return stub
+		end 'only'
+		let reported = l.b.newBlock()
+		let isUnhandled = compareWith(l, op: CmpOp.cmpEq, a: word, value: unhandledWord, unsigned: false)
+		branch(l, cond: isUnhandled, ifTrue: toTest, ifFalse: reported, next: reported)
+	end 'unhandled'
+	dropPending(l, first: 0 as Count, past: l.pending.count())
+	let report = binConst(l, op: BinOp.binSub, a: word, value: firstReportWord, unsigned: true)
+	if l.chunk.active 'nested'
+		let kept = addReports(l, reports: errors.reports, report: report)
+		leaveChunk(l, p: p, ms: ms, word: kept, target: l.handlerAt(table.predecessor(l.handlers.count())).target)
+	end 'nested' else 'ofTest'
+		failTest(l, p: p, ms: ms, reports: errors.reports, report: report)
+	end 'ofTest'
+	l.cur = resume
+	return stub
+end 'reportFailed'
 
 // slotUse is which slots of the function around a loop, those below outerSlots, its chunk reads and which it stores. A slot
 // of the loop's own variables is stored before it is read; one of the function, the body only reads.
@@ -395,7 +502,7 @@ function nextCapture(at Count) returns Count
 end 'nextCapture'
 
 // errorDropBody is the body that drops an error of the union t, which the runtime calls on the error of each index that
-// failed but the loop's.
+// failed but the loop's, where the loop's error is taken (LoopFailure).
 function errorDropBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns IrFunction
 	var d = chunkLowerer(l, p: p, ms: ms, outerSlots: 0)
 	let error = newReg(d, kind: errorDropKind(p, ms: ms, errDrop: t))

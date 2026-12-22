@@ -1,0 +1,212 @@
+// A parallel loop in the body of another hands its error to that loop, a loop in a function that throws hands it to the
+// function's caller, and one under a handler that names the error hands it to the handler, which matches the case and takes
+// the payload of the lowest index that failed. A loop under a handler that names no error, in the body of any of these,
+// drops each of its errors as the type it is, and so does a loop around one whose error is of another type than its own.
+// The iteration of index 0 fails last where a loop has more than one worker.
+//> nested, several types: failed 4 of 4
+//> passed on: held 2
+//> passed on through two loops: held 11
+//> named: held 2, plain, number 7, name of 3
+//> dropped inside, passed on: held 1
+//> nested under a named handler: number 4
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias Shift = int(0 to 3)
+
+enum Small implements Error
+	first
+	second
+end 'Small'
+
+union Lent implements Error
+	plain
+	held(items Nums)
+end 'Lent'
+
+union Counted implements Error
+	uncounted
+	counted(n Num)
+end 'Counted'
+
+union Named implements Error
+	unnamed
+	named(name String)
+end 'Named'
+
+function failSmall(fails bool) throws Small
+	if fails then throw Small.second
+end 'failSmall'
+
+function failLent(fails bool, n Num) throws Lent
+	if fails and n == 0 then throw Lent.plain
+	if fails then throw Lent.held([n, n])
+end 'failLent'
+
+function failCounted(fails bool, n Num) throws Counted
+	if fails then throw Counted.counted(n)
+end 'failCounted'
+
+function failNamed(fails bool, n Num) throws Named
+	if fails then throw Named.named("{n}")
+end 'failNamed'
+
+function sleepsFirst(i Num)
+	if i == 0 then sleep(5)
+end 'sleepsFirst'
+
+// nested is whether a loop fails whose iterations each run a loop, the failures of either of three types, which one of them
+// fails with first as shift says.
+function nested(shift Shift) returns bool
+	try 'loops'
+		parallel i in 0 upto 4 'outer'
+			sleepsFirst(i)
+			let row = i + shift
+			failLent(row mod 4 == 0, n: i)
+			parallel j in 0 upto 4 'inner'
+				sleepsFirst(j)
+				let at = row + j
+				failSmall(at mod 4 == 1)
+				failNamed(at mod 4 == 2, n: at)
+				failLent(at mod 4 == 3, n: at)
+			end 'inner'
+			failNamed(true, n: i)
+		end 'outer'
+	end 'loops' otherwise 'failed'
+		return true
+	end 'failed'
+	return false
+end 'nested'
+
+// passedOn fails with the error of the lowest index of its loop from first on.
+function passedOn(first Num) throws Lent
+	parallel i in 0 upto 9 'l'
+		if i == first then sleep(5)
+		try failLent(i >= first, n: i)
+	end 'l'
+end 'passedOn'
+
+// throughTwo fails with the error of the lowest index of the loop in the lowest iteration that fails.
+function throughTwo() throws Lent
+	parallel i in 0 upto 4 'outer'
+		if i == 1 then sleep(5)
+		parallel j in 0 upto 4 'inner'
+			let n = i * 10 + j
+			try failLent(n >= 11, n: n)
+		end 'inner'
+	end 'outer'
+end 'throughTwo'
+
+// droppedInside fails with the one error type of its loop, whose iterations each run a loop that fails with two others.
+function droppedInside() throws Lent
+	parallel i in 0 upto 4 'outer'
+		try 'both'
+			parallel j in 0 upto 4 'inner'
+				sleepsFirst(j)
+				failNamed(j mod 2 == 0, n: j)
+				failSmall(j mod 2 == 1)
+			end 'inner'
+		end 'both' otherwise 'dropped'
+			try failLent(i >= 1, n: i)
+		end 'dropped'
+	end 'outer'
+end 'droppedInside'
+
+function lentText(e Lent) returns String
+	return match e 'case'
+		plain gives "plain"
+		held(items) gives "held {try items.get(0) otherwise panic("no item")}"
+	end 'case'
+end 'lentText'
+
+function namedText(first Num) returns String
+	try 'loop'
+		parallel i in 0 upto 9 'l'
+			if i == first then sleep(5)
+			failLent(i >= first, n: i)
+		end 'l'
+	end 'loop' otherwise (e) 'failed'
+		match e 'case'
+			plain then return "plain"
+			held(items) then return "held {items.count()}"
+		end 'case'
+	end 'failed'
+	return "passed"
+end 'namedText'
+
+function countedText() returns String
+	try 'loop'
+		parallel i in 0 upto 9 'l'
+			failCounted(i >= 7, n: i)
+		end 'l'
+	end 'loop' otherwise (e) 'failed'
+		match e 'case'
+			uncounted then return "no number"
+			counted(n) then return "number {n}"
+		end 'case'
+	end 'failed'
+	return "passed"
+end 'countedText'
+
+function nameText() returns String
+	try 'loop'
+		parallel i in 0 upto 9 'l'
+			if i == 3 then sleep(5)
+			failNamed(i >= 3, n: i)
+		end 'l'
+	end 'loop' otherwise (e) 'failed'
+		match e 'case'
+			unnamed then return "no name"
+			named(name) then return "name of {name}"
+		end 'case'
+	end 'failed'
+	return "passed"
+end 'nameText'
+
+// nestedNamed names the one error type of two loops, the inner one's, in whose body another drops errors of two types.
+function nestedNamed() returns String
+	try 'loops'
+		parallel i in 0 upto 2 'outer'
+			parallel j in 0 upto 4 'inner'
+				try 'both'
+					parallel k in 0 upto 4 'innermost'
+						sleepsFirst(k)
+						failLent(k mod 2 == 0, n: k)
+						failSmall(k mod 2 == 1)
+					end 'innermost'
+				end 'both' otherwise 'dropped'
+					failCounted(i == 1 or j == 3, n: i * 10 + j + 1)
+				end 'dropped'
+			end 'inner'
+		end 'outer'
+	end 'loops' otherwise (e) 'failed'
+		match e 'case'
+			uncounted then return "no number"
+			counted(n) then return "number {n}"
+		end 'case'
+	end 'failed'
+	return "passed"
+end 'nestedNamed'
+
+function main() returns ExitCode
+	var failed = 0 as Num
+	for shift in 0 upto 4 'shifts'
+		if nested(shift) then failed = try failed + 1 otherwise 0
+	end 'shifts'
+	print("nested, several types: failed {failed} of 4\n")
+	try passedOn(2) otherwise (e) 'passed'
+		print("passed on: {lentText(e)}\n")
+	end 'passed'
+	try throughTwo() otherwise (e) 'two'
+		print("passed on through two loops: {lentText(e)}\n")
+	end 'two'
+	print("named: {namedText(2)}, {namedText(0)}, {countedText()}, {nameText()}\n")
+	try droppedInside() otherwise (e) 'inside'
+		print("dropped inside, passed on: {lentText(e)}\n")
+	end 'inside'
+	print("nested under a named handler: {nestedNamed()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

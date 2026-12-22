@@ -1,0 +1,186 @@
+// A parallel loop under a try block whose handler names no error may fail with any error type, and with several at once: each
+// failure is dropped as the type it is, whichever the body can fail with first and whichever iteration's is the loop's. The
+// types are one of each form an error is held in: a number, a tagged word, a box, a box that holds a union of no box of its
+// own (a payload that may be none, and a String), a payload's word, and the error of an integer operation. The iteration of
+// index 0 fails last where the loop has more than one worker, so its error takes the place of one that was kept.
+//> owned then small: failed, small then owned: failed
+//> owned then small: failed, small then owned: failed
+//> three, one with no storage: failed
+//> every form: failed 9 of 9
+//> none fails: 6
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+enum Small implements Error
+	first
+	second
+end 'Small'
+
+union Lent implements Error
+	plain
+	held(items Nums)
+end 'Lent'
+
+union Named implements Error
+	unnamed
+	named(name String)
+end 'Named'
+
+union Tagged implements Error
+	none
+	numbers(items Nums)
+	more(items Nums)
+end 'Tagged'
+
+union Boxed implements Error
+	pair(items Nums, name String)
+	single(items Nums)
+end 'Boxed'
+
+union Counted implements Error
+	uncounted
+	counted(n Num)
+end 'Counted'
+
+function failSmall(fails bool) throws Small
+	if fails then throw Small.second
+end 'failSmall'
+
+function failLent(fails bool, n Num) throws Lent
+	if fails and n == 5 then throw Lent.plain
+	if fails then throw Lent.held([n, n])
+end 'failLent'
+
+function failNamed(fails bool, n Num) throws Named
+	if fails and n == 5 then throw Named.unnamed
+	if fails then throw Named.named("the error of the iteration {n}")
+end 'failNamed'
+
+function failTagged(fails bool, n Num) throws Tagged
+	if fails and n == 5 then throw Tagged.none
+	if fails and n == 6 then throw Tagged.more([n])
+	if fails then throw Tagged.numbers([n, n])
+end 'failTagged'
+
+function failBoxed(fails bool, n Num) throws Boxed
+	if fails and n == 5 then throw Boxed.single([n])
+	if fails then throw Boxed.pair([n, n], name: "the pair of the iteration {n}")
+end 'failBoxed'
+
+function failCounted(fails bool, n Num) throws Counted
+	if fails and n == 5 then throw Counted.uncounted
+	if fails then throw Counted.counted(n)
+end 'failCounted'
+
+// sleepsFirst makes the iteration of index 0 fail after those that other workers run.
+function sleepsFirst(i Num)
+	if i == 0 then sleep(5)
+end 'sleepsFirst'
+
+// ownedThenSmall is what a loop does whose body can fail first with an error that owns heap and then with a number, where
+// its iterations fail with the one or, for the odd ones where mixes, with the other.
+function ownedThenSmall(owned bool, mixes bool) returns String
+	try 'loop'
+		parallel i in 0 upto 9 'l'
+			sleepsFirst(i)
+			let other = mixes and i mod 2 == 1
+			failLent(owned != other, n: i)
+			failSmall(owned == other)
+		end 'l'
+	end 'loop' otherwise 'failed'
+		return "failed"
+	end 'failed'
+	return "passed"
+end 'ownedThenSmall'
+
+// smallThenOwned is ownedThenSmall of a body that can fail with the number first.
+function smallThenOwned(owned bool, mixes bool) returns String
+	try 'loop'
+		parallel i in 0 upto 9 'l'
+			sleepsFirst(i)
+			let other = mixes and i mod 2 == 1
+			failSmall(owned == other)
+			failLent(owned != other, n: i)
+		end 'l'
+	end 'loop' otherwise 'failed'
+		return "failed"
+	end 'failed'
+	return "passed"
+end 'smallThenOwned'
+
+// three is what a loop does whose iterations fail with one of three types each, one of them with no storage.
+function three() returns String
+	try 'loop'
+		parallel i in 0 upto 9 'l'
+			sleepsFirst(i)
+			failNamed(i mod 3 == 0, n: i)
+			failSmall(i mod 3 == 1)
+			failBoxed(i mod 3 == 2, n: i)
+		end 'l'
+	end 'loop' otherwise 'failed'
+		return "failed"
+	end 'failed'
+	return "passed"
+end 'three'
+
+// everyForm is whether a loop fails whose iteration of index i fails at the place (i + shift) mod 9 of the body, each place
+// with an error of its own: the last with that of a number past its type's range.
+function everyForm(shift Num) returns bool
+	try 'loop'
+		parallel i in 0 upto 9 'l'
+			sleepsFirst(i)
+			let at = (i + shift) mod 9
+			failTagged(at == 0, n: i)
+			failCounted(at == 1, n: i)
+			failLent(at == 2, n: i)
+			failBoxed(at == 3, n: i)
+			failSmall(at == 4)
+			failNamed(at == 5, n: i)
+			failTagged(at == 6, n: i)
+			if at == 7 then throw Boxed.single([i])
+			let product = 1000000 * at
+			if at == 8 then print("{product as Num}\n")
+		end 'l'
+	end 'loop' otherwise 'failed'
+		return true
+	end 'failed'
+	return false
+end 'everyForm'
+
+// noneFails gives the sum that the iterations of a loop add up, none of which fails though its body can with three types.
+function noneFails() returns Num
+	var out = Nums.filled(4, value: 0)
+	try 'loop'
+		parallel (i, x) in out.enumerated() 'l'
+			failLent(i == 4, n: i as Num)
+			failSmall(i == 5)
+			failNamed(i == 6, n: i as Num)
+			x = i as Num
+		end 'l'
+	end 'loop' otherwise 'failed'
+		return 0
+	end 'failed'
+	var sum = 0 as Num
+	for x in out 'sum'
+		sum = try sum + x otherwise 0
+	end 'sum'
+	return sum
+end 'noneFails'
+
+function main() returns ExitCode
+	for mixes in [false, true] 'mixes'
+		print("owned then small: {ownedThenSmall(true, mixes: mixes)}, small then owned: {smallThenOwned(true, mixes: mixes)}\n")
+	end 'mixes'
+	if ownedThenSmall(false, mixes: true) != "failed" or smallThenOwned(false, mixes: true) != "failed" then print("a loop did not fail\n")
+	print("three, one with no storage: {three()}\n")
+	var failed = 0 as Num
+	for shift in 0 upto 9 'shifts'
+		if everyForm(shift) then failed = try failed + 1 otherwise 0
+	end 'shifts'
+	print("every form: failed {failed} of 9\n")
+	print("none fails: {noneFails()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

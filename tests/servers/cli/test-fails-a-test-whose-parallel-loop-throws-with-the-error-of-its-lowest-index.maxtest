@@ -1,0 +1,45 @@
+let LoopFailuresCaseDirName = "cli-test-a-parallel-loop-that-throws-fails-its-test"
+
+// LoopFailuresTests fails each of its tests but the last with the error of the lowest index that failed, whose iteration fails
+// last where the loop has more than one worker.
+let LoopFailuresTests = "typealias Num = int(0 to 1000000)\n\ntypealias Nums = Array with Num\n\nenum Small implements Error\n\tfirst\n\tsecond\nend 'Small'\n\nunion Lent implements Error\n\tplain\n\theld(items Nums)\nend 'Lent'\n\nfunction failSmall(fails bool) throws Small\n\tif fails then throw Small.second\nend 'failSmall'\n\nfunction failLent(fails bool, n Num) throws Lent\n\tif fails and n == 5 then throw Lent.plain\n\tif fails then throw Lent.held([n, n])\nend 'failLent'\n\ntest 'one type'\n\tparallel i in 0 upto 9 'l'\n\t\tif i == 2 then sleep(5)\n\t\tfailLent(i >= 2, n: i)\n\tend 'l'\nend 'one type'\n\ntest 'several types'\n\tparallel i in 0 upto 9 'l'\n\t\tif i == 3 then sleep(5)\n\t\tfailLent(i >= 3 and i mod 2 == 0, n: i)\n\t\tfailSmall(i >= 3 and i mod 2 == 1)\n\tend 'l'\nend 'several types'\n\ntest 'an assertion among other errors'\n\tparallel i in 0 upto 9 'l'\n\t\tif i == 1 then sleep(5)\n\t\tfailLent(i > 1, n: i)\n\t\tif i == 1 then Expect.isTrue(false)\n\tend 'l'\nend 'an assertion among other errors'\n\ntest 'a loop in a loop'\n\tparallel i in 1 upto 5 'outer'\n\t\tif i == 1 then sleep(5)\n\t\tfailSmall(i > 1)\n\t\tparallel j in 0 upto 9 'inner'\n\t\t\tif j == 5 then sleep(5)\n\t\t\tfailSmall(j > 5)\n\t\t\tfailLent(j == 5, n: j)\n\t\tend 'inner'\n\tend 'outer'\nend 'a loop in a loop'\n\ntest 'a loop that does not fail'\n\tvar out = Nums.filled(4, value: 0)\n\tparallel (i, x) in out.enumerated() 'l'\n\t\tfailLent(i == 4, n: i as Num)\n\t\tfailSmall(i == 5)\n\t\tx = i as Num\n\tend 'l'\n\tExpect.equal(try out.get(3) otherwise 0, expected: 3)\nend 'a loop that does not fail'\n"
+
+// UnhandledTests holds the failures of an integer operation, which no operation of a test's body names.
+let UnhandledTests = "typealias Num = int(0 to 1000000)\n\ntypealias Nums = Array with Num\n\nenum Small implements Error\n\tfirst\n\tsecond\nend 'Small'\n\nunion Lent implements Error\n\tplain\n\theld(items Nums)\nend 'Lent'\n\nfunction failSmall(fails bool) throws Small\n\tif fails then throw Small.second\nend 'failSmall'\n\nfunction failLent(fails bool, n Num) throws Lent\n\tif fails and n == 5 then throw Lent.plain\n\tif fails then throw Lent.held([n, n])\nend 'failLent'\n\ntest 'an integer operation after a type'\n\tparallel i in 0 upto 4 'outer'\n\t\tparallel j in 0 upto 4 'inner'\n\t\t\tif j == 1 then print(\"\{try (j + 1000000 + i) as Num\}\\n\")\n\t\t\tfailSmall(j == 2)\n\t\tend 'inner'\n\tend 'outer'\nend 'an integer operation after a type'\n\ntest 'an integer operation'\n\tparallel j in 0 upto 4 'inner'\n\t\tif j == 1 then print(\"\{try (j + 1000000) as Num\}\\n\")\n\tend 'inner'\nend 'an integer operation'\n"
+
+let LoopFailuresWorkers = ["1", "2", "8"]
+
+function loopFailuresReport() returns String
+	var report = "{ThrowingTestsFileName}:\n  ✗ one type\n  ✗ several types\n  ✗ an assertion among other errors\n  ✗ a loop in a loop\n  ✓ a loop that does not fail\n\n"
+	report = "{report}{threwBlock(ThrowingTestsFileName, test: "one type", error: "Lent.held", line: 27)}"
+	report = "{report}{threwBlock(ThrowingTestsFileName, test: "several types", error: "Small.second", line: 35)}"
+	report = "{report}FAIL  {ThrowingTestsFileName} > an assertion among other errors\n  FAIL {ThrowingTestsFileName}:43: Expect.isTrue\n    expected: true\n    received: false\n{ThrewTrailer}\n"
+	report = "{report}{threwBlock(ThrowingTestsFileName, test: "a loop in a loop", error: "Lent.plain", line: 54)}"
+	return "{report} 1 pass\n 4 fail\n\n 5 tests across 1 file.\n"
+end 'loopFailuresReport'
+
+// ranOverWorkers is the run of `maxon test --verify-ir` of tests in the staged tree, its programs with that many workers.
+function ranOverWorkers(staged harness.CommandCase, workers String) returns MxCollectedOutput
+	var overrides = harness.pinnedHashOverrides()
+	overrides.upsert(harness.MaxProcsVariable, value: workers.clone())
+	return staged.runWithEnvironment(testRunArguments(["--verify-ir"]), overrides: overrides)
+end 'ranOverWorkers'
+
+test 'test fails a test with the error of the lowest index of its parallel loop whatever types the body throws'
+	let staged = harness.CommandCase.stagedIn(LoopFailuresCaseDirName, files: [harness.TreeFile.make(ThrowingTestsFileName, content: LoopFailuresTests)])
+	for workers in LoopFailuresWorkers 'workers'
+		let ran = ranOverWorkers(staged, workers: workers)
+		harness.expectRun(ran, staged: staged.tree, exitCode: 1, stdout: loopFailuresReport(), stderr: "", tree: treeAfterTestRun(staged.files, root: ""), what: "`maxon test` of {workers} workers")
+	end 'workers'
+	staged.expectTemporaryAreaEmpty("`maxon test`")
+	staged.discard()
+end 'test fails a test with the error of the lowest index of its parallel loop whatever types the body throws'
+
+test 'test ends a test whose parallel loop fails with an error that no operation names as one in no loop does'
+	let staged = harness.CommandCase.stagedIn(LoopFailuresCaseDirName, files: [harness.TreeFile.make(ThrowingTestsFileName, content: UnhandledTests)])
+	let ran = ranOverWorkers(staged, workers: harness.OneWorker)
+	for symbol in ["__test_an_integer_operation_after_a_type", "__test_an_integer_operation"] 'tests'
+		Expect.contains(ran.stdout, needle: "panic: {symbol} raised an error that it does not handle")
+	end 'tests'
+	staged.discard()
+end 'test ends a test whose parallel loop fails with an error that no operation names as one in no loop does'

@@ -338,21 +338,45 @@ end 'SlotLoop'
 
 typealias SlotLoopList = Array with SlotLoop
 
+// LoopFailure is what becomes of the failure of a parallel loop, which decides what a failure in its body leaves for it
+// (chunkError): the error is taken, by a handler that names it or by the caller of the function, either of which takes one
+// error type; dropped, by the handler of a try block that names none, which every error type may reach; or reported, by the
+// test around the loop, which any error type fails.
+enum LoopFailure
+	failureTaken
+	failureDropped
+	failureReported
+end 'LoopFailure'
+
+// ChunkErrors is what the failures of a parallel loop's body leave for the loop, as failure says: errorDrop and errorBias
+// are, of an error that is taken, the type that drops it (noType for a word) and its bias; reports are, of a loop in a test,
+// the reports that the word a failure leaves picks from (chunkReport), and unhandled whether one leaves unhandledWord.
+type ChunkErrors
+	var failure as LoopFailure
+	var errorDrop as ast.TypeID
+	var errorBias as Word
+	var reports as ast.StringList
+	var unhandled as bool
+
+	static function make(failure LoopFailure) returns ChunkErrors
+		return ChunkErrors{failure: failure, errorDrop: ast.noType, errorBias: 0, reports: ast.StringList.create(0), unhandled: false}
+	end 'make'
+end 'ChunkErrors'
+
 // ChunkState is what the lowering of a parallel loop's chunk keeps (parallel.maxon): whether the function being lowered is a
 // chunk; for each parameter of the function around the loop that the body reads, the chunk's slot that holds it, or noSlot;
-// and the slot that holds the error a failure in the body gives, with the type that drops it (noType for a word) and its
-// bias, or noSlot while nothing in the body can fail. outerParams are, when it keeps spans, the debug entries of the outer
-// function's parameters, which name the slots that hold them in the chunk.
+// and the slot that holds what a failure in the body leaves, as errors says, or noSlot while nothing in the body can fail.
+// outerParams are, when it keeps spans, the debug entries of the outer function's parameters, which name the slots that hold
+// them in the chunk.
 type ChunkState
 	var active as bool
 	var paramSlots as Array with Index
 	var outerParams as DebugList
 	var errorSlot as Index
-	var errorDrop as ast.TypeID
-	var errorBias as Word
+	var errors as ChunkErrors
 
 	static function none() returns ChunkState
-		return ChunkState{active: false, paramSlots: Array.create(0), outerParams: DebugList.create(0), errorSlot: noSlot, errorDrop: ast.noType, errorBias: 0}
+		return ChunkState{active: false, paramSlots: Array.create(0), outerParams: DebugList.create(0), errorSlot: noSlot, errors: ChunkErrors.make(LoopFailure.failureTaken)}
 	end 'none'
 
 	function paramSlotAt(at Count) returns borrowed Index

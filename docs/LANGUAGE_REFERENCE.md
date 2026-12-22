@@ -5697,8 +5697,12 @@ Output: `35`. The checker proves the body safe from the borrow rules, with no ru
 - What it reads from around it must be able to cross between threads: a promise or an OS handle is **E3963**, and so
   is an array of them walked by the loop.
 - `continue` of the loop ends one iteration; `break`, a jump to a loop around it, and `return` are **E3961**. To stop
-  the loop, throw: a body that throws makes the loop throw the error of the lowest index that failed, and no iteration
-  past it starts.
+  the loop, throw: a body that throws makes the loop throw the error of the lowest index that failed. Every iteration
+  below that index runs, and one past it may run too. The processors take the indices in chunks of consecutive ones: a
+  chunk ends at its first iteration that throws, a chunk that has begun otherwise runs to its end, and a chunk that has
+  not begun and lies past a failed index is not run. With one processor, or `@workers 1`, the loop is one chunk, so no
+  iteration past the failed one runs. The body fails with one error type or several as any code there does: with several
+  under a `try` block whose handler names no error, or in a test, which fails with the error of the lowest index.
 - It walks a range of integers or an `Array`; anything else (a String's characters, `drain()`, a type with the
   iteration protocol) is **E3960**.
 - It may await, sleep, send to a service and nest another parallel loop. A cancel of the coroutine that runs the loop
