@@ -15,6 +15,9 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- `Array.awaitAny` and `Slots.awaitAny` take `mutates self`. Each promise has room for one waiter. Two coroutines
+  waiting on the same collection could panic in 0.6.0.
+  Fix: declare the collection with `var` or mark the parameter or receiver `mutates`. Wait from one coroutine at a time.
 - An argument of a call, or its receiver, that takes or changes what the argument of a `lazy` parameter of the same call reads
   is `E3983` however deep it does so: in a call nested in it (`log.debug("{names.count()}", attrs: attrsOf(names))` with a
   `consumes` or `mutates` parameter), a branch, a fallback, an interpolation or a closure that is called there. So is a change

@@ -4433,13 +4433,13 @@ conformance's conditions give that 'where': the refusal names it, and never tell
 typealias Digit = int(0 to 99)
 
 interface Anys
-	function awaitAny() returns ElementIndex
+	function awaitAny(mutates self) returns ElementIndex
 end 'Anys'
 
 extension Slots implements Anys
 end 'Slots'
 
-function first(a X) uses X returns ElementIndex where X implements Anys
+function first(mutates a X) uses X returns ElementIndex where X implements Anys
 	return a.awaitAny()
 end 'first'
 
@@ -5648,13 +5648,13 @@ The conformance holds where the element is `Awaitable`, which only a promise is.
 typealias Digit = int(0 to 99)
 
 interface Anys
-	function awaitAny() returns ElementIndex
+	function awaitAny(mutates self) returns ElementIndex
 end 'Anys'
 
 extension Slots implements Anys where T implements Awaitable
 end 'Slots'
 
-function aa(a X) uses X returns ElementIndex where X implements Anys
+function aa(mutates a X) uses X returns ElementIndex where X implements Anys
 	return a.awaitAny()
 end 'aa'
 

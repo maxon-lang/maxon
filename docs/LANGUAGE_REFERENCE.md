@@ -5758,7 +5758,9 @@ end 'main'
 ```
 
 Output: `first finished: index 1`, then `sum of tags=6`. `promises.awaitAny()` parks until any promise of the array has
-finished and returns its index; it consumes none of them. An array with no promise in any slot, one that is empty or whose
+finished and returns its index. It consumes none of them. Each promise can have only one waiter, so `Array.awaitAny`
+and `Slots.awaitAny` take `mutates self`. Use `var` for a local collection, as with `naps` above, or `mutates` for a
+parameter or receiver. An array with no promise in any slot, one that is empty or whose
 every slot a take has emptied, has nothing to wait for: `awaitAny` of it panics at once with `awaitAny of an array that holds no
 promise to wait for (empty, or every promise taken); push a promise or do not wait`, so check `count()` first. A value that
 holds a promise is not put in an interface value (**E3919**) and never crosses to another thread.

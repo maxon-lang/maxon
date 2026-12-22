@@ -87,6 +87,7 @@ Output: `1 5 9` and `4 9 -1 true`.
 | `insert(at, consumes value Element)` | Insert, shifting later elements right. An `at` past the end appends. |
 | `remove(at)` | Remove and return the element at `at`. Throws `indexOutOfBounds`. |
 | `swapRemove(at)` | Remove and return the element at `at` in constant time by moving the last element into the gap, so the order of the rest changes. Throws as `remove` does. |
+| `awaitAny(mutates self)` | Wait for a promise to finish and return its `ElementIndex`. Each promise can have only one waiter, so use a `var` array or a `mutates` parameter or receiver. All promises remain in the array. An empty array panics. |
 | `dropEmpty(consumes self)` | End an empty array whose elements cannot be dropped. |
 | `clear()` | Remove every element, keeping the capacity. |
 
@@ -385,7 +386,7 @@ Output: `true 3` and `3 true`.
 | `replace(mutates self, at ElementIndex, consumes value T)` | — | `SlotError` | Puts `value` in the slot at `at`, dropping what it held; `outOfRange` past the last slot, dropping `value`. `T` is `Droppable`. |
 | `take(mutates self, at ElementIndex)` | `T` | `SlotError` | Moves the value at `at` out, leaving its slot empty; `empty` where the slot holds none, `outOfRange` past the last slot. |
 | `get(at ElementIndex)` | `borrowed T` | `SlotError` | Lends the value at `at`, which stays in its slot; `empty` where the slot holds none, `outOfRange` past the last slot. |
-| `awaitAny()` | `ElementIndex` | — | Waits until the promise of a slot has finished and gives that slot's index, consuming none, as an array's `awaitAny` does: each is still awaited after, the winner too. A slot that holds no promise is skipped, and a `Slots` in which none holds one panics, as an array with no promise does. `T` is `Awaitable`. |
+| `awaitAny(mutates self)` | `ElementIndex` | — | Waits for a promise to finish and gives its slot's index. As with `Array.awaitAny`, only one coroutine can wait on the collection at a time. Each promise remains in its slot, including the winner. Empty slots are skipped. The call panics if all slots are empty. `T` is `Awaitable`. |
 | `dropEmpty(consumes self)` | — | — | Ends the slots, none of which may hold a value, so slots of values that cannot be dropped end; slots that hold one panic. |
 | `drain(mutates self)` | `Array with T` | — | Moves every value out, in the order of their slots, and leaves every slot empty. |
 

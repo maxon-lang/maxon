@@ -155,7 +155,8 @@
   parameter the function keeps or returns stays an array.
 - **`Awaitable` is a built-in interface maxon lacks.** A bound that only a promise meets (see "Generics" in SUBSET.md), so a library
   collection of promises can offer `awaitAny` (`Slots with T`, `stdlib/collections/slots`); maxon has `awaitAny` only on an
-  array of promises.
+  array of promises. Both `Array.awaitAny` and `Slots.awaitAny` take `mutates self` so only one coroutine at a time
+  can register as the waiter of each promise.
 - **`String` implements `Stringable`.** maxon's `String` is `Hashable`, `Equatable`, `Iterable` and `Cloneable` only; here
   the library also declares it `Stringable` (`stdlib/core/String.maxon`), so a function bounded by `Stringable` accepts
   text.

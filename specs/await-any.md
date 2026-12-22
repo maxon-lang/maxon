@@ -17,6 +17,9 @@ children is that whichever finishes first is served first.
 parks the caller until **some** element has completed, and returns that element's index, an `ElementIndex`, which
 indexes the array (`get(ready)`). On an array of anything else it is `E3004`.
 
+Each promise has room for one waiter. Both `Array.awaitAny` and `Slots.awaitAny` take `mutates self` so the
+caller has exclusive access while it waits. Use `var` for the collection or pass it as a `mutates` parameter.
+
 ```maxon
 let ready = drains.awaitAny()
 ```
@@ -85,6 +88,151 @@ It lowers to the runtime intrinsic `__Builtins.awaitAny`, which is library-tier 
 argument rules, so they compile in the library tier.
 
 ## Tests
+
+<!-- test: await-any.overlapping-exclusive-waiters -->
+```maxon
+typealias Jobs = Array with Promise with ExitCode
+
+function job() returns ExitCode
+	sleep(1)
+	return 7
+end 'job'
+
+function ready(mutates jobs Jobs) returns ElementIndex
+	return jobs.awaitAny()
+end 'ready'
+
+function main() returns ExitCode
+	var jobs = Jobs.create(0)
+	jobs.push(async job())
+	let first = async ready(jobs)
+	let second = async ready(jobs)
+	_ = await first
+	_ = await second
+	return await (try jobs.pop() otherwise panic("one job"))
+end 'main'
+```
+```maxoncstderr
+error E3102: specs/await-any/await-any.overlapping-exclusive-waiters.maxon:17:27: use of moved value 'jobs': it is lent to the coroutine of the `async` call at 16:14 until that promise is awaited or cancelled
+```
+
+<!-- test: await-any.two-coroutines-cannot-share-a-waiter -->
+```maxon
+typealias Jobs = Array with Promise with ExitCode
+
+function job() returns ExitCode
+	sleep(1)
+	return 7
+end 'job'
+
+function ready(jobs Jobs) returns ElementIndex
+	return jobs.awaitAny()
+end 'ready'
+
+function main() returns ExitCode
+	var jobs = Jobs.create(0)
+	jobs.push(async job())
+	let first = async ready(jobs)
+	let second = async ready(jobs)
+	_ = await first
+	_ = await second
+	return await jobs.pop()
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/await-any/await-any.two-coroutines-cannot-share-a-waiter.maxon:10:9: 'jobs' cannot be changed because 'jobs' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+```
+
+<!-- test: await-any.a-single-coroutine-may-wait -->
+```maxon
+typealias Jobs = Array with Promise with ExitCode
+
+function job() returns ExitCode
+	sleep(1)
+	return 7
+end 'job'
+
+function ready(mutates jobs Jobs) returns ElementIndex
+	return jobs.awaitAny()
+end 'ready'
+
+function main() returns ExitCode
+	var jobs = Jobs.create(0)
+	jobs.push(async job())
+	let first = async ready(jobs)
+	print("{await first}\n")
+	let value = await (try jobs.pop() otherwise panic("one job"))
+	print("{value}\n")
+	return 0
+end 'main'
+```
+```stdout
+0
+7
+```
+```exitcode
+0
+```
+
+<!-- test: await-any.a-shared-slots-receiver-is-refused -->
+```maxon
+function ready(jobs Slots with Promise with ExitCode) returns ElementIndex
+	return jobs.awaitAny()
+end 'ready'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/await-any/await-any.a-shared-slots-receiver-is-refused.maxon:3:9: 'jobs' cannot be changed because 'jobs' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+```
+
+<!-- test: await-any.the-intrinsic-requires-exclusive-access -->
+<!-- tier: stdlib -->
+```maxon
+function ready(jobs Array with Promise with ExitCode) returns ElementIndex
+	return __Builtins.awaitAny(jobs)
+end 'ready'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/await-any/await-any.the-intrinsic-requires-exclusive-access.maxon:3:29: 'jobs' cannot be changed because 'jobs' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
+```
+
+<!-- test: await-any.the-intrinsic-waits-on-a-variable -->
+<!-- tier: stdlib -->
+```maxon
+typealias Jobs = Array with Promise with ExitCode
+
+function job() returns ExitCode
+	sleep(1)
+	return 7
+end 'job'
+
+function ready(mutates jobs Jobs) returns ElementIndex
+	return __Builtins.awaitAny(jobs)
+end 'ready'
+
+function main() returns ExitCode
+	var jobs = Jobs.create(0)
+	jobs.push(async job())
+	print("{ready(jobs)}\n")
+	let value = await (try jobs.pop() otherwise panic("one job"))
+	print("{value}\n")
+	return 0
+end 'main'
+```
+```stdout
+0
+7
+```
+```exitcode
+0
+```
 
 <!-- test: await-any.returns-the-first-completed-index -->
 ⭐ **THE DISCRIMINATING CASE — the index returned is the one that FINISHED, not the one that is first in
@@ -430,7 +578,7 @@ typealias IntPromise = Promise with Integer
 typealias IntPromiseArray = Array with IntPromise
 
 function main() returns ExitCode
-	let arr = IntPromiseArray.create(0)
+	var arr = IntPromiseArray.create(0)
 	let ready = arr.awaitAny()
 	return try ready as ExitCode otherwise panic("out of range")
 end 'main'
@@ -502,7 +650,7 @@ end 'longNap'
 
 function main() returns ExitCode
 	let sleeping = async longNap()
-	let none = TagPromises.create(0)
+	var none = TagPromises.create(0)
 	let ready = none.awaitAny()
 	let slept = await sleeping
 	return try (ready as Count + slept as Count) as ExitCode otherwise panic("out of range")

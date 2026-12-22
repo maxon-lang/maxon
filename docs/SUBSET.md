@@ -2382,7 +2382,7 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   `where T implements Droppable`, which a promise meets as a type argument where its result and its error are `Droppable`
   (its drop cancels it): a Slots of such promises has `put`, a refused promise is cancelled, and a slot whose promise was
   taken stays empty.
-  `awaitAny()` (`where T implements Awaitable`) waits until a slot's promise has finished and gives that slot's index, as an
+  `awaitAny(mutates self)` (`where T implements Awaitable`) waits until a slot's promise has finished and gives that slot's index, as an
   array's `awaitAny` does, through the same `rt.async.awaitAny` (`__SlotArray.awaitAny`): it consumes none, and skips an
   empty slot, so a loop takes the slots in the order their promises finish. `take(at)` moves a value out and leaves its slot
   empty, the one door by which a value leaves its slot, and `drain()` moves every value out, in the order of their slots, into
@@ -3183,8 +3183,10 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   `E3217`).
 - **`promises.awaitAny()`** on an `Array with Promise with ...` gives the `ElementIndex` of the first promise that has
   finished, and else waits, registered as the waiter of every one through one selector, as
-  Go's select shares one sudog among its cases (`rt.async.awaitAny`); it consumes none. It is a wait on another party
-  (`E3221` in a message or a factory), as maxon has it; on an array of anything else it is `E3004`.
+  Go's select shares one sudog among its cases (`rt.async.awaitAny`). It consumes no promise. Each promise has room for
+  one waiter, so both `Array.awaitAny` and `Slots.awaitAny` take `mutates self`. Declare the collection with `var` or
+  lend it through a `mutates` parameter or receiver. The check judges the wait by the promises' origins, as for `await`.
+  On an array of anything else the call is `E3004`.
 - `get(i)`, `first()` and `last()` of an array of promises lend the element, as every element read does ("A read of an
   element lends it" in "Where it differs from Maxon" in DIFFERENCES.md), and a promise leaves the array only by a door that removes it ("A
   promise leaves an array only by a door that removes it"), where maxon takes it out of its slot at run time.

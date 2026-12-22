@@ -15,6 +15,41 @@ A message body may make an `HttpClient` request: the client waits on no other pa
 
 ## Tests
 
+<!-- test: await-any-waits.error.parallel-and-closure-waiters -->
+```maxon
+typealias Jobs = Array with Promise with ExitCode
+
+function work() returns ExitCode
+	return 1
+end 'work'
+
+function concurrent()
+	var jobs = Jobs.create(0)
+	jobs.push(async work())
+	parallel i in 0 upto 2 'both'
+		_ = jobs.awaitAny()
+	end 'both'
+end 'concurrent'
+
+function captured()
+	var jobs = Jobs.create(0)
+	jobs.push(async work())
+	let wait = function() gives jobs.awaitAny()
+	_ = wait()
+end 'captured'
+
+function main() returns ExitCode
+	concurrent()
+	captured()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3963: specs/await-any-waits/await-any-waits.error.parallel-and-closure-waiters.maxon:12:7: the body of a parallel loop reads 'jobs' on several threads at once, and 'Promise with ExitCode' is a promise, whose coroutine belongs to the strand that started it; read what it needs into a value that crosses before the loop
+error E3141: specs/await-any-waits/await-any-waits.error.parallel-and-closure-waiters.maxon:19:30: the closure would own 'jobs', and 'Array with (Promise with ExitCode)' holds 'Promise with ExitCode' as its elements: a promise's coroutine belongs to the green thread that started it, and a closure may be stored or sent anywhere while its type says nothing of what it owns. Await or cancel the promise before the closure, capture only the fields the closure reads, or pass the value to the closure's call as an argument
+error E3210: specs/await-any-waits/await-any-waits.error.parallel-and-closure-waiters.maxon:19:30: function value for 'fn() returns ElementIndex' writes data it captured, but 'fn() returns ElementIndex' does not declare `mutates captures`
+```
+
 <!-- test: await-any-waits.error.a-message-that-selects-over-replies-is-refused -->
 `select` sends a request to `Peer`, then parks on the array of replies while holding `Probe`'s own service.
 
@@ -43,7 +78,7 @@ service Probe
 	end 'create'
 
 	export function select(p Peer.handle) returns Integer
-		let ps = Replies.create(0)
+		var ps = Replies.create(0)
 		ps.push(try p.ping() otherwise return 0)
 		let ready = ps.awaitAny()
 		let winner = try ps.remove(ready) otherwise return 0
