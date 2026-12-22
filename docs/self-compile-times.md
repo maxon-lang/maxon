@@ -1284,6 +1284,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 20:42:50 | f0c54f39 | Four passes took time quadratic or worse in a function's fields, live values or variables | 350958 | 6169 | 7200 | 6952 | 15809828 | 1423.4 | 1486.3 | eric-pc x64-windows | C2 +11.2% since a255eb91, Cached +21.1% since a255eb91, Lint +9.7% since a255eb91 | 4393 | 90207 | 7.2 | 1.4 | 0.5 | 16858 | — |
 | 2026-12-22 20:45:57 | 6e3dd5a9 | Require a corpus case to account for each error and let it pin the message | 351111 | 6439 | 7208 | 7041 | 15817508 | 1438.8 | 1501.1 | eric-pc x64-windows | C2 +12.6% since a255eb91, Cached +24.6% since a255eb91, Lint +10.0% since a255eb91 | 4524 | 90207 | 3.2 | 1.3 | 0.5 | 16918 | — |
 | 2026-12-22 20:55:28 | ebb33a94 | Give an interpreted program the machine's executable as its name | 351104 | 6377 | 7728 | 6952 | 15817508 | 1422.5 | 1485.4 | eric-pc x64-windows | C2 +11.2% since a255eb91, Cached +24.2% since a255eb91, Lint +8.7% since a255eb91 | 4507 | 90207 | 5.3 | 1.6 | 0.9 | 16715 | — |
+| 2026-12-22 21:01:40 | 95db3211 | A key stored through a lend that hides its table's owner is refused | 352111 | 6369 | 7236 | 7005 | 15898980 | 1439.7 | 1501.7 | eric-pc x64-windows | C2 +11.8% since a255eb91, Cached +26.0% since a255eb91, Lint +9.8% since a255eb91 | 4584 | 90207 | 1.6 | 3.3 | 0.4 | 16927 | — |
 
 ## Accepted rises
 
@@ -1740,6 +1741,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 20:42:50 | f0c54f39 | eric-pc x64-windows | 6 | 78516620 | 10926.5 | 14046 | 1161.9 | 2.022 | 1.94 | 1.84 | — | 57904192 | 2.028 |
 | 2026-12-22 20:45:57 | 6e3dd5a9 | eric-pc x64-windows | 6 | 79177717 | 10945.3 | 13734 | 1161.8 | 2.022 | 2.05 | 1.85 | — | 58543528 | 2.028 |
 | 2026-12-22 20:55:28 | ebb33a94 | eric-pc x64-windows | 6 | 79177717 | 10945.3 | 14234 | 1161.6 | 2.022 | 1.95 | 1.84 | — | 58543528 | 2.028 |
+| 2026-12-22 21:01:40 | 95db3211 | eric-pc x64-windows | 6 | 79394186 | 10951.1 | 13546 | 1155.6 | 2.022 | 1.91 | 1.80 | — | 58695450 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
