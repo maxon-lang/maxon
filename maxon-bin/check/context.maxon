@@ -21,6 +21,7 @@ export type PendingCall
 	export var usesField as bool
 	export var dead as bool
 	export var boundedFn as ast.FuncID
+	export var scope as Option with ExtensionScope
 	// readerFn and readerStored are the function or the stored code the call was checked in (Checker.rootFn, storedNow): the
 	// verify binds its arguments in them, and their facts take the stored code the call runs once they are bound
 	// (noteStoredReads).
@@ -28,7 +29,7 @@ export type PendingCall
 	export var readerStored as Option with ast.StoredCode
 
 	export static function make(modID diag.ModuleID, callNode ast.NodeID, consumes calleeName String, fnID ast.FuncID, consumes params ast.ParamSpecList) returns PendingCall
-		return PendingCall{modID: modID, callNode: callNode, calleeName: calleeName, fnID: fnID, params: params, hasUses: false, usesNode: 0 as ast.NodeID, usesField: false, dead: false, boundedFn: ast.noFunc, readerFn: ast.noFunc, readerStored: Option.none}
+		return PendingCall{modID: modID, callNode: callNode, calleeName: calleeName, fnID: fnID, params: params, hasUses: false, usesNode: 0 as ast.NodeID, usesField: false, dead: false, boundedFn: ast.noFunc, scope: Option.none, readerFn: ast.noFunc, readerStored: Option.none}
 	end 'make'
 end 'PendingCall'
 
@@ -46,6 +47,30 @@ export type PendingLender
 end 'PendingLender'
 
 export typealias PendingLenderList = Array with PendingLender
+
+// ExtensionScope is the conditional extension whose 'where' the verify gives to a check that a declaration of it left, outside
+// its methods: site is the extension, and member the typealias or the static let of it that wrote the check, none for its
+// 'implements' and 'where' clauses.
+export type ExtensionScope
+	export var site as ast.NodeID
+	export var member as Option with ast.DeclOrdinal
+
+	export static function make(site ast.NodeID, member Option with ast.DeclOrdinal) returns ExtensionScope
+		return ExtensionScope{site: site, member: member.clone()}
+	end 'make'
+end 'ExtensionScope'
+
+// MemberUse is a use of a typealias or a static let that a conditional extension declares: args are the arguments the use
+// gives the parameters of the extended type, and receiver the type the member is named as one of.
+export type MemberUse
+	export var member as ast.DeclRef
+	export var args as ast.TypeIDList
+	export var receiver as ast.TypeID
+
+	export static function make(consumes member ast.DeclRef, consumes args ast.TypeIDList, receiver ast.TypeID) returns MemberUse
+		return MemberUse{member: member, args: args, receiver: receiver}
+	end 'make'
+end 'MemberUse'
 
 export type PendingBound
 	export var modID as diag.ModuleID
@@ -74,9 +99,13 @@ export type PendingBound
 	// method's instance, its implementer and then the associated types the receiver's conformance binds, and methodFn is the method;
 	// empty for any other bound.
 	export var memberArgs as ast.TypeIDList
+	// used is, for a use of a member of a conditional extension, that use, where paramTy, argTy and ifaceTy are none.
+	export var used as Option with MemberUse
+	// scope is set where a declaration of a conditional extension left the check, outside its methods.
+	export var scope as Option with ExtensionScope
 
 	export static function make(modID diag.ModuleID, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, withinFn ast.FuncID, inFn ast.FuncID, hasMethod bool, methodFn ast.FuncID, callee ast.FuncID) returns PendingBound
-		return PendingBound{modID: modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: withinFn, inFn: inFn, hasMethod: hasMethod, methodFn: methodFn, callee: callee, receiverTy: ast.noType, regionWord: Option.none, carried: false, memberArgs: ast.TypeIDList.create(0), inStored: Option.none}
+		return PendingBound{modID: modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: withinFn, inFn: inFn, hasMethod: hasMethod, methodFn: methodFn, callee: callee, receiverTy: ast.noType, regionWord: Option.none, carried: false, memberArgs: ast.TypeIDList.create(0), used: Option.none, scope: Option.none, inStored: Option.none}
 	end 'make'
 
 	export static function carriedBy(modID diag.ModuleID, off diag.U32, instance ast.TypeID, withinFn ast.FuncID, inFn ast.FuncID, consumes inStored Option with ast.StoredCode) returns PendingBound
@@ -91,6 +120,12 @@ export type PendingBound
 		held.memberArgs = args
 		return held
 	end 'memberCalled'
+
+	export static function memberUsed(modID diag.ModuleID, off diag.U32, consumes use MemberUse, withinFn ast.FuncID, inFn ast.FuncID) returns PendingBound
+		var held = PendingBound.make(modID, off: off, paramTy: ast.noType, argTy: ast.noType, ifaceTy: ast.noType, withinFn: withinFn, inFn: inFn, hasMethod: false, methodFn: ast.noFunc, callee: ast.noFunc)
+		held.used = Option.some(use)
+		return held
+	end 'memberUsed'
 end 'PendingBound'
 
 export typealias PendingBoundList = Array with PendingBound
@@ -160,9 +195,11 @@ export type OuterLevel
 	export var closureIdx as Count
 	export var fnLocals as ast.LocalIDList
 	export var tries as TryFrameList
+	export var boundedFn as ast.FuncID
+	export var extensionScope as Option with ExtensionScope
 
-	export static function make(fn ast.FuncID, consumes scopes ScopeList, consumes blocks BlockFrameList, nextSlot Count, bodiesMade Count, closure bool, closureIdx Count, consumes fnLocals ast.LocalIDList, consumes tries TryFrameList) returns OuterLevel
-		return OuterLevel{fn: fn, scopes: scopes, blocks: blocks, nextSlot: nextSlot, bodiesMade: bodiesMade, closure: closure, closureIdx: closureIdx, fnLocals: fnLocals, tries: tries}
+	export static function make(fn ast.FuncID, consumes scopes ScopeList, consumes blocks BlockFrameList, nextSlot Count, bodiesMade Count, closure bool, closureIdx Count, consumes fnLocals ast.LocalIDList, consumes tries TryFrameList, boundedFn ast.FuncID, consumes extensionScope Option with ExtensionScope) returns OuterLevel
+		return OuterLevel{fn: fn, scopes: scopes, blocks: blocks, nextSlot: nextSlot, bodiesMade: bodiesMade, closure: closure, closureIdx: closureIdx, fnLocals: fnLocals, tries: tries, boundedFn: boundedFn, extensionScope: extensionScope}
 	end 'make'
 end 'OuterLevel'
 
@@ -380,6 +417,9 @@ export type Checker
 	export var fn as ast.FuncID
 	export var rootFn as ast.FuncID
 	export var boundedFn as ast.FuncID
+	// extensionScope is set while a declaration of a conditional extension is checked outside its methods, whose 'where' the
+	// verify gives to what the checking leaves for it (pushPendingBound).
+	export var extensionScope as Option with ExtensionScope
 	// boundCallee is, while verifyBounds judges a bound that a call of a function gave, that function: its type parameters name what the
 	// author wrote only where the author could write them.
 	export var boundCallee as ast.FuncID
@@ -601,7 +641,7 @@ export type Checker
 	export static function make(modID diag.ModuleID, consumes typing ast.Typing) returns Checker
 		let mIdx = ast.modIndex(modID)
 		let csMap = BoolIntMap.new()
-		return Checker{modID: modID, reads: ast.TargetReads.none(), modIdx: mIdx, failedBefore: false, halted: false, reportsAll: false, reportsOwners: false, lints: false, bodyMarks: PendingMarks.new(), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.noFunc, rootFn: ast.noFunc, boundedFn: ast.noFunc, boundCallee: ast.noFunc, owner: ast.noType, allowCalls: false, constName: "", constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), inRawValue: false, rawCase: 0 as ast.NodeID, rawOwner: ast.noType, dead: false, expect: ast.noType, expectBrand: ast.noBrand, literalWide: false, wideLets: WideLetList.create(0), awaitedWideLets: WideLetList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), nextSlot: 0 as Count, firstStmtLocal: 0 as Count, bodiesMade: 0 as Count, valueSite: Option.none, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: ast.noType, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, chainCall: 0 as ast.NodeID, tries: Array.create(0), passing: 0 as Count, bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameCalls: NameCallList.create(0), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNow: false, waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramsCalled: ast.FuncParamsMap.new(), waits: WaitFacts.new(), storedNow: Option.none, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: UnpolicedSends.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, partyWaitNow: false, blindNow: false, blindViaNow: ast.noType, partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), services: ast.TypeIDList.create(0), heldRun: Option.none, discardedSend: 0 as ast.NodeID, acts: 0 as Count, functionBody: 0 as diag.U32, soleStatement: false, armAction: 0 as ast.NodeID, hasLevels: false, guardFn: ast.noFunc, cycled: BoolIntMap.new(), existence: ast.Existence.new(), divergeCandidates: DivergeCandidates.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: BoolIntMap.new(), refusedCasts: BoolIntMap.new(), madeInstances: BoolIntMap.new(), constantCaptures: BoolIntMap.new(), captureSources: CaptureSources.new(), metConstants: BoolIntMap.new(), coroutineTemporaries: BoolIntMap.new(), changingCopies: BoolIntMap.new(), declMembers: ast.DeclMembersByDecl.new(), extensionMethods: ExtensionMethods.none(), pastCauses: ast.PartyCauses.new(), pastSends: PastSends.new(), caps: ast.CapSearch.new()}
+		return Checker{modID: modID, reads: ast.TargetReads.none(), modIdx: mIdx, failedBefore: false, halted: false, reportsAll: false, reportsOwners: false, lints: false, bodyMarks: PendingMarks.new(), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.noFunc, rootFn: ast.noFunc, boundedFn: ast.noFunc, extensionScope: Option.none, boundCallee: ast.noFunc, owner: ast.noType, allowCalls: false, constName: "", constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), inRawValue: false, rawCase: 0 as ast.NodeID, rawOwner: ast.noType, dead: false, expect: ast.noType, expectBrand: ast.noBrand, literalWide: false, wideLets: WideLetList.create(0), awaitedWideLets: WideLetList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), nextSlot: 0 as Count, firstStmtLocal: 0 as Count, bodiesMade: 0 as Count, valueSite: Option.none, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: ast.noType, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, chainCall: 0 as ast.NodeID, tries: Array.create(0), passing: 0 as Count, bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameCalls: NameCallList.create(0), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNow: false, waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramsCalled: ast.FuncParamsMap.new(), waits: WaitFacts.new(), storedNow: Option.none, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: UnpolicedSends.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, partyWaitNow: false, blindNow: false, blindViaNow: ast.noType, partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), services: ast.TypeIDList.create(0), heldRun: Option.none, discardedSend: 0 as ast.NodeID, acts: 0 as Count, functionBody: 0 as diag.U32, soleStatement: false, armAction: 0 as ast.NodeID, hasLevels: false, guardFn: ast.noFunc, cycled: BoolIntMap.new(), existence: ast.Existence.new(), divergeCandidates: DivergeCandidates.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: BoolIntMap.new(), refusedCasts: BoolIntMap.new(), madeInstances: BoolIntMap.new(), constantCaptures: BoolIntMap.new(), captureSources: CaptureSources.new(), metConstants: BoolIntMap.new(), coroutineTemporaries: BoolIntMap.new(), changingCopies: BoolIntMap.new(), declMembers: ast.DeclMembersByDecl.new(), extensionMethods: ExtensionMethods.none(), pastCauses: ast.PartyCauses.new(), pastSends: PastSends.new(), caps: ast.CapSearch.new()}
 	end 'make'
 
 	function blockAt(at Count) returns borrowed BlockFrame
@@ -1764,9 +1804,10 @@ export type HeldInstance
 	export var callee as ast.FuncID
 	export var params as ast.TypeIDList
 	export var args as ast.TypeIDList
+	export var scope as Option with ExtensionScope
 
-	export static function make(off diag.U32, callee ast.FuncID, consumes params ast.TypeIDList, consumes args ast.TypeIDList) returns Self
-		return Self{off: off, callee: callee, params: params, args: args}
+	export static function make(off diag.U32, callee ast.FuncID, consumes params ast.TypeIDList, consumes args ast.TypeIDList, scope Option with ExtensionScope) returns Self
+		return Self{off: off, callee: callee, params: params, args: args, scope: scope.clone()}
 	end 'make'
 end 'HeldInstance'
 
@@ -1779,9 +1820,17 @@ function queueHeldBounds(mutates c Checker, p ast.Project, mutates ms ast.Module
 	c.boundsOpen = false
 	let held = exchange(c.heldInstances, value: HeldInstances.create(0))
 	for each in held 'held'
+		c.extensionScope = each.scope.clone()
 		queueBounds(c, p: p, ms: ms, off: each.off, callee: each.callee, params: each.params, args: each.args)
 	end 'held'
+	c.extensionScope = Option.none
 end 'queueHeldBounds'
+
+function pushPendingBound(mutates c Checker, consumes bound PendingBound)
+	var scoped = bound
+	scoped.scope = c.extensionScope.clone()
+	c.pendingBounds.push(scoped)
+end 'pushPendingBound'
 
 // queueInstanceChecks queues what the verify stage holds the arguments args of the generic with the parameters params to: that
 // the borrow-free parameters take no borrow, and the bounds.
@@ -1789,7 +1838,7 @@ function queueInstanceChecks(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	queueBorrowFree(c, p: p, ms: ms, off: off, params: params, args: args)
 	if c.boundsOpen 'open'
 		let at = c.aliasAt if c.declaringAlias else off
-		c.heldInstances.push(HeldInstance.make(at, callee: callee, params: params.clone(), args: args.clone()))
+		c.heldInstances.push(HeldInstance.make(at, callee: callee, params: params.clone(), args: args.clone(), scope: c.extensionScope))
 		return
 	end 'open'
 	queueBounds(c, p: p, ms: ms, off: off, callee: callee, params: params, args: args)
@@ -1828,13 +1877,12 @@ function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 				end 'parent'
 				iface = ast.substituteType(ms.types, reads: p.types, t: declared, params: params, args: args)
 			end 'declared'
-			var bound = typeParamBound(c, off: at, paramTy: pid, argTy: arg, ifaceTy: iface, callee: callee)
-			c.pendingBounds.push(bound)
+			pushPendingBound(c, bound: typeParamBound(c, off: at, paramTy: pid, argTy: arg, ifaceTy: iface, callee: callee))
 		end 'eachB'
 		for word in ast.typeEntry(ms.types, reads: p.types, t: pid).regionBounds 'regions'
 			var region = typeParamBound(c, off: at, paramTy: pid, argTy: arg, ifaceTy: ast.noType, callee: callee)
 			region.regionWord = Option.some(word)
-			c.pendingBounds.push(region)
+			pushPendingBound(c, bound: region)
 		end 'regions'
 	end 'each'
 end 'queueBounds'
@@ -1845,7 +1893,7 @@ end 'queueBounds'
 // 'where'. An interface extension's method is held by its implementer's bound at the call (queueExtensionBounds).
 function queueInstanceBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, method ast.FuncID, args ast.TypeIDList)
 	match consumes ownerInstance(p, ms: ms, method: method, args: args) 'instance'
-		some(instance) then c.pendingBounds.push(PendingBound.carriedBy(c.modID, off: off, instance: instance, withinFn: c.boundedFn, inFn: c.rootFn, inStored: c.storedNow.clone()))
+		some(instance) then pushPendingBound(c, bound: PendingBound.carriedBy(c.modID, off: off, instance: instance, withinFn: c.boundedFn, inFn: c.rootFn, inStored: c.storedNow.clone()))
 		none then break
 	end 'instance'
 	queueMethodBounds(c, p: p, ms: ms, off: off, method: method, args: args)
@@ -1889,7 +1937,7 @@ function queueMethodBounds(mutates c Checker, p ast.Project, mutates ms ast.Modu
 				if bi < ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).conditionalBounds 'conditional'
 					bound.receiverTy = receiverOf(p, ms: ms, method: method, args: args)
 				end 'conditional'
-				c.pendingBounds.push(bound)
+				pushPendingBound(c, bound: bound)
 				break 'findG'
 			end 'hit'
 		end 'findG'

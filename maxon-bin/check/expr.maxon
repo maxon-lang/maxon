@@ -54,6 +54,9 @@ function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		t = ast.internConstFloat(ms.types, reads: p.types, bits: constantBits(p, ms: ms, t: t))
 	end 'asFloat'
 	recordType(c, e: e, t: t)
+	// Every expression of a constant's value that has a type naming a parameter is noted, which makes it one per instance.
+	noteConstantType(c, p: p, ms: ms, t: t)
+	noteDroppedTemporary(c, p: p, ms: ms, e: e, t: t)
 	return t
 end 'checkExpecting'
 
@@ -260,7 +263,7 @@ end 'checkInterpolation'
 // findsText sets hook to the call of toString() that an interpolation of part makes, on a value of the type t whose own type is
 // receiver: the method that the written call finds, one that an extension of an interface adds included. It is false where the
 // lookup is refused as the written call's is, a type's that binds the interface twice included.
-function findsText(c Checker, p ast.Project, mutates ms ast.ModuleState, part ast.NodeID, receiver ast.TypeID, t ast.TypeID, takesText bool, mutates hook ProtocolCall, mutates errs diag.ErrorList) returns bool
+function findsText(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part ast.NodeID, receiver ast.TypeID, t ast.TypeID, takesText bool, mutates hook ProtocolCall, mutates errs diag.ErrorList) returns bool
 	hook = extendedProtocolCall(c, p: p, ms: ms, t: t, name: toStringMethod, takesText: takesText)
 	if hook.found then return true
 	if typeIsNominal(ms.types, reads: p.types, t: t) 'nominal'
@@ -337,6 +340,8 @@ end 'shadowingKind'
 function checkQualifiedName(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = ast.nameExprName(ms.tree(), id: e).clone()
 	if not checkShadowedQualifier(c, p: p, ms: ms, e: e, name: name, errs: errs) then return ast.noType
+	// A read `Type.member` that was made a name noted its use where it was read, with the instance it names.
+	if not ms.tables.memberDecl(e as Count).isSome() then noteNameUse(c, p: p, ms: ms, node: e)
 	match consumes ast.nodeDecl(p, ms: ms, node: e as Count) 'bound'
 		some(ref) then return checkDeclaredName(c, p: p, ms: ms, e: e, ref: ref, name: name, bare: false, errs: errs)
 		none then panic("a qualified name '{name}' was resolved to no declaration")
@@ -376,6 +381,7 @@ function checkNameExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		let fieldTy = closureSelfField(c, p: p, ms: ms, e: e, name: name, errs: errs)
 		if fieldTy != ast.noType or failedSince(errs, mark: mark) then return fieldTy
 	end 'inClosure'
+	noteNameUse(c, p: p, ms: ms, node: e)
 	match consumes ast.nodeDecl(p, ms: ms, node: e as Count) 'bound'
 		some(ref) then return checkDeclaredName(c, p: p, ms: ms, e: e, ref: ref, name: name, bare: true, errs: errs)
 		none then break

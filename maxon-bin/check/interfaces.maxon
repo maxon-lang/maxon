@@ -15,9 +15,11 @@ export type PendingBox
 	// the value.
 	export var code as String
 	export var refusal as String
+	// scope is set where a declaration of a conditional extension put the value there, outside its methods.
+	export var scope as Option with ExtensionScope
 
 	export static function make(off diag.U32, src ast.TypeID, iface ast.TypeID, withinFn ast.FuncID, rootFn ast.FuncID, consumes code String, consumes refusal String) returns PendingBox
-		return PendingBox{off: off, src: src, iface: iface, withinFn: withinFn, rootFn: rootFn, code: code, refusal: refusal}
+		return PendingBox{off: off, src: src, iface: iface, withinFn: withinFn, rootFn: rootFn, code: code, refusal: refusal, scope: Option.none}
 	end 'make'
 end 'PendingBox'
 
@@ -167,7 +169,7 @@ function boxValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'outside'
 	let root = c.rootFn
 	if not holdable(c, p: p, ms: ms, at: at, src: src, iface: iface, fn: root, errs: errs) then return false
-	if queue then c.pendingBoxes.push(PendingBox.make(at, src: src, iface: iface, withinFn: c.boundedFn, rootFn: c.rootFn, code: diag.errTypeMismatch, refusal: wrong.conformWords(srcName, iface: ifaceName)))
+	if queue then pushPendingBox(c, box: PendingBox.make(at, src: src, iface: iface, withinFn: c.boundedFn, rootFn: c.rootFn, code: diag.errTypeMismatch, refusal: wrong.conformWords(srcName, iface: ifaceName)))
 	return true
 end 'boxValue'
 
@@ -215,11 +217,20 @@ function refusesLackingCap(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	return true
 end 'refusesLackingCap'
 
+function pushPendingBox(mutates c Checker, consumes box PendingBox)
+	var scoped = box
+	scoped.scope = c.extensionScope.clone()
+	c.pendingBoxes.push(scoped)
+end 'pushPendingBox'
+
 // verifyBoxes checks that the type of each value the module puts in an interface value implements the interface, by a
 // declaration that the module sees: the conformance that the box is given.
 function verifyBoxes(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, boxes PendingBoxList, mutates errs diag.ErrorList)
 	for i in 0 upto boxes.count() 'each'
-		c.boundedFn = boxes.get(i).withinFn
+		match consumes givenWhere(p, ms: ms, scope: boxes.get(i).scope, withinFn: boxes.get(i).withinFn) 'given'
+			some(within) then c.boundedFn = within
+			none then continue 'each'
+		end 'given'
 		var asked = askedHere(c, p: p, ms: ms)
 		requireBoxConforms(c, p: p, ms: ms, box: boxes.get(i), asked: asked, errs: errs)
 	end 'each'
@@ -349,7 +360,7 @@ function castRecovers(mutates c Checker, p ast.Project, ms ast.ModuleState, at d
 		checkFail(c.modID, off: at, code: diag.errUnsafeCast, msg: diag.castFormsAValue("interface '{srcName}'", target: "'{targetName}'", remedy: "a value of '{srcName}' holds a value of a type that implements it, which '{targetName}' cannot"), errs: errs)
 		return false
 	end 'unboxable'
-	if queue then c.pendingBoxes.push(PendingBox.make(at, src: target, iface: src, withinFn: c.boundedFn, rootFn: c.rootFn, code: diag.errUnsafeCast, refusal: diag.castFormsAValue("interface '{srcName}'", target: "'{targetName}'", remedy: "'{targetName}' does not implement '{srcName}', so no value of '{srcName}' holds one")))
+	if queue then pushPendingBox(c, box: PendingBox.make(at, src: target, iface: src, withinFn: c.boundedFn, rootFn: c.rootFn, code: diag.errUnsafeCast, refusal: diag.castFormsAValue("interface '{srcName}'", target: "'{targetName}'", remedy: "'{targetName}' does not implement '{srcName}', so no value of '{srcName}' holds one")))
 	return true
 end 'castRecovers'
 

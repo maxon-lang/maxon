@@ -982,6 +982,9 @@ type Ownership
 	// receiver or parameters even where a write would otherwise be refused at the place it is made: an equals or compare
 	// method, or a method that a conformance requires (refusesGuardedWrite). None in any other function.
 	var guarded as ast.FuncID
+	// defaultOf is the function whose parameter's default is being checked, or none: the header a bound the default needs is
+	// written in.
+	var defaultOf as ast.FuncID
 	// probing is whether requireMutable, or refusedByHeld, only answers, reporting and recording nothing
 	// (mayChangeReceiver, constantMustCopy).
 	var probing as bool
@@ -1051,7 +1054,7 @@ type Ownership
 	var mergeSteps as Count
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), guarded: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedValue: Option.none, mergeSteps: 0 as Count}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedValue: Option.none, mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess
@@ -1168,27 +1171,30 @@ function checkIfListed(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	for i in 0 upto f.params.count() 'params'
 		sites.push(f.params.get(i).id)
 	end 'params'
-	checkParamValues(o, p: p, ms: ms, f: f)
+	checkParamValues(o, p: p, ms: ms, fid: fid, f: f)
 	checkFunctionOwn(o, p: p, ms: ms, fid: fid, body: f.body, paramSites: sites)
 end 'checkIfListed'
 
 // checkParamValues checks the default of each parameter as the argument a call that leaves it out would give: the call owns the
 // value it makes of the default, so a parameter that takes its argument consumes the default, and a fresh value in it needs no
 // drop.
-function checkParamValues(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl)
+function checkParamValues(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, f ast.FuncDecl)
+	holdBounds(o.c, p: p, ms: ms, f: fid, scope: Option.none)
 	for i in 0 upto f.params.count() 'each'
 		if f.params.get(i).defaultRef != 0 and ast.callerLocationOfDefault(ms.tree(), e: f.params.get(i).defaultRef) == ast.CallerLocation.none 'default'
 			resetOwn(o, fid: ast.noFunc)
+			o.defaultOf = fid
 			_ = argument(o, p: p, ms: ms, e: f.params.get(i).defaultRef, conv: ast.parseConvention(f.params.get(i).convention), dest: OwnDest.make(OwnDestKind.destParameter, name: f.params.get(i).name.clone()), s: OwnState.clean())
+			o.defaultOf = ast.noFunc
 		end 'default'
 	end 'each'
+	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: Option.none)
 end 'checkParamValues'
 
 // checkFunctionOwn checks a function. The checker answers for the function's own bounds on its type's parameters from
 // here on.
 function checkFunctionOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, body diag.U32, paramSites ast.NodeIDList)
-	o.c.boundedFn = ast.noFunc
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).bounds.count() > 0 then o.c.boundedFn = fid
+	holdBounds(o.c, p: p, ms: ms, f: fid, scope: Option.none)
 	o.guarded = fid if isGuardedMethod(p, ms: ms, from: o.c.modID, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)) else ast.noFunc
 	run(o, p: p, ms: ms, fid: fid, body: body, paramSites: paramSites)
 end 'checkFunctionOwn'
@@ -1355,9 +1361,11 @@ function requirePartDroppable(mutates o Ownership, p ast.Project, mutates ms ast
 			ownerDropped(o, p: p, site: site, msg: "{d.text()}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({why}); {endingAdvice(p, ms: ms, from: o.c.modID, t: t, info: l, otherwise: "end the owner with 'wait()', 'shutdown()' or 'stopNow()', or move it on")}")
 			return
 		end 'owner'
-		var change = lackBoundFix(p, ms: ms, fn: o.fn, info: l, capName: "Droppable")
+		var change = lackBoundFix(p, ms: ms, fn: o.fn if o.defaultOf == ast.noFunc else o.defaultOf, info: l, capName: "Droppable")
+		let bounded = change.isSome()
 		if not change.isSome() then change = endingFixFor(o, p: p, ms: ms, site: site, t: t, d: d)
 		var msg = undroppableText(p, ms: ms, from: o.c.modID, what: d.text(), t: t, info: l)
+		if bounded and o.defaultOf != ast.noFunc then msg = "{msg}; a parameter's default has the bounds of its function and of its type alone, so write the 'where' on {defaultHolders(p, ms: ms, fn: o.defaultOf)}"
 		if not change.isSome() and exitsInArm(ms.tree(), site: site) then msg = "{msg}; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value"
 		// maxon finds a drop of what cannot be dropped in its semantic check, as it does a dropped promise.
 		var err = diag.CompileError.atSite(undroppableCode(l), message: msg, site: diag.Site.make(o.c.modID, offset: site))
@@ -1366,6 +1374,13 @@ function requirePartDroppable(mutates o Ownership, p ast.Project, mutates ms ast
 		report(o, err: err)
 	end 'lacking'
 end 'requirePartDroppable'
+
+// defaultHolders names the declarations whose 'where' gives the default of a parameter of fn its bounds.
+function defaultHolders(p ast.Project, ms ast.ModuleState, fn ast.FuncID) returns String
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn)
+	if entry.ownerTy == ast.noType then return "'{entry.name}'"
+	return "'{entry.name}' or on '{nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: entry.ownerTy))}'"
+end 'defaultHolders'
 
 // exitsInArm is whether the exit at site is the statement of a match arm, after its `then`, where neither fix nor a block can
 // put the call that ends a value before it: an arm holds one statement. A single-line if, which the ending fix makes a block,
@@ -1854,15 +1869,17 @@ function requireSetsInitialised(mutates o Ownership, p ast.Project, s OwnState, 
 end 'requireSetsInitialised'
 
 // checkValueUnlessAbandoned checks the value of the constant cd, which has none where a syntax error abandoned it.
-function checkValueUnlessAbandoned(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, cd ast.ConstDecl)
-	if not ms.tree().isAbandoned(cd.id) then checkValue(o, p: p, ms: ms, e: cd.value, name: cd.name)
+function checkValueUnlessAbandoned(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, cd ast.ConstDecl)
+	if ms.tree().isAbandoned(cd.id) then return
+	let scope = memberScope(p, ms: ms, ref: ast.DeclRef.make(o.c.modID, ordinal: ord))
+	checkValue(o, p: p, ms: ms, e: cd.value, name: cd.name, scope: scope)
 end 'checkValueUnlessAbandoned'
 
 // checkValues checks the expressions a declaration holds outside any function body: a constant's value and the default
 // of a field. Whatever holds the value owns it, so each is consumed, and a fresh value in one needs no drop.
 function checkValues(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal)
 	match p.moduleAt(o.c.modIdx).declAt(ord as Count).clone() 'k'
-		constDecl(cd) then checkValueUnlessAbandoned(o, p: p, ms: ms, cd: cd)
+		constDecl(cd) then checkValueUnlessAbandoned(o, p: p, ms: ms, ord: ord, cd: cd)
 		typeDecl(_) then checkFieldValues(o, p: p, ms: ms, tid: declTypeOf(p, ms: ms, ref: ast.DeclRef.make(o.c.modID, ordinal: ord)))
 		funcDecl(_) then break
 		enumDecl(_) then checkRawValueExprs(o, p: p, ms: ms, tid: declTypeOf(p, ms: ms, ref: ast.DeclRef.make(o.c.modID, ordinal: ord)))
@@ -1879,7 +1896,7 @@ function checkRawValueExprs(mutates o Ownership, p ast.Project, mutates ms ast.M
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: tid).cases.count() 'each'
 		let e = ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(i).rawExpr
 		if e != 0 'written'
-			checkValue(o, p: p, ms: ms, e: e, name: ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(i).name.clone())
+			checkValue(o, p: p, ms: ms, e: e, name: ast.typeEntry(ms.types, reads: p.types, t: tid).caseAt(i).name.clone(), scope: Option.none)
 		end 'written'
 	end 'each'
 end 'checkRawValueExprs'
@@ -1889,12 +1906,14 @@ function checkFieldValues(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		if ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).hasDefault 'given'
 			let e = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).defaultExpr
 			let name = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).name.clone()
-			checkValue(o, p: p, ms: ms, e: e, name: name)
+			checkValue(o, p: p, ms: ms, e: e, name: name, scope: Option.none)
 		end 'given'
 	end 'each'
 end 'checkFieldValues'
 
-function checkValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, name String)
+function checkValue(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, name String, consumes scope Option with ExtensionScope)
+	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: scope)
 	resetOwn(o, fid: ast.noFunc)
 	_ = consume(o, p: p, ms: ms, e: e, dest: OwnDest.make(OwnDestKind.destField, name: name.clone()), s: OwnState.clean())
+	holdBounds(o.c, p: p, ms: ms, f: ast.noFunc, scope: Option.none)
 end 'checkValue'

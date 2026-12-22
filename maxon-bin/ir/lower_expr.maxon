@@ -687,7 +687,7 @@ function visitNameExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		var instanceSlot as Count
 		if p.typingAt(l.mi).staticInstances.find(e as Count, slot: instanceSlot) 'foundInstance'
 			let instance = p.typingAt(l.mi).staticInstances.valueAt(instanceSlot)
-			return lowerInstanceConstant(l, p: p, ms: ms, name: name, instance: instance)
+			return lowerInstanceConstant(l, p: p, ms: ms, node: e, name: name, instance: instance)
 		end 'foundInstance'
 		match consumes constantDatum(p, ms: ms, name: name, targetReads: l.instances.reads) 'datum'
 			some(d) then return datumReg(l, d: d)
@@ -1233,16 +1233,50 @@ end 'visitCallExpr'
 // lowerInstanceConstant lowers a read of a static let that is one for each instance of its generic type, read through the
 // instance: its value, built where it is read, in the module that declares it and with the type's parameters bound to the
 // instance's arguments, as the reader's bindings give them.
-function lowerInstanceConstant(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, name ast.NameInfo, instance ast.TypeID) returns Reg
+function lowerInstanceConstant(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, name ast.NameInfo, instance ast.TypeID) returns Reg
 	let written = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: instance).typeArgs)
 	let args = ast.substituteTypes(ms.types, reads: p.types, ts: written, params: l.bindParams, args: l.bindArgs)
-	let savedParams = exchange(l.bindParams, value: ast.storedConstantParams(p, ms: ms, ref: name.decl))
-	let savedArgs = exchange(l.bindArgs, value: args)
-	let v = exprIn(l, p: p, ms: ms, e: constantExpr(p, name: name))
-	l.bindParams = savedParams
-	l.bindArgs = savedArgs
+	let value = constantExpr(p, name: name)
+	let code = ast.StoredCode.make(value.module, node: value.node, params: ast.storedConstantParams(p, ms: ms, ref: name.decl), args: written, declaredBy: ast.noFunc)
+	let reader = bindStored(l, p: p, ms: ms, node: node, code: code, args: args)
+	let v = exprIn(l, p: p, ms: ms, e: value)
+	restoreBindings(l, saved: reader)
 	return v
 end 'lowerInstanceConstant'
+
+// TypeBindings is what the type parameters of the code being lowered are bound to: Lowerer.bindParams, bindArgs and
+// bindWitnesses.
+type TypeBindings
+	export var params as ast.TypeIDList
+	export var args as ast.TypeIDList
+	export var witnesses as ast.WitnessList
+
+	static function make(consumes params ast.TypeIDList, consumes args ast.TypeIDList, consumes witnesses ast.WitnessList) returns Self
+		return Self{params: params, args: args, witnesses: witnesses}
+	end 'make'
+end 'TypeBindings'
+
+// bindStored binds the parameters of the stored code that is built at node to args, with the conformances that the finder of
+// the module's instances decided for them (storedWitnesses), and gives the reader's bindings, which restoreBindings puts
+// back.
+function bindStored(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, code ast.StoredCode, consumes args ast.TypeIDList) returns TypeBindings
+	var refused = diag.ErrorList.create(0)
+	var witnesses as ast.WitnessList
+	match consumes storedWitnesses(p, ms: ms, module: l.module, site: node, code: code, args: args, enclosing: l.bindWitnesses, errs: refused) 'decided'
+		some(decided) then witnesses = decided
+		none then panic("lower: the conformances of stored code were refused after its module's instances were found")
+	end 'decided'
+	let params = exchange(l.bindParams, value: ast.cloneTypeArgs(code.params))
+	let outer = exchange(l.bindArgs, value: args)
+	return TypeBindings.make(params, args: outer, witnesses: exchange(l.bindWitnesses, value: witnesses))
+end 'bindStored'
+
+function restoreBindings(mutates l Lowerer, consumes saved TypeBindings)
+	var reader = saved
+	l.bindParams = exchange(reader.params, value: ast.TypeIDList.create(0))
+	l.bindArgs = exchange(reader.args, value: ast.TypeIDList.create(0))
+	l.bindWitnesses = exchange(reader.witnesses, value: ast.WitnessList.create(0))
+end 'restoreBindings'
 
 // lowerDefault lowers the default of a parameter that a call leaves out, in the module that declares the function and with
 // its type parameters bound to the call's type arguments, converted to the parameter's type. A default that is `__line__` or
@@ -1251,9 +1285,10 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let saved = l.module
 	let callerIndex = l.mi
 	let args = ast.substituteTypes(ms.types, reads: p.types, ts: info.typeArgs, params: l.bindParams, args: l.bindArgs)
-	let savedParams = exchange(l.bindParams, value: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).generics))
-	let savedArgs = exchange(l.bindArgs, value: args)
-	enterExpr(l, p: p, e: ExprRef.make(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module, node: spec.defaultExpr))
+	let declaring = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module
+	let code = ast.StoredCode.make(declaring, node: spec.defaultExpr, params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).generics), args: ast.cloneTypeArgs(info.typeArgs), declaredBy: info.fn)
+	let reader = bindStored(l, p: p, ms: ms, node: node, code: code, args: args)
+	enterExpr(l, p: p, e: ExprRef.make(declaring, node: spec.defaultExpr))
 	var v = match spec.callerLocation 'location'
 		none gives lowerConverted(l, p: p, ms: ms, e: spec.defaultExpr, target: spec.ty)
 		line gives callerLineReg(l, p: p, module: callerIndex, node: node)
@@ -1266,8 +1301,7 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	end 'owned'
 	if spec.conv == ast.Convention.convConsumes then v = boxed(l, p: p, ms: ms, v: v, t: spec.ty)
 	setModule(l, m: saved)
-	l.bindParams = savedParams
-	l.bindArgs = savedArgs
+	restoreBindings(l, saved: reader)
 	return v
 end 'lowerDefault'
 

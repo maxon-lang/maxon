@@ -110,8 +110,9 @@ function enterNested(mutates c Checker, fid ast.FuncID) returns Count
 	let blocks = exchange(c.blocks, value: BlockFrameList.create(0))
 	let locals = exchange(c.fnLocals, value: ast.LocalIDList.create(0))
 	let tries = exchange(c.tries, value: TryFrameList.create(0))
-	var level = OuterLevel.make(c.fn, scopes: scopes, blocks: blocks, nextSlot: c.nextSlot, bodiesMade: c.bodiesMade, closure: c.inClosure, closureIdx: c.activeClosure, fnLocals: locals, tries: tries)
+	var level = OuterLevel.make(c.fn, scopes: scopes, blocks: blocks, nextSlot: c.nextSlot, bodiesMade: c.bodiesMade, closure: c.inClosure, closureIdx: c.activeClosure, fnLocals: locals, tries: tries, boundedFn: c.boundedFn, extensionScope: c.extensionScope.clone())
 	c.outers.push(level)
+	leaveWhere(c)
 	var frame = ClosureFrame.make(fid)
 	c.closureFrames.push(frame)
 	let bi = c.closureFrames.count() - 1
@@ -136,7 +137,18 @@ function restoreOuter(mutates c Checker, consumes outer OuterLevel)
 	c.bodiesMade = o.bodiesMade
 	c.inClosure = o.closure
 	c.activeClosure = o.closureIdx
+	c.boundedFn = o.boundedFn
+	c.extensionScope = o.extensionScope.clone()
 end 'restoreOuter'
+
+// leaveWhere takes from the checker the 'where' of a conditional extension that the value of a static let is judged under:
+// a function body written in the value is judged under its type's bounds alone, since it is given no conformance of the
+// 'where' where it runs.
+function leaveWhere(mutates c Checker)
+	if not c.extensionScope.isSome() then return
+	c.boundedFn = ast.noFunc
+	c.extensionScope = Option.none
+end 'leaveWhere'
 
 function describeType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
 	if isConstInt(p, ms: ms, t: t) then return "an integer"

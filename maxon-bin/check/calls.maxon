@@ -1253,7 +1253,7 @@ end 'callMethod'
 
 // seenMethodArgs is addedMethodArgs at what the declarations that the module sees say of the type holder, whose methods a value
 // of the type content has.
-function seenMethodArgs(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, holder ast.TypeID, method ast.FuncID, mutates errs diag.ErrorList) returns Option with ast.TypeIDList
+function seenMethodArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, holder ast.TypeID, method ast.FuncID, mutates errs diag.ErrorList) returns Option with ast.TypeIDList
 	let bindings = ast.seenBindings(p, ms: ms, from: c.modID, t: holder, origin: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface)
 	return addedMethodArgs(c, p: p, ms: ms, call: call, receiver: receiver, content: content, method: method, bindings: bindings, errs: errs)
 end 'seenMethodArgs'
@@ -1263,7 +1263,7 @@ end 'seenMethodArgs'
 // associated types that it binds, whose bound the verify stage checks as any instance's, with the conformance the module of the
 // call sees. It is none where it refused the call: two bindings that the code names neither of (E3941), a change of a frozen
 // value, or a value that says no binding.
-function addedMethodArgs(c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, method ast.FuncID, bindings ast.ConformanceList, mutates errs diag.ErrorList) returns Option with ast.TypeIDList
+function addedMethodArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, method ast.FuncID, bindings ast.ConformanceList, mutates errs diag.ErrorList) returns Option with ast.TypeIDList
 	if not requireNotFrozenChange(c, p: p, ms: ms, call: call, recv: receiver, conv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).selfConv, method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name, errs: errs) 'frozen'
 		return Option.none
 	end 'frozen'
@@ -1277,8 +1277,16 @@ end 'addedMethodArgs'
 
 // refuseUnboundCall refuses the call of the method that an extension of an interface adds, on a value of the type content, of
 // which nothing says what it binds the associated types of the interface to.
-function refuseUnboundCall(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, content ast.TypeID, method ast.FuncID, mutates errs diag.ErrorList)
+function refuseUnboundCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, content ast.TypeID, method ast.FuncID, mutates errs diag.ErrorList)
 	if refusesBareExtensionCall(c, p: p, ms: ms, call: call, iface: content, method: method, errs: errs) then return
+	// A conformance that holds only where the type arguments meet its 'where', which these do not, binds them none: it is
+	// refused as the bound of any other call on it is.
+	let extended = ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface)
+	if ast.boundsExtend(ms.types, reads: p.types, bounds: ast.seenInterfaces(p, ms: ms, from: c.modID, t: content), iface: extended) 'declared'
+		let mark = errs.count()
+		requireConforms(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), arg: content, iface: extended, param: ast.selfParamOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, sig: method), inFn: c.boundedFn, errs: errs)
+		if errs.count() > mark then return
+	end 'declared'
 	// A conformance or a bound whose clause was refused (E2056) binds none of the interface's associated types.
 	diag.pushConsequence(errs, code: diag.errConformance, message: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).name}' is added by an extension of an interface whose associated types the conformance of '{nameOfType(p, ms: ms, t: content)}' does not bind", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: call))
 end 'refuseUnboundCall'
@@ -1317,7 +1325,7 @@ end 'AddedMethod'
 
 // addedMethod is what the name finds at node, for a call written there or not, among the methods that extensions of the
 // interfaces have add to a value of the type content that implements them.
-function addedMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, receiver ast.TypeID, content ast.TypeID, have ast.TypeIDList, name String, mutates errs diag.ErrorList) returns AddedMethod
+function addedMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, receiver ast.TypeID, content ast.TypeID, have ast.TypeIDList, name String, mutates errs diag.ErrorList) returns AddedMethod
 	var extended as ast.FuncID
 	if not lookedUp(c, p: p, ms: ms, t: content, name: name, node: node, lookup: ast.interfaceExtensionMethod(p, ms: ms, from: c.modID, have: have, name: name), method: extended, errs: errs) then return AddedMethod.refused
 	if extended == ast.noFunc then return AddedMethod.absent
@@ -1348,7 +1356,7 @@ end 'callExtensionWith'
 // arguments args.
 function queueExtensionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, method ast.FuncID, args ast.TypeIDList)
 	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: method, params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics), args: args)
-	c.pendingBounds.push(PendingBound.memberCalled(c.modID, off: off, method: method, args: ast.cloneTypeArgs(args), withinFn: c.boundedFn, inFn: c.rootFn))
+	pushPendingBound(c, bound: PendingBound.memberCalled(c.modID, off: off, method: method, args: ast.cloneTypeArgs(args), withinFn: c.boundedFn, inFn: c.rootFn))
 end 'queueExtensionBounds'
 
 // requireNotFrozenChange refuses a call that would change or consume the contents of a frozen value.
