@@ -1,0 +1,69 @@
+// The crowded loop of each program, which `crowd` runs: it carries and reads more values than x64 has registers for and
+// calls a leaf. As written what lives across the call is in memory across it, so the loop fits; with the copy of the leaf
+// it does not, so the optimized loop is spilled as any other code. It draws from a stream of its own, so that the rest of
+// a program is what its seed makes without it.
+
+// crowdSeedOffset keeps the stream of the crowded loop apart from the program's own and the knots'.
+let crowdSeedOffset = 104729 as Count
+
+// The values carried round the loop are few enough to fit as written, where each is a parameter of its header.
+let crowdCarriedLeast = 6 as Count
+
+let crowdCarriedExtra = 6 as Count
+
+let crowdHeldLeast = 4 as Count
+
+let crowdHeldExtra = 24 as Count
+
+// crowdRounds is how often the loop runs.
+let crowdRounds = 3 as Count
+
+// crowdChoiceChance is how often a held value is read on one arm of a choice.
+let crowdChoiceChance = 15 as Count
+
+// crowdLines are the declarations of `crowdLeaf` and of `crowd`.
+function crowdLines(seed Count) returns StringList
+	var rng = Rand.new((seed mod maxWord) + crowdSeedOffset)
+	let carried = rng.atLeast(crowdCarriedLeast, extra: crowdCarriedExtra)
+	let held = rng.atLeast(crowdHeldLeast, extra: crowdHeldExtra)
+	var out = StringList.create(0)
+	out.push("{kwFunction} crowdLeaf(a Count, b Count) {kwReturns} Count")
+	out.push("{tabs(1)}{kwReturn} (a {kwAnd} 1023) {kwXor} (b {kwOr} 5)")
+	out.push("{kwEnd} 'crowdLeaf'")
+	out.push("")
+	out.push("{kwFunction} crowd()")
+	out.push("{tabs(1)}{kwVar} s = 0 {kwAs} Count")
+	out.push("{tabs(1)}{kwWhile} s < {crowdRounds} 'seed'")
+	out.push("{tabs(2)}s = s + 1")
+	out.push("{tabs(1)}{kwEnd} 'seed'")
+	for i in 0 upto carried 'carried'
+		out.push("{tabs(1)}{kwVar} a{i} = s {kwXor} {rng.pick(1000)}")
+	end 'carried'
+	for i in 0 upto held 'held'
+		out.push("{tabs(1)}{kwLet} h{i} = s {kwXor} {rng.pick(1000)}")
+	end 'held'
+	out.push("{tabs(1)}{kwFor} r {kwIn} 0 {kwUpto} s 'rounds'")
+	out.push("{tabs(2)}a0 = a0 {kwXor} crowdLeaf(r, b: s)")
+	for i in 0 upto carried 'mixed'
+		out.push("{tabs(2)}a{i} = a{i} {kwXor} a{rng.pick(carried)}")
+	end 'mixed'
+	for i in 0 upto held 'read'
+		let into = rng.pick(carried)
+		if rng.chance(crowdChoiceChance) 'choice'
+			out.push("{tabs(2)}{kwIf} a{into} > a{rng.pick(carried)} 'pick{i}'")
+			out.push("{tabs(3)}a{into} = a{into} {kwXor} h{i}")
+			out.push("{tabs(2)}{kwEnd} 'pick{i}'")
+		end 'choice' else 'always'
+			out.push("{tabs(2)}a{into} = a{into} {kwXor} h{i}")
+		end 'always'
+	end 'read'
+	out.push("{tabs(1)}{kwEnd} 'rounds'")
+	out.push("{tabs(1)}{kwVar} t = 0 {kwAs} Count")
+	for i in 0 upto carried 'total'
+		out.push("{tabs(1)}t = t {kwXor} a{i}")
+	end 'total'
+	out.push("{tabs(1)}{printed("t")}")
+	out.push("{kwEnd} 'crowd'")
+	out.push("")
+	return out
+end 'crowdLines'

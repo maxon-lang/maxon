@@ -6416,8 +6416,11 @@ into an x64 Linux executable and not run.
   in the cut's own block, and in (6) such a block into which a value split in the round is live waits for the next round.
 - **A split** stores the value once, after its definition, and gives each use the cut reaches a reload (or the constant
   made again), one per block and stretch of uses, hoisted to the preheader of every loop that holds neither the cut nor
-  the definition. A reload defines a new value that dominates its uses, so the function stays SSA with no new
-  parameter. The work is in rounds of analysis and one sweep each; an analysis is reused while nothing changed, and a
+  the definition. In (6) it is not hoisted into a loop that takes in more values of its class than the class has
+  registers (the values live into its header and the header's parameters, which are what the end of its preheader holds):
+  such a loop reloads inside it. A reload defines a new value that
+  dominates its uses, so the function stays SSA with no new parameter. The work is in rounds of analysis and one
+  sweep each; an analysis is reused while nothing changed, and a
   function that fits costs one. A round's analysis after the first starts from the one before, since edits change only
   instructions within blocks: the graph is kept and only the block of each instruction found again; the operands of an
   instruction no edit touched, and the live blocks of a value whose definition and uses no edit touched, are taken over;

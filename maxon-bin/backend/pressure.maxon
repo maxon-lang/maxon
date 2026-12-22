@@ -926,74 +926,14 @@ type GroupPressure
 	end 'takeOut'
 end 'GroupPressure'
 
-// QueuedWeb is a candidate with the gain it was queued with and the reads of it in the loop.
-type QueuedWeb
-	var gain as Count
-	var reads as Count
-	var candidate as Count
+// webRankSpan bounds a web's gain and its reads in the loop, which webRank packs into one key.
+let webRankSpan = 2147483648
 
-	static function make(gain Count, reads Count, candidate Count) returns QueuedWeb
-		return QueuedWeb{gain: gain, reads: reads, candidate: candidate}
-	end 'make'
-
-	// comesBefore is the order in which webs are taken out: the larger gain, then the fewer reads, then the web the log
-	// lists first. E5001 names the values in this order.
-	function comesBefore(other QueuedWeb) returns bool
-		if gain != other.gain then return gain > other.gain
-		if reads != other.reads then return reads < other.reads
-		return candidate < other.candidate
-	end 'comesBefore'
-end 'QueuedWeb'
-
-typealias QueuedWebList = Array with QueuedWeb
-
-// WebQueue is a binary heap of the candidates that may still be taken out, the first to take at its root.
-type WebQueue
-	var heap as QueuedWebList
-
-	static function new() returns WebQueue
-		return WebQueue{heap: QueuedWebList.create(0)}
-	end 'new'
-
-	function isEmpty() returns bool
-		return heap.count() == 0
-	end 'isEmpty'
-
-	function add(mutates self, consumes web QueuedWeb)
-		var at = self.heap.count()
-		heap.push(web)
-		while at > 0 'up'
-			let parent = table.predecessor(at) / 2
-			if not table.itemAt(heap, at: at).comesBefore(table.itemAt(heap, at: parent)) then break 'up'
-			self.swap(at, b: parent)
-			at = parent
-		end 'up'
-	end 'add'
-
-	// takeFirst removes the root of a queue that is not empty.
-	function takeFirst(mutates self) returns QueuedWeb
-		self.swap(0, b: table.predecessor(self.heap.count()))
-		let first = try heap.pop() otherwise panic("backend: an empty queue of webs")
-		var at = 0 as Count
-		while true 'down'
-			var child = addCounts(addCounts(at, b: at), b: 1)
-			if child >= self.heap.count() then break 'down'
-			let other = table.successor(child)
-			if other < self.heap.count() and table.itemAt(heap, at: other).comesBefore(table.itemAt(heap, at: child)) then child = other
-			if not table.itemAt(heap, at: child).comesBefore(table.itemAt(heap, at: at)) then break 'down'
-			self.swap(at, b: child)
-			at = child
-		end 'down'
-		return first
-	end 'takeFirst'
-
-	function swap(mutates self, a Count, b Count)
-		let first = table.itemAt(heap, at: a).clone()
-		let second = table.itemAt(heap, at: b).clone()
-		table.setItemAt(heap, at: a, value: second)
-		table.setItemAt(heap, at: b, value: first)
-	end 'swap'
-end 'WebQueue'
+// webRank is the order in which webs are taken out of registers, the least first: by the larger gain, then the fewer
+// reads. A heap breaks a tie with the candidate the log lists first. E5001 names the values in this order.
+function webRank(gain Count, reads Count) returns Count
+	return try (webRankSpan - gain) * webRankSpan + reads otherwise panic("backend: a web's gain or reads past its rank")
+end 'webRank'
 
 function refusalOf(fn MirFunction, g MirGraph, lv Liveness, scan BlockScan, group project.CountList, mutates marks WebMarks, stamp Count) returns PressureRefusal
 	let first = table.itemAt(group, at: 0)
@@ -1010,23 +950,27 @@ function refusalOf(fn MirFunction, g MirGraph, lv Liveness, scan BlockScan, grou
 	end 'points'
 	let webs = GroupWebs.make(g, lv: lv, scan: scan, group: group, loop: outermostLoop(g, b: scan.logBlockAt(first)), marks: marks, stamp: stamp)
 	var pressure = GroupPressure.make(scan, group: group, pool: pool)
-	var queue = WebQueue.new()
+	var queue = KeyHeap.new()
 	for c in 0 upto webs.webs.count() 'each'
 		let gain = pressure.gainOf(webs, c: c)
-		if gain > 0 then queue.add(QueuedWeb.make(gain, reads: table.itemAt(webs.reads, at: c), candidate: c))
+		if gain > 0 then queue.push(webRank(gain, reads: table.itemAt(webs.reads, at: c)), minor: c)
 	end 'each'
 	var chosen = MRegList.create(0)
-	// The queued gains are upper bounds (gainOf only falls), so a root whose gain still holds is the best web there is.
+	// The queued gains are upper bounds (gainOf only falls), so a root whose rank still holds is the best web there is.
 	while pressure.over > 0 and not queue.isEmpty() 'choose'
-		let best = queue.takeFirst()
-		let gain = pressure.gainOf(webs, c: best.candidate)
-		if gain > best.gain then panic("backend: a web gains more by being taken out than it did before another was")
-		if gain < best.gain 'stale'
-			if gain > 0 then queue.add(QueuedWeb.make(gain, reads: best.reads, candidate: best.candidate))
+		let queued = queue.leastMajor()
+		let c = queue.leastMinor()
+		queue.pop()
+		let gain = pressure.gainOf(webs, c: c)
+		if gain == 0 then continue 'choose'
+		let rank = webRank(gain, reads: table.itemAt(webs.reads, at: c))
+		if rank < queued then panic("backend: a web gains more by being taken out than it did before another was")
+		if rank > queued 'stale'
+			queue.push(rank, minor: c)
 			continue 'choose'
 		end 'stale'
-		chosen.push(vregAt(table.itemAt(webs.webs, at: best.candidate)))
-		pressure.takeOut(webs, c: best.candidate)
+		chosen.push(vregAt(table.itemAt(webs.webs, at: c)))
+		pressure.takeOut(webs, c: c)
 	end 'choose'
 	var left = 0 as Count
 	for i in 0 upto group.count() 'left'

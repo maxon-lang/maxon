@@ -1153,43 +1153,29 @@ end 'the loops of a function are measured again only where the splits before cou
 // take about twice the steps, and would take about four times as many if each pick read them all.
 let crowdSize = 200
 
-// sharedSteps spills n values defined ahead of a branch and read where its arms meet: the sweep of the first block takes
-// them out of registers, and those of the arms, whose liveness is the round's, take each of them out again.
-function sharedSteps(n Count) returns Count
-	var fn = newTestMir("shared", arch: ast.TargetArch.x64)
-	let flag = mirValue(fn, n: 0)
-	let values = mirIdleValues(fn, count: n)
-	let other = 1 as MBlockID
-	let next = 2 as MBlockID
-	let join = 3 as MBlockID
-	mirSplitOnImm(fn, value: flag, imm: 0, cond: MCond.equal, target: other, other: next)
-	mirJump(fn, target: join, args: MRegList.create(0))
-	_ = fn.startBlock()
-	mirJump(fn, target: join, args: MRegList.create(0))
-	_ = fn.startBlock()
-	let total = mirSum(fn, first: flag, values: values)
-	mirReturnMasked(fn, value: total)
-	fn.endBlock()
-	return spillOf("shared", fn: fn).victimSteps
-end 'sharedSteps'
+// Crowd is what the loop of crowdSteps reads, which says which relief takes it out of registers: constants, or other
+// values that the optimizer made live around the loop, which the relief of constants has to leave.
+enum Crowd
+	constants
+	lengthened
+end 'Crowd'
 
-test 'a sweep takes many values out of registers at one point by reading each a few times'
-	let small = sharedSteps(crowdSize)
-	let large = sharedSteps(crowdSize * 2)
-	if small < crowdSize then panic("{crowdSize} values live where two arms meet: {small} steps picked victims")
-	if large > small * 3 then panic("picking among {crowdSize * 2} values took {large} steps against {small} among {crowdSize}")
-end 'a sweep takes many values out of registers at one point by reading each a few times'
-
-// hotCrowdSteps spills a loop that reads n values the optimizer made live around it, which the relief of constants may not
-// take at any point of the loop.
-function hotCrowdSteps(n Count) returns Count
-	var fn = newTestMir("invariants", arch: ast.TargetArch.x64)
+// crowdSteps spills a loop that reads n values of a kind from around it, all of them in registers at its header.
+function crowdSteps(n Count, crowd Crowd) returns Count
+	var fn = newTestMir("crowd", arch: ast.TargetArch.x64)
 	let carry = mirValue(fn, n: 1)
-	let values = mirIdleValues(fn, count: n)
-	let regs = fn.vregCount()
-	fn.lengthened = BoolList.create(regs)
-	for r in values 'lengthened'
-		try fn.lengthened.set(vregIndex(r), value: true) otherwise panic("lengthened: index out of range")
+	var values = MRegList.create(0)
+	if crowd == Crowd.constants 'constants'
+		for j in 0 upto n 'values'
+			values.push(mirConst(fn, value: idleStart(j)))
+		end 'values'
+	end 'constants' else 'lengthened'
+		values = mirIdleValues(fn, count: n)
+		let regs = fn.vregCount()
+		fn.lengthened = BoolList.create(regs)
+		for r in values 'marked'
+			try fn.lengthened.set(vregIndex(r), value: true) otherwise panic("lengthened: index out of range")
+		end 'marked'
 	end 'lengthened'
 	let head = enterSegmentLoop(fn, carry: carry, seg: 0, blocks: countedBlocks, accs: 1)
 	let total = mirSum(fn, first: try head.accs.get(0) otherwise panic("acc: index out of range"), values: values)
@@ -1199,15 +1185,63 @@ function hotCrowdSteps(n Count) returns Count
 	_ = fn.startBlock()
 	mirReturnMasked(fn, value: try head.accs.get(0) otherwise panic("acc: index out of range"))
 	fn.endBlock()
-	return spillOf("invariants", fn: fn).victimSteps
-end 'hotCrowdSteps'
+	return spillOf("crowd", fn: fn).victimSteps
+end 'crowdSteps'
+
+// expectLinearPicks holds the steps of picking the victims of a loop over twice crowdSize values to about twice those of
+// crowdSize.
+function expectLinearPicks(crowd Crowd)
+	let small = crowdSteps(crowdSize, crowd: crowd)
+	let large = crowdSteps(crowdSize * 2, crowd: crowd)
+	if small < crowdSize then panic("a loop over its pool by {crowdSize} values: {small} steps picked victims")
+	let bound = try small * 3 otherwise panic("a bound past a count")
+	if large > bound then panic("picking in a loop of {crowdSize * 2} values took {large} steps against {small} of {crowdSize}")
+end 'expectLinearPicks'
+
+test 'a sweep takes many values out of registers at one point by reading each a few times'
+	expectLinearPicks(Crowd.constants)
+end 'a sweep takes many values out of registers at one point by reading each a few times'
 
 test 'a relief does not read again the values that it may not take'
-	let small = hotCrowdSteps(crowdSize)
-	let large = hotCrowdSteps(crowdSize * 2)
-	if small < crowdSize then panic("a loop over its pool by {crowdSize} values: {small} steps picked victims")
-	if large > small * 3 then panic("picking in a loop of {crowdSize * 2} values took {large} steps against {small} of {crowdSize}")
+	expectLinearPicks(Crowd.lengthened)
 end 'a relief does not read again the values that it may not take'
+
+// pastValues is how many values the test of values split past a block holds across its branch, pastTemps how many more
+// its first block holds for a while, which takes some of the former out of registers there, and pastConstants how many
+// constants one arm then holds at once: with what is left in registers, fewer than x64 has.
+let pastValues = 13
+
+let pastTemps = 8
+
+let pastConstants = 5
+
+test 'a sweep holds no register for a value that a split has taken past its block'
+	var fn = newTestMir("past", arch: ast.TargetArch.x64)
+	let flag = mirValue(fn, n: 0)
+	let kept = mirIdleValues(fn, count: pastValues)
+	let temps = mirIdleValues(fn, count: pastTemps)
+	let briefly = mirSum(fn, first: flag, values: temps)
+	let other = 1 as MBlockID
+	let arm = 2 as MBlockID
+	let join = 3 as MBlockID
+	mirSplitOnImm(fn, value: flag, imm: 0, cond: MCond.equal, target: other, other: arm)
+	mirJump(fn, target: join, args: MRegList from [briefly])
+	_ = fn.startBlock()
+	var constants = MRegList.create(0)
+	for j in 0 upto pastConstants 'constants'
+		constants.push(mirConst(fn, value: idleStart(j)))
+	end 'constants'
+	let sum = mirSum(fn, first: briefly, values: constants)
+	mirJump(fn, target: join, args: MRegList from [sum])
+	_ = fn.startBlock()
+	let joined = fn.addParam(RegClass.gpr)
+	let total = mirSum(fn, first: joined, values: kept)
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	let result = spillOf("past", fn: fn)
+	if result.stores == 0 then panic("a block over its pool stored nothing")
+	expectCount("past", what: "constants made again", got: result.remats, want: 0)
+end 'a sweep holds no register for a value that a split has taken past its block'
 
 // A panic's message in a cold block, built of interpolated calls while the strings of the earlier ones are live, panicked
 // the x64 register allocator (59d43678: a dead bracket left a value in a register no pressure counted, "has no home";
