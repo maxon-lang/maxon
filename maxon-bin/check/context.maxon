@@ -168,6 +168,9 @@ export type OuterLevel
 	end 'make'
 end 'OuterLevel'
 
+// CaptureSources holds by the local of a closure's capture the local it captured.
+export typealias CaptureSources = table.IntMap with ast.LocalID
+
 // ClosureFrame is the body of a closure being checked, and what it captured; mutatesCaptures is whether it is written
 // for a function type that mutates its captures.
 export type ClosureFrame
@@ -308,9 +311,10 @@ export type PendingMarks
 	export var pendingMembers as Count
 	export var pendingRequirements as Count
 	export var heldMisfits as Count
+	export var awaitedWideLets as Count
 
 	export static function new() returns PendingMarks
-		return PendingMarks{pendingCalls: 0, pendingBounds: 0, pendingBorrowFree: 0, pendingBoxes: 0, pendingHandles: 0, pendingValueTypes: 0, pendingKeys: 0, pendingPolicies: 0, pendingMembers: 0, pendingRequirements: 0, heldMisfits: 0}
+		return PendingMarks{pendingCalls: 0, pendingBounds: 0, pendingBorrowFree: 0, pendingBoxes: 0, pendingHandles: 0, pendingValueTypes: 0, pendingKeys: 0, pendingPolicies: 0, pendingMembers: 0, pendingRequirements: 0, heldMisfits: 0, awaitedWideLets: 0}
 	end 'new'
 end 'PendingMarks'
 
@@ -328,6 +332,7 @@ function markPending(mutates c Checker)
 	c.bodyMarks.pendingMembers = c.pendingMembers.count()
 	c.bodyMarks.pendingRequirements = c.pendingRequirements.count()
 	c.bodyMarks.heldMisfits = c.heldMisfits.count()
+	c.bodyMarks.awaitedWideLets = c.awaitedWideLets.count()
 end 'markPending'
 
 // noteReachesRefused marks the code being checked as code that reaches what an error refused without an error of its own
@@ -371,6 +376,7 @@ function dropPendingSince(mutates c Checker)
 	c.pendingMembers.truncate(c.bodyMarks.pendingMembers)
 	c.pendingRequirements.truncate(c.bodyMarks.pendingRequirements)
 	c.heldMisfits.truncate(c.bodyMarks.heldMisfits)
+	c.awaitedWideLets.truncate(c.bodyMarks.awaitedWideLets)
 end 'dropPendingSince'
 
 export type Checker
@@ -462,6 +468,9 @@ export type Checker
 	// wideLets are the lets of the function being checked that are bound to an integer literal above i64.max, which a use
 	// must admit.
 	export var wideLets as WideLetList
+	// awaitedWideLets are those that no use in their function admitted where it has a call into another module, whose
+	// arguments the verify binds and so may admit one (refuseAwaitedLets).
+	export var awaitedWideLets as WideLetList
 	export var scopes as ScopeList
 	export var blocks as BlockFrameList
 	export var nextSlot as Count
@@ -629,9 +638,19 @@ export type Checker
 	// noteMadeInstance): that check reports a failure of them, so a call of a method on it only follows from it
 	// (requireCarried).
 	export var madeInstances as BoolIntMap
-	// constantCaptures are the locals of closures' captures that carry a constant (carriesConstant), for the ownership
-	// pass, which outlasts the closure's frame.
+	// constantCaptures are the locals of closures' captures that carry a constant (carriesConstant), and captureSources
+	// holds by the local of each capture the variable it captured (capturedFrom): the verify and the ownership pass read
+	// both once the closure's frame is gone.
 	export var constantCaptures as BoolIntMap
+	export var captureSources as CaptureSources
+	// What a refusal of a rebuilt constant says rests on these, noted where each is decided (refuseRebuiltChanges):
+	// metConstants are the names that a use fits to a type because two values meet there; coroutineTemporaries the
+	// arguments that an async call's coroutine takes through a let parameter only because each is a temporary; and
+	// changingCopies the captures of a mutating closure that hold a constant's copy where a let given its type would only be
+	// borrowed, and those that borrow one of them.
+	export var metConstants as BoolIntMap
+	export var coroutineTemporaries as BoolIntMap
+	export var changingCopies as BoolIntMap
 	// declMembers are the members of each declaration a static read of the module names through an alias or an instance, by
 	// ast.declKey; extensionMethods the instance methods that the module's extensions add, by the extended declaration's key.
 	export var declMembers as ast.DeclMembersByDecl
@@ -640,7 +659,7 @@ export type Checker
 	export static function make(modID diag.ModuleID, consumes typing ast.Typing) returns Checker
 		let mIdx = ast.modIndex(modID)
 		let csMap = BoolIntMap.new()
-		return Checker{modID: modID, reads: ast.TargetReads.none(), modIdx: mIdx, failedBefore: false, halted: false, reportsAll: false, reportsOwners: false, lints: false, bodyMarks: PendingMarks.new(), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.noFunc, rootFn: ast.noFunc, boundedFn: ast.noFunc, boundCallee: ast.noFunc, owner: ast.noType, allowCalls: false, constName: "", constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), inRawValue: false, rawCase: 0 as ast.NodeID, rawOwner: ast.noType, dead: false, expect: ast.noType, expectBrand: ast.noBrand, literalWide: false, wideLets: WideLetList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), nextSlot: 0 as Count, firstStmtLocal: 0 as Count, bodiesMade: 0 as Count, valueSite: Option.none, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: ast.noType, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, chainCall: 0 as ast.NodeID, capKnown: LackMap.new(), capWalk: CapWalk.new(), tries: Array.create(0), passing: 0 as Count, bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameCalls: NameCallList.create(0), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNow: false, waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramsCalled: ast.FuncParamsMap.new(), waits: WaitFacts.new(), storedNow: Option.none, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: UnpolicedSends.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, partyWaitNow: false, blindNow: false, blindViaNow: ast.noType, partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), services: ast.TypeIDList.create(0), heldRun: Option.none, discardedSend: 0 as ast.NodeID, acts: 0 as Count, functionBody: 0 as diag.U32, soleStatement: false, armAction: 0 as ast.NodeID, hasLevels: false, guardFn: ast.noFunc, cycled: BoolIntMap.new(), existence: ast.Existence.new(), divergeCandidates: DivergeCandidates.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: BoolIntMap.new(), refusedCasts: BoolIntMap.new(), madeInstances: BoolIntMap.new(), constantCaptures: BoolIntMap.new(), declMembers: ast.DeclMembersByDecl.new(), extensionMethods: ExtensionMethods.none(), pastCauses: ast.PartyCauses.new(), pastSends: PastSends.new()}
+		return Checker{modID: modID, reads: ast.TargetReads.none(), modIdx: mIdx, failedBefore: false, halted: false, reportsAll: false, reportsOwners: false, lints: false, bodyMarks: PendingMarks.new(), typing: typing, pendingCalls: PendingCallList.create(0), pendingLenders: PendingLenderList.create(0), pendingBounds: PendingBoundList.create(0), boundReaches: BoundArrivals.create(0), reachesJudged: 0 as Count, boundsOpen: false, heldInstances: HeldInstances.create(0), pendingBorrowFree: PendingBorrowFreeList.create(0), pendingBoxes: PendingBoxList.create(0), pendingHandles: PendingHandleList.create(0), pendingValueTypes: PendingValueTypeList.create(0), pendingKeys: PendingKeyList.create(0), callers: ast.FuncIDList.create(0), callersSeen: csMap, receiverWritten: BoolIntMap.new(), lookups: ast.FuncIDMap.new(), errorSites: ast.U32List.create(0), fn: ast.noFunc, rootFn: ast.noFunc, boundedFn: ast.noFunc, boundCallee: ast.noFunc, owner: ast.noType, allowCalls: false, constName: "", constNamesParams: false, deferredNames: ast.NodeIDList.create(0), deferredHeads: ast.NodeIDList.create(0), inRawValue: false, rawCase: 0 as ast.NodeID, rawOwner: ast.noType, dead: false, expect: ast.noType, expectBrand: ast.noBrand, literalWide: false, wideLets: WideLetList.create(0), awaitedWideLets: WideLetList.create(0), scopes: ScopeList.create(0), blocks: BlockFrameList.create(0), nextSlot: 0 as Count, firstStmtLocal: 0 as Count, bodiesMade: 0 as Count, valueSite: Option.none, outers: Array.create(0), closureFrames: Array.create(0), bareNumbers: false, declaringAlias: false, aliasAt: 0 as diag.U32, inClosure: false, activeClosure: 0 as Count, defaultNode: 0 as ast.NodeID, defaultAt: 0 as diag.U32, defaultOwner: ast.noType, defaultField: 0 as Count, pendingDefaults: PendingDefaultList.create(0), brandLinks: BrandLinkList.create(0), brandStores: BrandStoreList.create(0), argNode: 0 as ast.NodeID, argCall: 0 as ast.NodeID, chainCall: 0 as ast.NodeID, capKnown: LackMap.new(), capWalk: CapWalk.new(), tries: Array.create(0), passing: 0 as Count, bindings: Array.create(0), statement: 0 as ast.NodeID, statementCall: 0 as ast.NodeID, nameCalls: NameCallList.create(0), tables: true, assigned: 0 as ast.NodeID, usesNode: 0 as ast.NodeID, usesField: false, hasUses: false, recorded: ast.NodeIDList.create(0), fnLocals: ast.LocalIDList.create(0), deferred: DeferredFieldList.create(0), waitNow: false, waitCalls: WaitCallList.create(0), waitBounds: WaitBoundList.create(0), waitParams: ast.ParamIndexList.create(0), waitPasses: PassedValues.create(0), waitNamed: ast.FuncIDList.create(0), paramsCalled: ast.FuncParamsMap.new(), waits: WaitFacts.new(), storedNow: Option.none, storedWaits: WaitFacts.new(), storedCode: ast.StoredCodeList.create(0), storedOut: ast.StoredCodeList.create(0), waitSends: UnpolicedSends.create(0), heldMisfits: HeldMisfitsList.create(0), targetMisses: TargetMisses.unread, serviceNodes: ast.NodeIDList.create(0), posted: PostedKindList.create(0), pendingPolicies: PendingPolicyList.create(0), pendingMembers: PendingMemberList.create(0), sendErrorsMade: false, awaitErrorsMade: false, partyWaitNow: false, blindNow: false, blindViaNow: ast.noType, partyWhy: ast.PartyWhy.none(), pendingRequirements: PendingRequirementList.create(0), refusedPreconditions: ast.FuncIDList.create(0), services: ast.TypeIDList.create(0), heldRun: Option.none, discardedSend: 0 as ast.NodeID, acts: 0 as Count, functionBody: 0 as diag.U32, soleStatement: false, armAction: 0 as ast.NodeID, hasLevels: false, guardFn: ast.noFunc, cycled: BoolIntMap.new(), existence: ast.Existence.new(), divergeCandidates: DivergeCandidates.create(0), divergingCalls: BoolIntMap.new(), crossingsRefused: BoolIntMap.new(), refusedCasts: BoolIntMap.new(), madeInstances: BoolIntMap.new(), constantCaptures: BoolIntMap.new(), captureSources: CaptureSources.new(), metConstants: BoolIntMap.new(), coroutineTemporaries: BoolIntMap.new(), changingCopies: BoolIntMap.new(), declMembers: ast.DeclMembersByDecl.new(), extensionMethods: ExtensionMethods.none(), pastCauses: ast.PartyCauses.new(), pastSends: PastSends.new()}
 	end 'make'
 
 	function blockAt(at Count) returns borrowed BlockFrame

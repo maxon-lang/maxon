@@ -1392,7 +1392,7 @@ export typealias WideLetList = Array with WideLet
 // admitWide notes that the value of e, a constant above i64.max, goes where an integer type holds it: where e reads a let
 // bound to a literal above i64.max, or a closure's capture of one, the literal is admitted.
 function admitWide(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID)
-	if c.wideLets.count() == 0 or not isConstInt(p, ms: ms, t: t) or not heldLo(ms.types, reads: p.types, t: t).gt(ast.I128.i64Max()) 'none'
+	if c.wideLets.count() + c.awaitedWideLets.count() == 0 or not isConstInt(p, ms: ms, t: t) or not heldLo(ms.types, reads: p.types, t: t).gt(ast.I128.i64Max()) 'none'
 		return
 	end 'none'
 	let node = ast.through(ms.tree(), e: e)
@@ -1403,21 +1403,41 @@ function admitWide(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.N
 	if info.kind != ast.NameKind.nameLocal then return
 	var local = info.local
 	while local != ast.noLocal 'outward'
-		for i in 0 upto c.wideLets.count() 'lets'
-			if c.wideLets.get(i).local == local then c.wideLets.set(i, value: WideLet.admittedAt(c.wideLets.get(i).literal, local: local))
-		end 'lets'
+		admitAmong(c.wideLets, local: local)
+		admitAmong(c.awaitedWideLets, local: local)
 		local = capturedFrom(c, inner: local) if c.typing.localAt(local as Count).isCapture else ast.noLocal
 	end 'outward'
 end 'admitWide'
 
+// admitAmong admits the literal of the let local, where it is one of lets.
+function admitAmong(mutates lets WideLetList, local ast.LocalID)
+	for i in 0 upto lets.count() 'lets'
+		if lets.get(i).local == local then lets.set(i, value: WideLet.admittedAt(lets.get(i).literal, local: local))
+	end 'lets'
+end 'admitAmong'
+
 // refuseUnadmittedLets refuses each literal above i64.max that a let of the function is bound to and that no use admitted,
-// at the literal, as maxon refuses the literal.
+// at the literal, as maxon refuses the literal. A function with a call into another module leaves them to the verify.
 function refuseUnadmittedLets(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	let awaits = c.pendingCalls.count() > c.bodyMarks.pendingCalls
 	for wide in c.wideLets 'lets'
-		if not wide.admitted then refuseUnsignedLiteral(c, p: p, ms: ms, e: wide.literal, errs: errs)
+		if wide.admitted then continue 'lets'
+		if awaits 'awaits'
+			c.awaitedWideLets.push(wide.clone())
+		end 'awaits' else 'now'
+			refuseUnsignedLiteral(c, p: p, ms: ms, e: wide.literal, errs: errs)
+		end 'now'
 	end 'lets'
 	c.wideLets.truncate(0)
 end 'refuseUnadmittedLets'
+
+// refuseAwaitedLets is refuseUnadmittedLets for the literals that waited for the calls into other modules to be bound.
+function refuseAwaitedLets(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	for wide in c.awaitedWideLets 'lets'
+		if not wide.admitted then refuseUnsignedLiteral(c, p: p, ms: ms, e: wide.literal, errs: errs)
+	end 'lets'
+	c.awaitedWideLets.truncate(0)
+end 'refuseAwaitedLets'
 
 // arithmeticAlias is the type of the value of e, of type t, where arithmetic keeps the alias of its operands, as maxon's
 // does: arithmetic of an unnamed range over an operand of an alias is of that alias (`t + 7` over a Tally t is a Tally,

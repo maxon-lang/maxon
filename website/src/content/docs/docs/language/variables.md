@@ -49,6 +49,10 @@ alike. A `let` of a number whose range the compiler cannot know (`let w = 1 shl 
 `let w = (1 shl k) as Width`. A literal cast (`let port = 8080 as Port`) makes the `let` a value of the
 alias (see [Construction](/docs/language/ranged-typealiases/#construction)).
 
+A closure that changes a constant array, map or tuple it captured (see [Closures](/docs/language/functions/#closures)) changes its copy, which the
+literal does not show, so a use there that needs the constant at another type is **E3005**. Give the `let` its type where
+it is declared (`let a = [1, 2, 3] as Numbers`); a use that takes the value then needs `a.clone()`.
+
 ```maxon
 typealias Port = int(0 to 65535)
 

@@ -5,6 +5,7 @@ end 'constantExpr'
 
 // exprIn lowers an expression that is in another module than the code around it.
 function exprIn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ExprRef) returns Reg
+	if e.builtAs != ast.noType then return builtAgain(l, p: p, ms: ms, literal: e.node, ty: e.builtAs)
 	let saved = l.module
 	enterExpr(l, p: p, e: e)
 	let v = lowerExpr(l, p: p, ms: ms, e: e.node)
@@ -735,19 +736,33 @@ end 'receiverCount'
 function refitLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, literal ast.NodeID) returns Reg
 	if p.moduleAt(l.mi).tree.kindOf(literal) == ast.NodeKind.condExpr then return refitMerge(l, p: p, ms: ms, e: e, merge: literal)
 	let ty = exprType(p, module: l.module, node: e)
+	if not ast.isTupleType(ms.types, reads: p.types, t: ty) and ast.typeKind(ms.types, reads: p.types, t: ty) != ast.TypeKind.builtinArray and ty != exprType(p, module: l.module, node: literal) 'map'
+		return lowerMapLiteralAs(l, p: p, ms: ms, e: literal, info: callInfoAt(p, module: l.module, node: e), ty: ty, again: true)
+	end 'map'
+	return builtAgain(l, p: p, ms: ms, literal: literal, ty: ty)
+end 'refitLiteral'
+
+// builtAgain is the literal array or tuple at literal, of a constant, built as ty.
+function builtAgain(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, literal ast.NodeID, ty ast.TypeID) returns Reg
 	if ast.isTupleType(ms.types, reads: p.types, t: ty) 'tuple'
 		let lit = structLitInfoAt(p, module: l.module, node: literal)
 		var values = ExprRefList.create(0)
-		for node in lit.ordered 'each'
-			values.push(ExprRef.make(l.module, node: node))
+		for i in 0 upto lit.ordered.count() 'each'
+			values.push(partAgain(l, p: p, node: lit.ordered.get(i), t: ast.typeArgAt(ms.types, reads: p.types, t: ty, index: i)))
 		end 'each'
 		return record(l, p: p, ms: ms, t: ty, tag: noTag, values: values)
 	end 'tuple'
-	if ast.typeKind(ms.types, reads: p.types, t: ty) != ast.TypeKind.builtinArray and ty != exprType(p, module: l.module, node: literal) 'map'
-		return lowerMapLiteralAs(l, p: p, ms: ms, e: literal, info: callInfoAt(p, module: l.module, node: e), ty: ty)
-	end 'map'
-	return lowerCollectionLit(l, p: p, ms: ms, e: literal, ty: ty)
-end 'refitLiteral'
+	return lowerCollectionLit(l, p: p, ms: ms, e: literal, ty: ty, again: true)
+end 'builtAgain'
+
+// partAgain is the part at node of a constant's literal that is built again, which is of the type t there. A literal nested
+// in it is built as t too: its node has the type the let built it as, which is not t's where their ranges differ.
+function partAgain(l Lowerer, p ast.Project, node ast.NodeID, t ast.TypeID) returns ExprRef
+	let part = ast.through(p.moduleAt(l.mi).tree, e: node)
+	let k = p.moduleAt(l.mi).tree.kindOf(part)
+	if k != ast.NodeKind.tupleExpr and k != ast.NodeKind.collectionLitExpr then return ExprRef.make(l.module, node: node)
+	return ExprRef.again(l.module, node: part, builtAs: t)
+end 'partAgain'
 
 // refitMerge builds again, as the type of the use e, the arm of the conditional of literals merge that its condition took
 // where the let of it ran, which the slot visitCondExpr kept holds.
@@ -1566,6 +1581,7 @@ end 'FieldWords'
 // exprRefType is the type of the value that lowering the expression e gives, in the module it is in: the interface it is
 // boxed to, where it is (lowerExpr), and its own type otherwise.
 function exprRefType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ExprRef) returns ast.TypeID
+	if e.builtAs != ast.noType then return e.builtAs
 	let ty = exprType(p, module: e.module, node: e.node)
 	let iface = ast.boxedTo(p.typingAt(ast.modIndex(e.module)), node: e.node)
 	if iface == ast.noType then return ty

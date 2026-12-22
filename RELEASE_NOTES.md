@@ -18,6 +18,12 @@ release's version as its heading when the release is cut.
 - `Array.awaitAny` and `Slots.awaitAny` take `mutates self`. Each promise has room for one waiter. Two coroutines
   waiting on the same collection could panic in 0.6.0.
   Fix: declare the collection with `var` or mark the parameter or receiver `mutates`. Wait from one coroutine at a time.
+- A use that takes a constant (a `let` bound to a literal of bare numbers) at another type, such as `counted(a)` for a
+  parameter of `Array with Count`, is `E3005` in a closure that changes the constant it captured, by a `mutates self`
+  method, a `mutates` argument or a closure inside it, and in a closure inside that one. 0.6.0 compiled these programs,
+  and the use built the literal again, without the change.
+  Fix: give the constant its type where it is declared, `let a = [1, 2, 3] as Numbers`; give a use that takes the value
+  `a.clone()`, and what the constant is joined or compared with there the type too.
 - An argument of a call, or its receiver, that takes or changes what the argument of a `lazy` parameter of the same call reads
   is `E3983` however deep it does so: in a call nested in it (`log.debug("{names.count()}", attrs: attrsOf(names))` with a
   `consumes` or `mutates` parameter), a branch, a fallback, an interpolation or a closure that is called there. So is a change

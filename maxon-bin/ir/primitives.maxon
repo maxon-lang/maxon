@@ -273,25 +273,25 @@ end 'isArray'
 // element in order, or for a map the call of the library Map's init that the check chose. The collection is in flight while the elements are computed, and owns each one once it
 // is in.
 function visitCollectionLitExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
-	return lowerCollectionLit(l, p: p, ms: ms, e: e, ty: exprType(p, module: l.module, node: e))
+	return lowerCollectionLit(l, p: p, ms: ms, e: e, ty: exprType(p, module: l.module, node: e), again: false)
 end 'visitCollectionLitExpr'
 
 // lowerMapLiteral builds the map of a literal as maxon's does: the keys and the values each in an array of its own, in the
 // order they are written, which the init that the check chose consumes, moving each pair into a new map of type ty.
 function lowerMapLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID) returns Reg
-	return lowerMapLiteralAs(l, p: p, ms: ms, e: e, info: callInfoAt(p, module: l.module, node: e), ty: ty)
+	return lowerMapLiteralAs(l, p: p, ms: ms, e: e, info: callInfoAt(p, module: l.module, node: e), ty: ty, again: false)
 end 'lowerMapLiteral'
 
 // lowerMapLiteralAs is lowerMapLiteral by the call of the init that info records, which the check chose for the literal
-// itself or for a use of a constant that builds it again as another type.
-function lowerMapLiteralAs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, ty ast.TypeID) returns Reg
+// itself or, with again, for a use of a constant that builds it again as another type.
+function lowerMapLiteralAs(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, ty ast.TypeID, again bool) returns Reg
 	let site = siteOf(l, p: p, node: e)
 	let target = callee(l, p: p, ms: ms, node: e, info: info, receiver: 0 as ast.NodeID)
 	let applied = applyType(l, p: p, ms: ms, t: ty)
 	let columns = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: applied).typeArgs)
 	let mark = l.pending.count()
-	let keys = columnArray(l, p: p, ms: ms, site: site, ref: ast.collectionLitExprElemsRef(p.moduleAt(l.mi).tree, id: e), element: try columns.get(0) otherwise panic("columns: index out of range"))
-	let values = columnArray(l, p: p, ms: ms, site: site, ref: ast.collectionLitExprValuesRef(p.moduleAt(l.mi).tree, id: e), element: try columns.get(1) otherwise panic("columns: index out of range"))
+	let keys = columnArray(l, p: p, ms: ms, site: site, ref: ast.collectionLitExprElemsRef(p.moduleAt(l.mi).tree, id: e), element: try columns.get(0) otherwise panic("columns: index out of range"), again: again)
+	let values = columnArray(l, p: p, ms: ms, site: site, ref: ast.collectionLitExprValuesRef(p.moduleAt(l.mi).tree, id: e), element: try columns.get(1) otherwise panic("columns: index out of range"), again: again)
 	let made = newReg(l, kind: kindOfType(p, ms: ms, t: applied))
 	emitCall(l, p: p, ms: ms, dst: made, target: target, args: argsOf2(keys, b: values), err: noReg)
 	popPending(l, n: mark)
@@ -312,14 +312,15 @@ end 'visitRangeExpr'
 
 // columnArray is a new array of the expressions of a column of a literal, each converted to element, which is in flight
 // from here on.
-function columnArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, ref diag.U32, element ast.TypeID) returns Reg
+function columnArray(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, ref diag.U32, element ast.TypeID, again bool) returns Reg
 	let t = ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: element)
 	let box = arrayOf(l, p: p, ms: ms, site: site, t: t)
 	let mark = l.pending.count()
 	let arr = literalInFlight(l, p: p, ms: ms, box: box, t: t, count: p.moduleAt(l.mi).tree.listLen(ref))
 	for i in 0 upto p.moduleAt(l.mi).tree.listLen(ref) 'each'
 		let node = p.moduleAt(l.mi).tree.listAt(ref, index: i) as ast.NodeID
-		let converted = lowerConverted(l, p: p, ms: ms, e: node, target: element)
+		let part = partAgain(l, p: p, node: node, t: element) if again else ExprRef.make(l.module, node: node)
+		let converted = exprIn(l, p: p, ms: ms, e: part) if part.builtAs != ast.noType else lowerConverted(l, p: p, ms: ms, e: node, target: element)
 		let v = arrayHeld(l, p: p, ms: ms, v: converted, t: element, holder: t)
 		pushLiteralElement(l, p: p, ms: ms, box: box, arr: arr, v: v, mark: mark)
 	end 'each'
@@ -349,7 +350,7 @@ function pushLiteralElement(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 end 'pushLiteralElement'
 
 // lowerCollectionLit builds the collection of type ty from the literal at e.
-function lowerCollectionLit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID) returns Reg
+function lowerCollectionLit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID, again bool) returns Reg
 	let site = siteOf(l, p: p, node: e)
 	let elemsRef = ast.collectionLitExprElemsRef(p.moduleAt(l.mi).tree, id: e)
 	let valuesRef = ast.collectionLitExprValuesRef(p.moduleAt(l.mi).tree, id: e)
@@ -359,7 +360,8 @@ function lowerCollectionLit(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	let collection = literalInFlight(l, p: p, ms: ms, box: box, t: ty, count: p.moduleAt(l.mi).tree.listLen(elemsRef))
 	for i in 0 upto p.moduleAt(l.mi).tree.listLen(elemsRef) 'each'
 		let node = p.moduleAt(l.mi).tree.listAt(elemsRef, index: i) as ast.NodeID
-		let first = heldIn(l, p: p, ms: ms, e: ExprRef.make(l.module, node: node), holder: ty)
+		let part = partAgain(l, p: p, node: node, t: ast.typeArgAt(ms.types, reads: p.types, t: ty, index: 0)) if again else ExprRef.make(l.module, node: node)
+		let first = heldIn(l, p: p, ms: ms, e: part, holder: ty)
 		pushLiteralElement(l, p: p, ms: ms, box: box, arr: collection, v: first, mark: mark)
 	end 'each'
 	popPending(l, n: mark)
@@ -372,7 +374,7 @@ function visitFromExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	let value = ast.fromExprValue(p.moduleAt(l.mi).tree, id: e)
 	let ty = exprType(p, module: l.module, node: e)
 	if ast.isLiteralCollection(ms.types, reads: p.types, t: ty) 'collection'
-		return lowerCollectionLit(l, p: p, ms: ms, e: value, ty: ty)
+		return lowerCollectionLit(l, p: p, ms: ms, e: value, ty: ty, again: false)
 	end 'collection'
 	let info = callInfoAt(p, module: l.module, node: e)
 	let ordered = info.ordered.clone()

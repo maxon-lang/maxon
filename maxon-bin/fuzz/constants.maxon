@@ -1,6 +1,9 @@
-// The door of the ownership lane that takes a constant, a let of bare numbers: its uses move it where no later use reads it
-// and copy it where one does (docs/SUBSET.md, "Array and map literals"). Every case is legal and breaks nothing. Each value
-// taken, and the let after it, is read back against the text the generator knows it holds, and a read of anything else panics.
+// The doors of the ownership lane over a constant, a let of bare numbers (docs/SUBSET.md, "Array and map literals"). Each value
+// a case takes, and the let after it, is read back against the text the generator knows it holds, and a read of anything else
+// panics. The uses of one door move the let where no later use reads it and copy it where one does, and every case of it is
+// legal. In the other a closure that captured the let changes it, and a use that would build its literal again as another
+// type is refused: a compiler that accepts one builds it without the change, which breaks no rule of the memory model, so
+// only the values the generator computed show it.
 
 // ConstantShape is what the let is bound to a literal of.
 enum ConstantShape
@@ -237,16 +240,39 @@ function wrapped(wrap TakeWrap, lines StringList, at Count) returns StringList
 	end 'wrap'
 end 'wrapped'
 
+// keepHelper takes a value and gives it back.
+function keepHelper(helper String) returns StringList
+	return method("{kwFunction} {helper}Keep({kwConsumes} x T) {kwUses} T {kwReturns} T", name: "{helper}Keep", body: ["{kwReturn} x"])
+end 'keepHelper'
+
+// countedReturn ends a function that gives the count of the array at e.
+function countedReturn(e String) returns String
+	return "{kwReturn} {kwTry} {e}.count() {kwAs} Tag {kwOtherwise} 0"
+end 'countedReturn'
+
+// shrinkMethod drops an array's last element and gives how many are left.
+function shrinkMethod(helper String) returns StringList
+	let popped = "_ = {kwTry} {kwSelf}.pop() {kwOtherwise} {kwReturn} 0"
+	return method(signature("{helper}Shrink", receiver: receiverWord(HookConv.mutates), parameters: "", result: "Tag"), name: "{helper}Shrink", body: [popped, countedReturn(kwSelf)])
+end 'shrinkMethod'
+
+function arrayExtension(methods Blocks) returns StringList
+	return typeDeclaration("{kwExtension} Array {kwWhere} Element {kwImplements} Droppable", name: "Array", fields: StringList.create(0), methods: methods)
+end 'arrayExtension'
+
+// twiceHelper calls a closure that may change what it captured twice, and gives what each call gave.
+function twiceHelper(helper String) returns StringList
+	return method(signature("{helper}Twice", receiver: "", parameters: "{kwMutates} f Doer", result: "String"), name: "{helper}Twice", body: ["{kwLet} first = f()", "{kwLet} second = f()", "{kwReturn} {quoted("{braced("first")},{braced("second")}")}"])
+end 'twiceHelper'
+
 // constantHelpers are the functions a case's takes call.
 function constantHelpers(helper String) returns Blocks
 	let droppable = "{kwUses} T {kwReturns} Tag {kwWhere} T {kwImplements} Droppable"
 	let eat = method("{kwFunction} {helper}Eat({kwConsumes} x T) {droppable}", name: "{helper}Eat", body: ["{kwReturn} 1"])
-	let keep = method("{kwFunction} {helper}Keep({kwConsumes} x T) {kwUses} T {kwReturns} T", name: "{helper}Keep", body: ["{kwReturn} x"])
-	let popped = "_ = {kwTry} {kwSelf}.pop() {kwOtherwise} {kwReturn} 0"
+	let keep = keepHelper(helper)
 	let drain = method(signature("{helper}Drain", receiver: receiverWord(HookConv.consumes), parameters: "", result: "Tag"), name: "{helper}Drain", body: ["{kwVar} mine = {kwSelf}", "_ = {kwTry} mine.pop() {kwOtherwise} {kwReturn} 0", "{kwReturn} {kwTry} mine.count() {kwAs} Tag {kwOtherwise} 0"])
-	let shrink = method(signature("{helper}Shrink", receiver: receiverWord(HookConv.mutates), parameters: "", result: "Tag"), name: "{helper}Shrink", body: [popped, "{kwReturn} {kwTry} {kwSelf}.count() {kwAs} Tag {kwOtherwise} 0"])
-	let emptied = typeDeclaration("{kwExtension} Array {kwWhere} Element {kwImplements} Droppable", name: "Array", fields: StringList.create(0), methods: [drain, shrink])
-	let twice = method(signature("{helper}Twice", receiver: "", parameters: "{kwMutates} f Doer", result: "String"), name: "{helper}Twice", body: ["{kwLet} first = f()", "{kwLet} second = f()", "{kwReturn} {quoted("{braced("first")},{braced("second")}")}"])
+	let emptied = arrayExtension([drain, shrinkMethod(helper)])
+	let twice = twiceHelper(helper)
 	let later = method("{kwFunction} {helper}Later({kwLazy} x Tag) {kwReturns} Tag", name: "{helper}Later", body: ["{kwReturn} x"])
 	return [eat, keep, emptied, twice, later]
 end 'constantHelpers'
@@ -272,3 +298,134 @@ function constantTakenCase(d CaseDraw, helper String, number Count) returns Case
 	out.judged(false, broken: false, code: diag.errUseAfterMove, shown: movedKinds())
 	return out
 end 'constantTakenCase'
+
+// ConstantChange is how the closure of a changed constant's case changes it.
+enum ConstantChange
+	byMethod
+	byArgument
+	byClosure
+end 'ConstantChange'
+
+// ConstantUse is what the closure's other use of the constant takes it as, where the let is a constant or is given that
+// other type where it is declared.
+enum ConstantUse
+	otherType
+	ownType
+	typedLet
+end 'ConstantUse'
+
+function constantChangeText(change ConstantChange) returns String
+	return match change 'change'
+		byMethod gives "a method that mutates self"
+		byArgument gives "a mutates argument"
+		byClosure gives "a closure inside it"
+	end 'change'
+end 'constantChangeText'
+
+function constantUseText(use ConstantUse) returns String
+	return match use 'use'
+		otherType gives "used at another type"
+		ownType gives "taken at its own type"
+		typedLet gives "of a let given its type where it is declared"
+	end 'use'
+end 'constantUseText'
+
+// ChangedDraw is what one case of a changed constant does. changes is whether the closure changes it or only reads it, and
+// inner whether the use stands in a closure inside the closure.
+type ChangedDraw
+	var change as ConstantChange
+	var use as ConstantUse
+	var changes as bool
+	var useAfter as bool
+	var inner as bool
+
+	static function draw(mutates rng Rand) returns ChangedDraw
+		let change = chosen(rng, from: ConstantChange.allCases)
+		let use = chosen(rng, from: ConstantUse.allCases)
+		let changes = rng.chance(writtenPercent)
+		let useAfter = rng.chance(halfTheTime)
+		return ChangedDraw{change: change, use: use, changes: changes, useAfter: useAfter, inner: rng.chance(halfTheTime)}
+	end 'draw'
+end 'ChangedDraw'
+
+// calledTwice is what two calls of the case's closure give: each call's use and change in the order they run, the first of
+// the two in the hundreds. count is what the closure's constant holds as the first call starts.
+function calledTwice(d ChangedDraw, count Count) returns String
+	var held = count
+	var given = StringList.create(0)
+	for _ in 0 upto 2 'calls'
+		let before = held
+		var changed = held
+		if d.changes 'changes'
+			// A replacement is of the two elements the literal spans, and gives nothing back to show.
+			if d.change == ConstantChange.byArgument 'replaced'
+				held = 2
+				changed = 0
+			end 'replaced' else 'shrunk'
+				held = try held - 1 otherwise 0 as Count
+				changed = held
+			end 'shrunk'
+		end 'changes'
+		let hundreds = changed if d.useAfter else before
+		let units = held if d.useAfter else changed
+		let both = try hundreds * 100 + units otherwise panic("fuzz: a constant of too many elements")
+		given.push("{both}")
+	end 'calls'
+	return given.joined(separator: ",")
+end 'calledTwice'
+
+// spanned is the literal of the least and the greatest of the digits held, whose type is that of the whole literal.
+function spanned(held StringList) returns String
+	var digits = StringList.create(0)
+	for digit in 0 upto constantDigit 'digits'
+		if held.contains("{digit}") then digits.push("{digit}")
+	end 'digits'
+	let greatest = try digits.count() - 1 otherwise panic("fuzz: a constant of no digit")
+	return "[{element(digits, at: 0)}, {element(digits, at: greatest)}]"
+end 'spanned'
+
+// constantChangedCase binds a constant that a closure captures, changes or only reads, and uses once more beside that, and
+// calls the closure twice. It is refused where the change meets a use at another type, and written calm it gives the let
+// that type, which the refusal names as the fix.
+function constantChangedCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let value = ConstantValue.draw(rng, shape: ConstantShape.flat, number: 0)
+	let drawn = ChangedDraw.draw(rng)
+	let typed = calm or drawn.use == ConstantUse.typedLet
+	var use = "{helper}Counted(k)"
+	if drawn.use == ConstantUse.ownType and not typed then use = "{helper}Keep(k).{helper}Left()"
+	if drawn.inner then use = "asking({kwFunction}() {kwGives} {use})"
+	// The literal that replaces it is of the let's type: the let's own as it stands, or the one the let was given.
+	let replacement = "{spanned(value.held)} {kwAs} Tags" if typed else spanned(value.held)
+	var change = "k.{helper}Left()"
+	if drawn.changes 'changes'
+		change = match drawn.change 'way'
+			byMethod or
+			byClosure gives "k.{helper}Shrink()"
+			byArgument gives "{helper}Replace(k, ys: {replacement})"
+		end 'way'
+	end 'changes'
+	if drawn.change == ConstantChange.byClosure then change = "doing({kwFunction}() {kwGives} {change})"
+	let first = change.clone() if drawn.useAfter else use.clone()
+	let second = use if drawn.useAfter else change
+	let written = "{value.written} {kwAs} Tags" if typed else value.written.clone()
+	var body = ["{kwLet} k = {written}", mustRead("{helper}Twice({kwFunction}() {kwGives} {helper}Both({first}, y: {second}))", want: calledTwice(drawn, count: value.count()))]
+	// A let given its type is no constant, so the closure moved it.
+	if not typed then body.push(value.mustHold("k"))
+	let way = "changed by {constantChangeText(drawn.change)}" if drawn.changes else "only read, by {constantChangeText(drawn.change)}"
+	let order = "after" if drawn.useAfter else "before"
+	let place = " in a closure inside it" if drawn.inner else ""
+	var out = CaseText.make(body, facts: "{way}, {constantUseText(drawn.use)}{place} {order} that")
+	out.helpers = constantChangedHelpers(helper)
+	out.judged(drawn.changes and drawn.use == ConstantUse.otherType, broken: false, code: diag.errTypeMismatch, shown: movedKinds())
+	return out
+end 'constantChangedCase'
+
+// constantChangedHelpers are the functions the case of a changed constant calls.
+function constantChangedHelpers(helper String) returns Blocks
+	let left = method(signature("{helper}Left", receiver: receiverWord(HookConv.reads), parameters: "", result: "Tag"), name: "{helper}Left", body: [countedReturn(kwSelf)])
+	let counted = method(signature("{helper}Counted", receiver: "", parameters: "x Tags", result: "Tag"), name: "{helper}Counted", body: [countedReturn("x")])
+	let replace = method("{kwFunction} {helper}Replace({kwMutates} xs T, {kwConsumes} ys T) {kwUses} T {kwReturns} Tag {kwWhere} T {kwImplements} Droppable", name: "{helper}Replace", body: ["xs = ys", "{kwReturn} 0"])
+	let both = method(signature("{helper}Both", receiver: "", parameters: "x Tag, y Tag", result: "Tag"), name: "{helper}Both", body: ["{kwReturn} {kwTry} (x * 100 + y) {kwAs} Tag {kwOtherwise} 0"])
+	return [arrayExtension([left, shrinkMethod(helper)]), counted, keepHelper(helper), replace, both, twiceHelper(helper)]
+end 'constantChangedHelpers'

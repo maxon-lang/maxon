@@ -3,7 +3,9 @@
 // that needs an array, a map or a tuple of other integer types builds the literal again as that type, each column of
 // numbers checked against the type there, and a use that nothing constrains reads the let, of the range its numbers span.
 // Two such lets that meet where nothing else names the type, the two sides of a comparison, a method of one given the
-// other, or the elements of an array literal, fit their joined range. A let is a place that is never written, so every use sees the literal it holds.
+// other, or the elements of an array literal, fit their joined range. A let is a place that is never written, so every use
+// sees the literal it holds; only a closure's capture of one can be changed, and a use that would build its literal again
+// is then refused (check.refuseRebuiltChanges).
 
 // constantLiteral is the literal that the name node reads where it names a let, of the function or of the module, bound to
 // a literal array, map or tuple of bare numbers, a constant, and 0 for any other node.
@@ -75,12 +77,7 @@ end 'mergeArm'
 
 // capturedFrom is the variable of an enclosing function that the closure's capture inner holds, or noLocal.
 function capturedFrom(c Checker, inner ast.LocalID) returns ast.LocalID
-	for frame in c.closureFrames 'frames'
-		for capture in frame.captures 'captures'
-			if capture.innerLocal == inner then return capture.outerLocal
-		end 'captures'
-	end 'frames'
-	return ast.noLocal
+	return try c.captureSources.get(inner as Count) otherwise ast.noLocal
 end 'capturedFrom'
 
 // bareLiteral is the literal array, map or tuple that value is, where its type t holds bare numbers, and 0 otherwise.
@@ -289,10 +286,17 @@ end 'joinedConstants'
 // fitJoined fits both constants a, of type ta, and b, of type tb, to joined, the type joinedConstants gave them, and gives
 // whether both fit.
 function fitJoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, a ast.NodeID, ta ast.TypeID, b ast.NodeID, tb ast.TypeID, joined ast.TypeID, mutates errs diag.ErrorList) returns bool
+	noteMet(c, ms: ms, node: a)
+	noteMet(c, ms: ms, node: b)
 	let fitsA = coerce(c, p: p, ms: ms, node: a, at: off, src: ta, target: joined, wrong: Mismatch.expectedGot, errs: errs)
 	let fitsB = coerce(c, p: p, ms: ms, node: b, at: off, src: tb, target: joined, wrong: Mismatch.expectedGot, errs: errs)
 	return fitsA and fitsB
 end 'fitJoined'
+
+// noteMet notes that the value at node is one of two or more that meet, so a type it is fitted to here spans them all.
+function noteMet(mutates c Checker, ms ast.ModuleState, node ast.NodeID)
+	c.metConstants.insert(ast.through(ms.tree(), e: node) as Count, value: true)
+end 'noteMet'
 
 // unbuiltJoinAdvice is what the refusal of a join says of a value that cannot be made at the joined type.
 let unbuiltJoinAdvice = "; only a literal, or a let bound to one, is built as the joined type: any other value keeps its element type, so give every value one written type, as 'Alias from [...]' does"
@@ -329,6 +333,7 @@ function builtAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, n
 		inner = branchValues(ms, e: e)
 	end 'branching' else if k != ast.NodeKind.collectionLitExpr 'other'
 		if constantLiteral(c, p: p, ms: ms, node: node) == 0 then return false
+		noteMet(c, ms: ms, node: node)
 		return match consumes refitConstant(c, p: p, ms: ms, node: node, at: off, src: t, target: joined, errs: errs) 'constant'
 			some(fits) gives fits
 			none gives false
@@ -388,6 +393,8 @@ function joinedReceiver(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let off = offsetOf(c, p: p, ms: ms, node: call)
 	let joined = joinedConstants(c, p: p, ms: ms, off: off, ta: receiver, tb: declared, errs: errs)
 	if joined == ast.noType then return receiver
+	noteMet(c, ms: ms, node: obj)
+	noteMet(c, ms: ms, node: arg)
 	if not coerce(c, p: p, ms: ms, node: obj, at: off, src: receiver, target: joined, wrong: Mismatch.expectedGot, errs: errs) 'unfit'
 		return ast.noType
 	end 'unfit'

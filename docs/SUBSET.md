@@ -2264,6 +2264,21 @@ borrowed, and inside a closure that captured it, since the closure keeps its cap
 that one takes a copy of its own, except where it is only lent, written as the argument of a `let` parameter or called
 where it is written, and borrows the capture as it does any capture of a capture.
 
+**A constant that a closure changes** is built as no other type where the change reaches it. A closure that mutates its
+captures changes a constant it captured by calling a `mutates self` method on it (a `toString` that takes `mutates self`,
+which an interpolation calls, among them), passing it or a part of it to a `mutates` parameter (`exchange`'s among them),
+assigning it or a part of it, walking it with `for mutates` (even where the body only reads), writing its element in a
+parallel loop, draining it, or through a closure written inside it that does any of these; a statement among these stands
+in the handler block of a `try`. What counts is what is written, not what runs: a `mutates self` method that changes
+nothing, or a change on a branch never taken, counts too. The literal of the `let` does not hold the change, so a use that
+would build it again as another type, in that closure or in a closure inside it, is `E3005`, before the change in the body
+as well as after it, since the closure keeps its capture for its next call. Give the `let` its type where it is declared
+(`let a = [1, 2, 3] as Numbers`): it is then no constant, and every use reads what the closure holds. A use that takes the
+value then needs `a.clone()`, since the closure keeps its capture, and what the constant was joined or compared with may
+need the type too (`a if c else [300] as Numbers`). Where the closure that changes it reaches it through a closure that
+only reads it, the change was to a copy of its own, which a value that is no constant does not give: the closure that only
+reads it declares the copy (`let c = a.clone()`, in a `try`'s handler block) and `c` is what the inner one changes.
+
 **Joined arrays of bare numbers.** The branches of a conditional or the arms of a `match` that are arrays of bare numbers
 of different ranges, where no written type is expected of them, join to an array of the range that all of them span, and
 every literal there and every `let` constant there is built as that array: `[1, 2] if c else [300]` is an

@@ -1,0 +1,291 @@
+// A closure builds a captured constant's literal again for a use at another type wherever no change reaches the constant
+// it holds. One that changes a constant takes it at its own type as any value, and uses a constant that was given its type
+// where it was declared, whatever it does to it.
+
+//> own 4 2
+//> read 6 6
+//> inner read 6 6
+//> beside 5 4 3
+//> other 4 2
+//> sibling 3 5 6
+//> own copy 3 5 4 5 4
+//> borrowed 5 4
+//> nested 4 4
+//> typed array 4 2 2 1
+//> typed map 2 1
+//> typed tuple 4 2
+//> typed rows 2 1
+//> nested changer 53 53 53
+//> siblings 53 43 33
+//> assigned 2 1 0
+//> plain between n,1,2,32n,1,2,3 n,1,2,32n,1,2,3
+//> reassigned 23 33 23
+//> made in a handler 1n,5,6001n,5,6002n,5,6001n,5,6002
+typealias Count = int(0 to 1000)
+
+typealias Numbers = Array with Count
+
+typealias Rows = Array with Numbers
+
+typealias Table = Map with (Count, Count)
+
+typealias Pair = (Numbers, Count)
+
+typealias Size = function() returns Count mutates captures
+
+typealias Look = function() returns Count
+
+typealias Text = function() returns String mutates captures
+
+typealias Shown = function() returns String
+
+enum Refused implements Error
+	always
+end 'Refused'
+
+function refuses() returns Count throws Refused
+	throw Refused.always
+end 'refuses'
+
+function asked(f Look) returns Count
+	return f()
+end 'asked'
+
+function refusesText() returns String throws Refused
+	throw Refused.always
+end 'refusesText'
+
+function ran(mutates f Text) returns String
+	return f()
+end 'ran'
+
+function shown(f Shown) returns String
+	return f()
+end 'shown'
+
+function listed(xs Numbers) returns String
+	var out = "n"
+	for x in xs 'each'
+		out = "{out},{x}"
+	end 'each'
+	return out
+end 'listed'
+
+extension Array where Element implements Droppable
+	function dropLast(mutates self) returns Count
+		_ = try self.pop() otherwise return 0
+		return try self.count() as Count otherwise 0
+	end 'dropLast'
+
+	function left() returns Count
+		return try self.count() as Count otherwise 0
+	end 'left'
+
+	function ended(consumes self) returns Count
+		return try self.count() as Count otherwise 0
+	end 'ended'
+end 'Array'
+
+function size(mutates f Size) returns Count
+	return f()
+end 'size'
+
+function plus(x Count, y Count) returns Count
+	return try (x + y) as Count otherwise 0
+end 'plus'
+
+// paired keeps both numbers where they can be read back.
+function paired(x Count, y Count) returns Count
+	return try (x * 10 + y) as Count otherwise 999
+end 'paired'
+
+function counted(xs Numbers) returns Count
+	return try xs.count() as Count otherwise 0
+end 'counted'
+
+function rowed(xs Rows) returns Count
+	return try xs.count() as Count otherwise 0
+end 'rowed'
+
+function mapped(m Table) returns Count
+	return try m.count() as Count otherwise 0
+end 'mapped'
+
+function counts(t Pair) returns Count
+	return counted(t.0)
+end 'counts'
+
+function own() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: a.ended())
+end 'own'
+
+function read() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(counted(a), y: a.left())
+end 'read'
+
+function innerRead() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(counted(a), y: size(function() gives a.left()))
+end 'innerRead'
+
+function beside() returns Size
+	let a = [1, 2, 3]
+	let b = [1, 2, 3]
+	return function() gives plus(counted(b), y: a.dropLast())
+end 'beside'
+
+function other() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: a.left())
+end 'other'
+
+function sibling() returns ExitCode
+	let a = [1, 2, 3]
+	let reads = function() gives counted(a)
+	print("sibling {reads()} {plus(reads(), y: size(function() gives a.dropLast()))} {plus(reads(), y: a.left())}\n")
+	return 0
+end 'sibling'
+
+// Inside a closure that only reads its capture, a closure that changes it changes a copy of its own, made each call.
+function ownCopy() returns ExitCode
+	let a = [1, 2, 3]
+	let outer = function() gives plus(counted(a), y: size(function() gives a.dropLast()))
+	let inner = function() gives size(function() gives a.dropLast())
+	print("own copy {counted(a)} {outer()} {plus(inner(), y: 2)} {outer()} {plus(inner(), y: 2)}\n")
+	return 0
+end 'ownCopy'
+
+function borrowed() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(size(function() gives a.dropLast()), y: 3) if a.left() > 0 else 0
+end 'borrowed'
+
+function nested() returns Size
+	let a = [[1, 2], [3]]
+	return function() gives plus(rowed(a), y: try (try a.get(0) otherwise panic("the first row is there")).count() as Count otherwise 0)
+end 'nested'
+
+function typedArray() returns Size
+	let a = [1, 2, 3] as Numbers
+	return function() gives plus(a.dropLast(), y: counted(a))
+end 'typedArray'
+
+function fromArray() returns Size
+	let a = Numbers from [1, 2, 3]
+	return function() gives counted(a) if a.dropLast() > 0 else 0
+end 'fromArray'
+
+function typedMap() returns Size
+	let m = [1: 2, 2: 3] as Table
+	return function() gives plus(1 if m.remove(1) else 0, y: mapped(m))
+end 'typedMap'
+
+function typedTuple() returns Size
+	let t = ([1, 2, 3], 4) as Pair
+	return function() gives plus(t.0.dropLast(), y: counts(t))
+end 'typedTuple'
+
+function typedRows() returns Size
+	let a = [[1, 2], [3]] as Rows
+	return function() gives plus(1 if (try a.pop() otherwise Numbers.create(0)).count() > 0 else 0, y: rowed(a))
+end 'typedRows'
+
+// The closure reads a capture that no closure inside it changes: the one that does changes a copy of its own.
+function nestedChanger() returns Size
+	let a = [1, 2, 3]
+	return function() gives paired(counted(a), y: asked(function() gives paired(size(function() gives a.dropLast()), y: counted(a))))
+end 'nestedChanger'
+
+// Each closure holds a copy of its own, so one that changes its copy reaches no other.
+function siblings() returns Size
+	let a = [1, 2, 3]
+	let changes = (function() gives a.dropLast()) as Size
+	let reads = function() gives counted(a)
+	return function() gives paired(changes(), y: paired(reads(), y: a.left()))
+end 'siblings'
+
+// A constant assigned whole holds what it was given, and is read at its own type.
+function assigned() returns Size
+	let a = [1, 2, 3]
+	let b = [3, 2, 1]
+	return function() gives paired(0, y: try refuses() otherwise (e) 'h'
+		_ = b.dropLast()
+		a = b
+		return a.left()
+	end 'h')
+end 'assigned'
+
+// A closure that only reads stands between the one that changes its copy and the constant.
+function plainBetween() returns Text
+	let a = [1, 2, 3]
+	return function() gives "{listed(a)}{shown(function() gives "{ran(function() gives "{a.dropLast()}")}{listed(a)}")}"
+end 'plainBetween'
+
+// A handler block assigns the capture and changes it, and reads it at its own type.
+function reassigned() returns Text
+	let a = [1, 2, 3]
+	return function() gives try refusesText() otherwise (e) 'h'
+		if a.left() > 2 'long'
+			a = [3, 3]
+		end 'long' else 'short'
+			a.push(1)
+		end 'short'
+		return "{a.left()}{try a.get(0) otherwise 0}"
+	end 'h'
+end 'reassigned'
+
+// A constant a handler block declares is captured by a closure that changes its own copy each time round.
+function madeInAHandler() returns Text
+	let q = 1
+	return function() gives try refusesText() otherwise (e) 'h'
+		var out = "{q}"
+		for _ in 0 upto 2 'twice'
+			let b = [5, 600]
+			out = "{out}{listed(b)}{ran(function() gives "{b.dropLast()}")}{listed(b)}{b.left()}"
+		end 'twice'
+		return out
+	end 'h'
+end 'madeInAHandler'
+
+function main() returns ExitCode
+	var f = own()
+	print("own {f()} {f()}\n")
+	f = read()
+	print("read {f()} {f()}\n")
+	f = innerRead()
+	print("inner read {f()} {f()}\n")
+	f = beside()
+	print("beside {f()} {f()} {f()}\n")
+	f = other()
+	print("other {f()} {f()}\n")
+	_ = sibling()
+	_ = ownCopy()
+	f = borrowed()
+	print("borrowed {f()} {f()}\n")
+	f = nested()
+	print("nested {f()} {f()}\n")
+	f = typedArray()
+	var g = fromArray()
+	print("typed array {f()} {f()} {g()} {g()}\n")
+	f = typedMap()
+	print("typed map {f()} {f()}\n")
+	f = typedTuple()
+	print("typed tuple {f()} {f()}\n")
+	f = typedRows()
+	print("typed rows {f()} {f()}\n")
+	f = nestedChanger()
+	print("nested changer {f()} {f()} {f()}\n")
+	f = siblings()
+	print("siblings {f()} {f()} {f()}\n")
+	f = assigned()
+	print("assigned {f()} {f()} {f()}\n")
+	var t = plainBetween()
+	print("plain between {t()} {t()}\n")
+	t = reassigned()
+	print("reassigned {t()} {t()} {t()}\n")
+	t = madeInAHandler()
+	print("made in a handler {t()}\n")
+	return 0
+end 'main'

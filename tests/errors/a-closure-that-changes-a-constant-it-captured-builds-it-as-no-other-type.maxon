@@ -1,0 +1,421 @@
+// expect-error: E3005 at 165:34
+// expect-error: E3005 at 170:67
+// expect-error: E3005 at 175:103
+// expect-error: E3005 at 180:52
+// expect-error: E3005 at 185:82
+// expect-error: E3005 at 190:66
+// expect-error: E3005 at 195:57
+// expect-error: E3005 at 200:39
+// expect-error: E3005 at 205:79
+// expect-error: E3005 at 210:39
+// expect-error: E3005 at 215:74
+// expect-error: E3005 at 220:75
+// expect-error: E3005 at 225:57
+// expect-error: E3005 at 230:79
+// expect-error: E3005 at 237:89
+// expect-error: E3005 at 244:82
+// expect-error: E3005 at 253:18
+// expect-error: E3005 at 260:39
+// expect-error: E3005 at 268:37
+// expect-error: E3005 at 277:37
+// expect-error: E3005 at 287:39
+// expect-error: E3005 at 297:39
+// expect-error: E3005 at 310:77
+// expect-error: E3005 at 321:19
+// expect-error: E3005 at 330:53
+// expect-error: E3005 at 335:54
+// expect-error: E3005 at 340:54
+// expect-error: E3005 at 346:56
+// expect-error: E3005 at 351:53
+// expect-error: E3005 at 358:25
+// expect-error: E3005 at 364:79
+// expect-error: E3005 at 369:69
+// expect-error: E3005 at 374:65
+// expect-error: E3005 at 379:65
+// expect-error: E3005 at 384:56
+// expect-error: E3005 at 389:55
+// expect-error: E3005 at 394:58
+// expect-error: E3005 at 399:62
+// expect-error: E3005 at 411:53
+// expect-error: E3005 at 405:53
+// expect-error: E3005 at 416:52
+// A use of a constant at another type builds its literal again, which holds nothing that a closure has since done to the
+// constant it captured. So where a closure changes it, however it does, no use builds it again that reads what was changed.
+
+typealias Count = int(0 to 1000)
+
+typealias Numbers = Array with Count
+
+typealias Rows = Array with Numbers
+
+typealias Table = Map with (Count, Count)
+
+typealias Named = Map with (Count, Numbers)
+
+typealias Pair = (Numbers, Count)
+
+typealias Seen = ArrayView with Count
+
+typealias Size = function() returns Count mutates captures
+
+typealias Make = function() returns Numbers mutates captures
+
+enum Oops implements Error
+	bad
+end 'Oops'
+
+function fails() returns Count throws Oops
+	throw Oops.bad
+end 'fails'
+
+extension Array where Element implements Droppable
+	function dropLast(mutates self) returns Count
+		_ = try self.pop() otherwise return 0
+		return try self.count() as Count otherwise 0
+	end 'dropLast'
+
+	function firstSlot(mutates self) returns borrowed Element throws ArrayError
+		return try self.get(0)
+	end 'firstSlot'
+end 'Array'
+
+extension Array where Element implements Droppable
+	function toString(mutates self) returns String
+		_ = try self.pop() otherwise return ""
+		return "one fewer"
+	end 'toString'
+end 'Array'
+
+union Held
+	full(items Numbers)
+	empty
+end 'Held'
+
+type Box
+	export var items as Numbers
+
+	static function make(consumes items Numbers) returns Self
+		return Self{items: items}
+	end 'make'
+end 'Box'
+
+function size(mutates f Size) returns Count
+	return f()
+end 'size'
+
+function plus(x Count, y Count) returns Count
+	return try (x + y) as Count otherwise 0
+end 'plus'
+
+function counted(xs Numbers) returns Count
+	return try xs.count() as Count otherwise 0
+end 'counted'
+
+function rowed(xs Rows) returns Count
+	return try xs.count() as Count otherwise 0
+end 'rowed'
+
+function mapped(m Table) returns Count
+	return try m.count() as Count otherwise 0
+end 'mapped'
+
+function named(m Named) returns Count
+	return try m.count() as Count otherwise 0
+end 'named'
+
+function paired(t Pair) returns Count
+	return counted(t.0)
+end 'paired'
+
+function first(t (Count, Count)) returns Count
+	return t.0
+end 'first'
+
+function seen(xs Seen) returns Count
+	return try xs.count() as Count otherwise 0
+end 'seen'
+
+function taken(consumes xs Numbers) returns Count
+	return counted(xs)
+end 'taken'
+
+function later(lazy xs Numbers) returns Count
+	return counted(xs)
+end 'later'
+
+function either(h Held) returns Count
+	return match h 'h'
+		full(items) gives counted(items)
+		empty gives 0
+	end 'h'
+end 'either'
+
+function popped() returns Numbers throws ArrayError
+	throw ArrayError.indexOutOfBounds
+end 'popped'
+
+function grown(mutates xs T) uses T returns Count where T implements Droppable
+	return 0
+end 'grown'
+
+// The ways a closure changes a constant.
+
+function byMethod() returns Size
+	let a = [1, 2, 3]
+	return function() gives counted(a) if a.dropLast() > 0 else 77
+end 'byMethod'
+
+function byBuiltInMethod() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(try a.pop() otherwise 0, y: counted(a))
+end 'byBuiltInMethod'
+
+function byExchange() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(try exchange(a, value: [1, 3]).count() as Count otherwise 0, y: counted(a))
+end 'byExchange'
+
+function byMutatesArgument() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(grown(a), y: counted(a))
+end 'byMutatesArgument'
+
+function throughALentPlace() returns Size
+	let a = [[1, 2], [3]]
+	return function() gives plus(try a.firstSlot().dropLast() otherwise 0, y: rowed(a))
+end 'throughALentPlace'
+
+function ofAMap() returns Size
+	let m = [1: 2, 2: 3]
+	return function() gives plus(1 if m.remove(1) else 0, y: mapped(m))
+end 'ofAMap'
+
+function ofAPartOfATuple() returns Size
+	let t = ([1, 2, 3], 4)
+	return function() gives plus(t.0.dropLast(), y: paired(t))
+end 'ofAPartOfATuple'
+
+function afterTheUse() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(counted(a), y: a.dropLast())
+end 'afterTheUse'
+
+function byAClosureInside() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(size(function() gives a.dropLast()), y: counted(a))
+end 'byAClosureInside'
+
+function byAClosureTwoInside() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(counted(a), y: size(function() gives size(function() gives a.dropLast())))
+end 'byAClosureTwoInside'
+
+function aroundTheUse() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: (function() gives counted(a))())
+end 'aroundTheUse'
+
+function aroundTheUseAndAfterIt() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus((function() gives (function() gives counted(a))())(), y: a.dropLast())
+end 'aroundTheUseAndAfterIt'
+
+function besideTheUse() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus((function() gives counted(a))(), y: size(function() gives a.dropLast()))
+end 'besideTheUse'
+
+function ofTheCopyUsed() returns Size
+	let a = [1, 2, 3]
+	return function() gives (function() gives size(function() gives plus(counted(a), y: a.dropLast())))()
+end 'ofTheCopyUsed'
+
+function madeInALoop() returns ExitCode
+	let a = [1, 2, 3]
+	var total = 0 as Count
+	for i in 0 upto 2 'twice'
+		total = plus(total, y: plus(i, y: size(function() gives plus(a.dropLast(), y: counted(a)))))
+	end 'twice'
+	return 0 if total > 0 else 1
+end 'madeInALoop'
+
+function byAToStringAnInterpolationCalls() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(try "{a}".count() as Count otherwise 0, y: counted(a))
+end 'byAToStringAnInterpolationCalls'
+
+// A closure's body is one expression, and the handler block of a try in it writes what only a statement can.
+
+function byAssignment() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(1, y: try fails() otherwise (e) 'h'
+		a = [1, 2]
+		return counted(a)
+	end 'h')
+end 'byAssignment'
+
+function byATupleAssignment() returns Size
+	let a = [1, 2, 3]
+	let b = [3, 2, 1]
+	return function() gives plus(counted(a), y: try fails() otherwise (e) 'h'
+		(a, b) = (b.clone(), a.clone())
+		return 0
+	end 'h')
+end 'byATupleAssignment'
+
+function byAssigningAPart() returns Size
+	let t = (1, 4)
+	return function() gives plus(first(t), y: try fails() otherwise (e) 'h'
+		t.0 = 1
+		return 0
+	end 'h')
+end 'byAssigningAPart'
+
+// A loop that lends the elements to be changed changes the array, even where it only reads them.
+function byForMutates() returns Size
+	let a = [[1, 2], [3]]
+	return function() gives plus(rowed(a), y: try fails() otherwise (e) 'h'
+		for mutates row in a 'rows'
+			_ = row.count()
+		end 'rows'
+		return 0
+	end 'h')
+end 'byForMutates'
+
+function byAParallelLoop() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(counted(a), y: try fails() otherwise (e) 'h'
+		parallel (_, element) in a.enumerated() 'each'
+			element = 1
+		end 'each'
+		return 0
+	end 'h')
+end 'byAParallelLoop'
+
+function byADrain() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(counted(a), y: try fails() otherwise (e) 'h'
+		for x in a.drain() 'each'
+			_ = plus(x, y: 0)
+		end 'each'
+		return 0
+	end 'h')
+end 'byADrain'
+
+function inAWhileLoop() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(1, y: try fails() otherwise (e) 'h'
+		var seen = 0 as Count
+		while seen < 2 'twice'
+			seen = plus(seen, y: size(function() gives plus(a.dropLast(), y: counted(a))))
+		end 'twice'
+		return seen
+	end 'h')
+end 'inAWhileLoop'
+
+function inAHandlerInsideAHandler() returns Size
+	let a = [1, 2, 3]
+	return function() gives try fails() otherwise (e) 'outer'
+		return try fails() otherwise (f) 'inner'
+			a = [2]
+			return counted(a)
+		end 'inner'
+	end 'outer'
+end 'inAHandlerInsideAHandler'
+
+// The uses that build a constant as another type.
+
+function toAViewParameter() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: seen(a))
+end 'toAViewParameter'
+
+function toAConsumesParameter() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: taken(a))
+end 'toAConsumesParameter'
+
+function toALazyParameter() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: later(a))
+end 'toALazyParameter'
+
+function inABranch() returns Size
+	let a = [1, 2, 3]
+	let b = Numbers from [1]
+	return function() gives plus(a.dropLast(), y: counted(a if b.count() > 0 else b.clone()))
+end 'inABranch'
+
+function inAJoin() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: try (a if a.count() > 0 else [300]).count() as Count otherwise 0)
+end 'inAJoin'
+
+function inAMatchArm() returns Size
+	let a = [1, 2, 3]
+	return function() gives match a.dropLast() 'n'
+		0 gives 0
+		default gives counted(a)
+	end 'n'
+end 'inAMatchArm'
+
+function asAFallback() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: counted(try popped() otherwise a))
+end 'asAFallback'
+
+function asTheResult() returns Make
+	let a = [1, 2, 3]
+	return function() gives Numbers.create(0) if a.dropLast() > 0 else a
+end 'asTheResult'
+
+function intoAField() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: counted(Box.make(a).items))
+end 'intoAField'
+
+function intoAPayload() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: either(Held.full(a)))
+end 'intoAPayload'
+
+function intoATuple() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: paired((a, 1)))
+end 'intoATuple'
+
+function intoAnArray() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: rowed([a, [1]]))
+end 'intoAnArray'
+
+function intoAMap() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: named([1: a]))
+end 'intoAMap'
+
+function inAnInterpolation() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: try "{counted(a)}".count() as Count otherwise 0)
+end 'inAnInterpolation'
+
+function comparedWithAWiderConstant() returns Size
+	let a = [1, 2, 3]
+	let b = [1, 300]
+	return function() gives plus(a.dropLast(), y: 1 if a == b else 0)
+end 'comparedWithAWiderConstant'
+
+function besideAWiderConstant() returns Size
+	let a = [1, 2, 3]
+	let b = [1, 300]
+	return function() gives plus(a.dropLast(), y: try [a, b].count() as Count otherwise 0)
+end 'besideAWiderConstant'
+
+function byAFunctionsParameter() returns Size
+	let a = [1, 2, 3]
+	return function() gives plus(a.dropLast(), y: try a.map(function(x Count) gives x).count() as Count otherwise 0)
+end 'byAFunctionsParameter'
+
+function main() returns ExitCode
+	return 0
+end 'main'

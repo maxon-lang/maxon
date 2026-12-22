@@ -641,7 +641,9 @@ end 'main'
 A `let` of a bare number, literal arithmetic or a literal container is a constant that fits any alias its value fits,
 checked at each use. A `var` starts from a value of an alias: cast the number (`var total = 0 as Count`) or give an array
 literal a typed head (`ScoreArray from [1, 2]`). A literal array or map bound to a `let` or `var` is a fresh value like any
-other; a `var` that holds one and is written through is `var items = [1, 2].clone()`. A `for` counter takes the alias of its non-literal bound and is a `let` in the body.
+other; a `var` that holds one and is written through is `var items = [1, 2].clone()`. A constant that a closure captures
+and changes is given its type where it is declared (`let items = [1, 2] as ScoreArray`), or a use of it at another type
+is E3005; a use inside the closure that takes the value then needs `items.clone()`. A `for` counter takes the alias of its non-literal bound and is a `let` in the body.
 
 A container is made with its `create` or `from` (`ScoreArray.create(0)`, `ScoreArray from [1, 2]`), never with a struct literal
 (`ScoreArray{}` is E3076), and a generic container needs a typealias before use.

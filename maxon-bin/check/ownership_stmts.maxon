@@ -582,7 +582,7 @@ function consumeInto(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 end 'consumeInto'
 
 // runNested checks the body of a behaviour or a closure, written at site, as a function of its own.
-function runNested(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, body diag.U32, site ast.NodeID, closureTy ast.TypeID)
+function runNested(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, body diag.U32, site ast.NodeID, closureTy ast.TypeID, captures ast.CaptureList)
 	var sites = ast.NodeIDList.create(0)
 	for _ in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).params.count() 'params'
 		sites.push(site)
@@ -600,7 +600,55 @@ function runNested(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	o.borrowing = exchange(inner.borrowing, value: BoolIntMap.new())
 	o.lendable = exchange(inner.lendable, value: BoolIntMap.new())
 	o.c = exchange(inner.c, value: Checker.make(modID, typing: ast.Typing.new(modID)))
+	liftCaptured(o, inner: inner, captures: captures)
 end 'runNested'
+
+// liftCaptured gives the function around a closure what the closure's body, checked by inner, did with its captures: a
+// change of a variable it borrows to change is a change of that variable, and a rebuild of a capture of a capture is one
+// of that capture too, since a change of it reaches the closure's copy.
+function liftCaptured(mutates o Ownership, inner Ownership, captures ast.CaptureList)
+	for capture in captures 'captures'
+		if capture.conv == ast.Convention.convMutates and isChangedCapture(inner, local: capture.innerLocal) then o.changedCaptures.insert(capture.outerLocal as Count, value: true)
+		if not o.c.typing.localAt(capture.outerLocal as Count).isCapture then continue 'captures'
+		for rebuild in inner.rebuilds 'rebuilds'
+			if rebuild.local == capture.innerLocal then o.rebuilds.push(OwnRebuild.make(capture.outerLocal, node: rebuild.node))
+		end 'rebuilds'
+	end 'captures'
+end 'liftCaptured'
+
+function isChangedCapture(o Ownership, local ast.LocalID) returns bool
+	return try o.changedCaptures.get(local as Count) otherwise false
+end 'isChangedCapture'
+
+// noteRebuild records the name node e, which builds a constant's literal again, where the constant is a capture.
+function noteRebuild(mutates o Ownership, e ast.NodeID)
+	let name = ownName(o, node: e)
+	if name.kind != ast.NameKind.nameLocal then return
+	let local = name.local
+	if o.c.typing.localAt(local as Count).isCapture then o.rebuilds.push(OwnRebuild.make(local, node: e))
+end 'noteRebuild'
+
+// refuseRebuiltChanges refuses each use that builds the literal of a captured constant again where the constant is
+// changed: the literal is what the let was bound to, without the change. The others wait for what the function around
+// does to what they were captured from (liftCaptured).
+function refuseRebuiltChanges(mutates o Ownership, p ast.Project, ms ast.ModuleState)
+	for rebuild in exchange(o.rebuilds, value: OwnRebuilds.create(0)) 'rebuilds'
+		if not isChangedCapture(o, local: rebuild.local) 'unchanged'
+			o.rebuilds.push(rebuild.clone())
+			continue 'rebuilds'
+		end 'unchanged'
+		let name = o.c.typing.localAt(rebuild.local as Count).name.clone()
+		let literal = "(...)" if ms.tree().kindOf(ownName(o, node: rebuild.node).refit) == ast.NodeKind.tupleExpr else "[...]"
+		let at = rebuild.node as Count
+		// A let given its type is moved into the closure, which keeps it, so a use that takes the value needs a copy. One
+		// that only a coroutine takes, as a temporary, is lent to it as a let is.
+		let takes = o.c.typing.consumed.has(at) and not o.c.coroutineTemporaries.has(at)
+		let copy = ", and give this use '{name}.clone()', since it takes the value" if takes else ""
+		let met = "; what it is joined or compared with there may need that type too" if o.c.metConstants.has(at) else ""
+		let owned = "; the closure that changes it reaches it through a closure that only reads it, so declare 'let c = {name}.clone()' in that one, in a 'try' handler block, and change 'c'" if o.c.changingCopies.has(rebuild.local as Count) else ""
+		fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: rebuild.node), code: diag.errTypeMismatch, msg: "'{name}' is a captured constant that a closure changes, so it cannot be used here as '{nameOfType(p, ms: ms, t: ownType(o, node: rebuild.node))}': a use at another type builds its literal again, without the change; give '{name}' that type where it is declared, as 'let {name} = {literal} as Alias' does{copy}{met}{owned}")
+	end 'rebuilds'
+end 'refuseRebuiltChanges'
 
 // walkHandler walks the handler of a try, from the state its failures reach. A handler that names the error owns it, as a local
 // is owned, so an error that cannot be dropped, the error of a send that gives its arguments back among them, is ended there:

@@ -977,8 +977,13 @@ end 'requireNotProjected'
 // path holds in place. Where path goes through the variable of a for that lends an element, what the loop's body holds, and
 // each let whenever it was bound, is asked about the element's place too.
 function requireNotProjectedBy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, byChange bool, ofPart bool = false)
+	// Every change and take of a place comes by here, so what a closure does to its captures is noted, and the lazy
+	// arguments of the calls around it are held to it.
+	if byChange and o.closureTy != ast.noType 'inClosure'
+		let root = lentPlace(o, path: path).root
+		if o.c.typing.localAt(root as Count).isCapture then o.changedCaptures.insert(root as Count, value: true)
+	end 'inClosure'
 	if refusedByAnyHeld(o, p: p, ms: ms, path: path, site: site, byChange: byChange, ofPart: ofPart) or o.lazyCalls == 0 or o.lazyArgs > 0 then return
-	// Every change and take of a place comes by here, so the lazy arguments of the calls around it are held to it.
 	o.changes.push(OwnChange.make(lentPlace(o, path: path), site: site, takes: not byChange, number: o.changesMet))
 	o.changesMet = table.successor(o.changesMet)
 end 'requireNotProjectedBy'
@@ -1490,6 +1495,7 @@ function nameExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	if ownName(o, node: e).refit != 0 'refit'
 		// The literal of a constant built again as the type its use needs, a value of its own (check/refits.maxon).
+		noteRebuild(o, e: e)
 		return s
 	end 'refit'
 	if kind == ast.NameKind.nameLocal 'local'
@@ -1994,12 +2000,16 @@ function closureCaptures(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 				failUndroppable(o, p: p, ms: ms, e: ref, what: "a closure drops what it owns, '{info.captures.get(i).name}' among it", advice: "end it before the closure, or pass it to the closure's call as an argument")
 			end 'owned'
 		end 'moved' else if conv == ast.Convention.convMutates 'changed'
+			// The borrow changes nothing until the closure's body does (liftCaptured).
+			let local = ownName(o, node: ref).local
+			let changed = isChangedCapture(o, local: local)
 			out = mutatesArgument(o, p: p, ms: ms, e: ref, dest: OwnDest.of(OwnDestKind.destClosure), s: out)
+			o.changedCaptures.insert(local as Count, value: changed)
 		end 'changed' else 'borrowed'
 			out = expr(o, p: p, ms: ms, e: ref, s: out)
 		end 'borrowed'
 	end 'captures'
-	runNested(o, p: p, ms: ms, fid: info.fn, body: ast.closureExprBodyRef(ms.tree(), id: e), site: e, closureTy: info.ty)
+	runNested(o, p: p, ms: ms, fid: info.fn, body: ast.closureExprBodyRef(ms.tree(), id: e), site: e, closureTy: info.ty, captures: info.captures)
 	return out
 end 'closureCaptures'
 
