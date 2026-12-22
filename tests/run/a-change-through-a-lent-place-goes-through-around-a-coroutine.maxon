@@ -1,0 +1,50 @@
+// unsupported-targets: wasm32-wasi
+// A coroutine given a place that a method lends to be changed, to change it, has the receiver until its promise is awaited,
+// and the receiver is free to change before the call and after the await: a local, and a 'mutates' parameter.
+typealias Count = int(0 to 1000)
+
+type Item
+	export var name as String
+	export var hits as Count
+
+	static function make(consumes name String) returns Self
+		return Self{name: name, hits: 1}
+	end 'make'
+end 'Item'
+
+type Shelf
+	export var item as Item
+
+	static function make() returns Self
+		return Self{item: Item.make("jar-{1}")}
+	end 'make'
+
+	function peek() returns borrowed Item
+		return self.item
+	end 'peek'
+end 'Shelf'
+
+function fill(mutates i Item)
+	i.name = "filled-{i.hits}"
+end 'fill'
+
+function fillLent(mutates s Shelf)
+	let p = async fill(s.peek())
+	await p
+	s.peek().hits = 6
+end 'fillLent'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	s.peek().hits = 2
+	let p = async fill(s.peek())
+	await p
+	s.peek().hits = 4
+	print("{s.item.name} {s.item.hits}\n")
+	fillLent(s)
+	print("{s.item.name} {s.item.hits}\n")
+	return 0
+end 'main'
+
+//> filled-2 4
+//> filled-4 6

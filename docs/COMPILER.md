@@ -4693,7 +4693,11 @@ routine or the method, so calling the entry is calling it with the arguments as 
 table is made at run time: every module that boxes a value with a conformance writes the table in its unit, and the link
 keeps one, as it does an instance. The table of a value widened to an interface instance (see "Interface values" in SUBSET.md, "Associated types held at an
 interface") ends its link name with `widened to` and the instance with what each interface in it binds, since it calls a
-stub, named for the table it boxes the result with, where the conformance's own table calls the method. A box that owns a
+stub, named for the table it boxes the result with, where the conformance's own table calls the method. Where a method
+lends by address and its requirement gives the value (a `let` receiver's lend of a place in `self`), the table's entry is
+a **load stub** (`ast.loadStub`), which calls the method and gives the value at the address as a borrow, loading it only
+after a failure is passed on: a call through a table cannot know which method it runs, while a call that does, through a
+bound or a `for`'s protocol call, loads the value itself. Both stubs are lowered by `ir.lowerAdapterStub`. A box that owns a
 frozen value has the table of the frozen type (`table stdlib::frozen with export::Square as shapes::Shape by export`): its
 drop entry is the frozen value's drop routine, which lowers the count, its copy entry shares it, the entry that names its
 type names `frozen with T`, and each method entry jumps to a routine of its own (`frozen receiver <n> <table>`) that loads

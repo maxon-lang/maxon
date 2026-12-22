@@ -1,0 +1,225 @@
+// expect-error: E3186 at 146:11
+// expect-error: E3186 at 154:11
+// expect-error: E3186 at 163:13
+// expect-error: E3186 at 179:28
+// expect-error: E3186 at 184:34
+// expect-error: E3186 at 189:32
+// expect-error: E3186 at 194:28
+// expect-error: E3186 at 200:13
+// expect-error: E3186 at 209:8
+// Whatever holds the receiver of a lend holds it against a change through the lend: a loop, a match, an argument, a part of a
+// string, an operand, the target of an assignment, and a binding of a lend of it where the lend is moved on or called.
+typealias Count = int(0 to 1000)
+
+typealias Names = Array with String
+
+type Item
+	export var name as String
+	export var hits as Count
+
+	static function make(consumes name String) returns Self
+		return Self{name: name, hits: 1}
+	end 'make'
+
+	function rename(mutates self, consumes to String)
+		self.name = to
+	end 'rename'
+end 'Item'
+
+union Load
+	empty
+	item(i Item)
+end 'Load'
+
+type Shelf
+	export var item as Item
+	export var names as Names
+	export var held as Load
+
+	static function make() returns Self
+		return Self{item: Item.make("jar-{1}"), names: ["first-{1}", "second-{2}"], held: Load.item(Item.make("held-{1}"))}
+	end 'make'
+
+	function peek() returns borrowed Item
+		return self.item
+	end 'peek'
+
+	function list() returns borrowed Names
+		return self.names
+	end 'list'
+
+	function load() returns borrowed Load
+		return self.held
+	end 'load'
+
+	function first(mutates self) returns borrowed Item
+		return self.item
+	end 'first'
+end 'Shelf'
+
+function set(mutates i Item)
+	i = Item.make("replaced-{1}")
+end 'set'
+
+function grown(mutates i Item) returns Count
+	i = Item.make("grown-{1}")
+	return 3
+end 'grown'
+
+function drop(mutates l Load)
+	l = Load.empty
+end 'drop'
+
+function reset(mutates t Names)
+	t = ["reset-{1}"]
+end 'reset'
+
+function show(i Item, n Count)
+	print("{i.name} {n}\n")
+end 'show'
+
+function renamed(mutates i Item) returns String
+	i.name = "renamed-{1}"
+	return "renamed-{1}"
+end 'renamed'
+
+typealias Bump = function() returns Count mutates captures
+
+function increment(mutates n Count) returns Count
+	n = try n + 1 otherwise 0
+	return n
+end 'increment'
+
+function counter() returns Bump
+	let count = 0 as Count
+	return function() gives increment(count)
+end 'counter'
+
+function keeps(b Bump)
+	print("kept\n")
+end 'keeps'
+
+type Hooks
+	export var tick as Bump
+
+	static function make() returns Self
+		return Self{tick: counter()}
+	end 'make'
+
+	function hook() returns borrowed Bump
+		return self.tick
+	end 'hook'
+end 'Hooks'
+
+type Cursor implements Iterator with Count
+	var at as Count
+
+	static function make() returns Self
+		return Self{at: 0}
+	end 'make'
+
+	function current() returns Count
+		return at
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		if at == 3 then throw IterationError.exhausted
+		at = try at + 1 otherwise 3
+	end 'advance'
+end 'Cursor'
+
+type Walk
+	var cursor as Cursor
+
+	static function make() returns Self
+		return Self{cursor: Cursor.make()}
+	end 'make'
+
+	function walker() returns borrowed Cursor
+		return self.cursor
+	end 'walker'
+end 'Walk'
+
+function walked()
+	var s = Shelf.make()
+	for x in s.list() 'walk'
+		reset(s.list())
+		print("{x}\n")
+	end 'walk'
+end 'walked'
+
+function walkedByField()
+	var s = Shelf.make()
+	for x in s.names 'walk'
+		reset(s.list())
+		print("{x}\n")
+	end 'walk'
+end 'walkedByField'
+
+function walkedByLoopVariable()
+	var all = [Shelf.make()]
+	for mutates sh in all 'each'
+		for x in sh.list() 'walk'
+			reset(sh.list())
+			print("{x}\n")
+		end 'walk'
+	end 'each'
+end 'walkedByLoopVariable'
+
+function matched()
+	var s = Shelf.make()
+	match s.load() 'm'
+		item(_) then drop(s.load())
+		empty then print("empty\n")
+	end 'm'
+end 'matched'
+
+function argument()
+	var s = Shelf.make()
+	show(s.peek(), n: grown(s.peek()))
+end 'argument'
+
+function partOfString()
+	var s = Shelf.make()
+	print("{s.peek().name} {grown(s.peek())}\n")
+end 'partOfString'
+
+function operand()
+	var s = Shelf.make()
+	if s.peek().name == renamed(s.peek()) then print("same\n")
+end 'operand'
+
+function target()
+	var s = Shelf.make()
+	s.peek().name = renamed(s.peek())
+end 'target'
+
+function cursorMovedOn()
+	var w = Walk.make()
+	let seen = w.walker()
+	for x in w.walker() 'walk'
+		print("{x}\n")
+	end 'walk'
+	print("{seen.current()}\n")
+end 'cursorMovedOn'
+
+function mutatingValueCalled()
+	var h = Hooks.make()
+	let l = h.hook()
+	_ = h.hook()()
+	keeps(l)
+end 'mutatingValueCalled'
+
+function main() returns ExitCode
+	walked()
+	walkedByField()
+	walkedByLoopVariable()
+	matched()
+	argument()
+	partOfString()
+	operand()
+	target()
+	cursorMovedOn()
+	mutatingValueCalled()
+	return 0
+end 'main'

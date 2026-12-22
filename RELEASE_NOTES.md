@@ -15,6 +15,19 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- A change through a place that a method or a collection's `get` lends (assigning through it, passing it `mutates`,
+  calling a `mutates self` method or a function value that mutates its captures on it, through any chain of such calls) is
+  a change of the receiver. While a `let` or `var` bound to what the receiver lends is still used, or a `for`, a `match`,
+  an argument, an operand, a part of a string, the target of an assignment or a value that holds a borrow holds the
+  receiver, it is `E3186`, and while a coroutine has the receiver it is `E3943` or `E3102`. A lent place passed `mutates`
+  to an `async` call lends the coroutine the receiver (using it before the await is `E3102`), and is `E2015` where that
+  receiver is not a local `var` or a `mutates` parameter (or a field of one) or the place is an element of a collection.
+  The argument of a lazy parameter may not change a place through what it lends (`E3983`). 0.6.0 compiled these programs,
+  and many read or wrote freed memory.
+  Fix: change after the last use of what is lent, or keep a copy of it with `.clone()`; walk a copy; compute into a variable
+  a value that changes the receiver of the place it is assigned to (`let n = exchange(vm.threadAt(t).regs, ...)`, then
+  `vm.regs = n`); await the coroutine before using the receiver; give an `async` call a local `var`; bind a lazy argument's
+  value with `let` before the call.
 - What a call of a function value gives, where it holds a borrow (an iterator, a view), borrows the function value, whose
   closure may own what it points into. Returning it, storing it or writing it through a `mutates` argument where it may
   outlive the function value is `E3927`, and assigning the function value, or calling one that mutates its captures
@@ -74,13 +87,13 @@ release's version as its heading when the release is cut.
 - A `Table`'s or a `SideTable`'s `get` and `set` meet no requirement of an interface (`E3016`): 0.6.0 compiled a
   conformance that a `get` met, and a call through the interface read past the table at a key nothing had proved.
   Fix: wrap the table in a type of your own whose method tests the key, `let key = try self.t.check(k) otherwise ...`.
-- A method that lends a place and meets a requirement by an `extension` of its module lends the value, as one that meets
-  it by its type's declaration does: a write through what a call of it gives is `E2013`, where 0.6.0 compiled it, and
-  0.6.0 gave a wrong value or stopped when such a method was reached through the interface.
-  Fix: change the field where it is held, or declare a `mutates self` method that lends it to be changed.
 - A field, a constant or a type named `reply` is what `reply.later()` reads, as a parameter or a local of that name is:
   in a `service` that has one, `reply.later()` calls its `later` and no longer defers the message's reply.
   Fix: give the field, the constant or the type another name.
+- A requirement of a `mutates self` method that lends a scalar (`returns borrowed`) is no longer met by a method that
+  gives the value (`E3016`), since a value has no place to change: 0.6.0 compiled the conformance, and then a call
+  through a type parameter read invalid memory and an interface value of the type stopped the compiler.
+  Fix: declare the method `returns borrowed` and lend a place in `self`, or drop `borrowed` from the requirement.
 - The HTTP server returns `400 Bad Request` before calling the handler for a malformed `Host` field, including
   an invalid IP literal, an incomplete percent escape or a port outside the range 0 to 65535.
   Fix: send a nonempty host, put IPv6 addresses in brackets and use decimal digits for the port, as in `Host: [::1]:8080`.

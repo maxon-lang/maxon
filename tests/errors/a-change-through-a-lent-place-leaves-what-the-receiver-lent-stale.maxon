@@ -1,0 +1,305 @@
+// expect-error: E3186 at 118:12
+// expect-error: E3186 at 124:3
+// expect-error: E3186 at 130:7
+// expect-error: E3186 at 145:8
+// expect-error: E3186 at 152:2
+// expect-error: E3186 at 159:4
+// expect-error: E3186 at 166:4
+// expect-error: E3186 at 173:8
+// expect-error: E3186 at 180:16
+// expect-error: E3186 at 187:28
+// expect-error: E3186 at 194:2
+// expect-error: E3186 at 201:4
+// expect-error: E3186 at 208:14
+// expect-error: E3186 at 215:6
+// expect-error: E3186 at 222:47
+// expect-error: E3186 at 230:10
+// expect-error: E3186 at 238:8
+// expect-error: E3186 at 245:8
+// expect-error: E3186 at 252:10
+// expect-error: E3186 at 260:8
+// expect-error: E3186 at 267:9
+// expect-error: E3186 at 279:3
+// A change through a place that a method lends by address, or an element that get lends, is a change of the receiver: a let
+// or a var bound to what the receiver lends is stale after it, so reading that binding later is E3186.
+typealias Count = int(0 to 1000)
+
+typealias Names = Array with String
+
+type Item
+	export var name as String
+	export var hits as Count
+
+	static function make(consumes name String) returns Self
+		return Self{name: name, hits: 1}
+	end 'make'
+
+	function rename(mutates self, consumes to String)
+		self.name = to
+	end 'rename'
+end 'Item'
+
+union Load
+	empty
+	item(i Item)
+end 'Load'
+
+type Shelf
+	export var item as Item
+	export var names as Names
+	export var held as Load
+
+	static function make() returns Self
+		return Self{item: Item.make("jar-{1}"), names: ["first-{1}", "second-{2}"], held: Load.item(Item.make("held-{1}"))}
+	end 'make'
+
+	function peek() returns borrowed Item
+		return self.item
+	end 'peek'
+
+	function list() returns borrowed Names
+		return self.names
+	end 'list'
+
+	function load() returns borrowed Load
+		return self.held
+	end 'load'
+
+	function first(mutates self) returns borrowed Item
+		return self.item
+	end 'first'
+end 'Shelf'
+
+function set(mutates i Item)
+	i = Item.make("replaced-{1}")
+end 'set'
+
+type Wrap
+	export var shelf as Shelf
+
+	static function make() returns Self
+		return Self{shelf: Shelf.make()}
+	end 'make'
+
+	function inner() returns borrowed Shelf
+		return self.shelf
+	end 'inner'
+
+	function edit(mutates self) returns borrowed Shelf
+		return self.shelf
+	end 'edit'
+end 'Wrap'
+
+typealias Items = Array with Item
+
+function reset(mutates t Names)
+	t = ["reset-{1}"]
+end 'reset'
+
+function exclaimed(s Shelf) returns String
+	return "{s.item.name}!"
+end 'exclaimed'
+
+type Holding
+	export var names as ArrayView with String
+
+	static function make(names ArrayView with String) returns Self
+		return Self{names: names}
+	end 'make'
+end 'Holding'
+
+function drop(mutates l Load)
+	l = Load.empty
+end 'drop'
+
+extension Shelf
+	function replaceWhileLent(mutates self)
+		let l = self.peek()
+		set(self.peek())
+		print("{l.name}\n")
+	end 'replaceWhileLent'
+
+	function assignWhileLent(mutates self)
+		let l = self.list()
+		self.peek().name = "new-{1}"
+		print("{l.count()}\n")
+	end 'assignWhileLent'
+
+	function bareWhileLent(mutates self)
+		let l = peek()
+		set(peek())
+		print("{l.name}\n")
+	end 'bareWhileLent'
+end 'Shelf'
+
+function inSelf()
+	var s = Shelf.make()
+	s.replaceWhileLent()
+	s.assignWhileLent()
+	s.bareWhileLent()
+end 'inSelf'
+
+function passedMutates()
+	var s = Shelf.make()
+	let l = s.peek()
+	set(s.peek())
+	print("{l.name}\n")
+end 'passedMutates'
+
+function assigned()
+	var s = Shelf.make()
+	let l = s.peek()
+	s.peek().name = "new-{1}"
+	print("{l.name}\n")
+end 'assigned'
+
+function calledMutatesSelf()
+	var s = Shelf.make()
+	let l = s.peek()
+	s.peek().rename("new-{1}")
+	print("{l.name}\n")
+end 'calledMutatesSelf'
+
+function pushed()
+	var s = Shelf.make()
+	let l = s.list()
+	s.list().push("third-{3}")
+	print("{l.count()}\n")
+end 'pushed'
+
+function elementSet()
+	var s = Shelf.make()
+	let l = s.list()
+	try s.list().set(0, value: "new-{1}") otherwise panic("none")
+	print("{l.count()}\n")
+end 'elementSet'
+
+function popped()
+	var s = Shelf.make()
+	let l = s.list()
+	let x = try s.list().pop() otherwise panic("none")
+	print("{l.count()} {x}\n")
+end 'popped'
+
+function exchanged()
+	var s = Shelf.make()
+	let l = s.peek()
+	let x = exchange(s.peek().name, value: "new-{1}")
+	print("{l.name} {x}\n")
+end 'exchanged'
+
+function chained()
+	var w = Wrap.make()
+	let l = w.inner().peek()
+	w.inner().peek().name = "new-{1}"
+	print("{l.name}\n")
+end 'chained'
+
+function chainedOntoMutatingLender()
+	var w = Wrap.make()
+	let l = w.inner().peek()
+	w.inner().first().name = "new-{1}"
+	print("{l.name}\n")
+end 'chainedOntoMutatingLender'
+
+function lentFromField()
+	var w = Wrap.make()
+	let l = w.shelf.peek()
+	set(w.shelf.peek())
+	print("{l.name}\n")
+end 'lentFromField'
+
+function elementOfArray()
+	var all = [Item.make("a-{1}")]
+	let l = try all.get(0) otherwise panic("none")
+	set(try all.get(0) otherwise panic("none"))
+	print("{l.name}\n")
+end 'elementOfArray'
+
+function lentOfElement()
+	var all = [Shelf.make()]
+	let l = try all.get(0) otherwise panic("none")
+	set((try all.get(0) otherwise panic("none")).peek())
+	print("{l.item.name}\n")
+end 'lentOfElement'
+
+function loopVariable()
+	var all = [Shelf.make()]
+	for mutates sh in all 'each'
+		let l = sh.peek()
+		set(sh.peek())
+		print("{l.name}\n")
+	end 'each'
+end 'loopVariable'
+
+function varView()
+	var s = Shelf.make()
+	var v = s.peek()
+	set(s.peek())
+	print("{v.name}\n")
+end 'varView'
+
+function viewOfBytes()
+	var s = Shelf.make()
+	let v = s.peek().name.sliceBytes(0, endPos: 3)
+	set(s.peek())
+	print("{v}\n")
+end 'viewOfBytes'
+
+function recordHoldingView()
+	var s = Shelf.make()
+	let h = Holding.make(s.list().slice(0, endIndex: 0))
+	reset(s.list())
+	print("{h.names.count()}\n")
+end 'recordHoldingView'
+
+function capturedByClosure()
+	var s = Shelf.make()
+	let l = s.peek()
+	let f = function() returns String gives l.name.clone()
+	set(s.peek())
+	print("{f()}\n")
+end 'capturedByClosure'
+
+function matchedLater()
+	var s = Shelf.make()
+	let l = s.load()
+	drop(s.load())
+	match l 'm'
+		item(i) then print("{i.name}\n")
+		empty then print("empty\n")
+	end 'm'
+end 'matchedLater'
+
+function readNextIteration()
+	var s = Shelf.make()
+	let l = s.peek()
+	for i in 0 upto 2 'twice'
+		print("{l.name}\n")
+		s.peek().hits = i
+	end 'twice'
+end 'readNextIteration'
+
+function main() returns ExitCode
+	passedMutates()
+	assigned()
+	calledMutatesSelf()
+	pushed()
+	elementSet()
+	popped()
+	exchanged()
+	chained()
+	chainedOntoMutatingLender()
+	lentFromField()
+	elementOfArray()
+	lentOfElement()
+	loopVariable()
+	varView()
+	viewOfBytes()
+	recordHoldingView()
+	capturedByClosure()
+	matchedLater()
+	readNextIteration()
+	inSelf()
+	return 0
+end 'main'

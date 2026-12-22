@@ -995,7 +995,19 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 	if target != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).intrinsic != ast.Intrinsic.intrNone 'builtin'
 		return lowerBuiltinWitness(l, p: p, ms: ms, c: c, target: target, recv: recv, base: base, mark: mark)
 	end 'builtin'
-	let dst = callResult(l, p: p, ms: ms, node: node)
+	// The method a bound call runs may give the address of the place it lends where the requirement, and so the call, gives
+	// the value there.
+	var loads = false
+	if kind == ast.CallKind.callBound and target != ast.noFunc and not lendsByAddressAt(l, p: p, ms: ms, node: node) 'bound'
+		let lent = appliedTypeOf(l, p: p, ms: ms, node: node)
+		loads = lendsAsAddress(p, ms: ms, target: target, t: lent)
+	end 'bound'
+	var dst as Reg
+	if loads 'address'
+		dst = newReg(l, kind: IrKind.kindScalar)
+	end 'address' else 'result'
+		dst = callResult(l, p: p, ms: ms, node: node)
+	end 'result'
 	if iface != ast.noType 'witness'
 		noteWitnessed(l, ms: ms, node: node)
 	end 'witness' else 'direct'
@@ -1017,6 +1029,7 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 		popPending(l, n: mark)
 		continueUnlessThrown(l, p: p, ms: ms, err: err, t: errTy, at: c.node)
 	end 'throwing'
+	if loads then return lentValueAt(l, p: p, ms: ms, addr: dst, t: exprType(p, module: l.module, node: node))
 	if dst == noReg then return konst(l, value: 0 as Word)
 	return dst
 end 'callOn'
@@ -1031,20 +1044,27 @@ function emitCallOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		for i in 1 upto args.count() 'rest'
 			rest.push(args.get(i))
 		end 'rest'
-		// The method that meets a requirement lending a tuple lends one at the instance the call sees.
+		let lends = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.method).result == ast.ResultConv.resultBorrowed
 		let result = appliedTypeOf(l, p: p, ms: ms, node: c.node)
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.method).result == ast.ResultConv.resultBorrowed and ast.isTupleType(ms.types, reads: p.types, t: result) 'lentTuple'
-			rest.push(lentTupleArea(l, p: p, ms: ms, tuple: result))
-		end 'lentTuple' else if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.method).result != ast.ResultConv.resultBorrowed 'owned'
-			pushResultArea(l, p: p, ms: ms, args: rest, t: result)
-		end 'owned'
-		let sig = requirementSignature(l, p: p, ms: ms, c: c)
+		pushWitnessArea(l, p: p, ms: ms, args: rest, lends: lends, t: result)
+		let sig = requirementSignature(l, p: p, ms: ms, c: c, lends: lends, result: result)
 		let instr = l.b.callWitness(dst, conv: receiverConv(c.info.selfConv), slot: slot, recv: argAt(args, index: 0), args: rest, err: err, sig: sig)
 		emit(l, i: instr)
 		return
 	end 'witness'
 	emitCall(l, p: p, ms: ms, dst: dst, target: target, args: args, err: err)
 end 'emitCallOf'
+
+// pushWitnessArea gives the arguments args of a call through a table the frame area that its result, of the type t that is
+// an instance's, goes to: that of a tuple it lends, whose elements the method that meets the requirement writes there at the
+// instance the call sees, or that of a result held in place that it does not lend.
+function pushWitnessArea(mutates l Lowerer, p ast.Project, ms ast.ModuleState, mutates args RegList, lends bool, t ast.TypeID)
+	if not lends 'owned'
+		pushResultArea(l, p: p, ms: ms, args: args, t: t)
+	end 'owned' else if ast.isTupleType(ms.types, reads: p.types, t: t) 'lentTuple'
+		args.push(lentTupleArea(l, p: p, ms: ms, tuple: t))
+	end 'lentTuple'
+end 'pushWitnessArea'
 
 // argumentFloats is which of the arguments of a call through a table, the value the table holds being the first, pass a float,
 // by their place; the parameters are those of the requirement, as the call sees them.
@@ -1059,25 +1079,12 @@ end 'argumentFloats'
 
 // requirementSignature is the float signature of a call through the table of an interface value: the value the box holds
 // first, never a float, since no float meets an interface, then the requirement's parameters as the call sees them, the
-// types of the interface value bound, which the declaration of every method that meets the requirement has.
-function requirementSignature(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns FloatSignature
+// types of the interface value bound, which the declaration of every method that meets the requirement has. lends and
+// result are whether the requirement lends and the type of what the call gives.
+function requirementSignature(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, lends bool, result ast.TypeID) returns FloatSignature
 	let args = argumentFloats(l, p: p, ms: ms, c: c)
-	let lends = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.method).result == ast.ResultConv.resultBorrowed
-	let result = appliedTypeOf(l, p: p, ms: ms, node: c.node)
 	return FloatSignature.make(args, result: not lends and ast.isFloatType(ms.types, reads: p.types, t: result))
 end 'requirementSignature'
-
-// loadLent is the value at addr, the place that the call node lends to be changed.
-function loadLent(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, addr Reg) returns Reg
-	let t = exprType(p, module: l.module, node: node)
-	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
-	if lentInByte(l, p: p, ms: ms, t: t) 'byte'
-		emit(l, i: newLoadByteAt(d, addr: addr))
-		return d
-	end 'byte'
-	emit(l, i: newLoadAt(d, addr: addr, filled: false))
-	return d
-end 'loadLent'
 
 // lentInByte is whether a place of the type t, which the body names, that a call lends by address is one byte wide: where
 // an array keeps an element of the type in a byte (holding, inElement). Such a place is read and written one byte at a
@@ -1114,17 +1121,7 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 			return konst(l, value: 0 as Word)
 		end 'never'
 		if not lendsByAddressAt(l, p: p, ms: ms, node: node) then return result
-		// A place lent to be changed is the address of its word, and of a value held in place the address of its words, which
-		// is its value.
-		return match held(l, p: p, ms: ms, t: exprType(p, module: l.module, node: node)) 'holding'
-			heldAddress(_) gives result
-			heldWord gives loadLent(l, p: p, ms: ms, node: node, addr: result)
-			heldString gives loadLent(l, p: p, ms: ms, node: node, addr: result)
-			heldBox gives loadLent(l, p: p, ms: ms, node: node, addr: result)
-			heldTagged gives loadLent(l, p: p, ms: ms, node: node, addr: result)
-			heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-			heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
-		end 'holding'
+		return lentValueAt(l, p: p, ms: ms, addr: result, t: exprType(p, module: l.module, node: node))
 	end 'call'
 	if kind == ast.CallKind.callSend then return lowerSend(l, p: p, ms: ms, c: c)
 	if kind == ast.CallKind.callValue 'value'
@@ -1304,8 +1301,8 @@ function callResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 end 'callResult'
 
 // lendsByAddressAt is whether the call at node is given the address of the place it lends (ast.lendsByAddress), the
-// place's word: a read of the value loads it, and a change writes through it. A call through a bound or an interface value
-// is the requirement's. A
+// place's word: a read of the value loads it, and a change writes through it. It is the form the call gives: through a
+// bound or an interface value the requirement's, whatever the method it runs gives (callOn, witnessTable). A
 // value held in place is the address of its words already, so the callee returns that, and a place of it is the caller's
 // own word that holds it (heldPlace), as every place of a value held in place is.
 function lendsByAddressAt(l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns bool

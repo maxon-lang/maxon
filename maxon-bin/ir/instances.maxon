@@ -646,13 +646,14 @@ function noteTable(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 	return true
 end 'noteTable'
 
-// noteWidening adds what a widening stub runs to those found: the method it calls, and the methods of the table it boxes
-// that method's result with.
-function noteWidening(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, stub ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+// noteAdapter adds what a stub of a table (ast.FuncEntry.adapts) runs to those found: the method it calls, and for a
+// widening stub the methods of the table it boxes that method's result with.
+function noteAdapter(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, stub ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: stub).clone()
-	if not noteFound(p, ms: ms, module: module, site: site, target: entry.widens, found: found, errs: errs) 'deep'
+	if not noteFound(p, ms: ms, module: module, site: site, target: entry.adapts, found: found, errs: errs) 'deep'
 		return false
 	end 'deep'
+	if entry.widenedFrom == ast.noType then return true
 	let unbound = ast.TypeIDList.create(0)
 	var methods = ast.FuncIDList.create(0)
 	match consumes witnessTable(p, ms: ms, module: entry.module, site: site, src: entry.widenedFrom, iface: entry.retTy, lent: false, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), errs: errs) 'table'
@@ -665,7 +666,7 @@ function noteWidening(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 		end 'deep'
 	end 'methods'
 	return true
-end 'noteWidening'
+end 'noteAdapter'
 
 // noteInstance adds the instance a call at site runs to those found, when it is a new one, and says whether its type
 // arguments are finite. A target that is none was refused already.
@@ -694,9 +695,9 @@ function noteFound(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 		let handler = resolveTarget(p, ms: ms, module: module, site: site, receiver: 0 as ast.NodeID, info: send, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), errs: errs)
 		return noteInstance(p, ms: ms, module: module, site: site, target: handler, found: found, errs: errs) and notePolicies(p, ms: ms, module: module, site: site, handler: sends, found: found, errs: errs)
 	end 'stub'
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).widens != ast.noFunc 'widening'
-		return noteWidening(p, ms: ms, module: module, site: site, stub: target, found: found, errs: errs)
-	end 'widening'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).adapts != ast.noFunc 'adapter'
+		return noteAdapter(p, ms: ms, module: module, site: site, stub: target, found: found, errs: errs)
+	end 'adapter'
 	if not requireFinite(p, ms: ms, module: module, site: site, instance: target, errs: errs) then return false
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).module == diag.stdlibID 'std'
 		panic("{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: target)} is a generic of the standard library, which has no body to lower")
@@ -935,7 +936,7 @@ function followInstances(p ast.Project, mutates ms ast.ModuleState, mutates foun
 	var next = from
 	while next < found.list.count() 'follow'
 		let instance = found.list.get(next)
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).sendsTo != ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).widens != ast.noFunc 'stub'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).sendsTo != ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).adapts != ast.noFunc 'stub'
 			next = next + 1
 			continue 'follow'
 		end 'stub'

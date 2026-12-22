@@ -757,9 +757,11 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   or the `init` of `Type from "text"`, each of which takes a value of its own from what it calls (`E9000`: declare it
   `returns T`).
 - **A requirement can lend a place.** `function label() returns borrowed String` in an interface is met by a method that
-  lends one, and by one that gives a value only where the value is a scalar that is not a float, the one kind whose
-  borrow and value are the same word (`E3016`, naming `returns borrowed`, for any other: a call through the requirement
-  would own nothing it could drop). A call through it, on a value of a type parameter or of the interface, is a
+  lends one, and by one that gives a value only where the requirement's receiver is `let` and the value is a scalar that
+  is not a float, the one kind whose borrow and value are the same word (`E3016` for any other: a call through the
+  requirement would own nothing it could drop). A `mutates self` requirement lends a place to be changed, which a value
+  has none of, so only a method that lends one meets it; declare the method `returns borrowed`, or the requirement
+  without `borrowed`. A call through it, on a value of a type parameter or of the interface, is a
   projection as a direct call is (`check.requirementCall` gives every such call the requirement's result), so it borrows
   the receiver and the lent arguments for as long as the caller uses the place. A requirement that lends may throw, as a
   function may.
@@ -785,14 +787,22 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   the module's typing), lends that place at its address (`ast.lendsByAddress`, the one function that lowering, the
   interpreter and the tables of interface values ask). Called on a receiver the caller may change (a `var`, a `mutates`
   parameter, a writable part of either, a place lent to be changed), the place may be assigned through and passed
-  `mutates`, and the receiver is held for as long as the place is used, as any change holds it (`check.lendsWritably`);
+  `mutates`, and the receiver is held for as long as the place is used, as any change holds it (`check.lendsWritably`).
+  Such a change is a change of a part of the receiver that the caller does not know, through every lend of a chain
+  (`check.requireLentReceiverChangeable`): while a `let` or a `var` bound to what the receiver lends is still used, or a
+  `for`, a `match`, an argument, an operand, a part of a string, the target of an assignment or a value that holds a
+  borrow holds the receiver, it is `E3186`; while a coroutine has the receiver it is `E3943` or `E3102`; in the argument
+  of a lazy parameter it is `E3983`; and a closure that reads the receiver allows it, as it allows a change of its parts;
   called on a receiver the caller may only read (a `let`, a `let` parameter, a `let` receiver), the place is read-only
   and the receiver is shared, so several such reads may be live at once. The others stay read-only and give the value
-  where they lend, as before: a method that meets a requirement of an interface that its type's declaration or an
-  extension of its module says the type implements (its table calls it as the requirement lends), one whose receiver is passed in registers (a scalar, a String: what it lends is a copy, and a change through it
-  is `E2013`, saying so), one that lends a String (a view of bytes) or a tuple (a box of borrows), the contents of a
+  where they lend, as before: a method that meets a requirement of an interface that its type's declaration says the type
+  implements, one whose receiver is passed in registers (a scalar, a String: what it lends is a copy, and a change through
+  it is `E2013`, saying so), one that lends a String (a view of bytes) or a tuple (a box of borrows), the contents of a
   frozen value, an element of a collection (a byte of a byte array and a record held in place have no word of their own),
   a place in a parameter, and a built-in that lends a view. A read through the address is the load the value's read was.
+  A conformance that an extension gives, of any module, changes nothing of how the method lends: a call through a type
+  parameter loads the value at the address where the requirement gives the value, and an interface value's table holds a
+  stub that does (`ast.loadStub`).
 - **A `mutates self` method lends a place to be changed** (`ast.lendsToChange`), as Hylo's `inout` accessor does: `function
   first(mutates self) returns borrowed Cell` gives a place that the caller assigns through (`p.first().n = 10`), passes to
   a `mutates` parameter (`bump(p.first().n)`), calls a `mutates self` method on, and reads as the form above lets it. The
@@ -1442,6 +1452,8 @@ end 'main'
   die at the end of its scope, and a `try x as Square` that passes the failure on drops it as the failure leaves; after
   the statement, on the path where the cast succeeded, `x` is moved. A cast of any other operand, a call's result or a
   field, drops the interface value where the cast fails, as any value in flight is dropped where an operation fails.
+- **Built-in methods.** A table has no code to call for a built-in method, so a value whose requirement a built-in meets
+  (an Array's `get`) is put in no interface value (`E9000`): call it on the value, or through a bound of a type parameter.
 - **Which interfaces.** One whose requirement names `Self`, or is static, is a bound and nothing else (`E3905`, in the
   verify stage, when every interface has its requirements); one with associated types is a value type with them bound
   (`Seq with Integer`), or bare (`Seq`), a value of any type that implements it whatever that type binds them to, through
@@ -1454,7 +1466,7 @@ end 'main'
   requirement takes and throws what it does at the conformance's bindings, and gives the same or, where its result is a
   held associated type itself, a value of the type the conformance binds there, which is put in a value of the interface
   it is held at. The value's table calls, for such a requirement, a stub that calls the conformer's method and puts what
-  it gives in a new box with its own type's table (`ast.widenStub`, `ir.lowerWidenStub`), so each value a held result
+  it gives in a new box with its own type's table (`ast.widenStub`, `ir.lowerAdapterStub`), so each value a held result
   gives is boxed as it comes out, and is no view; the other requirements are the methods, and a value of the instance
   the conformance binds is boxed with the conformance's own table, with no stub (`tests/ir`). A position that a
   parameter names, a result that names it inside another type, and a result that is lent are not widened, since the
@@ -2934,8 +2946,9 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   - a local `var` or a `mutates` parameter, or a field of one, passed to a `mutates` parameter is lent to be changed
     until the await: any use is `E3102`, maxon's message. A parameter is lent as maxon lends a parameter's cell: its
     promise is tied, so it is awaited before the function returns, while the function's caller still lends it the
-    place. Anything else by reference (an element, a field of `self`, a capture) is `E2015`, and a function value that
-    lives on and borrows what is lent is `E3186`;
+    place. A place that a method lends to be changed lies in its receiver, so passing it `mutates` lends the coroutine
+    the receiver, under the same rule. Anything else by reference (an element, a field of `self`, a capture) is `E2015`,
+    and a function value that lives on and borrows what is lent is `E3186`;
   - a promise is taken only by a `consumes` parameter (`E3141` at a `let` one).
 - **A promise in a local is linear.** It is never copied, and never dropped there: on every path out of its scope it is awaited, cancelled,
   returned or passed to a `consumes` parameter, else `E3213`. Awaiting or cancelling it again is `E3142`, and awaiting
@@ -3930,7 +3943,8 @@ only where the callee reads the parameter, so `log.debug("x = {expensive()}")` c
 level and a branch: nothing of the argument is evaluated, allocated or boxed. A default of a lazy parameter is lazy too.
 
 - **At the call** the argument may only read the caller's places, which it lends until the call ends. It moves none,
-  consumes none, passes none to a `mutates` or `sets` parameter, and no other argument of the same call changes or takes a
+  consumes none, passes none to a `mutates` or `sets` parameter, directly or through a place that a method lends, and no
+  other argument of the same call changes or takes a
   place it reads (`E3983`, whose fix binds the value with `let` before the call); it holds no `try`, `await` or closure
   (`E3984`). Its temporaries are its own.
 - **In the callee** a read gives what the argument gives, lent as a `let` parameter's value is, so `log.info(message)` with a

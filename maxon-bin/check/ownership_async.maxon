@@ -235,19 +235,43 @@ end 'hasInterpolation'
 // lendToChange lends a local variable passed to a mutates parameter, or a field of one, to be changed, and so a mutates
 // parameter, which is the function's to change until it returns, as maxon lends a parameter's cell: the promise is tied,
 // so it is awaited before the function returns, and the coroutine has the place only while the function's caller has
-// lent it to the function. Nothing else is lent: an element, a frozen value, a capture or a field of self.
+// lent it to the function. A place that a method lends to be changed lies in its receiver, so the coroutine has the
+// receiver. Nothing else is lent: an element, a frozen value, a capture or a field of self.
 function lendToChange(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, site diag.U32, consumes s OwnState) returns OwnState
-	let path = pathOf(o, p: p, ms: ms, e: arg)
-	if not path.isPlace() then return s
-	let root = o.c.typing.localAt(path.root as Count).clone()
+	var places = AccessPaths.create(0)
+	let call = projectionOf(o, ms: ms, e: arg)
+	if call == 0 'named'
+		places.push(pathOf(o, p: p, ms: ms, e: arg))
+	end 'named' else if lendsWritably(o, p: p, ms: ms, call: call) and not readsLentTry(o, ms: ms, e: arg) 'lent'
+		// Any other lend was refused at the argument.
+		places = lentPaths(o, p: p, ms: ms, e: arg)
+	end 'lent'
+	let element = call != 0 and lendsElementOfCollection(o, p: p, ms: ms, call: call)
 	let argSite = offsetOfOwn(o, p: p, ms: ms, node: arg)
-	let changes = root.conv == ast.Convention.convMutates if root.isParam else root.isVar
-	if not changes or root.isCapture or root.isSelf or root.projected or path.crossesElement() or path.crossesFrozen() 'notLocal'
-		fail(o, p: p, site: argSite, code: diag.errUnsupportedFeature, msg: diag.asyncLocalByReference(root.name))
-		return s
-	end 'notLocal'
-	return lend(o, p: p, ms: ms, root: path.root, exclusive: true, site: site, argSite: argSite, s: s)
+	var out = s
+	for path in places 'places'
+		if not path.isPlace() then continue 'places'
+		let root = o.c.typing.localAt(path.root as Count).clone()
+		let changes = root.conv == ast.Convention.convMutates if root.isParam else root.isVar
+		if not changes or root.isCapture or root.isSelf or root.projected or element or path.crossesElement() or path.crossesFrozen() 'notLocal'
+			fail(o, p: p, site: argSite, code: diag.errUnsupportedFeature, msg: diag.asyncLocalByReference(root.name))
+			continue 'places'
+		end 'notLocal'
+		out = lend(o, p: p, ms: ms, root: path.root, exclusive: true, site: site, argSite: argSite, s: out)
+	end 'places'
+	return out
 end 'lendToChange'
+
+// lendsElementOfCollection is whether the place call lends is, or lies inside, an element that a built-in collection lends.
+function lendsElementOfCollection(o Ownership, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
+	var link = call
+	while link != 0 'links'
+		if lendsBuiltIn(o, p: p, ms: ms, call: link) then return true
+		let receiver = ast.callReceiver(ms.tree(), e: link, kind: ownCall(o, node: link).kind)
+		link = 0 as ast.NodeID if receiver == 0 else projectionOf(o, ms: ms, e: receiver)
+	end 'links'
+	return false
+end 'lendsElementOfCollection'
 
 // lend records that a coroutine borrows root. A function value that borrows root and lives on would reach it while the
 // coroutine has it, so one that changes it, or any for a lend to be changed, is refused.

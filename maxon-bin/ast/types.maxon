@@ -1042,9 +1042,11 @@ export type FuncEntry
 	export var conditionalBounds as Count
 	// sendsTo is, for a send stub (sendStub), the message it sends, and noFunc for every other function.
 	export var sendsTo as FuncID
-	// widens is, for a widening stub (widenStub), the method it calls, whose result, of the type widenedFrom, it puts in a value
-	// of its own result's interface; noFunc for every other function.
-	export var widens as FuncID
+	// adapts is, for a stub that a table calls in place of a method, that method: a widening stub (widenStub), which puts the
+	// method's result, of the type widenedFrom, in a value of its own result's interface, or a load stub (loadStub), whose
+	// widenedFrom is noType, which gives the value in the place the method lends by address. It is noFunc for every other
+	// function.
+	export var adapts as FuncID
 	export var widenedFrom as TypeID
 	// refused is whether an error that halts refused the function's signature, so that its entry may lack what the declaration
 	// writes: a call of it is a consequence of that error.
@@ -1071,7 +1073,7 @@ export type FuncEntry
 	end 'selfMarked'
 
 	export static function make(consumes name String, consumes visibility String, module diag.ModuleID, nodeID NodeID) returns FuncEntry
-		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, policy: noType, policyWritten: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, deferredTy: noType, deferredErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, widens: noFunc, widenedFrom: noType, refused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
+		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, policy: noType, policyWritten: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, deferredTy: noType, deferredErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, refused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
 	end 'make'
 
 	export function addParam(mutates self, consumes spec ParamSpec)
@@ -4359,10 +4361,30 @@ end 'stubBehaviour'
 
 // widenStub is the function that the table of a value widened to an interface (Widening) calls for the requirement that
 // method meets: it takes what method takes, as method does, and puts the value of the type from that method gives in a value
-// of heldAt, with the table named heldTable, which it gives. One for each in the slot of the module whose stage asks for it,
-// which boxes the value, as an instance is; its name tells it apart by the table it boxes with.
+// of heldAt, with the table named heldTable, which it gives. Its name tells it apart by the table it boxes with.
 export function widenStub(mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, module diag.ModuleID, method FuncID, owner TypeID, from TypeID, heldAt TypeID, heldTable String) returns FuncID
-	let key = "widen;{method};{owner};{heldTable}"
+	let name = "{funcEntry(ft, funcReads: funcReads, f: method).name} widened by {heldTable}"
+	let stub = adapterStub(ft, funcReads: funcReads, tt: tt, reads: reads, module: module, method: method, owner: owner, key: "widen;{method};{owner};{heldTable}", name: name)
+	ft.openEntry(stub).widenedFrom = from
+	ft.openEntry(stub).retTy = heldAt
+	return stub
+end 'widenStub'
+
+// loadStub is the function that a table calls for a requirement that gives a value where method, which meets it, lends
+// its place by address: it takes what method takes, as method does, and gives the value in that place as a borrow. Its
+// name holds method's whole link name, since extensions of two modules may each give one type a method of one name, and
+// the link keeps one definition of a name.
+export function loadStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, module diag.ModuleID, method FuncID, owner TypeID) returns FuncID
+	let name = "{funcLinkNameIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: method)} lent by value"
+	let stub = adapterStub(ft, funcReads: funcReads, tt: tt, reads: reads, module: module, method: method, owner: owner, key: "load;{method};{owner}", name: name)
+	ft.openEntry(stub).result = ResultConv.resultBorrowed
+	return stub
+end 'loadStub'
+
+// adapterStub is the stub named name that a table calls in place of method: it takes what method takes, as method does, and
+// throws and gives what method does, but for what its caller sets. There is one for each key in the slot of the module whose
+// stage asks for it, which boxes the value, as an instance is.
+function adapterStub(mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, module diag.ModuleID, method FuncID, owner TypeID, consumes key String, consumes name String) returns FuncID
 	var slot as Count
 	if ft.instCache.find(key, slot: slot) then return ft.instCache.valueAt(slot)
 	let m = funcEntry(ft, funcReads: funcReads, f: method).clone()
@@ -4370,13 +4392,12 @@ export function widenStub(mutates ft FuncSlot, funcReads FuncTable, mutates tt T
 	if m.genericOrigin != noFunc 'instance'
 		generics = cloneTypeArgs(funcEntry(ft, funcReads: funcReads, f: m.genericOrigin).generics)
 	end 'instance'
-	var stub = FuncEntry.make("{m.name} widened by {heldTable}", visibility: "export", module: module, nodeID: 0 as NodeID)
+	var stub = FuncEntry.make(name, visibility: "export", module: module, nodeID: 0 as NodeID)
 	stub.hasReceiver = m.hasReceiver
 	stub.selfConv = m.selfConv
 	stub.ownerTy = owner
-	stub.widens = method
-	stub.widenedFrom = from
-	stub.retTy = heldAt
+	stub.adapts = method
+	stub.retTy = substituteType(tt, reads: reads, t: m.retTy, params: generics, args: m.typeArgs)
 	stub.errTy = substituteType(tt, reads: reads, t: m.errTy, params: generics, args: m.typeArgs)
 	for param in m.params 'params'
 		var spec = param.clone()
@@ -4387,10 +4408,10 @@ export function widenStub(mutates ft FuncSlot, funcReads FuncTable, mutates tt T
 	let id = allocFuncIn(ft, f: stub)
 	ft.instCache.insert(key, value: id)
 	return id
-end 'widenStub'
+end 'adapterStub'
 
 // isLinkedOnce is whether the code of a function is made by every module that needs it, as an instance's or a send stub's
 // is, so that the link keeps one definition of its name.
 export function isLinkedOnce(f FuncEntry) returns bool
-	return f.genericOrigin != noFunc or f.sendsTo != noFunc or f.widens != noFunc
+	return f.genericOrigin != noFunc or f.sendsTo != noFunc or f.adapts != noFunc
 end 'isLinkedOnce'

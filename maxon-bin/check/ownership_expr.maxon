@@ -331,17 +331,19 @@ end 'viewsBytes'
 
 // changesProjection says whether e is a part of a borrowed result, which the change does not reach through a path of the
 // caller's, and refuses the change where the function lends the place only to be read. Its refusals carry no fix: a copy
-// would take the change, which the program meant for the place, and lose it silently. One that lends it to be changed
-// (lendsToChange) took its receiver mutates at the call, which the call's own checks hold to a writable, unlent place, and
-// whatever the change overlaps meets the holds of its lenders (lentPaths). what is how the change is said.
-function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, what String) returns bool
+// would take the change, which the program meant for the place, and lose it silently. Where the function lends the place to
+// be changed, the change is one of the receiver it lies in (requireLentReceiverChangeable). what is how the change is said.
+function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, what String, s OwnState) returns bool
 	let call = projectionOf(o, ms: ms, e: e)
 	if call == 0 then return false
 	if readsLentTry(o, ms: ms, e: e) 'fallback'
 		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "a try that gives a value on a failure lends the place, or its fallback, only to be read, so what it gives cannot be {what}; change the place inside a try that leaves on a failure, as a try block does, or change a copy")
 		return true
 	end 'fallback'
-	if lendsWritably(o, p: p, ms: ms, call: call) then return true
+	if lendsWritably(o, p: p, ms: ms, call: call) 'writable'
+		requireLentReceiverChangeable(o, p: p, ms: ms, call: call, site: site, s: s)
+		return true
+	end 'writable'
 	let name = projectionName(o, p: p, ms: ms, call: call)
 	let receiver = ast.callReceiver(ms.tree(), e: call, kind: ownCall(o, node: call).kind)
 	if receiver != 0 and (ast.heldAsString(ms.types, reads: p.types, t: ownType(o, node: receiver)) or not ast.isManagedType(ms.types, reads: p.types, t: ownType(o, node: receiver))) 'registers'
@@ -361,6 +363,28 @@ function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{name}' returns a borrowed place to be read, so what it gives cannot be {what}; change the place it borrows from instead, or change a copy: 'var x = {name}(...).clone()'")
 	return true
 end 'changesProjection'
+
+// requireLentReceiverChangeable holds a change of a place that call lends to be changed to what a change of a part of its
+// receiver is held to, through the chain of calls that lend the receiver in turn. A call that takes its receiver mutates
+// (ast.lendsToChange) held it there; one that lends by address (ast.lendsByAddress) takes it let, so nothing has. The
+// receiver is a place the caller may change (lendsWritably).
+function requireLentReceiverChangeable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, site diag.U32, s OwnState)
+	var link = call
+	while not ast.lendsToChange(ownCall(o, node: link).result, selfConv: ownCall(o, node: link).selfConv) 'byAddress'
+		let receiver = ast.callReceiver(ms.tree(), e: link, kind: ownCall(o, node: link).kind)
+		link = projectionOf(o, ms: ms, e: receiver)
+		if link == 0 'place'
+			let path = lendingPath(o, p: p, ms: ms, e: receiver)
+			if o.lazyArgs > 0 'lazy'
+				fail(o, p: p, site: site, code: diag.errLazyArgumentChanges, msg: lazyArgumentChange("changes '{pathText(o, p: p, ms: ms, path: path)}' through what it lends"))
+				return
+			end 'lazy'
+			requireNotProjectedBy(o, p: p, ms: ms, path: path, site: site, byChange: true, ofPart: true)
+			requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: s)
+			return
+		end 'place'
+	end 'byAddress'
+end 'requireLentReceiverChangeable'
 
 // lendsWritably is whether the call, which returns a borrowed place, lends it to be changed: a method that changes self
 // before it lends (ast.lendsToChange), whose receiver must be one the caller may change, or one whose place lies in self
@@ -833,11 +857,12 @@ function requireNotProjected(mutates o Ownership, p ast.Project, mutates ms ast.
 end 'requireNotProjected'
 
 // requireNotProjectedBy is requireNotProjected for a change of the place where byChange, which what keepsItsPlace holds may
-// see, and for a move otherwise.
-function requireNotProjectedBy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, byChange bool)
+// see, and for a move otherwise. ofPart is whether what changes is a part of path that no path names, which leaves what
+// path holds in place.
+function requireNotProjectedBy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32, byChange bool, ofPart bool = false)
 	for i in 0 upto o.projections.count() 'each'
 		if not projectionOverlaps(o, p: p, ms: ms, index: i, path: path) then continue 'each'
-		if o.projectionAt(i).kind == OwnProjectionKind.projectCapture and path.steps.count() > 0 then continue 'each'
+		if o.projectionAt(i).kind == OwnProjectionKind.projectCapture and (ofPart or path.steps.count() > 0) then continue 'each'
 		let pr = o.projectionAt(i).clone()
 		if pr.lender != ast.noLocal 'lent'
 			if lentChanged(o, p: p, ms: ms, holder: pr.lender, lender: pathText(o, p: p, ms: ms, path: pr.subject), bound: pr.bound, site: site) then return
@@ -1390,7 +1415,7 @@ function callExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		let callee = ast.callExprCallee(ms.tree(), id: e)
 		let held = o.projections.count()
 		let out = expr(o, p: p, ms: ms, e: callee, s: s)
-		requireCallable(o, p: p, ms: ms, callee: callee)
+		requireCallable(o, p: p, ms: ms, callee: callee, s: out)
 		hold(o, p: p, ms: ms, place: callee, kind: OwnProjectionKind.projectArgument, byAddress: false)
 		let after = userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), e: e, call: call, receiver: 0 as ast.NodeID, s: out)
 		release(o, mark: held)
@@ -1676,7 +1701,7 @@ function mutatesArgument(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	let out = eval(o, p: p, ms: ms, e: e, s: s)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	if refusedLazyChange(o, p: p, ms: ms, e: e, site: site, to: "the 'mutates' parameter '{dest.name}'") then return out
-	if changesProjection(o, p: p, ms: ms, e: e, site: site, what: "passed to the 'mutates' parameter '{dest.name}'") 'projection'
+	if changesProjection(o, p: p, ms: ms, e: e, site: site, what: "passed to the 'mutates' parameter '{dest.name}'", s: out) 'projection'
 		return out
 	end 'projection'
 	let path = pathOf(o, p: p, ms: ms, e: e)

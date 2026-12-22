@@ -1194,8 +1194,9 @@ function cursorKind(l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.
 	return IrKind.kindTagged if ast.heldAsTagged(ms.types, reads: p.types, t: applied) else IrKind.kindManaged
 end 'cursorKind'
 
-// protocolCall calls a method of the iteration protocol on recv and gives the register that has its result: dst, or the
-// register of an operation that a built-in iterator's method lowers to in place. One that throws goes to exit when it
+// protocolCall calls a method of the iteration protocol on recv and gives the register that has its result: dst, the
+// register of an operation that a built-in iterator's method lowers to in place, or that of the value loaded from the place
+// that the method lends by address. One that throws goes to exit when it
 // fails: the error is IterationError, which carries nothing to drop. resultTy is the type of the value the method gives.
 // text, where it is a register, is passed after the receiver: the specifier an interpolation hands to a type's own
 // `toString(format)`.
@@ -1217,24 +1218,29 @@ function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	end 'direct'
 	var err = noReg
 	if fails then err = newReg(l, kind: IrKind.kindScalar)
+	let given = applyType(l, p: p, ms: ms, t: resultTy)
+	var place = noReg
 	if dispatched 'table'
 		// An interface value walks through the table it carries: each call is an indirect call of the slot of the requirement.
 		let lends = info.result == ast.ResultConv.resultBorrowed
-		let given = applyType(l, p: p, ms: ms, t: resultTy)
 		let sig = FloatSignature.make(0 as FloatMask, result: not lends and ast.isFloatType(ms.types, reads: p.types, t: given))
 		let slot = ast.requirementSlot(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, iface: iface, sig: info.method)
 		var rest = RegList.create(0)
-		if not lends then pushResultArea(l, p: p, ms: ms, args: rest, t: given)
+		pushWitnessArea(l, p: p, ms: ms, args: rest, lends: lends, t: given)
 		let call = l.b.callWitness(dst, conv: receiverConv(info.selfConv), slot: slot, recv: recv, args: rest, err: err, sig: sig)
 		emit(l, i: call)
 	end 'table' else 'direct'
 		var args = argsOf1(recv)
 		if text != noReg then args.push(text)
-		emitCall(l, p: p, ms: ms, dst: dst, target: target, args: args, err: err)
+		// A protocol call takes the value of what it is lent, which the method it runs may give by address.
+		if dst != noReg and lendsAsAddress(p, ms: ms, target: target, t: given) then place = newReg(l, kind: IrKind.kindScalar)
+		emitCall(l, p: p, ms: ms, dst: dst if place == noReg else place, target: target, args: args, err: err)
 	end 'direct'
-	if not fails then return dst
-	let ok = l.b.newBlock()
-	continueUnlessFailed(l, err: err, failed: exit, ok: ok)
+	if fails 'throwing'
+		let ok = l.b.newBlock()
+		continueUnlessFailed(l, err: err, failed: exit, ok: ok)
+	end 'throwing'
+	if place != noReg then return lentValueAt(l, p: p, ms: ms, addr: place, t: resultTy)
 	return dst
 end 'protocolCall'
 
@@ -1245,9 +1251,9 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).sendsTo != ast.noFunc 'stub'
 		return lowerSendStub(p, ms: ms, fn: fn, instances: instances)
 	end 'stub'
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).widens != ast.noFunc 'widening'
-		return lowerWidenStub(p, ms: ms, fn: fn, instances: instances)
-	end 'widening'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).adapts != ast.noFunc 'adapter'
+		return lowerAdapterStub(p, ms: ms, fn: fn, instances: instances)
+	end 'adapter'
 	ast.enterBody(p, ms: ms, f: fn)
 	var l = Lowerer.new(exchange(instances, value: InstanceSet.new()))
 	var bindParams = ast.TypeIDList.create(0)

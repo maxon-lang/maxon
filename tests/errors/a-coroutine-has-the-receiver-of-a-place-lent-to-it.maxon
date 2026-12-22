@@ -1,0 +1,156 @@
+// expect-error: E2015 at 96:27
+// expect-error: E3943 at 109:9
+// expect-error: E3943 at 116:2
+// expect-error: E3102 at 123:6
+// expect-error: E3102 at 123:8
+// expect-error: E3102 at 130:2
+// expect-error: E3102 at 137:10
+// expect-error: E2015 at 143:21
+// unsupported-targets: wasm32-wasi
+// A coroutine that reads the receiver of a lend refuses a change through it, and one given a lent place to change has the
+// receiver until its promise is awaited. An element of a collection, and a place in 'self', is lent to no coroutine.
+typealias Count = int(0 to 1000)
+
+typealias Names = Array with String
+
+type Item
+	export var name as String
+	export var hits as Count
+
+	static function make(consumes name String) returns Self
+		return Self{name: name, hits: 1}
+	end 'make'
+
+	function rename(mutates self, consumes to String)
+		self.name = to
+	end 'rename'
+end 'Item'
+
+union Load
+	empty
+	item(i Item)
+end 'Load'
+
+type Shelf
+	export var item as Item
+	export var names as Names
+	export var held as Load
+
+	static function make() returns Self
+		return Self{item: Item.make("jar-{1}"), names: ["first-{1}", "second-{2}"], held: Load.item(Item.make("held-{1}"))}
+	end 'make'
+
+	function peek() returns borrowed Item
+		return self.item
+	end 'peek'
+
+	function list() returns borrowed Names
+		return self.names
+	end 'list'
+
+	function load() returns borrowed Load
+		return self.held
+	end 'load'
+
+	function first(mutates self) returns borrowed Item
+		return self.item
+	end 'first'
+end 'Shelf'
+
+function set(mutates i Item)
+	i = Item.make("replaced-{1}")
+end 'set'
+
+function slow(s Shelf) returns String
+	return s.peek().name.clone()
+end 'slow'
+
+function fill(mutates i Item)
+	i.name = "filled-{1}"
+end 'fill'
+
+function count(mutates n Count)
+	n = 9
+end 'count'
+
+typealias Items = Array with Item
+
+type Cells
+	export var all as Items
+
+	static function make() returns Self
+		return Self{all: [Item.make("c-{1}")]}
+	end 'make'
+
+	function first(mutates self) returns borrowed Item
+		return try self.all.get(0) otherwise panic("none")
+	end 'first'
+
+	function add(mutates self)
+		self.all.push(Item.make("d-{1}"))
+	end 'add'
+end 'Cells'
+
+extension Shelf
+	function fillOwn(mutates self)
+		let p = async fill(self.peek())
+		await p
+	end 'fillOwn'
+end 'Shelf'
+
+function fromSelf()
+	var s = Shelf.make()
+	s.fillOwn()
+end 'fromSelf'
+
+function passedWhileRead()
+	var s = Shelf.make()
+	let p = async slow(s)
+	fill(s.peek())
+	print("{await p}\n")
+end 'passedWhileRead'
+
+function assignedWhileRead()
+	var s = Shelf.make()
+	let p = async slow(s)
+	s.peek().name = "new-{1}"
+	print("{await p}\n")
+end 'assignedWhileRead'
+
+function lentByAddress()
+	var s = Shelf.make()
+	let p = async fill(s.peek())
+	set(s.item)
+	await p
+end 'lentByAddress'
+
+function lentByMutatingMethod()
+	var c = Cells.make()
+	let p = async fill(c.first())
+	c.add()
+	await p
+end 'lentByMutatingMethod'
+
+function lentScalar()
+	var s = Shelf.make()
+	let p = async count(s.peek().hits)
+	print("{s.item.hits}\n")
+	await p
+end 'lentScalar'
+
+function lentElement()
+	var all = [Item.make("a-{1}")]
+	let p = async fill(try all.get(0) otherwise panic("none"))
+	await p
+end 'lentElement'
+
+function main() returns ExitCode
+	passedWhileRead()
+	assignedWhileRead()
+	lentByAddress()
+	lentByMutatingMethod()
+	lentScalar()
+	lentElement()
+	fromSelf()
+	return 0
+end 'main'

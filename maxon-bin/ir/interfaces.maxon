@@ -51,14 +51,11 @@ function witnessTable(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 	var methods = ast.FuncIDList.create(0)
 	for i in 0 upto reqs.count() 'methods'
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: reqs.get(i).sig).name.clone()
+		var method as ast.FuncID
 		match consumes tableMethod(p, ms: ms, module: module, site: site, concrete: concrete, name: name, witness: witness, widened: widened, index: i, errs: errs) 'method'
-			some(fid) then methods.push(fid)
+			some(fid) then method = fid
 			none then return Option.none
 		end 'method'
-		let method = methods.get(methods.count() - 1)
-		if lendsByAddressIn(p, ms: ms, f: method) != lendsByAddressIn(p, ms: ms, f: reqs.get(i).sig) 'lending'
-			panic("lower: '{name}' lends by address and its requirement does not, or the other way about (check.lendsInSelf)")
-		end 'lending'
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).intrinsic != ast.Intrinsic.intrNone 'builtin'
 			pushInstanceError(p, module: module, site: site, code: diag.errUnsupported, message: "Unsupported: an interface value of a '{ast.typeName(ms.types, reads: p.types, t: concrete)}', whose '{name}' is built in, has no code to call through its table; call it on the value, or through a bound of a type parameter", errs: errs)
 			return Option.none
@@ -67,6 +64,15 @@ function witnessTable(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 			pushInstanceError(p, module: module, site: site, code: diag.errUnsupported, message: "Unsupported: an interface value of a '{ast.typeName(ms.types, reads: p.types, t: concrete)}', whose '{name}' defers its reply, which only a send runs: send it through a handle of the service, a '{ast.typeName(ms.types, reads: p.types, t: concrete)}.handle' or the interface's handle", errs: errs)
 			return Option.none
 		end 'deferring'
+		// A call through the table cannot know which method it runs, so the table holds what gives the requirement's form.
+		let given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).retTy
+		let asked = lendsByAddressIn(p, ms: ms, f: reqs.get(i).sig)
+		if lendsAsAddress(p, ms: ms, target: method, t: given) 'address'
+			if not asked then method = ast.loadStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: module, method: method, owner: concrete)
+		end 'address' else if asked and not ast.isTupleType(ms.types, reads: p.types, t: given) 'value'
+			panic("lower: '{name}' gives a value where its requirement lends a place to be changed (check.meetsResult)")
+		end 'value'
+		methods.push(method)
 	end 'methods'
 	var symbol = "{tableWord} {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: boxedTy)} as {ast.typeLinkNameIn(p, tt: ms.types, reads: p.types, t: wanted)} by {ast.moduleLinkPath(p, modID: conformance)}{ast.carriedSuffix(p, tt: ms.types, reads: p.types, ws: witness, at: 0, arg: concrete)}"
 	if widened.isSome() 'widened'
@@ -267,10 +273,39 @@ function interfaceOfReceiver(p ast.Project, mutates ms ast.ModuleState, t ast.Ty
 	return ast.noType
 end 'interfaceOfReceiver'
 
-// lowerWidenStub is the IR of a widening stub (ast.widenStub): it passes what it is given to its method as it was given,
-// and puts the value the method gives in a new box on the heap, with the table of its type as the stub's interface, which
-// it gives. A method that fails fails the stub with its error, which is the requirement's, and has dropped what it took.
-function lowerWidenStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances InstanceSet) returns IrFunction
+// lendsAsAddress is whether a call of target, whose result is of the type t at its instance, is given the address of the
+// place target lends: as lendsByAddressIn says, but for a tuple, whose elements' borrows go in a frame area of the caller's
+// whatever the generic it is an instance of lends.
+function lendsAsAddress(p ast.Project, ms ast.ModuleState, target ast.FuncID, t ast.TypeID) returns bool
+	return lendsByAddressIn(p, ms: ms, f: target) and not ast.isTupleType(ms.types, reads: p.types, t: t)
+end 'lendsAsAddress'
+
+// lentValueAt is the value, as a borrow, at addr, the address that a function gave of a place of the type t that it lends.
+// Of a value held in place the address is the value.
+function lentValueAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, t ast.TypeID) returns Reg
+	match held(l, p: p, ms: ms, t: t) 'holding'
+		heldAddress(_) then return addr
+		heldWord or
+		heldString or
+		heldBox or
+		heldTagged then break
+		heldInline(_) panic("ir: a variable that holds words of its own or a byte of a buffer")
+		heldPacked panic("ir: a variable that holds words of its own or a byte of a buffer")
+	end 'holding'
+	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: t))
+	if lentInByte(l, p: p, ms: ms, t: t) 'byte'
+		emit(l, i: newLoadByteAt(d, addr: addr))
+		return d
+	end 'byte'
+	emit(l, i: newLoadAt(d, addr: addr, filled: false))
+	return d
+end 'lentValueAt'
+
+// lowerAdapterStub is the IR of a stub of a table (ast.FuncEntry.adapts): it passes what it is given to its method as it was
+// given. A widening stub (ast.widenStub) puts the value the method gives in a new box on the heap, with the table of its type
+// as the stub's interface, which it gives; a load stub (ast.loadStub) gives the value in the place whose address the method
+// gives. A method that fails fails the stub with its error, which is the requirement's, and has dropped what it took.
+function lowerAdapterStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances InstanceSet) returns IrFunction
 	var l = startStub(p, ms: ms, fn: fn, instances: instances)
 	let stub = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	var args = RegList.create(0)
@@ -284,14 +319,21 @@ function lowerWidenStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID
 		index = table.successor(index)
 	end 'params'
 	let from = stub.widenedFrom
-	let v = newReg(l, kind: kindOf(l, p: p, ms: ms, t: from))
+	let loads = from == ast.noType
+	let v = newReg(l, kind: IrKind.kindScalar if loads else kindOf(l, p: p, ms: ms, t: from))
 	let err = errorRegOf(l, p: p, ms: ms, errTy: stub.errTy)
-	emitCall(l, p: p, ms: ms, dst: v, target: stub.widens, args: args, err: err)
+	emitCall(l, p: p, ms: ms, dst: v, target: stub.adapts, args: args, err: err)
 	// A stub is no test, so no handler reports its failure at a node.
 	if err != noReg then continueUnlessThrown(l, p: p, ms: ms, err: err, t: stub.errTy, at: 0 as ast.NodeID)
-	let box = boxInterface(l, p: p, ms: ms, e: 0 as ast.NodeID, v: v, ty: from, iface: stub.retTy)
-	return finishStub(l, p: p, ms: ms, fn: fn, result: box, instances: instances)
-end 'lowerWidenStub'
+	var result as Reg
+	if loads 'load'
+		// Only after the failure is passed on: a method that failed gave no address.
+		result = lentValueAt(l, p: p, ms: ms, addr: v, t: stub.retTy)
+	end 'load' else 'box'
+		result = boxInterface(l, p: p, ms: ms, e: 0 as ast.NodeID, v: v, ty: from, iface: stub.retTy)
+	end 'box'
+	return finishStub(l, p: p, ms: ms, fn: fn, result: result, instances: instances)
+end 'lowerAdapterStub'
 
 // passedKind is the kind of the register that a function is given for a parameter of the type t that it takes as conv: the
 // box of a value held in place that it consumes, which its caller boxed (argValue), and otherwise the value's own.

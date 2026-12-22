@@ -324,7 +324,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let sigStatic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).isStatic
 	let sigResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result
 	let sigBrand = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retBrand
-	if m != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic == sigStatic and (sigStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv == sigConv) and witnessMatches(c, p: p, ms: ms, m: m, own: own, at: WitnessAt.declaration, wantSpecs: want.specs, wantReturn: want.result, wantError: want.thrown, wantResult: sigResult, wantBrand: sigBrand) 'matches'
+	if m != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic == sigStatic and (sigStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv == sigConv) and witnessMatches(c, p: p, ms: ms, m: m, own: own, at: WitnessAt.declaration, wantSpecs: want.specs, wantReturn: want.result, wantError: want.thrown, wantResult: sigResult, wantConv: sigConv, wantBrand: sigBrand) 'matches'
 		if refusesBuiltInWitness(c, p: p, ms: ms, site: site, own: own, m: m, conditions: conditions, typeName: typeName, ifaceName: ifaceName, errs: errs) then return false
 		if refusesExpandedUse(c, p: p, ms: ms, node: site, fid: m, use: ExpandedUse.witness(typeName.clone(), ifaceName: ifaceName.clone()), errs: errs) then return false
 		holdToRequirement(c, p: p, ms: ms, site: site, req: req, method: m, typeName: typeName, errs: errs)
@@ -343,7 +343,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	// a body that changes its receiver is: the requirement says the caller lends the receiver to be changed.
 	let mStatic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic
 	let mConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv
-	if not sigStatic and not mStatic and sigConv == ast.Convention.convMutates and mConv == ast.Convention.convLet and witnessMatches(c, p: p, ms: ms, m: m, own: own, at: WitnessAt.declaration, wantSpecs: want.specs, wantReturn: want.result, wantError: want.thrown, wantResult: sigResult, wantBrand: sigBrand) 'receiver'
+	if not sigStatic and not mStatic and sigConv == ast.Convention.convMutates and mConv == ast.Convention.convLet and witnessMatches(c, p: p, ms: ms, m: m, own: own, at: WitnessAt.declaration, wantSpecs: want.specs, wantReturn: want.result, wantError: want.thrown, wantResult: sigResult, wantConv: sigConv, wantBrand: sigBrand) 'receiver'
 		var fix = diag.Fix.none()
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).module == c.modID 'here'
 			fix = mutatesSelfFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).nodeID)
@@ -353,12 +353,12 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	end 'receiver'
 	// One that gives a value where the requirement lends a place is mended by lending it, which its return checks.
 	let mResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result
-	if mStatic == sigStatic and (sigStatic or mConv == sigConv) and sigResult == ast.ResultConv.resultBorrowed and mResult == ast.ResultConv.resultOwned and witnessMatches(c, p: p, ms: ms, m: m, own: own, at: WitnessAt.declaration, wantSpecs: want.specs, wantReturn: want.result, wantError: want.thrown, wantResult: mResult, wantBrand: sigBrand) 'lends'
+	if mStatic == sigStatic and (sigStatic or mConv == sigConv) and sigResult == ast.ResultConv.resultBorrowed and mResult == ast.ResultConv.resultOwned and witnessMatches(c, p: p, ms: ms, m: m, own: own, at: WitnessAt.declaration, wantSpecs: want.specs, wantReturn: want.result, wantError: want.thrown, wantResult: mResult, wantConv: sigConv, wantBrand: sigBrand) 'lends'
 		var fix = diag.Fix.none()
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).module == c.modID 'here'
 			fix = borrowedResultFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).nodeID)
 		end 'here'
-		lacks.addWrong("{sigName}() gives a value where {ifaceName} lends a place (expected {wanted})", fix: fix)
+		lacks.addWrong("{sigName}() gives a value where {ifaceName} lends a place (expected {wanted}): declare it 'returns borrowed', or drop 'borrowed' from {ifaceName}'s requirement", fix: fix)
 		return true
 	end 'lends'
 	lacks.addWrong("{methodSignatureText(p, ms: ms, m: m)} (expected {wanted})", fix: diag.Fix.none())
@@ -445,7 +445,7 @@ end 'requiredSignatureText'
 // witnessMatches is whether the method m, which meets a requirement for the type own, takes and gives what the requirement
 // does there. A method that an extension of an interface adds does at its instance for own, and one that an extension of the
 // integers adds at the integer type its `Self` is bound to (selfBinding).
-function witnessMatches(c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncID, own ast.TypeID, at WitnessAt, wantSpecs ast.ParamSpecList, wantReturn ast.TypeID, wantError ast.TypeID, wantResult ast.ResultConv, wantBrand ast.Brand) returns bool
+function witnessMatches(c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncID, own ast.TypeID, at WitnessAt, wantSpecs ast.ParamSpecList, wantReturn ast.TypeID, wantError ast.TypeID, wantResult ast.ResultConv, wantConv ast.Convention, wantBrand ast.Brand) returns bool
 	var specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params.clone()
 	// A message that defers its reply meets a requirement by what its header declares, which its senders await.
 	var ret = ast.replyTypeOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m))
@@ -468,7 +468,7 @@ function witnessMatches(c Checker, p ast.Project, mutates ms ast.ModuleState, m 
 		err = ast.substituteType(ms.types, reads: p.types, t: err, params: generics, args: args)
 	end 'bound'
 	if not sameSpecs(p, ms: ms, a: specs, b: wantSpecs) or ret != wantReturn or err != wantError then return false
-	if not meetsResult(p, ms: ms, have: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result, want: wantResult, t: ret) then return false
+	if not meetsResult(p, ms: ms, have: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result, want: wantResult, wantConv: wantConv, t: ret) then return false
 	return sameBrands(c, p: p, ms: ms, specs: specs, want: wantSpecs, ret: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).retBrand, wantRet: wantBrand)
 end 'witnessMatches'
 
@@ -516,7 +516,7 @@ function instanceWitnessLack(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		let m = uniqueMethod(c, p: p, ms: ms, t: arg, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name)
 		if m == ast.noFunc or not ast.isIntegerSelf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).ownerTy) then continue 'requirements'
 		let want = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: arg, req: req)
-		if witnessMatches(c, p: p, ms: ms, m: m, own: arg, at: WitnessAt.instance, wantSpecs: want.specs, wantReturn: want.result, wantError: want.thrown, wantResult: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result, wantBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retBrand) then continue 'requirements'
+		if witnessMatches(c, p: p, ms: ms, m: m, own: arg, at: WitnessAt.instance, wantSpecs: want.specs, wantReturn: want.result, wantError: want.thrown, wantResult: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result, wantConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv, wantBrand: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).retBrand) then continue 'requirements'
 		return Option.some("its method {methodSignatureText(p, ms: ms, m: m)} is generic over its `Self`, which is '{nameOfType(p, ms: ms, t: arg)}' here, and does not meet {requiredSignatureText(p, ms: ms, req: req, own: arg)}")
 	end 'requirements'
 	return Option.none
@@ -532,12 +532,14 @@ function sameBrands(c Checker, p ast.Project, ms ast.ModuleState, specs ast.Para
 	return true
 end 'sameBrands'
 
-// meetsResult is whether a method whose result is have meets a requirement whose result is want, of the type t. A call
-// through the requirement takes the result as want says, the same word whatever method runs: a method that lends a place
-// meets only a requirement that lends one, and one that gives a value only one that gives a value, except where the value
-// is a scalar that is not a float, which a borrow of it is too.
-function meetsResult(p ast.Project, ms ast.ModuleState, have ast.ResultConv, want ast.ResultConv, t ast.TypeID) returns bool
+// meetsResult is whether a method whose result is have meets a requirement whose result is want, of the type t, and whose
+// receiver is wantConv. A call through the requirement takes the result as want says, the same word whatever method runs: a
+// method that lends a place meets only a requirement that lends one, and one that gives a value only one that gives a value,
+// except where the requirement lends a scalar that is not a float to be read, which a borrow of the value is too. A place
+// lent to be changed is met by a method that lends one, since a value has no place.
+function meetsResult(p ast.Project, ms ast.ModuleState, have ast.ResultConv, want ast.ResultConv, wantConv ast.Convention, t ast.TypeID) returns bool
 	if have == want then return true
+	if ast.lendsToChange(want, selfConv: wantConv) then return false
 	return want == ast.ResultConv.resultBorrowed and not ast.isManagedType(ms.types, reads: p.types, t: t) and not ast.isFloatType(ms.types, reads: p.types, t: t)
 end 'meetsResult'
 

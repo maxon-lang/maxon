@@ -692,7 +692,8 @@
   `Iterable` that walks one, borrow each element where maxon shares it by a reference count. Moving it on is `E3900`, whose
   fix is the copy, `.clone()`, with the `where ... implements Copyable` the method then needs: a choice, since a type
   argument may change in place, which `maxon fix --choices` makes (see "A value has one owner"). A method that
-  gives a value meets a requirement that lends only where the value is a scalar that is not a float (`E3016` otherwise).
+  gives a value meets a requirement that lends only where the requirement's receiver is `let` and the value is a scalar
+  that is not a float (`E3016` otherwise).
 - maxon's `Cloneable`, `clone() returns Self`, is met by the `clone()` every Copyable type has (see "Generics" in SUBSET.md): the
   interface extends `Copyable`, so a type that implements it and cannot be copied is `E3918` where maxon would refuse its
   generated `clone()`, and no type declares a `clone()` of its own: `stdlib/core/PrimitiveExtensions.maxon` has none of

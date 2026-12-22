@@ -1,0 +1,148 @@
+// A change through a place that a method lends by address is a change of the receiver that goes through where nothing
+// holds it: one after another, after the last read of what the receiver lent, in a loop that binds the lend again, beside
+// a lend of another receiver, under a closure that reads the receiver, and after a match or a for that lent from it.
+typealias Count = int(0 to 1000)
+
+typealias Names = Array with String
+
+type Item
+	export var name as String
+	export var hits as Count
+
+	static function make(consumes name String) returns Self
+		return Self{name: name, hits: 1}
+	end 'make'
+
+	function rename(mutates self, consumes to String)
+		self.name = to
+	end 'rename'
+end 'Item'
+
+union Load
+	empty
+	item(i Item)
+end 'Load'
+
+type Shelf
+	export var item as Item
+	export var names as Names
+	export var held as Load
+
+	static function make() returns Self
+		return Self{item: Item.make("jar-{1}"), names: ["first-{1}"], held: Load.item(Item.make("held-{1}"))}
+	end 'make'
+
+	function peek() returns borrowed Item
+		return self.item
+	end 'peek'
+
+	function list() returns borrowed Names
+		return self.names
+	end 'list'
+
+	function load() returns borrowed Load
+		return self.held
+	end 'load'
+end 'Shelf'
+
+type Pair
+	export var left as Shelf
+	export var right as Shelf
+
+	static function make() returns Self
+		return Self{left: Shelf.make(), right: Shelf.make()}
+	end 'make'
+end 'Pair'
+
+function set(mutates i Item)
+	i = Item.make("set-{1}")
+end 'set'
+
+function drop(mutates l Load)
+	l = Load.empty
+end 'drop'
+
+function grown(mutates i Item) returns Count
+	i.hits = 7
+	return 3
+end 'grown'
+
+function sequential()
+	var s = Shelf.make()
+	set(s.peek())
+	s.peek().name = "new-{1}"
+	s.peek().rename("renamed-{1}")
+	s.list().push("second-{2}")
+	let h = grown(s.peek())
+	s.peek().hits = h
+	print("{s.item.name} {s.item.hits} {s.names.count()}\n")
+end 'sequential'
+
+function afterTheLastRead()
+	var s = Shelf.make()
+	let l = s.peek()
+	let n = s.list()
+	print("{l.name} {n.count()} {s.peek().hits}\n")
+	set(s.peek())
+	print("{s.item.name}\n")
+end 'afterTheLastRead'
+
+function inALoop()
+	var s = Shelf.make()
+	for i in 0 upto 3 'each'
+		let l = s.peek()
+		print("{l.hits} ")
+		s.peek().hits = i
+	end 'each'
+	print("{s.item.hits}\n")
+end 'inALoop'
+
+function besideAnotherReceiver()
+	var p = Pair.make()
+	let l = p.left.peek()
+	set(p.right.peek())
+	p.right.peek().hits = 9
+	print("{l.name} {p.right.item.name} {p.right.item.hits}\n")
+end 'besideAnotherReceiver'
+
+function underAReadingClosure(mutates s Shelf)
+	let f = function() returns String gives s.item.name.clone()
+	s.peek().name = "new-{1}"
+	print("{f()}\n")
+	set(s.peek())
+	print("{f()}\n")
+end 'underAReadingClosure'
+
+function afterAMatchAndAFor()
+	var s = Shelf.make()
+	match s.load() 'm'
+		item(i) then print("{i.name} ")
+		empty then print("empty ")
+	end 'm'
+	drop(s.load())
+	for n in s.list() 'walk'
+		print("{n} ")
+	end 'walk'
+	s.list().push("second-{2}")
+	print("{s.names.count()}\n")
+end 'afterAMatchAndAFor'
+
+function main() returns ExitCode
+	sequential()
+	afterTheLastRead()
+	inALoop()
+	besideAnotherReceiver()
+	var s = Shelf.make()
+	underAReadingClosure(s)
+	afterAMatchAndAFor()
+	return 0
+end 'main'
+
+//> renamed-1 3 2
+//> jar-1 1 1
+//> set-1
+//> 1 0 1 2
+//> jar-1 set-1 9
+//> new-1
+//> set-1
+//> held-1 first-1 2

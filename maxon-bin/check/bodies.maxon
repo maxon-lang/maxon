@@ -299,7 +299,8 @@ end 'holdsErrorSite'
 // here, from the body's typing, which the verify of every module that calls it waits on. A receiver passed in registers (a
 // scalar, a String), a String or a tuple lent (a view of bytes, a box of borrows), an element of a collection (a byte of a
 // byte array and a record held in place have no word of their own), the contents of a frozen value, and a method that meets
-// an interface's requirement (whose table calls it as the requirement lends) keep lending the value.
+// a requirement of an interface its type's declaration names keep lending the value. A conformance an extension adds changes
+// nothing: the method's module cannot see every one, and a table gives the requirement's form itself (ir.witnessTable).
 function lendsInSelf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 	if entry.result != ast.ResultConv.resultBorrowed or not entry.hasReceiver or entry.selfConv != ast.Convention.convLet 'notLetLender'
@@ -311,7 +312,7 @@ function lendsInSelf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDec
 	if ast.heldAsString(ms.types, reads: p.types, t: entry.retTy) or ast.isTupleType(ms.types, reads: p.types, t: entry.retTy) or ast.typeKind(ms.types, reads: p.types, t: entry.retTy) == ast.TypeKind.builtinFrozen 'view'
 		return false
 	end 'view'
-	if meetsRequirement(p, ms: ms, owner: entry.ownerTy, name: entry.name) or meetsByExtension(p, ms: ms, owner: entry.ownerTy, name: entry.name) then return false
+	if meetsRequirement(p, ms: ms, owner: entry.ownerTy, name: entry.name) then return false
 	var lent = 0 as Count
 	for n in (f.id as Count) upto (f.closer as Count) 'nodes'
 		let id = n as ast.NodeID
@@ -364,25 +365,13 @@ function placeInSelf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 	return false
 end 'placeInSelf'
 
-// meetsRequirement is whether a method called name of the type owner meets a requirement of an interface the type
-// implements, whose table calls it as the requirement lends.
+// meetsRequirement is whether a method called name of the type owner meets a requirement of an interface that the type's
+// declaration says it implements.
 function meetsRequirement(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool
 	let origin = ast.originOf(ms.types, reads: p.types, t: owner)
 	_ = try firstRequirement(p, ms: ms, ifaces: ast.typeEntry(ms.types, reads: p.types, t: origin).conforms, name: name) otherwise return false
 	return true
 end 'meetsRequirement'
-
-// meetsByExtension is meetsRequirement for an interface that an extension of the module says the type implements.
-function meetsByExtension(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool
-	let origin = ast.originOf(ms.types, reads: p.types, t: owner)
-	for k in 0 upto ms.tables.partCount() 'parts'
-		for conform in ms.tables.extConformsAt(k) 'conformances'
-			if ast.originOf(ms.types, reads: p.types, t: conform.owner) != origin then continue 'conformances'
-			if ast.requirementsNamed(ms.types, reads: p.types, iface: conform.iface, name: name).count() > 0 then return true
-		end 'conformances'
-	end 'parts'
-	return false
-end 'meetsByExtension'
 
 // finishFunction keeps what the check of a function recorded with the function.
 function finishFunction(mutates c Checker, node ast.NodeID)
