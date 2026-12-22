@@ -1211,6 +1211,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 10:44:00 | 7f72ce8c | The detach-while-starting-threads case holds at any load | 330255 | 5625 | 6795 | 6407 | 14548836 | 1333.6 | 1388.8 | eric-pc x64-windows | busy machine | 4061 | 89140 | 9.1 | 2.2 | 1.0 | 15314 | — |
 | 2026-12-22 10:46:39 | e4f068ed | --verify-ir holds a closure's spans to the closure's own text | 330196 | 5595 | 6287 | 6177 | 14544868 | 1340.3 | 1397.8 | eric-pc x64-windows | Cached +16.0% since 42bc844c | 3999 | 89140 | 1.0 | 1.5 | 0.9 | 14757 | — |
 | 2026-12-22 11:10:38 | a7bd89a0 | A for and an interpolation take what a type lends, as the written calls do (#835) | 330526 | 5630 | 6193 | 6227 | 14558116 | 1329.9 | 1385.2 | eric-pc x64-windows | C2 +4.8% since 313895cd, Cached +15.6% since 42bc844c | 3991 | 89140 | 0.1 | 0.9 | 1.2 | 14744 | — |
+| 2026-12-22 11:27:47 | 1fcda021 | A caught error borrows only where its handler names it, and never outlives what it borrows (#837) | 330635 | 5673 | 6472 | 6284 | 14562532 | 1332.6 | 1386.1 | eric-pc x64-windows | C2 +5.7% since 313895cd, Cached +16.4% since 42bc844c | 4018 | 89140 | 4.0 | 0.9 | 2.0 | 14669 | — |
 
 ## Accepted rises
 
@@ -1594,6 +1595,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 10:44:00 | 7f72ce8c | eric-pc x64-windows | 6 | 78340413 | 10768.9 | 13734 | 1139.3 | 2.022 | 1.77 | 1.80 | — | 58926349 | 2.027 |
 | 2026-12-22 10:46:39 | e4f068ed | eric-pc x64-windows | 6 | 78340413 | 10768.9 | 12453 | 1140.1 | 2.022 | 2.11 | 1.88 | — | 58926349 | 2.027 |
 | 2026-12-22 11:10:38 | a7bd89a0 | eric-pc x64-windows | 6 | 78343332 | 10769.1 | 12421 | 1140.1 | 2.022 | 2.18 | 1.87 | — | 58928645 | 2.027 |
+| 2026-12-22 11:27:47 | 1fcda021 | eric-pc x64-windows | 6 | 76285111 | 10703.5 | 12421 | 1138.2 | 2.023 | 1.99 | 1.85 | — | 56817143 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
