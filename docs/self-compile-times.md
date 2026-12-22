@@ -1205,6 +1205,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 10:15:59 | b1923798 | A parallel loop keeps each failure as the type it is | 329865 | 5524 | 6336 | 6218 | 14525220 | 1329.9 | 1387.1 | eric-pc x64-windows | C2 +4.8% since 313895cd, Cached +15.5% since 42bc844c | 3979 | 88968 | 0.4 | 2.4 | 1.3 | 14767 | — |
 | 2026-12-22 10:16:00 | acbb4206 | A built-in operation that fails in a test fails it, with a report | 329902 | 5563 | 6259 | 6180 | 14528420 | 1318.3 | 1377.2 | eric-pc x64-windows | C2 +4.2% since 313895cd, Cached +15.2% since 42bc844c | 3969 | 88968 | 0.6 | 1.8 | 0.6 | 14657 | — |
 | 2026-12-22 10:21:59 | e152bff7 | A loop that asks the literal true is lowered with no edge out but its breaks | 329906 | 5571 | 6275 | 6591 | 14528164 | 1331.6 | 1389.7 | eric-pc x64-windows | busy machine | 4102 | 88968 | 6.9 | 6.0 | 1.2 | 15020 | — |
+| 2026-12-22 10:21:59 | 6b19d7fd | Each read of a lazy argument gets its own copy of the caller's code | 330183 | 5924 | 6358 | 6222 | 14545572 | 1335.0 | 1392.7 | eric-pc x64-windows | C2 +4.8% since 313895cd, Cached +18.1% since 42bc844c | 4070 | 88968 | 0.8 | 2.6 | 0.8 | 14700 | — |
 
 ## Accepted rises
 
@@ -1582,6 +1583,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 10:15:59 | b1923798 | eric-pc x64-windows | 6 | 78170577 | 10765.6 | 12187 | 1149.2 | 2.022 | 2.17 | 1.87 | — | 58751723 | 2.027 |
 | 2026-12-22 10:16:00 | acbb4206 | eric-pc x64-windows | 6 | 78333314 | 10769.1 | 12390 | 1149.3 | 2.022 | 2.23 | 1.89 | — | 58914289 | 2.027 |
 | 2026-12-22 10:21:59 | e152bff7 | eric-pc x64-windows | 6 | 78330998 | 10768.9 | 12890 | 1138.1 | 2.022 | 2.51 | 1.91 | — | 58914196 | 2.027 |
+| 2026-12-22 10:21:59 | 6b19d7fd | eric-pc x64-windows | 6 | 78332063 | 10768.5 | 12984 | 1138.8 | 2.022 | 2.60 | 1.93 | — | 58914196 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
