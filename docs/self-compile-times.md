@@ -1206,6 +1206,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 10:16:00 | acbb4206 | A built-in operation that fails in a test fails it, with a report | 329902 | 5563 | 6259 | 6180 | 14528420 | 1318.3 | 1377.2 | eric-pc x64-windows | C2 +4.2% since 313895cd, Cached +15.2% since 42bc844c | 3969 | 88968 | 0.6 | 1.8 | 0.6 | 14657 | — |
 | 2026-12-22 10:21:59 | e152bff7 | A loop that asks the literal true is lowered with no edge out but its breaks | 329906 | 5571 | 6275 | 6591 | 14528164 | 1331.6 | 1389.7 | eric-pc x64-windows | busy machine | 4102 | 88968 | 6.9 | 6.0 | 1.2 | 15020 | — |
 | 2026-12-22 10:21:59 | 6b19d7fd | Each read of a lazy argument gets its own copy of the caller's code | 330183 | 5924 | 6358 | 6222 | 14545572 | 1335.0 | 1392.7 | eric-pc x64-windows | C2 +4.8% since 313895cd, Cached +18.1% since 42bc844c | 4070 | 88968 | 0.8 | 2.6 | 0.8 | 14700 | — |
+| 2026-12-22 10:35:45 | 03a8bf02 | Arrays of bare numbers that join are built at the joined type, or the join is refused | 330265 | 5536 | 6747 | 6297 | 14548580 | 1327.5 | 1384.0 | eric-pc x64-windows | C2 +6.0% since 313895cd, Cached +15.7% since 42bc844c, Lint +4.8% | 3991 | 88968 | 1.4 | 2.2 | 1.2 | 15303 | — |
 
 ## Accepted rises
 
@@ -1584,6 +1585,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 10:16:00 | acbb4206 | eric-pc x64-windows | 6 | 78333314 | 10769.1 | 12390 | 1149.3 | 2.022 | 2.23 | 1.89 | — | 58914289 | 2.027 |
 | 2026-12-22 10:21:59 | e152bff7 | eric-pc x64-windows | 6 | 78330998 | 10768.9 | 12890 | 1138.1 | 2.022 | 2.51 | 1.91 | — | 58914196 | 2.027 |
 | 2026-12-22 10:21:59 | 6b19d7fd | eric-pc x64-windows | 6 | 78332063 | 10768.5 | 12984 | 1138.8 | 2.022 | 2.60 | 1.93 | — | 58914196 | 2.027 |
+| 2026-12-22 10:35:45 | 03a8bf02 | eric-pc x64-windows | 6 | 78345417 | 10768.8 | 13171 | 1140.5 | 2.022 | 2.11 | 1.88 | — | 58926348 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
