@@ -1,0 +1,234 @@
+// The condition of an `if` or a `while` is a block of its own, which holds the fallback of a try that lends a place and ends
+// it when that evaluation of the condition ends, once, however it does: true, false, or failed with a handler that reads an
+// error borrowing the fallback and returns, breaks, continues or throws. The handler runs inside the condition, so the
+// fallback outlives it.
+//> if: 5 1 0
+//> else if: 6 1 0
+//> not, and, or: 7 8 9
+//> while: 10 3
+//> a pass that ends the loop around: 11
+//> a pass that goes on: 12 13 14
+//> thrown from the handler: 15
+//> passed on to the try around: 16
+//> thrown in the condition: 17
+//> in a fallback of the condition: 18
+//> nested: 19 20
+//> unnamed: 1
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias Rows = Array with Nums
+
+typealias Walk = ArrayIterator with Num
+
+union Bad implements Error
+	plain
+	held(walk Walk)
+end 'Bad'
+
+union Refusal implements Error
+	refused(n Num)
+end 'Refusal'
+
+// numbers makes a row that yes fails over where n is 5 or more.
+function numbers(n Num) returns Nums
+	return [n, 8, 9]
+end 'numbers'
+
+function walk(items Nums) returns Walk
+	return try items.createIterator() otherwise panic("no element")
+end 'walk'
+
+function yes(items Nums, below Num) returns bool throws Bad
+	let first = try items.get(0) otherwise panic("an empty row")
+	if first >= 5 then throw Bad.held(walk(items))
+	return first < below
+end 'yes'
+
+function maybe(n Num) returns Num throws Bad
+	if n == 7 then throw Bad.plain
+	return n
+end 'maybe'
+
+// read takes the storage that a fallback freed too early would leave before it reads the error.
+function read(e Bad) returns Num
+	let noise = numbers(99)
+	return match e 'm'
+		plain gives 0
+		held(w) gives w.current() if noise.count() == 3 else 0
+	end 'm'
+end 'read'
+
+function inAnIf(rows Rows, n Num) returns Num
+	if (try yes(try rows.get(9) otherwise numbers(n), below: 3) otherwise (e) 'h'
+		return read(e)
+	end 'h') 'then'
+		return 1
+	end 'then'
+	return 0
+end 'inAnIf'
+
+function inAnElseIf(rows Rows, n Num) returns Num
+	if rows.count() == 9 'k'
+		return 9
+	end 'k' else if (try yes(try rows.get(9) otherwise numbers(n), below: 3) otherwise (e) 'h'
+		return read(e)
+	end 'h') 'then'
+		return 1
+	end 'then' else 'other'
+		return 0
+	end 'other'
+end 'inAnElseIf'
+
+function afterNot(rows Rows) returns Num
+	if not (try yes(try rows.get(9) otherwise numbers(7), below: 3) otherwise (e) 'h'
+		return read(e)
+	end 'h') 'then'
+		return 1
+	end 'then'
+	return 0
+end 'afterNot'
+
+function beforeAnd(rows Rows) returns Num
+	if (try yes(try rows.get(9) otherwise numbers(8), below: 3) otherwise (e) 'h'
+		return read(e)
+	end 'h') and rows.count() > 0 'then'
+		return 1
+	end 'then'
+	return 0
+end 'beforeAnd'
+
+function afterOr(rows Rows) returns Num
+	if rows.count() == 9 or (try yes(try rows.get(9) otherwise numbers(9), below: 3) otherwise (e) 'h'
+		return read(e)
+	end 'h') 'then'
+		return 1
+	end 'then'
+	return 0
+end 'afterOr'
+
+// inAWhile holds a fallback on each evaluation: it runs passes, and then fails or, where last is not 5 or more, is false.
+function inAWhile(rows Rows, last Num) returns Num
+	var pass = 0 as Num
+	while (try yes(try rows.get(9) otherwise numbers(last if pass == 3 else 2), below: 3) otherwise (e) 'h'
+		return read(e)
+	end 'h') 'l'
+		pass = try pass + 1 otherwise panic("too many passes")
+	end 'l'
+	return pass
+end 'inAWhile'
+
+function endsTheLoopAround(rows Rows) returns Num
+	var seen = 0 as Num
+	while true 'l'
+		if (try yes(try rows.get(9) otherwise numbers(11), below: 3) otherwise (e) 'h'
+			seen = read(e)
+			break 'l'
+		end 'h') 'then'
+			print("not failed\n")
+		end 'then'
+	end 'l'
+	return seen
+end 'endsTheLoopAround'
+
+function goesOnWithTheLoopAround(rows Rows)
+	print("a pass that goes on:")
+	for i in 12 to 14 'l'
+		while (try yes(try rows.get(9) otherwise numbers(i), below: 3) otherwise (e) 'h'
+			print(" {read(e)}")
+			continue 'l'
+		end 'h') 'inner'
+			print("not failed\n")
+		end 'inner'
+	end 'l'
+	print("\n")
+end 'goesOnWithTheLoopAround'
+
+function throwsFromTheHandler(rows Rows) throws Refusal
+	while (try yes(try rows.get(9) otherwise numbers(15), below: 3) otherwise (e) 'h'
+		throw Refusal.refused(read(e))
+	end 'h') 'l'
+		print("not failed\n")
+	end 'l'
+end 'throwsFromTheHandler'
+
+function passesOnToTheTryAround(rows Rows) returns Num
+	let row = try rows.get(9) otherwise numbers(16)
+	try 'b'
+		if (try rows.get(9) otherwise numbers(4)).count() == 3 and try yes(row, below: 3) 'then'
+			return 1
+		end 'then'
+	end 'b' otherwise (e) 'h'
+		let noise = numbers(99)
+		match e 'm'
+			plain then return 0
+			held(w) then return w.current() if noise.count() == 3 else 0
+		end 'm'
+	end 'h'
+	return 0
+end 'passesOnToTheTryAround'
+
+function thrownInTheCondition(rows Rows) returns Num
+	while (try (try maybe(7) otherwise throw Bad.held(walk(try rows.get(9) otherwise numbers(17)))) otherwise (e) 'h'
+		return read(e)
+	end 'h') == 3 'l'
+		print("not failed\n")
+	end 'l'
+	return 0
+end 'thrownInTheCondition'
+
+function inAFallbackOfTheCondition(rows Rows) returns Num
+	if (try maybe(7) otherwise (1 if (try yes(try rows.get(9) otherwise numbers(18), below: 3) otherwise (e) 'h'
+		return read(e)
+	end 'h') else 2)) == 1 'then'
+		return 1
+	end 'then'
+	return 0
+end 'inAFallbackOfTheCondition'
+
+function nested(rows Rows)
+	print("nested:")
+	var outer = 0 as Num
+	while (try yes(try rows.get(9) otherwise numbers(20 if outer == 1 else 1), below: 3) otherwise (e) 'h'
+		print(" {read(e)}\n")
+		return
+	end 'h') 'outer'
+		outer = try outer + 1 otherwise panic("too many passes")
+		var inner = 0 as Num
+		while (try yes(try rows.get(9) otherwise numbers(19 if inner == 2 else 2), below: 3) otherwise (e) 'h'
+			print(" {read(e)}")
+			continue 'outer'
+		end 'h') 'inner'
+			inner = try inner + 1 otherwise panic("too many passes")
+		end 'inner'
+	end 'outer'
+end 'nested'
+
+function unnamed(rows Rows) returns Num
+	if (try yes(try rows.get(9) otherwise numbers(5), below: 3) otherwise true) 'then'
+		return 1
+	end 'then'
+	return 0
+end 'unnamed'
+
+function main() returns ExitCode
+	let rows = [numbers(1)]
+	print("if: {inAnIf(rows, n: 5)} {inAnIf(rows, n: 2)} {inAnIf(rows, n: 4)}\n")
+	print("else if: {inAnElseIf(rows, n: 6)} {inAnElseIf(rows, n: 2)} {inAnElseIf(rows, n: 4)}\n")
+	print("not, and, or: {afterNot(rows)} {beforeAnd(rows)} {afterOr(rows)}\n")
+	print("while: {inAWhile(rows, last: 10)} {inAWhile(rows, last: 4)}\n")
+	print("a pass that ends the loop around: {endsTheLoopAround(rows)}\n")
+	goesOnWithTheLoopAround(rows)
+	try throwsFromTheHandler(rows) otherwise (e) 'thrown'
+		match e 'm'
+			refused(n) then print("thrown from the handler: {n}\n")
+		end 'm'
+	end 'thrown'
+	print("passed on to the try around: {passesOnToTheTryAround(rows)}\n")
+	print("thrown in the condition: {thrownInTheCondition(rows)}\n")
+	print("in a fallback of the condition: {inAFallbackOfTheCondition(rows)}\n")
+	nested(rows)
+	print("unnamed: {unnamed(rows)}\n")
+	return 0
+end 'main'

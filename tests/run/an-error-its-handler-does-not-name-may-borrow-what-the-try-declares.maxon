@@ -1,0 +1,257 @@
+// An error borrows what a result of the failing call would, only where the handler can reach the error, which takes a name:
+// where the handler names none, the error may borrow what ends with the try, in every form of a try, whether a call or a
+// throw fails with it. A throw goes to the handler that takes it, as a call's failure does.
+//> block
+//> nested: inner
+//> nested: outer
+//> loop 0
+//> loop 1
+//> returned 2
+//> error that owns storage too
+//> payload binding
+//> variable of a for
+//> fallback
+//> value in flight
+//> if try: else
+//> if try: handler
+//> thrown
+//> thrown from a binding
+//> thrown again
+//> thrown in place of the error
+//> forms: 3 4 5
+//> thrown over 3 iterations
+//> parallel call
+//> parallel throw
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias Rows = Array with Nums
+
+typealias Names = Array with String
+
+typealias Walk = ArrayIterator with Num
+
+typealias NameWalk = ArrayIterator with String
+
+union Bad implements Error
+	plain
+	held(walk Walk)
+end 'Bad'
+
+union Both implements Error
+	plain
+	held(walk NameWalk, own Names)
+end 'Both'
+
+union Row
+	nothing
+	some_(items Nums)
+end 'Row'
+
+function numbers() returns Nums
+	return [7, 8]
+end 'numbers'
+
+function names() returns Names
+	return ["a string that is too long to lie in its words {numbers().count()}", "b"]
+end 'names'
+
+function walk(items Nums) returns Walk
+	return try items.createIterator() otherwise panic("no element")
+end 'walk'
+
+function check(items Nums) returns Num throws Bad
+	if items.count() > 1 then throw Bad.held(walk(items))
+	return 1
+end 'check'
+
+function both(items Names) returns Num throws Both
+	if items.count() > 1 'over'
+		throw Both.held(try items.createIterator() otherwise panic("no element"), own: items.clone())
+	end 'over'
+	return 1
+end 'both'
+
+function join(text String, n Num) returns String
+	return "{text}{n}"
+end 'join'
+
+function blocks()
+	try 'b'
+		let items = numbers()
+		print("{check(items)}\n")
+	end 'b' otherwise 'h'
+		print("block\n")
+	end 'h'
+	try 'outer'
+		let items = numbers()
+		try 'inner'
+			let more = numbers()
+			print("{check(more)}\n")
+		end 'inner' otherwise 'h'
+			print("nested: inner\n")
+			print("{check(items)}\n")
+		end 'h'
+	end 'outer' otherwise 'h'
+		print("nested: outer\n")
+	end 'h'
+end 'blocks'
+
+function loops() returns Num
+	for i in 0 upto 9 'l'
+		let items = numbers()
+		try 'b'
+			let more = numbers()
+			if i == 8 then break 'l'
+			print("{check(items)}{check(more)}\n")
+		end 'b' otherwise 'h'
+			if i == 2 then return i
+			print("loop {i}\n")
+			continue 'l'
+		end 'h'
+	end 'l'
+	return 9
+end 'loops'
+
+function lenders()
+	try 'b'
+		let items = names()
+		print("{both(items)}\n")
+	end 'b' otherwise 'h'
+		print("error that owns storage too\n")
+	end 'h'
+	try 'b'
+		let n = match Row.some_(numbers()) 'row'
+			nothing gives 0 as Num
+			some_(items) gives try check(items)
+		end 'row'
+		print("{n}\n")
+	end 'b' otherwise 'h'
+		print("payload binding\n")
+	end 'h'
+	try 'b'
+		let rows = [numbers()]
+		for row in rows 'l'
+			print("{try check(row)}\n")
+		end 'l'
+	end 'b' otherwise 'h'
+		print("variable of a for\n")
+	end 'h'
+	let none = Rows.create(0)
+	try 'b'
+		print("{try check(try none.get(1) otherwise numbers())}\n")
+	end 'b' otherwise 'h'
+		print("fallback\n")
+	end 'h'
+	try 'b'
+		let items = numbers()
+		print("{join("too long to lie in its words {items.count()}", n: check(items))}\n")
+	end 'b' otherwise 'h'
+		print("value in flight\n")
+	end 'h'
+	try 'b'
+		let items = numbers()
+		if let n = try check(items) 'ok'
+			print("{n}\n")
+		end 'ok' else 'failed'
+			print("if try: else\n")
+		end 'failed'
+		print("{check(items)}\n")
+	end 'b' otherwise 'h'
+		print("if try: handler\n")
+	end 'h'
+end 'lenders'
+
+function throws_()
+	try 'b'
+		let items = numbers()
+		if items.count() > 1 then throw Bad.held(walk(items))
+		print("no\n")
+	end 'b' otherwise 'h'
+		print("thrown\n")
+	end 'h'
+	try 'b'
+		let row = Row.some_(numbers())
+		match row 'row'
+			nothing then print("no\n")
+			some_(items) then throw Bad.held(walk(items))
+		end 'row'
+	end 'b' otherwise 'h'
+		print("thrown from a binding\n")
+	end 'h'
+	try 'b'
+		let items = numbers()
+		let n = try check(items) otherwise (e) 'inner'
+			throw e
+		end 'inner'
+		print("{n}\n")
+	end 'b' otherwise 'h'
+		print("thrown again\n")
+	end 'h'
+	try 'b'
+		let items = numbers()
+		let n = try check(items) otherwise throw Bad.held(walk(items))
+		print("{n}\n")
+	end 'b' otherwise 'h'
+		print("thrown in place of the error\n")
+	end 'h'
+end 'throws_'
+
+function returned() returns Num
+	let items = numbers()
+	let n = try check(items) otherwise return 4
+	return n
+end 'returned'
+
+function forms()
+	let items = numbers()
+	try check(items) otherwise ignore
+	let value = try check(items) otherwise 3
+	var handled = 0 as Num
+	try check(items) otherwise 'h'
+		handled = 5
+	end 'h'
+	print("forms: {value} {returned()} {handled}\n")
+	var count = 0 as Num
+	for _ in 0 upto 3 'l'
+		try 'b'
+			let more = numbers()
+			throw Bad.held(walk(more))
+		end 'b' otherwise 'h'
+			count = try count + 1 otherwise 0
+		end 'h'
+	end 'l'
+	print("thrown over {count} iterations\n")
+end 'forms'
+
+function parallels()
+	try 'b'
+		parallel i in 0 upto 64 'l'
+			let items = numbers()
+			print("{i}{check(items)}\n")
+		end 'l'
+	end 'b' otherwise 'h'
+		print("parallel call\n")
+	end 'h'
+	// The lowest index fails last, so where the loop has a second processor its error replaces one that is kept already.
+	try 'b'
+		parallel i in 0 upto 64 'l'
+			let items = numbers()
+			if i == 0 then sleep(10)
+			throw Bad.held(walk(items))
+		end 'l'
+	end 'b' otherwise 'h'
+		print("parallel throw\n")
+	end 'h'
+end 'parallels'
+
+function main() returns ExitCode
+	blocks()
+	print("returned {loops()}\n")
+	lenders()
+	throws_()
+	forms()
+	parallels()
+	return 0
+end 'main'

@@ -1,0 +1,208 @@
+// The fallback of a try that lends a place ends with the innermost block around the try. An error that a handler names may
+// borrow one held by a block that was open before the try whose failure the handler takes: the handler runs inside it. So
+// it may where the fallback is bound before the try, and where the handler names no error, nothing reads what it borrows.
+//> 10 11 12 13
+//> 14 15 16
+//> 17 18
+//> 19 20
+//> 21 22 23
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias Rows = Array with Nums
+
+typealias Walk = ArrayIterator with Num
+
+union Bad implements Error
+	plain
+	held(walk Walk)
+end 'Bad'
+
+union Row
+	nothing
+	some(items Nums)
+end 'Row'
+
+function numbers(n Num) returns Nums
+	return [n, 8, 9]
+end 'numbers'
+
+function walk(items Nums) returns Walk
+	return try items.createIterator() otherwise panic("no element")
+end 'walk'
+
+function check(items Nums) returns Num throws Bad
+	if items.count() > 1 then throw Bad.held(walk(items))
+	return 1
+end 'check'
+
+function maybe(n Num) returns Num throws Bad
+	if n == 7 then throw Bad.plain
+	return n
+end 'maybe'
+
+// read takes the storage that a fallback freed too early would leave before it reads the error.
+function read(e Bad) returns Num
+	let noise = numbers(99)
+	return match e 'm'
+		plain gives 0
+		held(w) gives w.current() if noise.count() == 3 else 0
+	end 'm'
+end 'read'
+
+function boundBeforeTheTry(rows Rows) returns Num
+	let row = try rows.get(9) otherwise numbers(10)
+	return try (try maybe(7) otherwise 'q'
+		throw Bad.held(walk(row))
+	end 'q') otherwise (e) 'h'
+		return read(e)
+	end 'h'
+end 'boundBeforeTheTry'
+
+function unnamed(rows Rows) returns Num
+	return try (try maybe(7) otherwise 'q'
+		throw Bad.held(walk(try rows.get(9) otherwise numbers(5)))
+	end 'q') otherwise 11
+end 'unnamed'
+
+function thrownWithNoBlock(rows Rows) returns Num
+	return try (try maybe(7) otherwise throw Bad.held(walk(try rows.get(9) otherwise numbers(12)))) otherwise (e) 'h'
+		return read(e)
+	end 'h'
+end 'thrownWithNoBlock'
+
+function thrownAgainFromAHandlersBlock(rows Rows) returns Num
+	return try (try check(try rows.get(9) otherwise numbers(13)) otherwise (first) 'q'
+		throw first
+	end 'q') otherwise (e) 'h'
+		return read(e)
+	end 'h'
+end 'thrownAgainFromAHandlersBlock'
+
+function inASubject(rows Rows) returns Num
+	return match (try check(try rows.get(9) otherwise numbers(14)) otherwise (e) 'h'
+		return read(e)
+	end 'h') 'm'
+		1 gives 1
+		default gives 2
+	end 'm'
+end 'inASubject'
+
+function inABound(rows Rows) returns Num
+	for _ in 0 upto (try check(try rows.get(9) otherwise numbers(15)) otherwise (e) 'h'
+		return read(e)
+	end 'h') 'l'
+		print("no pass\n")
+	end 'l'
+	return 0
+end 'inABound'
+
+function inAnIfTry(rows Rows) returns Num
+	if let n = try check(try rows.get(9) otherwise numbers(16)) 'ok'
+		return n
+	end 'ok' else (e) 'h'
+		return read(e)
+	end 'h'
+end 'inAnIfTry'
+
+function keptByAVarOutsideABlock(rows Rows) returns Num
+	var row = try rows.get(0) otherwise panic("no row")
+	try 'b'
+		row = try rows.get(9) otherwise (try [numbers(17)].get(0) otherwise panic("no row"))
+		let part = try rows.get(9) otherwise row
+		if part.count() == 3 then throw Bad.held(walk(part))
+	end 'b' otherwise (e) 'h'
+		let noise = numbers(99)
+		match e 'm'
+			plain then return 0
+			held(w) then return w.current() if noise.count() == 3 else 0
+		end 'm'
+	end 'h'
+	return 0
+end 'keptByAVarOutsideABlock'
+
+function keptByAVarOutsideAHandlersBlock(rows Rows) returns Num
+	var row = try rows.get(0) otherwise panic("no row")
+	return try (try maybe(7) otherwise 'q'
+		row = try rows.get(9) otherwise (try [numbers(18)].get(0) otherwise panic("no row"))
+		let part = try rows.get(9) otherwise row
+		throw Bad.held(walk(part))
+	end 'q') otherwise (e) 'h'
+		return read(e)
+	end 'h'
+end 'keptByAVarOutsideAHandlersBlock'
+
+function inAnArmOfTheTry(rows Rows, row Row) returns Num
+	return try (match row 'm'
+		nothing gives 1
+		some(_) gives check(try rows.get(9) otherwise numbers(19))
+	end 'm') otherwise (e) 'h'
+		return read(e)
+	end 'h'
+end 'inAnArmOfTheTry'
+
+function wholeInAnArmThatTakesApart(rows Rows, consumes row Row) returns Num
+	return match consumes row 'm'
+		nothing gives 1
+		some(_) gives try check(try rows.get(9) otherwise numbers(20)) otherwise (e) 'h'
+			return read(e)
+		end 'h'
+	end 'm'
+end 'wholeInAnArmThatTakesApart'
+
+function givenByAnArm(rows Rows, row Row) returns Num
+	let own = numbers(4)
+	let w = match row 'm'
+		nothing gives walk(own)
+		some(_) gives walk(try rows.get(9) otherwise numbers(21))
+	end 'm'
+	let noise = numbers(99)
+	return w.current() if noise.count() == 3 else 0
+end 'givenByAnArm'
+
+function givenByAnArmThatTakesApart(rows Rows, consumes row Row) returns Num
+	let own = numbers(4)
+	let fallback = try rows.get(9) otherwise numbers(22)
+	let w = match consumes row 'm'
+		nothing gives walk(own)
+		some(_) gives walk(fallback)
+	end 'm'
+	let noise = numbers(99)
+	return w.current() if noise.count() == 3 else 0
+end 'givenByAnArmThatTakesApart'
+
+function assignedByAnArm(rows Rows, row Row) returns Num
+	var items = try rows.get(0) otherwise numbers(4)
+	match row 'm'
+		nothing then print("nothing\n")
+		some(_) then items = try rows.get(9) otherwise numbers(23)
+	end 'm'
+	let noise = numbers(99)
+	return (try items.get(0) otherwise 0) if noise.count() == 3 else 0
+end 'assignedByAnArm'
+
+function inAParallelBody(rows Rows)
+	parallel i in 0 upto 4 'l'
+		let row = try rows.get(9) otherwise numbers(i)
+		let n = try (try maybe(7) otherwise 'q'
+			throw Bad.held(walk(row))
+		end 'q') otherwise (e) 'h'
+			if read(e) != i then print("{i}: {read(e)}\n")
+			continue 'l'
+		end 'h'
+		print("{n}\n")
+	end 'l'
+end 'inAParallelBody'
+
+function main() returns ExitCode
+	let rows = [numbers(1)]
+	let row = Row.some(numbers(2))
+	print("{boundBeforeTheTry(rows)} {unnamed(rows)} {thrownWithNoBlock(rows)} {thrownAgainFromAHandlersBlock(rows)}\n")
+	print("{inASubject(rows)} {inABound(rows)} {inAnIfTry(rows)}\n")
+	print("{keptByAVarOutsideABlock(rows)} {keptByAVarOutsideAHandlersBlock(rows)}\n")
+	print("{inAnArmOfTheTry(rows, row: row)} {wholeInAnArmThatTakesApart(rows, row: Row.some(numbers(2)))}\n")
+	print("{givenByAnArm(rows, row: row)} {givenByAnArmThatTakesApart(rows, row: Row.some(numbers(2)))} {assignedByAnArm(rows, row: row)}\n")
+	inAParallelBody(rows)
+	return 0
+end 'main'

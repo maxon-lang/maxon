@@ -1,0 +1,160 @@
+// A handler that names an error can reach it, whether it uses the name or not, so the error may borrow nothing that ends
+// before the handler runs. A throw is judged by the handler that takes it: one that no try takes, or whose try passes it
+// on, leaves the function, and one from inside a handler goes to the try around that handler.
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias Walk = ArrayIterator with Num
+
+union Bad implements Error
+	plain
+	held(walk Walk)
+end 'Bad'
+
+union Row
+	nothing
+	some_(items Nums)
+end 'Row'
+
+function numbers() returns Nums
+	return [7, 8]
+end 'numbers'
+
+function walk(items Nums) returns Walk
+	return try items.createIterator() otherwise panic("no element")
+end 'walk'
+
+function check(items Nums) returns Num throws Bad
+	if items.count() > 1 then throw Bad.held(walk(items))
+	return 1
+end 'check'
+
+function throwsToANamingHandler()
+	try 'b'
+		let items = numbers()
+		throw Bad.held(walk(items))
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'throwsToANamingHandler'
+
+function namesWithoutReading()
+	let n = try check(numbers()) otherwise (e) 'h'
+		print("failed\n")
+		return
+	end 'h'
+	print("{n}\n")
+end 'namesWithoutReading'
+
+function throwsABinding()
+	try 'b'
+		let row = Row.some_(numbers())
+		match row 'row'
+			nothing then print("no\n")
+			some_(items) then throw Bad.held(walk(items))
+		end 'row'
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'throwsABinding'
+
+function throwsAgainToANamingHandler()
+	try 'b'
+		let items = numbers()
+		let n = try check(items) otherwise (first) 'inner'
+			throw first
+		end 'inner'
+		print("{n}\n")
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'throwsAgainToANamingHandler'
+
+function throwsPastAnUnnamedHandler()
+	try 'outer'
+		let items = numbers()
+		try 'inner'
+			print("{check(items)}\n")
+		end 'inner' otherwise 'h'
+			throw Bad.held(walk(items))
+		end 'h'
+	end 'outer' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'throwsPastAnUnnamedHandler'
+
+function parallelToANamingHandler()
+	try 'b'
+		parallel i in 0 upto 4 'l'
+			let items = numbers()
+			print("{i}{check(items)}\n")
+		end 'l'
+	end 'b' otherwise (e) 'h'
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'parallelToANamingHandler'
+
+function throwsWithNoTry() returns Num throws Bad
+	let items = numbers()
+	throw Bad.held(walk(items))
+end 'throwsWithNoTry'
+
+function throwsOutOfAPropagatingTry() returns Num throws Bad
+	try 'b'
+		let items = numbers()
+		throw Bad.held(walk(items))
+	end 'b'
+	return 1
+end 'throwsOutOfAPropagatingTry'
+
+function throwsOutOfAHandler() returns Num throws Bad
+	let items = numbers()
+	return try check(items) otherwise (e) 'h'
+		throw e
+	end 'h'
+end 'throwsOutOfAHandler'
+
+function changesWhatAThrownErrorBorrows()
+	var items = numbers()
+	try 'b'
+		if items.count() > 1 then throw Bad.held(walk(items))
+		print("no\n")
+	end 'b' otherwise (e) 'h'
+		items = numbers()
+		match e 'm'
+			plain then print("plain\n")
+			held(w) then print("{w.current()}\n")
+		end 'm'
+	end 'h'
+end 'changesWhatAThrownErrorBorrows'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 36:13
+// expect-error: E3927 at 46:14
+// expect-error: E3927 at 58:32
+// expect-error: E3927 at 72:10
+// expect-error: E3927 at 89:14
+// expect-error: E3927 at 103:15
+// expect-error: E3927 at 115:12
+// expect-error: E3927 at 121:13
+// expect-error: E3927 at 129:9
+// expect-error: E3186 at 139:3

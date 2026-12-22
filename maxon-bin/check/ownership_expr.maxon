@@ -210,7 +210,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		if failure.transparent(ms.tree()) 'transparent'
 			refuseInLazyArgument(o, p: p, ms: ms, e: e, k: ast.NodeKind.tryExpr)
 			let mark = o.inFlight.count()
-			let added = enterTry(o, handles: failure.handles(), start: offsetOfOwn(o, p: p, ms: ms, node: e), block: false)
+			let added = enterTryExpr(o, p: p, ms: ms, e: e, failure: failure)
 			let after = consume(o, p: p, ms: ms, e: ast.tryExprE(ms.tree(), id: e), dest: dest, s: s)
 			_ = failedTryOwn(o, p: p, ms: ms, e: e, failure: failure, mark: mark, added: added)
 			return after
@@ -1477,7 +1477,9 @@ function operatorOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	let r = ast.binaryExprR(ms.tree(), id: e)
 	if (op == "and" or op == "or") and ownType(o, node: e) == p.builtins.boolTy 'logical'
 		// The right operand runs only when the left one does not decide.
+		enterScope(o, block: false)
 		let right = expr(o, p: p, ms: ms, e: r, s: s.clone())
+		leaveScope(o)
 		return join(o, p: p, ms: ms, a: s, b: right)
 	end 'logical'
 	let held = o.projections.count()
@@ -1505,19 +1507,23 @@ function recovers(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) 
 	return ast.castForm(ms.types, reads: p.types, src: ownType(o, node: ast.castExprE(ms.tree(), id: e)), target: ownType(o, node: e)).recovers()
 end 'recovers'
 
-let conditionalBranch = "this branch of the conditional"
-
 // condExprOwn moves from each branch alone: the value it gives is a fresh one, so a place in a branch is moved.
 function condExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let cond = expr(o, p: p, ms: ms, e: ast.condExprCond(ms.tree(), id: e), s: s)
 	let mark = o.inFlight.count()
-	let yes = consume(o, p: p, ms: ms, e: ast.condExprThen(ms.tree(), id: e), dest: OwnDest.of(OwnDestKind.destBranch), s: cond.clone())
-	requireOutlivesScope(o, p: p, ms: ms, value: ast.condExprThen(ms.tree(), id: e), scope: conditionalBranch)
+	let yes = branchOwn(o, p: p, ms: ms, value: ast.condExprThen(ms.tree(), id: e), s: cond.clone())
 	land(o, mark: mark)
-	let no = consume(o, p: p, ms: ms, e: ast.condExprElse(ms.tree(), id: e), dest: OwnDest.of(OwnDestKind.destBranch), s: cond)
-	requireOutlivesScope(o, p: p, ms: ms, value: ast.condExprElse(ms.tree(), id: e), scope: conditionalBranch)
+	let no = branchOwn(o, p: p, ms: ms, value: ast.condExprElse(ms.tree(), id: e), s: cond)
 	return join(o, p: p, ms: ms, a: yes, b: no)
 end 'condExprOwn'
+
+function branchOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, consumes s OwnState) returns OwnState
+	enterScope(o, block: false)
+	let out = consume(o, p: p, ms: ms, e: value, dest: OwnDest.of(OwnDestKind.destBranch), s: s)
+	requireOutlivesScope(o, p: p, ms: ms, value: value, scope: "this branch of the conditional")
+	leaveScope(o)
+	return out
+end 'branchOwn'
 
 function callExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let call = ownCall(o, node: e).clone()
@@ -1612,9 +1618,11 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		end 'handedOn'
 		if call.paramSpecAt(i).has(ast.ParamFlag.lazy) 'lazy'
 			o.lazyArgs = table.successor(o.lazyArgs)
+			enterScope(o, block: true)
 			out = argument(o, p: p, ms: ms, e: arg, conv: conv, dest: OwnDest.make(OwnDestKind.destParameter, name: name), s: out)
 			o.lazyArgs = table.predecessor(o.lazyArgs)
 			requireOutlivesScope(o, p: p, ms: ms, value: arg, scope: "the argument of a lazy parameter")
+			leaveScope(o)
 		end 'lazy' else 'eager'
 			out = argument(o, p: p, ms: ms, e: arg, conv: conv, dest: OwnDest.make(OwnDestKind.destParameter, name: name), s: out)
 		end 'eager'

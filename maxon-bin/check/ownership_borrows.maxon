@@ -357,15 +357,16 @@ function addSubjectBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	if not out.lasting and temporaryIn(o, p: p, ms: ms, e: subject, fallback: false).isSome() then out.untracked = true
 end 'addSubjectBorrows'
 
-// requireOutlivesScope refuses a value that holds a borrow where it is computed in a scope of its own, which scope names,
-// and borrows what is made and dropped there, a local of owned among it, or what cannot be followed: the value is given on
-// past the scope.
+// requireOutlivesScope refuses a value that holds a borrow where it is computed in a scope of its own, the innermost open,
+// which scope names, and borrows what is made and dropped there, a local of owned or one that the scope ends among it, or
+// what cannot be followed: the value is given on past the scope.
 function requireOutlivesScope(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, scope String, owned ast.LocalIDList = ast.LocalIDList.create(0))
 	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: value)) then return
 	let b = valueBorrows(o, p: p, ms: ms, e: value, fallback: false)
 	var ends = b.untracked
 	for root in b.roots 'roots'
-		ends = ends or owned.contains(root)
+		let home = homeDepth(o, local: root)
+		ends = ends or owned.contains(root) or (home.isSome() and table.successor(home.unwrap()) == o.scopes.count())
 	end 'roots'
 	if not ends then return
 	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errBorrowEscapes, msg: "this value borrows what ends with {scope}, or what the compiler cannot follow there, and is used after it; bind what it borrows to a variable before {scope}, and make the value from that variable")
@@ -557,12 +558,13 @@ end 'requireAbsorbedBy'
 function requireBorrowsStay(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, dest OwnDest, s OwnState)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	match dest.kind 'kind'
-		destReturn or
-		destThrow then requireReturnable(o, p: p, ms: ms, e: e, site: site)
+		destReturn then requireReturnable(o, p: p, ms: ms, e: e, site: site)
+		// The failure that the throw is, which goes where any other does (throwStmtOwn): destCaught or destPassedOn.
+		destThrow then break
 		destClosure then failTakenOver(o, p: p, site: site, dest: dest)
 		destMatch then fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this value holds a borrow, which 'match consumes' would give to the bindings of its arms; match on it without 'consumes'")
-		destPassedOn then requireErrorOutlivesCall(o, p: p, ms: ms, e: e, site: site, s: s)
-		destCaught then catchError(o, p: p, ms: ms, e: e, site: site, s: s)
+		destPassedOn then requireErrorOutlivesCall(o, p: p, ms: ms, e: e, s: s)
+		destCaught then catchError(o, p: p, ms: ms, e: e, s: s)
 		// An assignment: requireStoredBorrows. The binding of an 'if try': ifTryStmtOwn.
 		destVariable then break
 		// An assignment: requireStoredBorrows. A part of a literal or a payload: whatever takes the literal (addPartBorrows).
@@ -608,56 +610,72 @@ function errorBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	return out
 end 'errorBorrows'
 
-function requireErrorOutlivesCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, s OwnState)
+// errorSite is where an error that the node e fails with is refused: at the value that a throw throws, and else at e.
+function errorSite(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns diag.U32
+	let at = ast.throwStmtValue(ms.tree(), id: e) if ms.tree().kindOf(e) == ast.NodeKind.throwStmt else e
+	return offsetOfOwn(o, p: p, ms: ms, node: at)
+end 'errorSite'
+
+function requireErrorOutlivesCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, s OwnState)
 	// Everything the function declares ends before its caller has the error.
 	let thrown = errorBorrows(o, p: p, ms: ms, e: e)
 	let b = standingBorrows(o, p: p, ms: ms, b: thrown, from: 0 as diag.U32, s: s)
-	requireOutlivesCall(o, p: p, ms: ms, b: b, site: site, what: "passed on to the caller as an error")
+	requireOutlivesCall(o, p: p, ms: ms, b: b, site: errorSite(o, p: p, ms: ms, e: e), what: "passed on to the caller as an error")
 end 'requireErrorOutlivesCall'
 
 // catchError joins what the error of the node e borrows into the catch it goes to, whose handler runs once what is
-// declared inside the try has ended.
-function catchError(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, s OwnState)
+// declared inside the try has ended. An error that the handler does not name borrows nothing there: nothing can read it, and
+// its drop, whenever it runs, reads nothing of what it borrows.
+function catchError(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, s OwnState)
 	let last = try o.catches.count() - 1 otherwise panic("ownership: an error caught by no try")
+	if not o.catchAt(last).names then return
 	let from = o.catchAt(last).start
-	let block = o.catchAt(last).block
+	let scopes = o.catchAt(last).scopes
 	let thrown = errorBorrows(o, p: p, ms: ms, e: e)
 	let b = standingBorrows(o, p: p, ms: ms, b: thrown, from: from, s: s)
-	if b.untracked and not thrown.untracked 'held'
-		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "the error of this call borrows a temporary that a 'match' or a 'for' inside the 'try' holds, which ends before the handler runs; bind it to a variable before the 'try'")
+	if b.untracked 'untracked'
+		let ends = "a value that ends with the statement that makes it, or one the compiler cannot follow" if thrown.untracked else "a temporary that a 'match' or a 'for' inside the 'try' holds"
+		failCaught(o, p: p, ms: ms, e: e, borrowed: ends, fix: "bind what it borrows to a variable before the 'try'")
 		return
-	end 'held'
+	end 'untracked'
 	var judged = b.roots.clone()
 	judged.append(b.inherits.clone())
 	for local in judged 'locals'
-		if endsBeforeHandler(o, p: p, ms: ms, local: local, from: from, block: block) 'inside'
+		if endsBeforeHandler(o, p: p, ms: ms, local: local, from: from, scopes: scopes) 'inside'
 			let name = o.c.typing.localAt(local as Count).name.clone()
-			fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "the error of this call borrows '{name}', which ends before the handler runs; handle the failure inside the scope of '{name}', or make the error from a value that outlives the try")
+			let fix = "bind '{name}' to a variable before the 'try'" if standsForMade(o, local: local) else "declare what it borrows before the 'try', handle the failure inside the scope of '{name}'"
+			failCaught(o, p: p, ms: ms, e: e, borrowed: "'{name}'", fix: fix)
 			return
 		end 'inside'
 	end 'locals'
 	o.catchAt(last).borrows.addAll(b)
 end 'catchError'
 
-// endsBeforeHandler is whether a local that owns its value has ended when the handler of the try written at from runs: one
-// declared inside the try, where a parameter and a capture are declared outside it. A local that keeps a fallback or a
-// value a binding holds (check.holdFallback, keepValue) lives as long as the block around it, which is inside the try
-// only where the try is a block.
-function endsBeforeHandler(o Ownership, p ast.Project, ms ast.ModuleState, local ast.LocalID, from diag.U32, block bool) returns bool
+// failCaught refuses the error of the node e, which the handler that catches it names, for borrowing borrowed, which has
+// ended there. Leaving the error unnamed is no fix for one that only a name lets end (check.requireErrorsEnded).
+function failCaught(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, borrowed String, fix String)
+	let isThrow = ms.tree().kindOf(e) == ast.NodeKind.throwStmt
+	let error = "the thrown error" if isThrow else "the error of this call"
+	let ty = ownType(o, node: ast.throwStmtValue(ms.tree(), id: e)) if isThrow else recordedErrorType(p, ms: ms, typing: o.c.typing, e: e)
+	let unnamed = "" if ty == ast.noType or lacksDroppable(o, p: p, ms: ms, t: ty) else ", or leave the error unnamed where the handler does not read it"
+	fail(o, p: p, site: errorSite(o, p: p, ms: ms, e: e), code: diag.errBorrowEscapes, msg: "{error} borrows {borrowed}, which ends before the handler that names the error runs; {fix}{unnamed}")
+end 'failCaught'
+
+// endsBeforeHandler is whether a local that owns its value has ended when the handler of the try written at from runs, with
+// scopes open around it: one declared inside the try, where a parameter and a capture are declared outside it. A local that
+// stands for a value a statement makes ends with a block that may lie further out. A failure ends every scope opened since the
+// try began and, of the scope the try stands in directly, what the try made (ir.enterTry); what a scope further out holds
+// lives on while the handler runs.
+function endsBeforeHandler(o Ownership, p ast.Project, ms ast.ModuleState, local ast.LocalID, from diag.U32, scopes Count) returns bool
 	let entry = o.c.typing.localAt(local as Count).clone()
 	if entry.isParam or entry.isSelf or entry.isCapture or entry.deferredField then return false
 	var slot as Count
 	if o.standIns.find(local as Count, slot: slot) then return o.standIns.valueAt(slot).at >= from
 	if offsetOfOwn(o, p: p, ms: ms, node: entry.definedAt) < from then return false
-	return block or not (isHeldBy(ast.fallbackHold(o.c.typing, e: entry.definedAt), local: local) or isHeldBy(ast.keptValue(o.c.typing, e: entry.definedAt), local: local))
+	if not standsForMade(o, local: local) then return true
+	let home = homeDepth(o, local: local)
+	return not home.isSome() or table.successor(home.unwrap()) >= scopes
 end 'endsBeforeHandler'
-
-function isHeldBy(holding Option with ast.LocalID, local ast.LocalID) returns bool
-	return match holding 'h'
-		some(held) gives held == local
-		none gives false
-	end 'h'
-end 'isHeldBy'
 
 // standingBorrows is b with each local that stands for something else, and stops standing for it from from on, replaced by
 // what it stands for (standsFor), a place it borrows and what it carries alike.

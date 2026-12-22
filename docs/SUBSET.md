@@ -892,14 +892,14 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   makes that it lends from through a fallback, and each constant read there that is built where it is read, no datum of
   the executable (`check.keepValue`, `ast.keptValue`): the value lives until the binding's block ends or, for a `var`,
   until the statement runs again and has made its new value. A var bound to a borrowed result that is declared in that
-  block or inside it may be given a place in the value (`check.keptWithin`), and the statement's next run ends it there
+  block or inside it may be given a place in the value (`check.madeWithin`), and the statement's next run ends it there
   (`check.endKept`), so a use after that is `E3186`; one declared outside the block, which outlives the value, is `E3927`,
   and so is the statement's new value where it may lie in the value the run before kept, through what holds it (the var
   itself passed to a call that may return it). A fallback that is a value made there, such as `"#{i}"`, a call's result or a `try` that lends no
   place, moves into a local of the enclosing block that the checker declares for it (`check.holdFallback`,
-  `ast.fallbackHold`), which is filled only on a failure and dropped where the block ends, or for a try in the condition
-  of an `if` or a `while`, a block of its own, where that evaluation of the condition ends; a String literal with no
-  parts is static and needs none. Either is lent only to be read: assigning through it or passing it `mutates` is `E2013`,
+  `ast.fallbackHold`), which is filled only on a failure and dropped where the block ends. An arm of a `match consumes` is
+  such a block, and so is the condition of an `if` or a `while`, whose fallback is dropped where that evaluation of the
+  condition ends. A String literal with no parts is static and needs none. Either is lent only to be read: assigning through it or passing it `mutates` is `E2013`,
   and a change in place goes in a try that leaves on a failure, as a try block does. Moving it out is `E3900`/`E3901`, whose
   fix copies the whole try, `(try ... otherwise "none").clone()`; a scalar read out is a value, as it is from any place.
 - **A `var` bound to a borrowed result is a view** (`ast.LocalEntry.isView`): it borrows as such a `let` does, owns nothing
@@ -989,10 +989,18 @@ and an index, and nothing counts references.
   (`E3927`); it may be given what it carries, as `p.rest = p.rest.slice(..)` does where `rest` is a view.
 - **An error borrows what a result of its call would** (`check.errorBorrows`): a call that fails gives its error in place
   of its result, so where the error's type holds a borrow it borrows what the lenders of the call lend, and a `throw`
-  what the thrown value borrows. The name a handler binds it to holds those borrows while the handler runs (`E3186` for a
-  change of what it borrows there). The handler runs once what is declared inside the `try` has ended, so an error that
-  borrows one of those is `E3927`, and so is one passed on to the caller that borrows anything the caller did not lend. A
-  payload binding, the variable of a `for` and a `let` bound to a borrowed result borrow what they stand for, so an error
+  what the thrown value borrows. A `throw` goes to the `try` that takes it, as a call's failure does, and is judged there.
+  The name a handler binds the error to holds those borrows while the handler runs (`E3186` for a change of what it
+  borrows there). The handler runs once what is declared inside the `try` has ended, so an error that borrows one of those
+  is `E3927` where the handler names it, and so is one passed on to the caller that borrows anything the caller did not
+  lend. A fallback that the `try` makes (above) lives while the handler runs where the block that holds it was open before
+  the `try` began, as for `if (try f(try a.get(i) otherwise make()) otherwise (e) 'h' .. end 'h')`, and has ended where the
+  block lies inside the `try`, as a handler's block or an arm of a `match consumes` does (`check.endsBeforeHandler`, over
+  the scopes that lowering opens, which `check.enterScope` follows). A name is judged alike whether the handler reads it or not, since it could. Where the handler names no error
+  (`OwnCatch.names`), nothing can read the error, so it holds nothing there and may borrow what ends with the `try`: it is
+  dropped, in no order that the language promises, and the drop of a value reads nothing of what the value borrows, as no
+  code of the program runs when a value dies. An error with a destructor, which could read it, cannot be dropped, so it
+  is named (`E3919`). A payload binding, the variable of a `for` and a `let` bound to a borrowed result borrow what they stand for, so an error
   made from one over a value declared outside the `try` is sound; a capture of a closure is declared outside it. The
   variable of a `for` is followed to what the loop walks only where its element certainly lies there: an array or a view,
   a source that is its own cursor, or a collection whose cursor owns no storage (`ast.ownsLendable`). A cursor that owns
