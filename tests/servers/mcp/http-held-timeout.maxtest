@@ -1,0 +1,87 @@
+let McpGatesVariable = "MAXON_MCP_GATES"
+
+let TimeoutGate = "call.timeout"
+
+let TimeoutCallId = 2
+
+let TimeoutCallSeconds = 1
+
+function actOnHeldTimeout(mutates server HttpMcpServer, sessionId Option with String, mutates gate harness.Rendezvous, dir FilePath, shutdown bool) throws McpClientError
+	let signal = try gate.heard(HttpReadDeadlineMs) otherwise (e) 'notHeld'
+		throw McpClientError.failed("no timed-out call reached {TimeoutGate}: {e.explained()}")
+	end 'notHeld'
+	if signal != "call" then throw McpClientError.failed("unexpected signal at {TimeoutGate}: {signal}")
+	let duplicate = try server.address.post(methodRequest(TimeoutCallId, method: PingMethod), sessionId: sessionId)
+	if duplicate.statusCode != HttpBadRequestStatus then throw McpClientError.failed("the timed-out POST must still be held at {TimeoutGate}, duplicate id answered {duplicate.statusCode}: {duplicate.body}")
+	if shutdown 'endInput'
+		server.managed.process.closeStdin()
+		return
+	end 'endInput'
+	// The server answers the notification only after abandoning the POST of any call it cancelled.
+	let cancel = try server.address.post(cancelledNotification(TimeoutCallId), sessionId: sessionId)
+	if cancel.statusCode != HttpAcceptedStatus then throw McpClientError.failed("late cancel answered {cancel.statusCode}: {cancel.body}")
+	harness.removeFile(dir.join(TimeoutGate))
+end 'actOnHeldTimeout'
+
+function postUntilTimeout(mutates server HttpMcpServer, mutates gate harness.Rendezvous, dir FilePath, shutdown bool) returns HttpRawOutcome throws McpClientError
+	let sessionId = try server.initializeOk()
+	let hold = harness.Rendezvous.open()
+	let main = harness.functionSource("main", statements: ["_ = cameTo(\"{hold.port()}\", said: \"running\", held: true)", "return 0"])
+	let arguments = argumentsOf([sourceMember("{main}\n\n{harness.cameToSource()}"), secondsMember(TimeoutCallSeconds)])
+	let body = toolCallRequest(TimeoutCallId, tool: ExecuteTool, argumentsJson: arguments)
+	let post = async postOutcomeAsync(server.address.clone(), body: body, sessionId: sessionId.clone())
+	try actOnHeldTimeout(server, sessionId: sessionId, gate: gate, dir: dir, shutdown: shutdown) otherwise (e) 'failed'
+		post.cancel()
+		hold.close()
+		throw e
+	end 'failed'
+	hold.close()
+	let outcome = try (await post).unwrap()
+	if not shutdown then server.managed.process.closeStdin()
+	return outcome
+end 'postUntilTimeout'
+
+function heldTimeoutOutcome(caseName String, shutdown bool) returns HttpRawOutcome throws TestFailure
+	let dir = harness.freshOutsideCheckoutDir(caseName)
+	let dirs = [dir.clone()]
+	var gate = harness.Rendezvous.open()
+	harness.writeCorpusFile(dir, fileName: TimeoutGate, content: "held")
+	harness.writeCorpusFile(dir, fileName: "{TimeoutGate}.port", content: portText(gate))
+	var server = try startHttpServer(environment: Environment.inheritUpdating([McpGatesVariable: "{dir.path}"])) otherwise (failure) 'notStarted'
+		gate.close()
+		discardStagedDirs(dirs)
+		throw failure
+	end 'notStarted'
+	let outcome = try postUntilTimeout(server, gate: gate, dir: dir, shutdown: shutdown) otherwise (e) 'failed'
+		gate.close()
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	gate.close()
+	let code = try server.managed.waitExited() otherwise (e) 'notExited'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'notExited'
+	server.managed.finish(code != 0)
+	discardStagedDirs(dirs)
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	return outcome
+end 'heldTimeoutOutcome'
+
+test 'a late cancel leaves the timeout answer on the held HTTP POST'
+	let outcome = try heldTimeoutOutcome("mcp-http-late-cancel", shutdown: false)
+	let answer = match consumes outcome 'post'
+		answered(given) gives given
+		closedWithoutResponse throws failTest("late cancellation abandoned the timed-out POST")
+	end 'post'
+	try Expect.equal(answer.statusCode, expected: HttpOkStatus)
+	let doc = try answer.bodyDoc() otherwise (e) 'badBody'
+		throw failTest(e.message())
+	end 'badBody'
+	try Expect.equal(responseId(doc), expected: TimeoutCallId)
+	try Expect.isTrue(toolCallIsError(doc), message: "the timed-out call succeeded: {answer.body}")
+	try Expect.contains(structuredText(doc, key: ErrorKey), needle: DeadlineMarker, message: "the answer must name the deadline: {answer.body}")
+end 'a late cancel leaves the timeout answer on the held HTTP POST'
+
+test 'shutdown abandons a held HTTP POST while the timeout gate stays closed'
+	let outcome = try heldTimeoutOutcome("mcp-http-shutdown", shutdown: true)
+	try Expect.isTrue(isClosedWithoutResponse(outcome), message: "shutdown must close the timed-out POST unanswered")
+end 'shutdown abandons a held HTTP POST while the timeout gate stays closed'

@@ -1,12 +1,13 @@
-// workGatesVariable names the directory of the work gates (WorkGates).
-let workGatesVariable = "MAXON_LSP_GATES"
+let lspGatesVariable = "MAXON_LSP_GATES"
+
+let callGateName = "call"
 
 // gateStatsPerStep is how many times a held step finds its gate file before it answers held: a held step lasts a while, and
 // the stop is still tested often.
 let gateStatsPerStep = 100 as Count
 
 // gatePortSuffix ends the name of the file that holds the port of the loopback where a test listens for the work that comes to a
-// spawn or a build gate, after the name of the gate.
+// spawn, build or timeout gate, after the name of the gate.
 let gatePortSuffix = ".port"
 
 let gateLoopback = "127.0.0.1"
@@ -14,15 +15,16 @@ let gateLoopback = "127.0.0.1"
 // gateTellMs bounds the connection that tells a test of a piece of work, so that a test that no longer listens holds up nothing.
 let gateTellMs = 1000
 
-// WorkGate is a kind of work that a test of the language server holds, by the suffix that ends its gate file's name after a
+// WorkGate is a kind of work that a server test holds, by the suffix that ends its gate file's name after a
 // place's last name: a project's check (its root's), a build (the built path's), the listings and file reads that a view of
 // the disk record makes at or below a directory (the directory's), and the relay's start of a checkout's slot compiler (the
-// slot's), which a held gate refuses rather than delays. A stat is never held.
+// slot's), which a held gate refuses rather than delays. The MCP server's timeout gate holds a call's answer. A stat is never held.
 export union WorkGate
 	check
 	build
 	read
 	spawn
+	timeout
 
 	function suffix() returns String
 		return match self 'gate'
@@ -30,12 +32,12 @@ export union WorkGate
 			build gives ".build"
 			read gives ".read"
 			spawn gives ".spawn"
+			timeout gives ".timeout"
 		end 'gate'
 	end 'suffix'
 end 'WorkGate'
 
-// WorkGates is where a test of the language server holds its blocking work: the directory that MAXON_LSP_GATES names, read
-// once for a session, in which a gate file holds the work it names while it exists; or none.
+// WorkGates is a server's gate directory, read once for a session, or none. A gate file holds its work while it exists.
 export type WorkGates
 	var directory as Option with String
 
@@ -43,8 +45,8 @@ export type WorkGates
 		return WorkGates{directory: Option.none}
 	end 'none'
 
-	export static function ofEnvironment() returns WorkGates
-		let named = try Process.environmentVariable(workGatesVariable) otherwise return WorkGates.none()
+	export static function ofEnvironment(variable String = lspGatesVariable) returns WorkGates
+		let named = try Process.environmentVariable(variable) otherwise return WorkGates.none()
 		if named.isEmpty() then return WorkGates.none()
 		return WorkGates{directory: Option.some(named)}
 	end 'ofEnvironment'
@@ -75,6 +77,10 @@ export type WorkGates
 	export function holdsBuildOf(name String) returns bool
 		return self.holds(WorkGate.build, name: name) and self.told(WorkGate.build, name: name)
 	end 'holdsBuildOf'
+
+	export function holdsTimeout(first bool) returns bool
+		return self.holds(WorkGate.timeout, name: callGateName) and (not first or self.told(WorkGate.timeout, name: callGateName))
+	end 'holdsTimeout'
 
 	// told comes to the test that listens for the work of the gate of the kind gate named for the place name, where one does, so that
 	// the test waits for the work it means to watch and never for a time to pass. It is whether there are gates.

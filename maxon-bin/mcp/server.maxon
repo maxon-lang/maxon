@@ -1,5 +1,7 @@
 let TickMs = 100 as DurationMs
 
+let McpGatesVariable = "MAXON_MCP_GATES"
+
 let CleanExitCode = 0 as ExitCode
 
 let SessionFraming = jsonrpc.Framing.line
@@ -353,10 +355,11 @@ type Session
 	var events as SessionEvents
 	var nextKey as CallKey
 	var ticking as bool
+	var gates as project.WorkGates
 	var scratch as ServerScratch
 
 	static function make(consumes scratch ServerScratch) returns Session
-		return Self{tools: toolRoster(), clients: Clients.create(0), activeClient: Option.none, calls: RunningCalls.create(0), cancelled: CallOwners.create(0), replies: OutgoingReplies.create(0), events: SessionEvents.create(0), nextKey: 0, ticking: false, scratch: scratch}
+		return Self{tools: toolRoster(), clients: Clients.create(0), activeClient: Option.none, calls: RunningCalls.create(0), cancelled: CallOwners.create(0), replies: OutgoingReplies.create(0), events: SessionEvents.create(0), nextKey: 0, ticking: false, gates: project.WorkGates.none(), scratch: scratch}
 	end 'make'
 
 	function openClient(mutates self, id ClientId)
@@ -664,12 +667,14 @@ type Session
 		self.events.push(async tickEvent())
 	end 'armTick'
 
-	// ticked ends each call past its request's deadline, and ticks on while a clock runs.
+	// ticked ends each call past its request's deadline, and ticks on while a clock runs or a gate holds an answer.
 	function ticked(mutates self)
 		self.ticking = false
 		var runs = false
 		var closed = CallPlaces.create(0)
+		var held = CallPlaces.create(0)
 		for at in 0 upto self.calls.count() 'calls'
+			if self.calls.get(at).outputsEnded == BothOutputs then held.push(at)
 			if self.calls.get(at).fate != CallFate.running then continue 'calls'
 			if self.calls.get(at).isLate() 'late'
 				if calls.get(at).order(CallFate.timedOut) then closed.push(at)
@@ -678,6 +683,10 @@ type Session
 			if self.calls.get(at).isTimed() then runs = true
 		end 'calls'
 		self.settleClosed(closed)
+		// Removing a call shifts every later place, so settle first and retry held answers from the end.
+		while held.count() > 0 'retry'
+			self.finishCall(held.pop(), retry: true)
+		end 'retry'
 		if runs then self.armTick()
 	end 'ticked'
 
@@ -724,8 +733,13 @@ type Session
 	end 'debugOutputEnded'
 
 	// finishCall answers a call whose child's output has ended, by what the child was.
-	function finishCall(mutates self, at Count)
+	function finishCall(mutates self, at Count, retry bool = false)
 		if at >= self.calls.count() then panic("Session.finishCall: a call past the session's")
+		// Leave the request in the path of a late cancel. Shutdown and DELETE take it, so neither waits on the gate.
+		if self.calls.get(at).fate == CallFate.timedOut and self.calls.get(at).request.isSome() and self.gates.holdsTimeout(not retry) 'held'
+			self.armTick()
+			return
+		end 'held'
 		var call = self.calls.remove(at)
 		let exitCode = exitOf(call)
 		call.child.process.release()
@@ -845,7 +859,7 @@ type Session
 				signalEnded then break
 				output(key, stream, text) then self.finishOutput(key, stream: stream, text: text)
 				debugLine(key, reader, read) then self.debugLineArrived(key, reader: reader, read: read)
-				tick then self.ticking = false
+				tick then self.ticked()
 			end 'event'
 		end 'drain'
 		self.replies = OutgoingReplies.create(0)
@@ -982,7 +996,7 @@ function serveOver(consumes transport Transport, scratches scratch.Registry.hand
 	var active = transport
 	let methods = sessionMethods()
 	var session = Session.make(serverScratch(scratches))
-	active.openInitialClients(session)
+	active.initializeSession(session)
 	let alarm = try InterruptAlarm.start([Signal.interrupt, Signal.terminate]) otherwise panic("mcp: interrupt and terminate are watched on every host")
 	session.events.push(async signalEvent(alarm.handle))
 	active.startBackgroundWatches(session.events)
