@@ -237,22 +237,18 @@ export function unionForm(tt TypeSlot, reads TypeTable, t TypeID) returns UnionF
 	let origin = originOf(tt, reads: reads, t: t)
 	if isMessageUnion(typeEntry(tt, reads: reads, t: origin).name) then return UnionForm.unionBoxed
 	let cases = typeEntry(tt, reads: reads, t: origin).cases.count()
-	var carrier = cases
 	var carriers = 0 as Count
 	for c in 0 upto cases 'cases'
 		let payloads = typeEntry(tt, reads: reads, t: origin).caseAt(c).payload.count()
 		if payloads > 1 or (payloads == 1 and cases > mostTaggedCases) then return UnionForm.unionBoxed
-		if payloads == 1 'one'
-			carrier = c
-			carriers = table.successor(carriers)
-		end 'one'
+		if payloads == 1 then carriers = table.successor(carriers)
 	end 'cases'
 	if carriers == 0 then return UnionForm.unionCases
-	if cases != nicheCases or carriers != 1 'tagged'
+	let carried = carriedPayload(tt, reads: reads, t: t)
+	if carried == noType 'tagged'
 		return UnionForm.unionTagged if taggedPayloads(tt, reads: reads, t: t, origin: origin) else UnionForm.unionBoxed
 	end 'tagged'
-	let declared = typeEntry(tt, reads: reads, t: origin).caseAt(carrier).payloadAt(0).ty
-	return match nicheOf(tt, reads: reads, t: boundType(tt, reads: reads, owner: t, declared: declared)) 'niche'
+	return match nicheOf(tt, reads: reads, t: carried) 'niche'
 		nicheNull gives UnionForm.unionNull
 		nicheBelow or
 		nicheEnum or
@@ -265,6 +261,31 @@ end 'unionForm'
 // nicheCases is how many cases a union held as its one payload's value has: the case that carries it and the case its
 // niche stands for.
 let nicheCases = 2 as Count
+
+// carriedPayload is the type of the one payload that the union t may be held as: that of its one case that carries any, where
+// it has nicheCases cases; and otherwise none.
+function carriedPayload(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
+	let origin = originOf(tt, reads: reads, t: t)
+	if typeEntry(tt, reads: reads, t: origin).cases.count() != nicheCases then return noType
+	var carried = noType
+	for case in typeEntry(tt, reads: reads, t: origin).cases 'cases'
+		if case.payload.count() == 0 then continue 'cases'
+		if case.payload.count() > 1 or carried != noType then return noType
+		carried = boundType(tt, reads: reads, owner: t, declared: case.payloadAt(0).ty)
+	end 'cases'
+	return carried
+end 'carriedPayload'
+
+// memberHeldAsString is whether a member of owner declared as declared has is held as a String's two words in the instance
+// owner: a String, or a union whose one payload is one there, as an Option with T is for a T bound to String. Every other form
+// takes one word whatever the instance binds, so this is all that a member's room asks past boundType. A union within a union
+// is never held so (nicheOf), and needs no deeper look.
+export function memberHeldAsString(tt TypeSlot, reads TypeTable, owner TypeID, declared TypeID) returns bool
+	let member = boundType(tt, reads: reads, owner: owner, declared: declared)
+	if typeKind(tt, reads: reads, t: member) != TypeKind.unionTy then return heldAsString(tt, reads: reads, t: member)
+	let carried = carriedPayload(tt, reads: reads, t: member)
+	return carried != noType and nicheOf(tt, reads: reads, t: boundType(tt, reads: reads, owner: owner, declared: carried)) == Niche.nicheString
+end 'memberHeldAsString'
 
 // taggedPayloads is whether every case of the union t, declared as origin, carries nothing or a taggedPayload.
 function taggedPayloads(tt TypeSlot, reads TypeTable, t TypeID, origin TypeID) returns bool
@@ -343,8 +364,8 @@ end 'nicheOf'
 
 // boundType is the type a member of owner declared as declared has where that is the type's own form: a type parameter's
 // argument in an instance, and otherwise the declared type itself. A declared instance of other types (Array with T) is
-// left as it is, which is enough for what the layout asks of it (whether it is a String, whether it has a scalar niche),
-// and costs no substitution.
+// left as it is, which is enough for what the layout asks of it (whether it has a scalar niche) but for how many words it
+// takes (memberHeldAsString), and costs no substitution.
 export function boundType(tt TypeSlot, reads TypeTable, owner TypeID, declared TypeID) returns TypeID
 	if typeKind(tt, reads: reads, t: declared) != TypeKind.typeParam then return declared
 	let origin = originOf(tt, reads: reads, t: owner)
