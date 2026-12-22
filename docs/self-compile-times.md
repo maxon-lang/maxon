@@ -1133,6 +1133,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-21 | 9a779e26 | Let HTTP handlers refuse a request before reading its body | 320415 | 5622 | 6536 | 6266 | 14147492 | 1287.4 | 1343.2 | eric-pc x64-windows | busy machine | 3763 | 88919 | 11.9 | 3.1 | 1.1 | 13779 | — |
 | 2026-12-21 | fabe9aef | The gate locked tests run the built gate itself, and hold a launcher with no seed to its refusal | 320415 | 5467 | 6834 | 6164 | 14147492 | 1290.8 | 1343.7 | eric-pc x64-windows |  | 3860 | 88919 | 2.7 | 3.2 | 0.1 | 14185 | — |
 | 2026-12-21 | a0e02d62 | maxon fix writes SendError over the name of a send error that the compiler does not make | 321635 | 5645 | 6259 | 6259 | 14202916 | 1296.9 | 1353.6 | eric-pc x64-windows |  | 3843 | 88919 | 1.2 | 2.1 | 1.2 | 14159 | — |
+| 2026-12-21 | 3b4f1f2d | Copy elision of a replaced field frees its value once | 321677 | 5874 | 6389 | 6298 | 14204900 | 1296.4 | 1350.9 | eric-pc x64-windows |  | 3865 | 88919 | 0.4 | 1.2 | 0.8 | 14781 | — |
 | 2026-12-22 | 64b359ef | Only an interface parameter its members hand out as a borrowing value may hold a borrow | 318335 | 9493 | 10629 | 9939 | 14101052 | 1258.8 | — | vm x64-linux | C2 +29.6% | 4541 | 88697 | 13.1 | 3.9 | 1.2 | 19511 | — |
 | 2026-12-22 | 75740db7 | A precondition exists only where every caller proves it | 318454 | 9557 | 9939 | 9915 | 14110524 | 1257.7 | — | vm x64-linux | Cached +24.0% | 5524 | 88697 | 3.4 | 12.6 | 1.1 | 22070 | — |
 | 2026-12-22 | 75740db7 | A precondition exists only where every caller proves it | 318454 | 5746 | 6881 | 6122 | 14092964 | 1284.9 | 1339.5 | eric-pc x64-windows |  | 3761 | 88697 | 2.5 | 0.9 | 1.2 | 14075 | — |
@@ -1433,6 +1434,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-21 | 9a779e26 | eric-pc x64-windows | 6 | 71875101 | 10484.3 | 12468 | 1138.0 | 2.025 | 2.09 | 1.88 | — | 52679973 | 2.031 |
 | 2026-12-21 | fabe9aef | eric-pc x64-windows | 6 | 71875101 | 10484.3 | 13031 | 1138.0 | 2.025 | 2.18 | 1.87 | — | 52679973 | 2.031 |
 | 2026-12-21 | a0e02d62 | eric-pc x64-windows | 6 | 74671389 | 10573.5 | 13375 | 1145.7 | 2.023 | 1.72 | 1.80 | — | 55456195 | 2.029 |
+| 2026-12-21 | 3b4f1f2d | eric-pc x64-windows | 6 | 74671389 | 10573.5 | 14734 | 1134.7 | 2.023 | 2.81 | 1.99 | — | 55456195 | 2.029 |
 | 2026-12-22 | 64b359ef | vm x64-linux | 6 | 71408641 | 10410.9 | 18168 | 1122.6 | 2.025 | 2.50 | 2.15 | — | 52617953 | 2.031 |
 | 2026-12-22 | 75740db7 | vm x64-linux | 6 | 71445934 | 10411.7 | 16634 | 1131.2 | 2.025 | 1.74 | 1.80 | — | 52652141 | 2.031 |
 | 2026-12-22 | 75740db7 | eric-pc x64-windows | 6 | 71505793 | 10417.1 | 12734 | 1123.1 | 2.025 | 2.17 | 1.87 | — | 52655734 | 2.031 |
