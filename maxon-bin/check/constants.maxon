@@ -636,17 +636,30 @@ end 'refuseHiddenConstantType'
 // or none.
 function hiddenDeclIn(p ast.Project, ms ast.ModuleState, t ast.TypeID, tier ast.Visibility) returns Option with ast.DeclRef
 	if t == ast.noType then return Option.none
-	let e = ast.typeEntry(ms.types, reads: p.types, t: t)
-	if e.hasDecl and e.decl.module != diag.stdlibID and ast.declLevel(p, ref: e.decl).ordinal < tier.ordinal 'hidden'
-		return Option.some(e.decl.clone())
-	end 'hidden'
-	let args = ast.cloneTypeArgs(e.typeArgs)
+	let own = hiddenDeclOf(p, ms: ms, t: t, tier: tier)
+	if own.isSome() then return own
+	if ast.forks(ms.types, reads: p.types, t: t) 'forked'
+		for part in ast.partsOf(ms.types, reads: p.types, t: t, into: ast.everyPart) 'parts'
+			let inner = hiddenDeclOf(p, ms: ms, t: part, tier: tier)
+			if inner.isSome() then return inner
+		end 'parts'
+		return Option.none
+	end 'forked'
+	let args = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs)
 	for i in 0 upto args.count() 'args'
 		let inner = hiddenDeclIn(p, ms: ms, t: args.get(i), tier: tier)
 		if inner.isSome() then return inner
 	end 'args'
 	return Option.none
 end 'hiddenDeclIn'
+
+function hiddenDeclOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, tier ast.Visibility) returns Option with ast.DeclRef
+	let e = ast.typeEntry(ms.types, reads: p.types, t: t)
+	if e.hasDecl and e.decl.module != diag.stdlibID and ast.declLevel(p, ref: e.decl).ordinal < tier.ordinal 'hidden'
+		return Option.some(e.decl.clone())
+	end 'hidden'
+	return Option.none
+end 'hiddenDeclOf'
 
 // hiddenSpelling is the typealias less visible than tier that a constant's value is built through, `Tallies.create(0)`, where
 // the value is of the alias's type: the alias is the constant's spelling of its type, as maxon reads it. It is none otherwise.

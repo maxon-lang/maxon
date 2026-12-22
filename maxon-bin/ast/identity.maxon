@@ -5,35 +5,58 @@
 // name rightly leaves out: the module of an integer alias, which a cast retags (retags), and the bounds that each target gives a
 // range (TypeEntry.boundsVary), since one unit serves several targets.
 export function typeIdentityIn(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
+	var out = wholeText()
+	writeIdentity(p, tt: tt, reads: reads, t: t, records: false, out: out)
+	if fitsWhole(out) then return String.from(out)
+	return referredSpelling(t as Count, recordOf: function(each Count) gives identityRecord(p, tt: tt, reads: reads, t: typeSpelt(each)))
+end 'typeIdentityIn'
+
+function identityRecord(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns ByteArray
+	var record = ByteArray.create(0)
+	writeIdentity(p, tt: tt, reads: reads, t: t, records: true, out: record)
+	return record
+end 'identityRecord'
+
+// writeIdentity writes the identity of the type t, as the speller takes a type.
+function writeIdentity(p Project, tt TypeSlot, reads TypeTable, t TypeID, records bool, mutates out ByteArray)
 	let kind = typeKind(tt, reads: reads, t: t)
 	let origin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
-	var b = ByteArray.create(0)
-	b.append("{kind.name} ".toByteArray())
+	say(out, words: kind.name)
+	say(out, words: " ")
 	if typeEntry(tt, reads: reads, t: origin).hasDecl and kind != TypeKind.intRange 'declared'
-		b.append("{moduleLinkPath(p, modID: typeEntry(tt, reads: reads, t: origin).decl.module)}{linkSeparator}".toByteArray())
+		say(out, words: moduleLinkPath(p, modID: typeEntry(tt, reads: reads, t: origin).decl.module))
+		say(out, words: linkSeparator)
 	end 'declared'
 	if typeEntry(tt, reads: reads, t: origin).isBrand 'brand'
-		b.append("{moduleLinkPath(p, modID: funcBrandDecl(tt, reads: reads, t: t).module)}{linkSeparator}".toByteArray())
+		say(out, words: moduleLinkPath(p, modID: funcBrandDecl(tt, reads: reads, t: t).module))
+		say(out, words: linkSeparator)
 	end 'brand'
-	b.append(typeEntry(tt, reads: reads, t: origin).name.toByteArray())
+	say(out, words: typeEntry(tt, reads: reads, t: origin).name)
 	if typeEntry(tt, reads: reads, t: t).boundsVary() 'varies'
-		b.append(" of each target's bounds".toByteArray())
+		say(out, words: " of each target's bounds")
 	end 'varies' else if not (typeEntry(tt, reads: reads, t: t).minVal.isZero() and typeEntry(tt, reads: reads, t: t).maxVal.isZero()) 'bounds'
-		b.append(" from {typeEntry(tt, reads: reads, t: t).minVal.toString()} to {typeEntry(tt, reads: reads, t: t).maxVal.toString()}".toByteArray())
+		say(out, words: " from {typeEntry(tt, reads: reads, t: t).minVal.toString()} to {typeEntry(tt, reads: reads, t: t).maxVal.toString()}")
 	end 'bounds'
-	if typeEntry(tt, reads: reads, t: t).bitsWidth != 0 then b.append(" in {typeEntry(tt, reads: reads, t: t).bitsWidth} bits".toByteArray())
+	if typeEntry(tt, reads: reads, t: t).bitsWidth != 0 then say(out, words: " in {typeEntry(tt, reads: reads, t: t).bitsWidth} bits")
 	for conv in typeEntry(tt, reads: reads, t: origin).paramConvs 'conventions'
-		b.append(" {conv.keyword()}".toByteArray())
+		say(out, words: " ")
+		say(out, words: conv.keyword())
 	end 'conventions'
-	if typeEntry(tt, reads: reads, t: origin).mutatesCaptures then b.append(" mutating".toByteArray())
+	if typeEntry(tt, reads: reads, t: origin).mutatesCaptures then say(out, words: " mutating")
 	if typeEntry(tt, reads: reads, t: t).family != noType 'family'
-		b.append(" of {typeIdentityIn(p, tt: tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).family)}".toByteArray())
+		say(out, words: " of ")
+		writeIdentityPart(p, tt: tt, reads: reads, part: typeEntry(tt, reads: reads, t: t).family, records: records, out: out)
 	end 'family'
 	for i in 0 upto typeEntry(tt, reads: reads, t: t).typeArgs.count() 'args'
-		b.append(" ({typeIdentityIn(p, tt: tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(i))})".toByteArray())
+		say(out, words: " (")
+		writeIdentityPart(p, tt: tt, reads: reads, part: typeEntry(tt, reads: reads, t: t).typeArgAt(i), records: records, out: out)
+		say(out, words: ")")
 	end 'args'
-	return String.from(b)
-end 'typeIdentityIn'
+end 'writeIdentity'
+
+function writeIdentityPart(p Project, tt TypeSlot, reads TypeTable, part TypeID, records bool, mutates out ByteArray)
+	if opensPart(out, part: part as Count, wraps: false, records: records) then writeIdentity(p, tt: tt, reads: reads, t: part, records: false, out: out)
+end 'writeIdentityPart'
 
 // sharedSymbolText is the internal error of two things that need code or data of their own and were given one symbol, first and second
 // saying where each comes from and difference what tells them apart. No program is at fault: a link name leaves out a fact it has to

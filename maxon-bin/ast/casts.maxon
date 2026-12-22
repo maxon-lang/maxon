@@ -156,26 +156,63 @@ end 'sameType'
 // aliases retag when they are declarations of one name with one range and one domain (the alias of a library and the
 // author's own, or one spelled from two modules).
 export function retags(tt TypeSlot, reads TypeTable, a TypeID, b TypeID) returns bool
-	if sameType(tt, reads: reads, a: a, b: b) then return true
+	match retaggingOf(tt, reads: reads, a: a, b: b) 'here'
+		does then return true
+		doesNot then return false
+		byArguments then break
+	end 'here'
+	if forks(tt, reads: reads, t: a) 'forked'
+		var met = TypeIDList.create(0)
+		return eachRetagsOnce(tt, reads: reads, a: a, b: b, met: met)
+	end 'forked'
+	for i in 0 upto typeEntry(tt, reads: reads, t: a).typeArgs.count() 'args'
+		if not retags(tt, reads: reads, a: typeEntry(tt, reads: reads, t: a).typeArgAt(i), b: typeEntry(tt, reads: reads, t: b).typeArgAt(i)) then return false
+	end 'args'
+	return true
+end 'retags'
+
+// eachRetagsOnce is whether each argument of a retags as the one of b at its place, each pair of them judged once: met holds
+// those judged.
+function eachRetagsOnce(tt TypeSlot, reads TypeTable, a TypeID, b TypeID, mutates met TypeIDList) returns bool
+	for i in 0 upto typeEntry(tt, reads: reads, t: a).typeArgs.count() 'args'
+		let x = typeEntry(tt, reads: reads, t: a).typeArgAt(i)
+		let y = typeEntry(tt, reads: reads, t: b).typeArgAt(i)
+		if metPair(met, a: x, b: y) then continue 'args'
+		met.push(x)
+		met.push(y)
+		match retaggingOf(tt, reads: reads, a: x, b: y) 'here'
+			does then continue 'args'
+			doesNot then return false
+			byArguments then break
+		end 'here'
+		if not eachRetagsOnce(tt, reads: reads, a: x, b: y, met: met) then return false
+	end 'args'
+	return true
+end 'eachRetagsOnce'
+
+// Retagging is what two types themselves say of whether one retags as the other.
+enum Retagging
+	does
+	doesNot
+	byArguments
+end 'Retagging'
+
+function retaggingOf(tt TypeSlot, reads TypeTable, a TypeID, b TypeID) returns Retagging
+	if sameType(tt, reads: reads, a: a, b: b) then return Retagging.does
 	if a == noType or b == noType or typeKind(tt, reads: reads, t: a) != typeKind(tt, reads: reads, t: b) 'kinds'
-		return false
+		return Retagging.doesNot
 	end 'kinds'
 	if typeKind(tt, reads: reads, t: a) == TypeKind.intRange 'range'
 		let named = typeEntry(tt, reads: reads, t: a).name != "" and typeEntry(tt, reads: reads, t: a).name == typeEntry(tt, reads: reads, t: b).name
 		let ranged = typeEntry(tt, reads: reads, t: a).sameRange(typeEntry(tt, reads: reads, t: b))
-		return named and ranged and typeEntry(tt, reads: reads, t: a).bitsWidth == typeEntry(tt, reads: reads, t: b).bitsWidth
+		return Retagging.does if named and ranged and typeEntry(tt, reads: reads, t: a).bitsWidth == typeEntry(tt, reads: reads, t: b).bitsWidth else Retagging.doesNot
 	end 'range'
 	let origin = typeEntry(tt, reads: reads, t: a).origin
-	if origin == noType or origin != typeEntry(tt, reads: reads, t: b).origin then return false
+	if origin == noType or origin != typeEntry(tt, reads: reads, t: b).origin then return Retagging.doesNot
 	let arity = typeEntry(tt, reads: reads, t: a).typeArgs.count()
-	if arity == 0 or arity != typeEntry(tt, reads: reads, t: b).typeArgs.count() then return false
-	for i in 0 upto arity 'args'
-		if not retags(tt, reads: reads, a: typeEntry(tt, reads: reads, t: a).typeArgAt(i), b: typeEntry(tt, reads: reads, t: b).typeArgAt(i)) 'differs'
-			return false
-		end 'differs'
-	end 'args'
-	return true
-end 'retags'
+	if arity == 0 or arity != typeEntry(tt, reads: reads, t: b).typeArgs.count() then return Retagging.doesNot
+	return Retagging.byArguments
+end 'retaggingOf'
 
 // reinterpretedBounds is the values of v, which lie in the integer type src, once a cast converts them to the integer type
 // ty, before ty's range is applied. A bits(64) pattern and an integer type that holds every signed word are two readings of

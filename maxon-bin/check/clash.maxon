@@ -139,7 +139,16 @@ end 'spelledAlike'
 // tellApart finds the parts of the two sides that are spelled alike and are not one declaration, and puts in q the words
 // that tell each from the other. A tuple is told by its items, each of the brand it carries.
 function tellApart(mutates c Checker, p ast.Project, ms ast.ModuleState, a ClashSide, b ClashSide, mutates q ast.Qualifiers)
+	var told = table.StringMap.new() as table.StringMap with bool
+	tellSides(c, p: p, ms: ms, a: a, b: b, q: q, told: told)
+end 'tellApart'
+
+// tellSides is tellApart of the sides at one place of each, each pair of them told once: told holds those told.
+function tellSides(mutates c Checker, p ast.Project, ms ast.ModuleState, a ClashSide, b ClashSide, mutates q ast.Qualifiers, mutates told table.StringMap with bool)
 	if a.t == ast.noType or b.t == ast.noType then return
+	let pair = "{a.t} {a.brand} {b.t} {b.brand}"
+	if told.has(pair) then return
+	told.insert(pair.clone(), value: true)
 	if a.brand == ast.noBrand or b.brand == ast.noBrand or a.brand == b.brand or ast.isViewBrand(a.brand) or ast.isViewBrand(b.brand) 'unbranded'
 		tellTypes(p, ms: ms, a: a.t, b: b.t, q: q)
 		return
@@ -150,7 +159,7 @@ function tellApart(mutates c Checker, p ast.Project, ms ast.ModuleState, a Clash
 			for i in 0 upto items 'items'
 				let left = ClashSide.make(tupleItemType(p, ms: ms, t: a.t, index: i), brand: itemBrandOf(c, p: p, ms: ms, b: a.brand, index: i))
 				let right = ClashSide.make(tupleItemType(p, ms: ms, t: b.t, index: i), brand: itemBrandOf(c, p: p, ms: ms, b: b.brand, index: i))
-				tellApart(c, p: p, ms: ms, a: left, b: right, q: q)
+				tellSides(c, p: p, ms: ms, a: left, b: right, q: q, told: told)
 			end 'items'
 			return
 		end 'same'
@@ -158,17 +167,25 @@ function tellApart(mutates c Checker, p ast.Project, ms ast.ModuleState, a Clash
 	if brandName(p, ms: ms, b: a.brand, t: a.t) == brandName(p, ms: ms, b: b.brand, t: b.t) and not ast.brandDecl(a.brand).equals(ast.brandDecl(b.brand)) 'alike'
 		tellOrigins(p, ms: ms, a: ClashOrigin.ofDecl(ast.brandDecl(a.brand)), b: ClashOrigin.ofDecl(ast.brandDecl(b.brand)), q: q)
 	end 'alike'
-end 'tellApart'
+end 'tellSides'
 
 // tellTypes is tellApart of two types of no brand. Two instances of one generic are told apart argument by argument, and two
 // function types parameter by parameter (tellFunctions); two types of other shapes, a function type and another among them,
 // by every part of one against every part of the other (tellParts).
 function tellTypes(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates q ast.Qualifiers)
-	if a == b then return
+	var met = ast.TypeIDList.create(0)
+	tellPositions(p, ms: ms, a: a, b: b, q: q, met: met)
+end 'tellTypes'
+
+// tellPositions is tellTypes of the types at one position of each side, each pair of them told once: met holds those told.
+function tellPositions(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates q ast.Qualifiers, mutates met ast.TypeIDList)
+	if a == b or ast.metPair(met, a: a, b: b) then return
+	met.push(a)
+	met.push(b)
 	let aIsFunction = ast.typeKind(ms.types, reads: p.types, t: a) == ast.TypeKind.funcTy
 	let bIsFunction = ast.typeKind(ms.types, reads: p.types, t: b) == ast.TypeKind.funcTy
 	if aIsFunction and bIsFunction 'functions'
-		tellFunctions(p, ms: ms, a: a, b: b, q: q)
+		tellFunctions(p, ms: ms, a: a, b: b, q: q, met: met)
 		return
 	end 'functions'
 	if aIsFunction or bIsFunction or ast.originOf(ms.types, reads: p.types, t: a) != ast.originOf(ms.types, reads: p.types, t: b) 'shapes'
@@ -178,9 +195,9 @@ function tellTypes(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID
 	let count = ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.count()
 	if count == 0 or count != ast.typeEntry(ms.types, reads: p.types, t: b).typeArgs.count() then return
 	for i in 0 upto count 'args'
-		tellTypes(p, ms: ms, a: ast.typeEntry(ms.types, reads: p.types, t: a).typeArgAt(i), b: ast.typeEntry(ms.types, reads: p.types, t: b).typeArgAt(i), q: q)
+		tellPositions(p, ms: ms, a: ast.typeEntry(ms.types, reads: p.types, t: a).typeArgAt(i), b: ast.typeEntry(ms.types, reads: p.types, t: b).typeArgAt(i), q: q, met: met)
 	end 'args'
-end 'tellTypes'
+end 'tellPositions'
 
 // tellParts tells apart, of two types of other shapes, each part of one that is spelled as a part of the other and is another
 // declaration: no position of one stands for a position of the other.
@@ -246,14 +263,14 @@ end 'originName'
 
 // tellFunctions is tellTypes of two function types: two typealiases of function types of one name, or the types of the
 // parameters and the result.
-function tellFunctions(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates q ast.Qualifiers)
+function tellFunctions(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates q ast.Qualifiers, mutates met ast.TypeIDList)
 	tellPart(p, ms: ms, a: a, b: b, q: q)
 	let n = ast.funcParamCount(ms.types, reads: p.types, t: a)
 	if n != ast.funcParamCount(ms.types, reads: p.types, t: b) then return
 	for i in 0 upto n 'params'
-		tellTypes(p, ms: ms, a: ast.funcParamType(ms.types, reads: p.types, t: a, index: i), b: ast.funcParamType(ms.types, reads: p.types, t: b, index: i), q: q)
+		tellPositions(p, ms: ms, a: ast.funcParamType(ms.types, reads: p.types, t: a, index: i), b: ast.funcParamType(ms.types, reads: p.types, t: b, index: i), q: q, met: met)
 	end 'params'
-	tellTypes(p, ms: ms, a: ast.funcResult(ms.types, reads: p.types, t: a), b: ast.funcResult(ms.types, reads: p.types, t: b), q: q)
+	tellPositions(p, ms: ms, a: ast.funcResult(ms.types, reads: p.types, t: a), b: ast.funcResult(ms.types, reads: p.types, t: b), q: q, met: met)
 end 'tellFunctions'
 
 // tellOrigins puts in q the words that tell each of two origins that are named alike from the other.

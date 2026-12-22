@@ -30,8 +30,7 @@ type AllocationLadder
 
 	// requireLinear holds the allocations of the compiles of command to a growth within linearGrowthBound.
 	function requireLinear(command String)
-		if twice <= fewest then panic("the {command}'s allocations did not grow from {fewestModules} to {2 * fewestModules} modules ({fewest}, {twice})")
-		let g = (most - twice) / (twice - fewest)
+		let g = growthRatio(fewest, second: twice, third: most, figure: "{command}'s allocations")
 		if g > linearGrowthBound then panic("the {command}'s allocations grow {g:.3} times as fast from {2 * fewestModules} to {4 * fewestModules} modules as from {fewestModules} to {2 * fewestModules}, past {linearGrowthBound}: a task does work in the count of modules ({fewest}, {twice}, {most})")
 	end 'requireLinear'
 end 'AllocationLadder'
@@ -39,6 +38,13 @@ end 'AllocationLadder'
 test 'the check of a project allocates linearly in its count of modules'
 	AllocationLadder.of(false).requireLinear("check")
 end 'the check of a project allocates linearly in its count of modules'
+
+// growthRatio is how many times as far a figure of a compile went from second to third, its values at three sizes, as from
+// first to second. The differences cancel what the compile costs at every size.
+function growthRatio(first FullRangeFloat, second FullRangeFloat, third FullRangeFloat, figure String) returns FullRangeFloat
+	if second <= first then panic("the {figure} did not grow from the first size to the second ({first}, {second})")
+	return (third - second) / (second - first)
+end 'growthRatio'
 
 // compileAllocations is how many allocations the compile of a project of count one-function modules, written in work, made.
 function compileAllocations(work TestDirectory, count Count, output bool) returns FullRangeFloat
@@ -52,7 +58,7 @@ end 'compileAllocations'
 function allocationsOf(work TestDirectory, dir String, output String) returns Count
 	var errs = diag.ErrorList.create(0)
 	let made = allocationsMadeBy(work, dir: dir, output: output, errs: errs)
-	if errs.count() > 0 then panic("the project in {dir} does not compile: {formattedErrors(errs)}")
+	requireCompiled(dir, errs: errs)
 	return made
 end 'allocationsOf'
 
@@ -60,8 +66,18 @@ end 'allocationsOf'
 function allocationsMadeBy(work TestDirectory, dir String, output String, mutates errs diag.ErrorList) returns Count
 	let before = HeapStats.allocationsMade()
 	compileProject(dir, output: output, options: work.process.options(checkoutHome()), errs: errs)
-	return try HeapStats.allocationsMade() - before otherwise panic("the heap's count of allocations fell")
+	return allocationsSince(before)
 end 'allocationsMadeBy'
+
+// allocationsSince is how many allocations were made since before.
+function allocationsSince(before HeapCount) returns Count
+	return try HeapStats.allocationsMade() - before otherwise panic("the heap's count of allocations fell")
+end 'allocationsSince'
+
+// requireCompiled holds that the compile of the project in dir left no error in errs.
+function requireCompiled(dir String, errs diag.ErrorList)
+	if errs.count() > 0 then panic("the project in {dir} does not compile: {formattedErrors(errs)}")
+end 'requireCompiled'
 
 // writeModules writes a project of a root and count modules, each in a directory of its own and declaring one function.
 function writeModules(dir String, count Count)

@@ -1285,9 +1285,14 @@ end 'offendingBound'
 // value, and any other type by its name. q says how a part of the name is told from the same name of another declaration
 // (clashNames).
 function nameOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand = ast.noBrand, q ast.Qualifiers = ast.Qualifiers.none()) returns String
-	if b != ast.noBrand and ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.arrayViewOrigin then return brandedTypeName(p, ms: ms, t: t, b: b, q: q)
+	if isNamedByBrand(p, ms: ms, t: t, b: b) then return brandedTypeName(p, ms: ms, t: t, b: b, q: q)
 	return ast.unbrandedName(ms.types, reads: p.types, t: t, q: q)
 end 'nameOfType'
+
+// isNamedByBrand is whether a value or place of the type t and the brand b is named by its brand.
+function isNamedByBrand(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand) returns bool
+	return b != ast.noBrand and ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.arrayViewOrigin
+end 'isNamedByBrand'
 
 // A Clash is how the place that joins two types words the refusal of types that do not agree.
 union Clash
@@ -1712,7 +1717,7 @@ function lackFixText(p ast.Project, ms ast.ModuleState, info ast.LackInfo, capNa
 		lackDestructor gives "a '{oName}' is ended only by calling one of its destructors; remove them if its values may be copied and dropped"
 		lackUnbounded gives "add the bound 'where {oName} implements {capName}'"
 		lackMutatesCaptures gives "pass it 'mutates' to share its use"
-		lackInterface gives "declare 'interface {oName} extends Copyable', so that only a Copyable type implements it"
+		lackInterface gives "declare 'interface {sourceOfType(p, ms: ms, t: info.stepAt(lastIdx).owner)} extends Copyable', so that only a Copyable type implements it"
 		lackPromise gives "'await' the promise, and copy or drop a value that holds its result"
 		lackReply gives "answer the reply once, where it is held, with 'answer(value)'"
 		lackOwner gives "take a handle of the service with '.{ast.serviceHandleMember}' of the owner, which a handle sends to as the owner does"
@@ -1997,11 +2002,13 @@ end 'refusesArity'
 // parameterSpelling is the instance of the generic name that gives each of its type parameters, params, its own name as the
 // argument: `Walker with Item`, `Iterable with (Element, Iter)`.
 function parameterSpelling(p ast.Project, ms ast.ModuleState, name String, params ast.TypeIDList) returns String
-	var names = ast.StringList.create(0)
+	var words = ast.TypeWords.new()
+	var parts = ast.PartPlaces.create(0)
 	for param in params 'names'
-		names.push(ast.typeEntry(ms.types, reads: p.types, t: param).name.clone())
+		parts.push(words.words(ast.typeEntry(ms.types, reads: p.types, t: param).name.clone()))
 	end 'names'
-	return ast.instanceSpelling(name, args: names)
+	let spelling = words.instance(name, args: parts)
+	return words.spell(ms.types, reads: p.types, part: spelling)
 end 'parameterSpelling'
 
 // refusesArguments refuses a 'with' that follows the name, which declares no type parameters: nothing it gives binds.

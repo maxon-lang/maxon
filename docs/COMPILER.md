@@ -2713,6 +2713,22 @@ type of a typealias are named by their modules. `ast.linkNameModule` is the modu
 one: the names are spelled by it, and the module of a conformance is left out of an instance's name only where its type
 argument's name says it (`ast.saysModule`).
 
+**A long type name refers back.** A type whose name in full is at most 250 bytes is written in full. In a longer one each
+part that itself has a part with parts (an instance over an instance, a tuple that holds one) takes a number, from 1, where its
+text begins, and is written `^N` wherever it comes again: for `typealias Twice = Array with (Array with String)`, a record
+`Leaf` of a long name and `(Twice, Twice, Leaf)`, the name is `(stdlib::Array with (stdlib::Array with String), ^1, export::...)`.
+The outermost type takes no number, and neither does a type with no part or one whose parts have none. Where the one argument of
+an instance holds ` with ` in full, its parentheses stand around the reference too (`Box with (^1)`). `^` is in no other text of
+a name, so putting each numbered text back where `^N` stands gives the name in full, and two types have one name only where their
+names in full are one. The name is a function of the type alone, and its length grows with the type's distinct types, not with
+their occurrences. Each type that a symbol spells is numbered by itself (a method's type, each type argument, each side of an
+interface value's table), so a type's name is the same wherever it is written. `ast/spelled.maxon` spells every text of a
+type this way: the link name, the identity (`ast.typeIdentityIn`) and the name that a message, a debugger or the IR's text
+shows (`ast.typeName`, where a function type's parameters and result are its parts: `fn(Array with (Array with Leaf), ^1)`).
+A text that reads as one type is numbered as one type, whatever words the checker joins it from (`ast.TypeWords`). A reference
+is no Maxon, so no edit writes one, and a message that offers a type as source writes it in full up to 1024 bytes and
+`<a typealias of it>` past that.
+
 The built-in `ExitCode`, whose range each target gives, is `ExitCode=int`, which no alias that states its range and no other type
 of that name is called. The kinds of symbol cannot meet: a function's name has `::` before any space, and a routine's starts with
 `drop ` or `copy `, a table's with `table `, the name of a type with `type ` and a constant's with `const ` or `raw `. The text

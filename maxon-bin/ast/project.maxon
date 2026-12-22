@@ -1901,44 +1901,109 @@ end 'funcShape'
 // the code of a type's methods, the tables of its values and its description in the debug info.
 export function typeLinkNameIn(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns String
 	let shape = nameShape(tt, reads: reads, t: t)
-	let names = typeLinkNamesIn(p, tt: tt, reads: reads, args: shape.parts)
+	// A shape with no part is its own text, but for a tuple's parentheses.
+	if shape.parts.count() == 0 and shape.form != NameForm.tuple then return linkBase(p, shape: shape)
+	var out = wholeText()
+	writeLinkShape(p, tt: tt, reads: reads, t: t, shape: shape, records: false, out: out)
+	if fitsWhole(out) then return String.from(out)
+	return referredSpelling(t as Count, recordOf: function(each Count) gives linkRecord(p, tt: tt, reads: reads, t: typeSpelt(each)))
+end 'typeLinkNameIn'
+
+function linkRecord(p Project, tt TypeSlot, reads TypeTable, t TypeID) returns ByteArray
+	var record = ByteArray.create(0)
+	writeLinkShape(p, tt: tt, reads: reads, t: t, shape: nameShape(tt, reads: reads, t: t), records: true, out: record)
+	return record
+end 'linkRecord'
+
+// linkBase is what the shape of a type's link name gives of itself, its module by its path.
+function linkBase(p Project, shape NameShape) returns String
 	if (shape.form == NameForm.declared or shape.form == NameForm.counted) and not shape.declaring.isSome() 'undeclared'
 		panic("the type {shape.text} has no declaration, so no module can be named for its code")
 	end 'undeclared'
-	let base = match shape.declaring 'declaring'
+	return match shape.declaring 'declaring'
 		some(module) gives qualifiedLinkName(p, modID: module, name: shape.text)
 		none gives shape.text.clone()
 	end 'declaring'
-	return match shape.form 'form'
-		plain gives base
-		familyParam gives "{base}{familyLinkMark}{try names.get(0) otherwise panic("a type parameter's family has no name")}"
-		declared gives base if names.count() == 0 else instanceSpelling(base, args: names)
-		counted gives countedSpelling(base, count: "{statedCount(tt, reads: reads, t: t)}", element: try names.get(0) otherwise panic("a fixed array without an element"))
-		tuple gives "({names.joined(separator: ", ")})"
-		function gives funcTypeName(shape, brand: base, names: names)
-	end 'form'
-end 'typeLinkNameIn'
+end 'linkBase'
 
 let familyLinkMark = " of "
+
+// writeLinkShape writes the link name of the type t, of shape, as the speller takes a type.
+function writeLinkShape(p Project, tt TypeSlot, reads TypeTable, t TypeID, shape NameShape, records bool, mutates out ByteArray)
+	let base = linkBase(p, shape: shape)
+	match shape.form 'form'
+		plain then say(out, words: base)
+		familyParam then writeLinkFamily(p, tt: tt, reads: reads, shape: shape, base: base, records: records, out: out)
+		declared then writeLinkInstance(p, tt: tt, reads: reads, shape: shape, base: base, records: records, out: out)
+		counted then writeLinkCounted(p, tt: tt, reads: reads, shape: shape, base: base, count: statedCount(tt, reads: reads, t: t), records: records, out: out)
+		tuple then writeLinkTuple(p, tt: tt, reads: reads, parts: shape.parts, records: records, out: out)
+		function then writeLinkFunc(p, tt: tt, reads: reads, shape: shape, brand: base, records: records, out: out)
+	end 'form'
+end 'writeLinkShape'
+
+function writeLinkFamily(p Project, tt TypeSlot, reads TypeTable, shape NameShape, base String, records bool, mutates out ByteArray)
+	say(out, words: base)
+	say(out, words: familyLinkMark)
+	writeLinkPart(p, tt: tt, reads: reads, part: try shape.parts.get(0) otherwise panic("a type parameter's family has no name"), wraps: false, records: records, out: out)
+end 'writeLinkFamily'
+
+// writeLinkInstance writes the link name of a declared type, or of an instance of a generic one.
+function writeLinkInstance(p Project, tt TypeSlot, reads TypeTable, shape NameShape, base String, records bool, mutates out ByteArray)
+	let arguments = shape.parts.count()
+	if arguments == 0 'declared'
+		say(out, words: base)
+		return
+	end 'declared'
+	let wraps = opensInstance(out, base: base, arguments: arguments)
+	for (i, part) in shape.parts.enumerated() 'arguments'
+		separates(out, item: i as Count)
+		writeLinkPart(p, tt: tt, reads: reads, part: part, wraps: wraps, records: records, out: out)
+	end 'arguments'
+	closesInstance(out, arguments: arguments)
+end 'writeLinkInstance'
+
+function writeLinkCounted(p Project, tt TypeSlot, reads TypeTable, shape NameShape, base String, count Count, records bool, mutates out ByteArray)
+	opensCounted(out, base: base, count: count)
+	writeLinkPart(p, tt: tt, reads: reads, part: try shape.parts.get(0) otherwise panic("a fixed array without an element"), wraps: true, records: records, out: out)
+end 'writeLinkCounted'
+
+function writeLinkPart(p Project, tt TypeSlot, reads TypeTable, part TypeID, wraps bool, records bool, mutates out ByteArray)
+	let start = out.count()
+	if not opensPart(out, part: part as Count, wraps: wraps, records: records) then return
+	writeLinkShape(p, tt: tt, reads: reads, t: part, shape: nameShape(tt, reads: reads, t: part), records: false, out: out)
+	closesPart(out, start: start, wraps: wraps)
+end 'writeLinkPart'
+
+function writeLinkTuple(p Project, tt TypeSlot, reads TypeTable, parts TypeIDList, records bool, mutates out ByteArray)
+	say(out, words: "(")
+	for (i, part) in parts.enumerated() 'items'
+		separates(out, item: i as Count)
+		writeLinkPart(p, tt: tt, reads: reads, part: part, wraps: false, records: records, out: out)
+	end 'items'
+	say(out, words: ")")
+end 'writeLinkTuple'
 
 // capturesLinkMark begins the link name of a function type that mutates what it captures.
 let capturesLinkMark = "mutating "
 
-// funcTypeName is the link name of the function type of shape, whose parameters' and result's names are names and whose brand's
-// name is brand, "" for one that is no brand. The brand and the mark come first: after the result they could be the result's, which
-// may be a function type too.
-function funcTypeName(shape NameShape, brand String, names StringList) returns String
-	var b = ByteArray.create(0)
-	if shape.declaring.isSome() then b.append("{brand}{linkAliasMark}".toByteArray())
-	if shape.mutatesCaptures then b.append(capturesLinkMark.toByteArray())
-	b.append("function(".toByteArray())
+// writeLinkFunc writes the link name of the function type of shape, whose brand's name is brand, "" for one that is no brand.
+// The brand and the mark come first: after the result they could be the result's, which may be a function type too.
+function writeLinkFunc(p Project, tt TypeSlot, reads TypeTable, shape NameShape, brand String, records bool, mutates out ByteArray)
+	if shape.declaring.isSome() 'brand'
+		say(out, words: brand)
+		say(out, words: linkAliasMark)
+	end 'brand'
+	if shape.mutatesCaptures then say(out, words: capturesLinkMark)
+	say(out, words: "function(")
 	for (i, convention) in shape.conventions.enumerated() 'params'
-		if i > 0 then b.append(", ".toByteArray())
-		b.append("{convention} {try names.get(i) otherwise panic("a parameter of a function type has no name")}".toByteArray())
+		separates(out, item: i as Count)
+		say(out, words: convention)
+		say(out, words: " ")
+		writeLinkPart(p, tt: tt, reads: reads, part: try shape.parts.get(i) otherwise panic("a parameter of a function type has no name"), wraps: false, records: records, out: out)
 	end 'params'
-	b.append(") {try names.get(shape.conventions.count()) otherwise panic("the result of a function type has no name")}".toByteArray())
-	return String.from(b)
-end 'funcTypeName'
+	say(out, words: ") ")
+	writeLinkPart(p, tt: tt, reads: reads, part: try shape.parts.get(shape.conventions.count()) otherwise panic("the result of a function type has no name"), wraps: false, records: records, out: out)
+end 'writeLinkFunc'
 
 // floatLinkText is what a float range gives its link name of itself: its alias and its bounds, each in the shortest decimal that reads
 // back as it, so that two bounds never share a text.

@@ -899,7 +899,9 @@ function requireSameInterface(p ast.Project, ms ast.ModuleState, module diag.Mod
 	if not ast.sameType(ms.types, reads: p.types, a: ast.contentType(ms.types, reads: p.types, t: t), b: iface) 'other'
 		// An interface that declares type parameters is no bound by its name alone.
 		let generic = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface)).typeParams.count() > 0
-		let bound = "" if generic else "bound the type parameter by '{ifaceName}' ('implements {ifaceName}') and give it a '{ifaceName}' value, or "
+		var words = ast.TypeWords.new()
+		let written = words.source(ms.types, reads: p.types, part: iface as Count) if ast.holdsReference(ifaceName) else ifaceName.clone()
+		let bound = "" if generic else "bound the type parameter by '{written}' ('implements {written}') and give it a '{ifaceName}' value, or "
 		pushInstanceError(p, module: module, site: site, code: diag.errTypeMismatch, message: "a value of '{name}' cannot be put in a '{ifaceName}' value here: an interface value converts to no other interface; {bound}give the generic code the value as its own type, before it is put in an interface value", errs: errs)
 		return Option.some(false)
 	end 'other'
@@ -1242,8 +1244,13 @@ end 'callReachesRefused'
 // declaration an error stands in outside its methods (refusedFrom): a service's handle and owner reach the state they are of.
 function typeReachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID, t ast.TypeID) returns bool
 	if t == ast.noType then return false
-	let origin = ast.originOf(ms.types, reads: p.types, t: t)
-	if refusedFrom(p, ms: ms, module: module, origin: origin) then return true
+	if refusedFrom(p, ms: ms, module: module, origin: ast.originOf(ms.types, reads: p.types, t: t)) then return true
+	if ast.forks(ms.types, reads: p.types, t: t) 'forked'
+		for part in ast.partsOf(ms.types, reads: p.types, t: t, into: ast.everyPart) 'parts'
+			if part != ast.noType and refusedFrom(p, ms: ms, module: module, origin: ast.originOf(ms.types, reads: p.types, t: part)) then return true
+		end 'parts'
+		return false
+	end 'forked'
 	for arg in ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs 'args'
 		if typeReachesRefused(p, ms: ms, module: module, t: arg) then return true
 	end 'args'

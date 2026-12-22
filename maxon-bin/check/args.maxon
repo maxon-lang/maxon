@@ -630,18 +630,19 @@ function unifyType(p ast.Project, ms ast.ModuleState, param ast.TypeID, arg ast.
 		end 'index'
 		return
 	end 'parameter'
-	if kind == ast.TypeKind.record or kind == ast.TypeKind.unionTy or kind.isBuiltin() 'instance'
-		if ast.typeKind(ms.types, reads: p.types, t: arg) == kind and ast.originOf(ms.types, reads: p.types, t: param) == ast.originOf(ms.types, reads: p.types, t: arg) 'sameDeclaration'
-			unifyTypeArgs(p, ms: ms, param: param, arg: arg, params: params, args: args)
-		end 'sameDeclaration'
-		// An array given where a view of its elements is taken, which a let parameter lends as a view of the whole array
-		// (ast.lendsAsView), fixes the view's element from the array's.
-		let source = ast.originOf(ms.types, reads: p.types, t: arg)
-		if ast.originOf(ms.types, reads: p.types, t: param) == p.builtins.arrayViewOrigin and (source == p.builtins.arrayOrigin or source == p.builtins.fixedArrayOrigin) 'view'
-			unifyTypeArgs(p, ms: ms, param: param, arg: arg, params: params, args: args)
-		end 'view'
-	end 'instance'
+	if unifiesArguments(p, ms: ms, param: param, arg: arg) then unifyTypeArgs(p, ms: ms, param: param, arg: arg, params: params, args: args)
 end 'unifyType'
+
+// unifiesArguments is whether the type arguments of arg fix what those of param name.
+function unifiesArguments(p ast.Project, ms ast.ModuleState, param ast.TypeID, arg ast.TypeID) returns bool
+	let kind = ast.typeKind(ms.types, reads: p.types, t: param)
+	if not (kind == ast.TypeKind.record or kind == ast.TypeKind.unionTy or kind.isBuiltin()) then return false
+	if ast.typeKind(ms.types, reads: p.types, t: arg) == kind and ast.originOf(ms.types, reads: p.types, t: param) == ast.originOf(ms.types, reads: p.types, t: arg) then return true
+	// An array given where a view of its elements is taken, which a let parameter lends as a view of the whole array
+	// (ast.lendsAsView), fixes the view's element from the array's.
+	let source = ast.originOf(ms.types, reads: p.types, t: arg)
+	return ast.originOf(ms.types, reads: p.types, t: param) == p.builtins.arrayViewOrigin and (source == p.builtins.arrayOrigin or source == p.builtins.fixedArrayOrigin)
+end 'unifiesArguments'
 
 function fixArg(p ast.Project, ms ast.ModuleState, arg ast.TypeID, index Count, mutates args ast.TypeIDList)
 	if (try args.get(index) otherwise panic("args: index out of range")) == ast.noType and nameable(p, ms: ms, t: arg) 'fix'
@@ -651,11 +652,35 @@ end 'fixArg'
 
 // unifyTypeArgs unifies each type argument of param with arg's at the same index, where arg has one.
 function unifyTypeArgs(p ast.Project, ms ast.ModuleState, param ast.TypeID, arg ast.TypeID, params ast.TypeIDList, mutates args ast.TypeIDList)
+	if ast.forks(ms.types, reads: p.types, t: param) 'forked'
+		var met = ast.TypeIDList.create(0)
+		unifyEachOnce(p, ms: ms, param: param, arg: arg, params: params, args: args, met: met)
+		return
+	end 'forked'
 	let given = ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgs.count()
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: param).typeArgs.count() 'each'
 		if i < given then unifyType(p, ms: ms, param: ast.typeEntry(ms.types, reads: p.types, t: param).typeArgAt(i), arg: ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgAt(i), params: params, args: args)
 	end 'each'
 end 'unifyTypeArgs'
+
+// unifyEachOnce is unifyTypeArgs of a param that forks: a pair of arguments fixes nothing more the second time, so met holds
+// those unified.
+function unifyEachOnce(p ast.Project, ms ast.ModuleState, param ast.TypeID, arg ast.TypeID, params ast.TypeIDList, mutates args ast.TypeIDList, mutates met ast.TypeIDList)
+	let given = ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgs.count()
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: param).typeArgs.count() 'each'
+		if i >= given then continue 'each'
+		let inner = ast.typeEntry(ms.types, reads: p.types, t: param).typeArgAt(i)
+		let given = ast.typeEntry(ms.types, reads: p.types, t: arg).typeArgAt(i)
+		if ast.typeEntry(ms.types, reads: p.types, t: inner).typeArgs.count() == 0 'leaf'
+			unifyType(p, ms: ms, param: inner, arg: given, params: params, args: args)
+			continue 'each'
+		end 'leaf'
+		if ast.metPair(met, a: inner, b: given) then continue 'each'
+		met.push(inner)
+		met.push(given)
+		if given != ast.noType and unifiesArguments(p, ms: ms, param: inner, arg: given) then unifyEachOnce(p, ms: ms, param: inner, arg: given, params: params, args: args, met: met)
+	end 'each'
+end 'unifyEachOnce'
 
 // An Undecided is a bound whose associated types the conformances that the module sees bind two ways, as first and second
 // say of the argument subject, and which neither the arguments nor where the result goes chose between.

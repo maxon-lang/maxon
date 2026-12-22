@@ -1,0 +1,443 @@
+// The one speller of types. A vocabulary (link names, identities, the names of messages) writes one type at a time: its own
+// text with `say`, and each type it is made of between `opensPart` and `closesPart`. A type whose text in full is at most
+// wholeSpellingBound bytes is written in full, by the vocabulary writing each part where it stands. A longer one refers back:
+// each part that itself has a part with parts takes a number, from 1, where its text begins, and is written `^N` wherever it
+// comes again, so the text grows with the type's distinct types and not with their occurrences. `^` is in no other text of a
+// type and no digit follows a reference, so putting each numbered text back where `^N` stands gives the text in full: two
+// types have one name only where their texts in full are one.
+
+// wholeSpellingBound is the most bytes of a type's text that is written in full.
+let wholeSpellingBound = 250 as Count
+
+// sourceSpellingBound is the most bytes of a type that is offered as source, which holds no reference.
+let sourceSpellingBound = 1024 as Count
+
+// unspelledSource stands where source would name a type past sourceSpellingBound. It is no Maxon, and names what to write.
+let unspelledSource = "<a typealias of it>"
+
+// A part of a text of types is named by a number: a type by its handle, and a node of composed words (TypeWords) by one from
+// composedBase, which is past every TypeID, on.
+let composedBase = 9223372036854775808 as Count
+
+// wholeRoom is the room a text is made with, enough for one written in full, so that writing it grows nothing.
+let wholeRoom = 256 as Count
+
+let referenceMark = "^"
+
+// holdsReference is whether a part of the name refers back to another, which no program may write.
+export function holdsReference(name String) returns bool
+	return name.contains(referenceMark)
+end 'holdsReference'
+
+// partListMark is what an instance's text holds, which puts it between parentheses where it is the one argument of another or
+// the element of a fixed array.
+let partListMark = " with "
+
+// A recorded type holds, where each part stands, a hole: one of the opening bytes, the part in decimal, and holeEnd. No text of
+// a type holds any of them.
+let bareHole = 1 as Byte
+
+let wrappedHole = 2 as Byte
+
+let holeEnd = 3 as Byte
+
+function wholeText() returns ByteArray
+	var text = ByteArray.create(0)
+	text.reserve(wholeRoom)
+	return text
+end 'wholeText'
+
+function say(mutates out ByteArray, words String)
+	for byte in words.bytes() 'bytes'
+		out.push(byte)
+	end 'bytes'
+end 'say'
+
+// opensInstance begins the text of an instance of base over arguments, and is whether each of them wraps (opensPart): the one
+// argument of an instance does, and several stand in a list of their own.
+function opensInstance(mutates out ByteArray, base String, arguments Count) returns bool
+	say(out, words: base)
+	say(out, words: partListMark)
+	if arguments != 1 then say(out, words: "(")
+	return arguments == 1
+end 'opensInstance'
+
+function closesInstance(mutates out ByteArray, arguments Count)
+	if arguments != 1 then say(out, words: ")")
+end 'closesInstance'
+
+// opensCounted begins the text of a fixed array that states its count, which stands before its element. The element wraps.
+function opensCounted(mutates out ByteArray, base String, count Count)
+	say(out, words: base)
+	say(out, words: partListMark)
+	say(out, words: "{count} ")
+end 'opensCounted'
+
+// separates puts a comma before each item of a list but the first.
+function separates(mutates out ByteArray, item Count)
+	if item > 0 then say(out, words: ", ")
+end 'separates'
+
+// opensPart is whether the vocabulary is to write part where out ends. While a type is recorded the part is left as a hole, and
+// past the bound it is not written at all, so a text in full is asked of no more parts than the bound holds, whatever its
+// length. wraps says that the part goes between parentheses where its text in full holds partListMark.
+function opensPart(mutates out ByteArray, part Count, wraps bool, records bool) returns bool
+	if not records then return fitsWhole(out)
+	out.push(wrappedHole if wraps else bareHole)
+	say(out, words: "{part}")
+	out.push(holeEnd)
+	return false
+end 'opensPart'
+
+// closesPart ends a part that opensPart had the vocabulary write from start.
+function closesPart(mutates out ByteArray, start Count, wraps bool)
+	if not wraps or not holdsPartListFrom(out, start: start) then return
+	out.insert(start, value: 40 as Byte)
+	out.push(41 as Byte)
+end 'closesPart'
+
+// fitsWhole is whether out is a type's text in full: written past the bound, it is not.
+function fitsWhole(out ByteArray) returns bool
+	return out.count() <= wholeSpellingBound
+end 'fitsWhole'
+
+function holdsPartListFrom(out ByteArray, start Count) returns bool
+	for from in start upto out.count() 'from'
+		var at = from
+		var same = true
+		for byte in partListMark.bytes() 'mark'
+			if at >= out.count() or table.itemAt(out, at: at) != byte 'differs'
+				same = false
+				break 'mark'
+			end 'differs'
+			at = table.successor(at)
+		end 'mark'
+		if same then return true
+	end 'from'
+	return false
+end 'holdsPartListFrom'
+
+typealias RecordedList = Array with ByteArray
+
+// Recorder records one part as a vocabulary writes it, with a hole where each part of it stands.
+typealias Recorder = function(Count) returns ByteArray
+
+// referredSpelling is the text of the part t, which is too long to be written in full, of what recordOf records of it and of
+// each part it names.
+function referredSpelling(t Count, recordOf Recorder) returns String
+	var referring = ReferringSpelling.of(t)
+	while referring.wants() 'types'
+		let wanted = referring.next()
+		referring.learn(wanted, record: recordOf(wanted))
+	end 'types'
+	return referring.text()
+end 'referredSpelling'
+
+// wroteInFull appends the text of part to out with every part written where it stands, and is false past bound.
+function wroteInFull(mutates out ByteArray, part Count, recordOf Recorder, bound Count) returns bool
+	let record = recordOf(part)
+	var at = 0 as Count
+	for hole in holesOf(record) 'holes'
+		copyText(record, start: at, past: hole.start, out: out)
+		if out.count() > bound then return false
+		let start = out.count()
+		if not wroteInFull(out, part: hole.part, recordOf: recordOf, bound: bound) then return false
+		closesPart(out, start: start, wraps: hole.wraps)
+		at = hole.next
+	end 'holes'
+	copyText(record, start: at, past: record.count(), out: out)
+	return out.count() <= bound
+end 'wroteInFull'
+
+// Hole is a part that a recorded type leaves: where it starts, the part, and where the record's text goes on.
+type Hole
+	var start as Count
+	var part as Count
+	var wraps as bool
+	var next as Count
+
+	static function make(start Count, part Count, wraps bool, next Count) returns Hole
+		return Hole{start: start, part: part, wraps: wraps, next: next}
+	end 'make'
+end 'Hole'
+
+typealias HoleList = Array with Hole
+
+function holesOf(record ByteArray) returns HoleList
+	var holes = HoleList.create(0)
+	var i = 0 as Count
+	while i < record.count() 'bytes'
+		let opening = table.itemAt(record, at: i)
+		if opening != bareHole and opening != wrappedHole 'text'
+			i = table.successor(i)
+			continue 'bytes'
+		end 'text'
+		var part = 0 as Count
+		var digit = table.successor(i)
+		while table.itemAt(record, at: digit) != holeEnd 'digits'
+			part = try part * 10 + (table.itemAt(record, at: digit) - 48) as Count otherwise panic("ast: a hole of a recorded type holds no number")
+			digit = table.successor(digit)
+		end 'digits'
+		holes.push(Hole.make(i, part: part, wraps: opening == wrappedHole, next: table.successor(digit)))
+		i = table.successor(digit)
+	end 'bytes'
+	return holes
+end 'holesOf'
+
+// copyText appends the bytes of record from start up to past to out.
+function copyText(record ByteArray, start Count, past Count, mutates out ByteArray)
+	for i in start upto past 'bytes'
+		out.push(table.itemAt(record, at: i))
+	end 'bytes'
+end 'copyText'
+
+// ReferringSpelling makes the text of a type of the records of the types it names, each recorded once (wants, next, learn): a
+// term is a record whose holes are filled with terms, so two types of one text are one term, whichever their TypeIDs.
+type ReferringSpelling
+	var root as Count
+	// wanted are the parts named by a record and not yet asked for.
+	var wanted as PartPlaces
+	var byType as table.IntMap with Count
+	var records as RecordedList
+	var terms as TermTable
+	var termByType as table.IntMap with Count
+	// texts and holdsPartList are, by term, its record with a term in each hole, and whether its text in full holds partListMark.
+	var texts as RecordedList
+	var holdsPartList as Array with bool
+
+	static function of(root Count) returns ReferringSpelling
+		return ReferringSpelling{root: root, wanted: PartPlaces from [root], byType: table.IntMap.new(), records: RecordedList.create(0), terms: TermTable.new(), termByType: table.IntMap.new(), texts: RecordedList.create(0), holdsPartList: Array.create(0)}
+	end 'of'
+
+	// wants is whether a type is left to record, which next then gives.
+	function wants(mutates self) returns bool
+		while wanted.count() > 0 'wanted'
+			if not byType.has(table.itemAt(wanted, at: table.predecessor(wanted.count()))) then return true
+			_ = wanted.pop()
+		end 'wanted'
+		return false
+	end 'wants'
+
+	function next(mutates self) returns Count
+		return try wanted.pop() otherwise panic("ast: a type wanted of no types")
+	end 'next'
+
+	// learn takes the record of the type t, which next gave.
+	function learn(mutates self, t Count, consumes record ByteArray)
+		for hole in holesOf(record) 'holes'
+			wanted.push(hole.part)
+		end 'holes'
+		byType.insert(t, value: records.count())
+		records.push(record)
+	end 'learn'
+
+	function text(mutates self) returns String
+		let term = self.termOf(root)
+		var out = ByteArray.create(0)
+		var numbers = PartPlaces.filled(terms.count(), value: 0 as Count)
+		var taken = 0 as Count
+		self.write(out, term: term, numbers: numbers, taken: taken)
+		return String.from(out)
+	end 'text'
+
+	function termOf(mutates self, t Count) returns Count
+		var slot as Count
+		if termByType.find(t, slot: slot) then return termByType.valueAt(slot)
+		let record = table.itemAt(records, at: byType.expect(t, what: "ast: a part that no record was made of")).clone()
+		var made = ByteArray.create(0)
+		var own = PartPlaces.create(0)
+		var holds = holdsPartListFrom(record, start: 0)
+		var at = 0 as Count
+		for hole in holesOf(record) 'holes'
+			copyText(record, start: at, past: hole.start, out: made)
+			let part = self.termOf(hole.part)
+			own.push(part)
+			if table.itemAt(holdsPartList, at: part) then holds = true
+			made.push(table.itemAt(record, at: hole.start))
+			say(made, words: "{part}")
+			made.push(holeEnd)
+			at = hole.next
+		end 'holes'
+		copyText(record, start: at, past: record.count(), out: made)
+		let count = terms.count()
+		let term = terms.intern(String.from(made), own: own)
+		if term == count 'new'
+			texts.push(made)
+			holdsPartList.push(holds)
+		end 'new'
+		termByType.insert(t, value: term)
+		return term
+	end 'termOf'
+
+	// takesNumber is whether a part of the term has parts of its own. A term that has none is bounded by its declaration, so
+	// writing it wherever it comes keeps a text linear.
+	function takesNumber(term Count) returns bool
+		for i in 0 upto terms.argCount(term) 'args'
+			if terms.argCount(terms.argAt(term, i: i)) > 0 then return true
+		end 'args'
+		return false
+	end 'takesNumber'
+
+	// write appends the text of term to out. numbers are those that terms have taken, 0 for none, and taken the last of them.
+	// The outermost type takes none: nothing inside it can be it.
+	function write(mutates out ByteArray, term Count, mutates numbers PartPlaces, mutates taken Count)
+		let record = table.itemAt(texts, at: term).clone()
+		var at = 0 as Count
+		for hole in holesOf(record) 'holes'
+			copyText(record, start: at, past: hole.start, out: out)
+			let wrapped = hole.wraps and table.itemAt(holdsPartList, at: hole.part)
+			if wrapped then out.push(40 as Byte)
+			let number = table.itemAt(numbers, at: hole.part)
+			if number != 0 'again'
+				say(out, words: "{referenceMark}{number}")
+			end 'again' else 'first'
+				if self.takesNumber(hole.part) 'numbered'
+					taken = table.successor(taken)
+					table.setItemAt(numbers, at: hole.part, value: taken)
+				end 'numbered'
+				self.write(out, term: hole.part, numbers: numbers, taken: taken)
+			end 'first'
+			if wrapped then out.push(41 as Byte)
+			at = hole.next
+		end 'holes'
+		copyText(record, start: at, past: record.count(), out: out)
+	end 'write'
+end 'ReferringSpelling'
+
+// typeSpelt is the type of a part that a vocabulary of types alone recorded.
+function typeSpelt(part Count) returns TypeID
+	return try part as TypeID otherwise panic("ast: a part of a type's text that is no type")
+end 'typeSpelt'
+
+// Composed is a node of composed words: the text before its first part, and after each part the text up to the next.
+type Composed
+	var texts as StringList
+	var parts as PartPlaces
+	// wraps says that each part goes between parentheses where its text in full holds partListMark.
+	var wraps as bool
+
+	static function make(consumes texts StringList, consumes parts PartPlaces, wraps bool) returns Composed
+		return Composed{texts: texts, parts: parts, wraps: wraps}
+	end 'make'
+end 'Composed'
+
+typealias ComposedList = Array with Composed
+
+// TypeWords puts one type together of types and words, so that a message spells it as one type: a reference in it counts from
+// its start, as in any other type.
+export type TypeWords
+	var made as ComposedList
+
+	export static function new() returns TypeWords
+		return TypeWords{made: ComposedList.create(0)}
+	end 'new'
+
+	function add(mutates self, consumes node Composed) returns Count
+		let part = composedBase + made.count()
+		made.push(node)
+		return part
+	end 'add'
+
+	export function words(mutates self, consumes text String) returns Count
+		return self.add(Composed.make(StringList from [text], parts: PartPlaces.create(0), wraps: false))
+	end 'words'
+
+	// around is part between lead and trail.
+	export function around(mutates self, consumes lead String, part Count, consumes trail String) returns Count
+		return self.add(Composed.make(StringList from [lead, trail], parts: PartPlaces from [part], wraps: false))
+	end 'around'
+
+	// instance is an instance of the type written base over args.
+	export function instance(mutates self, base String, args PartPlaces) returns Count
+		var out = ByteArray.create(0)
+		var texts = StringList.create(0)
+		let wraps = opensInstance(out, base: base, arguments: args.count())
+		takesItems(out, texts: texts, count: args.count())
+		closesInstance(out, arguments: args.count())
+		takeText(out, texts: texts)
+		return self.add(Composed.make(texts, parts: args.clone(), wraps: wraps))
+	end 'instance'
+
+	export function tuple(mutates self, items PartPlaces) returns Count
+		var out = ByteArray.create(0)
+		var texts = StringList.create(0)
+		say(out, words: "(")
+		takesItems(out, texts: texts, count: items.count())
+		say(out, words: ")")
+		takeText(out, texts: texts)
+		return self.add(Composed.make(texts, parts: items.clone(), wraps: false))
+	end 'tuple'
+
+	// shape is the shape of the function type t with positions for its parameters and then its result.
+	export function shape(mutates self, tt TypeSlot, reads TypeTable, t TypeID, positions PartPlaces) returns Count
+		var out = ByteArray.create(0)
+		var texts = StringList.create(0)
+		var parts = PartPlaces.create(0)
+		let n = funcParamCount(tt, reads: reads, t: t)
+		opensShape(out)
+		for i in 0 upto n 'params'
+			beforeParam(tt, reads: reads, t: t, index: i, out: out)
+			takeText(out, texts: texts)
+			parts.push(table.itemAt(positions, at: i))
+		end 'params'
+		if closesParams(tt, reads: reads, t: t, out: out) 'returns'
+			takeText(out, texts: texts)
+			parts.push(table.itemAt(positions, at: n))
+		end 'returns'
+		closesShape(tt, reads: reads, t: t, out: out)
+		takeText(out, texts: texts)
+		return self.add(Composed.make(texts, parts: parts, wraps: false))
+	end 'shape'
+
+	// spell is the text of part, as q names each type in it.
+	export function spell(tt TypeSlot, reads TypeTable, part Count, q Qualifiers = Qualifiers.none()) returns String
+		var out = wholeText()
+		writeComposed(made, tt: tt, reads: reads, part: part, q: q, records: false, out: out)
+		if fitsWhole(out) then return String.from(out)
+		return referredSpelling(part, recordOf: function(each Count) gives composedRecord(made, tt: tt, reads: reads, part: each, q: q))
+	end 'spell'
+
+	// source is the text of part to write in a program: in full, since a reference is no Maxon, or unspelledSource.
+	export function source(tt TypeSlot, reads TypeTable, part Count, q Qualifiers = Qualifiers.none()) returns String
+		var out = ByteArray.create(0)
+		let whole = wroteInFull(out, part: part, recordOf: function(each Count) gives composedRecord(made, tt: tt, reads: reads, part: each, q: q), bound: sourceSpellingBound)
+		return String.from(out) if whole else unspelledSource
+	end 'source'
+end 'TypeWords'
+
+// takesItems ends a text of a composed list before each of its count items.
+function takesItems(mutates out ByteArray, mutates texts StringList, count Count)
+	for i in 0 upto count 'items'
+		separates(out, item: i)
+		takeText(out, texts: texts)
+	end 'items'
+end 'takesItems'
+
+function takeText(mutates out ByteArray, mutates texts StringList)
+	texts.push(String.from(out))
+	out.clear()
+end 'takeText'
+
+function composedRecord(made ComposedList, tt TypeSlot, reads TypeTable, part Count, q Qualifiers) returns ByteArray
+	var record = ByteArray.create(0)
+	writeComposed(made, tt: tt, reads: reads, part: part, q: q, records: true, out: record)
+	return record
+end 'composedRecord'
+
+// writeComposed writes the text of part, as the speller takes a type.
+function writeComposed(made ComposedList, tt TypeSlot, reads TypeTable, part Count, q Qualifiers, records bool, mutates out ByteArray)
+	if part < composedBase 'type'
+		writeName(tt, reads: reads, t: part as TypeID, q: q, records: records, out: out)
+		return
+	end 'type'
+	let node = table.itemAt(made, at: part - composedBase)
+	say(out, words: table.itemAt(node.texts, at: 0))
+	for (i, child) in node.parts.enumerated() 'parts'
+		let start = out.count()
+		if opensPart(out, part: child, wraps: node.wraps, records: records) 'written'
+			writeComposed(made, tt: tt, reads: reads, part: child, q: q, records: false, out: out)
+			closesPart(out, start: start, wraps: node.wraps)
+		end 'written'
+		say(out, words: table.itemAt(node.texts, at: table.successor(i as Count)))
+	end 'parts'
+end 'writeComposed'

@@ -1,0 +1,113 @@
+// The ladder of a generic type nested in both of its arguments: at depth d, P{d} is a Pair of two P{d - 1}, down to a Pair of two
+// leaves, so it holds 2^d leaves and d distinct types.
+
+// depthGrowthBound is the most g = (f(12) - f(10)) / (f(10) - f(8)) of a figure f of the compile that passes (growthRatio). A
+// compile linear in the depth gives 1, and one that writes d names of length d, as a name for each level must, 1.22; one cubic
+// in the depth gives 1.49, and one that does the work of each occurrence of a type, 4.
+let depthGrowthBound = 1.35 as FullRangeFloat
+
+// DepthCost is what the compile of one rung of the ladder to an executable with debug info cost: its allocations, and the
+// bytes of the debug info.
+type DepthCost
+	var allocations as FullRangeFloat
+	var sidecarBytes as FullRangeFloat
+
+	// of compiles the rung of depth on the runtime already compiled, which costs the same at every depth.
+	static function of(work TestDirectory, depth Count, runtime SharedRuntime, options Options) returns DepthCost
+		let dir = FilePath.joinedSpelling(work.path, name: "depth{depth}")
+		makeTestDirectory(dir)
+		writeSource(FilePath.joinedSpelling(dir, name: "main.maxon"), text: ladderProgram(depth))
+		let exe = stagedExecutable(work.path, name: "out{depth}", target: hostTarget())
+		var errs = diag.ErrorList.create(0)
+		let before = HeapStats.allocationsMade()
+		_ = compileProjectWith(runtime, path: dir, output: exe, options: options, errs: errs)
+		let allocations = allocationsSince(before)
+		requireCompiled(dir, errs: errs)
+		let sidecar = try FilePath.from(mxdbg.sidecarPathOf(exe)) otherwise panic("{exe} has no path for its debug info")
+		let bytes = try File.readBinary(sidecar) otherwise panic("{exe} has no debug info")
+		return DepthCost{allocations: allocations as FullRangeFloat, sidecarBytes: bytes.count() as FullRangeFloat}
+	end 'of'
+end 'DepthCost'
+
+test 'the build of a type nested in both of its arguments costs by the level and not by the occurrence'
+	var work = TestDirectory.make("minimaxon-typedepth", of: "ladder")
+	var options = work.process.options(checkoutHome())
+	options.debugInfo = true
+	let runtime = compiledRuntime(options)
+	// What the process does once, whatever it compiles, is not a rung's.
+	_ = DepthCost.of(work, depth: 8, runtime: runtime, options: options)
+	let shallow = DepthCost.of(work, depth: 8, runtime: runtime, options: options)
+	let middle = DepthCost.of(work, depth: 10, runtime: runtime, options: options)
+	let deep = DepthCost.of(work, depth: 12, runtime: runtime, options: options)
+	work.ended()
+	requireByTheLevel(shallow.allocations, middle: middle.allocations, deep: deep.allocations, figure: "allocations")
+	requireByTheLevel(shallow.sidecarBytes, middle: middle.sidecarBytes, deep: deep.sidecarBytes, figure: "bytes of debug info")
+end 'the build of a type nested in both of its arguments costs by the level and not by the occurrence'
+
+function requireByTheLevel(shallow FullRangeFloat, middle FullRangeFloat, deep FullRangeFloat, figure String)
+	let g = growthRatio(shallow, second: middle, third: deep, figure: figure)
+	if g > depthGrowthBound then panic("the {figure} grow {g:.3} times as fast from depth 10 to 12 as from 8 to 10, past {depthGrowthBound} ({shallow}, {middle}, {deep})")
+end 'requireByTheLevel'
+
+// ladderProgram is a program that counts the leaves of a P{depth}, each level's count by the conformance that its arguments give it.
+function ladderProgram(depth Count) returns String
+	var text = "typealias Leaves = int(0 to 1000000)\n\ninterface Counted\n\tfunction leaves() returns Leaves\nend 'Counted'\n\n"
+	text = "{text}type Leaf implements Counted\n\tlet name as String\n\n\tstatic function make() returns Self\n\t\treturn Self\{name: \"leaf\"\}\n\tend 'make'\n\n\tfunction leaves() returns Leaves\n\t\treturn 1 if name == \"leaf\" else 0\n\tend 'leaves'\nend 'Leaf'\n\n"
+	text = "{text}type Pair uses A, B\n\tlet a as A\n\tlet b as B\n\n\tstatic function of(consumes a A, consumes b B) returns Self\n\t\treturn Self\{a: a, b: b\}\n\tend 'of'\nend 'Pair'\n\n"
+	text = "{text}extension Pair implements Counted where A implements Counted, B implements Counted\n\tfunction leaves() returns Leaves\n\t\treturn try (a.leaves() + b.leaves()) as Leaves otherwise panic(\"more leaves than a count holds\")\n\tend 'leaves'\nend 'Pair'\n\n"
+	text = "{text}function counted(x T) uses T returns Leaves where T implements Counted\n\treturn x.leaves()\nend 'counted'\n\n"
+	var below = "Leaf"
+	var made = "Leaf.make()"
+	for level in 1 to depth 'levels'
+		text = "{text}typealias P{level} = Pair with ({below}, {below})\n\nfunction p{level}() returns P{level}\n\treturn P{level}.of({made}, b: {made})\nend 'p{level}'\n\n"
+		below = "P{level}"
+		made = "p{level}()"
+	end 'levels'
+	return "{text}function main() returns ExitCode\n\tprint(\"\{counted({made})\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'ladderProgram'
+
+// tupleProgram is a program that passes a tuple of two tuples at each of depth levels to a service's message and to a generic
+// function, and one as deep over a type parameter to a method of a generic type.
+function tupleProgram(depth Count) returns String
+	var text = "type Leaf\n\tstatic function make() returns Self\n\t\treturn Self\{\}\n\tend 'make'\nend 'Leaf'\n\n"
+	text = "{text}type Box uses T\n\tlet x as T\n\n\tstatic function make(consumes x T) returns Self\n\t\treturn Self\{x: x\}\n\tend 'make'\n"
+	var open = "T"
+	for level in 1 to depth 'open'
+		text = "{text}\n\ttypealias Q{level} = ({open}, {open})\n"
+		open = "Q{level}"
+	end 'open'
+	text = "{text}\n\tfunction peek(y {open}) returns Count\n\t\treturn 1\n\tend 'peek'\nend 'Box'\n\ntypealias Boxed = Box with Leaf\n\n"
+	var below = "Leaf"
+	var made = "Leaf.make()"
+	for level in 1 to depth 'levels'
+		text = "{text}typealias P{level} = ({below}, {below})\n\nfunction p{level}() returns P{level}\n\treturn ({made}, {made})\nend 'p{level}'\n\n"
+		below = "P{level}"
+		made = "p{level}()"
+	end 'levels'
+	text = "{text}service Keeper\n\tvar n as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'create'\n\n\texport function take(consumes x {below}) returns Count\n\t\treturn 1\n\tend 'take'\nend 'Keeper'\n\n"
+	text = "{text}function seen(x {below}, y T) uses T returns Count\n\treturn 1\nend 'seen'\n\n"
+	text = "{text}function main() returns ExitCode\n\tlet b = Boxed.make(Leaf.make())\n\tprint(\"\{b.peek({made})\}\\n\")\n\tprint(\"\{seen({made}, y: 1)\}\\n\")\n"
+	text = "{text}\tlet k = spawn Keeper.create()\n\tlet n = try await k.handle.take({made}) otherwise 0\n\tprint(\"\{n\}\\n\")\n\tk.handle.shutdown()\n\tk.wait()\n"
+	return "{text}\treturn 0\nend 'main'\n"
+end 'tupleProgram'
+
+// tupleCheckAllocations is how many allocations the check of the tuples of depth made.
+function tupleCheckAllocations(work TestDirectory, depth Count) returns FullRangeFloat
+	let dir = FilePath.joinedSpelling(work.path, name: "tuples{depth}")
+	makeTestDirectory(dir)
+	writeSource(FilePath.joinedSpelling(dir, name: "main.maxon"), text: tupleProgram(depth))
+	return allocationsOf(work, dir: dir, output: "") as FullRangeFloat
+end 'tupleCheckAllocations'
+
+// The heap's counters are all that a compile is counted by, so a walk that visits each occurrence of a type and allocates
+// nothing is not seen here.
+test 'the check of tuples nested in both of their items allocates by the level and not by the occurrence'
+	var work = TestDirectory.make("minimaxon-typedepth", of: "tuples")
+	// What the process does once, whatever it compiles, is not a rung's.
+	_ = tupleCheckAllocations(work, depth: 8)
+	let shallow = tupleCheckAllocations(work, depth: 8)
+	let middle = tupleCheckAllocations(work, depth: 10)
+	let deep = tupleCheckAllocations(work, depth: 12)
+	work.ended()
+	requireByTheLevel(shallow, middle: middle, deep: deep, figure: "allocations")
+end 'the check of tuples nested in both of their items allocates by the level and not by the occurrence'

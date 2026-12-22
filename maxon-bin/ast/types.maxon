@@ -2334,12 +2334,6 @@ export function statedCount(tt TypeSlot, reads TypeTable, t TypeID) returns Coun
 	return typeEntry(tt, reads: reads, t: arg).minVal.lo
 end 'statedCount'
 
-// countedSpelling is how an instance of a fixed array that states its count is written: the count before the element.
-function countedSpelling(base String, count String, element String) returns String
-	if element.contains(" with ") then return "{base} with {count} ({element})"
-	return "{base} with {count} {element}"
-end 'countedSpelling'
-
 // tupleOrigin is the record of which every tuple of arity elements is an instance: its fields are named by their places, 0, 1,
 // and so on, so that an element is read and written as a field is, and it has one type parameter for each, so that a tuple
 // has the layout, the copy and drop routines and the ownership rules of a record with those fields. Its elements are seen by
@@ -2444,23 +2438,53 @@ export function substituteType(mutates tt TypeSlot, reads TypeTable, t TypeID, p
 		return t
 	end 'tp'
 	if typeEntry(tt, reads: reads, t: t).typeArgs.count() == 0 then return t
-	let origArgs = cloneTypeArgs(typeEntry(tt, reads: reads, t: t).typeArgs)
+	var made = TypeIDList.create(0)
+	return substitutedInstance(tt, reads: reads, t: t, params: params, args: args, made: made)
+end 'substituteType'
+
+// foundMade is whether made, which holds each argument rebuilt followed by what it was rebuilt as, holds t, and gives the latter.
+function foundMade(made TypeIDList, t TypeID, sets result TypeID) returns bool
+	result = t
+	var at = 0 as Count
+	while at < made.count() 'each'
+		if table.itemAt(made, at: at) == t 'found'
+			result = table.itemAt(made, at: table.successor(at))
+			return true
+		end 'found'
+		at = table.successor(table.successor(at))
+	end 'each'
+	return false
+end 'foundMade'
+
+// substitutedInstance is substituteType of t, which has type arguments. made holds what the walk rebuilt each argument with
+// arguments of its own as, so that it rebuilds each distinct one once however often the type names it.
+function substitutedInstance(mutates tt TypeSlot, reads TypeTable, t TypeID, params TypeIDList, args TypeIDList, mutates made TypeIDList) returns TypeID
 	let selfOrigin = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
-	if args.count() > params.count() and origArgs.equals(params) and typeEntry(tt, reads: reads, t: selfOrigin).typeParams.equals(params) 'countedSelf'
+	if args.count() > params.count() and typeEntry(tt, reads: reads, t: t).typeArgs.equals(params) and typeEntry(tt, reads: reads, t: selfOrigin).typeParams.equals(params) 'countedSelf'
 		// Self of a fixed array at the arguments of an instance that states its count is that instance.
 		return instantiateType(tt, reads: reads, origin: selfOrigin, args: args)
 	end 'countedSelf'
 	var nextArgs = TypeIDList.create(0)
 	var changed = false
-	for i in 0 upto origArgs.count() 'eachArg'
-		let sub = substituteType(tt, reads: reads, t: origArgs.get(i), params: params, args: args)
-		if sub != origArgs.get(i) then changed = true
+	for i in 0 upto typeEntry(tt, reads: reads, t: t).typeArgs.count() 'eachArg'
+		let arg = typeEntry(tt, reads: reads, t: t).typeArgAt(i)
+		var rebuilt as TypeID
+		var sub = arg
+		if typeEntry(tt, reads: reads, t: arg).typeArgs.count() == 0 'leaf'
+			sub = substituteType(tt, reads: reads, t: arg, params: params, args: args)
+		end 'leaf' else if foundMade(made, t: arg, result: rebuilt) 'met'
+			sub = rebuilt
+		end 'met' else 'unmet'
+			sub = substitutedInstance(tt, reads: reads, t: arg, params: params, args: args, made: made)
+			made.push(arg)
+			made.push(sub)
+		end 'unmet'
+		if sub != arg then changed = true
 		nextArgs.push(sub)
 	end 'eachArg'
 	if not changed then return t
-	let orig = typeEntry(tt, reads: reads, t: t).effectiveOrigin()
-	return instantiateType(tt, reads: reads, origin: orig, args: nextArgs)
-end 'substituteType'
+	return instantiateType(tt, reads: reads, origin: selfOrigin, args: nextArgs)
+end 'substitutedInstance'
 
 // oneType is the list of the type t alone.
 export function oneType(t TypeID) returns TypeIDList
@@ -2701,53 +2725,133 @@ export function funcResult(tt TypeSlot, reads TypeTable, t TypeID) returns TypeI
 	return typeEntry(tt, reads: reads, t: t).typeArgAt(funcParamCount(tt, reads: reads, t: t))
 end 'funcResult'
 
-// funcTypeSpelling is how a message spells a function type, as maxon's do: its brand's name, or its shape.
-function funcTypeSpelling(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers) returns String
-	if funcIsBrand(tt, reads: reads, t: t) 'brand'
-		return q.ofDecl(funcBrandDecl(tt, reads: reads, t: t), name: typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).name)
-	end 'brand'
-	return funcShapeSpelling(tt, reads: reads, t: t, q: q)
-end 'funcTypeSpelling'
-
 // funcShapeSpelling is the shape of a function type, 'fn(Count, mutates Box) returns Count', which a message names
 // where two function types differ by more than their brands.
 export function funcShapeSpelling(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers = Qualifiers.none()) returns String
-	var names = StringList.create(0)
-	for i in 0 upto funcParamCount(tt, reads: reads, t: t) 'params'
-		names.push(typeName(tt, reads: reads, t: funcParamType(tt, reads: reads, t: t, index: i), q: q))
-	end 'params'
-	names.push(typeName(tt, reads: reads, t: funcResult(tt, reads: reads, t: t), q: q))
-	return funcShapeNamed(tt, reads: reads, t: t, names: names)
+	var out = wholeText()
+	writeShapeName(tt, reads: reads, t: t, q: q, records: false, out: out)
+	if fitsWhole(out) then return String.from(out)
+	return referredSpelling(t as Count, recordOf: function(each Count) gives shapeRecord(tt, reads: reads, t: typeSpelt(each), shaped: t, q: q))
 end 'funcShapeSpelling'
 
-// funcShapeNamed is the shape of the function type t with names for its positions, its parameters' and then its result's.
-export function funcShapeNamed(tt TypeSlot, reads TypeTable, t TypeID, names StringList) returns String
-	let n = funcParamCount(tt, reads: reads, t: t)
-	var b = ByteArray.create(0)
-	b.append("fn(".toByteArray())
-	for i in 0 upto n 'params'
-		if i > 0 then b.append(", ".toByteArray())
-		let conv = funcParamConv(tt, reads: reads, t: t, index: i)
-		if conv != Convention.convLet then b.append("{conv.keyword()} ".toByteArray())
-		b.append((try names.get(i) otherwise panic("funcShapeNamed: no name of the parameter {i}")).toByteArray())
+// shapeRecord records the type t of the shape of the function type shaped, which is written as its shape where it is a brand too.
+function shapeRecord(tt TypeSlot, reads TypeTable, t TypeID, shaped TypeID, q Qualifiers) returns ByteArray
+	if t != shaped then return nameRecord(tt, reads: reads, t: t, q: q)
+	var record = ByteArray.create(0)
+	writeShapeName(tt, reads: reads, t: t, q: q, records: true, out: record)
+	return record
+end 'shapeRecord'
+
+function writeShapeName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers, records bool, mutates out ByteArray)
+	opensShape(out)
+	for i in 0 upto funcParamCount(tt, reads: reads, t: t) 'params'
+		beforeParam(tt, reads: reads, t: t, index: i, out: out)
+		writeNamePart(tt, reads: reads, part: funcParamType(tt, reads: reads, t: t, index: i), q: q, wraps: false, records: records, out: out)
 	end 'params'
-	b.push(41 as Byte)
-	if typeKind(tt, reads: reads, t: funcResult(tt, reads: reads, t: t)) != TypeKind.primVoid 'returns'
-		let result = try names.get(n) otherwise panic("funcShapeNamed: no name of the result")
-		b.append(" returns {result}".toByteArray())
+	if closesParams(tt, reads: reads, t: t, out: out) 'returns'
+		writeNamePart(tt, reads: reads, part: funcResult(tt, reads: reads, t: t), q: q, wraps: false, records: records, out: out)
 	end 'returns'
-	if funcMutatesCaptures(tt, reads: reads, t: t) then b.append(" mutates captures".toByteArray())
-	return String.from(b)
-end 'funcShapeNamed'
+	closesShape(tt, reads: reads, t: t, out: out)
+end 'writeShapeName'
+
+function opensShape(mutates out ByteArray)
+	say(out, words: "fn(")
+end 'opensShape'
+
+function beforeParam(tt TypeSlot, reads TypeTable, t TypeID, index Count, mutates out ByteArray)
+	separates(out, item: index)
+	let conv = funcParamConv(tt, reads: reads, t: t, index: index)
+	if conv == Convention.convLet then return
+	say(out, words: conv.keyword())
+	say(out, words: " ")
+end 'beforeParam'
+
+// closesParams ends the parameters of the shape of t, and is whether it names a result after them.
+function closesParams(tt TypeSlot, reads TypeTable, t TypeID, mutates out ByteArray) returns bool
+	say(out, words: ")")
+	if typeKind(tt, reads: reads, t: funcResult(tt, reads: reads, t: t)) == TypeKind.primVoid then return false
+	say(out, words: " returns ")
+	return true
+end 'closesParams'
+
+function closesShape(tt TypeSlot, reads TypeTable, t TypeID, mutates out ByteArray)
+	if funcMutatesCaptures(tt, reads: reads, t: t) then say(out, words: " mutates captures")
+end 'closesShape'
+
+// A walk of a type's arguments goes over each occurrence, which grows with the text of the type in full. Only a type that names
+// two types with arguments side by side, at some depth, can name a type twice in many places, so only its walks keep what they
+// have met and visit each distinct type once. A walk of any other allocates nothing.
+
+// isChain is whether no type that t names, t among them, has two arguments with arguments of their own, and then levels is how
+// many types with arguments stand one in another.
+function isChain(tt TypeSlot, reads TypeTable, t TypeID, sets levels Count) returns bool
+	levels = 0
+	var at = t
+	while typeEntry(tt, reads: reads, t: at).typeArgs.count() > 0 'down'
+		levels = table.successor(levels)
+		var inner = noType
+		for arg in typeEntry(tt, reads: reads, t: at).typeArgs 'args'
+			if typeEntry(tt, reads: reads, t: arg).typeArgs.count() == 0 then continue 'args'
+			if inner != noType then return false
+			inner = arg
+		end 'args'
+		if inner == noType then break 'down'
+		at = inner
+	end 'down'
+	return true
+end 'isChain'
+
+export function forks(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	var levels as Count
+	return not isChain(tt, reads: reads, t: t, levels: levels)
+end 'forks'
+
+// Descent says whether a walk goes into the arguments of a part.
+export typealias Descent = function(TypeID) returns bool
+
+// partsOf is every type that t names in an argument, at any depth, each once and in the order first met. The walk goes into the
+// arguments of the parts that into says.
+export function partsOf(tt TypeSlot, reads TypeTable, t TypeID, into Descent) returns TypeIDList
+	var met = TypeIDList.create(0)
+	meetParts(tt, reads: reads, t: t, into: into, met: met)
+	return met
+end 'partsOf'
+
+function meetParts(tt TypeSlot, reads TypeTable, t TypeID, into Descent, mutates met TypeIDList)
+	for arg in typeEntry(tt, reads: reads, t: t).typeArgs 'args'
+		if met.contains(arg) then continue 'args'
+		met.push(arg)
+		if into(arg) then meetParts(tt, reads: reads, t: arg, into: into, met: met)
+	end 'args'
+end 'meetParts'
+
+export function everyPart(_ TypeID) returns bool
+	return true
+end 'everyPart'
+
+// metPair is whether met, which holds pairs of types one after the other, holds a and b.
+export function metPair(met TypeIDList, a TypeID, b TypeID) returns bool
+	var at = 0 as Count
+	while at < met.count() 'pairs'
+		if table.itemAt(met, at: at) == a and table.itemAt(met, at: table.successor(at)) == b then return true
+		at = table.successor(table.successor(at))
+	end 'pairs'
+	return false
+end 'metPair'
 
 // mentionsType is whether the type t is target or an instance with target anywhere in its arguments.
 export function mentionsType(tt TypeSlot, reads TypeTable, t TypeID, target TypeID) returns bool
+	if forks(tt, reads: reads, t: t) then return t == target or partsOf(tt, reads: reads, t: t, into: everyPart).contains(target)
+	return chainMentions(tt, reads: reads, t: t, target: target)
+end 'mentionsType'
+
+function chainMentions(tt TypeSlot, reads TypeTable, t TypeID, target TypeID) returns bool
 	if t == target then return true
 	for typeArg in typeEntry(tt, reads: reads, t: t).typeArgs 'each'
-		if mentionsType(tt, reads: reads, t: typeArg, target: target) then return true
+		if chainMentions(tt, reads: reads, t: typeArg, target: target) then return true
 	end 'each'
 	return false
-end 'mentionsType'
+end 'chainMentions'
 
 // paramsMention is whether a parameter of the function f is of the type target or an instance with it anywhere in its arguments.
 export function paramsMention(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, f FuncID, target TypeID) returns bool
@@ -2759,12 +2863,20 @@ end 'paramsMention'
 
 // mentionsTypeParam is whether the type is a type parameter or an instance with one anywhere in its arguments.
 export function mentionsTypeParam(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	if typeKind(tt, reads: reads, t: t) == TypeKind.typeParam then return true
-	for typeArg in typeEntry(tt, reads: reads, t: t).typeArgs 'each'
-		if mentionsTypeParam(tt, reads: reads, t: typeArg) then return true
-	end 'each'
+	if not forks(tt, reads: reads, t: t) then return chainMentionsParam(tt, reads: reads, t: t)
+	for part in partsOf(tt, reads: reads, t: t, into: everyPart) 'parts'
+		if typeKind(tt, reads: reads, t: part) == TypeKind.typeParam then return true
+	end 'parts'
 	return false
 end 'mentionsTypeParam'
+
+function chainMentionsParam(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if typeKind(tt, reads: reads, t: t) == TypeKind.typeParam then return true
+	for typeArg in typeEntry(tt, reads: reads, t: t).typeArgs 'each'
+		if chainMentionsParam(tt, reads: reads, t: typeArg) then return true
+	end 'each'
+	return false
+end 'chainMentionsParam'
 
 // mentionedTypeParams are the type parameters the type is or has anywhere in its arguments, each once, in the order met.
 export function mentionedTypeParams(tt TypeSlot, reads TypeTable, t TypeID) returns TypeIDList
@@ -2778,6 +2890,12 @@ function collectTypeParams(tt TypeSlot, reads TypeTable, t TypeID, mutates found
 		if not found.contains(t) then found.push(t)
 		return
 	end 'param'
+	if forks(tt, reads: reads, t: t) 'forked'
+		for part in partsOf(tt, reads: reads, t: t, into: everyPart) 'parts'
+			if typeKind(tt, reads: reads, t: part) == TypeKind.typeParam and not found.contains(part) then found.push(part)
+		end 'parts'
+		return
+	end 'forked'
 	for typeArg in typeEntry(tt, reads: reads, t: t).typeArgs 'each'
 		collectTypeParams(tt, reads: reads, t: typeArg, found: found)
 	end 'each'
@@ -2785,17 +2903,45 @@ end 'collectTypeParams'
 
 // typeNesting is how many levels deep instances nest in t: 0 for a type with no type argument (TypeNesting).
 function typeNesting(tt TypeSlot, reads TypeTable, t TypeID) returns TypeNesting
-	return nestingBelow(tt, reads: reads, t: t, depth: 0 as TypeNesting)
+	var levels as Count
+	if isChain(tt, reads: reads, t: t, levels: levels) then return nestingStops if levels > nestingStops as Count else try levels as TypeNesting otherwise panic("ast: a count of levels within the stop that no TypeNesting holds")
+	var met = TypeIDList.create(0)
+	var below = TypeNestingList.create(0)
+	return nestingBelow(tt, reads: reads, t: t, depth: 0 as TypeNesting, met: met, below: below)
 end 'typeNesting'
 
+typealias TypeNestingList = Array with TypeNesting
+
+// foundType is whether list holds t, and gives its place.
+function foundType(list TypeIDList, t TypeID, sets at Count) returns bool
+	at = 0
+	for each in list 'each'
+		if each == t then return true
+		at = table.successor(at)
+	end 'each'
+	return false
+end 'foundType'
+
 // nestingBelow is the deepest level that instances nest to in t, which stands depth levels deep.
-function nestingBelow(tt TypeSlot, reads TypeTable, t TypeID, depth TypeNesting) returns TypeNesting
+function nestingBelow(tt TypeSlot, reads TypeTable, t TypeID, depth TypeNesting, mutates met TypeIDList, mutates below TypeNestingList) returns TypeNesting
 	if nestsTooDeep(depth) then return depth
 	let next = try (depth + 1) as TypeNesting otherwise panic("ast: a nesting counted past where it stops")
 	var most = depth
 	for arg in typeEntry(tt, reads: reads, t: t).typeArgs 'each'
-		let below = nestingBelow(tt, reads: reads, t: arg, depth: next)
-		if below > most then most = below
+		var reached = next
+		if typeEntry(tt, reads: reads, t: arg).typeArgs.count() > 0 'instance'
+			var at as Count
+			if foundType(met, t: arg, at: at) 'met'
+				reached = nestedDeeper(next, deeper: table.itemAt(below, at: at))
+			end 'met' else 'unmet'
+				reached = nestingBelow(tt, reads: reads, t: arg, depth: next, met: met, below: below)
+				if not nestsTooDeep(reached) 'whole'
+					met.push(arg)
+					below.push(try reached - next as TypeNesting otherwise panic("ast: a type that nests above where it stands"))
+				end 'whole'
+			end 'unmet'
+		end 'instance'
+		if reached > most then most = reached
 		if nestsTooDeep(most) then return most
 	end 'each'
 	return most
@@ -3194,31 +3340,6 @@ export function contentType(tt TypeSlot, reads TypeTable, t TypeID) returns Type
 	return cur
 end 'contentType'
 
-export function instanceSpelling(base String, args Array with String) returns String
-	if args.count() == 1 'one'
-		var hasWith = false
-		let s = args.get(0).clone()
-		let sn = s.byteLength()
-		if sn >= 6 'chk'
-			for i in 0 upto (sn - 5) 'scan'
-				if s.sliceBytes(i, endPos: i + 6) == " with " 'hit'
-					hasWith = true
-					break 'scan'
-				end 'hit'
-			end 'scan'
-		end 'chk'
-		if not hasWith then return "{base} with {s}"
-	end 'one'
-	var b = ByteArray.create(0)
-	b.append("{base} with (".toByteArray())
-	for i in 0 upto args.count() 'each'
-		if i > 0 then b.append(", ".toByteArray())
-		b.append(args.get(i).toByteArray())
-	end 'each'
-	b.push(41 as Byte)
-	return String.from(b)
-end 'instanceSpelling'
-
 // intSpelling is how an integer type's range is written.
 function intSpelling(tt TypeSlot, reads TypeTable, t TypeID) returns String
 	return "int({typeEntry(tt, reads: reads, t: t).minVal.toString()} to {typeEntry(tt, reads: reads, t: t).maxVal.toString()})"
@@ -3252,11 +3373,6 @@ function isTableType(tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	let origin = originOf(tt, reads: reads, t: t)
 	return typeEntry(tt, reads: reads, t: origin).name == tableTypeName or typeEntry(tt, reads: reads, t: origin).name == sideTableTypeName
 end 'isTableType'
-
-// tupleSpelling is how a tuple type is written, its items' names between parentheses.
-export function tupleSpelling(items StringList) returns String
-	return "({items.joined(separator: ", ")})"
-end 'tupleSpelling'
 
 // A Qualifier is the words that a message puts before and after the name of one declaration, or of one type that no
 // declaration made, where it names two types side by side that would print alike.
@@ -3315,14 +3431,6 @@ export type Qualifiers
 	end 'ofType'
 end 'Qualifiers'
 
-function typeNames(tt TypeSlot, reads TypeTable, ts TypeIDList, q Qualifiers) returns StringList
-	var names = StringList.create(0)
-	for each in ts 'each'
-		names.push(typeName(tt, reads: reads, t: each, q: q))
-	end 'each'
-	return names
-end 'typeNames'
-
 // unbrandedName is how a message names a type where it names no brand: a bare number as an 'int' or a 'float', whatever its
 // value, and any other type by its name.
 export function unbrandedName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers = Qualifiers.none()) returns String
@@ -3333,16 +3441,40 @@ end 'unbrandedName'
 
 // typeName is the name of the type t as the author writes it, each type named by what q says of it.
 export function typeName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers = Qualifiers.none()) returns String
+	if not isNamedByParts(tt, reads: reads, t: t) then return leafName(tt, reads: reads, t: t, q: q)
+	var out = wholeText()
+	writeName(tt, reads: reads, t: t, q: q, records: false, out: out)
+	if fitsWhole(out) then return String.from(out)
+	return referredSpelling(t as Count, recordOf: function(each Count) gives nameRecord(tt, reads: reads, t: typeSpelt(each), q: q))
+end 'typeName'
+
+// isServiceName is whether t is the handle or the owner of an instance of a service, which is named `Box.handle with Small`,
+// its arguments after the member.
+function isServiceName(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	let k = typeKind(tt, reads: reads, t: t)
+	return (k == TypeKind.builtinService or k == TypeKind.builtinOwner) and typeEntry(tt, reads: reads, t: t).typeArgs.count() == 1
+end 'isServiceName'
+
+function serviceMemberOf(tt TypeSlot, reads TypeTable, t TypeID) returns String
+	return serviceHandleMember if typeKind(tt, reads: reads, t: t) == TypeKind.builtinService else serviceOwnerMember
+end 'serviceMemberOf'
+
+// isNamedByParts is whether the name of t is made of the names of other types.
+function isNamedByParts(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if t == noType then return false
+	let k = typeKind(tt, reads: reads, t: t)
+	if k == TypeKind.funcTy then return not funcIsBrand(tt, reads: reads, t: t)
+	if isServiceName(tt, reads: reads, t: t) then return typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(0)).typeArgs.count() > 0
+	if k == TypeKind.intRange then return false
+	return typeEntry(tt, reads: reads, t: t).typeArgs.count() > 0
+end 'isNamedByParts'
+
+// leafName is the name of a type that isNamedByParts denies.
+function leafName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers) returns String
 	if t == noType then return "<invalid>"
 	let k = typeKind(tt, reads: reads, t: t)
-	if k == TypeKind.funcTy then return funcTypeSpelling(tt, reads: reads, t: t, q: q)
-	if (k == TypeKind.builtinService or k == TypeKind.builtinOwner) and typeEntry(tt, reads: reads, t: t).typeArgs.count() == 1 'service'
-		// The handle of an instance is written `Box.handle with Small`, its arguments after the member.
-		let state = typeEntry(tt, reads: reads, t: t).typeArgAt(0)
-		let member = serviceHandleMember if k == TypeKind.builtinService else serviceOwnerMember
-		if typeEntry(tt, reads: reads, t: state).typeArgs.count() == 0 then return "{typeName(tt, reads: reads, t: state, q: q)}.{member}"
-		return instanceSpelling("{q.ofType(tt, reads: reads, t: state, name: typeEntry(tt, reads: reads, t: state).name)}.{member}", args: typeNames(tt, reads: reads, ts: typeEntry(tt, reads: reads, t: state).typeArgs, q: q))
-	end 'service'
+	if k == TypeKind.funcTy then return q.ofDecl(funcBrandDecl(tt, reads: reads, t: t), name: typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).name)
+	if isServiceName(tt, reads: reads, t: t) then return "{typeName(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(0), q: q)}.{serviceMemberOf(tt, reads: reads, t: t)}"
 	if k == TypeKind.intRange 'rng'
 		if typeEntry(tt, reads: reads, t: t).name != "" then return q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name)
 		return intSpelling(tt, reads: reads, t: t)
@@ -3350,28 +3482,77 @@ export function typeName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers = 
 	if k == TypeKind.floatRange and typeEntry(tt, reads: reads, t: t).name == "" 'anonFloat'
 		return floatSpelling(tt, reads: reads, t: t)
 	end 'anonFloat'
-	if isTupleType(tt, reads: reads, t: t) and typeEntry(tt, reads: reads, t: t).typeArgs.count() > 0 'tuple'
-		return tupleSpelling(typeNames(tt, reads: reads, ts: typeEntry(tt, reads: reads, t: t).typeArgs, q: q))
+	return q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name)
+end 'leafName'
+
+function nameRecord(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers) returns ByteArray
+	var record = ByteArray.create(0)
+	writeName(tt, reads: reads, t: t, q: q, records: true, out: record)
+	return record
+end 'nameRecord'
+
+// writeName writes the name of the type t, as the speller takes a type.
+function writeName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers, records bool, mutates out ByteArray)
+	if not isNamedByParts(tt, reads: reads, t: t) 'leaf'
+		say(out, words: leafName(tt, reads: reads, t: t, q: q))
+		return
+	end 'leaf'
+	if typeKind(tt, reads: reads, t: t) == TypeKind.funcTy 'function'
+		writeShapeName(tt, reads: reads, t: t, q: q, records: records, out: out)
+		return
+	end 'function'
+	if isServiceName(tt, reads: reads, t: t) 'service'
+		writeServiceName(tt, reads: reads, t: t, q: q, records: records, out: out)
+		return
+	end 'service'
+	if isTupleType(tt, reads: reads, t: t) 'tuple'
+		writeTupleName(tt, reads: reads, t: t, q: q, records: records, out: out)
+		return
 	end 'tuple'
 	if statesCount(tt, reads: reads, t: t) 'counted'
-		return countedSpelling(q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name), count: "{statedCount(tt, reads: reads, t: t)}", element: typeName(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(0), q: q))
+		opensCounted(out, base: q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name), count: statedCount(tt, reads: reads, t: t))
+		writeNamePart(tt, reads: reads, part: typeEntry(tt, reads: reads, t: t).typeArgAt(0), q: q, wraps: true, records: records, out: out)
+		return
 	end 'counted'
-	if typeEntry(tt, reads: reads, t: t).typeArgs.count() > 0 'inst'
-		var argNames = StringList.create(0)
-		var spelled = typeEntry(tt, reads: reads, t: t).typeArgs.count()
-		if hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.builtinPromise) and promiseError(tt, reads: reads, t: t) == noType then spelled = 1
-		if isTableType(tt, reads: reads, t: t) 'table'
-			argNames.push(typeName(tt, reads: reads, t: tableKeyType(tt, reads: reads, t: t), q: q))
-			argNames.push(typeName(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: 0), q: q))
-			return instanceSpelling(q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name), args: argNames)
-		end 'table'
-		for i in 0 upto spelled 'each'
-			argNames.push(typeName(tt, reads: reads, t: typeEntry(tt, reads: reads, t: t).typeArgAt(i), q: q))
-		end 'each'
-		return instanceSpelling(q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name), args: argNames)
-	end 'inst'
-	return q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name)
-end 'typeName'
+	var arguments = typeEntry(tt, reads: reads, t: t).typeArgs.count()
+	if hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.builtinPromise) and promiseError(tt, reads: reads, t: t) == noType then arguments = 1
+	writeInstanceName(tt, reads: reads, base: q.ofType(tt, reads: reads, t: t, name: typeEntry(tt, reads: reads, t: t).name), of: t, arguments: arguments, q: q, records: records, out: out)
+end 'writeName'
+
+function writeServiceName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers, records bool, mutates out ByteArray)
+	let state = typeEntry(tt, reads: reads, t: t).typeArgAt(0)
+	let base = "{q.ofType(tt, reads: reads, t: state, name: typeEntry(tt, reads: reads, t: state).name)}.{serviceMemberOf(tt, reads: reads, t: t)}"
+	writeInstanceName(tt, reads: reads, base: base, of: state, arguments: typeEntry(tt, reads: reads, t: state).typeArgs.count(), q: q, records: records, out: out)
+end 'writeServiceName'
+
+// writeInstanceName writes base over the first arguments of the arguments of the instance of. A Table is written key first.
+function writeInstanceName(tt TypeSlot, reads TypeTable, base String, of TypeID, arguments Count, q Qualifiers, records bool, mutates out ByteArray)
+	let keyed = isTableType(tt, reads: reads, t: of)
+	let wraps = opensInstance(out, base: base, arguments: arguments)
+	for i in 0 upto arguments 'arguments'
+		separates(out, item: i)
+		var argument = typeEntry(tt, reads: reads, t: of).typeArgAt(i)
+		if keyed then argument = tableKeyType(tt, reads: reads, t: of) if i == 0 else typeArgAt(tt, reads: reads, t: of, index: 0)
+		writeNamePart(tt, reads: reads, part: argument, q: q, wraps: wraps, records: records, out: out)
+	end 'arguments'
+	closesInstance(out, arguments: arguments)
+end 'writeInstanceName'
+
+function writeTupleName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers, records bool, mutates out ByteArray)
+	say(out, words: "(")
+	for i in 0 upto typeEntry(tt, reads: reads, t: t).typeArgs.count() 'items'
+		separates(out, item: i)
+		writeNamePart(tt, reads: reads, part: typeEntry(tt, reads: reads, t: t).typeArgAt(i), q: q, wraps: false, records: records, out: out)
+	end 'items'
+	say(out, words: ")")
+end 'writeTupleName'
+
+function writeNamePart(tt TypeSlot, reads TypeTable, part TypeID, q Qualifiers, wraps bool, records bool, mutates out ByteArray)
+	let start = out.count()
+	if not opensPart(out, part: part as Count, wraps: wraps, records: records) then return
+	writeName(tt, reads: reads, t: part, q: q, records: false, out: out)
+	closesPart(out, start: start, wraps: wraps)
+end 'writeNamePart'
 
 /// FuncSlot is one slot of the function table: the built-ins' in sharedSlot, and each module's functions, methods,
 // signatures, closures and behaviours and the instances its stages ask for in its own. A task holds its module's slot

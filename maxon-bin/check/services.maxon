@@ -327,7 +327,7 @@ function postedUnion(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let messages = ast.messageUnionOf(p, ms: ms, nt: decl)
 	if messages == ast.noType 'none'
 		let stateName = nameOfType(p, ms: ms, t: state)
-		failAt(c, p: p, ms: ms, node: node, code: diag.errPostedMessageOfOtherType, msg: "a message posted to '{stateName}' is a value of its message union, '{stateName}.Message', which its module names where it makes one: write the message as '{stateName}.Message.kind(...)'", errs: errs)
+		failAt(c, p: p, ms: ms, node: node, code: diag.errPostedMessageOfOtherType, msg: "a message posted to '{stateName}' is a value of its message union, '{stateName}.Message', which its module names where it makes one: write the message as '{writableName(p, ms: ms, name: stateName.clone(), t: state)}.Message.kind(...)'", errs: errs)
 	end 'none'
 	return messages
 end 'postedUnion'
@@ -436,10 +436,10 @@ function requireStopsNow(c Checker, p ast.Project, ms ast.ModuleState, node ast.
 	if ast.stopsNow(p, tt: ms.types, reads: p.types, nt: state) then return true
 	let stateName = nameOfType(p, ms: ms, t: state)
 	if ast.typeKind(ms.types, reads: p.types, t: state) == ast.TypeKind.interfaceTy 'interface'
-		failAtUnlessRefused(c, p: p, ms: ms, t: state, wanted: ast.Wanted.conformance("StopsNow"), node: node, code: diag.errStopNowUndeclared, msg: "stopNow() would drop the messages queued on the service behind '{stateName}.handle', whose senders through it await their replies as if they always ran, since '{stateName}' does not extend StopsNow: declare 'interface {stateName} extends StopsNow', so that every service behind its handle implements StopsNow, stop it at once through its own handle, whose type implements StopsNow, or stop it with shutdown(), which runs the queued messages first", errs: errs)
+		failAtUnlessRefused(c, p: p, ms: ms, t: state, wanted: ast.Wanted.conformance("StopsNow"), node: node, code: diag.errStopNowUndeclared, msg: "stopNow() would drop the messages queued on the service behind '{stateName}.handle', whose senders through it await their replies as if they always ran, since '{stateName}' does not extend StopsNow: declare 'interface {writableName(p, ms: ms, name: stateName.clone(), t: state)} extends StopsNow', so that every service behind its handle implements StopsNow, stop it at once through its own handle, whose type implements StopsNow, or stop it with shutdown(), which runs the queued messages first", errs: errs)
 		return false
 	end 'interface'
-	failAtUnlessRefused(c, p: p, ms: ms, t: state, wanted: ast.Wanted.conformance("StopsNow"), node: node, code: diag.errStopNowUndeclared, msg: "stopNow() would drop the messages queued on '{stateName}', whose senders await their replies as if they always ran, since '{stateName}' does not implement StopsNow: declare '{declarationWord(p, ms: ms, t: state)} {stateName} implements StopsNow', which tells each await of its replies that it may fail with serviceStopped, or stop it with shutdown() (self.stop() in a message), which runs the queued messages first", errs: errs)
+	failAtUnlessRefused(c, p: p, ms: ms, t: state, wanted: ast.Wanted.conformance("StopsNow"), node: node, code: diag.errStopNowUndeclared, msg: "stopNow() would drop the messages queued on '{stateName}', whose senders await their replies as if they always ran, since '{stateName}' does not implement StopsNow: declare '{declarationWord(p, ms: ms, t: state)} {writableName(p, ms: ms, name: stateName.clone(), t: state)} implements StopsNow', which tells each await of its replies that it may fail with serviceStopped, or stop it with shutdown() (self.stop() in a message), which runs the queued messages first", errs: errs)
 	return false
 end 'requireStopsNow'
 
@@ -455,7 +455,7 @@ function requireNoFrozenContents(c Checker, p ast.Project, ms ast.ModuleState, c
 	for i in 0 upto info.ordered.count() 'args'
 		let arg = info.ordered.get(i)
 		if arg != 0 and lendsContents(p, ms: ms, t: ast.nodeType(c.typing, node: arg), want: info.paramSpecAt(i).ty) 'lends'
-			failAt(c, p: p, ms: ms, node: arg, code: diag.errNotSendable, msg: "the parameter '{info.paramSpecAt(i).name}' of a message takes a '{nameOfType(p, ms: ms, t: info.paramSpecAt(i).ty)}', which moves into the service, and the contents of a frozen value are lent, never given: send a copy, 'thaw(...)', or declare the parameter 'frozen with {nameOfType(p, ms: ms, t: info.paramSpecAt(i).ty)}' to share it", errs: errs)
+			failAt(c, p: p, ms: ms, node: arg, code: diag.errNotSendable, msg: "the parameter '{info.paramSpecAt(i).name}' of a message takes a '{nameOfType(p, ms: ms, t: info.paramSpecAt(i).ty)}', which moves into the service, and the contents of a frozen value are lent, never given: send a copy, 'thaw(...)', or declare the parameter 'frozen with {sourceOfType(p, ms: ms, t: info.paramSpecAt(i).ty)}' to share it", errs: errs)
 			return false
 		end 'lends'
 	end 'args'
@@ -742,7 +742,7 @@ function requireLinearsConsumedOf(mutates c Checker, p ast.Project, mutates ms a
 		let typeName = nameOfType(p, ms: ms, t: spec.ty)
 		var fix = diag.Fix.none()
 		if written.convention == "" then fix = consumesFix(ms.tree(), param: written.id)
-		let msg = "the parameter '{spec.name}' of {what} takes a '{typeName}', which cannot be dropped, as a let, which only lends it, and {moves} move into its service, which must end them: declare it 'consumes {spec.name} {typeName}'"
+		let msg = "the parameter '{spec.name}' of {what} takes a '{typeName}', which cannot be dropped, as a let, which only lends it, and {moves} move into its service, which must end them: declare it 'consumes {spec.name} {sourceOfType(p, ms: ms, t: spec.ty)}'"
 		checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: written.id), code: diag.errLinearParamLent, msg: msg, fix: fix, errs: errs)
 	end 'params'
 end 'requireLinearsConsumedOf'
@@ -817,7 +817,7 @@ function requireEnds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'owners'
 	let stateName = nameOfType(p, ms: ms, t: state)
 	let why = ast.lackWhyText(p, ms: ms, info: lacking, capName: "Droppable")
-	let msg = "the state of the service '{stateName}' cannot be dropped ({why}), so the service cannot end it when it stops: declare '{serviceKeyword} {stateName} implements Ends' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there"
+	let msg = "the state of the service '{stateName}' cannot be dropped ({why}), so the service cannot end it when it stops: declare '{serviceKeyword} {writableName(p, ms: ms, name: stateName.clone(), t: state)} implements Ends' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there"
 	endsAtDecl(c, p: p, ms: ms, state: state, td: td, msg: msg, errs: errs)
 end 'requireEnds'
 
@@ -830,7 +830,7 @@ function stateOwnersUnended(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		return
 	end 'unreported'
 	let stateName = nameOfType(p, ms: ms, t: state)
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errServiceStateNotEnded, msg: "the state of the service '{stateName}' holds the owner of a service, which ends it and is never dropped, so the service cannot drop it when it stops: declare '{serviceKeyword} {stateName} implements Ends' and its 'function finish(consumes self)', and end each owner there with 'shutdown()'", errs: errs)
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errServiceStateNotEnded, msg: "the state of the service '{stateName}' holds the owner of a service, which ends it and is never dropped, so the service cannot drop it when it stops: declare '{serviceKeyword} {writableName(p, ms: ms, name: stateName.clone(), t: state)} implements Ends' and its 'function finish(consumes self)', and end each owner there with 'shutdown()'", errs: errs)
 end 'stateOwnersUnended'
 
 // endsAtDecl is E3956 at the declaration of the state type, with its fix.

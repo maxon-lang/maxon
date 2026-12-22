@@ -77,6 +77,13 @@ cannot appear in user identifiers:
 | `rt.*` | Runtime entry symbol (`maxon-bin/ir/runtime_entries.tsv`) | `rt.alloc`, `rt.hash.draw` |
 | `drop <T>` / `copy <T>` | Generated type drop and copy routines (`maxon-bin/backend/routines.maxon`) | `drop export::Node` |
 
+A type is written in full where that takes at most 250 bytes (`wholeSpellingBound`, `maxon-bin/ast/spelled.maxon`), in a link
+name as `stdlib::Array with (stdlib::Array with String)` and in a message as `Array with (Array with String)`. A longer name
+writes a nested type once: each part that itself has a part with parts takes a number where its text begins and is `^N` after
+that, as in `(export::Pair with (export::Pair with (export::Leaf, export::Leaf), export::Leaf), ^1)`, shortened here. Replacing
+each reference with its numbered text gives the name in full. A debugger, a profile and a stack trace show the name as it is,
+and a breakpoint takes the spelling that is shown.
+
 Default parameter expressions are lowered inline at each call site (`lowerDefault` in
 `maxon-bin/ir/lower_expr.maxon`) rather than lifted into helper functions, and witness tables are emitted as
 indexed `WitnessTable` datums (`maxon-bin/ir/interfaces.maxon`).

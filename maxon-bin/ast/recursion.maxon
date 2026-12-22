@@ -43,11 +43,9 @@ end 'partOrder'
 export type TypeCycles
 	var walk as PartWalk
 	var terms as TypeTerms
-	// byType are the terms of the types asked of.
-	var byType as table.IntMap with Count
 
 	export static function new(walk PartWalk) returns TypeCycles
-		return TypeCycles{walk: walk, terms: TypeTerms.new(), byType: table.IntMap.new()}
+		return TypeCycles{walk: walk, terms: TypeTerms.new()}
 	end 'new'
 
 	// partOrder is partOrder of the walk these cycles are of.
@@ -80,16 +78,11 @@ export type TypeCycles
 	end 'isOnCycle'
 
 	function cycleOf(mutates self, tt TypeSlot, reads TypeTable, t TypeID) returns Count
-		var slot as Count
-		if not byType.find(t as Count, slot: slot) 'new'
-			let none = TypeIDList.create(0)
-			let unbound = PartPlaces.create(0)
-			let made = terms.termOf(tt, reads: reads, declared: t, params: none, bound: unbound)
-			terms.walkFrom(tt, reads: reads, from: made, walk: walk)
-			byType.insert(t as Count, value: made)
-			return terms.cycleAt(made)
-		end 'new'
-		return terms.cycleAt(byType.valueAt(slot))
+		let none = TypeIDList.create(0)
+		let unbound = PartPlaces.create(0)
+		let term = terms.termOf(tt, reads: reads, declared: t, params: none, bound: unbound)
+		terms.walkFrom(tt, reads: reads, from: term, walk: walk)
+		return terms.cycleAt(term)
 	end 'cycleOf'
 end 'TypeCycles'
 
@@ -129,66 +122,38 @@ function followsParts(kind TypeKind, walk PartWalk) returns bool
 	end 'kind'
 end 'followsParts'
 
-// TypeTerms are the types one walk has met, each a head and the terms of the parts of its name, held once for each link
-// name: two types are one term where they have one link name (nameShape), since the code made for a type is named and linked
-// by that name, so what the walk answers must be a function of it.
-type TypeTerms
-	// heads are the types a walk goes into the members of, one of those the term stands for.
-	var heads as TypeIDList
+// TermTable holds terms, each a head over the terms of its parts, once: the same head over the same parts is one term. Terms
+// are numbered from 0 in the order they are made.
+export type TermTable
 	// argStarts is where the arguments of each term start in args, and one past the last term's end.
 	var argStarts as PartPlaces
 	var args as PartPlaces
-	// byName are the terms by what tells their names apart: the shape of the name and the terms of its parts.
+	// byName are the terms by their heads and their parts.
 	var byName as table.StringMap with Count
-	// met is, by term, the number a walk met it under, from 1, and 0 for a term no walk has met; least the lowest number it
-	// reaches among those still open; and cycle the cycle it is of, once it is not open.
-	var met as PartPlaces
-	var least as PartPlaces
-	var cycle as PartPlaces
-	var isOpen as Array with bool
-	var open as PartPlaces
-	var meetings as Count
-	// loops is whether the terms of each cycle lead back to each other: more than one, or one that holds itself.
-	var loops as Array with bool
 
-	static function new() returns TypeTerms
+	export static function new() returns TermTable
 		var starts = PartPlaces.create(0)
 		starts.push(0)
-		return TypeTerms{heads: TypeIDList.create(0), argStarts: starts, args: PartPlaces.create(0), byName: table.StringMap.new(), met: PartPlaces.create(0), least: PartPlaces.create(0), cycle: PartPlaces.create(0), isOpen: Array.create(0), open: PartPlaces.create(0), meetings: 0, loops: Array.create(0)}
+		return TermTable{argStarts: starts, args: PartPlaces.create(0), byName: table.StringMap.new()}
 	end 'new'
 
-	// termOf is the term of the type declared, in a declaration whose type parameters params stand for the terms bound.
-	function termOf(mutates self, tt TypeSlot, reads TypeTable, declared TypeID, params TypeIDList, bound PartPlaces) returns Count
-		if typeKind(tt, reads: reads, t: declared) == TypeKind.typeParam 'param'
-			for i in 0 upto params.count() 'params'
-				if params.get(i) == declared and i < bound.count() then return bound.get(i)
-			end 'params'
-		end 'param'
-		let shape = nameShape(tt, reads: reads, t: declared)
-		var own = PartPlaces.create(0)
-		for part in shape.parts 'parts'
-			own.push(self.termOf(tt, reads: reads, declared: part, params: params, bound: bound))
-		end 'parts'
-		var name = shape.identity()
-		for term in own 'own'
-			name = "{name}\n{term}"
-		end 'own'
-		return self.intern(originOf(tt, reads: reads, t: declared), name: name, own: own)
-	end 'termOf'
+	function count() returns Count
+		return table.predecessor(argStarts.count())
+	end 'count'
 
-	function intern(mutates self, head TypeID, consumes name String, own PartPlaces) returns Count
+	// intern is the term of head over the terms own, count() before the call where the term is new.
+	export function intern(mutates self, consumes head String, own PartPlaces) returns Count
+		var name = head
+		for arg in own 'named'
+			name = "{name}\n{arg}"
+		end 'named'
 		var slot as Count
 		if byName.find(name, slot: slot) then return byName.valueAt(slot)
-		let term = heads.count()
-		heads.push(head)
-		for arg in own 'args'
+		let term = self.count()
+		for arg in own 'held'
 			args.push(arg)
-		end 'args'
+		end 'held'
 		argStarts.push(args.count())
-		met.push(0)
-		least.push(0)
-		cycle.push(0)
-		isOpen.push(false)
 		byName.insert(name, value: term)
 		return term
 	end 'intern'
@@ -201,6 +166,69 @@ type TypeTerms
 		let at = try table.itemAt(argStarts, at: term) + i otherwise panic("ast: a type term's argument past memory")
 		return table.itemAt(args, at: at)
 	end 'argAt'
+end 'TermTable'
+
+// TypeTerms are the types one walk has met, each a head and the terms of the parts of its name, held once for each link
+// name: two types are one term where they have one link name (nameShape), since the code made for a type is named and linked
+// by that name, so what the walk answers must be a function of it.
+type TypeTerms
+	var terms as TermTable
+	// heads are the types a walk goes into the members of, one of those the term stands for.
+	var heads as TypeIDList
+	// declaredAsIs are the terms of the types met outside a generic declaration, and underBound those met in the one being
+	// walked, whose parameters stand for terms: under each, a type is one term, and is met once.
+	var declaredAsIs as table.IntMap with Count
+	var underBound as table.IntMap with Count
+	// met is, by term, the number a walk met it under, from 1, and 0 for a term no walk has met; least the lowest number it
+	// reaches among those still open; and cycle the cycle it is of, once it is not open.
+	var met as PartPlaces
+	var least as PartPlaces
+	var cycle as PartPlaces
+	var isOpen as Array with bool
+	var open as PartPlaces
+	var meetings as Count
+	// loops is whether the terms of each cycle lead back to each other: more than one, or one that holds itself.
+	var loops as Array with bool
+
+	static function new() returns TypeTerms
+		return TypeTerms{terms: TermTable.new(), heads: TypeIDList.create(0), declaredAsIs: table.IntMap.new(), underBound: table.IntMap.new(), met: PartPlaces.create(0), least: PartPlaces.create(0), cycle: PartPlaces.create(0), isOpen: Array.create(0), open: PartPlaces.create(0), meetings: 0, loops: Array.create(0)}
+	end 'new'
+
+	// termOf is the term of the type declared, in a declaration whose type parameters params stand for the terms bound.
+	function termOf(mutates self, tt TypeSlot, reads TypeTable, declared TypeID, params TypeIDList, bound PartPlaces) returns Count
+		if typeKind(tt, reads: reads, t: declared) == TypeKind.typeParam 'param'
+			for i in 0 upto params.count() 'params'
+				if params.get(i) == declared and i < bound.count() then return bound.get(i)
+			end 'params'
+		end 'param'
+		let key = declared as Count
+		var slot as Count
+		if params.count() == 0 'asDeclared'
+			if declaredAsIs.find(key, slot: slot) then return declaredAsIs.valueAt(slot)
+		end 'asDeclared' else 'bound'
+			if underBound.find(key, slot: slot) then return underBound.valueAt(slot)
+		end 'bound'
+		let shape = nameShape(tt, reads: reads, t: declared)
+		var own = PartPlaces.create(0)
+		for part in shape.parts 'parts'
+			own.push(self.termOf(tt, reads: reads, declared: part, params: params, bound: bound))
+		end 'parts'
+		let made = terms.count()
+		let term = terms.intern(shape.identity(), own: own)
+		if term == made 'new'
+			heads.push(originOf(tt, reads: reads, t: declared))
+			met.push(0)
+			least.push(0)
+			cycle.push(0)
+			isOpen.push(false)
+		end 'new'
+		if params.count() == 0 'keptAsDeclared'
+			declaredAsIs.insert(key, value: term)
+		end 'keptAsDeclared' else 'keptUnderBound'
+			underBound.insert(key, value: term)
+		end 'keptUnderBound'
+		return term
+	end 'termOf'
 
 	// walkFrom gives the term from, and every term it reaches, its cycle. A term met before has its own.
 	function walkFrom(mutates self, tt TypeSlot, reads TypeTable, from Count, walk PartWalk)
@@ -257,14 +285,15 @@ type TypeTerms
 		let kind = typeKind(tt, reads: reads, t: head)
 		if not followsParts(kind, walk: walk) then return out
 		if kind == TypeKind.builtinFrozen 'frozen'
-			out.push(self.argAt(term, i: 0))
+			out.push(terms.argAt(term, i: 0))
 			return out
 		end 'frozen'
 		var bound = PartPlaces.create(0)
-		for i in 0 upto self.argCount(term) 'bound'
-			bound.push(self.argAt(term, i: i))
+		for i in 0 upto terms.argCount(term) 'bound'
+			bound.push(terms.argAt(term, i: i))
 		end 'bound'
 		let params = cloneTypeArgs(typeEntry(tt, reads: reads, t: head).typeParams)
+		if params.count() > 0 then underBound = table.IntMap.new()
 		for member in memberTypes(tt, reads: reads, head: head) 'members'
 			out.push(self.termOf(tt, reads: reads, declared: member, params: params, bound: bound))
 		end 'members'

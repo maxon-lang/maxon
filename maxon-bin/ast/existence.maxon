@@ -47,6 +47,10 @@ let trueGate = 0 as Count
 
 let falseGate = 1 as Count
 
+// bindingStride keeps the gates that asked holds for one binding of the type parameters apart from those of another and from
+// those of types asked of on their own: no table holds as many types.
+let bindingStride = 4294967296 as Count
+
 // Existence is the gates of one module's check, solved as they are asked of, each once. A gate fires when as many of its
 // inputs have fired as it needs: all of them for the fields of a record or the payloads of a case, one for the cases of a
 // union. A gate's value is whether it fired, so what never fires, as a type that needs itself does not, has no value.
@@ -71,11 +75,13 @@ export type Existence
 	// useAt is, by gate, the place in pending of the generic use it is.
 	var useAt as table.IntMap with Count
 	var pending as GenericUses
-	// asked is the gate of each type asked of on its own.
+	// asked is the gate of each type asked of on its own and, past bindingStride for each of the bindings, of each type that
+	// forks met under it.
 	var asked as table.IntMap with Count
+	var bindings as Count
 
 	export static function new() returns Existence
-		var existence = Existence{needs: GateList.create(0), firstEdge: GateList.create(0), edgeTo: GateList.create(0), edgeArg: GateList.create(0), edgeNext: GateList.create(0), fired: GateList.create(0), unsolved: UnsolvedTypes.create(0), latestChoice: table.IntMap.new(), choiceArguments: StringList.create(0), choiceGates: GateList.create(0), choiceBefore: GateList.create(0), useAt: table.IntMap.new(), pending: GenericUses.create(0), asked: table.IntMap.new()}
+		var existence = Existence{needs: GateList.create(0), firstEdge: GateList.create(0), edgeTo: GateList.create(0), edgeArg: GateList.create(0), edgeNext: GateList.create(0), fired: GateList.create(0), unsolved: UnsolvedTypes.create(0), latestChoice: table.IntMap.new(), choiceArguments: StringList.create(0), choiceGates: GateList.create(0), choiceBefore: GateList.create(0), useAt: table.IntMap.new(), pending: GenericUses.create(0), asked: table.IntMap.new(), bindings: 0 as Count}
 		_ = existence.gate(0)
 		_ = existence.gate(1)
 		return existence
@@ -87,6 +93,7 @@ export type Existence
 		var slot as Count
 		if asked.find(t as Count, slot: slot) then return self.isFired(asked.valueAt(slot))
 		let none = TypeIDList.create(0)
+		bindings = table.successor(bindings)
 		let gate = self.gateOf(tt, reads: reads, sideTable: sideTable, t: t, params: none, arguments: "")
 		self.solve(tt, reads: reads, sideTable: sideTable)
 		asked.insert(t as Count, value: gate)
@@ -216,6 +223,7 @@ export type Existence
 			return
 		end 'refused'
 		let params = cloneTypeArgs(typeEntry(tt, reads: reads, t: origin).typeParams)
+		bindings = table.successor(bindings)
 		if typeKind(tt, reads: reads, t: origin) == TypeKind.record 'record'
 			let fields = typeEntry(tt, reads: reads, t: origin).fields.count()
 			table.setItemAt(needs, at: gate, value: fields)
@@ -286,6 +294,12 @@ export type Existence
 	function nominalGate(mutates self, tt TypeSlot, reads TypeTable, sideTable TypeID, t TypeID, params TypeIDList, arguments String) returns Count
 		let origin = originOf(tt, reads: reads, t: t)
 		if typeEntry(tt, reads: reads, t: origin).typeParams.count() == 0 then return self.typeGate(origin, arguments: "")
+		let again = forks(tt, reads: reads, t: t)
+		let key = try bindings * bindingStride + t as Count otherwise panic("a binding of the type parameters past every key")
+		if again 'met'
+			var slot as Count
+			if asked.find(key, slot: slot) then return asked.valueAt(slot)
+		end 'met'
 		let args = typeArgsOf(tt, reads: reads, t: t)
 		var held = GateList.create(0)
 		var given = ""
@@ -301,6 +315,7 @@ export type Existence
 			if not self.isFired(at) then self.connect(at, to: made, arg: table.successor(place as Count))
 		end 'held'
 		self.connect(self.typeGate(origin, arguments: given), to: made, arg: 0)
+		if again then asked.insert(key, value: made)
 		return made
 	end 'nominalGate'
 end 'Existence'

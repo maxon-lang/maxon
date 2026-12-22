@@ -275,15 +275,54 @@ end 'PlaceType'
 
 // mayBe is whether declared, written in the type owner, may be the type t.
 function mayBe(p Project, ms ModuleState, owner TypeID, declared TypeID, t TypeID) returns bool
-	let content = contentType(ms.types, reads: p.types, t: boundType(ms.types, reads: p.types, owner: owner, declared: contentType(ms.types, reads: p.types, t: declared)))
+	let content = placeContent(p, ms: ms, owner: owner, declared: declared)
 	let want = contentType(ms.types, reads: p.types, t: t)
-	if content == want or typeKind(ms.types, reads: p.types, t: content) == TypeKind.typeParam then return true
-	if not mentionsTypeParam(ms.types, reads: p.types, t: content) or originOf(ms.types, reads: p.types, t: content) != originOf(ms.types, reads: p.types, t: want) then return false
+	match standingOf(p, ms: ms, content: content, want: want) 'here'
+		may then return true
+		mayNot then return false
+		byArguments then break
+	end 'here'
+	var met = TypeIDList.create(0)
+	return eachMayBe(p, ms: ms, owner: owner, content: content, want: want, met: met)
+end 'mayBe'
+
+// eachMayBe is whether each argument of content, written in the type owner, may be the one of want at its place, each pair of
+// them judged once: met holds those judged.
+function eachMayBe(p Project, ms ModuleState, owner TypeID, content TypeID, want TypeID, mutates met TypeIDList) returns bool
 	for (i, arg) in typeEntry(ms.types, reads: p.types, t: content).typeArgs.enumerated() 'args'
-		if i >= typeEntry(ms.types, reads: p.types, t: want).typeArgs.count() or not mayBe(p, ms: ms, owner: owner, declared: arg, t: typeArgAt(ms.types, reads: p.types, t: want, index: i as Count)) then return false
+		let held = placeContent(p, ms: ms, owner: owner, declared: arg)
+		let wanted = contentType(ms.types, reads: p.types, t: typeArgAt(ms.types, reads: p.types, t: want, index: i as Count))
+		if metPair(met, a: held, b: wanted) then continue 'args'
+		met.push(held)
+		met.push(wanted)
+		match standingOf(p, ms: ms, content: held, want: wanted) 'here'
+			may then continue 'args'
+			mayNot then return false
+			byArguments then break
+		end 'here'
+		if not eachMayBe(p, ms: ms, owner: owner, content: held, want: wanted, met: met) then return false
 	end 'args'
 	return true
-end 'mayBe'
+end 'eachMayBe'
+
+// placeContent is what a place declared in the type owner holds.
+function placeContent(p Project, ms ModuleState, owner TypeID, declared TypeID) returns TypeID
+	return contentType(ms.types, reads: p.types, t: boundType(ms.types, reads: p.types, owner: owner, declared: contentType(ms.types, reads: p.types, t: declared)))
+end 'placeContent'
+
+// Standing is what two types themselves say of whether a place of the one may be of the other.
+enum Standing
+	may
+	mayNot
+	byArguments
+end 'Standing'
+
+function standingOf(p Project, ms ModuleState, content TypeID, want TypeID) returns Standing
+	if content == want or typeKind(ms.types, reads: p.types, t: content) == TypeKind.typeParam then return Standing.may
+	if not mentionsTypeParam(ms.types, reads: p.types, t: content) or originOf(ms.types, reads: p.types, t: content) != originOf(ms.types, reads: p.types, t: want) then return Standing.mayNot
+	if typeEntry(ms.types, reads: p.types, t: content).typeArgs.count() > typeEntry(ms.types, reads: p.types, t: want).typeArgs.count() then return Standing.mayNot
+	return Standing.byArguments
+end 'standingOf'
 
 typealias PlaceTypes = Array with PlaceType
 

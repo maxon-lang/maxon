@@ -1,0 +1,381 @@
+// pairIn is a record named Pair of two type parameters, which the module `module` declares.
+function pairIn(mutates ms ModuleState, module diag.ModuleID) returns TypeID
+	let pair = genericIn(ms, module: module, kind: TypeKind.record, name: "Pair")
+	_ = parameterOf(ms, owner: pair, name: "U")
+	return pair
+end 'pairIn'
+
+function pairOf(mutates ms ModuleState, p Project, pair TypeID, a TypeID, b TypeID) returns TypeID
+	return instantiateType(ms.types, reads: p.types, origin: pair, args: TypeIDList from [a, b])
+end 'pairOf'
+
+// arraysOfArrays is an array of arrays of element, which takes a number where it repeats.
+function arraysOfArrays(mutates ms ModuleState, p Project, element TypeID) returns TypeID
+	let inner = arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: element)
+	return arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: inner)
+end 'arraysOfArrays'
+
+// leafNamed is a record with no part whose link name is as long as its module's path, the separator and name.
+function leafNamed(mutates ms ModuleState, module diag.ModuleID, consumes name String) returns TypeID
+	return moduleType(ms, module: module, ordinal: 3, e: TypeEntry.make(TypeKind.record, name: name))
+end 'leafNamed'
+
+function padded(length Count) returns String
+	var name = ""
+	while name.byteLength() < length 'grow'
+		name = "{name}L"
+	end 'grow'
+	return name
+end 'padded'
+
+// Spoken is which vocabulary a test asks.
+enum Spoken
+	links
+	identities
+	names
+end 'Spoken'
+
+function spoken(p Project, ms ModuleState, t TypeID, by Spoken) returns String
+	return match by 'by'
+		links gives typeLinkNameIn(p, tt: ms.types, reads: p.types, t: t)
+		identities gives typeIdentityIn(p, tt: ms.types, reads: p.types, t: t)
+		names gives typeName(ms.types, reads: p.types, t: t)
+	end 'by'
+end 'spoken'
+
+// holedRecord is what the vocabulary by records of the type t: its own text, with a hole where each part stands.
+function holedRecord(p Project, ms ModuleState, t TypeID, by Spoken) returns ByteArray
+	return match by 'by'
+		links gives linkRecord(p, tt: ms.types, reads: p.types, t: t)
+		identities gives identityRecord(p, tt: ms.types, reads: p.types, t: t)
+		names gives nameRecord(ms.types, reads: p.types, t: t, q: Qualifiers.none())
+	end 'by'
+end 'holedRecord'
+
+function recordParts(record ByteArray) returns TypeIDList
+	var parts = TypeIDList.create(0)
+	for hole in holesOf(record) 'holes'
+		parts.push(typeSpelt(hole.part))
+	end 'holes'
+	return parts
+end 'recordParts'
+
+// inFull is the text of the type t with every part written where it stands, with no bound and no reference: what the speller's
+// text must expand to.
+function inFull(p Project, ms ModuleState, t TypeID, by Spoken) returns String
+	let record = holedRecord(p, ms: ms, t: t, by: by)
+	var out = ByteArray.create(0)
+	var at = 0 as Count
+	for hole in holesOf(record) 'holes'
+		copyText(record, start: at, past: hole.start, out: out)
+		let part = inFull(p, ms: ms, t: typeSpelt(hole.part), by: by)
+		say(out, words: "({part})" if hole.wraps and part.contains(partListMark) else part)
+		at = hole.next
+	end 'holes'
+	copyText(record, start: at, past: record.count(), out: out)
+	return String.from(out)
+end 'inFull'
+
+// hasNestedParts is whether a part of the type t has parts of its own, where a type takes a number.
+function hasNestedParts(p Project, ms ModuleState, t TypeID, by Spoken) returns bool
+	for part in recordParts(holedRecord(p, ms: ms, t: t, by: by)) 'parts'
+		if recordParts(holedRecord(p, ms: ms, t: part, by: by)).count() > 0 then return true
+	end 'parts'
+	return false
+end 'hasNestedParts'
+
+// number adds to numbered, which is by number, the texts that the parts of t take, in the order their spelling begins.
+function number(p Project, ms ModuleState, t TypeID, by Spoken, mutates numbered StringList)
+	for part in recordParts(holedRecord(p, ms: ms, t: t, by: by)) 'parts'
+		let full = inFull(p, ms: ms, t: part, by: by)
+		if numbered.contains(full) then continue 'parts'
+		if hasNestedParts(p, ms: ms, t: part, by: by) then numbered.push(full.clone())
+		number(p, ms: ms, t: part, by: by, numbered: numbered)
+	end 'parts'
+end 'number'
+
+// expanded is the speller's text of t with each reference replaced by the text that took its number.
+function expanded(p Project, ms ModuleState, t TypeID, by Spoken) returns String
+	var numbered = StringList.create(0)
+	number(p, ms: ms, t: t, by: by, numbered: numbered)
+	var text = spoken(p, ms: ms, t: t, by: by)
+	var left = numbered.count()
+	while left > 0 'numbers'
+		let full = try numbered.get(left - 1) otherwise panic("a number past the numbered")
+		text = text.replace("^{left}", with: full)
+		left = left - 1
+	end 'numbers'
+	return text
+end 'expanded'
+
+// held is the types that a test names, each form of a link name's shape among them over the ones before it, none of whose text
+// in full is past a few thousand bytes.
+function held(mutates ms ModuleState, p Project, here diag.ModuleID, there diag.ModuleID) returns TypeIDList
+	let hundred = I128.fromCount(100)
+	let pair = pairIn(ms, module: here)
+	var familySelf = TypeEntry.make(TypeKind.typeParam, name: "Self")
+	familySelf.family = p.builtins.countTy
+	var pool = TypeIDList.create(0)
+	pool.push(p.builtins.countTy)
+	pool.push(p.builtins.stringTy)
+	pool.push(moduleRange(ms, module: here, kind: TypeKind.intRange, name: "Small", most: hundred))
+	pool.push(moduleRange(ms, module: there, kind: TypeKind.intRange, name: "Small", most: hundred))
+	pool.push(moduleRange(ms, module: here, kind: TypeKind.floatRange, name: "Ratio", most: hundred))
+	pool.push(allocType(ms.types, module: diag.stdlibID, e: familySelf))
+	pool.push(leafNamed(ms, module: there, name: "Leaf"))
+	// The operands are taken by a fixed walk of the pool: one near its end, so that types nest, and one anywhere in it.
+	var at = 0 as Count
+	var made = 0 as Count
+	while made < 120 'types'
+		let count = pool.count()
+		let a = table.itemAt(pool, at: count - 1 - at mod 5)
+		let b = table.itemAt(pool, at: try (at * 7) mod count otherwise panic("a walk past memory"))
+		at = table.successor(at)
+		let array = arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: a)
+		let next = match made mod 9 'form'
+			0 gives array
+			1 gives pairOf(ms, p: p, pair: pair, a: a, b: a)
+			2 gives tupleType(ms.types, reads: p.types, elems: TypeIDList from [a, b, a])
+			3 gives countedType(ms.types, reads: p.types, unsized: array, count: 3)
+			4 gives internFuncType(ms.types, reads: p.types, params: TypeIDList from [a, b], shape: FuncShape.make(ConventionList from [Convention.convLet, Convention.convMutates], mutatesCaptures: false), result: a)
+			5 gives moduleBrand(ms, p: p, module: here, mutatesCaptures: true, result: a)
+			6 gives arraysOfArrays(ms, p: p, element: a)
+			7 gives pairOf(ms, p: p, pair: pair, a: b, b: a)
+			default gives tupleType(ms.types, reads: p.types, elems: TypeIDList from [a, a])
+		end 'form'
+		if inFull(p, ms: ms, t: next, by: Spoken.identities).byteLength() > 4000 'large'
+			pool.push(table.itemAt(pool, at: at mod 7))
+			continue 'types'
+		end 'large'
+		pool.push(next)
+		made = table.successor(made)
+	end 'types'
+	return pool
+end 'held'
+
+test 'a type of 250 bytes is written in full and one of 251 refers back'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let here = addModule(p, m: pathModule("left"))
+	var ms = lendProject(p)
+	let twice = arraysOfArrays(ms, p: p, element: p.builtins.stringTy)
+	let around = "(, , left::)".byteLength() + 2 * typeLinkNameIn(p, tt: ms.types, reads: p.types, t: twice).byteLength()
+	for (bytes, referring) in [(250 as Count, false), (251 as Count, true)] 'sides'
+		let name = padded(try bytes - around as Count otherwise panic("the repeated part fills the bound by itself"))
+		let last = leafNamed(ms, module: here, name: name.clone())
+		let t = tupleType(ms.types, reads: p.types, elems: TypeIDList from [twice, twice, last])
+		let full = inFull(p, ms: ms, t: t, by: Spoken.links)
+		if full.byteLength() != bytes then panic("the type made for {bytes} bytes has {full.byteLength()}")
+		let link = typeLinkNameIn(p, tt: ms.types, reads: p.types, t: t)
+		if referring 'over'
+			table.assertEqStr(link, expected: "(stdlib::Array with (stdlib::Array with String), ^1, left::{name})", label: "a type past the bound")
+		end 'over' else 'under'
+			table.assertEqStr(link, expected: full, label: "a type at the bound")
+		end 'under'
+	end 'sides'
+	giveBack(p, ms: ms)
+end 'a type of 250 bytes is written in full and one of 251 refers back'
+
+test 'the one argument of an instance keeps its parentheses around a reference'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let here = addModule(p, m: pathModule("left"))
+	var ms = lendProject(p)
+	let leaf = leafNamed(ms, module: here, name: padded(60))
+	let pair = pairIn(ms, module: here)
+	let leaves = arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: leaf)
+	let inner = pairOf(ms, p: p, pair: pair, a: leaves, b: leaf)
+	let box = arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: inner)
+	let t = pairOf(ms, p: p, pair: pair, a: inner, b: box)
+	let name = "left::{padded(60)}"
+	table.assertEqStr(typeLinkNameIn(p, tt: ms.types, reads: p.types, t: t), expected: "left::Pair with (left::Pair with (stdlib::Array with {name}, {name}), stdlib::Array with (^1))", label: "a repeated argument")
+	giveBack(p, ms: ms)
+end 'the one argument of an instance keeps its parentheses around a reference'
+
+test 'two types that differ only inside a repeated part have two names'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let here = addModule(p, m: pathModule("left"))
+	var ms = lendProject(p)
+	let oneLeaf = leafNamed(ms, module: here, name: "{padded(100)}A")
+	let otherLeaf = leafNamed(ms, module: here, name: "{padded(100)}B")
+	let one = arraysOfArrays(ms, p: p, element: oneLeaf)
+	let other = arraysOfArrays(ms, p: p, element: otherLeaf)
+	let pair = pairIn(ms, module: here)
+	let types = TypeIDList from [pairOf(ms, p: p, pair: pair, a: one, b: one), pairOf(ms, p: p, pair: pair, a: other, b: other), pairOf(ms, p: p, pair: pair, a: one, b: other), pairOf(ms, p: p, pair: pair, a: other, b: one)]
+	for by in [Spoken.links, Spoken.identities, Spoken.names] 'vocabularies'
+		var names = StringList.create(0)
+		for t in types 'types'
+			let name = spoken(p, ms: ms, t: t, by: by)
+			if names.contains(name) then panic("two types have the name {name}")
+			names.push(name)
+		end 'types'
+	end 'vocabularies'
+	giveBack(p, ms: ms)
+end 'two types that differ only inside a repeated part have two names'
+
+test 'two TypeIDs of one structure are written as one'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let (here, there) = leftAndRight(p)
+	var ms = lendProject(p)
+	var arrays = TypeIDList.create(0)
+	for module in [here, there] 'modules'
+		let range = moduleRange(ms, module: module, kind: TypeKind.intRange, name: padded(100), most: I128.fromCount(100))
+		arrays.push(arraysOfArrays(ms, p: p, element: range))
+	end 'modules'
+	let one = table.itemAt(arrays, at: 0)
+	let again = table.itemAt(arrays, at: 1)
+	if one == again then panic("the two are one type, which pins nothing")
+	let pair = pairIn(ms, module: here)
+	for by in [Spoken.links, Spoken.identities, Spoken.names] 'vocabularies'
+		let both = pairOf(ms, p: p, pair: pair, a: one, b: again)
+		let itself = pairOf(ms, p: p, pair: pair, a: one, b: one)
+		let mixed = spoken(p, ms: ms, t: both, by: by)
+		table.assertEqStr(spoken(p, ms: ms, t: itself, by: by), expected: mixed, label: "a pair of one and itself")
+		if not mixed.contains("^1") then panic("{mixed} does not refer back")
+	end 'vocabularies'
+	giveBack(p, ms: ms)
+end 'two TypeIDs of one structure are written as one'
+
+test 'every reference expands to the text in full, and two texts are one where they are one in full'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let (here, there) = leftAndRight(p)
+	var ms = lendProject(p)
+	let types = held(ms, p: p, here: here, there: there)
+	for by in [Spoken.links, Spoken.identities, Spoken.names] 'vocabularies'
+		var fullByName = table.StringMap.new() as table.StringMap with String
+		var nameByFull = table.StringMap.new() as table.StringMap with String
+		var referring = 0 as Count
+		for t in types 'types'
+			let full = inFull(p, ms: ms, t: t, by: by)
+			let name = spoken(p, ms: ms, t: t, by: by)
+			if full.byteLength() <= wholeSpellingBound 'whole'
+				table.assertEqStr(name, expected: full, label: "a type within the bound")
+			end 'whole' else 'long'
+				table.assertEqStr(expanded(p, ms: ms, t: t, by: by), expected: full, label: "the expansion of {name}")
+				if name.contains(referenceMark) then referring = referring + 1
+			end 'long'
+			table.assertEqStr(fullByName.getOr(name, fallback: full), expected: full, label: "two types named {name}")
+			table.assertEqStr(nameByFull.getOr(full, fallback: name), expected: name, label: "one type of two names")
+			fullByName.insert(name.clone(), value: full.clone())
+			nameByFull.insert(full.clone(), value: name.clone())
+		end 'types'
+		if referring < 20 then panic("only {referring} of the types refer back, which pins too little")
+	end 'vocabularies'
+	giveBack(p, ms: ms)
+end 'every reference expands to the text in full, and two texts are one where they are one in full'
+
+// substitutionWork is the allocations that binding the parameter of the type t makes, its types made already.
+function substitutionWork(mutates ms ModuleState, p Project, t TypeID, param TypeID) returns FullRangeFloat
+	_ = substituteType(ms.types, reads: p.types, t: t, params: TypeIDList from [param], args: TypeIDList from [p.builtins.countTy])
+	let before = HeapStats.allocationsMade()
+	_ = substituteType(ms.types, reads: p.types, t: t, params: TypeIDList from [param], args: TypeIDList from [p.builtins.countTy])
+	let made = try HeapStats.allocationsMade() - before otherwise panic("the heap's count of allocations fell")
+	return made as FullRangeFloat
+end 'substitutionWork'
+
+// requireByTheLevel holds the work of depths 8, 12 and 16 to a growth by the level.
+function requireByTheLevel(low FullRangeFloat, middle FullRangeFloat, high FullRangeFloat)
+	if high - middle > 1.5 * (middle - low) then panic("the work of depths 8, 12 and 16 is {low}, {middle} and {high}: it grows faster than the depth")
+end 'requireByTheLevel'
+
+// spellingWork is the allocations that writing the type t of the vocabulary by and walking its cycles make.
+function spellingWork(p Project, ms ModuleState, t TypeID, by Spoken) returns FullRangeFloat
+	let before = HeapStats.allocationsMade()
+	_ = spoken(p, ms: ms, t: t, by: by)
+	var cycles = TypeCycles.new(PartWalk.dropping)
+	if cycles.isOnCycle(ms.types, reads: p.types, t: t) then panic("a pair holds itself")
+	let made = try HeapStats.allocationsMade() - before otherwise panic("the heap's count of allocations fell")
+	return made as FullRangeFloat
+end 'spellingWork'
+
+test 'the shape of a brand refers back too'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let here = addModule(p, m: pathModule("left"))
+	var ms = lendProject(p)
+	let leaf = leafNamed(ms, module: here, name: padded(120))
+	let twice = arraysOfArrays(ms, p: p, element: leaf)
+	let shape = FuncShape.make(ConventionList from [Convention.convLet, Convention.convMutates], mutatesCaptures: false)
+	var branded = FuncShape.make(ConventionList from [Convention.convLet, Convention.convMutates], mutatesCaptures: false)
+	branded.brand = FuncBrand.make("{declKey(DeclRef.make(here, ordinal: 2))}", name: "Handler")
+	let plain = internFuncType(ms.types, reads: p.types, params: TypeIDList from [twice, twice], shape: shape, result: twice)
+	let brand = internFuncType(ms.types, reads: p.types, params: TypeIDList from [twice, twice], shape: branded, result: twice)
+	let expected = "fn(Array with (Array with {padded(120)}), mutates ^1) returns ^1"
+	table.assertEqStr(typeName(ms.types, reads: p.types, t: plain), expected: expected, label: "a function type")
+	table.assertEqStr(funcShapeSpelling(ms.types, reads: p.types, t: brand), expected: expected, label: "the shape of a brand")
+	table.assertEqStr(typeName(ms.types, reads: p.types, t: brand), expected: "Handler", label: "a brand")
+	giveBack(p, ms: ms)
+end 'the shape of a brand refers back too'
+
+// doubled is a pair of pairs of leaf, depth deep, at each depth from 1.
+function doubled(mutates ms ModuleState, p Project, pair TypeID, leaf TypeID, depth Count) returns TypeIDList
+	var levels = TypeIDList.create(0)
+	var t = leaf
+	for _ in 0 upto depth 'levels'
+		t = pairOf(ms, p: p, pair: pair, a: t, b: t)
+		levels.push(t)
+	end 'levels'
+	return levels
+end 'doubled'
+
+test 'a type nests as deep as its deepest part, wherever the part stands, up to the bound'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let here = addModule(p, m: pathModule("left"))
+	var ms = lendProject(p)
+	let pair = pairIn(ms, module: here)
+	let levels = doubled(ms, p: p, pair: pair, leaf: p.builtins.countTy, depth: 20)
+	for (depth, nesting) in [(1 as Count, 1 as TypeNesting), (8 as Count, 8 as TypeNesting), (16 as Count, 16 as TypeNesting), (17 as Count, 17 as TypeNesting), (20 as Count, 17 as TypeNesting)] 'depths'
+		let t = table.itemAt(levels, at: try depth - 1 otherwise panic("a depth of no level"))
+		if argsNesting(ms.types, reads: p.types, args: TypeIDList from [t]) != nesting then panic("the type of depth {depth} does not nest {nesting} deep")
+	end 'depths'
+	let inner = table.itemAt(levels, at: 7)
+	let wrapped = arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: inner)
+	let deeper = arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: wrapped)
+	let both = pairOf(ms, p: p, pair: pair, a: inner, b: deeper)
+	if argsNesting(ms.types, reads: p.types, args: TypeIDList from [both]) != 11 then panic("a part that stands at two depths nests by the deeper one")
+	giveBack(p, ms: ms)
+end 'a type nests as deep as its deepest part, wherever the part stands, up to the bound'
+
+test 'a type that doubles at each level is written and walked with work that grows by the level'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let here = addModule(p, m: pathModule("left"))
+	var ms = lendProject(p)
+	let pair = pairIn(ms, module: here)
+	let leaf = leafNamed(ms, module: here, name: "Leaf")
+	let levels = doubled(ms, p: p, pair: pair, leaf: leaf, depth: 16)
+	for by in [Spoken.links, Spoken.identities, Spoken.names] 'vocabularies'
+		let low = spellingWork(p, ms: ms, t: table.itemAt(levels, at: 7), by: by)
+		let middle = spellingWork(p, ms: ms, t: table.itemAt(levels, at: 11), by: by)
+		let high = spellingWork(p, ms: ms, t: table.itemAt(levels, at: 15), by: by)
+		requireByTheLevel(low, middle: middle, high: high)
+	end 'vocabularies'
+	let holder = declared(ms, kind: TypeKind.record, name: "Holder")
+	let param = parameterOf(ms, owner: holder, name: "T")
+	let open = doubled(ms, p: p, pair: pair, leaf: param, depth: 16)
+	let low = substitutionWork(ms, p: p, t: table.itemAt(open, at: 7), param: param)
+	let middle = substitutionWork(ms, p: p, t: table.itemAt(open, at: 11), param: param)
+	let high = substitutionWork(ms, p: p, t: table.itemAt(open, at: 15), param: param)
+	requireByTheLevel(low, middle: middle, high: high)
+	giveBack(p, ms: ms)
+end 'a type that doubles at each level is written and walked with work that grows by the level'
+
+test 'a text composed of words is one type to the speller, and source writes no reference'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	let here = addModule(p, m: pathModule("left"))
+	var ms = lendProject(p)
+	let leaf = leafNamed(ms, module: here, name: padded(120))
+	let twice = arraysOfArrays(ms, p: p, element: leaf)
+	let pair = tupleType(ms.types, reads: p.types, elems: TypeIDList from [twice, twice])
+	let pairs = arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: pair)
+	let real = tupleType(ms.types, reads: p.types, elems: TypeIDList from [pair, pairs])
+	var words = TypeWords.new()
+	let items = words.tuple(PartPlaces from [twice as Count, twice as Count])
+	let instance = words.instance("Array", args: PartPlaces from [items])
+	let whole = words.tuple(PartPlaces from [items, instance])
+	let spelt = words.spell(ms.types, reads: p.types, part: whole)
+	table.assertEqStr(spelt, expected: typeName(ms.types, reads: p.types, t: real), label: "a composed tuple")
+	table.assertEqStr(spelt, expected: "((Array with (Array with {padded(120)}), ^2), Array with (^1))", label: "one scope")
+	let written = words.source(ms.types, reads: p.types, part: whole)
+	if written.contains(referenceMark) then panic("source holds a reference: {written}")
+	table.assertEqStr(expanded(p, ms: ms, t: real, by: Spoken.names), expected: written, label: "source in full")
+	let wider = words.tuple(PartPlaces from [whole, whole])
+	table.assertEqStr(words.source(ms.types, reads: p.types, part: wider), expected: unspelledSource, label: "a text past what source writes")
+	giveBack(p, ms: ms)
+end 'a text composed of words is one type to the speller, and source writes no reference'

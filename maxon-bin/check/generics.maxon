@@ -87,10 +87,13 @@ typealias NeededParts = Array with NeededPart
 type CycleSearch
 	var target as ast.TypeID
 	var followed as NeededParts
-	var visited as table.StringMap with bool
+	// visited are the shapes (valuelessShape) of the parts followed, shapes the terms they are and shapeByType those made.
+	var visited as BoolIntMap
+	var shapes as ast.TermTable
+	var shapeByType as table.IntMap with Count
 
 	static function make(target ast.TypeID) returns Self
-		return Self{target: target, followed: NeededParts.create(0), visited: table.StringMap.new()}
+		return Self{target: target, followed: NeededParts.create(0), visited: BoolIntMap.new(), shapes: ast.TermTable.new(), shapeByType: table.IntMap.new()}
 	end 'make'
 
 	// way is the parts from the type the walk began at to the one followed at last, in order.
@@ -173,9 +176,9 @@ function followNeeded(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		if hasValue(c, p: p, ms: ms, t: needed) then continue 'parts'
 		let ofTarget = ast.originOf(ms.types, reads: p.types, t: needed) == search.target
 		if not ofTarget 'other'
-			let shape = valuelessShape(c, p: p, ms: ms, t: needed)
+			let shape = valuelessShape(c, p: p, ms: ms, search: search, t: needed)
 			if search.visited.has(shape) then continue 'parts'
-			search.visited.insert(shape.clone(), value: true)
+			search.visited.insert(shape, value: true)
 		end 'other'
 		search.followed.push(NeededPart.make(HeldPart.make(held, place: part.place), from: before))
 		if ofTarget then return search.followed.count()
@@ -197,14 +200,23 @@ function beneath(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.Ty
 end 'beneath'
 
 // valuelessShape tells the instances of a declaration apart as far as a walk of what has no value can: by each type argument,
-// those with a value, which the walk never follows, being one.
-function valuelessShape(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns String
-	var shape = "{ast.originOf(ms.types, reads: p.types, t: t)}"
+// those with a value, which the walk never follows, being one. It is a term of search.shapes, made once for each type.
+function valuelessShape(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates search CycleSearch, t ast.TypeID) returns Count
+	var slot as Count
+	if search.shapeByType.find(t as Count, slot: slot) then return search.shapeByType.valueAt(slot)
+	var parts = ast.PartPlaces.create(0)
 	for arg in ast.typeArgsOf(ms.types, reads: p.types, t: t) 'args'
 		let held = beneath(p, ms: ms, t: arg)
-		let part = "+" if hasValue(c, p: p, ms: ms, t: held) else valuelessShape(c, p: p, ms: ms, t: held)
-		shape = "{shape}({part})"
+		var part as Count
+		if hasValue(c, p: p, ms: ms, t: held) 'valued'
+			part = search.shapes.intern("+", own: ast.PartPlaces.create(0))
+		end 'valued' else 'valueless'
+			part = valuelessShape(c, p: p, ms: ms, search: search, t: held)
+		end 'valueless'
+		parts.push(part)
 	end 'args'
+	let shape = search.shapes.intern("{ast.originOf(ms.types, reads: p.types, t: t)}", own: parts)
+	search.shapeByType.insert(t as Count, value: shape)
 	return shape
 end 'valuelessShape'
 
@@ -715,7 +727,7 @@ function signatureText(p ast.Project, ms ast.ModuleState, name String, isStatic 
 	var parts = ast.StringList.create(0)
 	if not isStatic and selfConv != ast.Convention.convLet then parts.push("{selfConv.keyword()} self")
 	for i in 0 upto specs.count() 'each'
-		let typed = "{specs.get(i).name} {nameOfType(p, ms: ms, t: specs.get(i).ty, b: specs.get(i).brand)}"
+		let typed = "{specs.get(i).name} {sourceOfType(p, ms: ms, t: specs.get(i).ty, b: specs.get(i).brand)}"
 		if specs.get(i).conv != ast.Convention.convLet 'written'
 			parts.push("{specs.get(i).conv.keyword()} {typed}")
 		end 'written' else 'read'
@@ -724,9 +736,9 @@ function signatureText(p ast.Project, ms ast.ModuleState, name String, isStatic 
 	end 'each'
 	var lent = ""
 	if result == ast.ResultConv.resultBorrowed then lent = "borrowed "
-	var text = "{name}({parts.joined(separator: ", ")}) returns {lent}{nameOfType(p, ms: ms, t: ret, b: retBrand)}"
+	var text = "{name}({parts.joined(separator: ", ")}) returns {lent}{sourceOfType(p, ms: ms, t: ret, b: retBrand)}"
 	if isStatic then text = "static {text}"
-	if err != ast.noType then text = "{text} throws {nameOfType(p, ms: ms, t: err)}"
+	if err != ast.noType then text = "{text} throws {sourceOfType(p, ms: ms, t: err)}"
 	return text
 end 'signatureText'
 
@@ -998,7 +1010,7 @@ function regionBoundRefusal(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	if kind == ast.TypeKind.builtinPromise then return Option.some("'{shown}' is a promise, {head}: {notAValue}")
 	if moves then return Option.some("'{shown}' is `noncopyable`, {head}: a noncopyable value moves between owners instead of being shared; bound '{paramName}' with `isolated` instead")
 	if ast.isRegionValue(ms.types, reads: p.types, t: t, targetReads: c.reads) then return Option.none
-	if kind != ast.TypeKind.builtinFrozen then return Option.some("'{shown}' is not sendable, {head}: a plain value is shared with the caller; use `frozen with {shown}`, or a value or a service handle")
+	if kind != ast.TypeKind.builtinFrozen then return Option.some("'{shown}' is not sendable, {head}: a plain value is shared with the caller; use `frozen with {sourceOfType(p, ms: ms, t: t)}`, or a value or a service handle")
 	let held = ast.typeArgAt(ms.types, reads: p.types, t: t, index: 0)
 	let heldName = nameOfType(p, ms: ms, t: held)
 	if ast.typeKind(ms.types, reads: p.types, t: held) == ast.TypeKind.funcTy then return Option.some("'{heldName}' is a function type, {head}: {notAValue}")
@@ -1052,9 +1064,9 @@ function conditionText(p ast.Project, ms ast.ModuleState, bounds ast.ParamBoundL
 		let b = (try bounds.get(i) otherwise panic("check: fewer bounds than a 'where' has")).clone()
 		if b.paramTy == param 'same'
 			let last = table.predecessor(parts.count())
-			try parts.set(last, value: "{try parts.get(last) otherwise panic("parts: index out of range")} and {nameOfType(p, ms: ms, t: b.ifaceTy)}") otherwise panic("check: no element {last} in parts")
+			try parts.set(last, value: "{try parts.get(last) otherwise panic("parts: index out of range")} and {sourceOfType(p, ms: ms, t: b.ifaceTy)}") otherwise panic("check: no element {last} in parts")
 		end 'same' else 'next'
-			parts.push("{nameOfType(p, ms: ms, t: b.paramTy)} implements {nameOfType(p, ms: ms, t: b.ifaceTy)}")
+			parts.push("{nameOfType(p, ms: ms, t: b.paramTy)} implements {sourceOfType(p, ms: ms, t: b.ifaceTy)}")
 			param = b.paramTy
 		end 'next'
 	end 'each'
@@ -1272,12 +1284,12 @@ function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.Module
 		return
 	end 'disagrees'
 	if ast.boundsExtend(ms.types, reads: p.types, bounds: ast.seenInterfaces(p, ms: ms, from: c.modID, t: arg), iface: iface) 'conditionUnmet'
-		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{names.arg}' must be {names.iface} for '{names.param}', but the extension that says '{extensionTargetName(p, ms: ms, t: arg)}' implements {spelled(c, p: p, ms: ms, iface: iface)} says it only where its type arguments meet its 'where', and those of '{names.arg}' do not: give it type arguments that do, or wrap it in a type of your own that implements {spelled(c, p: p, ms: ms, iface: iface)}", errs: errs)
+		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{names.arg}' must be {names.iface} for '{names.param}', but the extension that says '{extensionTargetName(p, ms: ms, t: arg)}' implements {spelled(c, p: p, ms: ms, iface: iface)} says it only where its type arguments meet its 'where', and those of '{names.arg}' do not: give it type arguments that do, or wrap it in a type of your own that implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}", errs: errs)
 		return
 	end 'conditionUnmet'
 	if not typeIsNominal(ms.types, reads: p.types, t: arg) or (ast.typeEntry(ms.types, reads: p.types, t: orig).hasDecl and ast.typeEntry(ms.types, reads: p.types, t: orig).decl.module == diag.stdlibID) 'builtIn'
-		let declare = "" if builtInsBarExtension(c, p: p, ms: ms, t: orig, iface: iface) else "declare 'extension {extensionTargetName(p, ms: ms, t: arg)} implements {spelled(c, p: p, ms: ms, iface: iface)}', or "
-		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{names.arg}' is built in and implements no interface, so it cannot be {names.iface} for '{names.param}'; {declare}wrap it in a type of your own that declares 'implements {spelled(c, p: p, ms: ms, iface: iface)}'", errs: errs)
+		let declare = "" if builtInsBarExtension(c, p: p, ms: ms, t: orig, iface: iface) else "declare 'extension {extensionTargetName(p, ms: ms, t: arg)} implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}', or "
+		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{names.arg}' is built in and implements no interface, so it cannot be {names.iface} for '{names.param}'; {declare}wrap it in a type of your own that declares 'implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}'", errs: errs)
 		return
 	end 'builtIn'
 	checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: unseenConformanceText(c, p: p, ms: ms, arg: arg, iface: iface, param: param), errs: errs)
@@ -1305,7 +1317,7 @@ function unseenConformanceText(c Checker, p ast.Project, ms ast.ModuleState, arg
 	let head = "'{nameOfType(p, ms: ms, t: arg)}' must be {ast.typeEntry(ms.types, reads: p.types, t: iface).name} for '{nameOfType(p, ms: ms, t: param)}'"
 	let missing = missingMethods(c, p: p, ms: ms, t: arg, iface: iface)
 	let typeModule = ast.declaringModuleIn(ms.types, reads: p.types, t: orig)
-	if typeModule == c.modID then return "{head}: declare '{declarationWord(p, ms: ms, t: arg)} {ast.typeEntry(ms.types, reads: p.types, t: orig).name} implements {spelled(c, p: p, ms: ms, iface: iface)}'{missing}"
+	if typeModule == c.modID then return "{head}: declare '{declarationWord(p, ms: ms, t: arg)} {ast.typeEntry(ms.types, reads: p.types, t: orig).name} implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}'{missing}"
 	var declarers = ast.oneType(orig)
 	declarers.push(ast.originOf(ms.types, reads: p.types, t: iface))
 	var homes = ast.StringList.create(0)
@@ -1317,7 +1329,7 @@ function unseenConformanceText(c Checker, p ast.Project, ms ast.ModuleState, arg
 	end 'homes'
 	var elsewhere = ""
 	if homes.count() > 0 then elsewhere = ", or the conformance in {homes.joined(separator: ", or in ")}"
-	return "{head}, and {ast.describeModule(p, modID: c.modID)}, which decides it, sees no declaration that says so: declare 'extension {qualifiedName(c, p: p, ms: ms, t: orig)} implements {spelled(c, p: p, ms: ms, iface: iface)}' there{missing}{elsewhere}{orphanClauses(c, p: p, ms: ms, arg: arg, iface: iface)}"
+	return "{head}, and {ast.describeModule(p, modID: c.modID)}, which decides it, sees no declaration that says so: declare 'extension {qualifiedName(c, p: p, ms: ms, t: orig)} implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}' there{missing}{elsewhere}{orphanClauses(c, p: p, ms: ms, arg: arg, iface: iface)}"
 end 'unseenConformanceText'
 
 // orphanClauses name each extension that says arg implements iface in a module the deciding module names, which holds in that
@@ -1381,7 +1393,7 @@ end 'bindsAs'
 // reaches none.
 function reachedName(c Checker, p ast.Project, ms ast.ModuleState, conformance ast.Conformance) returns String
 	if conformance.reached == ast.noType then return ""
-	return spelled(c, p: p, ms: ms, iface: conformance.reached)
+	return spelled(c, p: p, ms: ms, iface: conformance.reached, asSource: true)
 end 'reachedName'
 
 // failAmbiguousConformance refuses a type argument that two declarations the module sees say implements the interface, at one
@@ -1425,15 +1437,21 @@ function extensionTargetName(p ast.Project, ms ast.ModuleState, t ast.TypeID) re
 end 'extensionTargetName'
 
 // spelled is how code in this module names an interface, at the binding it writes: qualified when another module declares it.
-function spelled(c Checker, p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns String
+function spelled(c Checker, p ast.Project, ms ast.ModuleState, iface ast.TypeID, asSource bool = false) returns String
 	let name = qualifiedName(c, p: p, ms: ms, t: iface)
 	if ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs.count() == 0 then return name
-	var args = ast.StringList.create(0)
-	for arg in ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs 'args'
-		args.push(nameOfType(p, ms: ms, t: arg))
-	end 'args'
-	return ast.instanceSpelling(name, args: args)
+	var words = ast.TypeWords.new()
+	let part = interfacePart(p, ms: ms, words: words, name: name, iface: iface)
+	return words.source(ms.types, reads: p.types, part: part) if asSource else words.spell(ms.types, reads: p.types, part: part)
 end 'spelled'
+
+function interfacePart(p ast.Project, ms ast.ModuleState, mutates words ast.TypeWords, name String, iface ast.TypeID) returns Count
+	var args = ast.PartPlaces.create(0)
+	for arg in ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs 'args'
+		args.push(namedTypePart(p, ms: ms, words: words, t: arg))
+	end 'args'
+	return words.instance(name, args: args)
+end 'interfacePart'
 
 // qualifiedName is how code in this module names the declaration of the type t: by the path of the module that declares it,
 // where that is another.
