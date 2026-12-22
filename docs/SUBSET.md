@@ -826,7 +826,11 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   and two places it lends passed `mutates` to one call, are `E3186`. The callee returns the address of the place's word,
   whatever the place holds, a String or a float included; a read loads the value from it, and a change writes through it.
   A record held in place is the address of its words already, which the callee returns, and the caller's place of it is
-  a word of its own that holds that address, as every place of a value held in place is.
+  a word of its own that holds that address, as every place of a value held in place is. Such a record may lend `self`
+  itself (`return self`), and the caller changes or replaces it where it stands. Any other receiver is passed as its
+  value, with no place of the caller's behind it, and lending it to be changed is not supported (`E9000`, at the
+  return): `check` reports it for a type that is not generic, and a build for each instance of a generic type that is not
+  held in place.
 - **A place of a byte-sized type that a call lends by address is one byte wide** (`ir.lentInByte`): of a type that an array
   packs into a byte (a byte range, an enum of at most 256 cases; `holding` for an element answers `heldPacked`), wherever
   the place lies. A packed element is lent as the address of its byte, `rt.bytes.elem` as a word's is `rt.array.elem`: the

@@ -585,7 +585,7 @@ function visitReturnStmt(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	end 'none'
 	if l.lentElements > 0 'lentTuple'
 		let area = lentTuple(l, p: p, ms: ms, value: value)
-		leaveReturn(l, p: p, ms: ms, value: Option.some(area), storeSlot: false)
+		leaveReturn(l, p: p, ms: ms, value: Option.some(area), storeSlot: true)
 		l.cur = l.b.newBlock()
 		return
 	end 'lentTuple'
@@ -645,9 +645,9 @@ end 'returnPlaced'
 // stored, since a store ends every read the optimizer could otherwise share between them (motion.maxon), and no element
 // reads the area.
 function lentTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID) returns Reg
-	let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: IrKind.kindManaged)
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
 	let tuple = applyType(l, p: p, ms: ms, t: declared)
+	let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: kindOfType(p, ms: ms, t: tuple))
 	var elements = RegList.create(0)
 	if p.moduleAt(l.mi).tree.kindOf(value) == ast.NodeKind.tupleExpr 'written'
 		let lit = structLitInfoAt(p, module: l.module, node: value)
@@ -1146,7 +1146,7 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		end 'holding'
 	end 'factory'
 	let placed = words > 0
-	let kind = IrKind.kindScalar if placed else cursorKind(l, p: p, ms: ms, s: s, info: info)
+	let kind = cursorKind(l, p: p, ms: ms, s: s, info: info)
 	let cursor = l.b.f.newSlot(kind)
 	let body = l.b.newBlock()
 	let cont = l.b.newBlock()
@@ -1185,13 +1185,13 @@ function visitForCursor(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	l.cur = exit
 end 'visitForCursor'
 
-// cursorKind is the kind of the cursor that the for statement s walks with, one not held in place: the one its collection's
-// factory makes, or the collection itself, which has none.
+// cursorKind is the kind of the cursor that the for statement s walks with, the one its collection's factory makes, or the
+// collection itself, which has none. It is the kind of any variable of that type (kindOfType): a cursor held in place is a
+// scalar that holds the address of its words, and a slot declared managed would be taken for an object's owner or borrow.
 function cursorKind(l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, info ast.IterationInfo) returns IrKind
 	var cursorTy = info.cursorTy
 	if not info.hasFactory then cursorTy = ast.contentType(ms.types, reads: p.types, t: exprType(p, module: l.module, node: ast.forStmtFrom(p.moduleAt(l.mi).tree, id: s)))
-	let applied = applyType(l, p: p, ms: ms, t: cursorTy)
-	return IrKind.kindTagged if ast.heldAsTagged(ms.types, reads: p.types, t: applied) else IrKind.kindManaged
+	return kindOf(l, p: p, ms: ms, t: cursorTy)
 end 'cursorKind'
 
 // protocolCall calls a method of the iteration protocol on recv and gives the register that has its result: dst, the

@@ -1,0 +1,111 @@
+// A function that fails and lends a tuple of scalars writes it to an area its caller gives, which the caller holds as it
+// holds any such tuple, so the result on a success and on a failure meet: through a call that is copied into its caller and
+// one that is not, a return that drops a local first, an interface value and a generic type. A tuple with a String beside
+// its scalar stays a box.
+typealias Level = int(0 to 200)
+
+typealias Levels = Array with Level
+
+interface Pairs
+	function pair() returns borrowed (Level, Level) throws ArrayError
+end 'Pairs'
+
+type S implements Pairs
+	export var ls as Levels
+	export var name as String
+
+	static function make() returns Self
+		return Self{ls: [6, 7], name: "a name on the heap {1}"}
+	end 'make'
+
+	function pair() returns borrowed (Level, Level) throws ArrayError
+		return (try self.ls.get(0), try self.ls.get(1))
+	end 'pair'
+
+	function at(i ElementIndex) returns borrowed (Level, Level) throws ArrayError
+		let held = "{self.name}!"
+		print("{held.byteLength()} ")
+		if i == 0 'first'
+			return (try self.ls.get(0), 1)
+		end 'first'
+		return (try self.ls.get(i), 2)
+	end 'at'
+
+	function named() returns borrowed (String, Level) throws ArrayError
+		return (self.name, try self.ls.get(1))
+	end 'named'
+end 'S'
+
+type Box uses T
+	export var items as Array with T
+
+	static function make(consumes items Array with T) returns Self
+		return Self{items: items}
+	end 'make'
+
+	function ends() returns borrowed (Count, Count) throws ArrayError
+		_ = try items.get(1)
+		return (items.count(), 1)
+	end 'ends'
+end 'Box'
+
+function depth(s S, n ElementIndex) returns borrowed (Level, Level) throws ArrayError
+	if n == 0 then return try s.pair()
+	return try depth(s, n: n - 1 as ElementIndex)
+end 'depth'
+
+function show(p Pairs)
+	let (d, e) = try p.pair() otherwise panic("p")
+	print("{d} {e}\n")
+end 'show'
+
+function showAt(s S, i ElementIndex)
+	try 'found'
+		let (a, b) = try s.at(i)
+		print("{a} {b}\n")
+	end 'found' otherwise 'past'
+		print("past\n")
+	end 'past'
+end 'showAt'
+
+function sum(s S) returns Level throws ArrayError
+	let (d, e) = try s.at(1)
+	return try d + e otherwise 0
+end 'sum'
+
+function main() returns ExitCode
+	let s = S.make()
+	let (d, e) = try s.pair() otherwise panic("p")
+	print("{d} {e}\n")
+	show(s)
+	let (f, g) = try depth(s, n: 3) otherwise panic("p")
+	print("{f} {g}\n")
+	for i in 0 upto 3 'each'
+		showAt(s, i: i)
+	end 'each'
+	print("{try sum(s) otherwise 0}\n")
+	let (n, level) = try s.named() otherwise panic("p")
+	print("{n} {level}\n")
+	let full = Box.make([1 as Level, 2, 3])
+	let (count, at) = try full.ends() otherwise panic("p")
+	print("{count} {at}\n")
+	let one = Box.make([1 as Level])
+	try 'short'
+		let (c, i) = try one.ends()
+		print("{c} {i}\n")
+	end 'short' otherwise 'none'
+		print("short\n")
+	end 'none'
+	return 0
+end 'main'
+
+//> 6 7
+//> 6 7
+//> 6 7
+//> 21 6 1
+//> 21 7 2
+//> 21 past
+//> 21 9
+//> a name on the heap 1 7
+//> 3 1
+//> short

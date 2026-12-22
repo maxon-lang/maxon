@@ -836,12 +836,21 @@ end 'requireLentAsDeclared'
 
 // requireLentToChange is the law of a place that a 'mutates self' method lends to be changed: it lies in 'self', which the
 // caller passed mutates and holds while it uses the place, so the place is writable and reached through no other name.
+// 'self' itself is such a place only where it is held in place, its value the address of the caller's words; lowering asks
+// the same of each instance of a generic type.
 function requireLentToChange(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, site diag.U32, fnName String, text String, root ast.LocalEntry, path AccessPath)
 	if not root.isSelf 'notSelf'
 		fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, which lies in 'self', and '{text}' lies in '{root.name}'; return a place in 'self', or declare 'returns T' to give a value")
 		return
 	end 'notSelf'
-	if liesInFrozen(o, p: p, ms: ms, e: e, path: path) then failLentFrozen(o, p: p, site: site, fnName: fnName, text: text)
+	if liesInFrozen(o, p: p, ms: ms, e: e, path: path) 'frozen'
+		failLentFrozen(o, p: p, site: site, fnName: fnName, text: text)
+		return
+	end 'frozen'
+	if path.steps.count() == 0 and not ast.mentionsTypeParam(ms.types, reads: p.types, t: root.ty) and not ast.heldInPlace(ms.types, reads: p.types, t: root.ty) 'whole'
+		let typeName = nameOfType(p, ms: ms, t: root.ty)
+		fail(o, p: p, site: site, code: diag.errUnsupported, msg: diag.selfLentToChange(fnName, typeName: typeName))
+	end 'whole'
 end 'requireLentToChange'
 
 // liesInFrozen is whether the place e, whose path is path, is a frozen value or lies in the contents of one.
