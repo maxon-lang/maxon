@@ -226,7 +226,7 @@ end 'refusesLackingCap'
 function verifyBoxes(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, boxes PendingBoxList, mutates errs diag.ErrorList)
 	for i in 0 upto boxes.count() 'each'
 		c.boundedFn = boxes.get(i).withinFn
-		var asked = ast.BoundsAsked.new()
+		var asked = askedHere(c, p: p, ms: ms)
 		requireBoxConforms(c, p: p, ms: ms, box: boxes.get(i), asked: asked, errs: errs)
 	end 'each'
 end 'verifyBoxes'
@@ -241,7 +241,7 @@ function requireBoxConforms(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		return
 	end 'frozen'
 	if typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.typeParam) 'parameter'
-		if not boundsExtend(p, ms: ms, bounds: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: src), iface: box.iface) 'unbounded'
+		if not ast.isBounded(ms.types, reads: p.types, asked: asked, t: src, iface: box.iface) 'unbounded'
 			let name = nameOfType(p, ms: ms, t: src)
 			failUnlessRefused(c, p: p, ms: ms, t: src, off: box.off, code: box.code.clone(), msg: "{box.refusal}: the type parameter '{name}' is not known to implement it; add the bound '{name} implements {spelled(c, p: p, ms: ms, iface: box.iface)}'", fix: diag.Fix.none(), errs: errs)
 		end 'unbounded'
@@ -272,13 +272,13 @@ end 'requireBoxedInstance'
 function requireWidened(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
 	match consumes ast.widening(p, ms: ms, from: c.modID, t: box.src, iface: box.iface, asked: asked) 'widened'
 		some(w) then requireHoldable(c, p: p, ms: ms, box: box, widening: w, asked: asked, errs: errs)
-		none then refuseWidening(c, p: p, ms: ms, box: box, errs: errs)
+		none then refuseWidening(c, p: p, ms: ms, box: box, asked: asked, errs: errs)
 	end 'widened'
 end 'requireWidened'
 
 // refuseWidening refuses a value that is not widened to the interface instance it is put in: where its type's conformance
 // binds an associated type that the instance holds at an interface, the refusal says why that binding is not widened.
-function refuseWidening(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, mutates errs diag.ErrorList)
+function refuseWidening(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
 	if refusedReaching(c, p: p, ms: ms, t: box.src) or refusedReaching(c, p: p, ms: ms, t: box.iface) 'refused'
 		diag.pushConsequence(errs, code: box.code.clone(), message: box.refusal.clone(), module: c.modID, offset: box.off)
 		return
@@ -286,14 +286,37 @@ function refuseWidening(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let typeName = nameOfType(p, ms: ms, t: box.src)
 	let ifaceName = nameOfType(p, ms: ms, t: box.iface)
 	let declName = nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: box.iface))
-	match consumes ast.wideningRefusal(p, ms: ms, from: c.modID, t: box.src, iface: box.iface) 'why'
+	match consumes ast.wideningRefusal(p, ms: ms, from: c.modID, t: box.src, iface: box.iface, asked: asked) 'why'
 		unrelated then checkFail(c.modID, off: box.off, code: box.code.clone(), msg: box.refusal.clone(), errs: errs)
 		ambiguous(first, second) then failAmbiguousConformance(c, p: p, ms: ms, off: box.off, subject: typeName, ifaceName: declName, first: first, second: second, what: "the instance it is put in", fix: "put it in an instance that names one binding, '{reachedName(c, p: p, ms: ms, conformance: first)}'", errs: errs)
 		disagrees(name, binding, claimed) then refuseDisagreement(c, p: p, ms: ms, box: box, typeName: typeName, declName: declName, name: name, binding: binding, claimed: claimed, errs: errs)
-		unconforming(name, binding, heldAt) then checkFail(c.modID, off: box.off, code: diag.errHeldBindingNotConforming, msg: "'{typeName}' binds '{declName}'s associated type '{name}' to '{nameOfType(p, ms: ms, t: binding)}', and the '{ifaceName}' it is put in here holds '{name}' at the interface type '{nameOfType(p, ms: ms, t: heldAt)}' — a value widened to it has each value of a held associated type put in a value of that interface, so the binding must implement it, and '{nameOfType(p, ms: ms, t: binding)}' does not implement '{nameOfType(p, ms: ms, t: heldAt)}'. Declare the conformance, or hold '{name}' at an interface that '{nameOfType(p, ms: ms, t: binding)}' implements", errs: errs)
+		unconforming(name, binding, heldAt) then failUnconforming(c, p: p, ms: ms, box: box, typeName: typeName, ifaceName: ifaceName, declName: declName, name: name, binding: binding, heldAt: heldAt, asked: asked, errs: errs)
 		notAResult(name, binding, heldAt, requirement) then checkFail(c.modID, off: box.off, code: diag.errUnsupportedFeature, msg: "Unsupported: '{typeName}' binds '{declName}'s associated type '{name}' to '{nameOfType(p, ms: ms, t: binding)}', and the '{ifaceName}' it is put in here holds '{name}' at the interface type '{nameOfType(p, ms: ms, t: heldAt)}', which the requirement '{requirement}' names otherwise than as its whole result — a value of the interface passed in may hold any type that implements it, and a value inside another one or lent cannot be put in a box of its own where the table gives it. Hold '{name}' at an interface only where every requirement that names it returns it, or bind it to '{nameOfType(p, ms: ms, t: binding)}'", errs: errs)
 	end 'why'
 end 'refuseWidening'
+
+// failUnconforming refuses the value of box, whose type binds binding, which does not implement heldAt where the box is, to the
+// associated type name that the instance holds at heldAt. The names are those of the value's type, the instance and its interface.
+function failUnconforming(c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, typeName String, ifaceName String, declName String, name String, binding ast.TypeID, heldAt ast.TypeID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
+	let bound = nameOfType(p, ms: ms, t: binding)
+	let held = nameOfType(p, ms: ms, t: heldAt)
+	let fix = unconformingFix(c, p: p, ms: ms, binding: binding, heldAt: heldAt, asked: asked)
+	checkFail(c.modID, off: box.off, code: diag.errHeldBindingNotConforming, msg: "'{typeName}' binds '{declName}'s associated type '{name}' to '{bound}', and the '{ifaceName}' it is put in here holds '{name}' at the interface type '{held}' — a value widened to it has each value of a held associated type put in a value of that interface, so the binding must implement it, and '{bound}' does not implement '{held}'. {fix}, or hold '{name}' at an interface that '{bound}' implements", errs: errs)
+end 'failUnconforming'
+
+// unconformingFix is what makes binding implement heldAt: a bound where it is a type parameter of the code, or where one that it
+// binds itself is, and else a declaration.
+function unconformingFix(c Checker, p ast.Project, mutates ms ast.ModuleState, binding ast.TypeID, heldAt ast.TypeID, mutates asked ast.BoundsAsked) returns String
+	let content = ast.contentType(ms.types, reads: p.types, t: binding)
+	if typeHasKind(p, ms: ms, t: content, kind: ast.TypeKind.typeParam) then return "Add the bound '{nameOfType(p, ms: ms, t: content)} implements {spelled(c, p: p, ms: ms, iface: heldAt)}'"
+	return match consumes ast.wideningRefusal(p, ms: ms, from: c.modID, t: content, iface: heldAt, asked: asked) 'why'
+		unconforming(_, inner, innerHeldAt) gives unconformingFix(c, p: p, ms: ms, binding: inner, heldAt: innerHeldAt, asked: asked)
+		unrelated or
+		ambiguous or
+		disagrees or
+		notAResult gives "Declare the conformance"
+	end 'why'
+end 'unconformingFix'
 
 // refuseDisagreement refuses a value put in an interface instance whose associated type name is claimed where the
 // conformance of its type binds binding there, in maxon's words (E3127), and a cast to the type in the cast's own.
@@ -314,6 +337,7 @@ function requireHoldable(mutates c Checker, p ast.Project, mutates ms ast.Module
 		let from = widening.from.get(i)
 		let heldAt = try widening.heldAt.get(i) otherwise panic("check: a widening's interfaces past their count")
 		if from == ast.noType then continue 'each'
+		if isFrozenType(p, ms: ms, t: from) and not frozenHoldable(c, p: p, ms: ms, at: box.off, src: from, iface: heldAt, errs: errs) then return
 		if not holdable(c, p: p, ms: ms, at: box.off, src: from, iface: heldAt, fn: box.rootFn, errs: errs) then return
 		if asked.answerOf(ast.AskedFor.boxed, t: from, iface: heldAt).isSome() then continue 'each'
 		if ast.isApplied(ms.types, reads: p.types, t: heldAt) then asked.note(ast.AskedFor.boxed, t: from, iface: heldAt, answer: 1)

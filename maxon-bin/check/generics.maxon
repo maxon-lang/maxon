@@ -1048,7 +1048,7 @@ function conditionsImply(mutates c Checker, p ast.Project, mutates ms ast.Module
 			if not givesCapability(p, ms: ms, ifaces: have, wantCopy: want == p.builtins.copyableTy) then return false
 			continue 'each'
 		end 'capability'
-		if not boundsExtend(p, ms: ms, bounds: have, iface: want) then return false
+		if not ast.boundsExtend(ms.types, reads: p.types, bounds: have, iface: want) then return false
 	end 'each'
 	return true
 end 'conditionsImply'
@@ -1059,7 +1059,7 @@ end 'sameArgument'
 
 // requireConforms checks one type argument against one bound of its parameter, which the body of inFn gives.
 function requireConforms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates errs diag.ErrorList)
-	var asked = ast.BoundsAsked.new()
+	var asked = askedHere(c, p: p, ms: ms)
 	requireConformsAsking(c, p: p, ms: ms, off: off, arg: arg, iface: iface, param: param, inFn: inFn, asked: asked, errs: errs)
 end 'requireConforms'
 
@@ -1190,7 +1190,7 @@ function requireConformance(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		return
 	end 'ofIntegers'
 	if typeHasKind(p, ms: ms, t: arg, kind: ast.TypeKind.typeParam) 'parameter'
-		if not boundsExtend(p, ms: ms, bounds: boundsOfParam(p, ms: ms, boundedFn: c.boundedFn, paramTy: arg), iface: iface) 'unbounded'
+		if not ast.isBounded(ms.types, reads: p.types, asked: asked, t: arg, iface: iface) 'unbounded'
 			let names = BoundNames.of(c, p: p, ms: ms, arg: arg, param: param, iface: iface)
 			failUnlessRefused(c, p: p, ms: ms, t: arg, off: off, code: diag.errBoundNotMet, msg: "the type parameter '{names.arg}' is not known to be {names.iface}, which the type argument for '{names.param}' must be: add the bound, '{names.arg} implements {names.iface}'", fix: paramBoundFix(p, ms: ms, fn: inFn, param: arg, bound: names.iface), errs: errs)
 		end 'unbounded'
@@ -1202,14 +1202,6 @@ function requireConformance(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	end 'implementable'
 	failBound(c, p: p, ms: ms, off: off, arg: arg, param: param, iface: iface, kind: "", why: ", but only a type, enum or union implements an interface", errs: errs)
 end 'requireConformance'
-
-// boundsExtend is whether one of the bounds is the interface iface or extends it.
-function boundsExtend(p ast.Project, ms ast.ModuleState, bounds ast.TypeIDList, iface ast.TypeID) returns bool
-	for i in 0 upto bounds.count() 'each'
-		if ast.extendsInterface(ms.types, reads: p.types, have: bounds.get(i), want: iface) then return true
-	end 'each'
-	return false
-end 'boundsExtend'
 
 // requireDeclared refuses a nominal type argument whose declaration does not say it implements the interface.
 function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, iface ast.TypeID, param ast.TypeID, inFn ast.FuncID, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
@@ -1234,7 +1226,7 @@ function requireDeclared(mutates c Checker, p ast.Project, mutates ms ast.Module
 		failBindingDisagrees(c, p: p, ms: ms, off: off, arg: arg, declared: declared, iface: iface, param: param, errs: errs)
 		return
 	end 'disagrees'
-	if boundsExtend(p, ms: ms, bounds: ast.seenInterfaces(p, ms: ms, from: c.modID, t: arg), iface: iface) 'conditionUnmet'
+	if ast.boundsExtend(ms.types, reads: p.types, bounds: ast.seenInterfaces(p, ms: ms, from: c.modID, t: arg), iface: iface) 'conditionUnmet'
 		checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{names.arg}' must be {names.iface} for '{names.param}', but the extension that says '{extensionTargetName(p, ms: ms, t: arg)}' implements {spelled(c, p: p, ms: ms, iface: iface)} says it only where its type arguments meet its 'where', and those of '{names.arg}' do not: give it type arguments that do, or wrap it in a type of your own that implements {spelled(c, p: p, ms: ms, iface: iface)}", errs: errs)
 		return
 	end 'conditionUnmet'
@@ -1306,7 +1298,7 @@ end 'authorsModule'
 // which ast.conformanceSource takes a type parameter to meet. A call of a method on arg is decided where it is written, with
 // no conditions (queueInstanceBounds).
 function requireParamConditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, arg ast.TypeID, conditions ast.ParamBoundList, inFn ast.FuncID, mutates errs diag.ErrorList)
-	var asked = ast.BoundsAsked.new()
+	var asked = askedHere(c, p: p, ms: ms)
 	requireParamConditionsAsking(c, p: p, ms: ms, off: off, arg: arg, conditions: conditions, inFn: inFn, asked: asked, errs: errs)
 end 'requireParamConditions'
 

@@ -1,0 +1,177 @@
+//> peels meter4, peels meter4, meter4, meter4
+//> peels meter4, peels meter4, meter4, meter4
+//> peels meter5, meter5
+//> peels meter6, peels meter6
+//> wraps tag7, wraps tag7
+//> wraps tag8, wraps tag8
+
+interface Named
+	function name() returns String
+end 'Named'
+
+interface Cursor uses Element
+	function current() returns Element
+end 'Cursor'
+
+interface Bag uses Iter
+	function iterate() returns Iter
+end 'Bag'
+
+type Meter implements Named, Cloneable
+	var n as Count
+
+	static function make(n Count) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function name() returns String
+		return "meter{self.n}"
+	end 'name'
+end 'Meter'
+
+type Peeler uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Peeler'
+
+extension Peeler implements Cursor with String where T implements Named
+	function current() returns String
+		return "peels {self.item.name()}"
+	end 'current'
+end 'Peeler'
+
+type Crate uses T implements Bag with (Peeler with T) where T implements Cloneable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function iterate() returns Peeler with T
+		return Peeler.make(self.item.clone())
+	end 'iterate'
+end 'Crate'
+
+type Out uses T implements Bag with T where T implements Cloneable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function iterate() returns T
+		return self.item.clone()
+	end 'iterate'
+end 'Out'
+
+type Once uses T implements Cursor with T where T implements Cloneable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function current() returns T
+		return self.item.clone()
+	end 'current'
+end 'Once'
+
+type Nest uses T implements Bag with (Once with T) where T implements Cloneable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function iterate() returns Once with T
+		return Once.make(self.item.clone())
+	end 'iterate'
+end 'Nest'
+
+interface Kept extends Copyable
+	function name() returns String
+end 'Kept'
+
+type Tag implements Kept
+	var n as Count
+
+	static function make(n Count) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function name() returns String
+		return "tag{self.n}"
+	end 'name'
+end 'Tag'
+
+type Give uses T implements Bag with T where T implements Copyable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function iterate() returns T
+		return self.item.clone()
+	end 'iterate'
+end 'Give'
+
+type Wrap uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Wrap'
+
+extension Wrap implements Cursor with String where T implements Kept
+	function current() returns String
+		return "wraps {self.item.name()}"
+	end 'current'
+end 'Wrap'
+
+function read(c Cursor with String) returns String
+	return c.current()
+end 'read'
+
+function lent(b Bag with Named) returns String
+	return b.iterate().name()
+end 'lent'
+
+function deep(b Bag with (Cursor with Named)) returns String
+	return b.iterate().current().name()
+end 'deep'
+
+function peeled(b Bag with (Cursor with String)) returns String
+	return b.iterate().current()
+end 'peeled'
+
+function all(t T) uses T returns String where T implements Named and Cloneable and Droppable
+	return "{read(Peeler.make(t.clone()))}, {peeled(Crate.make(t.clone()))}, {lent(Out.make(t.clone()))}, {deep(Nest.make(t.clone()))}"
+end 'all'
+
+function chilled(t T) uses T returns String where T implements Named and Cloneable and Droppable
+	let ice = freeze(t.clone())
+	return "{read(Peeler.make(ice.clone()))}, {peeled(Crate.make(ice.clone()))}"
+end 'chilled'
+
+function wrapped(t T) uses T returns String where T implements Kept
+	return read(Wrap.make(t.clone()))
+end 'wrapped'
+
+function main() returns ExitCode
+	let ice = freeze(Meter.make(4))
+	print("{read(Peeler.make(ice.clone()))}, {peeled(Crate.make(ice.clone()))}, {lent(Out.make(ice.clone()))}, {deep(Nest.make(ice.clone()))}\n")
+	print("{all(ice)}\n")
+	let twice = freeze(freeze(Meter.make(5)))
+	print("{read(Peeler.make(twice.clone()))}, {lent(Out.make(twice.clone()))}\n")
+	print("{chilled(Meter.make(6))}\n")
+	let kept = Tag.make(7) as Kept
+	print("{read(Wrap.make(kept.clone()))}, {wrapped(kept)}\n")
+	let still = freeze(Tag.make(8) as Kept)
+	print("{read(Wrap.make(still.clone()))}, {wrapped(still)}\n")
+	return 0
+end 'main'

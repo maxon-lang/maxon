@@ -1,0 +1,167 @@
+//> meter2, meter2, meter2
+//> int5, int5, int5
+//> text hey, text hey, text hey
+//> meter4, meter4, meter4
+//> meter6, meter6, meter6
+//> tag7, tag8
+//> shelf meter9, meter9
+
+interface Named
+	function name() returns String
+end 'Named'
+
+interface Loud extends Named
+	function shout() returns String
+end 'Loud'
+
+interface Cursor uses Element
+	function current() returns Element
+end 'Cursor'
+
+interface Bag uses Iter
+	function iterate() returns Iter
+end 'Bag'
+
+type Meter implements Loud, Cloneable
+	var n as Count
+
+	static function make(n Count) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function name() returns String
+		return "meter{self.n}"
+	end 'name'
+
+	function shout() returns String
+		return "METER"
+	end 'shout'
+end 'Meter'
+
+extension int implements Named
+	function name() returns String
+		return "int{self}"
+	end 'name'
+end 'int'
+
+extension String implements Named
+	function name() returns String
+		return "text {self}"
+	end 'name'
+end 'String'
+
+type Out uses T implements Bag with T where T implements Cloneable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function iterate() returns T
+		return self.item.clone()
+	end 'iterate'
+end 'Out'
+
+type Once uses T implements Cursor with T where T implements Cloneable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function current() returns T
+		return self.item.clone()
+	end 'current'
+end 'Once'
+
+type Nest uses T implements Bag with (Once with T) where T implements Cloneable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function iterate() returns Once with T
+		return Once.make(self.item.clone())
+	end 'iterate'
+end 'Nest'
+
+interface Kept extends Copyable
+	function name() returns String
+end 'Kept'
+
+type Tag implements Kept
+	var n as Count
+
+	static function make(n Count) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function name() returns String
+		return "tag{self.n}"
+	end 'name'
+end 'Tag'
+
+type Give uses T implements Bag with T where T implements Copyable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function iterate() returns T
+		return self.item.clone()
+	end 'iterate'
+end 'Give'
+
+// A Shelf puts the bound on its parameter where it is declared, and on the methods of its extension.
+type Shelf uses T where T implements Cloneable and Droppable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Shelf'
+
+extension Shelf where T implements Named
+	function show() returns String
+		return "shelf {lent(Out.make(self.item.clone()))}, {deep(Nest.make(self.item.clone()))}"
+	end 'show'
+end 'Shelf'
+
+function lent(b Bag with Named) returns String
+	return b.iterate().name()
+end 'lent'
+
+function deep(b Bag with (Cursor with Named)) returns String
+	return b.iterate().current().name()
+end 'deep'
+
+function lentKept(b Bag with Kept) returns String
+	return b.iterate().name()
+end 'lentKept'
+
+function all(t T) uses T returns String where T implements Named and Cloneable and Droppable
+	let later = function() gives lent(Out.make(t.clone()))
+	return "{lent(Out.make(t.clone()))}, {deep(Nest.make(t.clone()))}, {later()}"
+end 'all'
+
+function loud(t T) uses T returns String where T implements Loud and Cloneable and Droppable
+	return all(t)
+end 'loud'
+
+function tagged(t T) uses T returns String where T implements Kept
+	return lentKept(Give.make(t.clone()))
+end 'tagged'
+
+function main() returns ExitCode
+	print("{all(Meter.make(2))}\n")
+	print("{all(5 as Count)}\n")
+	print("{all("hey")}\n")
+	print("{all(freeze(Meter.make(4)))}\n")
+	print("{loud(Meter.make(6))}\n")
+	let kept = Tag.make(7) as Kept
+	print("{tagged(kept)}, {tagged(Tag.make(8))}\n")
+	print("{Shelf.make(Meter.make(9)).show()}\n")
+	return 0
+end 'main'

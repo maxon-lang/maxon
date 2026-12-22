@@ -799,15 +799,50 @@ export type Widening
 	end 'make'
 end 'Widening'
 
-// isBoxable is whether code in the module from sees a declaration by which a value of t is put in a value of iface: one that
-// says t implements iface, or else one that widens it (widening).
+// isBoxable is whether code in the module from may put a value of t in a value of iface: where t is a type parameter, by a
+// bound the code puts on it, and else by a declaration it sees that says t implements iface, or one that widens it
+// (widening). A frozen value has the conformances of what it holds, but one that holds an interface value goes in no interface
+// value that owns it.
 function isBoxable(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, iface TypeID, mutates asked BoundsAsked) returns bool
-	let known = asked.answerOf(AskedFor.boxes, t: t, iface: iface)
+	let content = contentType(ms.types, reads: p.types, t: t)
+	let kind = typeKind(ms.types, reads: p.types, t: content)
+	if kind == TypeKind.interfaceTy then return false
+	if kind == TypeKind.typeParam then return isBounded(ms.types, reads: p.types, asked: asked, t: content, iface: iface)
+	let known = asked.answerOf(AskedFor.boxes, t: content, iface: iface)
 	if known.isSome() then return known.unwrap() > 0
-	let boxes = not conformanceSourceAsking(p, ms: ms, from: from, t: t, iface: iface, asked: asked).isAbsent() or widening(p, ms: ms, from: from, t: t, iface: iface, asked: asked).isSome()
-	if isApplied(ms.types, reads: p.types, t: iface) then asked.note(AskedFor.boxes, t: t, iface: iface, answer: 1 if boxes else 0)
+	let boxes = not conformanceSourceAsking(p, ms: ms, from: from, t: content, iface: iface, asked: asked).isAbsent() or widening(p, ms: ms, from: from, t: content, iface: iface, asked: asked).isSome()
+	if isApplied(ms.types, reads: p.types, t: iface) then asked.note(AskedFor.boxes, t: content, iface: iface, answer: 1 if boxes else 0)
 	return boxes
 end 'isBoxable'
+
+// paramBounds are the interfaces that the type parameter t is bounded by: by its own declaration, and by given, the bounds that
+// the code around puts on type parameters.
+export function paramBounds(tt TypeSlot, reads TypeTable, given ParamBoundList, t TypeID) returns TypeIDList
+	var out = TypeIDList.create(0)
+	let extended = typeEntry(tt, reads: reads, t: t).boundIface
+	if extended != noType then out.push(extended)
+	for bound in typeEntry(tt, reads: reads, t: t).bounds 'declared'
+		out.push(bound.ifaceTy)
+	end 'declared'
+	for bound in given 'given'
+		if bound.paramTy == t then out.push(bound.ifaceTy)
+	end 'given'
+	return out
+end 'paramBounds'
+
+// boundsExtend is whether one of the bounds is the interface iface or extends it.
+export function boundsExtend(tt TypeSlot, reads TypeTable, bounds TypeIDList, iface TypeID) returns bool
+	for bound in bounds 'each'
+		if extendsInterface(tt, reads: reads, have: bound, want: iface) then return true
+	end 'each'
+	return false
+end 'boundsExtend'
+
+// isBounded is whether the type parameter t implements iface where the code that asked is of puts its bounds: the one answer for
+// a value of t put in an interface value, given for a bound, or held by a widened value at an interface.
+export function isBounded(tt TypeSlot, reads TypeTable, asked BoundsAsked, t TypeID, iface TypeID) returns bool
+	return boundsExtend(tt, reads: reads, bounds: paramBounds(tt, reads: reads, given: asked.given, t: t), iface: iface)
+end 'isBounded'
 
 // widening is how a value of t is put in a value of iface, an interface instance that t implements at other associated
 // types: where each one iface binds is the one t's declaration binds, or an interface that that type implements, and each
@@ -875,8 +910,9 @@ export union WideningRefusal
 end 'WideningRefusal'
 
 // wideningRefusal says why a value of t is not widened to iface where a declaration of t that code in the module from sees
-// binds a type at a position that iface holds at an interface, and is unrelated where none does.
-export function wideningRefusal(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, iface TypeID) returns WideningRefusal
+// binds a type at a position that iface holds at an interface, and is unrelated where none does. It is one of the questions of
+// asked, as widening is.
+export function wideningRefusal(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, iface TypeID, mutates asked BoundsAsked) returns WideningRefusal
 	if typeKind(ms.types, reads: p.types, t: iface) != TypeKind.interfaceTy or isInterfaceHandle(ms.types, reads: p.types, t: iface) 'notAnInterface'
 		return WideningRefusal.unrelated
 	end 'notAnInterface'
@@ -887,7 +923,6 @@ export function wideningRefusal(p Project, mutates ms ModuleState, from diag.Mod
 	var disName = ""
 	var disBinding = noType
 	var disClaimed = noType
-	var asked = BoundsAsked.new()
 	let candidates = widenings(p, ms: ms, from: from, t: t, iface: iface, asked: asked)
 	if candidates.count() > 1 then return WideningRefusal.ambiguous(candidates.get(0).source.clone(), second: candidates.get(1).source.clone())
 	for seen in seenBindingsAsking(p, ms: ms, from: from, t: t, origin: wantOrig, asked: asked) 'each'
@@ -1441,17 +1476,19 @@ end 'conformanceHolds'
 // conditionsMet is whether the type arguments of t meet the conditions of a conformance, written over the parameters of t's
 // declaration, where code in the module from sees what implements what. A type parameter meets one, since the code it is
 // a parameter of is checked against its own bounds, and so does a capability, which a type has by its parts and which
-// check.requireParamConditions holds on each instance that uses the conformance.
+// check.requireParamConditions holds on each instance that uses the conformance. A condition is a bound, which a frozen value
+// meets as what it holds does, and an interface value as a value of that interface (check.requireConformance).
 function conditionsMet(p Project, mutates ms ModuleState, from diag.ModuleID, conditions ParamBoundList, t TypeID, mutates asked BoundsAsked) returns bool
 	if conditions.count() == 0 then return true
 	let params = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).typeParams)
 	let args = typeArgsOf(ms.types, reads: p.types, t: t)
 	for condition in conditions 'each'
-		let arg = substituteType(ms.types, reads: p.types, t: condition.paramTy, params: params, args: args)
-		if typeKind(ms.types, reads: p.types, t: arg) == TypeKind.typeParam or p.builtins.isCapability(condition.ifaceTy) 'met'
-			continue 'each'
-		end 'met'
+		let given = substituteType(ms.types, reads: p.types, t: condition.paramTy, params: params, args: args)
+		let arg = contentType(ms.types, reads: p.types, t: given)
+		let kind = typeKind(ms.types, reads: p.types, t: arg)
+		if kind == TypeKind.typeParam or p.builtins.isCapability(condition.ifaceTy) then continue 'each'
 		let want = substituteType(ms.types, reads: p.types, t: condition.ifaceTy, params: params, args: args)
+		if kind == TypeKind.interfaceTy and sameType(ms.types, reads: p.types, a: arg, b: want) then continue 'each'
 		if not implementsAsking(p, ms: ms, from: from, t: arg, iface: want, asked: asked) then return false
 	end 'each'
 	return true

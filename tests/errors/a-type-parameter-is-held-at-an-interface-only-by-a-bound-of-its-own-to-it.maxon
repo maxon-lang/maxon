@@ -1,0 +1,142 @@
+typealias Digit = int(0 to 9)
+
+interface Named
+	function name() returns String
+end 'Named'
+
+interface Cursor uses Element
+	function current() returns Element
+end 'Cursor'
+
+interface Bag uses Iter
+	function iterate() returns Iter
+end 'Bag'
+
+type Meter implements Named, Cloneable
+	var n as Count
+
+	static function make(n Count) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function name() returns String
+		return "meter{self.n}"
+	end 'name'
+end 'Meter'
+
+type Peeler uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Peeler'
+
+extension Peeler implements Cursor with String where T implements Named
+	function current() returns String
+		return "peels {self.item.name()}"
+	end 'current'
+end 'Peeler'
+
+type Crate uses T implements Bag with (Peeler with T) where T implements Cloneable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function iterate() returns Peeler with T
+		return Peeler.make(self.item.clone())
+	end 'iterate'
+end 'Crate'
+
+type Out uses T implements Bag with T where T implements Cloneable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function iterate() returns T
+		return self.item.clone()
+	end 'iterate'
+end 'Out'
+
+type Once uses T implements Cursor with T where T implements Cloneable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function current() returns T
+		return self.item.clone()
+	end 'current'
+end 'Once'
+
+type Nest uses T implements Bag with (Once with T) where T implements Cloneable
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function iterate() returns Once with T
+		return Once.make(self.item.clone())
+	end 'iterate'
+end 'Nest'
+
+function lent(b Bag with Named) returns String
+	return b.iterate().name()
+end 'lent'
+
+function deep(b Bag with (Cursor with Named)) returns String
+	return b.iterate().current().name()
+end 'deep'
+
+function peeled(b Bag with (Cursor with String)) returns String
+	return b.iterate().current()
+end 'peeled'
+
+function digits(b Bag with (Cursor with Digit)) returns Digit
+	return b.iterate().current()
+end 'digits'
+
+function unbounded(t T) uses T returns String where T implements Cloneable and Droppable
+	return lent(Out.make(t.clone()))
+end 'unbounded'
+
+function inner(t T) uses T returns String where T implements Cloneable and Droppable
+	return deep(Nest.make(t.clone()))
+end 'inner'
+
+function chilled(t T) uses T returns String where T implements Cloneable and Droppable
+	return lent(Out.make(freeze(t.clone())))
+end 'chilled'
+
+function another(t T, u U) uses T, U returns String where T implements Cloneable and Droppable, U implements Named and Droppable
+	return "{u.name()} {lent(Out.make(t.clone()))}"
+end 'another'
+
+function otherwise(t T) uses T returns Digit where T implements Cursor with String and Cloneable and Droppable
+	return digits(Out.make(t.clone()))
+end 'otherwise'
+
+function conditional(t T, u U) uses T, U returns String where T implements Cloneable and Droppable, U implements Named and Droppable
+	return "{u.name()} {peeled(Crate.make(t.clone()))}"
+end 'conditional'
+
+function main() returns ExitCode
+	let m = Meter.make(1)
+	print("{unbounded(m)} {inner(m)} {chilled(m)} {another(m, u: m)} {conditional(m, u: m)}\n")
+	return 0
+end 'main'
+
+// A value of a type parameter is held at an interface by a bound that the code puts on that parameter: none, one on another
+// parameter and one to another instance of the interface say nothing of it, and a condition of a conformance asks the same.
+// expect-error: E3126 at 106:9
+// expect-error: E3126 at 110:9
+// expect-error: E3126 at 114:9
+// expect-error: E3126 at 118:22
+// expect-error: E3126 at 122:9
+// expect-error: E3017 at 126:22

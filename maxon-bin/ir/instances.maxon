@@ -727,12 +727,19 @@ function requireFrozenHeld(p ast.Project, mutates ms ast.ModuleState, module dia
 	let applied = ast.substituteType(ms.types, reads: p.types, t: exprType(p, module: module, node: site), params: bindParams, args: bindArgs)
 	if ast.typeKind(ms.types, reads: p.types, t: applied) != ast.TypeKind.builtinFrozen or not isConsumed(p, module: module, node: site) then return true
 	let wanted = ast.substituteType(ms.types, reads: p.types, t: iface, params: bindParams, args: bindArgs)
-	let refusal = ast.frozenBoxRefusal(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, src: applied, srcName: ast.typeName(ms.types, reads: p.types, t: applied), iface: wanted)
+	return requireFrozenOwned(p, ms: ms, module: module, site: site, t: applied, iface: wanted, errs: errs)
+end 'requireFrozenHeld'
+
+// requireFrozenOwned refuses a value of the type t, one of an instance of generic code, in a value of iface that owns it at site,
+// where t is frozen and such a box may not hold it (ast.frozenBoxRefusal). It is false after it refused one.
+function requireFrozenOwned(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, t ast.TypeID, iface ast.TypeID, mutates errs diag.ErrorList) returns bool
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.builtinFrozen then return true
+	let refusal = ast.frozenBoxRefusal(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, src: t, srcName: ast.typeName(ms.types, reads: p.types, t: t), iface: iface)
 	if not refusal.isSome() then return true
 	let refused = refusal.unwrap()
 	pushInstanceError(p, module: module, site: site, code: refused.code.clone(), message: refused.message.clone(), errs: errs)
 	return false
-end 'requireFrozenHeld'
+end 'requireFrozenOwned'
 
 // requireSameInterface refuses, in an instance of generic code, a value of the type t, which holds an interface value
 // already, put in a value of iface at site: it goes in as it is, so it must be a value of iface (an interface value converts
