@@ -89,25 +89,48 @@ type UnitVerdict
 		faults.push(why)
 		return UnitVerdict{explained: false, refused: project.CountList.create(0), faults: faults}
 	end 'unexplained'
+
+	// join adds what the check of other units of the same program made of them.
+	function join(mutates self, consumes other UnitVerdict)
+		explained = explained and other.explained
+		for number in other.refused 'refused'
+			if not refused.contains(number) then refused.push(number)
+		end 'refused'
+		faults.append(other.faults.clone())
+	end 'join'
 end 'UnitVerdict'
 
-// refusalVerdict reads the errors of the check of a program of units and judges the refusals by the units' truth, a false
-// refusal's fault being the verdict's first.
-function refusalVerdict(checked GeneratedRun, units Array with U, mutates tally UnitTally) uses U returns UnitVerdict where U implements fuzz.TruthUnit
-	var verdict = match consumes unitRefusals(checked, units: units) 'refusals'
+// errorVerdict is what the errors of the check of a program of units say alone, its refusals not yet judged.
+function errorVerdict(checked GeneratedRun, units Array with U) uses U returns UnitVerdict where U implements fuzz.TruthUnit
+	return match consumes unitRefusals(checked, units: units) 'refusals'
 		refused(numbers) gives UnitVerdict.explainedBy(numbers)
 		unexplained(why) gives UnitVerdict.unexplained(why)
 	end 'refusals'
+end 'errorVerdict'
+
+// truthVerdict judges the refusals of a verdict by the units' truth, a false refusal being one of its faults.
+function truthVerdict(consumes errors UnitVerdict, units Array with U, mutates tally UnitTally) uses U returns UnitVerdict where U implements fuzz.TruthUnit
+	var verdict = errors
 	if not verdict.explained then return verdict
 	let refusal = unitRefusalFault(units, refused: verdict.refused, tally: tally)
 	if refusal.isSome() then verdict.faults.push(refusal.unwrap())
 	return verdict
+end 'truthVerdict'
+
+// refusalVerdict reads the errors of the check of a program of units and judges the refusals by the units' truth, a false
+// refusal's fault being the verdict's first.
+function refusalVerdict(checked GeneratedRun, units Array with U, mutates tally UnitTally) uses U returns UnitVerdict where U implements fuzz.TruthUnit
+	return truthVerdict(errorVerdict(checked, units: units), units: units, tally: tally)
 end 'refusalVerdict'
 
-// checkedVerdict checks the source of a program of units, which it does not run, and judges the refusals (refusalVerdict).
+// checkedUnrun checks the source of a program of units, which it does not run.
+function checkedUnrun(options FuzzOptions, source String) returns GeneratedRun
+	return runGenerated(source, schedules: options.schedules, everySchedule: false, runs: false, given: options.base, pins: options.pins)
+end 'checkedUnrun'
+
+// checkedVerdict checks the source of a program of units and judges the refusals (refusalVerdict).
 function checkedVerdict(options FuzzOptions, source String, units Array with U, mutates tally UnitTally) uses U returns UnitVerdict where U implements fuzz.TruthUnit
-	let checked = runGenerated(source, schedules: options.schedules, everySchedule: false, runs: false, given: options.base, pins: options.pins)
-	return refusalVerdict(checked, units: units, tally: tally)
+	return refusalVerdict(checkedUnrun(options, source: source), units: units, tally: tally)
 end 'checkedVerdict'
 
 // joinedFaults is the faults of a seed as the one that fails it, or none when there are none.

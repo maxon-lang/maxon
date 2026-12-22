@@ -1,0 +1,73 @@
+// A scalar lent from a view lies in what the view borrows, which a function returns only where the caller lent it, and which
+// is not changed while the view lives. Only a built-in and a method that lends a place in self lend from the receiver alone:
+// a function of the program may lend from any argument, so its index lends too.
+// expect-error: E3926 at 26:9
+// expect-error: E3926 at 36:9
+// expect-error: E3926 at 46:16
+// expect-error: E3186 at 59:2
+// expect-error: E3186 at 65:15
+// expect-error: E3186 at 72:21
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+function at(tags Tags, i Count) returns borrowed Tag
+	return try tags.get(i) otherwise panic("no cell")
+end 'at'
+
+function bump(mutates i Count, x Tag) returns Tag
+	i = 2
+	return x
+end 'bump'
+
+function ofLocal() returns borrowed Tag
+	let a = [1, 2, 3] as Tags
+	let v = try a.slice(0, endIndex: 3) otherwise panic("slice")
+	return try v.get(0) otherwise panic("no cell")
+end 'ofLocal'
+
+function second(v ArrayView with Tag) returns borrowed Tag
+	return try v.get(1) otherwise panic("no cell")
+end 'second'
+
+function ofLocalThroughACall() returns borrowed Tag
+	let a = [1, 2, 3] as Tags
+	let v = try a.slice(0, endIndex: 3) otherwise panic("slice")
+	return second(v)
+end 'ofLocalThroughACall'
+
+function itself(x ArrayView with Tag) returns borrowed ArrayView with Tag
+	return x
+end 'itself'
+
+// A view that a call lends may be its argument's own words, which lie in that argument and not in what it borrows.
+function ofViewWords(a Tags) returns borrowed ArrayView with Tag
+	let v = try a.slice(0, endIndex: 3) otherwise panic("slice")
+	return itself(v)
+end 'ofViewWords'
+
+function wipe(mutates a Tags, x Tag) returns Tag
+	a.clear()
+	return x
+end 'wipe'
+
+function main() returns ExitCode
+	var a = [1, 2, 3] as Tags
+	let v = try a.slice(0, endIndex: 3) otherwise panic("slice")
+	let x = try v.get(0) otherwise panic("no cell")
+	print("{x}\n")
+	a.push(4)
+	return 0
+end 'main'
+
+function changed(mutates a Tags)
+	let v = try a.slice(0, endIndex: 3) otherwise panic("slice")
+	print("{wipe(a, x: try v.get(0) otherwise panic("no cell"))}\n")
+end 'changed'
+
+function indexed()
+	let tags = [1, 2, 3] as Tags
+	var i = 1 as Count
+	print("{at(tags, i: i)} {ofLocal()} {ofLocalThroughACall()} {ofViewWords(tags).count()}\n")
+	print("{bump(i, x: at(tags, i: i))}\n")
+end 'indexed'

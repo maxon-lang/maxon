@@ -305,10 +305,12 @@ function lentValueAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	return d
 end 'lentValueAt'
 
-// lowerAdapterStub is the IR of a stub of a table (ast.FuncEntry.adapts): it passes what it is given to its method as it was
-// given. A widening stub (ast.widenStub) puts the value the method gives in a new box on the heap, with the table of its type
-// as the stub's interface, which it gives; a load stub (ast.loadStub) gives the value in the place whose address the method
-// gives. A method that fails fails the stub with its error, which is the requirement's, and has dropped what it took.
+// lowerAdapterStub is the IR of a stub of a table or a coroutine (ast.FuncEntry.adapts): it passes what it is given to its
+// function as it was given. A widening stub (ast.widenStub) puts the value the method gives in a new box on the heap, with
+// the table of its type as the stub's interface, which it gives; a load stub (ast.loadStub) gives the value in the place
+// whose address the method gives; a byte stub (ast.byteStub) passes the word that it keeps each byte in, and gives what its
+// function does. A function that fails fails the stub with its error, which is the requirement's, and has dropped what it
+// took.
 function lowerAdapterStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances InstanceSet) returns IrFunction
 	var l = startStub(p, ms: ms, fn: fn, instances: instances)
 	let stub = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
@@ -317,20 +319,33 @@ function lowerAdapterStub(p ast.Project, mutates ms ast.ModuleState, fn ast.Func
 	if stub.hasReceiver 'receiver'
 		args.push(passedParam(l, p: p, ms: ms, index: index, conv: stub.selfConv, t: stub.ownerTy))
 		index = table.successor(index)
-	end 'receiver'
-	for param in stub.params 'params'
-		args.push(passedParam(l, p: p, ms: ms, index: index, conv: param.conv, t: param.ty))
+	end 'receiver' else if stub.facts.takesCount 'count'
+		args.push(paramReg(l, index: index, kind: IrKind.kindScalar))
+		index = table.successor(index)
+	end 'count'
+	let bytes = stub.byteParams.count() > 0
+	for (i, param) in stub.params.enumerated() 'params'
+		if stub.byteParams.contains(i as Count) 'byte'
+			let at = paramReg(l, index: index, kind: IrKind.kindScalar)
+			args.push(lentBytePlace(l, site: siteOf(l, p: p, node: 0 as ast.NodeID), t: param.ty, at: at))
+		end 'byte' else 'word'
+			args.push(passedParam(l, p: p, ms: ms, index: index, conv: param.conv, t: param.ty))
+		end 'word'
 		index = table.successor(index)
 	end 'params'
-	let from = stub.widenedFrom
+	let from = stub.retTy if bytes else stub.widenedFrom
 	let loads = from == ast.noType
-	let v = newReg(l, kind: IrKind.kindScalar if loads else kindOf(l, p: p, ms: ms, t: from))
+	var v = noReg
+	if from != p.builtins.voidTy then v = newReg(l, kind: IrKind.kindScalar if loads else kindOf(l, p: p, ms: ms, t: from))
 	let err = errorRegOf(l, p: p, ms: ms, errTy: stub.errTy)
 	emitCall(l, p: p, ms: ms, dst: v, target: stub.adapts, args: args, err: err)
+	writeBack(l, p: p, ms: ms, mark: 0)
 	// A stub is no test, so no handler reports its failure at a node.
 	if err != noReg then continueUnlessThrown(l, p: p, ms: ms, err: err, t: stub.errTy, at: 0 as ast.NodeID)
 	var result as Reg
-	if loads 'load'
+	if bytes 'same'
+		result = placedResult(l, v: v)
+	end 'same' else if loads 'load'
 		// Only after the failure is passed on: a method that failed gave no address.
 		result = lentValueAt(l, p: p, ms: ms, addr: v, t: stub.retTy)
 	end 'load' else 'box'
@@ -338,6 +353,16 @@ function lowerAdapterStub(p ast.Project, mutates ms ast.ModuleState, fn ast.Func
 	end 'box'
 	return finishStub(l, p: p, ms: ms, fn: fn, result: result, instances: instances)
 end 'lowerAdapterStub'
+
+// placedResult is what a stub returns where its function gave v, noReg for nothing: a result held in place goes to the area
+// that the stub's caller passed.
+function placedResult(mutates l Lowerer, v Reg) returns Reg
+	if v == noReg then return konst(l, value: 0 as Word)
+	if l.resultWords == 0 then return v
+	let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: IrKind.kindScalar)
+	copyWords(l, dst: area, src: v, words: l.resultWords)
+	return area
+end 'placedResult'
 
 // passedKind is the kind of the register that a function is given for a parameter of the type t that it takes as conv: the
 // box of a value held in place that it consumes, which its caller boxed (argValue), and otherwise the value's own.

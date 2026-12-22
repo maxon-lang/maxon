@@ -56,8 +56,10 @@ run at once.
 **What the coroutine takes of its caller.** An async call lends, instead of copying:
 
 - a scalar is copied, and a value passed to a `consumes` parameter moves into the coroutine;
-- a place passed to a `let` parameter is lent to the coroutine to read until the promise is awaited. The caller may
-  read it meanwhile, but changing it, moving it or passing it `mutates` is **E3943**;
+- a place passed to a `let` parameter is lent to the coroutine to read until the promise is awaited: a variable or a
+  field, an element of a collection, or what a method lends. The caller may read it meanwhile, but changing what it lies
+  in (the collection, or the method's receiver), moving it or passing it `mutates` is **E3943**. An element of a value the
+  statement makes is no place to lend: bind the value to a local first;
 - a temporary passed to a `let` parameter, and a managed default the statement fills in for one, belong to the coroutine,
   which drops them when the function has returned, or at a cancel before it started;
 - an argument that holds a borrow, such as a view of an array, lends what it borrows, as a place is lent: the array's

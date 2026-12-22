@@ -3,7 +3,7 @@
 // ownershipTestLibrary stands for ownership.txt, whose text decides only the line the cases start at.
 let ownershipTestLibrary = "typealias Tag = int(0 to 1000000)\n\nlet neverBelow = 100000 as Tag\n"
 
-let ownershipTestSeeds = 200 as Count
+let ownershipTestSeeds = 400 as Count
 
 function ownershipProgramOf(seed Count) returns OwnershipProgram
 	return generateOwnership(seed, library: ownershipTestLibrary, calmed: project.CountList.create(0))
@@ -48,6 +48,7 @@ test 'the stated rule refuses every case that breaks, and a seen door on a strai
 			let straight = c.conditionOf() == OwnershipCondition.straight
 			if ownershipDoorSeen(c.doorOf()) and straight and c.refused() != c.breaks() then panic("fuzz: seed {seed}, {c.text()}: a door seen precisely is refused where it does not break, or accepted where it does")
 			if c.seen() != (not c.refused() or c.breaks()) then panic("fuzz: seed {seed}, {c.text()}: seen is not the absence of stated conservatism")
+			if c.refusedLate() and not c.refused() then panic("fuzz: seed {seed}, {c.text()}: refused late and not refused")
 			if c.codes.count() != 1 then panic("fuzz: seed {seed}, {c.text()}: it names {c.codes.count()} codes, not the one a refusal of it carries")
 			if c.breaks() != (c.expectedKinds().count() > 0) then panic("fuzz: seed {seed}, {c.text()}: a break no violation shows, or violations where it does not break")
 			for code in c.codes 'codes'
@@ -57,6 +58,14 @@ test 'the stated rule refuses every case that breaks, and a seen door on a strai
 		end 'cases'
 	end 'seeds'
 end 'the stated rule refuses every case that breaks, and a seen door on a straight line exactly those'
+
+// opensDeclaration is whether line begins a declaration, as the first line of a case does.
+function opensDeclaration(line String) returns bool
+	for keyword in [kwFunction, kwType, kwInterface, kwExtension, kwUnion, kwTypealias] 'keywords'
+		if line.startsWith(keyword) then return true
+	end 'keywords'
+	return false
+end 'opensDeclaration'
 
 test 'each case is its own lines, from its helpers to the end of its function'
 	for seed in 1 to ownershipTestSeeds 'seeds'
@@ -68,7 +77,7 @@ test 'each case is its own lines, from its helpers to the end of its function'
 			let last = try lines.get(lineIndex(c.lastLine())) otherwise panic("fuzz: seed {seed}, {c.text()}: its last line is past the program")
 			if last != "{kwEnd} '{caseFunction(c.unitNumber())}'" then panic("fuzz: seed {seed}, {c.text()}: its last line is {last}")
 			let first = try lines.get(lineIndex(c.firstLine())) otherwise panic("fuzz: seed {seed}, {c.text()}: its first line is past the program")
-			if not first.startsWith(kwFunction) then panic("fuzz: seed {seed}, {c.text()}: its first line is {first}")
+			if not opensDeclaration(first) then panic("fuzz: seed {seed}, {c.text()}: its first line is {first}")
 			after = c.lastLine() + 1
 		end 'cases'
 	end 'seeds'
@@ -99,12 +108,15 @@ end 'a calmed case keeps its truth and the other cases their text'
 function doorCanBreak(door OwnershipDoor) returns bool
 	return match door 'door'
 		viewOuterPlace or
-		holderCaptured or
 		holderInInterface or
 		holderTypeArgument or
 		holderIfTry or
 		holderInUnion or
-		scalarBesideMutates gives false
+		scalarBesideMutates or
+		lendRead or
+		lendWritten or
+		elidedCopy or
+		genericLayout gives false
 		viewNarrow or
 		viewInnerBlock or
 		viewKept or
@@ -117,6 +129,7 @@ function doorCanBreak(door OwnershipDoor) returns bool
 		holderBound or
 		holderReturned or
 		holderInField or
+		holderCaptured or
 		holderAsync or
 		moveThenRead or
 		exclusiveFields or
@@ -128,7 +141,20 @@ function doorCanBreak(door OwnershipDoor) returns bool
 		heldArgument or
 		heldTarget or
 		heldSubject or
-		heldLoop gives true
+		heldLoop or
+		lendConverted or
+		lendOverlap or
+		lendHeld or
+		lendAsync or
+		lendCaptured or
+		lendTried or
+		lendWalked or
+		lendProven or
+		keyStored or
+		hookText or
+		hookCompare or
+		hookWalk or
+		hookScope gives true
 	end 'door'
 end 'doorCanBreak'
 
@@ -166,7 +192,24 @@ function doorHasTwin(door OwnershipDoor) returns bool
 		heldArgument or
 		heldTarget or
 		heldSubject or
-		heldLoop gives true
+		heldLoop or
+		lendRead or
+		lendConverted or
+		lendWritten or
+		lendOverlap or
+		lendHeld or
+		lendAsync or
+		lendCaptured or
+		lendTried or
+		lendWalked or
+		lendProven or
+		keyStored or
+		hookText or
+		hookCompare or
+		hookWalk or
+		hookScope or
+		elidedCopy or
+		genericLayout gives true
 	end 'door'
 end 'doorHasTwin'
 
@@ -189,6 +232,197 @@ test 'a seed passes half of the doors, and the seeds together every door, both w
 		if not clean.contains(door) and doorHasTwin(door) then panic("fuzz: no seed passes {ownershipDoorName(door)} with nothing broken")
 	end 'doors'
 end 'a seed passes half of the doors, and the seeds together every door, both ways'
+
+// doorCanRefuse is whether the rule as SUBSET.md states it refuses some draw of the door: a lend that is only read while
+// nothing changes it is refused nowhere.
+function doorCanRefuse(door OwnershipDoor) returns bool
+	return match door 'door'
+		lendRead or
+		elidedCopy or
+		genericLayout gives false
+		viewNarrow or
+		viewOuterPlace or
+		viewInnerBlock or
+		viewKept or
+		viewInPlace or
+		lentTry or
+		lentTryReturned or
+		lentTrySlice or
+		lentTryMovedOut or
+		lentTryLoop or
+		holderBound or
+		holderReturned or
+		holderInField or
+		holderCaptured or
+		holderInInterface or
+		holderTypeArgument or
+		holderIfTry or
+		holderInUnion or
+		holderAsync or
+		moveThenRead or
+		exclusiveFields or
+		exclusiveElements or
+		scalarBesideMutates or
+		destructs or
+		borrowReturned or
+		heldPart or
+		heldOperand or
+		heldArgument or
+		heldTarget or
+		heldSubject or
+		heldLoop or
+		lendConverted or
+		lendWritten or
+		lendOverlap or
+		lendHeld or
+		lendAsync or
+		lendCaptured or
+		lendTried or
+		lendWalked or
+		lendProven or
+		keyStored or
+		hookText or
+		hookCompare or
+		hookWalk or
+		hookScope gives true
+	end 'door'
+end 'doorCanRefuse'
+
+// doorCanAccept is whether the rule accepts some draw of the door: the others state a refusal whatever is drawn.
+function doorCanAccept(door OwnershipDoor) returns bool
+	return match door 'door'
+		viewOuterPlace or
+		viewInnerBlock or
+		viewInPlace or
+		lentTryReturned or
+		lentTrySlice or
+		lentTryMovedOut or
+		lentTryLoop or
+		holderInField or
+		holderCaptured or
+		holderInInterface or
+		holderTypeArgument or
+		holderIfTry or
+		holderInUnion or
+		exclusiveElements or
+		hookScope gives false
+		viewNarrow or
+		viewKept or
+		lentTry or
+		holderBound or
+		holderReturned or
+		holderAsync or
+		moveThenRead or
+		exclusiveFields or
+		scalarBesideMutates or
+		destructs or
+		borrowReturned or
+		heldPart or
+		heldOperand or
+		heldArgument or
+		heldTarget or
+		heldSubject or
+		heldLoop or
+		lendRead or
+		lendConverted or
+		lendWritten or
+		lendOverlap or
+		lendHeld or
+		lendAsync or
+		lendCaptured or
+		lendTried or
+		lendWalked or
+		lendProven or
+		keyStored or
+		hookText or
+		hookCompare or
+		hookWalk or
+		elidedCopy or
+		genericLayout gives true
+	end 'door'
+end 'doorCanAccept'
+
+// drawnCases is how many cases of each door are drawn to see every verdict and every shape of it, some thousands in all.
+let drawnCases = 200 as Count
+
+function drawnCase(mutates rng Rand, door OwnershipDoor) returns CaseText
+	return caseText(CaseDraw.draw(rng, door: door), number: 1, calm: false)
+end 'drawnCase'
+
+test 'every door comes out both accepted and refused where it can, and a case that breaks is one the rule refuses'
+	var rng = Rand.new(1)
+	for door in everyOwnershipDoor() 'doors'
+		var refused = false
+		var accepted = false
+		var broken = false
+		var whole = false
+		for _ in 0 upto drawnCases 'draws'
+			let written = drawnCase(rng, door: door)
+			refused = refused or written.ruled
+			accepted = accepted or not written.ruled
+			broken = broken or written.breaks
+			whole = whole or not written.breaks
+			if written.breaks and not written.ruled then panic("fuzz: {ownershipDoorName(door)}, {written.facts}: it breaks and the rule as stated accepts it")
+			if written.codes.count() != 1 then panic("fuzz: {ownershipDoorName(door)}, {written.facts}: it names {written.codes.count()} codes")
+			if written.breaks != (written.kinds.count() > 0) then panic("fuzz: {ownershipDoorName(door)}, {written.facts}: a break no violation shows, or violations where it does not break")
+		end 'draws'
+		if refused != doorCanRefuse(door) then panic("fuzz: {ownershipDoorName(door)} is refused where the table says it cannot be, or never")
+		if accepted != doorCanAccept(door) then panic("fuzz: {ownershipDoorName(door)} is accepted where the table says it cannot be, or never")
+		if broken != doorCanBreak(door) then panic("fuzz: {ownershipDoorName(door)} breaks where the table says it cannot, or never")
+		if whole != doorHasTwin(door) then panic("fuzz: {ownershipDoorName(door)} has a case that breaks nothing where the table says it has none, or has none")
+	end 'doors'
+end 'every door comes out both accepted and refused where it can, and a case that breaks is one the rule refuses'
+
+// shapeSeen is whether some case's facts say shape.
+function shapeSeen(facts StringList, shape String) returns bool
+	for said in facts 'facts'
+		if containsText(said, needle: shape) then return true
+	end 'facts'
+	return false
+end 'shapeSeen'
+
+// requireShapes draws cases of the door and fails where the facts of none say one of shapes.
+function requireShapes(mutates rng Rand, door OwnershipDoor, shapes StringList)
+	var facts = StringList.create(0)
+	for _ in 0 upto drawnCases * 4 'draws'
+		facts.push(drawnCase(rng, door: door).facts.clone())
+	end 'draws'
+	for shape in shapes 'shapes'
+		if not shapeSeen(facts, shape: shape) then panic("fuzz: {ownershipDoorName(door)} writes no case of {shape}")
+	end 'shapes'
+end 'requireShapes'
+
+test 'every place, reach, fact, change and store of the lending doors is drawn'
+	var rng = Rand.new(1)
+	var lent = StringList.create(0)
+	for place in LentPlace.allCases 'places'
+		lent.push(placeText(place))
+	end 'places'
+	for reach in LentReach.allCases 'reaches'
+		lent.push(reachText(reach))
+	end 'reaches'
+	requireShapes(rng, door: OwnershipDoor.lendRead, shapes: lent)
+	var proven = ["of one row"]
+	for fact in ProvenFact.allCases 'facts'
+		for change in ProvenChange.allCases 'changes'
+			proven.push("{provenFactText(fact)}, {provenChangeText(change)}")
+		end 'changes'
+	end 'facts'
+	requireShapes(rng, door: OwnershipDoor.lendProven, shapes: proven)
+	var stored = StringList.create(0)
+	for store in KeyStore.allCases 'stores'
+		for source in KeyFrom.allCases 'sources'
+			stored.push("{keyFromText(source)}, {keyStoreText(store)}")
+		end 'sources'
+	end 'stores'
+	requireShapes(rng, door: OwnershipDoor.keyStored, shapes: stored)
+	var given = StringList.create(0)
+	for way in AsyncGiven.allCases 'ways'
+		given.push("read by a coroutine given {asyncGivenText(way)}")
+	end 'ways'
+	requireShapes(rng, door: OwnershipDoor.lendAsync, shapes: given)
+	requireShapes(rng, door: OwnershipDoor.lendWalked, shapes: ["grown after it", "inside the inner one", "its row grown inside the inner one", "passed to be changed beside its row"])
+end 'every place, reach, fact, change and store of the lending doors is drawn'
 
 // heldSeeds is how many seeds it takes for every shape of a held door to be written by each of its calls: a seed passes half of
 // the doors, and the door that has the most shapes has seven.
@@ -229,3 +463,39 @@ test 'a held shape is refused where its call is given the place it reads, which 
 		if not replacing.contains(shape) then panic("fuzz: no seed replaces the place of {heldShapeText(shape)}")
 	end 'every'
 end 'a held shape is refused where its call is given the place it reads, which breaks where the place is read through a handle the call ends'
+
+test 'a key pushed to the table a generic type lends stays a key through a growth of it'
+	var rng = Rand.new(1)
+	let grows = "{provenFactText(ProvenFact.key)}, {provenChangeText(ProvenChange.keeps)}"
+	var grown = false
+	for _ in 0 upto drawnCases * 4 'draws'
+		let written = drawnCase(rng, door: OwnershipDoor.lendProven)
+		if not containsText(written.facts, needle: "generic type") or not containsText(written.facts, needle: grows) then continue 'draws'
+		if written.ruled then panic("fuzz: {written.facts}: the growth of a table that an instance holds is refused")
+		grown = true
+	end 'draws'
+	if not grown then panic("fuzz: lendProven grows no table through a generic type's lend")
+end 'a key pushed to the table a generic type lends stays a key through a growth of it'
+
+test 'a scalar is lent from a view to be read'
+	var rng = Rand.new(1)
+	var scalar = false
+	for _ in 0 upto drawnCases * 4 'draws'
+		let written = drawnCase(rng, door: OwnershipDoor.lendRead)
+		if not containsText(written.facts, needle: placeText(LentPlace.view)) then continue 'draws'
+		if written.facts.startsWith("a {wordType(LentWord.level)}") then scalar = true
+	end 'draws'
+	if not scalar then panic("fuzz: lendRead reads no scalar through a view")
+end 'a scalar is lent from a view to be read'
+
+test 'a scalar of the receiver beside a scalar lent from it is refused and breaks nothing'
+	var rng = Rand.new(1)
+	var refused = false
+	for _ in 0 upto drawnCases * 4 'draws'
+		let written = drawnCase(rng, door: OwnershipDoor.lendOverlap)
+		if not written.facts.startsWith("a {wordType(LentWord.level)}") or not written.facts.endsWith("beside a scalar of the receiver") then continue 'draws'
+		if not written.ruled or written.breaks then panic("fuzz: {written.facts}: the lend may be any scalar of the receiver, which is refused, and this one is another")
+		refused = true
+	end 'draws'
+	if not refused then panic("fuzz: lendOverlap passes no scalar beside a scalar lend of its receiver")
+end 'a scalar of the receiver beside a scalar lent from it is refused and breaks nothing'

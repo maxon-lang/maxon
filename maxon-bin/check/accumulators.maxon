@@ -97,7 +97,7 @@ end 'Accumulation'
 // rangeAccumulation is the shape of an assignment, if it is one that an accumulator is changed by.
 function rangeAccumulation(r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID) returns Option with Accumulation
 	let target = ast.assignStmtTarget(ms.tree(), id: s)
-	let sum = ast.assignStmtValue(ms.tree(), id: s)
+	let sum = unwrapNeedless(r, ms: ms, e: ast.assignStmtValue(ms.tree(), id: s))
 	if ms.tree().kindOf(target) != ast.NodeKind.nameExpr or ms.tree().kindOf(sum) != ast.NodeKind.binaryExpr 'shape'
 		return Option.none
 	end 'shape'
@@ -132,6 +132,7 @@ end 'namesPlace'
 // bound, which holds however many times the loop has run, and the probe of a loop learns from it how far the loop can
 // move it.
 function rangeAccumulate(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, a Accumulation)
+	rangePassTries(r, p: p, ms: ms, e: ast.assignStmtValue(ms.tree(), id: s))
 	let l = rangeEval(r, p: p, ms: ms, e: ast.binaryExprL(ms.tree(), id: a.sum))
 	let rightFrom = r.written.count()
 	let rs = rangeEval(r, p: p, ms: ms, e: ast.binaryExprR(ms.tree(), id: a.sum))
@@ -349,6 +350,7 @@ end 'rangeLoopHead'
 function rangeProbeLoop(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, from Span, upper Span)
 	let head = r.st
 	let written = r.written.count()
+	let reads = r.readOrder.count()
 	let m = r.states.mark()
 	r.probe.reset(r.slots)
 	r.probe.handlers = r.handlers.clone()
@@ -362,7 +364,7 @@ function rangeProbeLoop(mutates r Ranges, p ast.Project, ms ast.ModuleState, s a
 	rangeBlock(r, p: p, ms: ms, body: ast.forStmtBodyRef(ms.tree(), id: s))
 	r.probing = false
 	r.st = head
-	truncatePlaces(r.written, count: written)
+	forgetWalked(r, written: written, reads: reads)
 	r.handlers = r.probe.handlers.clone()
 	r.frames = r.probe.frames.clone()
 	r.states.release(m)

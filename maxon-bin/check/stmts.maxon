@@ -899,6 +899,7 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	// What the type declares outranks what its extensions add: its own factory is called though an extension makes it a cursor.
 	let own = protocolCallTaking(c, p: p, ms: ms, t: t, name: createIteratorMethod, takesText: false)
 	if not isCursor(c, p: p, ms: ms, t: t, extended: false) and (own.found or not isCursor(c, p: p, ms: ms, t: t, extended: true)) 'factory'
+		if refusedHook(c, p: p, ms: ms, node: s, t: t, name: createIteratorMethod, errs: errs) then return ast.noType
 		factory = own if own.found else extendedProtocolCall(c, p: p, ms: ms, t: t, name: createIteratorMethod, takesText: false)
 		if not factory.found 'none'
 			failNotIterable(c, p: p, ms: ms, s: s, t: typed, errs: errs)
@@ -915,6 +916,7 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			return ast.noType
 		end 'notCursor'
 	end 'factory'
+	if refusedHook(c, p: p, ms: ms, node: s, t: cursor, name: currentMethod, errs: errs) or refusedHook(c, p: p, ms: ms, node: s, t: cursor, name: advanceMethod, errs: errs) then return ast.noType
 	let current = extendedProtocolCall(c, p: p, ms: ms, t: cursor, name: currentMethod, takesText: false)
 	let advance = extendedProtocolCall(c, p: p, ms: ms, t: cursor, name: advanceMethod, takesText: false)
 	if refuseUnclaimed(c, p: p, ms: ms, s: s, t: cursor, call: current, name: currentMethod, errs: errs) or refuseUnclaimed(c, p: p, ms: ms, s: s, t: cursor, call: advance, name: advanceMethod, errs: errs) 'unclaimed'
@@ -1007,7 +1009,9 @@ function failNotIterable(c Checker, p ast.Project, ms ast.ModuleState, s ast.Nod
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
 	for name in [currentMethod, advanceMethod, createIteratorMethod] 'names'
 		if refusesAmbiguous(c, p: p, ms: ms, node: s, t: content, name: name, takesText: false, errs: errs) then return
+		if refusedHook(c, p: p, ms: ms, node: s, t: content, name: name, errs: errs) then return
 	end 'names'
+	if lacksForRefusal(c, p: p, ms: ms, call: s, t: content, written: "{nameOfType(p, ms: ms, t: content)}.{createIteratorMethod}", errs: errs) then return
 	if isDispatched(p, ms: ms, t: content) 'dispatched'
 		failAt(c, p: p, ms: ms, node: s, code: diag.errUnsupportedFeature, msg: "Unsupported: `for … in` over a value dispatched through `{nameOfType(p, ms: ms, t: t)}`, which supplies neither the cursor protocol `{currentMethod}()` + `{advanceMethod}() throws IterationError` nor a `{createIteratorMethod}()` factory as a zero-argument requirement — the traversal goes through what the interface requires, so add the requirement; a conformer declaring it is not enough", errs: errs)
 		return

@@ -2057,7 +2057,7 @@ past what it records. A call can still disagree with the signature of a function
 Whether that body makes the function a literal factory is unknown, so a constant or an enum's raw value that depends
 on it gets no further error for that call when its arguments fit.
 The use of what an earlier error refused (a call of a function whose signature was refused, a
-member of a type whose members were, a type whose declaration was, an interface whose `extends` was refused and what implements it, a call of a function or member whose head lost its `function` word, which its stub keeps by name, a case of an enum whose case line was refused, a name that a module which lost names does not declare, and the error that a `try` handler names where its body failed before it said what it throws) is a consequence of that error (`diag.pushConsequence`):
+member of a type whose members were, a type whose declaration was, an interface whose `extends` or a requirement of which was refused and what implements it, a comparison, an interpolation, a `for` or a `from` that would call, with no call written, a method whose declaration was refused, a call of a function or member whose head lost its `function` word, which its stub keeps by name, a case of an enum whose case line was refused, a name that a module which lost names does not declare, and the error that a `try` handler names where its body failed before it said what it throws) is a consequence of that error (`diag.pushConsequence`):
 never shown, and it halts the body. A compile whose every error is a consequence reported no refusal they follow from, which is a bug
 of the compiler: `ast.locateAllErrors` keeps them then, the first begun with `fatal: a refusal was hidden`, so the compile fails with
 something to read, as it never makes code past an error of any kind. The verify checks only bodies the check found no error in, so what a body with an error
@@ -5425,8 +5425,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   IR that is written to break each rule (and to schedule behaviours: their order, their interleaving, the counts). `maxon fuzz` (`maxon-bin/fuzz`) writes random well-formed programs over records, unions,
   strings, the four conventions, calls with overlapping and disjoint arguments, match bindings, loops, generics with bounds,
   arrays, lists through maxon's value API (and a field of an element that get lends, written with a try before the target, often a byte-sized Small, and read again after the list changes shape), slot maps with slot keys, a borrowed place held while a later operand of the same expression changes or
-  consumes what it lies in, frozen values, and functions with a lazy parameter that read it on none, one or both of two paths,
-  or pass it on to another's, called with a place, a call or the default (an adversarial call passing for the Count the
+  consumes what it lies in, frozen values, and functions with a lazy parameter that read it on none, one or both of two paths, inside a string with
+  parts made as the program runs, as one of two lazy parameters read in either order, in a statement of a loop that then
+  returns, in a statement of a `try` block, or pass it on to another's, called with a place, a call or the default (an adversarial call passing for the Count the
   function changes a place its lazy argument reads). The checker refuses most of them, since the generator leans
   on the edges of the rules: about two programs in five are careless and break rules throughout, and two in five of the rest
   break exactly one rule of sharing, once (a frozen value changed or taken apart or a method of it that changes it called, a borrowed
@@ -5455,7 +5456,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   finds the holes, the accepted units that break the rule (`holesOf`), and judges the run of the program with the refused units
   calmed (`calmedFault`); a lane adds its own oracle's verdict on the holes. The command runs its seeds in worker processes, each the run's copy of the compiler (`checkout.compilerOfRun`), loads each program from memory
   (`project.loadSourceInto`), and with `--native` also builds each accepted program that has an executable, with its
-  allocations counted, and compares it with the interpreter's: the same output and exit code, and no box left live. With
+  allocations counted, and compares it with the interpreter's: the same output and exit code, and no box left live. Every
+  native compile of a run, the runtime's included, verifies the IR (`--verify-ir`), since a program may run right while its
+  IR breaks a rule that a pass of the optimizer trusts; a function that breaks one stops the compile and fails the seed. With
   `--sanitize`, which requires `--native`, the executables are built on the runtime of `--sanitize` (the corpus's, `runtimeSwitched`), and a
   run that ends in a report of the sanitizer (`sanitizerReportOf`) is a failure judged before the comparison of its output,
   since it says the interpreter ran clean a program that the executable's own checks refuse.
@@ -5537,16 +5540,26 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   expression or statement moves or replaces it: a part of a string, a compared operand, an argument or a receiver, the target of
   an assignment or an exchange, a match subject, a loop's collection, each with a twin whose call is given another place),
   changes, frees or moves what was lent, and reads through the borrow after it, printing a digest of every byte or element read, so that a stale native read shows in the
-  output. Each seed enables half of the doors (swarm testing), and every index, branch and success of a `try` is the generator's,
+  output. The doors of a method that lends a place (`maxon-bin/fuzz/lends.maxon`) compose a case from what is lent, where it
+  lies, how the caller reaches the method and how the method lends it, and then use it: read it, write through it, pass it
+  beside another argument, hold it across a change, give it to a coroutine or a closure, lend one of two by a `try`, walk it,
+  change what a test or a push proved, or store a key into the record that owns its table.
+  Other doors, whose cases are composed from drawn parts (`maxon-bin/fuzz/ownedcalls.maxon`), test the calls that
+  nobody writes (an interpolation's `toString`, an operator's `equals` or `compare`, a `for`'s iteration protocol, the drop
+  at the end of a scope), a copy of a field made before the field is assigned, and the layouts of generic records and unions,
+  every field read back. Each seed enables half of the doors (swarm testing), and every index, branch and success of a `try` is the generator's,
   so each case carries its truth by construction: whether it breaks the rule at run time, whether the rule as `docs/SUBSET.md`
   states it refuses it, the code the checker gives it and the interpreter's violations that may show the break. A refusal
   maps to the case that owns its line (Go's `// ERROR` expectations of `test/escape*.go`) and fails the run when its code is
   not the case's (a wrong diagnostic names the wrong fix) or when the case breaks nothing and the door is one the check claims to
   judge precisely; a refusal of a case that breaks nothing through a door the stated rule refuses unconditionally, or on a fact
-  the generator decides and the rule does not ask, is counted as the check's stated conservatism. Every refused case is then
+  the generator decides and the rule does not ask, is counted as the check's stated conservatism. A refusal that the check
+  reports only for a module with no other error (`E3919` of a drop) is checked apart from the others, each half of the
+  program with the other's cases calmed. Every refused case is then
   written with the fix its code names, and the program must be accepted whole and run clean under the interpreter, and with
   `--native` (and `--sanitize`, the sanitized runtime) as an executable with the interpreter's output and exit code and no report
-  of the sanitizer. An accepted case that breaks the rule is a hole, which fails the run whatever the oracle says; each hole runs
+  of the sanitizer. An accepted case that the rule refuses fails the run whether or not it breaks, since each sentence that refuses one does so
+  whatever the run does. One that breaks the rule is a hole, which fails the run whatever the oracle says; each hole runs
   alone with every other case calmed, and the interpreter must report one of the violations the case expects (Miri's role as
   the oracle of the borrow rules), or the failure says that the hole is one the interpreter does not confirm, naming the seed.
   `--seed=N --count=1` runs the seed alone and `--dump` prints its program. The gate runs 200 seeds natively on the sanitized runtime
@@ -5570,7 +5583,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   its verdict from the runtime's own state, such as the state word of an event entry, and never from an upper bound on elapsed
   time: a search's clock jumps and its starved threads make any bound on the model's clock fail a run in which nothing was
   lost. A run has no
-  program to write, so the lane takes no worker processes: each harness is built for the model once, its calibration run, the
+  program to write, so the lane takes no worker processes: each harness is built for the model once, with its IR verified
+  (`--verify-ir`), its calibration run, the
   count of switch points other than the kernel's tick that the search draws its change points over, is made once as `interp --model` makes it, and each seed
   then runs the harness under `Schedule.searched` of that count with the seed as the search's and `getrandom`'s. Every run is
   judged by the corpus's own judge (`judgedModelRun`, `maxon-bin/driver/modeljudge.maxon`): the program's `// expect-exit:` and

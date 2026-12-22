@@ -1,0 +1,104 @@
+// A push or a reserve through what a generic type's method lends grows the table that its instance holds, so a key of the
+// table stays one: the instance's fields have the types it gives them, as a plain record's do.
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Tag = int(0 to 1000000)
+
+typealias Nodes = Table with (NodeKey, Tag)
+
+type Kept uses T where T implements Droppable
+	export var word as T
+	export var beside as T
+
+	static function make(consumes word T, consumes beside T) returns Self
+		return Self{word: word, beside: beside}
+	end 'make'
+
+	function lent() returns borrowed T
+		return self.word
+	end 'lent'
+
+	function outer() returns borrowed T
+		return self.lent()
+	end 'outer'
+end 'Kept'
+
+type Pair
+	export var table as Nodes
+
+	static function make() returns Self
+		return Self{table: Nodes.create()}
+	end 'make'
+end 'Pair'
+
+typealias Shelf = Kept with Nodes
+
+typealias Paired = Kept with Pair
+
+typealias Shelves = Kept with Shelf
+
+function direct(mutates s Shelf)
+	if 0 < s.word.count() 'in'
+		let k = s.word.push(3)
+		s.lent().reserve(4)
+		_ = s.lent().push(4)
+		print("{s.word.get(k)}\n")
+	end 'in'
+end 'direct'
+
+function chained(mutates s Shelf)
+	if 0 < s.word.count() 'in'
+		let k = s.word.push(5)
+		_ = s.outer().push(6)
+		print("{s.word.get(k)}\n")
+	end 'in'
+end 'chained'
+
+function looped(mutates s Shelf)
+	if 0 < s.word.count() 'in'
+		let k = s.word.push(7)
+		for i in 0 upto 3 'grow'
+			_ = s.lent().push(i as Tag)
+			print("{s.word.get(k)}\n")
+		end 'grow'
+	end 'in'
+end 'looped'
+
+function held(mutates s Paired)
+	if 0 < s.word.table.count() 'in'
+		let k = s.word.table.push(8)
+		_ = s.lent().table.push(9)
+		print("{s.word.table.get(k)}\n")
+	end 'in'
+end 'held'
+
+function nested(mutates s Shelves)
+	if 0 < s.word.word.count() 'in'
+		let k = s.word.word.push(10)
+		_ = s.lent().lent().push(11)
+		print("{s.word.word.get(k)}\n")
+	end 'in'
+end 'nested'
+
+function main() returns ExitCode
+	var s = Shelf.make(Nodes.create(), beside: Nodes.create())
+	_ = s.word.push(1)
+	direct(s)
+	chained(s)
+	looped(s)
+	var p = Paired.make(Pair.make(), beside: Pair.make())
+	_ = p.word.table.push(1)
+	held(p)
+	var n = Shelves.make(Shelf.make(Nodes.create(), beside: Nodes.create()), beside: Shelf.make(Nodes.create(), beside: Nodes.create()))
+	_ = n.word.word.push(1)
+	nested(n)
+	return 0
+end 'main'
+
+//> 3
+//> 5
+//> 7
+//> 7
+//> 7
+//> 8
+//> 10

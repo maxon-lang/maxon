@@ -381,7 +381,8 @@ end 'forms'
   true of both its exits. The analysis follows
   the count of an array that is a local, or a field of one to depth 2, or the element that a `get` at an index held in a
   local reads (`lists.get(l)`, a step of the place, so `lists.get(l).count()` is `count(lists[l])` until `lists` or `l`
-  changes: `if i < lists.get(l).count() then return lists.get(l).get(i)` is proven), as a place (`count(xs)`), which `xs.count()`
+  changes: `if i < lists.get(l).count() then return lists.get(l).get(i)` is proven; a get that was evaluated before `l`
+  changed, in the same expression or by a `let` bound to what it lends, names no place after it), as a place (`count(xs)`), which `xs.count()`
   reads, a comparison relates to an index (`i < xs.count()` gives `count(xs) - i >= 1`) and `isEmpty()` narrows; a call
   that changes the array moves or forgets it by the row's `Count` effect, and anything else that may change the array
   forgets it. A side of a comparison may be a place moved by a constant (`i + 1 < xs.count()` gives `count(xs) - i >= 2`
@@ -518,7 +519,11 @@ end 'sums'
   say a failure is possible where it is not, and its handler would be code that never runs. It is the same for a `try`
   block (nothing in its body can fail), an `if try` (its call cannot), and a `try` with no `otherwise` that passes on
   nothing. A `try` inside another that covers something that can fail does not excuse the outer one: each is judged by
-  what it covers itself, a `try` with an `otherwise` taking what is inside it. `fix` removes the `try` and its handler
+  what it covers itself, a `try` with an `otherwise` taking what is inside it. What the analysis learns from a condition
+  or from an operand it learns as if a `try` that covers nothing were not there, at the top of a loop too, so removing
+  one makes no code unreachable that was not, but where an operation on the value of the `try` has a wider type for its
+  handler's value (`(try n mod 1 otherwise 8) + 1`). It is refused in the value of a constant, a static `let`, a raw value
+  or a field's default as in a body. `fix` removes the `try` and its handler
   (a try block's `try` line, its `end` and its handler, keeping the body: the handler never runs, so nothing it holds
   is lost), and gives no fix for an `if try`, which is rewritten as a call and the code that follows. A sharper
   analysis therefore refuses programs the older one accepted, and every commit that sharpens it removes the `try`s it
@@ -752,7 +757,9 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   value the caller owns. `borrowed` is a word only between `returns` and a type, so it stays a name everywhere else.
   Every `return` of such a function names a place in what the caller lent it: a `let` or `mutates` parameter or a `self`
   that is not `consumes`, a field or an element of one at any depth, or a call of another such function whose lenders
-  are such places (a scalar argument lends nothing to a place that is not a scalar, and a managed place lent from a view lies in what the view borrows, which must then be such a place). The place may be a frozen value
+  are such places (a scalar argument lends nothing to a place that is not a scalar, and a place lent from a view, of any
+  element type, lies in what the view borrows, which must then be such a place; a built-in's lend lies in its receiver
+  alone, so its index lends nothing). The place may be a frozen value
   that holds a `T` (`frozen with T`, at any depth): the function returns its contents, a read-only place rooted where
   the frozen value lies, as a `let` parameter and a `let` receiver read the contents of a frozen value they are given
   (one rule: `check.lendsContents`, and `ir.contentsLent` in lowering, the word `rt.frozen.get` gives). A local, a match
@@ -788,9 +795,12 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   passes to a `let` or `mutates` parameter, the receiver among them, for as long as the caller uses it: everywhere a
   place is held (an argument while later ones are evaluated, an operand, a for over it, a match binding
   of it) it holds each of those, and an argument passed `mutates`, `consumes` or `sets` beside it that overlaps one is
-  `E3186`. A scalar argument lends nothing to a result that is not a scalar. A view is no scalar: it lends, and a managed
-  result lent from it lies in what the view borrows (`check.standsForBorrows`), which the result then holds, so
-  `firstOf(names.slice(0, endIndex: 1))` holds `names` and a change of `names` while the result is used is `E3186`. A
+  `E3186`. A built-in that lends borrows its receiver alone, so `v.get(i)` of a view borrows nothing of `i`. A scalar
+  argument lends nothing to a result that is not a scalar. A view is no scalar: it lends, and a result lent from it lies in
+  what the view borrows (`check.standsForBorrows`; a view that the call lends may be the argument's own words, which lie in
+  the argument), which a managed result then holds, so
+  `firstOf(names.slice(0, endIndex: 1))` holds `names` and a change of `names` while the result is used is `E3186`, and a
+  scalar is read as a value and holds nothing after the read. A
   value that holds a borrow, made in the statement and held there (an argument while later ones are evaluated), holds what
   it borrows the same way.
 - **A lending method lends with the access its caller has to the receiver**, as Hylo's subscript has a `let` and an
@@ -819,9 +829,9 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   called on a receiver the caller may only read (a `let`, a `let` parameter, a `let` receiver), the place is read-only
   and the receiver is shared, so several such reads may be live at once. The others stay read-only and give the value
   where they lend: a method whose receiver is passed in registers (a scalar, a String: what it lends is a copy, and a
-  change through it is `E2013`, saying so), one that lends a String (a view of bytes) or a tuple (a box of borrows), the contents of a
-  frozen value, an element of a collection (a byte of a byte array and a record held in place have no word of their own),
-  a place in a parameter, and a built-in that lends a view. A read through the address is the load the value's read was.
+  change through it is `E2013`, saying so), one whose declared result is a String (a view of bytes; a generic method's `T`
+  is not one, at any instance) or a tuple (a box of borrows), the contents of a frozen value, a place in a parameter, and a
+  built-in that lends a view. A read through the address is the load the value's read was.
   A conformance, of the type's declaration or of an extension in any module, changes nothing of how the method lends: a
   call through a type parameter loads the value at the address where the requirement gives the value, and an interface
   value's table holds a stub that does (`ast.loadStub`).
@@ -853,7 +863,10 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   same entry with the same check, which the expansion makes the same bounds test and the same address, base plus index
   with no scale (`elemaddr ... shl 0`, `byteElementShift`). A read of the place is `loadbyteat`, and a callee that takes it
   by address is given a slot that holds the byte, stored back with `storebyteat` when the call returns, as an element of a
-  byte array passed `mutates` is. A place of such a type that lies in a word, a field that a method lends, is read and
+  byte array passed `mutates` is. An `async` call returns before its callee runs, so its coroutine is given the byte's
+  address and runs a stub of the callee (`ast.byteStub`, one for each callee and the parameters given so), which holds the
+  slot in the coroutine's own frame and stores the byte back when the callee returns or throws; a coroutine cancelled before
+  it starts never runs it. A place of such a type that lies in a word, a field that a method lends, is read and
   written one byte wide as well, which is sound: every target is little-endian, so the word's lowest-addressed byte is its
   low byte; the value is from 0 to 255, so that byte is all of it and the upper bytes are 0; and no byte access writes the
   upper bytes, so they stay 0. The interpreter gives each byte address a cell of the byte array that names the byte by its
@@ -922,6 +935,9 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   copied into the call before it runs: it may go beside an argument passed `mutates` that holds it, so `b.assign(b.v)`,
   `a.push(try a.get(0) otherwise 0)` and `try a.set(0, value: try a.get(1) otherwise 0)` are fine for integers, and only
   beside its own place passed `mutates` (`raise(n, by: n)`) is it refused, as maxon decides both (`CallAccess.copiedOutOf`).
+  A scalar that a method lends to be changed stands for every scalar place of its receiver, since which one it is lies in
+  the method's body. A scalar read out of the same receiver beside it is refused as its own place is (`E3186`); pass a copy
+  (`.clone()`) or a local.
   An argument that is a borrowed place stays borrowed while the later
   arguments are evaluated, and so does the target of an assignment while its value is, so a call nested there that
   changes an overlapping place is refused too (`E3186`), except for two holds that a change leaves where they are:
@@ -1778,8 +1794,11 @@ assignment is judged as one of an assignment is. A method called on a table that
 parameter or the receiver holds is named by the type its declaration gives that place (`check.calleeBeforeBodies`), so
 `side.extend(to: t)`, which grows the side table and reads `t`, keeps `t`. A call it cannot name before the
 bodies are typed (a function value, an interface's method, a method of a generic type), a function with no body, a `sets`
-parameter and a place whose type a type parameter decides all count as a replacement, which ends what was known, as for any place. A key stored in
-a record that does not own its table is not known to be the table's, and is converted with `check`.
+parameter and, in the inference, a place whose type a type parameter decides all count as a replacement, which ends what was
+known, as for any place. Where the range analysis follows a change at a call, a field of an instance of a generic record has
+the type the instance gives it, so a growth through what such a type lends keeps the keys of its table; the inference does not
+follow a `mutates` parameter of such a type, whose call counts as replacing. A key stored in a record that does not own its
+table is not known to be the table's, and is converted with `check`.
 
 The record that holds a Table field **owns** that table (`maxon-bin/check/keyowners.maxon`), at most one table of each key type (a
 second is `E3005`), and every key, `Option` of a key and run of keys of that type that the record holds anywhere, in its other
@@ -1809,9 +1828,9 @@ proves it at each store into an owner and knows it at each read out of one:
   its table is refused (`E3057`, naming the owner, whose own stores are proven), so a function that changes only what holds no
   key is given the part and one that may store a key is given the owner. A function of no body but a built-in, a call it cannot
   name, a parameter of a generic type and a function value count as storing.
-- **The owner is replaced whole.** Assigning its table alone, or giving the table to a call that may replace it, is refused
-  where the owner holds keys of it elsewhere (`E3057`): the keys would name elements of a table it no longer holds. A key of
-  another owner value converts with `try t.check(k)`.
+- **The owner is replaced whole.** Assigning its table alone, or giving the table, or what a method lends of the table's type, to a
+  call that may replace it, is refused where the owner holds keys of it elsewhere (`E3057`): the keys would name elements of
+  a table it no longer holds. A key of another owner value converts with `try t.check(k)`.
 
 A program that holds no table pays nothing for these rules. The resolve notes whether a module writes a type of tables (`Table`,
 `SideTable`, `KeyRange` or `TableKey`, `ast.Resolution.namesTables`), and the order marks each module that does or that names
@@ -3031,14 +3050,18 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   "Where it differs from Maxon").
 - **What the coroutine takes of its caller** (`maxon-bin/check/ownership_async.maxon`), where maxon shares by counts:
   - a scalar is copied, and a value passed to a `consumes` parameter moves in;
-  - a place passed to a `let` parameter is lent to be read until the promise is awaited: the caller may read it, but
-    changing it, moving it or passing it `mutates` is `E3943`;
+  - a place passed to a `let` parameter, a field, an element or what a method lends among them, is lent to be read until the
+    promise is awaited: the caller may read it, but changing it, moving it or passing it `mutates` is `E3943`. What an
+    element or a lend lies in is what is lent: the collection, the receiver, every argument the call may lend it from and
+    the local that holds a `try`'s fallback. One that lies in a value the statement makes and drops has nothing to lend,
+    and is refused as a move of it is (`E3900`, `E3901`);
   - a temporary passed to a `let` parameter, and a managed default the statement fills in for one, belong to the
     coroutine, which drops them once the function has returned and, for a coroutine cancelled before it started, at the
     cancel; the value must be `Droppable`, as a `consumes` argument's must (`E2015`);
   - an argument whose type holds a borrow (a view) lends what it borrows, as a place is lent: each local it borrows is lent
     to be read until the await (`E3943`, and the promise is tied, `E3212`, as to a place), so `async File.writeBinary(path,
-    content: bytes)` and `content: view` are lent the array the view reads. A view of a value the statement makes
+    content: bytes)` and `content: view` are lent the array the view reads. The place that holds the view's words, or what a
+    call lends it from, is lent too. A view of a value the statement makes
     (`makeBytes().slice(0, endIndex: 4)`) has nothing to lend: `E3927`, which says to bind what it borrows to a local first. An
     array given to a `let` view parameter is lent as a whole view. A temporary array given there belongs to the
     coroutine (`content: bytes.clone()`), which drops the array after the call and at a cancel before the start. A result

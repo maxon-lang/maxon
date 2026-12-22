@@ -429,6 +429,10 @@ end 'visitUses'
 function visitSites(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, recorded ast.NodeIDList, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
 	for i in 0 upto recorded.count() 'each'
 		let site = recorded.get(i)
+		if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.asyncExpr 'async'
+			if not noteByteStub(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) then return false
+			continue 'each'
+		end 'async'
 		if not visitStored(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) then return false
 		if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.forStmt 'loop'
 			let calls = iterationInfoAt(p, module: module, node: site).calls()
@@ -495,6 +499,19 @@ function visitSites(p ast.Project, mutates ms ast.ModuleState, module diag.Modul
 	end 'each'
 	return true
 end 'visitSites'
+
+// noteByteStub notes the stub that the coroutine of the async call site runs where the call gives its function a place one
+// byte wide at the instance's types (startedFunction).
+function noteByteStub(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	let call = ast.asyncExprCall(p.moduleAt(ast.modIndex(module)).tree, id: site)
+	let info = callInfoAt(p, module: module, node: call).clone()
+	let bytes = lentByteParams(p, ms: ms, module: module, info: info, bindParams: bindParams, bindArgs: bindArgs)
+	if bytes.count() == 0 then return true
+	let target = resolveCall(p, ms: ms, module: module, node: call, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
+	if not target.isSome() then return false
+	let started = startedFunction(p, ms: ms, module: module, target: target.unwrap(), bytes: bytes)
+	return noteFound(p, ms: ms, module: module, site: call, target: started, found: found, errs: errs)
+end 'noteByteStub'
 
 // requireSpawnCrossing judges a spawn at site in generic code, whose factory's call names the type parameters of that code,
 // at the instance of the service the code's bindings start (Q6): what the factory takes and what the messages carry there,

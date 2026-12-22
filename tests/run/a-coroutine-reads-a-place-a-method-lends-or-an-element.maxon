@@ -1,0 +1,321 @@
+// A place that a method lends, or an element of a collection, given to a 'let' parameter of an async call is lent to the
+// coroutine to be read until its promise is awaited, as a named place is: of the receiver, of the collection, of the place a
+// fallback lies in, or of what a view borrows. Each coroutine here reads after it yields, while the caller, which reads and
+// allocates, goes on.
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+typealias Lists = Array with Tags
+
+typealias Names = Array with String
+
+type Item
+	export var name as String
+	export var tags as Tags
+
+	static function make(k Tag) returns Self
+		return Self{name: "item-{k}", tags: [k, k]}
+	end 'make'
+end 'Item'
+
+typealias Items = Array with Item
+
+union Kind
+	word(text String)
+	none
+end 'Kind'
+
+typealias Kinds = Array with Kind
+
+type Pt
+	export let x as Tag
+	export let y as Tag
+
+	static function make(x Tag, y Tag) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+end 'Pt'
+
+typealias Points = Array with Pt
+
+typealias Entry = (String, Tag)
+
+typealias Pairs = Array with Entry
+
+interface Named
+	function label() returns String
+end 'Named'
+
+type Plate implements Named
+	export var text as String
+
+	static function make(k Tag) returns Self
+		return Self{text: "plate-{k}"}
+	end 'make'
+
+	function label() returns String
+		return self.text.clone()
+	end 'label'
+end 'Plate'
+
+typealias Plates = Array with Plate
+
+type Shelf
+	var word as Tags
+	var name as String
+	var items as Items
+
+	static function make() returns Self
+		return Self{word: [1, 2, 3], name: "shelf-{1}", items: [Item.make(7), Item.make(8)]}
+	end 'make'
+
+	function lent() returns borrowed Tags
+		return self.word
+	end 'lent'
+
+	function outer() returns borrowed Tags
+		return self.lent()
+	end 'outer'
+
+	function title() returns borrowed String
+		return self.name
+	end 'title'
+
+	function item() returns borrowed Item
+		return try self.items.get(1) otherwise panic("item")
+	end 'item'
+
+	function words() returns borrowed Tags
+		return self.word
+	end 'words'
+end 'Shelf'
+
+interface Lends
+	function lent() returns borrowed Tags
+	function title() returns borrowed String
+end 'Lends'
+
+extension Shelf implements Lends
+end 'Shelf'
+
+function churn() returns Tag
+	var junk = Lists.create(0)
+	for i in 0 upto 40 'fill'
+		junk.push([900, 900, 900])
+		junk.push([i as Tag])
+	end 'fill'
+	var texts = Names.create(0)
+	for i in 0 upto 40 'text'
+		texts.push("junk-{i}")
+	end 'text'
+	return try junk.count() as Tag otherwise panic("count")
+end 'churn'
+
+function look(x Tags, n Tag) returns Tag
+	Scheduler.yield()
+	for cell in x 'cells'
+		print("{cell};")
+	end 'cells'
+	print("\n")
+	return n
+end 'look'
+
+function text(x String, n Tag) returns Tag
+	Scheduler.yield()
+	print("{x}\n")
+	return n
+end 'text'
+
+function item(x Item, n Tag) returns Tag
+	Scheduler.yield()
+	print("{x.name} {x.tags.count()}\n")
+	return n
+end 'item'
+
+function kind(x Kind, n Tag) returns Tag
+	Scheduler.yield()
+	match x 'shape'
+		word(w) then print("{w}\n")
+		none then print("none\n")
+	end 'shape'
+	return n
+end 'kind'
+
+function point(p Pt, n Tag) returns Tag
+	Scheduler.yield()
+	print("{p.x},{p.y}\n")
+	return n
+end 'point'
+
+function pair(p (String, Tag), n Tag) returns Tag
+	Scheduler.yield()
+	print("{p.0},{p.1}\n")
+	return n
+end 'pair'
+
+function named(x Named, n Tag) returns Tag
+	Scheduler.yield()
+	print("{x.label()}\n")
+	return n
+end 'named'
+
+function viaBound(s T) uses T where T implements Lends
+	let q = async look(s.lent(), n: 5)
+	let r = async text(s.title(), n: 5)
+	Scheduler.yield()
+	_ = churn()
+	print("{await q} {await r}\n")
+end 'viaBound'
+
+function viaValue(s Lends)
+	let q = async look(s.lent(), n: 5)
+	let r = async text(s.title(), n: 5)
+	Scheduler.yield()
+	_ = churn()
+	print("{await q} {await r}\n")
+end 'viaValue'
+
+function direct(s Shelf)
+	let q = async look(s.lent(), n: 5)
+	let r = async look(s.outer(), n: 6)
+	let t = async text(s.title(), n: 7)
+	let u = async item(s.item(), n: 8)
+	let v = async text(s.item().name, n: 9)
+	Scheduler.yield()
+	_ = churn()
+	print("{await q} {await r} {await t} {await u} {await v}\n")
+end 'direct'
+
+function elements()
+	var all = Lists.create(0)
+	all.push([4, 5])
+	all.push([6])
+	let names = ["n-{1}", "n-{2}"] as Names
+	let items = [Item.make(1), Item.make(2)] as Items
+	let kinds = [Kind.word("w-{3}"), Kind.none] as Kinds
+	let points = [Pt.make(1, y: 2), Pt.make(3, y: 4)] as Points
+	let pairs = [("p-{1}", 11)] as Pairs
+	let plates = [Plate.make(12)] as Plates
+	let a = async look(all.get(0), n: 1)
+	let b = async look(all.last(), n: 2)
+	let c = async text(try names.get(1) otherwise panic("name"), n: 3)
+	let d = async item(try items.first() otherwise panic("item"), n: 4)
+	let e = async kind(try kinds.get(0) otherwise panic("kind"), n: 5)
+	let f = async point(try points.get(1) otherwise panic("point"), n: 6)
+	let g = async pair(try pairs.get(0) otherwise panic("pair"), n: 7)
+	let h = async named(try plates.get(0) otherwise panic("plate"), n: 8)
+	let i = async text((try items.get(1) otherwise panic("item")).name, n: 9)
+	Scheduler.yield()
+	_ = churn()
+	print("{await a} {await b} {await c} {await d} {await e} {await f} {await g} {await h} {await i}\n")
+end 'elements'
+
+function strings()
+	let whole = "a slice of a longer {42} string"
+	let viewed = ["v-{1}", "v-{2}", "v-{3}"] as Names
+	let w = try viewed.slice(1, endIndex: 3) otherwise panic("slice")
+	let a = async text(whole.sliceBytes(2, endPos: 7), n: 1)
+	let b = async text(whole.slice(whole.startIndex(), endIndex: whole.endIndex()), n: 2)
+	let c = async text(try w.get(1) otherwise panic("view"), n: 3)
+	let d = async text(try (try viewed.slice(0, endIndex: 1) otherwise panic("slice")).first() otherwise panic("view"), n: 4)
+	Scheduler.yield()
+	_ = churn()
+	print("{await a} {await b} {await c} {await d}\n")
+end 'strings'
+
+let Rows = [[21 as Tag, 22], [23]] as Lists
+
+// What lies in the data needs no lend.
+function constant(at Count)
+	let a = async look(try Rows.get(at) otherwise [24 as Tag], n: 1)
+	Scheduler.yield()
+	_ = churn()
+	print("{await a}\n")
+end 'constant'
+
+// The collection is read while the coroutine has it.
+function beside()
+	var all = Lists.create(0)
+	all.push([25, 26])
+	let a = async look(all.get(0), n: 1)
+	Scheduler.yield()
+	let held = all.count()
+	for row in all 'rows'
+		let b = async look(row, n: 2)
+		print("{await b} {all.count()}\n")
+	end 'rows'
+	print("{await a} {held}\n")
+end 'beside'
+
+function fallbacks(at Count)
+	var all = Lists.create(0)
+	all.push([4, 5])
+	let other = [7, 7] as Tags
+	let a = async look(try all.get(at) otherwise other, n: 1)
+	let b = async look(try all.get(at) otherwise [8 as Tag, 9], n: 2)
+	let names = ["n-{1}"] as Names
+	let c = async text(try names.get(at) otherwise "made-{at}", n: 3)
+	let d = async text(try names.get(at) otherwise "literal", n: 4)
+	Scheduler.yield()
+	_ = churn()
+	print("{await a} {await b} {await c} {await d}\n")
+end 'fallbacks'
+
+function main() returns ExitCode
+	var s = Shelf.make()
+	direct(s)
+	viaBound(s)
+	viaValue(Shelf.make() as Lends)
+	elements()
+	strings()
+	fallbacks(0)
+	fallbacks(3)
+	constant(1)
+	beside()
+	return 0
+end 'main'
+
+//> 1;2;3;
+//> 1;2;3;
+//> shelf-1
+//> item-8 2
+//> item-8
+//> 5 6 7 8 9
+//> 1;2;3;
+//> shelf-1
+//> 5 5
+//> 1;2;3;
+//> shelf-1
+//> 5 5
+//> 4;5;
+//> 6;
+//> n-2
+//> item-1 2
+//> w-3
+//> 3,4
+//> p-1,11
+//> plate-12
+//> item-2
+//> 1 2 3 4 5 6 7 8 9
+//> slice
+//> a slice of a longer 42 string
+//> v-3
+//> v-1
+//> 1 2 3 4
+//> 4;5;
+//> 4;5;
+//> n-1
+//> n-1
+//> 1 2 3 4
+//> 7;7;
+//> 8;9;
+//> made-3
+//> literal
+//> 1 2 3 4
+//> 23;
+//> 1
+//> 25;26;
+//> 25;26;
+//> 2 1
+//> 1 1

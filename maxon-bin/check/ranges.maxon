@@ -58,6 +58,10 @@ end 'RangeFrame'
 
 typealias RangeFrameList = Array with RangeFrame
 
+export typealias NeedlessTries = table.IntMap with ast.NodeID
+
+export typealias ElementReads = table.IntMap with Count
+
 // Ranges is the range analysis of the bodies: it follows the span of each integer local through the code, and of each
 // field that a condition narrows, and how places compare, and decides for each operator and cast how it can still fail
 // (ArithInfo.fails). An operation that can fail must be covered by a try, and so must a call of a function that throws;
@@ -96,6 +100,11 @@ type Ranges
 	// written are the places the walk has seen assigned or given to a call that may change them, in order: what a
 	// condition says of a place it changes itself, as 'a > 5 and reset(a)' does, is not known afterwards.
 	export var written as PlaceList
+	// elementReads says by node how many places were written when the walk last evaluated a get whose index a local holds that
+	// may be assigned, and readOrder is those nodes in order: once the local moves, the code names another element than the
+	// get lent (elementMoved).
+	export var elementReads as ElementReads
+	export var readOrder as ast.NodeIDList
 	export var states as States
 	// bounds are the accumulators of the loops being walked, which keep a span through every loop inside theirs.
 	export var bounds as AccBoundList
@@ -117,10 +126,13 @@ type Ranges
 	export var tables as bool
 	// declMembers are the checker's (Checker.declMembers), which the walk holds until it gives them back.
 	export var declMembers as ast.DeclMembersByDecl
+	// needlessTries holds by node each try that a walk judged to cover nothing that can fail (unwrapNeedless), with the proven
+	// access it covers, or 0.
+	export var needlessTries as NeedlessTries
 
 	// lentBy is a walk of the module that c checks, holding its typing and the members of its declarations until handBack.
 	static function lentBy(mutates c Checker) returns Ranges
-		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: BoolIntMap.new(), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new())}
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: BoolIntMap.new(), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: NeedlessTries.new()}
 	end 'lentBy'
 
 	// handBack gives c back what lentBy took, and into the errors the walk found.
@@ -161,13 +173,32 @@ function checkRanges(mutates c Checker, p ast.Project, ms ast.ModuleState, funct
 		let before = r.errs.count()
 		r.failed = false
 		rangeParamValues(r, p: p, ms: ms, fid: f)
-		r.failed = false
-		rangeFunction(r, p: p, ms: ms, fid: f, behaviour: false)
+		rangeSettled(r, p: p, ms: ms, fid: f)
 		if r.errs.count() > before then r.typing.unsoundBodies.insert(f as Count, value: true)
 	end 'functions'
 	r.handBack(c, into: errs)
 	needless.append(r.needless)
 end 'checkRanges'
+
+// rangeSettled analyses the body of f, and again for as long as a walk finds a try that covers nothing: the top of a loop and
+// the probe of its body are made before the walk judges the tries inside, so only a later walk reads through those there too.
+// The errors are those of the last walk.
+function rangeSettled(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid ast.FuncID)
+	let mark = r.errs.count()
+	let tries = r.needless.count()
+	while true 'walks'
+		let found = r.needlessTries.count()
+		r.failed = false
+		rangeFunction(r, p: p, ms: ms, fid: fid, behaviour: false)
+		if r.needlessTries.count() == found then return
+		while r.errs.count() > mark 'superseded'
+			_ = r.errs.pop()
+		end 'superseded'
+		while r.needless.count() > tries 'judged'
+			_ = r.needless.pop()
+		end 'judged'
+	end 'walks'
+end 'rangeSettled'
 
 // rangeConstant analyses a constant's value and gives its span, which a name of the constant has wherever it is used.
 function rangeConstant(mutates c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID, mutates errs diag.ErrorList) returns Span
@@ -188,13 +219,24 @@ function rangeParamValues(mutates r Ranges, p ast.Project, ms ast.ModuleState, f
 	end 'params'
 end 'rangeParamValues'
 
-// rangeCheckValues analyses the defaults of a record's fields, and the raw values of an enum or a union that are no literal,
-// which no function holds.
+// rangeCheckValues analyses the defaults of a record's fields, the raw values of an enum or a union that are no literal, and a
+// constant's value, which no function holds. The constants stage gave the value's span and its errors (rangeConstant), and
+// this walk judges the tries in it.
 function rangeCheckValues(mutates r Ranges, p ast.Project, ms ast.ModuleState, ord ast.DeclOrdinal)
 	if p.moduleAt(r.modIdx).declAt(ord as Count).isNominal() 'raws'
 		rangeRawValues(r, p: p, ms: ms, tid: declTypeOf(p, ms: ms, ref: ast.DeclRef.make(r.modID, ordinal: ord)))
 		return
 	end 'raws'
+	match p.moduleAt(r.modIdx).declAt(ord as Count) 'constant'
+		constDecl(cd) then _ = rangeValue(r, p: p, ms: ms, e: cd.value)
+		funcDecl or
+		typeDecl or
+		unionDecl or
+		enumDecl or
+		aliasDecl or
+		interfaceDecl or
+		extensionDecl then break
+	end 'constant'
 	if p.moduleAt(r.modIdx).declAt(ord as Count).kind() != ast.DeclKind.typeDecl then return
 	let tid = declTypeOf(p, ms: ms, ref: ast.DeclRef.make(r.modID, ordinal: ord))
 	for field in ast.typeEntry(ms.types, reads: p.types, t: tid).fields 'fields'
@@ -251,6 +293,7 @@ function rangeFunction(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid 
 	let outerBounds = exchange(r.bounds, value: AccBoundList.create(0))
 	let outerLocals = exchange(r.locals, value: functionLocals(r, p: p, ms: ms, fid: fid))
 	let outerMutable = exchange(r.mutable, value: ByteArray.create(0))
+	let outerReads = exchange(r.readOrder, value: ast.NodeIDList.create(0))
 	let outerLoops = r.scans.loops.count()
 	let outerEffects = r.scans.effects.count()
 	r.fn = fid
@@ -289,7 +332,8 @@ function rangeFunction(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid 
 	r.mutable = outerMutable
 	r.wide = outerWide
 	r.scans.truncate(outerLoops, effectCount: outerEffects)
-	truncatePlaces(r.written, count: outerWritten)
+	forgetWalked(r, written: outerWritten, reads: 0)
+	r.readOrder = outerReads
 end 'rangeFunction'
 
 // enterLocals gives the locals of the function being entered their slots, from the first of them to the last, and says
@@ -329,11 +373,15 @@ function localAt(r Ranges, slot Count) returns ast.LocalID
 	return try (r.base + slot) as ast.LocalID otherwise panic("ranges: the slot {slot} names no local")
 end 'localAt'
 
-function truncatePlaces(mutates places PlaceList, count Count)
-	while places.count() > count 'pop'
-		_ = places.pop()
-	end 'pop'
-end 'truncatePlaces'
+// forgetWalked takes off what a walk noted since there were written places written and reads gets read.
+function forgetWalked(mutates r Ranges, written Count, reads Count)
+	while r.written.count() > written 'unwritten'
+		_ = r.written.pop()
+	end 'unwritten'
+	while r.readOrder.count() > reads 'unread'
+		r.elementReads.insert(r.readOrder.pop() as Count, value: maxElementCount)
+	end 'unread'
+end 'forgetWalked'
 
 // rangeRaise reports the error that ends the walk of the function or the value.
 function rangeRaise(mutates r Ranges, p ast.Project, ms ast.ModuleState, node ast.NodeID, consumes code String, consumes msg String)
@@ -380,6 +428,12 @@ function typeOf(r Ranges, e ast.NodeID) returns ast.TypeID
 	if r.typing.rawReads.find(e as Count, slot: slot) then return r.typing.rawReads.valueAt(slot)
 	return ast.nodeType(r.typing, node: e)
 end 'typeOf'
+
+// bareTypeOf is typeOf of what unwrapNeedless gives for e. An enum value under a try is read as its raw value at the try.
+function bareTypeOf(r Ranges, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+	if r.typing.rawReads.has(e as Count) then return typeOf(r, e: e)
+	return typeOf(r, e: unwrapNeedless(r, ms: ms, e: e))
+end 'bareTypeOf'
 
 function isDead(r Ranges, s Count) returns bool
 	return r.states.listAt(s).dead
@@ -450,9 +504,10 @@ end 'rangeChanged'
 // or a field of a place that is not too deep already.
 function rangePlaceOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Place
 	if r.fn == ast.noFunc then return Option.none
-	let k = ms.tree().kindOf(e)
+	let bare = unwrapNeedless(r, ms: ms, e: e)
+	let k = ms.tree().kindOf(bare)
 	if k == ast.NodeKind.nameExpr 'name'
-		let name = nameInfoOf(r.typing, node: e)
+		let name = nameInfoOf(r.typing, node: bare)
 		if name.kind == ast.NameKind.nameLocal then return Option.some(Place.local(slotOf(r, local: name.local)))
 		if name.kind == ast.NameKind.nameSelfField 'selfField'
 			let holder = selfPlace(r, p: p, ms: ms) if name.local == ast.noLocal else Place.local(slotOf(r, local: name.local))
@@ -462,39 +517,69 @@ function rangePlaceOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 	end 'name'
 	if k == ast.NodeKind.selfExpr then return Option.some(selfPlace(r, p: p, ms: ms))
 	if k == ast.NodeKind.memberExpr 'member'
-		let info = memberInfoOf(r, e: e)
+		let info = memberInfoOf(r, e: bare)
 		if info.kind == ast.MemberKind.memberField 'field'
-			return match consumes rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e)) 'obj'
+			return match consumes rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: bare)) 'obj'
 				some(obj) gives placeField(obj, field: info.fieldIndex)
 				none gives Option.none
 			end 'obj'
 		end 'field'
 	end 'member'
 	if k == ast.NodeKind.callExpr 'call'
-		match consumes rangeMeasuredPlace(r, p: p, ms: ms, e: e, measure: ast.MeasureKind.measureCount) 'count'
+		match consumes rangeMeasuredPlace(r, p: p, ms: ms, e: bare, measure: ast.MeasureKind.measureCount) 'count'
 			some(q) then return Option.some(q)
 			none then break
 		end 'count'
-		return rangeElementPlace(r, p: p, ms: ms, e: e)
+		return rangeElementPlace(r, p: p, ms: ms, e: bare)
 	end 'call'
 	return Option.none
 end 'rangePlaceOf'
 
 // rangeElementPlace is the element that the call e lends, if it is a get of a collection the analysis follows at an index
 // held in a local: the place a guard on 'xs.get(i).count()' narrows is the one a later 'xs.get(i).get(j)' reads, for as
-// long as neither the collection nor the local changes.
+// long as neither the collection nor the local changes. A get evaluated before its local moved lends no place the code names.
 function rangeElementPlace(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Place
-	var receiver as ast.NodeID
-	var index as ast.NodeID
-	if not intrinsicOperands(r, ms: ms, e: e, a: ast.Intrinsic.intrArrayGet, b: ast.Intrinsic.intrArrayGetProven, receiver: receiver, first: index) then return Option.none
-	if ms.tree().kindOf(index) != ast.NodeKind.nameExpr then return Option.none
-	let name = nameInfoOf(r.typing, node: index)
-	if name.kind != ast.NameKind.nameLocal then return Option.none
+	var slot as Count
+	if not elementIndex(r, ms: ms, e: e, slot: slot) or elementMoved(r, e: e, slot: slot) then return Option.none
+	let receiver = ast.callReceiver(ms.tree(), e: e, kind: r.typing.calls.expect(e as Count, what: "get").kind)
 	return match consumes rangePlaceOf(r, p: p, ms: ms, e: receiver) 'collection'
-		some(q) gives placeElement(q, slot: slotOf(r, local: name.local))
+		some(q) gives placeElement(q, slot: slot)
 		none gives Option.none
 	end 'collection'
 end 'rangeElementPlace'
+
+// elementIndex is whether the call e is a get of a collection at an index that a local holds, whose slot it sets.
+function elementIndex(r Ranges, ms ast.ModuleState, e ast.NodeID, sets slot Count) returns bool
+	slot = 0
+	var receiver as ast.NodeID
+	var index as ast.NodeID
+	if not intrinsicOperands(r, ms: ms, e: e, a: ast.Intrinsic.intrArrayGet, b: ast.Intrinsic.intrArrayGetProven, receiver: receiver, first: index) then return false
+	let held = unwrapNeedless(r, ms: ms, e: index)
+	if ms.tree().kindOf(held) != ast.NodeKind.nameExpr then return false
+	let name = nameInfoOf(r.typing, node: held)
+	if name.kind != ast.NameKind.nameLocal then return false
+	slot = slotOf(r, local: name.local)
+	return true
+end 'elementIndex'
+
+// rangeNoteElement notes that the walk evaluates the call e here, where it is a get at an index that may move afterwards.
+function rangeNoteElement(mutates r Ranges, ms ast.ModuleState, e ast.NodeID)
+	if r.fn == ast.noFunc then return
+	var slot as Count
+	if not elementIndex(r, ms: ms, e: e, slot: slot) or (try r.mutable.get(slot) otherwise 1) == 0 then return
+	r.elementReads.insert(e as Count, value: r.written.count())
+	r.readOrder.push(e)
+end 'rangeNoteElement'
+
+// elementMoved is whether the local at slot, the index of the get e, was written since the walk evaluated e.
+function elementMoved(r Ranges, e ast.NodeID, slot Count) returns bool
+	var at as Count
+	if not r.elementReads.find(e as Count, slot: at) then return false
+	for i in r.elementReads.valueAt(at) upto r.written.count() 'each'
+		if r.written.get(i).isLocal() and r.written.get(i).root == slot then return true
+	end 'each'
+	return false
+end 'elementMoved'
 
 // intrinsicOperands is whether the call e is one of the intrinsic a or b with a receiver and a first argument, which it sets.
 function intrinsicOperands(r Ranges, ms ast.ModuleState, e ast.NodeID, a ast.Intrinsic, b ast.Intrinsic, sets receiver ast.NodeID, sets first ast.NodeID) returns bool
@@ -661,12 +746,14 @@ end 'rangeAssignPlace'
 // given to the place by each of its arms, as the branches of an 'if' that assign it are: 'let window = at if at + 8 <= size
 // else size - 8' leaves the window as far below the size as each arm does.
 function rangeAssignValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, t ast.TypeID)
-	if ms.tree().kindOf(value) == ast.NodeKind.condExpr and ast.isIntType(ms.types, reads: p.types, t: t) and not ast.isBitPattern(ms.types, reads: p.types, t: t) 'arms'
-		_ = rangeCondValue(r, p: p, ms: ms, e: value, target: Option.some(place.clone()), t: t)
+	let bare = unwrapNeedless(r, ms: ms, e: value)
+	if ms.tree().kindOf(bare) == ast.NodeKind.condExpr and ast.isIntType(ms.types, reads: p.types, t: t) and not ast.isBitPattern(ms.types, reads: p.types, t: t) 'arms'
+		rangePassTries(r, p: p, ms: ms, e: value)
+		_ = rangeCondValue(r, p: p, ms: ms, e: bare, target: Option.some(place.clone()), t: t)
 		return
 	end 'arms'
 	let v = rangeEval(r, p: p, ms: ms, e: value)
-	rangeAssignTo(r, p: p, ms: ms, place: place, value: value, v: v, t: t)
+	rangeAssignTo(r, p: p, ms: ms, place: place, value: unwrapNeedless(r, ms: ms, e: value), v: v, t: t)
 end 'rangeAssignValue'
 
 // rangeAssignTo gives a place of the type t the value of the expression value, which has the span v. Where the value is a
@@ -858,7 +945,7 @@ function rangeWhileStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s a
 	end 'ended'
 	rangeRestoreTimes(r, outer: times)
 	let breaks = rangePopFrame(r)
-	if ast.leftByBreakAlone(ms.tree(), loop: s) then exit = deadState
+	if ast.isTrueLiteral(ms.tree(), e: unwrapNeedless(r, ms: ms, e: cond)) then exit = deadState
 	r.st = r.states.joined(exit, b: breaks)
 end 'rangeWhileStmt'
 
@@ -1069,8 +1156,37 @@ function rangeCheckTry(mutates r Ranges, p ast.Project, ms ast.ModuleState, ente
 	if r.handlerAt(covering).failures != entered.failures then return
 	var access = 0 as ast.NodeID
 	if r.handlerAt(covering).proofs != entered.proofs then access = r.handlerAt(covering).proven
-	checkFailFixed(r.modID, off: ms.tree().startOf(entered.site), code: diag.errNeedlessTry, msg: needlessTryText(ms.tree(), site: entered.site, access: access), fix: untryFix(ms, p: p, fn: r.declared, site: entered.site), errs: r.needless)
+	r.needlessTries.insert(entered.site as Count, value: access)
+	rangeReportNeedless(r, p: p, ms: ms, site: entered.site, access: access)
 end 'rangeCheckTry'
+
+// rangeReportNeedless reports the try at site, which covers nothing that can fail, with the proven access it covers, or 0.
+function rangeReportNeedless(mutates r Ranges, p ast.Project, ms ast.ModuleState, site ast.NodeID, access ast.NodeID)
+	checkFailFixed(r.modID, off: ms.tree().startOf(site), code: diag.errNeedlessTry, msg: needlessTryText(ms.tree(), site: site, access: access), fix: untryFix(ms, p: p, fn: r.declared, site: site), errs: r.needless)
+end 'rangeReportNeedless'
+
+// rangePassTries reports the tries that unwrapNeedless sees through at e, for a walk that goes on with what they cover and so never
+// ends them.
+function rangePassTries(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID)
+	let bare = unwrapNeedless(r, ms: ms, e: e)
+	var cur = e
+	while cur != bare 'down'
+		if rangeJudges(r) then rangeReportNeedless(r, p: p, ms: ms, site: cur, access: r.needlessTries.expect(cur as Count, what: "needless try"))
+		cur = ast.tryExprE(ms.tree(), id: cur)
+	end 'down'
+end 'rangePassTries'
+
+// unwrapNeedless is e, or the expression that a try found to cover nothing covers. Whatever reads the shape of an
+// expression or the type of its value to narrow a state reads it so: the program that 'fix' leaves, without the try, is then
+// judged as this one is, and no code that was reachable becomes unreachable, where an access needs its try though a guard
+// stands before it.
+function unwrapNeedless(r Ranges, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
+	var cur = e
+	while ms.tree().kindOf(cur) == ast.NodeKind.tryExpr and r.needlessTries.has(cur as Count) 'down'
+		cur = ast.tryExprE(ms.tree(), id: cur)
+	end 'down'
+	return cur
+end 'unwrapNeedless'
 
 // rangeLeaveTry ends a try that rangeEnterTry added a handler for, and gives the handler.
 function rangeLeaveTry(mutates r Ranges) returns RangeHandler
@@ -1223,7 +1339,7 @@ function rangeMatch(mutates r Ranges, p ast.Project, ms ast.ModuleState, core as
 	let subject = ast.matchCoreSubject(ms.tree(), id: core)
 	_ = rangeEval(r, p: p, ms: ms, e: subject)
 	let start = rangeKeep(r)
-	let subjectTy = typeOf(r, e: subject)
+	let subjectTy = bareTypeOf(r, ms: ms, e: subject)
 	var subjectPlace as Option with Place
 	if narrowsByPatterns(p, ms: ms, t: subjectTy) 'int'
 		subjectPlace = rangePlaceOf(r, p: p, ms: ms, e: subject)

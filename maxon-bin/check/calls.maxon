@@ -1201,6 +1201,18 @@ function lacksForRefusal(c Checker, p ast.Project, ms ast.ModuleState, call ast.
 	return true
 end 'lacksForRefusal'
 
+// refusedHook is whether a value of type t has a method of the name, one that the language calls with no call written, whose
+// declaration an error refused: the use at node is then a consequence of that error, which halts the body. The refused method
+// may be one the call would not run as it stands, which the mended declaration may be.
+function refusedHook(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, t ast.TypeID, name String, mutates errs diag.ErrorList) returns bool
+	if t == ast.noType then return false
+	var method = ownMethod(p, ms: ms, t: t, name: name)
+	if method == ast.noFunc then method = uniqueMethod(c, p: p, ms: ms, t: t, name: name)
+	if method == ast.noFunc or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).refused then return false
+	diag.pushConsequence(errs, code: diag.errUnknownFunction, message: undefinedFunctionText("{nameOfType(p, ms: ms, t: t)}.{name}"), module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: node))
+	return true
+end 'refusedHook'
+
 function callMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, receiver ast.TypeID, content ast.TypeID, method ast.FuncID, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	if not requireNotFrozenChange(c, p: p, ms: ms, call: call, recv: receiver, conv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).selfConv, method: name, errs: errs) 'frozen'
 		return ast.noType
@@ -1815,6 +1827,7 @@ end 'instanceRequirementsNamed'
 // '==' and '!=') or the 'compare' (for an ordering) that a bound of it declares.
 function boundOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, param ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = operatorMethod(op)
+	if refusedHook(c, p: p, ms: ms, node: e, t: param, name: name, errs: errs) then return ast.noType
 	var req as ast.Requirement
 	match consumes uniqueBoundRequirement(c, p: p, ms: ms, node: e, param: param, name: name, errs: errs) 'lookup'
 		refused then return ast.noType
@@ -1831,7 +1844,7 @@ end 'boundOperatorCall'
 // meets it.
 function unmetOperator(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, op String, param ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let change = paramBoundFix(p, ms: ms, fn: c.rootFn, param: param, bound: operatorInterface(op))
-	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: diag.operatorRequiresConformance(op, typeParamName: nameOfType(p, ms: ms, t: param), interfaceName: operatorInterface(op)), fix: change, errs: errs)
+	failUnlessRefused(c, p: p, ms: ms, t: param, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: diag.operatorRequiresConformance(op, typeParamName: nameOfType(p, ms: ms, t: param), interfaceName: operatorInterface(op)), fix: change, errs: errs)
 	return ast.noType
 end 'unmetOperator'
 
@@ -1840,10 +1853,11 @@ end 'unmetOperator'
 // with no such method cannot be compared.
 function methodOperatorCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, op String, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = operatorMethod(op)
+	if refusedHook(c, p: p, ms: ms, node: e, t: t, name: name, errs: errs) then return ast.noType
 	var method as ast.FuncID
 	if not methodOf(c, p: p, ms: ms, t: t, name: name, node: e, method: method, errs: errs) then return ast.noType
 	if method == ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType or not meetsOperator(p, ms: ms, f: method, op: op) 'none'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errTypeMismatch, msg: unusableOperatorMethodWords(p, ms: ms, op: op, t: t, method: method), errs: errs)
+		failUnlessRefused(c, p: p, ms: ms, t: t, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errTypeMismatch, msg: unusableOperatorMethodWords(p, ms: ms, op: op, t: t, method: method), fix: diag.Fix.none(), errs: errs)
 		return ast.noType
 	end 'none'
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics)
