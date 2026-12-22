@@ -1274,6 +1274,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-22 19:41:45 | 168fd03a | A test program that asks for a file beside its name answers by where it is staged | 347952 | 5921 | 6750 | 6736 | 15581348 | 1411.2 | 1470.6 | eric-pc x64-windows | C2 +8.6% since a255eb91, Cached +20.2% since a255eb91, Lint +5.9% since a255eb91 | 4330 | 89968 | 0.6 | 0.7 | 1.6 | 16159 | — |
 | 2026-12-22 19:43:29 | b1269476 | No wait for the end of a process answers from its clock, and a child that cannot be watched is reaped | 347952 | 5925 | 6792 | 7087 | 15581732 | 1404.2 | 1465.9 | eric-pc x64-windows | C2 +14.2% since a255eb91, Cached +21.5% since a255eb91, Lint +6.8% since a255eb91 | 4377 | 90207 | 4.5 | 1.3 | 0.4 | 16298 | — |
 | 2026-12-22 19:51:04 | 676b9995 | Keep an unread extension target from redirecting an alias to the library | 347958 | 6087 | 7117 | 6941 | 15581988 | 1419.8 | 1482.3 | eric-pc x64-windows | C2 +11.8% since a255eb91, Cached +20.7% since a255eb91, Lint +7.2% since a255eb91 | 4351 | 90207 | 4.2 | 2.2 | 1.1 | 16367 | — |
+| 2026-12-22 20:05:08 | 1da6d3f3 | A death of the compiler on one program ends the whole run of fix, rename, qualify or rewrite | 348906 | 6005 | 6865 | 7024 | 15709412 | 1418.0 | 1480.6 | eric-pc x64-windows | C2 +12.9% since a255eb91, Cached +19.8% since a255eb91, Lint +9.2% since a255eb91 | 4328 | 90207 | 3.9 | 1.0 | 1.2 | 16704 | — |
 
 ## Accepted rises
 
@@ -1720,6 +1721,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-22 19:41:45 | 168fd03a | eric-pc x64-windows | 6 | 78036767 | 10864.6 | 13046 | 1156.2 | 2.023 | 2.03 | 1.83 | — | 57675510 | 2.028 |
 | 2026-12-22 19:43:29 | b1269476 | eric-pc x64-windows | 6 | 78065562 | 10866.2 | 13250 | 1157.5 | 2.023 | 2.30 | 1.87 | — | 57675510 | 2.028 |
 | 2026-12-22 19:51:04 | 676b9995 | eric-pc x64-windows | 6 | 78065562 | 10866.2 | 13421 | 1157.4 | 2.023 | 1.92 | 1.81 | — | 57675510 | 2.028 |
+| 2026-12-22 20:05:08 | 1da6d3f3 | eric-pc x64-windows | 6 | 78065562 | 10866.2 | 13328 | 1157.3 | 2.023 | 1.94 | 1.83 | — | 57675510 | 2.028 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
