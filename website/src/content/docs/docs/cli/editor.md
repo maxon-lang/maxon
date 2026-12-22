@@ -38,9 +38,11 @@ that holds `stdlib/`, `runtime/` and `maxon-bin/`) by any compiler but that chec
 - **Diagnostics**, published for every document of a project after its check, with the code of the error (`E3005`), the place
   `maxon check` names, and quick fixes where the diagnostic names a fix: the one `maxon fix` makes, and one more action,
   "Fix every problem of this file that has one repair", where a document has several that are each the only change.
-- **Hover**, **go to definition**, **rename** (within the document), **completion** after a `.`, **semantic tokens**,
+- **Hover**, **go to definition**, **rename** (within the document; a method and the requirements it meets throughout the program), **completion** after a `.`, **semantic tokens**,
   **document symbols**, **folding** and **linked editing** of a block's name and its `end` label, and **formatting** (one edit
   that lays the document out as `maxon fmt` does).
+- **Hover** also says what the check found where the cursor is: that a value read there was moved or lent, and at which
+  line, why a function may wait, and which capabilities the calls of a parameter that is only read pass it.
 - A buffer that does not parse answers nothing for hover, definition and rename where the syntax error is, never a guess; the
   outline and the folds are read from a parse that recovers.
 

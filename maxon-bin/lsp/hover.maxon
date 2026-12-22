@@ -20,6 +20,8 @@ let SlashByte = 47 as Byte
 
 let SelfWord = "self"
 
+let MaxCallSitesShown = 10
+
 function answerHover(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
 	return answerAtPosition(session, call: call, answer: hoverAt)
 end 'answerHover'
@@ -33,7 +35,7 @@ function hoverAt(session Session, asked Asked, position TextPosition) returns js
 		none then return jsonrpc.Reply.nothing()
 	end 'read'
 	match consumes siteAt(asked, read: read) 'site'
-		some(site) then return markdownReply(describe(asked.snapshot.project, referent: site.referent))
+		some(site) then return markdownReply(describe(asked.snapshot.project, module: read.file.module, site: site))
 		none then break 'site'
 	end 'site'
 	match consumes selfAt(asked.snapshot.project, read: read) 'self'
@@ -83,25 +85,86 @@ function textObject(mutates doc JsonDoc, lead LeadMember, key String, text Strin
 	return object.finish(doc)
 end 'textObject'
 
-// describe is the hover of a referent: its declaration as code, what the comment above its declaration says of it, what its
-// declared state makes of it, and what it is to the declaration that holds it.
-function describe(p ast.Project, referent Referent) returns String
+// describe is the hover of the name at site in module: its declaration as code, what the comment above its declaration says
+// of it, what its declared state makes of it, what the check holds of the value read there, and what it is to the
+// declaration that holds it.
+function describe(p ast.Project, module Count, site NameSite) returns String
+	let referent = site.referent.clone()
 	var described as String
 	match consumes placeOf(p, referent: referent) 'place'
 		some(place) then described = withProse(codeOf(declaredSignature(p, referent: referent, place: place)), prose: docCommentAbove(moduleOf(p, id: place.module).tree, at: place.at))
 		none then described = codeOf(tableSignature(p, referent: referent))
 	end 'place'
-	return withProse(withProse(described, prose: factsOf(p, referent: referent)), prose: roleOf(p, referent: referent))
+	let stated = withProse(described, prose: factsOf(p, referent: referent))
+	let captured = capturedFlowLines(p, module: module, referent: referent, at: site.at)
+	let held = flowLines(p, module: module, node: site.node) if captured.isEmpty() else captured
+	return withProse(withProse(stated, prose: held), prose: roleOf(p, referent: referent))
 end 'describe'
+
+// capturedFlowLines are what the check holds of a local at the closures around the byte at that take it: the check reads a
+// captured variable where the closure is made, and keeps what it holds of it there, not at the reads in the closure's body.
+function capturedFlowLines(p ast.Project, module Count, referent Referent, at Count) returns String
+	var declared as ast.LocalID
+	match referent 'referent'
+		local(_, local) then declared = local
+		declaration or
+		function or
+		type or
+		field or
+		caseOf or
+		view then return ""
+	end 'referent'
+	let tree = share(p.moduleAt(module).tree)
+	let typing = p.typingAt(module)
+	var lines = ""
+	for slot in typing.closures.inKeyOrder() 'closures'
+		let closure = try typing.closures.keyAt(slot) as ast.NodeID otherwise panic("capturedFlowLines: a node past the tree's")
+		if not isWritten(tree, e: closure, at: at) then continue 'closures'
+		for capture in typing.closures.valueAt(slot).captures 'captures'
+			if capturedLocal(typing, local: capture.innerLocal) == declared then lines = withProse(lines, prose: flowLines(p, module: module, node: capture.refNode))
+		end 'captures'
+	end 'closures'
+	return lines
+end 'capturedFlowLines'
+
+// isWritten is whether the byte at is among those the expression e writes.
+function isWritten(tree ast.Tree, e ast.NodeID, at Count) returns bool
+	if at < ast.exprStart(tree, e: e) then return false
+	return match ast.exprEnd(tree, e: e) 'finish'
+		some(finish) gives at < finish
+		none gives false
+	end 'finish'
+end 'isWritten'
 
 function codeOf(text String) returns String
 	return "{CodeFenceOpen}{text}{CodeFenceClose}"
 end 'codeOf'
 
+// withProse is text with prose as a paragraph after it, where either may be empty.
 function withProse(text String, prose String) returns String
 	if prose.isEmpty() then return text.clone()
+	if text.isEmpty() then return prose.clone()
 	return "{text}\n\n{prose}"
 end 'withProse'
+
+// flowLines are what the check holds of the value that node of module reads there, a paragraph for each note.
+function flowLines(p ast.Project, module Count, node ast.NodeID) returns String
+	var slot as Count
+	if not p.typingAt(module).flowNotes.find(node as Count, slot: slot) then return ""
+	var lines = ""
+	for note in p.typingAt(module).flowNotes.valueAt(slot) 'notes'
+		lines = withProse(lines, prose: flowLine(note))
+	end 'notes'
+	return lines
+end 'flowLines'
+
+function flowLine(note ast.FlowNote) returns String
+	return match note.kind 'kind'
+		flowMoved gives "{note.text} — moved at line {note.line}"
+		flowTied gives "{note.text} — tied at line {note.line}"
+		flowPlain gives note.text.clone()
+	end 'kind'
+end 'flowLine'
 
 // declaredSignature is the line of the source that declares the referent at place; a local adds its type, which its
 // declaration may leave to the check.
@@ -222,21 +285,40 @@ end 'declaredAbove'
 function localRole(p ast.Project, module diag.ModuleID, local ast.LocalID) returns String
 	let entry = p.typingAt(moduleIndex(module)).localAt(local as Count)
 	if not entry.isParam then return "Local of type `{brandedName(p, t: entry.ty, brand: entry.brand)}`."
-	for f in functionsOf(moduleOf(p, id: module)) 'functions'
-		for declared in f.params 'params'
-			if declared.id == entry.definedAt then return "Parameter of `{f.name}`."
-		end 'params'
-	end 'functions'
-	return ""
+	return match consumes parameterDeclaredAt(moduleOf(p, id: module), node: entry.definedAt) 'declared'
+		some(declared) gives "Parameter of `{declared.declaring.name}`."
+		none gives ""
+	end 'declared'
 end 'localRole'
 
-// factsOf is what the declared state makes of the referent: what a local holds and what it owes, what a parameter's
-// convention asks of an argument, and what a call does to a method's receiver.
+// ParameterPlace is a parameter where its module declares it: the function, and the parameter's place among its parameters.
+type ParameterPlace
+	var declaring as ast.FuncDecl
+	var place as Count
+
+	static function of(consumes declaring ast.FuncDecl, place Count) returns ParameterPlace
+		return ParameterPlace{declaring: declaring, place: place}
+	end 'of'
+end 'ParameterPlace'
+
+// parameterDeclaredAt is the parameter that node declares, none where no function of the module declares one there, as a
+// closure's parameter is not.
+function parameterDeclaredAt(m ast.Module, node ast.NodeID) returns Option with ParameterPlace
+	for f in functionsOf(m) 'functions'
+		for (place, declared) in f.params.enumerated() 'params'
+			if declared.id == node then return Option.some(ParameterPlace.of(f.clone(), place: place as Count))
+		end 'params'
+	end 'functions'
+	return Option.none
+end 'parameterDeclaredAt'
+
+// factsOf is what the check makes of the referent: what a local holds and what it owes, what a parameter's convention asks
+// of an argument, what a call does to a method's receiver, and why a function may wait.
 function factsOf(p ast.Project, referent Referent) returns String
 	return match referent 'referent'
-		local(module, local) gives localFacts(p, entry: p.typingAt(moduleIndex(module)).localAt(local as Count))
-		function(func) gives receiverFacts(funcEntryOf(p, func: func))
-		declaration(module, node) gives declaredFunctionFacts(moduleOf(p, id: module), node: node)
+		local(module, local) gives localFacts(p, module: module, local: local)
+		function(func) gives functionFacts(p, func: func)
+		declaration(module, node) gives declarationFacts(p, module: module, node: node)
 		type or
 		field or
 		caseOf or
@@ -245,20 +327,249 @@ function factsOf(p ast.Project, referent Referent) returns String
 end 'factsOf'
 
 // localFacts is a parameter's type with what its convention asks of an argument, or another local's type with the capability
-// of the value it holds; either, where it owns a value of a type with destructors, with what it owes.
-function localFacts(p ast.Project, entry ast.LocalEntry) returns String
+// of the value it holds; a `let` parameter adds what its callers pass it, and either, where it owns a value of a type with
+// destructors, what it owes.
+function localFacts(p ast.Project, module diag.ModuleID, local ast.LocalID) returns String
+	let entry = p.typingAt(moduleIndex(module)).localAt(local as Count)
 	let typed = brandedName(p, t: entry.ty, brand: entry.brand)
 	if entry.isParam 'parameter'
-		let owed = obligationOf(p, t: entry.ty) if ownsArgument(entry.conv) else ""
-		return withProse("{typed}, {conventionClass(entry.conv)}", prose: owed)
+		let owed = obligationOf(p, t: entry.ty) if ast.ownsValue(entry.conv) else ""
+		let passed = calledWith(p, module: module, definedAt: entry.definedAt) if entry.conv == ast.Convention.convLet else ""
+		return withProse("{typed}, {conventionClass(entry.conv)}{passed}", prose: owed)
 	end 'parameter'
-	return withProse("{typed} — {capabilityOf(p, t: entry.ty)}", prose: obligationOf(p, t: entry.ty))
+	let held = capabilityPhrase(capabilityOfLocal(p, module: moduleIndex(module), entry: entry))
+	return withProse("{typed} — {held}", prose: obligationOf(p, t: entry.ty))
 end 'localFacts'
 
-function capabilityOf(p ast.Project, t ast.TypeID) returns String
-	if ast.typeKind(ast.TypeSlot.none(), reads: p.types, t: t) == ast.TypeKind.builtinFrozen then return "frozen: read-only, shareable with other threads"
-	return "mutable"
-end 'capabilityOf'
+// calledWith says what the calls of a function pass its parameter declared at definedAt, in the order of the modules and of
+// their texts, and is empty where no call passes it an argument. A send, and a call through a value or an interface,
+// chooses its function where it runs, and is not listed.
+function calledWith(p ast.Project, module diag.ModuleID, definedAt ast.NodeID) returns String
+	var declared as ParameterPlace
+	match consumes parameterDeclaredAt(moduleOf(p, id: module), node: definedAt) 'declared'
+		some(found) then declared = found
+		none then return ""
+	end 'declared'
+	var func as ast.FuncID
+	match consumes moduleOf(p, id: module).tables.nodeFunc(declared.declaring.id) 'function'
+		some(found) then func = found
+		none then return ""
+	end 'function'
+	var shown = ast.StringList.create(0)
+	var total = 0 as Count
+	for caller in 0 upto p.moduleCount() 'modules'
+		for argument in argumentsPassed(p, module: caller, func: func, place: declared.place) 'arguments'
+			total = table.successor(total)
+			if shown.count() < MaxCallSitesShown then shown.push(callSite(p, module: caller, argument: argument, home: module))
+		end 'arguments'
+	end 'modules'
+	if total == 0 then return ""
+	var more = ""
+	if total > MaxCallSitesShown then more = ", and {total - MaxCallSitesShown} more"
+	return " — called here with: {shown.joined(separator: ", ")}{more}"
+end 'calledWith'
+
+// argumentsPassed are the values that the calls of module give the parameter at place of func, in the order of its text.
+// A call that leaves it to its default gives none, nor does one that did not bind its arguments.
+function argumentsPassed(p ast.Project, module Count, func ast.FuncID, place Count) returns ast.NodeIDList
+	var byOffset = ArgumentsByOffset.new()
+	for slot in p.typingAt(module).calls.inTableOrder() 'calls'
+		let info = p.typingAt(module).calls.valueAt(slot)
+		if not info.kind.runsItsFunction() or place >= info.ordered.count() then continue 'calls'
+		if ast.funcOrigin(ast.FuncSlot.none(), funcReads: p.funcs, f: info.fn) != func then continue 'calls'
+		let argument = info.orderedAt(place)
+		if argument == NoNode or p.typingAt(module).types.at(argument as Count) == ast.noType then continue 'calls'
+		byOffset.insert(p.moduleAt(module).tree.reportStartOf(argument) as Count, value: argument)
+	end 'calls'
+	var arguments = ast.NodeIDList.create(0)
+	for slot in byOffset.inKeyOrder() 'ordered'
+		arguments.push(byOffset.valueAt(slot))
+	end 'ordered'
+	return arguments
+end 'argumentsPassed'
+
+typealias ArgumentsByOffset = table.IntMap with ast.NodeID
+
+// callSite is the capability of the argument of a call in module, with the function that makes the call and the line the
+// argument is on. home is the module of the function called.
+function callSite(p ast.Project, module Count, argument ast.NodeID, home diag.ModuleID) returns String
+	let m = p.moduleAt(module)
+	let at = m.tree.reportStartOf(argument)
+	let word = capabilityWord(capabilityOfValue(p, module: module, node: argument))
+	let line = ast.locateTextOffset(m.tree.lineTable, files: m.files, offset: at).line
+	return "{word} ({callerName(p, m: m, offset: at as Count, home: home)}:{line})"
+end 'callSite'
+
+// callerName names the function of m that holds the offset, by its module's path too where that is not home, and the file
+// by its name where no function holds it.
+function callerName(p ast.Project, m ast.Module, offset Count, home diag.ModuleID) returns String
+	var caller as ast.FuncDecl
+	match consumes functionHolding(m, offset: offset) 'holding'
+		some(found) then caller = found
+		none then return fileNameAt(m, offset: offset)
+	end 'holding'
+	var title as String
+	if caller.testName != "" 'test'
+		title = ast.testHeading(caller.testName)
+	end 'test' else 'named'
+		match consumes m.tables.nodeFunc(caller.id) 'function'
+			some(func) then title = check.funcTitleIn(p, tt: ast.TypeSlot.none(), ft: ast.FuncSlot.none(), f: func)
+			none then title = caller.name.clone()
+		end 'function'
+	end 'named'
+	if m.id == home then return title
+	return "{ast.moduleLinkPath(p, modID: m.id)}.{title}"
+end 'callerName'
+
+function fileNameAt(m ast.Module, offset Count) returns String
+	let at = try offset as diag.U32 otherwise panic("fileNameAt: an offset past a module's text")
+	let file = try m.files.get(ast.findFileIndex(m.files, offset: at)) otherwise panic("fileNameAt: a module's text is of its files")
+	let path = try FilePath.from(file.path) otherwise panic("fileNameAt: the check read a file at a path that is none")
+	return path.filename()
+end 'fileNameAt'
+
+// Capability is what the holder of a value may do with it, as far as what the check recorded makes certain: any is a
+// value that may be borrowed of one who was given it frozen, which its type does not say.
+enum Capability
+	frozen
+	mutable
+	any
+end 'Capability'
+
+// capabilityOfLocal is the capability of the value that a local of module holds: mutable only where the local owns its
+// value, where its parameter asks for a mutable one, and where a loop lends it to be changed.
+function capabilityOfLocal(p ast.Project, module Count, entry ast.LocalEntry) returns Capability
+	if isFrozen(p, t: entry.ty) then return Capability.frozen
+	if entry.isParam 'parameter'
+		let changes = entry.conv == ast.Convention.convMutates or ast.ownsValue(entry.conv)
+		return Capability.mutable if changes else Capability.any
+	end 'parameter'
+	let tree = share(p.moduleAt(module).tree)
+	if entry.definedAt != NoNode and tree.kindOf(entry.definedAt) == ast.NodeKind.forStmt 'loop'
+		let element = p.typingAt(module).nodeLocals.getOr(entry.definedAt as Count, fallback: ast.noLocal) == entry.id
+		return Capability.mutable if element and ast.forStmtIsMutates(tree, id: entry.definedAt) else Capability.any
+	end 'loop'
+	return Capability.any if entry.projected else Capability.mutable
+end 'capabilityOfLocal'
+
+// capabilityOfValue is the capability of the value that the expression node of module gives: mutable only where the
+// expression makes the value there, or reads a local that capabilityOfLocal calls mutable, or a field of either.
+function capabilityOfValue(p ast.Project, module Count, node ast.NodeID) returns Capability
+	if isFrozen(p, t: p.typingAt(module).types.at(node as Count)) then return Capability.frozen
+	let tree = share(p.moduleAt(module).tree)
+	let value = ast.throughPanicTry(tree, e: ast.through(tree, e: node))
+	let kind = tree.kindOf(value)
+	if kind == ast.NodeKind.castExpr then return capabilityOfValue(p, module: module, node: ast.castExprE(tree, id: value))
+	if kind == ast.NodeKind.nameExpr then return capabilityOfName(p, module: module, node: value)
+	if kind == ast.NodeKind.selfExpr then return capabilityOfReceiver(p, module: module, offset: tree.startOf(value) as Count)
+	if kind == ast.NodeKind.memberExpr then return capabilityOfMember(p, module: module, node: value)
+	if kind == ast.NodeKind.callExpr then return capabilityOfCall(p, module: module, node: value)
+	return Capability.mutable if isMadeThere(kind) else Capability.any
+end 'capabilityOfValue'
+
+// isMadeThere is whether an expression of the kind makes its value where it stands.
+function isMadeThere(kind ast.NodeKind) returns bool
+	return kind == ast.NodeKind.intLit or kind == ast.NodeKind.floatLit or kind == ast.NodeKind.strLit or kind == ast.NodeKind.byteStrLit or kind == ast.NodeKind.boolLit or kind == ast.NodeKind.charLit or kind == ast.NodeKind.tupleExpr or kind == ast.NodeKind.structLitExpr or kind == ast.NodeKind.collectionLitExpr or kind == ast.NodeKind.unaryExpr or kind == ast.NodeKind.binaryExpr or kind == ast.NodeKind.awaitExpr or kind == ast.NodeKind.asyncExpr or kind == ast.NodeKind.spawnExpr or kind == ast.NodeKind.closureExpr or kind == ast.NodeKind.fromExpr or kind == ast.NodeKind.typeQueryExpr
+end 'isMadeThere'
+
+function capabilityOfName(p ast.Project, module Count, node ast.NodeID) returns Capability
+	var slot as Count
+	if not p.typingAt(module).names.find(node as Count, slot: slot) then return Capability.any
+	let info = p.typingAt(module).names.valueAt(slot).clone()
+	return match info.kind 'kind'
+		nameLocal gives capabilityOfLocal(p, module: module, entry: p.typingAt(module).localAt(info.local as Count))
+		nameSelfField gives capabilityOfSelfField(p, module: module, node: node, holder: info.local)
+		nameUnresolved or
+		nameConst or
+		namePromiseHandle or
+		nameFunc gives Capability.any
+	end 'kind'
+end 'capabilityOfName'
+
+// capabilityOfSelfField is the capability of a bare field name read at node: that of the receiver, or of what a closure
+// captured of it, which holder names.
+function capabilityOfSelfField(p ast.Project, module Count, node ast.NodeID, holder ast.LocalID) returns Capability
+	if holder != ast.noLocal then return capabilityOfLocal(p, module: module, entry: p.typingAt(module).localAt(holder as Count))
+	return capabilityOfReceiver(p, module: module, offset: p.moduleAt(module).tree.startOf(node) as Count)
+end 'capabilityOfSelfField'
+
+function capabilityOfReceiver(p ast.Project, module Count, offset Count) returns Capability
+	return match consumes receiverAt(p, module: module, offset: offset) 'receiver'
+		some(receiver) gives capabilityOfLocal(p, module: module, entry: receiver)
+		none gives Capability.any
+	end 'receiver'
+end 'capabilityOfReceiver'
+
+function capabilityOfMember(p ast.Project, module Count, node ast.NodeID) returns Capability
+	var slot as Count
+	if not p.typingAt(module).members.find(node as Count, slot: slot) then return Capability.any
+	return match p.typingAt(module).members.valueAt(slot).kind 'kind'
+		memberField gives capabilityOfValue(p, module: module, node: ast.memberExprObj(p.moduleAt(module).tree, id: node))
+		memberEnumCase or
+		memberUnionCase gives Capability.mutable
+		memberUnresolved or
+		memberEnumName or
+		memberEnumOrdinal or
+		memberEnumRaw or
+		memberUnionName or
+		memberUnionOrdinal or
+		memberUnionRaw or
+		memberRawField or
+		memberCaseName or
+		memberCaseOrdinal or
+		memberCaseRaw or
+		memberCaseRawField or
+		memberAllCases or
+		memberAllCaseNames or
+		memberLimit or
+		memberView or
+		memberSelfHandle or
+		memberOwnerHandle or
+		memberPromiseInner gives Capability.any
+	end 'kind'
+end 'capabilityOfMember'
+
+// capabilityOfCall is mutable for a call whose result its caller owns; one through a function value says nothing of it.
+function capabilityOfCall(p ast.Project, module Count, node ast.NodeID) returns Capability
+	var slot as Count
+	if not p.typingAt(module).calls.find(node as Count, slot: slot) then return Capability.any
+	let owned = p.typingAt(module).calls.valueAt(slot).result == ast.ResultConv.resultOwned
+	return match p.typingAt(module).calls.valueAt(slot).kind 'kind'
+		callUnionCtor gives Capability.mutable
+		callFunction or
+		callMethod or
+		callStatic or
+		callCopy or
+		callBound or
+		callSend gives Capability.mutable if owned else Capability.any
+		callUnresolved or
+		callPrint or
+		callPrintError or
+		callValue gives Capability.any
+	end 'kind'
+end 'capabilityOfCall'
+
+// capabilityWord names a capability where a call passes the value.
+function capabilityWord(capability Capability) returns String
+	return match capability 'capability'
+		frozen gives FrozenWord
+		mutable gives "mutable"
+		any gives "any"
+	end 'capability'
+end 'capabilityWord'
+
+// capabilityPhrase is what a local's hover says of the capability of its value.
+function capabilityPhrase(capability Capability) returns String
+	return match capability 'capability'
+		frozen gives "{FrozenWord}: read-only, shareable with other threads"
+		mutable gives capabilityWord(capability)
+		any gives conventionClass(ast.Convention.convLet)
+	end 'capability'
+end 'capabilityPhrase'
+
+function isFrozen(p ast.Project, t ast.TypeID) returns bool
+	return t != ast.noType and ast.typeKind(ast.TypeSlot.none(), reads: p.types, t: t) == ast.TypeKind.builtinFrozen
+end 'isFrozen'
 
 // conventionClass is what a parameter's convention asks of the argument a call passes.
 function conventionClass(conv ast.Convention) returns String
@@ -270,10 +581,6 @@ function conventionClass(conv ast.Convention) returns String
 		convDestructs gives "owned: a call moves its argument in and ends it"
 	end 'conv'
 end 'conventionClass'
-
-function ownsArgument(conv ast.Convention) returns bool
-	return conv == ast.Convention.convConsumes or conv == ast.Convention.convDestructs
-end 'ownsArgument'
 
 // obligationOf is what an owner of a value of type t must do with it: a type that declares destructors cannot be dropped,
 // so every path ends the value with one of them.
@@ -287,21 +594,36 @@ function obligationOf(p ast.Project, t ast.TypeID) returns String
 	return "linear: consume it with a finalizer ({finalizers.joined(separator: ", ")}) on every path"
 end 'obligationOf'
 
+// declarationFacts is functionFacts of the function that the module declares at node, empty where node declares none.
+function declarationFacts(p ast.Project, module diag.ModuleID, node ast.NodeID) returns String
+	return match consumes moduleOf(p, id: module).tables.nodeFunc(node) 'declared'
+		some(func) gives functionFacts(p, func: func)
+		none gives ""
+	end 'declared'
+end 'declarationFacts'
+
+// functionFacts is what a call of func does to its receiver, and why it may wait on another party.
+function functionFacts(p ast.Project, func ast.FuncID) returns String
+	return withProse(receiverFacts(funcEntryOf(p, func: func)), prose: waitFacts(p, func: func))
+end 'functionFacts'
+
 function receiverFacts(entry ast.FuncEntry) returns String
 	if not entry.hasReceiver then return ""
 	return receiverMoves(entry.selfConv)
 end 'receiverFacts'
 
-// declaredFunctionFacts is what a call does to the receiver of the method the module declares at node, where node is one.
-function declaredFunctionFacts(m ast.Module, node ast.NodeID) returns String
-	for f in functionsOf(m) 'functions'
-		if f.id == node and not f.isStatic then return receiverMoves(ast.parseConvention(f.receiver))
-	end 'functions'
-	return ""
-end 'declaredFunctionFacts'
+// waitFacts says why func may wait on another party, in the words of the refusal of such a method (E3210), and is empty
+// where it does not.
+function waitFacts(p ast.Project, func ast.FuncID) returns String
+	// The cause names the function it was found in, which for an instance is its origin.
+	let origin = ast.funcOrigin(ast.FuncSlot.none(), funcReads: p.funcs, f: func)
+	let why = check.partyWhyOf(p, f: origin)
+	if why.cause == ast.PartyCause.noCause then return ""
+	return "may wait: {check.partyWaitText(p, tt: ast.TypeSlot.none(), ft: ast.FuncSlot.none(), method: origin, why: why)}"
+end 'waitFacts'
 
 function receiverMoves(conv ast.Convention) returns String
-	if not ownsArgument(conv) then return ""
+	if not ast.ownsValue(conv) then return ""
 	return "takes `{conv.keyword()} self`: a call moves the receiver"
 end 'receiverMoves'
 
@@ -369,19 +691,29 @@ function selfAt(p ast.Project, read ReadAt) returns Option with String
 		let typed = typing.types.at(id as Count)
 		if typed == ast.noType then return Option.none
 		let named = typeNameOf(p, t: typed)
-		return Option.some(withProse(codeOf("{SelfWord} {named}"), prose: receiverClassAt(p, module: read.file.module, offset: read.offset, named: named)))
+		let stated = withProse(codeOf("{SelfWord} {named}"), prose: receiverClassAt(p, module: read.file.module, offset: read.offset, named: named))
+		return Option.some(withProse(stated, prose: flowLines(p, module: read.file.module, node: id)))
 	end 'records'
 	return Option.none
 end 'selfAt'
 
 // receiverClassAt is the receiver's type with what the convention of the method whose body holds the offset asks of it.
 function receiverClassAt(p ast.Project, module Count, offset Count, named String) returns String
-	let m = p.moduleAt(module)
-	for f in functionsOf(m) 'functions'
-		if not spansOffset(m, id: f.id, offset: offset) then continue 'functions'
-		for local in p.typingAt(module).locals 'locals'
-			if local.isSelf and local.definedAt == f.id then return "{named}, {conventionClass(local.conv)}"
-		end 'locals'
-	end 'functions'
-	return ""
+	return match consumes receiverAt(p, module: module, offset: offset) 'receiver'
+		some(receiver) gives "{named}, {conventionClass(receiver.conv)}"
+		none gives ""
+	end 'receiver'
 end 'receiverClassAt'
+
+// receiverAt is the receiver of the method of module whose declaration spans the offset.
+function receiverAt(p ast.Project, module Count, offset Count) returns Option with ast.LocalEntry
+	var method as ast.FuncDecl
+	match consumes functionHolding(p.moduleAt(module), offset: offset) 'holding'
+		some(found) then method = found
+		none then return Option.none
+	end 'holding'
+	for local in p.typingAt(module).locals 'locals'
+		if local.isSelf and local.definedAt == method.id then return Option.some(local.clone())
+	end 'locals'
+	return Option.none
+end 'receiverAt'

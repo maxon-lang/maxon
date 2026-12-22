@@ -60,13 +60,13 @@ function verifyRequirement(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		end 'party'
 		return
 	end 'intrinsic'
-	c.partyWhy = PartyWhy.none()
+	c.partyWhy = ast.PartyWhy.none()
 	if mayWaitOnParty(c, p: p, ms: ms, f: method) 'party'
 		let why = c.partyWhy.clone()
-		if why.cause == PartyCause.callUnseen 'unseen'
-			checkFail(c.modID, off: site, code: diag.errHolderMayWait, msg: "{held}, but it calls what the check cannot see{inFunction(p, ms: ms, method: method, at: why.at)}: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party; call a function by name, or through an interface that requires service", errs: errs)
+		if why.cause == ast.PartyCause.callUnseen 'unseen'
+			checkFail(c.modID, off: site, code: diag.errHolderMayWait, msg: "{held}, but {partyUnseenText(p, tt: ms.types, ft: ms.funcs, method: method, at: why.at)}; call a function by name, or through an interface that requires service", errs: errs)
 		end 'unseen' else 'waits'
-			checkFail(c.modID, off: site, code: diag.errCapabilityConversion, msg: "{held} and it may not wait on another party, which it does ({partyWaitText(p, ms: ms, method: method, why: why)}); take the reply in another message, or leave the wait out of the method", errs: errs)
+			checkFail(c.modID, off: site, code: diag.errCapabilityConversion, msg: "{held} and it may not wait on another party, which it does ({partyWaitText(p, tt: ms.types, ft: ms.funcs, method: method, why: why)}); take the reply in another message, or leave the wait out of the method", errs: errs)
 		end 'waits'
 	end 'party'
 	if own 'sends'
@@ -84,21 +84,27 @@ function verifyRequirement(mutates c Checker, p ast.Project, mutates ms ast.Modu
 end 'verifyRequirement'
 
 // inFunction says where a cause was found when it is not the method itself.
-function inFunction(p ast.Project, ms ast.ModuleState, method ast.FuncID, at ast.FuncID) returns String
+function inFunction(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, method ast.FuncID, at ast.FuncID) returns String
 	if at == ast.noFunc or at == method then return ""
-	return ", in '{funcTitle(p, ms: ms, f: at)}', which it calls"
+	return ", in '{funcTitleIn(p, tt: tt, ft: ft, f: at)}', which it calls"
 end 'inFunction'
 
-// partyWaitText is how a method waits on another party, by the cause the wait inference found first.
-function partyWaitText(p ast.Project, ms ast.ModuleState, method ast.FuncID, why PartyWhy) returns String
-	if why.cause == PartyCause.replyKept 'reply'
-		return "it keeps or awaits a reply of a service, or starts a service whose factory throws{inFunction(p, ms: ms, method: method, at: why.at)}"
+// partyUnseenText is how a method may wait on another party by a call the check cannot see, found in the function at.
+function partyUnseenText(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, method ast.FuncID, at ast.FuncID) returns String
+	return "it calls what the check cannot see{inFunction(p, tt: tt, ft: ft, method: method, at: at)}: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party"
+end 'partyUnseenText'
+
+// partyWaitText is how a method waits on another party, by the cause found first.
+export function partyWaitText(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, method ast.FuncID, why ast.PartyWhy) returns String
+	if why.cause == ast.PartyCause.replyKept 'reply'
+		return "it keeps or awaits a reply of a service, or starts a service whose factory throws{inFunction(p, tt: tt, ft: ft, method: method, at: why.at)}"
 	end 'reply'
-	if why.cause == PartyCause.otherModule and why.at == method 'published'
+	if why.cause == ast.PartyCause.callUnseen then return partyUnseenText(p, tt: tt, ft: ft, method: method, at: why.at)
+	if why.cause == ast.PartyCause.otherModule and why.at == method 'published'
 		return "its module published that it may wait on another party or call what the check cannot see"
 	end 'published'
-	if why.cause == PartyCause.otherModule and why.at != ast.noFunc 'module'
-		return "it calls '{funcTitle(p, ms: ms, f: why.at)}', which may wait on another party or call what the check cannot see"
+	if why.cause == ast.PartyCause.otherModule and why.at != ast.noFunc 'module'
+		return "it calls '{funcTitleIn(p, tt: tt, ft: ft, f: why.at)}', which may wait on another party or call what the check cannot see"
 	end 'module'
 	return "it calls what may wait on another party"
 end 'partyWaitText'

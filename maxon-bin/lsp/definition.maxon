@@ -14,6 +14,8 @@ type Place
 	end 'sameAs'
 end 'Place'
 
+typealias Places = Array with Place
+
 // Referent is what a name of a document stands for, as the check resolved it: a declaration the tree holds by its node, a
 // local of a function, or a function, a type, a field or a case of a type that the tables hold, or a view of the built-in
 // table (index into ast.Builtins.views) read on a value of owner as a value of viewed.
@@ -567,13 +569,43 @@ end 'typePlace'
 function memberPlace(p ast.Project, owner ast.TypeID, index Count, field bool) returns Option with Place
 	var nodes = MemberNodes.create(0)
 	match declOfType(p, t: owner) 'decl'
-		some(decl) then nodes = memberNodesOf(decl, fields: field)
+		some(decl) then nodes = messageNodes(decl) if isRequestShape(p, entry: typeEntryOf(p, t: owner)) else memberNodesOf(decl, fields: field)
 		none then return Option.none
 	end 'decl'
 	if index >= nodes.count() then return Option.none
 	let module = typeEntryOf(p, t: owner).decl.module
-	return Option.some(Place.of(module, at: moduleOf(p, id: module).tree.declNameStart(nodes.get(index)) as Count))
+	return Option.some(Place.of(module, at: nameStartOf(moduleOf(p, id: module).tree, id: nodes.get(index))))
 end 'memberPlace'
+
+// isRequestShape is whether entry, which has a declaration, is a service's request union or that union's companion. The
+// compiler's other types of a service are declared where the service is too, and their cases are no messages.
+function isRequestShape(p ast.Project, entry ast.TypeEntry) returns bool
+	if not ast.hasRequestUnion(p, ref: entry.decl) then return false
+	let request = ast.nestedAliasName(ast.declName(p, ref: entry.decl), name: ast.ServiceMember.request.word())
+	return entry.name == request or entry.name == ast.nestedAliasName(request, name: ast.unionCasesMember)
+end 'isRequestShape'
+
+// messageNodes are the messages that the declaration of a service declares, in the order of its request union's cases.
+function messageNodes(decl ast.Decl) returns MemberNodes
+	var nodes = MemberNodes.create(0)
+	match decl 'decl'
+		typeDecl(t) then pushMessageNodes(t.methods, into: nodes)
+		enumDecl or
+		unionDecl or
+		funcDecl or
+		constDecl or
+		aliasDecl or
+		interfaceDecl or
+		extensionDecl then panic("messageNodes: a request union is declared by a service")
+	end 'decl'
+	return nodes
+end 'messageNodes'
+
+function pushMessageNodes(methods ast.FuncDeclList, mutates into MemberNodes)
+	for method in methods 'methods'
+		if ast.isMessageKind(method) then into.push(method.id)
+	end 'methods'
+end 'pushMessageNodes'
 
 typealias MemberNodes = Array with ast.NodeID
 

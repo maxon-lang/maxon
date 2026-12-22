@@ -1,0 +1,64 @@
+// The notes that hover shows at a read (ast.Typing.flowNotes): what the ownership pass holds of the local there, in the
+// words of its diagnostics. Keeping a note changes nothing that the pass checks. A later walk of a node replaces its
+// notes, and one with nothing to say of it leaves them.
+
+// readNotes keeps at node what s says of the local l, which node reads at site. It returns before it allocates where l
+// holds its value and takes part in no lend.
+function readNotes(mutates o Ownership, p ast.Project, ms ast.ModuleState, node ast.NodeID, l ast.LocalID, site diag.U32, s OwnState)
+	if not s.has(l) and not holdsLends(s, holder: l) and not lendOf(s, local: l, side: LendSide.root).isSome() then return
+	var notes = ast.FlowNotes.create(0)
+	match s.find(l) 'fact'
+		some(i) then noteFact(o, p: p, ms: ms, l: l, site: site, fact: s.factAt(i), notes: notes)
+		none then break
+	end 'fact'
+	keepNotes(o, p: p, ms: ms, node: node, l: l, notes: notes, s: s)
+end 'readNotes'
+
+// noteFact adds to notes what fact, which the local l has, says of a read of the whole of it at site. A change under what l
+// borrows has the words of its refusal alone (staleRead).
+function noteFact(o Ownership, p ast.Project, ms ast.ModuleState, l ast.LocalID, site diag.U32, fact OwnFact, mutates notes ast.FlowNotes)
+	let name = o.c.typing.localAt(l as Count).name.clone()
+	match fact.kind 'k'
+		factMoved then notes.push(movedNote(o, p: p, ms: ms, l: l, site: site, fact: fact))
+		factUninitialised then notes.push(noteAt(o, p: p, ms: ms, kind: ast.FlowKind.flowPlain, text: uninitialisedText(name), site: fact.site))
+		factPartlyMoved then notes.push(noteAt(o, p: p, ms: ms, kind: ast.FlowKind.flowPlain, text: partlyMovedText(o, p: p, ms: ms, name: name, root: l, fact: fact), site: fact.moveAt(0).site))
+		factLentChanged then break
+	end 'k'
+end 'noteFact'
+
+// movedNote is the note of a read at site of the local l, which fact records as moved: a lazy parameter's read spends it,
+// and an await a promise.
+function movedNote(o Ownership, p ast.Project, ms ast.ModuleState, l ast.LocalID, site diag.U32, fact OwnFact) returns ast.FlowNote
+	let name = o.c.typing.localAt(l as Count).name.clone()
+	if o.c.typing.localAt(l as Count).isLazy then return noteAt(o, p: p, ms: ms, kind: ast.FlowKind.flowPlain, text: lazyReadTwiceText(name), site: fact.site)
+	if fact.dest.kind == OwnDestKind.destAwait then return noteAt(o, p: p, ms: ms, kind: ast.FlowKind.flowMoved, text: promiseReuse(site, fact: fact).msg.clone(), site: fact.site)
+	return noteAt(o, p: p, ms: ms, kind: ast.FlowKind.flowMoved, text: movedReadText(name, site: site, fact: fact), site: fact.site)
+end 'movedNote'
+
+// keepRefusal keeps at node the refusal that a read of the local l gets there, which names its own place and is of what is
+// at site.
+function keepRefusal(mutates o Ownership, p ast.Project, ms ast.ModuleState, node ast.NodeID, l ast.LocalID, consumes refusal String, site diag.U32, s OwnState)
+	var notes = ast.FlowNotes.create(0)
+	notes.push(noteAt(o, p: p, ms: ms, kind: ast.FlowKind.flowPlain, text: refusal, site: site))
+	keepNotes(o, p: p, ms: ms, node: node, l: l, notes: notes, s: s)
+end 'keepRefusal'
+
+// noteAt is the note that says text of what is at site: a move, a declaration, a change or an async call.
+function noteAt(o Ownership, p ast.Project, ms ast.ModuleState, kind ast.FlowKind, consumes text String, site diag.U32) returns ast.FlowNote
+	return ast.FlowNote.make(kind, text: text, line: lineOf(o, p: p, ms: ms, site: site))
+end 'noteAt'
+
+// keepNotes keeps at node the read's notes of the local l, and after them that l holds a tied promise and that a coroutine
+// borrows it, where s says so.
+function keepNotes(mutates o Ownership, p ast.Project, ms ast.ModuleState, node ast.NodeID, l ast.LocalID, consumes notes ast.FlowNotes, s OwnState)
+	var kept = notes
+	match lendOf(s, local: l, side: LendSide.holder) 'tied'
+		some(lend) then kept.push(noteAt(o, p: p, ms: ms, kind: ast.FlowKind.flowTied, text: diag.tiedPromiseEscapes(), site: lend.site))
+		none then break
+	end 'tied'
+	match lendOf(s, local: l, side: LendSide.root) 'lent'
+		some(lend) then kept.push(noteAt(o, p: p, ms: ms, kind: ast.FlowKind.flowPlain, text: lentText(o, p: p, ms: ms, lend: lend), site: lend.site))
+		none then break
+	end 'lent'
+	if kept.count() > 0 then o.c.typing.flowNotes.insert(node as Count, value: kept)
+end 'keepNotes'

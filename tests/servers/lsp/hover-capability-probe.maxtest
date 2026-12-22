@@ -1,5 +1,7 @@
 let CapabilityHoverDirName = "hover-capability"
 
+let CapabilityHoverLibFileName = "lib/a.maxon"
+
 let CapabilityHoverEditedVersion = 2
 
 type CapabilityHovers
@@ -17,40 +19,54 @@ function hoverAfterTheCheck(source String, line LspCoordinate, character LspCoor
 end 'hoverAfterTheCheck'
 
 function hoverAcrossAnEdit(source String, edited String, line LspCoordinate, character LspCoordinate) returns CapabilityHovers throws TestFailure
+	var files = harness.TreeFileArray.create(0)
+	files.push(harness.TreeFile.make(harness.StagedProgramFileName, content: source))
+	return try hoverAcrossAnEditOf(files, hovered: harness.StagedProgramFileName, editedFile: harness.StagedProgramFileName, edited: edited, line: line, character: character)
+end 'hoverAcrossAnEdit'
+
+// The hovers at one position of the file `hovered`, after the check of the staged files and again after `editedFile` is
+// changed to `edited` and checked.
+function hoverAcrossAnEditOf(files harness.TreeFileArray, hovered String, editedFile String, edited String, line LspCoordinate, character LspCoordinate) returns CapabilityHovers throws TestFailure
 	let root = stagedProjectDiagnosticsRoot(CapabilityHoverDirName)
-	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: source)
+	harness.stageTree(root, files: files)
 	var client = LspClient.start()
-	let outcome = collectCapabilityHovers(client, root: root, source: source, edited: edited, line: line, character: character)
+	let outcome = collectCapabilityHovers(client, root: root, files: files, hovered: hovered, editedFile: editedFile, edited: edited, line: line, character: character)
 	client.release()
 	harness.discardStagedDir(root)
 	match outcome 'outcome'
 		hovered(hovers) then return hovers.clone()
 		broke(detail) then try Expect.fail("the capability hover session never reached an answer: {detail}")
 	end 'outcome'
-	panic("hoverAcrossAnEdit: the `broke` arm always throws")
-end 'hoverAcrossAnEdit'
+	panic("hoverAcrossAnEditOf: the `broke` arm always throws")
+end 'hoverAcrossAnEditOf'
 
 union CapabilityHoverOutcome
 	hovered(hovers CapabilityHovers)
 	broke(detail String)
 end 'CapabilityHoverOutcome'
 
-function collectCapabilityHovers(mutates client LspClient, root FilePath, source String, edited String, line LspCoordinate, character LspCoordinate) returns CapabilityHoverOutcome
-	if let hovers = try askedAcrossAnEdit(client, root: root, source: source, edited: edited, line: line, character: character) 'asked'
+function collectCapabilityHovers(mutates client LspClient, root FilePath, files harness.TreeFileArray, hovered String, editedFile String, edited String, line LspCoordinate, character LspCoordinate) returns CapabilityHoverOutcome
+	if let hovers = try askedAcrossAnEdit(client, root: root, files: files, hovered: hovered, editedFile: editedFile, edited: edited, line: line, character: character) 'asked'
 		return CapabilityHoverOutcome.hovered(hovers)
 	end 'asked' else (e) 'sessionBroke'
 		return CapabilityHoverOutcome.broke(e.explained())
 	end 'sessionBroke'
 end 'collectCapabilityHovers'
 
-function askedAcrossAnEdit(mutates client LspClient, root FilePath, source String, edited String, line LspCoordinate, character LspCoordinate) returns CapabilityHovers throws LspClientError
-	let uri = fileUriOf(root.join(harness.StagedProgramFileName))
+function askedAcrossAnEdit(mutates client LspClient, root FilePath, files harness.TreeFileArray, hovered String, editedFile String, edited String, line LspCoordinate, character LspCoordinate) returns CapabilityHovers throws LspClientError
+	let uri = fileUriOf(root.join(FilePath.fromSlash(hovered)))
+	let editedUri = fileUriOf(root.join(FilePath.fromSlash(editedFile)))
 	try openCorpusSession(client, root: CorpusSessionRoot.clientRoot(root.clone()))
 	try client.initialized()
-	try client.openDocument(uri, content: source)
+	try client.openDocument(uri, content: contentOf(files, path: hovered))
 	_ = try client.awaitProjectCheckPublish(uri)
+	if editedFile != hovered 'another'
+		try client.openDocument(editedUri, content: contentOf(files, path: editedFile))
+		_ = try client.awaitProjectCheckPublish(editedUri)
+	end 'another'
 	let checked = try client.hover(uri, line: line, character: character)
-	try client.changeDocument(uri, content: edited, version: CapabilityHoverEditedVersion)
+	try client.changeDocument(editedUri, content: edited, version: CapabilityHoverEditedVersion)
+	_ = try client.awaitProjectCheckPublish(editedUri)
 	let afterEdit = try client.hover(uri, line: line, character: character)
 	return CapabilityHovers.create(checked.contents, afterEdit: afterEdit.contents)
 end 'askedAcrossAnEdit'
@@ -94,3 +110,122 @@ end 'brandedProgram'
 function genericProgram() returns String
 	return String.from(b"typealias Tally = int(0 to u64.max)\n\ninterface Sized\n	function size() returns Tally\nend 'Sized'\n\ntype Crate implements Sized\n	var items as Tally\n\n	static function create() returns Self\n		return Self{items: 3}\n	end 'create'\n\n	function size() returns Tally\n		return self.items\n	end 'size'\nend 'Crate'\n\ntype Box uses T\n	var item as T\n\n	static function create(consumes item T) returns Self\n		return Self{item: item}\n	end 'create'\n\n	function get() returns borrowed T\n		return self.item\n	end 'get'\nend 'Box'\n\ntypealias TallyBox = Box with Tally\n\nfunction larger(a T, b T) uses T returns T where T implements Comparable and Copyable\n	if a > b 'first'\n		return a.clone()\n	end 'first'\n	return b.clone()\nend 'larger'\n\nfunction measure(item Sized) returns Tally\n	return item.size()\nend 'measure'\n\nfunction main() returns ExitCode\n	let crate = Crate.create()\n	let boxed = TallyBox.create(measure(crate))\n	let top = larger(boxed.get(), b: 7)\n	return 0\nend 'main'\n")
 end 'genericProgram'
+
+function hoverAfterTheCheckOf(files harness.TreeFileArray, hovered String, line LspCoordinate, character LspCoordinate) returns String throws TestFailure
+	let hovers = try hoverAcrossAnEditOf(files, hovered: hovered, editedFile: hovered, edited: contentOf(files, path: hovered), line: line, character: character)
+	return hovers.checked
+end 'hoverAfterTheCheckOf'
+
+function contentOf(files harness.TreeFileArray, path String) returns String
+	for file in files 'files'
+		if file.path == path then return file.content.clone()
+	end 'files'
+	panic("contentOf: the staged project holds no {path}")
+end 'contentOf'
+
+function modulesProgram() returns harness.TreeFileArray
+	var files = harness.TreeFileArray.create(0)
+	files.push(harness.TreeFile.make(harness.StagedProgramFileName, content: modulesMainSource()))
+	files.push(harness.TreeFile.make(CapabilityHoverLibFileName, content: modulesLibSource()))
+	return files
+end 'modulesProgram'
+
+function modulesLibSource() returns String
+	return String.from(b"export typealias Tally = int(0 to 100)\n\nexport function describe(amount Tally, extra Tally = 0) returns Tally\n\treturn max(amount, extra)\nend 'describe'\n\nexport function viaLib() returns Tally\n\treturn describe(1)\nend 'viaLib'\n")
+end 'modulesLibSource'
+
+function modulesMainSource() returns String
+	return String.from(b"function main() returns ExitCode\n\tlet a = lib.describe(2, extra: 3)\n\tlet b = lib.viaLib()\n\treturn max(a, b) as ExitCode\nend 'main'\n")
+end 'modulesMainSource'
+
+function movedProgram() returns String
+	return withWords(b"\nfunction hand(consumes words Words) returns Count\n\treturn words.size()\nend 'hand'\n\nfunction main() returns ExitCode\n\tlet words = Words.create()\n\tlet handed = hand(words)\n\tlet again = words.size()\n\treturn 0\nend 'main'\n")
+end 'movedProgram'
+
+function branchMergeProgram() returns String
+	return withWords(b"\nfunction hand(consumes words Words) returns Count\n\treturn words.size()\nend 'hand'\n\nfunction main() returns ExitCode\n\tlet words = Words.create()\n\tlet gate = Words.create()\n\tvar handed = 0 as Count\n\tif gate.size() == 0 'pick'\n\t\thanded = hand(words)\n\tend 'pick' else 'other'\n\t\thanded = words.size()\n\tend 'other'\n\tlet again = words.size()\n\treturn 0\nend 'main'\n")
+end 'branchMergeProgram'
+
+function partialMoveProgram() returns String
+	return withWords(b"\ntype Holder\n\tvar words as Words\n\tvar more as Words\n\n\tstatic function create() returns Self\n\t\treturn Self{words: Words.create(), more: Words.create()}\n\tend 'create'\nend 'Holder'\n\nfunction main() returns ExitCode\n\tlet holder = Holder.create()\n\tlet taken = holder.words\n\tlet field = holder.words.size()\n\tlet again = holder\n\treturn 0\nend 'main'\n")
+end 'partialMoveProgram'
+
+function tiedProgram() returns String
+	return withWords(b"\nfunction bump(words Words) returns Count\n\treturn words.size()\nend 'bump'\n\nfunction main() returns ExitCode\n\tlet words = Words.create()\n\tlet pending = async bump(words)\n\tlet done = await pending\n\treturn 0\nend 'main'\n")
+end 'tiedProgram'
+
+function awaitedProgram() returns String
+	return withWords(b"\nfunction bump(words Words) returns Count\n\treturn words.size()\nend 'bump'\n\nfunction main() returns ExitCode\n\tlet words = Words.create()\n\tlet pending = async bump(words)\n\tlet done = await pending\n\tlet again = await pending\n\treturn 0\nend 'main'\n")
+end 'awaitedProgram'
+
+function lentToCoroutineProgram() returns String
+	return withWords(b"\nfunction bump(words Words) returns Count\n\treturn words.size()\nend 'bump'\n\nfunction main() returns ExitCode\n\tlet words = Words.create()\n\tlet pending = async bump(words)\n\tlet n = words.size()\n\tlet done = await pending\n\treturn 0\nend 'main'\n")
+end 'lentToCoroutineProgram'
+
+function movedInALoopProgram() returns String
+	return withWords(b"\nfunction hand(consumes words Words) returns Count\n\treturn words.size()\nend 'hand'\n\nfunction main() returns ExitCode\n\tlet words = Words.create()\n\tfor round in 0 upto 2 'each'\n\t\tlet n = words.size()\n\t\tlet handed = hand(words)\n\tend 'each'\n\treturn 0\nend 'main'\n")
+end 'movedInALoopProgram'
+
+function unassignedProgram() returns String
+	return withWords(b"\nfunction main() returns ExitCode\n\tvar words as Words\n\tlet n = words.size()\n\treturn 0\nend 'main'\n")
+end 'unassignedProgram'
+
+function lazyReadTwiceProgram() returns String
+	return withWords(b"\nfunction twice(lazy words Words) returns Count\n\tlet first = words.size()\n\tlet second = words.size()\n\treturn max(first, second)\nend 'twice'\n\nfunction main() returns ExitCode\n\tlet n = twice(Words.create())\n\treturn 0\nend 'main'\n")
+end 'lazyReadTwiceProgram'
+
+function forwardedParameterProgram() returns String
+	return withWords(b"\nfunction inner(table Words) returns Count\n\treturn table.size()\nend 'inner'\n\nfunction outer(table Words) returns Count\n\treturn inner(table)\nend 'outer'\n\nfunction main() returns ExitCode\n\tlet frozen = freeze(Words.create())\n\tlet a = outer(frozen)\n\treturn 0\nend 'main'\n")
+end 'forwardedParameterProgram'
+
+function aliasedParameterProgram() returns String
+	return withWords(b"\ntype Shelf\n\texport var words as Words\n\n\tstatic function create() returns Self\n\t\treturn Self{words: Words.create()}\n\tend 'create'\n\n\tfunction contents() returns borrowed Words\n\t\treturn self.words\n\tend 'contents'\nend 'Shelf'\n\nfunction inner(table Words) returns Count\n\treturn table.size()\nend 'inner'\n\nfunction outer(shelf Shelf) returns Count\n\tlet part = shelf.contents()\n\treturn inner(part)\nend 'outer'\n\nfunction main() returns ExitCode\n\tlet frozen = freeze(Shelf.create())\n\tlet a = outer(frozen)\n\treturn 0\nend 'main'\n")
+end 'aliasedParameterProgram'
+
+function borrowChangedProgram() returns String
+	return String.from(b"typealias Names = Array with String\n\nfunction main() returns ExitCode\n\tvar names = Names.create(0)\n\tnames.push(\"a\")\n\tlet first = try names.get(0) otherwise panic(\"one was pushed\")\n\tnames.push(\"b\")\n\tprint(first)\n\treturn 0\nend 'main'\n")
+end 'borrowChangedProgram'
+
+function bareEndProgram() returns String
+	return String.from(b"typealias Tally = int(0 to 100)\n\ntype Gauge\n\tvar level as Tally\n\n\tstatic function create() returns Self\n\t\treturn Self{level: 0}\n\tend 'create'\n\n\tfunction read() returns Tally\n\t\treturn self.level\n\tend\n\n\tfunction raise(mutates self)\n\t\tself.level = 1\n\tend\nend 'Gauge'\n\nfunction main() returns ExitCode\n\tvar gauge = Gauge.create()\n\tgauge.raise()\n\treturn gauge.read() as ExitCode\nend 'main'\n")
+end 'bareEndProgram'
+
+function manyCallsProgram() returns String
+	return String.from(b"typealias Tally = int(0 to 100)\n\nfunction note(amount Tally) returns Tally\n\treturn amount\nend 'note'\n\nfunction main() returns ExitCode\n\tlet v0 = note(0)\n\tlet v1 = note(1)\n\tlet v2 = note(2)\n\tlet v3 = note(3)\n\tlet v4 = note(4)\n\tlet v5 = note(5)\n\tlet v6 = note(6)\n\tlet v7 = note(7)\n\tlet v8 = note(8)\n\tlet v9 = note(9)\n\tlet v10 = note(10)\n\tlet v11 = note(11)\n\tvar most = v0\n\tmost = max(most, v1)\n\tmost = max(most, v2)\n\tmost = max(most, v3)\n\tmost = max(most, v4)\n\tmost = max(most, v5)\n\tmost = max(most, v6)\n\tmost = max(most, v7)\n\tmost = max(most, v8)\n\tmost = max(most, v9)\n\tmost = max(most, v10)\n\tmost = max(most, v11)\n\treturn most as ExitCode\nend 'main'\n")
+end 'manyCallsProgram'
+
+function ledgerSource() returns String
+	return String.from(b"typealias Tally = int(0 to 100)\n\nservice Ledger\n\tvar total as Tally\n\n\tstatic function create() returns Self\n\t\treturn Self{total: 0}\n\tend 'create'\n\n\texport function read() returns Tally\n\t\treturn self.total\n\tend 'read'\nend 'Ledger'\n")
+end 'ledgerSource'
+
+function ledgerWith(rest String) returns String
+	return "{ledgerSource()}{rest}"
+end 'ledgerWith'
+
+function waitingProgram() returns String
+	return ledgerWith(String.from(b"\nfunction transfer(account Ledger.handle) returns Tally\n\tlet total = try await account.read() otherwise 0\n\treturn total\nend 'transfer'\n\nfunction settle(account Ledger.handle) returns Tally\n\treturn transfer(account)\nend 'settle'\n\nfunction main() returns ExitCode\n\tlet account = spawn Ledger.create()\n\tlet total = settle(account.handle)\n\taccount.shutdown()\n\treturn total as ExitCode\nend 'main'\n"))
+end 'waitingProgram'
+
+function directSource() returns String
+	return String.from(b"\nfunction direct(account Ledger.handle) returns Tally\n\tlet total = try await account.read() otherwise 0\n\treturn total\nend 'direct'\n")
+end 'directSource'
+
+function directAnd(body ByteArray) returns String
+	return ledgerWith("{directSource()}{String.from(body)}")
+end 'directAnd'
+
+function directWaitProgram() returns String
+	return directAnd(b"\nfunction main() returns ExitCode\n\tlet account = spawn Ledger.create()\n\tlet total = direct(account.handle)\n\taccount.shutdown()\n\treturn total as ExitCode\nend 'main'\n")
+end 'directWaitProgram'
+
+function parkedProgram() returns String
+	return String.from(b"typealias Tally = int(0 to 100)\n\nfunction parks() returns Tally\n\tScheduler.yield()\n\treturn 1\nend 'parks'\n\nfunction main() returns ExitCode\n\treturn parks() as ExitCode\nend 'main'\n")
+end 'parkedProgram'
+
+function keptLibSource() returns String
+	return String.from(b"type Held\n\tvar total as Count\n\n\tstatic function create() returns Self\n\t\treturn Self{total: 0}\n\tend 'create'\n\n\tfunction size() returns Count\n\t\treturn self.total\n\tend 'size'\nend 'Held'\n\nfunction total(held Held) returns Count\n\treturn held.size()\nend 'total'\n\nexport function tally() returns Count\n\tlet held = Held.create()\n\tlet pending = async total(held)\n\treturn await pending\nend 'tally'\n")
+end 'keptLibSource'
+
+function keptMainSource() returns String
+	return String.from(b"function main() returns ExitCode\n\treturn 0 if lib.tally() == 1 else 1\nend 'main'\n")
+end 'keptMainSource'

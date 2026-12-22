@@ -1,0 +1,225 @@
+// A method that an interface requires and every method that meets the requirement carry one name: renaming one alone leaves
+// the program refused. The family of such a declaration is every requirement, method and default that one rename writes:
+// those of that name among the types and the interfaces that conformance joins.
+
+// FamilyMember is a declaration of a family's name: a requirement of an interface, a method of a type, or a default that an
+// extension of an interface gives. owner is the type or the interface it is of, and endRef the end label of its body, none
+// for a requirement.
+type FamilyMember
+	var owner as Count
+	var place as Place
+	var endRef as ast.NodeID
+
+	static function of(owner Count, consumes place Place, endRef ast.NodeID) returns FamilyMember
+		return FamilyMember{owner: owner, place: place, endRef: endRef}
+	end 'of'
+end 'FamilyMember'
+
+typealias FamilyMembers = Array with FamilyMember
+
+// Family is what a rename of a declaration has to write beside it: nothing for one that is no method and no requirement,
+// the declarations of the program that carry its name with it, or nothing it may, where one of them meets a requirement
+// that the standard library declares.
+union Family
+	apart
+	ofProgram(members FamilyMembers)
+	ofLibrary
+end 'Family'
+
+// TypeGroups are the groups that types and interfaces are joined in, by their handles.
+type TypeGroups
+	var above as table.IntMap with Count
+
+	static function apart() returns TypeGroups
+		return TypeGroups{above: table.IntMap.new()}
+	end 'apart'
+
+	// rootOf is the one of its group that stands for all of them.
+	function rootOf(member Count) returns Count
+		var at = member
+		while above.has(at) 'up'
+			at = above.getOr(at, fallback: at)
+		end 'up'
+		return at
+	end 'rootOf'
+
+	function join(mutates self, one Count, other Count)
+		let left = self.rootOf(one)
+		let right = self.rootOf(other)
+		if left != right then above.insert(left, value: right)
+	end 'join'
+end 'TypeGroups'
+
+// TypeParents are, by a type or an interface, the interfaces it says it implements or extends.
+type TypeParents
+	var parents as table.IntMap with project.CountList
+
+	static function none() returns TypeParents
+		return TypeParents{parents: table.IntMap.new()}
+	end 'none'
+
+	function add(mutates self, child Count, parent Count)
+		var listed = project.CountList.create(0)
+		match consumes parents.copied(child) 'listed'
+			some(found) then listed = found
+			none then break
+		end 'listed'
+		listed.push(parent)
+		parents.insert(child, value: listed)
+	end 'add'
+
+	// withAncestors are child and every interface above it, each once: those the program says, and those the type's own
+	// declaration does, which alone say what an interface of the library extends.
+	function withAncestors(p ast.Project, child Count) returns project.CountList
+		var reached = project.CountList.create(0)
+		reached.push(child)
+		var at = 0 as Count
+		while at < reached.count() 'climb'
+			let node = reached.get(at)
+			var above = project.CountList.create(0)
+			var slot as Count
+			if parents.find(node, slot: slot) then above.append(parents.valueAt(slot).clone())
+			let handle = try node as ast.TypeID otherwise panic("withAncestors: a count past the handles")
+			for parent in typeEntryOf(p, t: handle).conforms 'declared'
+				above.push(typeHandleOf(p, t: parent))
+			end 'declared'
+			for parent in above 'parents'
+				if not reached.contains(parent) then reached.push(parent)
+			end 'parents'
+			at = table.successor(at)
+		end 'climb'
+		return reached
+	end 'withAncestors'
+
+	function children() returns project.CountList
+		var all = project.CountList.create(0)
+		for slot in parents.inKeyOrder() 'listed'
+			all.push(parents.keyAt(slot))
+		end 'listed'
+		return all
+	end 'children'
+end 'TypeParents'
+
+// familyOf is the family of the method or the requirement called name that target declares.
+function familyOf(p ast.Project, target Place, name String) returns Family
+	var members = FamilyMembers.create(0)
+	var parents = TypeParents.none()
+	for m in 0 upto p.moduleCount() 'modules'
+		if not isOfProgram(p.moduleAt(m)) then continue 'modules'
+		addRequirements(p, module: m, name: name, into: members)
+		addMethods(p, module: m, name: name, into: members)
+		addParents(p, module: m, into: parents)
+	end 'modules'
+	var owner as Count
+	match consumes ownerDeclaringAt(members, place: target) 'declared'
+		some(found) then owner = found
+		none then return Family.apart
+	end 'declared'
+	var declaring = table.IntMap.new() as table.IntMap with bool
+	for member in members 'members'
+		declaring.insert(member.owner, value: true)
+	end 'members'
+	var groups = TypeGroups.apart()
+	var required = project.CountList.create(0)
+	// A type that meets two interfaces' requirements of one name meets them with one method, its own or a default.
+	for child in parents.children() 'children'
+		var first as Option with Count
+		first = Option.none
+		for above in parents.withAncestors(p, child: child) 'above'
+			let ofLibrary = isRequiredByLibrary(p, owner: above, name: name)
+			if ofLibrary then required.push(above)
+			if not ofLibrary and not declaring.has(above) then continue 'above'
+			match first 'first'
+				some(one) then groups.join(one, other: above)
+				none then first = Option.some(above)
+			end 'first'
+		end 'above'
+	end 'children'
+	let root = groups.rootOf(owner)
+	for asking in required 'required'
+		if groups.rootOf(asking) == root then return Family.ofLibrary
+	end 'required'
+	var joined = FamilyMembers.create(0)
+	for member in members 'joining'
+		if groups.rootOf(member.owner) == root then joined.push(member.clone())
+	end 'joining'
+	return Family.ofProgram(joined)
+end 'familyOf'
+
+// isOfProgram is whether the module is one of the program's own, and not the library's or the runtime's.
+function isOfProgram(m ast.Module) returns bool
+	return not m.tier.isLibrary and not m.tier.isRuntime
+end 'isOfProgram'
+
+// isRequiredByLibrary is whether owner is an interface of the standard library that requires a function called name.
+function isRequiredByLibrary(p ast.Project, owner Count, name String) returns bool
+	let handle = try owner as ast.TypeID otherwise panic("isRequiredByLibrary: a count past the handles")
+	let entry = typeEntryOf(p, t: handle)
+	if not entry.hasDecl then return false
+	if entry.decl.module != diag.stdlibID and not ast.isLibraryModule(p, modID: entry.decl.module) then return false
+	return entry.hasSig(name)
+end 'isRequiredByLibrary'
+
+function ownerDeclaringAt(members FamilyMembers, place Place) returns Option with Count
+	for member in members 'members'
+		if member.place.sameAs(place) then return Option.some(member.owner)
+	end 'members'
+	return Option.none
+end 'ownerDeclaringAt'
+
+// typeHandleOf is the handle that stands for the type t and each instance of it.
+function typeHandleOf(p ast.Project, t ast.TypeID) returns Count
+	return typeEntryOf(p, t: t).id as Count
+end 'typeHandleOf'
+
+function addRequirements(p ast.Project, module Count, name String, mutates into FamilyMembers)
+	let m = p.moduleAt(module)
+	for (ordinal, decl) in m.decls.enumerated() 'decls'
+		for sig in requirementsOf(decl) 'requirements'
+			if sig.name != name then continue 'requirements'
+			match m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("addRequirements: too many declarations")) 'declared'
+				some(iface) then into.push(FamilyMember.of(typeHandleOf(p, t: iface), place: Place.of(m.id, at: nameStartOf(m.tree, id: sig.id)), endRef: NoNode))
+				none then continue 'requirements'
+			end 'declared'
+		end 'requirements'
+	end 'decls'
+end 'addRequirements'
+
+// addMethods adds the methods called name of the module: each of a type's, and of an extension of a type or an interface.
+function addMethods(p ast.Project, module Count, name String, mutates into FamilyMembers)
+	let m = p.moduleAt(module)
+	for method in functionsOf(m) 'methods'
+		if method.name != name then continue 'methods'
+		var func as ast.FuncID
+		match consumes m.tables.nodeFunc(method.id) 'function'
+			some(found) then func = found
+			none then continue 'methods'
+		end 'function'
+		let entry = funcEntryOf(p, func: func)
+		let owner = entry.extendedIface if entry.extendedIface != ast.noType else entry.ownerTy
+		if owner == ast.noType then continue 'methods'
+		into.push(FamilyMember.of(typeHandleOf(p, t: owner), place: Place.of(m.id, at: nameStartOf(m.tree, id: method.id)), endRef: method.endRef))
+	end 'methods'
+end 'addMethods'
+
+// addParents adds what the module's types and interfaces say they implement or extend, in their declarations and in the
+// module's extensions.
+function addParents(p ast.Project, module Count, mutates into TypeParents)
+	let m = p.moduleAt(module)
+	for ordinal in 0 upto m.decls.count() 'decls'
+		var declared as ast.TypeID
+		match m.tables.declType(try ordinal as ast.DeclOrdinal otherwise panic("addParents: too many declarations")) 'declared'
+			some(found) then declared = found
+			none then continue 'decls'
+		end 'declared'
+		let entry = typeEntryOf(p, t: declared)
+		for parent in entry.conforms 'conforms'
+			into.add(entry.id as Count, parent: typeHandleOf(p, t: parent))
+		end 'conforms'
+	end 'decls'
+	for k in 0 upto m.tables.partCount() 'parts'
+		for conform in m.tables.extConformsAt(k) 'extensions'
+			into.add(typeHandleOf(p, t: conform.owner), parent: typeHandleOf(p, t: conform.iface))
+		end 'extensions'
+	end 'parts'
+end 'addParents'

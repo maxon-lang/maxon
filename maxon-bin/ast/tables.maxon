@@ -717,6 +717,50 @@ end 'Waiting'
 
 export typealias FuncWaitingMap = table.IntMap with Waiting
 
+// PartyCause is what makes a function wait on another party, as the wait inference found it first: a reply it keeps, or the
+// start of a service whose factory throws; a call whose target the check cannot see (a function value, an interface that
+// does not require service, a type parameter's method that stays one); or a function of another module that may.
+export enum PartyCause
+	noCause
+	replyKept
+	callUnseen
+	otherModule
+end 'PartyCause'
+
+// PartyWhy is the first cause the wait inference found since it was cleared, the function it was found in, and for a call
+// the check cannot see that goes through an interface, that interface: a method that meets a requirement of an interface
+// that requires service is refused for it in words that name it (check/requirements.maxon), and a holder is told to declare
+// the interface as requiring service (check/services.maxon).
+export type PartyWhy
+	export var cause as PartyCause
+	export var at as FuncID
+	export var via as TypeID
+
+	export static function none() returns PartyWhy
+		return PartyWhy{cause: PartyCause.noCause, at: noFunc, via: noType}
+	end 'none'
+
+	export function note(mutates self, found PartyCause, place FuncID)
+		self.noteVia(found, place: place, through: noType)
+	end 'note'
+
+	export function noteVia(mutates self, found PartyCause, place FuncID, through TypeID)
+		if self.cause == PartyCause.noCause 'first'
+			self.cause = found
+			self.at = place
+			self.via = through
+		end 'first'
+	end 'noteVia'
+
+	export function clear(mutates self)
+		self.cause = PartyCause.noCause
+		self.at = noFunc
+		self.via = noType
+	end 'clear'
+end 'PartyWhy'
+
+export typealias PartyCauses = table.IntMap with PartyWhy
+
 // ParamIndexList are parameters of a function by their place among its parameters, the receiver not counted.
 export typealias ParamIndexList = Array with Count
 
@@ -983,6 +1027,29 @@ end 'DiscardSite'
 
 export typealias DiscardSites = Array with DiscardSite
 
+// FlowKind says what a FlowNote's line is where its text does not name it, the move (flowMoved) or the lend that ties
+// (flowTied); the text of a flowPlain note names its own place.
+export enum FlowKind
+	flowMoved
+	flowTied
+	flowPlain
+end 'FlowKind'
+
+// FlowNote is what the ownership pass holds of a value where a read meets it, in the words of its diagnostics.
+export type FlowNote
+	export var kind as FlowKind
+	export var text as String
+	export var line as Count
+
+	export static function make(kind FlowKind, consumes text String, line Count) returns FlowNote
+		return FlowNote{kind: kind, text: text, line: line}
+	end 'make'
+end 'FlowNote'
+
+export typealias FlowNotes = Array with FlowNote
+
+export typealias NodeFlowNotesMap = table.IntMap with FlowNotes
+
 export type Typing
 	export var module as diag.ModuleID
 	export var types as NodeTypes
@@ -1053,6 +1120,10 @@ export type Typing
 	// there, which the send's failure for a refusal gives.
 	export var mergedBusy as NodeSlotMap
 	export var facts as CallFacts
+	// partyCauses is, for each function whose body the module checked that may wait on another party (facts.waiting), why:
+	// the cause that the walk which judged it found first. It is no fact another module's check reads, and the build cache
+	// stores none of it.
+	export var partyCauses as PartyCauses
 	// counts are the uses of the count of the own Self of an extension of FixedArray, which states none, each with where it
 	// reads it: a countof, a literal, and a call of a static that takes a count.
 	export var counts as NodeCountMap
@@ -1062,6 +1133,9 @@ export type Typing
 	// discards are, in a compile that checks the lint tier, the calls whose result a statement takes none of (DiscardSite), in the
 	// order the check met them; none otherwise.
 	export var discards as DiscardSites
+	// flowNotes are, by the node that reads it, what the ownership pass holds of a local that is without its value or takes
+	// part in a lend there (check/flownotes.maxon), for hover: nothing that compiles reads them.
+	export var flowNotes as NodeFlowNotesMap
 	// unsoundBodies are the functions whose check met an error, of their own or a consequence of one elsewhere: the passes that
 	// follow values do not run on them (check.soundBodies). Once the verify ends, they are every function whose body did not
 	// check clean, which a lint past a failure of the check does not lower, nor any instance of (ir.hasSoundBody).
@@ -1102,7 +1176,7 @@ export type Typing
 		let bx = NodeBoxMap.new()
 		let si = NodeTypeMap.new()
 		let rr = NodeTypeMap.new()
-		return Typing{module: module, types: tm, arith: am, names: nm, members: mm, calls: cm, structLits: sm, patterns: pm, arms: ak, closures: clm, iterations: im, hooks: hk, jumps: jm, locals: ls, nodeLocals: nlm, indexes: ixm, drains: drm, expansions: exm, funcLocals: flm, funcUses: fum, fieldUses: fdum, consumed: con, asyncOwned: NodeOwnedLetsMap.new(), lentTries: lt, fallbackHolds: NodeLocalMap.new(), keptValues: NodeLocalMap.new(), rebrands: NodeBoolMap.new(), castLiterals: NodeBoolMap.new(), boxes: bx, staticInstances: si, ownerHandles: NodeTypeMap.new(), rawReads: rr, mergedStops: NodeSlotMap.new(), mergedBusy: NodeSlotMap.new(), facts: CallFacts.none(), counts: NodeCountMap.new(), operands: NodeOperandMap.new(), discards: DiscardSites.create(0), unsoundBodies: FuncFlagMap.new(), refusedTypes: TypeFlagMap.new(), declared: false}
+		return Typing{module: module, types: tm, arith: am, names: nm, members: mm, calls: cm, structLits: sm, patterns: pm, arms: ak, closures: clm, iterations: im, hooks: hk, jumps: jm, locals: ls, nodeLocals: nlm, indexes: ixm, drains: drm, expansions: exm, funcLocals: flm, funcUses: fum, fieldUses: fdum, consumed: con, asyncOwned: NodeOwnedLetsMap.new(), lentTries: lt, fallbackHolds: NodeLocalMap.new(), keptValues: NodeLocalMap.new(), rebrands: NodeBoolMap.new(), castLiterals: NodeBoolMap.new(), boxes: bx, staticInstances: si, ownerHandles: NodeTypeMap.new(), rawReads: rr, mergedStops: NodeSlotMap.new(), mergedBusy: NodeSlotMap.new(), facts: CallFacts.none(), partyCauses: PartyCauses.new(), counts: NodeCountMap.new(), operands: NodeOperandMap.new(), discards: DiscardSites.create(0), flowNotes: NodeFlowNotesMap.new(), unsoundBodies: FuncFlagMap.new(), refusedTypes: TypeFlagMap.new(), declared: false}
 	end 'new'
 
 	export function allocLocal(mutates self, consumes entry LocalEntry) returns LocalID

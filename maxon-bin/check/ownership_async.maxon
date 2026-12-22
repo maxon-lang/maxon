@@ -74,13 +74,23 @@ end 'withoutLends'
 
 // holdsLends is whether the promise in local holds lends, which makes it tied.
 function holdsLends(s OwnState, holder ast.LocalID) returns bool
-	return lendOf(s, holder: holder).isSome()
+	return lendOf(s, local: holder, side: LendSide.holder).isSome()
 end 'holdsLends'
 
-// lendOf is the first lend that holder holds, which says where its async call is.
-function lendOf(s OwnState, holder ast.LocalID) returns Option with OwnLend
+// LendSide is which local of a lend a search matches: the one its promise is bound to, or the one it borrows.
+enum LendSide
+	holder
+	root
+end 'LendSide'
+
+// lendOf is the first lend with local on that side, which says where its async call is.
+function lendOf(s OwnState, local ast.LocalID, side LendSide) returns Option with OwnLend
 	for i in 0 upto s.lends.count() 'each'
-		if s.lends.get(i).holder == holder then return Option.some(s.lends.get(i).clone())
+		let found = match side 'side'
+			holder gives s.lends.get(i).holder
+			root gives s.lends.get(i).root
+		end 'side'
+		if found == local then return Option.some(s.lends.get(i).clone())
 	end 'each'
 	return Option.none
 end 'lendOf'
@@ -337,22 +347,23 @@ end 'requireUnlentRead'
 
 // requireUnlent refuses a change or a move of a place whose root a coroutine borrows.
 function requireUnlent(mutates o Ownership, p ast.Project, ms ast.ModuleState, root ast.LocalID, site diag.U32, s OwnState)
-	for i in 0 upto s.lends.count() 'each'
-		if s.lends.get(i).root == root 'lent'
-			lentFail(o, p: p, ms: ms, lend: s.lends.get(i).clone(), site: site)
-			return
-		end 'lent'
-	end 'each'
+	match lendOf(s, local: root, side: LendSide.root) 'lent'
+		some(lend) then lentFail(o, p: p, ms: ms, lend: lend, site: site)
+		none then break
+	end 'lent'
 end 'requireUnlent'
 
-function lentFail(mutates o Ownership, p ast.Project, ms ast.ModuleState, lend OwnLend, site diag.U32)
+// lentText is what a use of the local that lend borrows says of it.
+function lentText(o Ownership, p ast.Project, ms ast.ModuleState, lend OwnLend) returns String
 	let name = o.c.typing.localAt(lend.root as Count).name.clone()
 	let at = ast.locateTextOffset(ms.tree().lineTable, files: p.moduleAt(o.c.modIdx).files, offset: lend.site)
-	if lend.exclusive 'changes'
-		fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: diag.lentToCoroutine(name, line: "{at.line}", column: "{at.col}"))
-		return
-	end 'changes'
-	fail(o, p: p, site: site, code: diag.errLentToCoroutine, msg: "'{name}' is lent to the coroutine of the `async` call at {at.line}:{at.col}, which reads it until that promise is awaited, so it cannot be changed or moved here; change it after the await, or pass the coroutine a copy")
+	if lend.exclusive then return diag.lentToCoroutine(name, line: "{at.line}", column: "{at.col}")
+	return "'{name}' is lent to the coroutine of the `async` call at {at.line}:{at.col}, which reads it until that promise is awaited, so it cannot be changed or moved here; change it after the await, or pass the coroutine a copy"
+end 'lentText'
+
+function lentFail(mutates o Ownership, p ast.Project, ms ast.ModuleState, lend OwnLend, site diag.U32)
+	let code = diag.errUseAfterMove if lend.exclusive else diag.errLentToCoroutine
+	fail(o, p: p, site: site, code: code, msg: lentText(o, p: p, ms: ms, lend: lend))
 end 'lentFail'
 
 // refusesMergedPromise is E3141 for a conditional expression of promises at least one of whose arms is a promise a place
@@ -397,7 +408,7 @@ end 'promiseEnds'
 // promiseDropped is E3213, or E3212 for a tied promise, as maxon's reportDroppedPromise: the promise of the type t in the
 // local named name, or in no local where name is empty, is dropped where d says.
 function promiseDropped(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, t ast.TypeID, holder ast.LocalID, name String, d OwnDrop, s OwnState)
-	let tied = lendOf(s, holder: holder)
+	let tied = lendOf(s, local: holder, side: LendSide.holder)
 	if holder != ast.noLocal and tied.isSome() 'tied'
 		let at = ast.locateTextOffset(ms.tree().lineTable, files: p.moduleAt(o.c.modIdx).files, offset: tied.unwrap().site)
 		let ends = promiseEnds(o, p: p, ms: ms, t: t, name: name, joint: " or ")
@@ -415,16 +426,29 @@ end 'promiseDropped'
 // cancelDoor names a promise's cancel, which consumes it as an await does, in a message about a later use of it.
 let cancelDoor = "cancel"
 
-// promiseUsedAgain is E3142 for a use of a promise an await consumed, and E3100 for an await of a promise started outside
-// the loop it is awaited in, which its next iteration would await again.
+// PromiseReuse is the refusal of a use of a promise that an await or a cancel consumed.
+type PromiseReuse
+	var code as String
+	var msg as String
+
+	static function make(consumes code String, consumes msg String) returns PromiseReuse
+		return PromiseReuse{code: code, msg: msg}
+	end 'make'
+end 'PromiseReuse'
+
+// promiseReuse is the refusal of a use at site of the promise that fact records an await consumed: E3142, or E3100 for an
+// await of a promise started outside the loop it is awaited in, which its next iteration would await again.
+function promiseReuse(site diag.U32, fact OwnFact) returns PromiseReuse
+	if site <= fact.site then return PromiseReuse.make(diag.errPromiseAlreadyAwaited.clone(), msg: diag.promiseAwaitedAgain())
+	let door = "await" if fact.dest.name == "" else fact.dest.name.clone()
+	return PromiseReuse.make(diag.errPromiseConsumed.clone(), msg: diag.promiseConsumedEarlier(door))
+end 'promiseReuse'
+
+// promiseUsedAgain refuses a use of a promise that an await consumed, and says whether fact records that one did.
 function promiseUsedAgain(mutates o Ownership, p ast.Project, site diag.U32, fact OwnFact) returns bool
 	if fact.dest.kind != OwnDestKind.destAwait then return false
-	if site <= fact.site 'loop'
-		fail(o, p: p, site: site, code: diag.errPromiseAlreadyAwaited, msg: diag.promiseAwaitedAgain())
-		return true
-	end 'loop'
-	let door = "await" if fact.dest.name == "" else fact.dest.name.clone()
-	fail(o, p: p, site: site, code: diag.errPromiseConsumed, msg: diag.promiseConsumedEarlier(door))
+	let refusal = promiseReuse(site, fact: fact)
+	fail(o, p: p, site: site, code: refusal.code, msg: refusal.msg.clone())
 	return true
 end 'promiseUsedAgain'
 

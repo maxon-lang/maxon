@@ -107,11 +107,16 @@ type EditSequence
 		put(module, file: file, text: "{text.sliceBytes(0, endPos: at)}{now}{text.sliceBytes(after, endPos: text.byteLength())}")
 	end 'replace'
 
+	// checkTexts is the snapshot of the store's check of the texts, as their next version.
+	function checkTexts(mutates self) returns frozen with lsp.Snapshot
+		version = table.successor(version)
+		return checkedBy(store, files: project.SourceFiles.overDisk(files.clone()), version: version)
+	end 'checkTexts'
+
 	// step checks the texts, and holds the store's diagnostics to a fresh check's, its version to the step's, and the modules of
 	// the program it checked again to rechecked, by their paths, in module order.
 	function step(mutates self, what String, rechecked StringArray)
-		version = table.successor(version)
-		let snapshot = checkedBy(store, files: project.SourceFiles.overDisk(files.clone()), version: version)
+		let snapshot = self.checkTexts()
 		var fresh = CheckStore.make(lsp.ProjectRoot.directory(editRoot, settings: projectfile.Settings.undescribed()), options: process.options(checkoutHome()), gates: project.WorkGates.none())
 		let expected = checkedBy(fresh, files: project.SourceFiles.overDisk(files.clone()), version: version)
 		if snapshot.version != version then panic("{what}: the snapshot is of version {snapshot.version}, not {version}")
@@ -279,6 +284,39 @@ test 'a check stopped before it begins leaves the store as it was, and the next 
 	s.step("the body edit checked, keeping what the first check kept", rechecked: lowAndUp.split(commaText))
 	s.ended()
 end 'a check stopped before it begins leaves the store as it was, and the next check reports what a fresh check reports'
+
+let notedMainText = "function main() returns ExitCode\n\treturn 0 if lib.tally() == 1 else 1\nend 'main'\n"
+
+// notedLibText awaits a promise tied to what its `async` call was given, on its line 19, so the check keeps a note of the tie at
+// that read. It names no array: a recheck compiles the module of the library's arrays again, and every module that reaches
+// the library's core with it, so a module that does is not kept.
+let notedLibText = "type Held\n\tvar total as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{total: 0\}\n\tend 'create'\n\n\tfunction size() returns Count\n\t\treturn self.total\n\tend 'size'\nend 'Held'\n\nfunction total(held Held) returns Count\n\treturn held.size()\nend 'total'\n\nexport function tally() returns Count\n\tlet held = Held.create()\n\tlet pending = async total(held)\n\treturn await pending\nend 'tally'\n"
+
+// tiedLines are the lines at which the flow notes of the snapshot's module at path say a tie was made.
+function tiedLines(snapshot frozen with lsp.Snapshot, path String) returns String
+	for m in 0 upto snapshot.project.moduleCount() 'modules'
+		if snapshot.project.moduleAt(m).path != path then continue 'modules'
+		var lines = StringArray.create(0)
+		for slot in snapshot.project.typingAt(m).flowNotes.inKeyOrder() 'reads'
+			for note in snapshot.project.typingAt(m).flowNotes.valueAt(slot) 'notes'
+				if note.kind == ast.FlowKind.flowTied then lines.push("{note.line}")
+			end 'notes'
+		end 'reads'
+		return listed(lines)
+	end 'modules'
+	panic("the snapshot holds no module {path}")
+end 'tiedLines'
+
+test 'a module that a recheck keeps holds the flow notes of its check'
+	var s = EditSequence.checkedWithLib(notedMainText, lib: notedLibText)
+	s.replace("", file: "main.maxon", was: "== 1", now: "== 2")
+	let snapshot = s.checkTexts()
+	s.ended()
+	let checked = programModules(snapshot)
+	if checked != quoted("") then panic("an edit of the root module alone checked again [{checked}], not the root alone")
+	let tied = tiedLines(snapshot, path: "lib")
+	if tied != quoted("19") then panic("the kept module lib notes ties made at [{tied}], not at line 19")
+end 'a module that a recheck keeps holds the flow notes of its check'
 
 let countingMainText = "// one\nfunction main() returns ExitCode\n\treturn 0 if lib.tally() == 1 else 1\nend 'main'\n"
 

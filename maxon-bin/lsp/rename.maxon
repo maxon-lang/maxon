@@ -23,48 +23,78 @@ end 'RenamedSpan'
 
 typealias Renamed = Array with RenamedSpan
 
+// RenamedFile are the spans a rename writes of the document that uri names.
+type RenamedFile
+	var uri as String
+	var spans as Renamed
+
+	static function of(consumes uri String, consumes spans Renamed) returns RenamedFile
+		return RenamedFile{uri: uri, spans: spans}
+	end 'of'
+end 'RenamedFile'
+
+typealias RenamedFiles = Array with RenamedFile
+
 function renameAnswerOf(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply throws JsonAccessError
 	let newName = try call.doc.getString(call.params, key: NewNameKey)
 	let position = try positionOf(call)
-	return answerAt(session, call: call, position: position, answer: function(_, asked, at) gives renameReply(asked.document, spans: renamedAt(asked, position: at), newName: newName))
+	return answerAt(session, call: call, position: position, answer: function(_, asked, at) gives renameReply(renamedAt(asked, position: at), newName: newName))
 end 'renameAnswerOf'
 
-// renamedAt are the spans of the document that a rename of the name at the position writes: every name of the document the
-// check resolved to the same declaration, and the end label that repeats the declaration's name; for the label of a
-// statement, the label and the end label that closes it. Inside a body that a syntax error refused, or a declaration that one
-// abandoned, it writes nothing.
-function renamedAt(asked Asked, position TextPosition) returns Renamed
+// renamedAt is what a rename of the name at the position writes: every name of the asked document that the check resolved to
+// the same declaration, and the end label that repeats the declaration's name; for the label of a statement, the label and
+// the end label that closes it. A method or a requirement of a family (familyOf) is written with the whole of it, in every
+// file of the program. Inside a body that a syntax error refused, or a declaration that one abandoned, it writes nothing.
+function renamedAt(asked Asked, position TextPosition) returns RenamedFiles
 	var read as ReadAt
 	match consumes readAt(asked, position: position) 'read'
 		some(found) then read = found
-		none then return Renamed.create(0)
+		none then return RenamedFiles.create(0)
 	end 'read'
 	let lines = asked.document.lines()
 	match consumes siteAt(asked, read: read) 'site'
 		some(site) then return referencesOf(asked, read: read, site: site, lines: lines)
-		none then return labelPairAt(asked, at: read.file.byteOf(read.offset), lines: lines)
+		none then return documentRenamed(asked, spans: labelPairAt(asked, at: read.file.byteOf(read.offset), lines: lines))
 	end 'site'
 end 'renamedAt'
 
-function referencesOf(asked Asked, read ReadAt, site NameSite, lines LineIndex) returns Renamed
-	var renamed = Renamed.create(0)
+// documentRenamed is the asked document with the spans a rename writes of it, or no file where it writes none.
+function documentRenamed(asked Asked, consumes spans Renamed) returns RenamedFiles
+	var files = RenamedFiles.create(0)
+	if not spans.isEmpty() then files.push(RenamedFile.of(asked.document.uri.clone(), spans: spans))
+	return files
+end 'documentRenamed'
+
+function referencesOf(asked Asked, read ReadAt, site NameSite, lines LineIndex) returns RenamedFiles
 	let p = share(asked.snapshot.project)
+	// A check that stopped before the declarations read no use of any name, so a rename would leave the uses behind.
+	if not p.typingAt(read.file.module).declared then return RenamedFiles.create(0)
 	var target as Place
 	match consumes placeOf(p, referent: site.referent) 'place'
 		some(place) then target = place
-		none then return renamed
+		none then return RenamedFiles.create(0)
 	end 'place'
+	// The library's declarations are not the program's to rename: writing its uses alone would leave them naming nothing.
+	if not asked.libraryTier and ast.isLibraryModule(p, modID: target.module) then return RenamedFiles.create(0)
 	let named = nameSpelledAt(moduleOf(p, id: target.module).tree, start: target.at)
+	var family = FamilyMembers.create(0)
+	if not asked.libraryTier 'program'
+		match consumes familyOf(p, target: target, name: named) 'family'
+			ofProgram(members) then family = members
+			ofLibrary then return RenamedFiles.create(0)
+			apart then break
+		end 'family'
+	end 'program'
+	if family.count() > 1 then return familyRenamed(asked, family: family, name: named)
+	var places = Places.create(0)
+	places.push(target)
+	let sites = sitesOf(p, module: read.file.module, file: read.file)
+	var renamed = Renamed.create(0)
 	// The blocks that a written name opens, a declaration's own or an extension's of the type, close with the name too.
 	var written = table.IntMap.new() as table.IntMap with bool
-	let tree = share(p.moduleAt(read.file.module).tree)
-	for each in sitesOf(p, module: read.file.module, file: read.file) 'sites'
-		if not namesPlace(p, referent: each.referent, place: target) then continue 'sites'
-		// A declaration also stands under other words, `Self` for a type and `Message` for a service, which stay as they are.
-		if nameSpelledAt(tree, start: each.at) != named then continue 'sites'
-		renamed.push(RenamedSpan.of(lines.spanOf(read.file.byteOf(each.at), until: read.file.byteOf(each.until)), kept: keptAfterName(p, module: read.file.module, site: each)))
-		written.insert(read.file.byteOf(each.at), value: true)
-	end 'sites'
+	for at in addSpansNaming(p, sites: sites, file: read.file, places: places, name: named, lines: lines, into: renamed) 'written'
+		written.insert(at, value: true)
+	end 'written'
 	for block in asked.blocks() 'blocks'
 		if not written.has(block.nameAt) then continue 'blocks'
 		match block.closer 'closer'
@@ -72,8 +102,67 @@ function referencesOf(asked Asked, read ReadAt, site NameSite, lines LineIndex) 
 			none then continue 'blocks'
 		end 'closer'
 	end 'blocks'
-	return renamed
+	return documentRenamed(asked, spans: renamed)
 end 'referencesOf'
+
+// addSpansNaming adds to the spans of file those of its sites that name one of the declarations at places by name, and is
+// the bytes of the file at which they start. A declaration also stands under other words, `Self` for a type and `Message`
+// for a service, which stay as they are.
+function addSpansNaming(p ast.Project, sites NameSites, file ModuleFile, places Places, name String, lines LineIndex, mutates into Renamed) returns project.CountList
+	let tree = share(p.moduleAt(file.module).tree)
+	var written = project.CountList.create(0)
+	for each in sites 'sites'
+		if not file.holds(each.at) or not namesOne(p, referent: each.referent, places: places) then continue 'sites'
+		if nameSpelledAt(tree, start: each.at) != name then continue 'sites'
+		into.push(RenamedSpan.of(lines.spanOf(file.byteOf(each.at), until: file.byteOf(each.until)), kept: keptAfterName(p, module: file.module, site: each)))
+		written.push(file.byteOf(each.at))
+	end 'sites'
+	return written
+end 'addSpansNaming'
+
+// familyRenamed writes every name of the family's declarations in every file of the program, and the end labels of their
+// bodies. It writes nothing where a file has no uri to name it by: a part of a family renamed is a program refused.
+function familyRenamed(asked Asked, family FamilyMembers, name String) returns RenamedFiles
+	let p = share(asked.snapshot.project)
+	var places = Places.create(0)
+	for member in family 'members'
+		places.push(member.place.clone())
+	end 'members'
+	var files = RenamedFiles.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		let module = p.moduleAt(m)
+		if not isOfProgram(module) then continue 'modules'
+		if not p.typingAt(m).declared then return RenamedFiles.create(0)
+		let sites = sitesOf(p, module: m, file: ModuleFile.of(m, start: 0, finish: module.tree.text.byteLength()))
+		for file in module.files 'files'
+			let range = ModuleFile.of(m, start: file.start as Count, finish: file.endOff as Count)
+			let lines = LineIndex.of(checkedTextOf(asked.snapshot, path: file.path))
+			var spans = Renamed.create(0)
+			_ = addSpansNaming(p, sites: sites, file: range, places: places, name: name, lines: lines, into: spans)
+			for member in family 'bodies'
+				if member.place.module != module.id or member.endRef == NoNode then continue 'bodies'
+				addEndLabel(module.tree, endRef: member.endRef, file: range, lines: lines, into: spans)
+			end 'bodies'
+			if spans.isEmpty() then continue 'files'
+			match consumes asked.uriOf(file.path) 'uri'
+				some(uri) then files.push(RenamedFile.of(uri, spans: spans))
+				none then return RenamedFiles.create(0)
+			end 'uri'
+		end 'files'
+	end 'modules'
+	return files
+end 'familyRenamed'
+
+// addEndLabel adds the name in the end label endRef, where the file holds it.
+function addEndLabel(tree ast.Tree, endRef ast.NodeID, file ModuleFile, lines LineIndex, mutates into Renamed)
+	var at as Count
+	match consumes ast.textStart(ast.endLabelNameRef(tree, id: endRef)) 'label'
+		some(found) then at = found
+		none then return
+	end 'label'
+	if not file.holds(at) then return
+	into.push(RenamedSpan.name(lines.spanOf(file.byteOf(at), until: file.byteOf(ast.nameEnd(tree, at: at)))))
+end 'addEndLabel'
 
 // nameSpelledAt is the name that the text at start says: the word there, or what a literal that names a case holds.
 function nameSpelledAt(tree ast.Tree, start Count) returns String
@@ -106,16 +195,18 @@ function labelPairAt(asked Asked, at Count, lines LineIndex) returns Renamed
 	return renamed
 end 'labelPairAt'
 
-// renameReply is the workspace edit that writes the new name over each span of the document.
-function renameReply(document Document, spans Renamed, newName String) returns jsonrpc.Reply
-	if spans.isEmpty() then return jsonrpc.Reply.nothing()
+// renameReply is the workspace edit that writes the new name over each span of each file.
+function renameReply(files RenamedFiles, newName String) returns jsonrpc.Reply
+	if files.isEmpty() then return jsonrpc.Reply.nothing()
 	var doc = JsonDoc.create()
-	var edits = JsonNodeIdArray.create(0)
-	for renamed in spans 'spans'
-		edits.push(textEditNode(renamed.span, text: "{newName}{renamed.kept}", doc: doc))
-	end 'spans'
 	var changes = jsonrpc.ObjectBuilder.create()
-	changes.putNode(document.uri, node: doc.add(JsonNode.arrayNode(edits)))
+	for file in files 'files'
+		var edits = JsonNodeIdArray.create(0)
+		for renamed in file.spans 'spans'
+			edits.push(textEditNode(renamed.span, text: "{newName}{renamed.kept}", doc: doc))
+		end 'spans'
+		changes.putNode(file.uri, node: doc.add(JsonNode.arrayNode(edits)))
+	end 'files'
 	let changesNode = changes.finish(doc)
 	return keyedReply(doc, key: ChangesKey, node: changesNode)
 end 'renameReply'
@@ -128,10 +219,15 @@ function textEditNode(span Span, text String, mutates doc JsonDoc) returns JsonN
 	return edit.finish(doc)
 end 'textEditNode'
 
-// namesPlace is whether the referent is declared at place.
-function namesPlace(p ast.Project, referent Referent, place Place) returns bool
-	return match consumes placeOf(p, referent: referent) 'place'
-		some(found) gives found.sameAs(place)
-		none gives false
+// namesOne is whether the referent is declared at one of places.
+function namesOne(p ast.Project, referent Referent, places Places) returns bool
+	var declared as Place
+	match consumes placeOf(p, referent: referent) 'place'
+		some(found) then declared = found
+		none then return false
 	end 'place'
-end 'namesPlace'
+	for place in places 'places'
+		if place.sameAs(declared) then return true
+	end 'places'
+	return false
+end 'namesOne'

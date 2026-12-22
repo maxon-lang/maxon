@@ -141,7 +141,7 @@ end 'heldRootWalk'
 type WaitWalk
 	var goal as WalkGoal
 	var from as WalkFrom
-	var why as PartyWhy
+	var why as ast.PartyWhy
 	var instances as InstanceMemo
 	var paramsCalled as ast.FuncParamsMap
 	var deep as Option with TooDeep
@@ -162,7 +162,7 @@ type WaitWalk
 	// took settled (takesSettled) as reaching its growth deeper than where the walk took it.
 	var nesting as ast.TypeNesting
 
-	static function make(goal WalkGoal, from WalkFrom, consumes why PartyWhy, consumes paramsCalled ast.FuncParamsMap) returns WaitWalk
+	static function make(goal WalkGoal, from WalkFrom, consumes why ast.PartyWhy, consumes paramsCalled ast.FuncParamsMap) returns WaitWalk
 		return WaitWalk{goal: goal, from: from, why: why, instances: InstanceMemo.new(), paramsCalled: paramsCalled, deep: Option.none, roots: ast.TypeIDList.create(0), unresolved: ast.BoundCallList.create(0), found: UnpolicedSends.create(0), metEntry: Option.none, witnessOnly: false, witnessDepth: 0, settled: Settled.new(), metParamBound: false, onPath: BoolIntMap.new(), nesting: 0 as ast.TypeNesting}
 	end 'make'
 
@@ -435,58 +435,16 @@ end 'PassedAt'
 
 export typealias PassedValues = Array with PassedValue
 
-// PartyCause is what makes a function wait on another party, as the wait inference found it first: a reply it keeps, or the
-// start of a service whose factory throws; a call whose target the check cannot see (a function value, an interface that
-// does not require service, a type parameter's method that stays one); or a function of another module that may.
-export enum PartyCause
-	noCause
-	replyKept
-	callUnseen
-	otherModule
-end 'PartyCause'
-
-// PartyWhy is the first cause the wait inference found since it was cleared, the function it was found in, and for a call
-// the check cannot see that goes through an interface, that interface: a method that meets a requirement of an interface
-// that requires service is refused for it in words that name it (requirements.maxon), and a holder is told to declare the
-// interface as requiring service (services.maxon).
-export type PartyWhy
-	export var cause as PartyCause
-	export var at as ast.FuncID
-	export var via as ast.TypeID
-
-	export static function none() returns PartyWhy
-		return PartyWhy{cause: PartyCause.noCause, at: ast.noFunc, via: ast.noType}
-	end 'none'
-
-	export function note(mutates self, found PartyCause, place ast.FuncID)
-		self.noteVia(found, place: place, through: ast.noType)
-	end 'note'
-
-	export function noteVia(mutates self, found PartyCause, place ast.FuncID, through ast.TypeID)
-		if self.cause == PartyCause.noCause 'first'
-			self.cause = found
-			self.at = place
-			self.via = through
-		end 'first'
-	end 'noteVia'
-
-	function clear(mutates self)
-		self.cause = PartyCause.noCause
-		self.at = ast.noFunc
-		self.via = ast.noType
-	end 'clear'
-end 'PartyWhy'
-
 export typealias WaitFacts = table.IntMap with WaitFact
 
 // takeWalk lends the walk what the checker keeps for the judging of functions, which giveWalk returns.
 function takeWalk(mutates c Checker, goal WalkGoal, from WalkFrom) returns WaitWalk
-	return WaitWalk.make(goal, from: from, why: exchange(c.partyWhy, value: PartyWhy.none()), paramsCalled: exchange(c.paramsCalled, value: ast.FuncParamsMap.new()))
+	return WaitWalk.make(goal, from: from, why: exchange(c.partyWhy, value: ast.PartyWhy.none()), paramsCalled: exchange(c.paramsCalled, value: ast.FuncParamsMap.new()))
 end 'takeWalk'
 
 // giveWalk returns to the checker what takeWalk lent, and keeps the calls the walk did not follow for the verify to refuse.
 function giveWalk(mutates c Checker, mutates walk WaitWalk)
-	c.partyWhy = exchange(walk.why, value: PartyWhy.none())
+	c.partyWhy = exchange(walk.why, value: ast.PartyWhy.none())
 	c.paramsCalled = exchange(walk.paramsCalled, value: ast.FuncParamsMap.new())
 	if not c.tooDeep.isSome() then c.tooDeep = walk.deep.clone()
 end 'giveWalk'
@@ -960,7 +918,7 @@ end 'mayWaitOnParty'
 
 function partyVerdict(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, mutates walk WaitWalk) returns bool
 	if callsParams(c, p: p, ms: ms, f: f, walk: walk) 'given'
-		walk.why.note(PartyCause.callUnseen, place: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f))
+		walk.why.note(ast.PartyCause.callUnseen, place: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f))
 		return true
 	end 'given'
 	let entered = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID
@@ -1018,7 +976,7 @@ function waitingOf(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.F
 	let intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).intrinsic
 	if intrinsic != ast.Intrinsic.intrNone 'builtIn'
 		let w = intrinsicWaiting(intrinsic)
-		if w == ast.Waiting.waitsOnParty then walk.why.note(PartyCause.replyKept, place: f)
+		if w == ast.Waiting.waitsOnParty then walk.why.note(ast.PartyCause.replyKept, place: f)
 		return w
 	end 'builtIn'
 	var verdict as ast.Waiting
@@ -1072,11 +1030,11 @@ end 'ownWaiting'
 function factWaiting(c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, generics ast.TypeIDList, given ast.TypeIDList, place ast.FuncID, mutates walk WaitWalk, sets settled bool) returns ast.Waiting
 	settled = true
 	if fact.partyWaits 'party'
-		walk.why.noteVia(PartyCause.callUnseen if fact.blind else PartyCause.replyKept, place: place, through: fact.blindVia)
+		walk.why.noteVia(ast.PartyCause.callUnseen if fact.blind else ast.PartyCause.replyKept, place: place, through: fact.blindVia)
 		return ast.Waiting.waitsOnParty
 	end 'party'
 	if passesUnseen(c, p: p, ms: ms, fact: fact, generics: generics, given: given, walk: walk) 'passesUnseen'
-		walk.why.note(PartyCause.callUnseen, place: place)
+		walk.why.note(ast.PartyCause.callUnseen, place: place)
 		return ast.Waiting.waitsOnParty
 	end 'passesUnseen'
 	settled = false
@@ -1226,7 +1184,7 @@ end 'storedWaitingOf'
 function publishedStoredWaiting(c Checker, p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, args ast.TypeIDList, at ast.NodeID, mutates walk WaitWalk) returns ast.Waiting
 	let waiting = typingOf(p, module: code.module).facts.storedWaiting.getOr(code.node as Count, fallback: ast.Waiting.waitsNever)
 	if waiting == ast.Waiting.waitsOnParty 'party'
-		walk.why.note(PartyCause.callUnseen if typingOf(p, module: code.module).facts.storedUnseen.has(code.node as Count) else PartyCause.otherModule, place: code.declaredBy)
+		walk.why.note(ast.PartyCause.callUnseen if typingOf(p, module: code.module).facts.storedUnseen.has(code.node as Count) else ast.PartyCause.otherModule, place: code.declaredBy)
 		return waiting
 	end 'party'
 	var slot as Count
@@ -1340,7 +1298,7 @@ end 'parameterBound'
 // another party for a verdict, and nothing for the sends and the entries, which it cannot reach.
 function unseenCall(owner ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
 	match walk.goal 'goal'
-		verdict then walk.why.note(PartyCause.callUnseen, place: owner)
+		verdict then walk.why.note(ast.PartyCause.callUnseen, place: owner)
 		sends or
 		firstSend or
 		firstEntry then return ast.Waiting.waitsNever
@@ -1371,15 +1329,27 @@ end 'publishedWaiting'
 
 // publishedCause is why the module of f published that f may wait on another party: a call the check cannot see, or
 // otherwise one of the other causes, which its module's words name.
-function publishedCause(p ast.Project, module diag.ModuleID, f ast.FuncID) returns PartyCause
-	if module != diag.stdlibID and typingOf(p, module: module).facts.unseen.has(f as Count) then return PartyCause.callUnseen
-	return PartyCause.otherModule
+function publishedCause(p ast.Project, module diag.ModuleID, f ast.FuncID) returns ast.PartyCause
+	if module != diag.stdlibID and typingOf(p, module: module).facts.unseen.has(f as Count) then return ast.PartyCause.callUnseen
+	return ast.PartyCause.otherModule
 end 'publishedCause'
 
 // typingOf is what the verify of a module published, which the verify of a module that names it reads.
 function typingOf(p ast.Project, module diag.ModuleID) returns borrowed ast.Typing
 	return p.typingAt(ast.modIndex(module))
 end 'typingOf'
+
+// partyWhyOf is why f, which its module published to wait on another party, does: the cause that the walk which judged it
+// found first (publishWaits). It is ast.PartyWhy.none() for any other function and for one of the standard library.
+export function partyWhyOf(p ast.Project, f ast.FuncID) returns ast.PartyWhy
+	let origin = ast.funcOrigin(ast.FuncSlot.none(), funcReads: p.funcs, f: f)
+	let entry = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: origin).clone()
+	let module = entry.module
+	if module == diag.stdlibID or ast.isLibraryModule(p, modID: module) then return ast.PartyWhy.none()
+	let waiting = typingOf(p, module: module).facts.waiting.getOr(origin as Count, fallback: ast.Waiting.waitsNever)
+	if waiting != ast.Waiting.waitsOnParty then return ast.PartyWhy.none()
+	return typingOf(p, module: module).partyCauses.expect(origin as Count, what: "the cause of a wait on another party").clone()
+end 'partyWhyOf'
 
 // CalleeFirst is the order a publication judges the functions of the module in, each by its place among them: the strongly
 // connected components of the graph of their calls of one another, each after every component its calls reach
@@ -1559,22 +1529,26 @@ typealias Verdicts = Array with ast.Waiting
 
 typealias PlaceBounds = table.IntMap with ast.BoundCallList
 
+typealias PlaceCauses = table.IntMap with ast.PartyWhy
+
 // PublishedWaits is what publishWaits found of each function, by its place among the functions, which it keeps in the
 // module's typing in that order.
 type PublishedWaits
 	var waiting as Verdicts
 	var unseen as Marks
 	var bounds as PlaceBounds
+	var causes as PlaceCauses
 
 	static function sized(n Count) returns PublishedWaits
-		return PublishedWaits{waiting: Verdicts.filled(n, value: ast.Waiting.waitsNever), unseen: Marks.filled(n, value: false), bounds: PlaceBounds.new()}
+		return PublishedWaits{waiting: Verdicts.filled(n, value: ast.Waiting.waitsNever), unseen: Marks.filled(n, value: false), bounds: PlaceBounds.new(), causes: PlaceCauses.new()}
 	end 'sized'
 
 	// keep keeps what the walk from the function at place found, which may wait for verdict, and is whether the walks after it
 	// may take the function at its verdict (WaitWalk.takesSettled): it waits on no other party, and left no bound call.
 	function keep(mutates self, place Count, verdict ast.Waiting, mutates walk WaitWalk) returns bool
 		table.setItemAt(self.waiting, at: place, value: verdict)
-		table.setItemAt(self.unseen, at: place, value: verdict == ast.Waiting.waitsOnParty and walk.why.cause == PartyCause.callUnseen)
+		table.setItemAt(self.unseen, at: place, value: verdict == ast.Waiting.waitsOnParty and walk.why.cause == ast.PartyCause.callUnseen)
+		if verdict == ast.Waiting.waitsOnParty then self.causes.insert(place, value: walk.why.clone())
 		if walk.unresolved.count() == 0 then return verdict != ast.Waiting.waitsOnParty
 		self.bounds.insert(place, value: exchange(walk.unresolved, value: ast.BoundCallList.create(0)))
 		return false
@@ -1639,13 +1613,14 @@ function publishWaits(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 			if params.count() > 0 then c.typing.facts.paramCalls.insert(f as Count, value: params)
 		end 'params'
 		if found.bounds.has(place) then c.typing.facts.boundCalls.insert(f as Count, value: found.bounds.remove(place).unwrap())
+		if found.causes.has(place) then c.typing.partyCauses.insert(f as Count, value: found.causes.remove(place).unwrap())
 	end 'functions'
 	let stored = exchange(c.storedCode, value: ast.StoredCodeList.create(0))
 	for code in stored 'stored'
 		walk.begin(code.params)
 		let w = followStored(c, p: p, ms: ms, code: code, args: code.args, at: code.node, walk: walk)
 		if w != ast.Waiting.waitsNever then c.typing.facts.storedWaiting.insert(code.node as Count, value: w)
-		if w == ast.Waiting.waitsOnParty and walk.why.cause == PartyCause.callUnseen then c.typing.facts.storedUnseen.insert(code.node as Count, value: true)
+		if w == ast.Waiting.waitsOnParty and walk.why.cause == ast.PartyCause.callUnseen then c.typing.facts.storedUnseen.insert(code.node as Count, value: true)
 		if walk.unresolved.count() > 0 then c.typing.facts.storedBoundCalls.insert(code.node as Count, value: exchange(walk.unresolved, value: ast.BoundCallList.create(0)))
 	end 'stored'
 	c.storedCode = stored

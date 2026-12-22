@@ -9,6 +9,8 @@ let AnnotationByte = 64 as Byte
 
 let FunctionWord = "function"
 
+let SelfTypeWord = "Self"
+
 // writtenSites are those names of module that its file holds.
 function writtenSites(p ast.Project, module Count, file ModuleFile) returns NameSites
 	var sites = NameSites.create(0)
@@ -21,6 +23,7 @@ function writtenSites(p ast.Project, module Count, file ModuleFile) returns Name
 		if kind == ast.NodeKind.structLitExpr then addFieldNames(p, module: module, file: file, literal: id, into: sites)
 		if kind == ast.NodeKind.callExpr then addLabels(p, module: module, file: file, call: id, into: sites)
 		if kind == ast.NodeKind.matchCore then addCaseNames(p, module: module, file: file, core: id, into: sites)
+		if kind == ast.NodeKind.memberExpr then addMessageValueName(p, module: module, file: file, member: id, into: sites)
 	end 'records'
 	addTypeParamNames(p, module: module, file: file, into: sites)
 	addPolicyFields(p, module: module, file: file, into: sites)
@@ -452,7 +455,12 @@ function addTypeQualifiers(p ast.Project, module Count, file ModuleFile, mutates
 			some(referent) then addQualifier(tree, file: file, node: member.node, ref: tree.listAt(qualifiers, index: ownerAt), referent: referent, into: into)
 			none then continue 'members'
 		end 'owner'
-		if not message.isEmpty() then addMessageName(p, module: module, file: file, member: member.node, owner: member.owner, message: message, into: into)
+		if not message.isEmpty() 'asked'
+			match consumes moduleOf(p, id: member.owner.module).tables.declType(member.owner.ordinal) 'declared'
+				some(ownerTy) then addMessageName(p, module: module, file: file, node: member.node, ref: tree.listAt(qualifiers, index: table.successor(ownerAt)), ownerTy: ownerTy, message: message, into: into)
+				none then continue 'members'
+			end 'declared'
+		end 'asked'
 		let word = match member.named 'word'
 			alias(written) gives written.clone()
 			service(_, _) gives ""
@@ -472,21 +480,71 @@ function addQualifier(tree ast.Tree, file ModuleFile, node ast.NodeID, ref diag.
 	end 'name'
 end 'addQualifier'
 
-function addMessageName(p ast.Project, module Count, file ModuleFile, member ast.NodeID, owner ast.DeclRef, message String, mutates into NameSites)
+// addMessageValueName adds the message of a value written `Owner.message.sendError` or `Owner.message.awaitError`, whose
+// names the check types and records nowhere.
+function addMessageValueName(p ast.Project, module Count, file ModuleFile, member ast.NodeID, mutates into NameSites)
 	let tree = share(p.moduleAt(module).tree)
-	var ownerTy as ast.TypeID
-	match moduleOf(p, id: owner.module).tables.declType(owner.ordinal) 'declared'
-		some(found) then ownerTy = found
+	if not ast.serviceMemberWord(ast.memberExprName(tree, id: member), ofMessage: true).isSome() then return
+	let named = ast.memberExprObj(tree, id: member)
+	if tree.kindOf(named) != ast.NodeKind.memberExpr then return
+	match consumes valueOwner(p, module: module, head: ast.memberExprObj(tree, id: named)) 'owner'
+		some(owner) then addMessageName(p, module: module, file: file, node: named, ref: ast.memberExprNameRef(tree, id: named), ownerTy: owner, message: ast.memberExprName(tree, id: named), into: into)
 		none then return
-	end 'declared'
-	let qualifiers = ast.typeRefQualifierRef(tree, id: member)
-	let messageAt = try tree.listLen(qualifiers) - 1 otherwise panic("addMessageName: a message written with no qualifier")
-	for method in typeEntryOf(p, t: ownerTy).methods 'methods'
-		if funcEntryOf(p, func: method.func).name != message then continue 'methods'
-		addQualifier(tree, file: file, node: member, ref: tree.listAt(qualifiers, index: messageAt), referent: Referent.function(method.func), into: into)
-		return
-	end 'methods'
+	end 'owner'
+end 'addMessageValueName'
+
+// valueOwner is the type that head, written before a message in a value, names: what resolve bound it to, or, for `Self`,
+// which resolve binds to nothing, the type of the function that holds it.
+function valueOwner(p ast.Project, module Count, head ast.NodeID) returns Option with ast.TypeID
+	let m = p.moduleAt(module)
+	if m.tree.kindOf(head) == ast.NodeKind.nameExpr and m.tree.nameAt(ast.nameExprNameRef(m.tree, id: head)) == SelfTypeWord 'own'
+		var holding as ast.FuncDecl
+		match consumes functionHolding(m, offset: m.tree.startOf(head) as Count) 'holding'
+			some(found) then holding = found
+			none then return Option.none
+		end 'holding'
+		return match consumes m.tables.nodeFunc(holding.id) 'function'
+			some(func) gives Option.some(funcEntryOf(p, func: func).ownerTy)
+			none gives Option.none
+		end 'function'
+	end 'own'
+	return match consumes p.resolutionAt(module).decls.copied(head as Count) 'bound'
+		some(owner) gives moduleOf(p, id: owner.module).tables.declType(owner.ordinal)
+		none gives Option.none
+	end 'bound'
+end 'valueOwner'
+
+// addMessageName adds the name at ref of node, which asks ownerTy for its message.
+function addMessageName(p ast.Project, module Count, file ModuleFile, node ast.NodeID, ref diag.U32, ownerTy ast.TypeID, message String, mutates into NameSites)
+	match consumes messageReferent(p, owner: ownerTy, message: message) 'message'
+		some(referent) then addQualifier(share(p.moduleAt(module).tree), file: file, node: node, ref: ref, referent: referent, into: into)
+		none then return
+	end 'message'
 end 'addMessageName'
+
+// messageReferent is what the message of owner stands for: the method of that name, or else the requirement of it that owner,
+// an interface, or one that it extends declares.
+function messageReferent(p ast.Project, owner ast.TypeID, message String) returns Option with Referent
+	for method in typeEntryOf(p, t: owner).methods 'methods'
+		if funcEntryOf(p, func: method.func).name == message then return Option.some(Referent.function(method.func))
+	end 'methods'
+	var parents = TypeParents.none()
+	for m in 0 upto p.moduleCount() 'modules'
+		if isOfProgram(p.moduleAt(m)) then addParents(p, module: m, into: parents)
+	end 'modules'
+	for above in parents.withAncestors(p, child: typeHandleOf(p, t: owner)) 'above'
+		let iface = try above as ast.TypeID otherwise panic("messageReferent: a count past the handles")
+		var declared as ast.Decl
+		match consumes declOfType(p, t: iface) 'declared'
+			some(found) then declared = found
+			none then continue 'above'
+		end 'declared'
+		for sig in requirementsOf(declared) 'requirements'
+			if sig.name == message then return Option.some(Referent.declaration(typeEntryOf(p, t: iface).decl.module, node: sig.id))
+		end 'requirements'
+	end 'above'
+	return Option.none
+end 'messageReferent'
 
 // memberDeclNamed is the declaration of a member word of the type that owner declares, which is filed under both names.
 function memberDeclNamed(p ast.Project, owner ast.DeclRef, word String) returns Option with Referent

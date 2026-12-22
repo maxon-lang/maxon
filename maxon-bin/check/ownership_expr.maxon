@@ -31,13 +31,33 @@ function usedAfterMove(name String, dest OwnDest) returns String
 	end 'k'
 end 'usedAfterMove'
 
-// readRoot is a use of a local's value, which needs one to exist.
-function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32, consumes s OwnState) returns OwnState
-	if s.dead or not s.has(l) then return s
+// movedReadText is what a use at site of name says of the move that fact records: the move of an earlier iteration where
+// the use comes first in the source.
+function movedReadText(name String, site diag.U32, fact OwnFact) returns String
+	if site <= fact.site and fact.aroundLoop then return diag.movedInEarlierIteration(name)
+	return usedAfterMove(name, dest: fact.dest)
+end 'movedReadText'
+
+function uninitialisedText(name String) returns String
+	return "'{name}' has no value here; assign it on every path before reading it"
+end 'uninitialisedText'
+
+// partlyMovedText is what a use as a whole says of name, the local root, which fact records as partly moved.
+function partlyMovedText(o Ownership, p ast.Project, ms ast.ModuleState, name String, root ast.LocalID, fact OwnFact) returns String
+	let moved = moveText(o, p: p, ms: ms, m: fact.moveAt(0), root: root)
+	return "'{name}' lost '{moved}', which was moved into {fact.moveAt(0).dest.text()} at line {lineOf(o, p: p, ms: ms, site: fact.moveAt(0).site)}, so it cannot be used as a whole; use its other fields, or assign '{moved}' again first"
+end 'partlyMovedText'
+
+// readRoot is a use of a local's value at node, which needs one to exist.
+function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, l ast.LocalID, site diag.U32, consumes s OwnState) returns OwnState
+	if s.dead then return s
+	readNotes(o, p: p, ms: ms, node: node, l: l, site: site, s: s)
+	if not s.has(l) then return s
 	let fact = s.factOf(l)
 	if fact.said then return s
 	if fact.kind == OwnFactKind.factLentChanged 'stale'
-		staleRead(o, p: p, ms: ms, l: l, site: site, fact: fact)
+		let refusal = staleRead(o, p: p, ms: ms, l: l, site: site, fact: fact)
+		keepRefusal(o, p: p, ms: ms, node: node, l: l, refusal: refusal, site: fact.site, s: s)
 		return saidOf(s, l: l)
 	end 'stale'
 	let name = o.c.typing.localAt(l as Count).name.clone()
@@ -49,21 +69,15 @@ function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		let fix = movedCloneFix(o, p: p, ms: ms, fact: fact)
 		if o.c.reportsAll or not o.movesSaid.has(fact.site as Count) 'unsaid'
 			o.movesSaid.insert(fact.site as Count, value: true)
-			if site <= fact.site and fact.aroundLoop 'loop'
-				let msg = withCopyChoice(diag.movedInEarlierIteration(name), fix: fix)
-				failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: msg, fix: fix)
-			end 'loop' else 'later'
-				let msg = withCopyChoice(usedAfterMove(name, dest: fact.dest), fix: fix)
-				failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: msg, fix: fix)
-			end 'later'
+			let msg = withCopyChoice(movedReadText(name, site: site, fact: fact), fix: fix)
+			failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: msg, fix: fix)
 		end 'unsaid'
 		// A value that must be ended stays moved: given back, its scope's end would refuse to drop what the program moved.
 		if isObliged(o, l: l) then return saidOf(s, l: l)
 	end 'moved' else if fact.kind == OwnFactKind.factUninitialised 'uninitialised'
-		fail(o, p: p, site: site, code: diag.errUseBeforeInit, msg: "'{name}' has no value here; assign it on every path before reading it")
+		fail(o, p: p, site: site, code: diag.errUseBeforeInit, msg: uninitialisedText(name))
 	end 'uninitialised' else 'partly'
-		let moved = moveText(o, p: p, ms: ms, m: fact.moveAt(0), root: l)
-		fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: "'{name}' lost '{moved}', which was moved into {fact.moveAt(0).dest.text()} at line {lineOf(o, p: p, ms: ms, site: fact.moveAt(0).site)}, so it cannot be used as a whole; use its other fields, or assign '{moved}' again first")
+		fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: partlyMovedText(o, p: p, ms: ms, name: name, root: l, fact: fact))
 		return s
 	end 'partly'
 	return without(s, l: l)
@@ -71,22 +85,21 @@ end 'readRoot'
 
 // readSelf is a read of 'self' at node, which names it or a field of it.
 function readSelf(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, consumes s OwnState) returns OwnState
-	return readRoot(o, p: p, ms: ms, l: selfLocalOf(o, p: p, ms: ms), site: offsetOfOwn(o, p: p, ms: ms, node: node), s: s)
+	return readRoot(o, p: p, ms: ms, node: node, l: selfLocalOf(o, p: p, ms: ms), site: offsetOfOwn(o, p: p, ms: ms, node: node), s: s)
 end 'readSelf'
 
 // staleRead refuses, at the change, the change of a place that the let l bound to a borrowed result holds, which fact
 // records, now that l is read at site, after the change on some path: in a later iteration of a loop where the read comes
-// first in the source.
-function staleRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32, fact OwnFact)
+// first in the source. It gives the refusal's message.
+function staleRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32, fact OwnFact) returns String
 	let holder = o.c.typing.localAt(l as Count).name.clone()
 	let line = "{lineOf(o, p: p, ms: ms, site: site)}"
 	var advice as String
 	let fix = lentRepair(o, p: p, ms: ms, holder: holder, bound: fact.moved, advice: advice)
-	if site <= fact.site and fact.aroundLoop 'loop'
-		failFixed(o, p: p, site: fact.site, code: diag.errExclusivity, msg: diag.lentUsedNextIteration(fact.dest.name.clone(), holder: holder.clone(), line: line, advice: advice), fix: fix)
-		return
-	end 'loop'
-	failFixed(o, p: p, site: fact.site, code: diag.errExclusivity, msg: diag.lentStillUsed(fact.dest.name.clone(), holder: holder, line: line, advice: advice), fix: fix)
+	let around = site <= fact.site and fact.aroundLoop
+	let msg = diag.lentUsedNextIteration(fact.dest.name.clone(), holder: holder, line: line, advice: advice) if around else diag.lentStillUsed(fact.dest.name.clone(), holder: holder, line: line, advice: advice)
+	failFixed(o, p: p, site: fact.site, code: diag.errExclusivity, msg: msg.clone(), fix: fix)
+	return msg
 end 'staleRead'
 
 // failLentHeld refuses, at site, the change of place while the let holder, bound to the borrowed result bound, is held, as why
@@ -1313,15 +1326,15 @@ function nameExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		if o.lazyArgs > 0 then o.lazyReads.push(local)
 		requireNotMutablyHeld(o, p: p, local: local, site: site)
 		requireUnlentRead(o, p: p, ms: ms, root: local, site: site, s: s)
-		if o.c.typing.localAt(local as Count).isLazy then return lazyRead(o, p: p, ms: ms, l: local, site: site, s: s)
-		return readRoot(o, p: p, ms: ms, l: local, site: site, s: s)
+		if o.c.typing.localAt(local as Count).isLazy then return lazyRead(o, p: p, ms: ms, node: e, l: local, site: site, s: s)
+		return readRoot(o, p: p, ms: ms, node: e, l: local, site: site, s: s)
 	end 'local'
 	if kind == ast.NameKind.nameSelfField or kind == ast.NameKind.namePromiseHandle 'receiver'
 		let holder = fieldHolderOf(o, p: p, ms: ms, name: ownName(o, node: e))
 		if o.lazyArgs > 0 then o.lazyReads.push(holder)
 		requireNotMutablyHeld(o, p: p, local: holder, site: site)
 		if o.partials > 0 and kind == ast.NameKind.nameSelfField and readPart(o, p: p, ms: ms, e: e, s: s) then return s
-		return readRoot(o, p: p, ms: ms, l: holder, site: site, s: s)
+		return readRoot(o, p: p, ms: ms, node: e, l: holder, site: site, s: s)
 	end 'receiver'
 	if kind == ast.NameKind.nameConst or kind == ast.NameKind.nameFunc then return s
 	panic("ownership: unresolved name '{ast.nameExprName(ms.tree(), id: e)}'")
@@ -1550,14 +1563,19 @@ function refuseInLazyArgument(mutates o Ownership, p ast.Project, ms ast.ModuleS
 	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errLazyArgumentForm, msg: "the argument of a lazy parameter holds {what}, which runs only where the callee reads the parameter; compute the value with 'let' before the call and pass the name")
 end 'refuseInLazyArgument'
 
-// lazyRead is the read at site of the lazy parameter l, which runs the caller's argument: once on a path, so a read after
-// another is refused, and the read leaves the parameter spent.
-function lazyRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, l ast.LocalID, site diag.U32, consumes s OwnState) returns OwnState
+function lazyReadTwiceText(name String) returns String
+	return "the lazy parameter '{name}' is read again here, which would run the caller's argument a second time; read it once, as 'let m = {name}.clone()', and use 'm'"
+end 'lazyReadTwiceText'
+
+// lazyRead is the read at node, which is at site, of the lazy parameter l, which runs the caller's argument: once on a
+// path, so a read after another is refused, and the read leaves the parameter spent.
+function lazyRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, l ast.LocalID, site diag.U32, consumes s OwnState) returns OwnState
 	if s.dead then return s
+	readNotes(o, p: p, ms: ms, node: node, l: l, site: site, s: s)
 	if s.has(l) and s.factOf(l).kind == OwnFactKind.factMoved 'again'
 		if s.factOf(l).said then return s
 		let name = o.c.typing.localAt(l as Count).name.clone()
-		fail(o, p: p, site: site, code: diag.errLazyReadTwice, msg: "the lazy parameter '{name}' is read again here, which would run the caller's argument a second time; read it once, as 'let m = {name}.clone()', and use 'm'")
+		fail(o, p: p, site: site, code: diag.errLazyReadTwice, msg: lazyReadTwiceText(name))
 		return saidOf(s, l: l)
 	end 'again'
 	return withFact(s, fact: OwnFact.movedAt(l, site: site, e: 0 as ast.NodeID, dest: OwnDest.make(OwnDestKind.destParameter, name: lazyReadDest)))

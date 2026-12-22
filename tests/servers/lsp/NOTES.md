@@ -36,7 +36,11 @@ Forms the current language spells another way:
 - `hover-declarations` and `completion-declarations`: `type MyType is TestInterface` is `implements` and every field of a type body is `var x as T`.
 - `hover-values`: `greetDocument` and its needle spell the type `String`.
 - `cursor-boundary`: the token that begins where `name` ends is a `)`, in `let z = (name)`.
-- `hover-capability-a-may-wait-function-names-its-chain`: `transfer` awaits a reply from the service `Ledger`, and the needle is the chain the holder-may-wait refusal prints.
+- `hover-capability-a-may-wait-function-names-its-chain`: `transfer` awaits a reply from the service `Ledger`, and the needle is the chain E3210 prints.
+- `hover-capability-a-moved-isolated-value-says-where` is `hover-capability-a-moved-value-says-where`: `hand` takes its argument by a `consumes` parameter.
+- `hover-capability-a-partial-move-names-the-line-of-the-match` is `hover-capability-a-partial-move-names-the-line-of-the-move`: a field moves out of a struct, and the needle is the refusal of the read of the whole.
+- `hover-capability-a-tied-promise-must-be-drained`, `hover-capability-an-awaited-promise-is-no-longer-tied`: the needles are the words of E3212 and E3142, with the line of the `async` call or of the `await`.
+- `hover-capability-an-inferred-read-only-parameter-lists-its-call-sites`: the needle names each call by its capability, function and line, with `frozen` for a frozen value.
 - `definition-typenames`, `hover-docs`, `hover-types`, `symbols-document`: every field of a type body is `var x as T`, and its positions follow.
 
 Literals the current language refuses as written:
@@ -140,6 +144,4 @@ Literals the current language refuses as written:
 
 ## Open
 
-- `hover-capability-a-move-in-one-branch-names-the-line-of-the-move`, `hover-capability-a-moved-isolated-value-says-where`, `hover-capability-a-partial-move-names-the-line-of-the-match`, `hover-capability-a-tied-promise-must-be-drained`, `hover-capability-an-awaited-promise-is-no-longer-tied`: the state of a value at a read is the check's flow state, which the snapshot does not hold (#473).
-- `hover-capability-a-may-wait-function-names-its-chain`, `hover-capability-an-inferred-read-only-parameter-lists-its-call-sites`: the chain to a wait and the capabilities call sites pass are facts of the whole program, which the snapshot does not hold (#473).
 - `hover-builtins`, `hover shows math builtin signature and help text` and `hover shows trunc builtin with help text`: a built-in function has no help text to render (#474).

@@ -1,0 +1,52 @@
+// family-probe.maxtest — the documents of the cases on renaming a method with its family: the requirements and the methods
+// that conformance joins, in one file and across modules. It declares no tests.
+
+function familySource() returns String
+	return String.from(b"typealias Small = int(0 to 9)\n\ninterface Sized\n\tfunction measure() returns Small\n\tfunction weigh() returns Small\nend 'Sized'\n\nextension Sized\n\tfunction twice() returns Small\n\t\treturn max(self.measure(), self.weigh())\n\tend 'twice'\nend 'Sized'\n\ninterface Weighed extends Sized\n\tfunction heft() returns Small\nend 'Weighed'\n\nextension Weighed\n\tfunction weigh() returns Small\n\t\treturn 2\n\tend 'weigh'\nend 'Weighed'\n\ntype Crate implements Sized\n\tstatic function make() returns Self\n\t\treturn Self{}\n\tend 'make'\n\n\tfunction measure() returns Small\n\t\treturn 1\n\tend 'measure'\n\n\tfunction weigh() returns Small\n\t\treturn 3\n\tend 'weigh'\n\n\tfunction twice() returns Small\n\t\treturn self.measure()\n\tend 'twice'\nend 'Crate'\n\ntype Barrel\n\tstatic function make() returns Self\n\t\treturn Self{}\n\tend 'make'\n\n\tfunction measure() returns Small\n\t\treturn 4\n\tend 'measure'\nend 'Barrel'\n\ntype Drum implements Weighed\n\tstatic function make() returns Self\n\t\treturn Self{}\n\tend 'make'\n\n\tfunction measure() returns Small\n\t\treturn 5\n\tend 'measure'\n\n\tfunction heft() returns Small\n\t\treturn self.weigh()\n\tend 'heft'\nend 'Drum'\n\nfunction through(thing Sized) returns Small\n\treturn max(thing.measure(), thing.twice())\nend 'through'\n\nfunction bound(thing Kind) uses Kind returns Small where Kind implements Sized\n\treturn thing.measure()\nend 'bound'\n\nfunction main() returns ExitCode\n\tlet crate = Crate.make()\n\tlet drum = Drum.make()\n\tlet barrel = Barrel.make()\n\tprint(\"{through(crate)}{through(drum)}{bound(crate)}{barrel.measure()}{drum.heft()}{crate.twice()}{drum.measure()}{crate.weigh()}\\n\")\n\treturn 0\nend 'main'\n")
+end 'familySource'
+
+function familyModuleFiles() returns harness.TreeFileArray
+	var files = harness.TreeFileArray.create(0)
+	files.push(harness.TreeFile.make(harness.StagedProgramFileName, content: String.from(b"type Crate implements lib.Sized\n\tstatic function make() returns Self\n\t\treturn Self{}\n\tend 'make'\n\n\tfunction measure() returns lib.Small\n\t\treturn 1\n\tend 'measure'\nend 'Crate'\n\nfunction main() returns ExitCode\n\tlet barrel = other.Barrel.make()\n\tprint(\"{lib.through(Crate.make())}{lib.through(barrel)}{barrel.measure()}\\n\")\n\treturn 0\nend 'main'\n")))
+	files.push(harness.TreeFile.make(FamilyRequirementFileName, content: String.from(b"export typealias Small = int(0 to 9)\n\nexport interface Sized\n\tfunction measure() returns Small\nend 'Sized'\n\nexport function through(thing Sized) returns Small\n\treturn thing.measure()\nend 'through'\n")))
+	files.push(harness.TreeFile.make(FamilyImplementerFileName, content: String.from(b"export type Barrel implements lib.Sized\n\texport static function make() returns Self\n\t\treturn Self{}\n\tend 'make'\n\n\texport function measure() returns lib.Small\n\t\treturn 4\n\tend 'measure'\nend 'Barrel'\n")))
+	return files
+end 'familyModuleFiles'
+
+let FamilyRequirementFileName = "lib/a.maxon"
+
+let FamilyImplementerFileName = "other/b.maxon"
+
+let FamilyRenameDirName = "rename-family"
+
+// renamedModules are the three files of familyModuleFiles, in their order, with what a rename asked at the position of the
+// file asked writes of each applied.
+function renamedModules(asked String, line LspCoordinate, character LspCoordinate, newName String) returns StringArray throws TestFailure
+	let files = familyModuleFiles()
+	let root = stagedProjectDiagnosticsRoot(FamilyRenameDirName)
+	harness.stageTree(root, files: files)
+	var client = LspClient.start()
+	var written = StringArray.create(0)
+	if let texts = try renamedTexts(client, root: root, files: files, asked: asked, line: line, character: character, newName: newName) 'renamed'
+		written = texts.clone()
+		client.release()
+		harness.discardStagedDir(root)
+	end 'renamed' else (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "renaming across the modules did not complete")
+	end 'failed'
+	return written
+end 'renamedModules'
+
+function renamedTexts(mutates client LspClient, root FilePath, files harness.TreeFileArray, asked String, line LspCoordinate, character LspCoordinate, newName String) returns StringArray throws LspClientError
+	let uri = fileUriOf(root.join(FilePath.fromSlash(asked)))
+	try openCorpusSession(client, root: CorpusSessionRoot.clientRoot(root.clone()))
+	try client.initialized()
+	try client.openDocument(uri, content: contentOf(files, path: asked))
+	_ = try client.awaitProjectCheckPublish(uri)
+	var texts = StringArray.create(0)
+	for file in files 'files'
+		let renamed = try client.rename(uri, line: line, character: character, newName: newName, edited: fileUriOf(root.join(FilePath.fromSlash(file.path))))
+		texts.push(try appliedEdits(file.content, edits: renamed.edits))
+	end 'files'
+	return texts
+end 'renamedTexts'
