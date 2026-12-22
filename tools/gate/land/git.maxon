@@ -1,10 +1,17 @@
 // The git that a landing uses: every command runs git in the checkout, with a credential prompt turned off, since no
 // agent has a terminal for one.
 
-// remote and main are what a landing rebases onto and pushes to.
+// remote is the repository that a landing rebases onto and pushes to. mainName names its main in the lines of a landing, and
+// trackingRef is git's ref of it, which every worktree of a clone shares.
 let remote = "origin"
 
-let main = "origin/main"
+let mainName = "origin/main"
+
+let trackingRef = "refs/remotes/origin/main"
+
+// fetchedMain is the checkout's own ref of main of origin, which is all that a landing and the follow read as main. Git keeps
+// refs/worktree/ apart for each worktree, so no other worktree's fetch moves it under them or refuses theirs.
+let fetchedMain = "refs/worktree/maxon-gate/main"
 
 // head is the checkout's tip, as a revision.
 let head = "HEAD"
@@ -172,16 +179,16 @@ type Repo
 	end 'tip'
 
 	export function commitsAheadOfMain() returns Count throws sys.Failure
-		let said = try self.git("rev-list --count {main}..{head}")
+		let said = try self.git("rev-list --count {fetchedMain}..{head}")
 		return try Count.fromString(said) otherwise throw sys.fail("git rev-list --count says {said}")
 	end 'commitsAheadOfMain'
 
 	export function mergeBase() returns String throws sys.Failure
-		return try self.git("merge-base {main} {head}")
+		return try self.git("merge-base {fetchedMain} {head}")
 	end 'mergeBase'
 
 	export function mainIsHead() returns bool throws sys.Failure
-		return (try self.git("rev-parse {main}")) == (try self.git("rev-parse {head}"))
+		return (try self.git("rev-parse {fetchedMain}")) == (try self.git("rev-parse {head}"))
 	end 'mainIsHead'
 
 	// isAncestor is whether the commit is part of the history of the other.
@@ -192,7 +199,7 @@ type Repo
 		throw sys.fail("git merge-base --is-ancestor: {out.ending}: {out.output.trim()}")
 	end 'isAncestor'
 
-	// changedPaths are the files that differ between the commit base and to (HEAD or origin/main), which descend from it.
+	// changedPaths are the files that differ between the commit base and to (HEAD or main), which descend from it.
 	export function changedPaths(base String, to String) returns StringArray throws sys.Failure
 		return (try self.git("diff --name-only --no-renames {base} {to}")).splitOn()
 	end 'changedPaths'
@@ -219,9 +226,9 @@ type Repo
 		return try self.git("rev-parse --short={tipAbbrev} {commit}")
 	end 'abbreviated'
 
-	// textOnMain is the file's content as origin/main has it.
+	// textOnMain is the file's content as main has it.
 	export function textOnMain(path String) returns String throws sys.Failure
-		return try self.outRaw(words("show", then: "{main}:{path}"))
+		return try self.outRaw(words("show", then: "{fetchedMain}:{path}"))
 	end 'textOnMain'
 
 	// squash makes the commits since base one commit, whose message is the file's.
@@ -250,17 +257,17 @@ type Repo
 				unconflicted(why) then said = why.clone()
 			end 'tried'
 		end 'attempts'
-		throw sys.fail("git rebase {main} stopped on no conflict in each of {heldAttempts} tries, and the checkout is as it was: {said}")
+		throw sys.fail("git rebase {mainName} stopped on no conflict in each of {heldAttempts} tries, and the checkout is as it was: {said}")
 	end 'rebase'
 
 	function rebaseOnce(untracked StringArray, mutates pause P) uses P returns RebaseTry throws sys.Failure where P implements HeldFilePause
 		var resolved = StringArray.create(0)
-		var out = try self.ran("rebase --quiet {main}".splitOn(), env: sys.noEnvironment())
+		var out = try self.ran("rebase --quiet {fetchedMain}".splitOn(), env: sys.noEnvironment())
 		while not out.succeeded 'stops'
 			let files = try self.paths(unmergedListing)
 			if files.count() == 0 'unconflicted'
 				let said = "{out.ending}: {out.output.trim()}"
-				try self.putBack("git rebase {main} stopped: {said}", onto: main, untracked: untracked, pause: pause)
+				try self.putBack("git rebase {mainName} stopped: {said}", onto: fetchedMain, untracked: untracked, pause: pause)
 				return RebaseTry.unconflicted(said)
 			end 'unconflicted'
 			var mechanical = true
@@ -270,12 +277,12 @@ type Repo
 			if mechanical 'resolve'
 				mechanical = try self.resolveConflicts(files) otherwise (error) 'unresolved'
 					let why = "the conflicts in {files.joined(separator: ", ")} could not be resolved: {error.text()}"
-					try self.putBack(why, onto: main, untracked: untracked, pause: pause)
+					try self.putBack(why, onto: fetchedMain, untracked: untracked, pause: pause)
 					throw sys.fail("{why}; the rebase is aborted")
 				end 'unresolved'
 			end 'resolve'
 			if not mechanical 'abort'
-				try self.putBack("it conflicts in {files.joined(separator: ", ")}", onto: main, untracked: untracked, pause: pause)
+				try self.putBack("it conflicts in {files.joined(separator: ", ")}", onto: fetchedMain, untracked: untracked, pause: pause)
 				return RebaseTry.done(Rebased.conflicted(files))
 			end 'abort'
 			resolved.append(files)
@@ -499,14 +506,25 @@ type Repo
 		_ = try self.out(args)
 	end 'commitSelfTimes'
 
-	// fetchMain updates origin/main from origin.
+	// fetchMain brings fetchedMain to main of origin. The fetch writes no ref that worktrees share (--refmap= keeps it off
+	// trackingRef, --no-tags off the tags): git fails a fetch whose shared ref another moves while it runs.
 	export function fetchMain() throws sys.Failure
-		_ = try self.git("fetch --quiet {remote} main")
+		_ = try self.git("fetch --quiet --no-tags --refmap= {remote} +refs/heads/main:{fetchedMain}")
+		try self.updateTracking()
 	end 'fetchMain'
 
-	// pushMain pushes HEAD to main of origin, which only a fast-forward changes.
+	// updateTracking moves trackingRef forward to fetchedMain, for what reads it (`check --focused`, a rebase by hand). A landing
+	// and the follow do not, so a refusal, as when another worktree moves it at this moment, is said and stops nothing.
+	// It is a fetch from the checkout itself, which git refuses where it is no fast-forward.
+	function updateTracking() throws sys.Failure
+		let out = try self.ran("fetch --quiet --no-tags . {fetchedMain}:{trackingRef}".splitOn(), env: sys.noEnvironment())
+		if not out.succeeded then print("NOTE: {mainName} is left as it is: {out.ending}: {out.output.trim()}\n")
+	end 'updateTracking'
+
+	// pushMain pushes HEAD to main of origin, which only a fast-forward changes, and takes it for main once origin has it.
 	export function pushMain() throws sys.Failure
 		_ = try self.git("push --quiet {remote} {head}:main")
+		_ = try self.git("update-ref {fetchedMain} {head}")
 	end 'pushMain'
 end 'Repo'
 

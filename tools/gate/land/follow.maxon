@@ -100,6 +100,11 @@ type Follower
 
 	// step brings the checkout up to main, pushing the rows that are not yet there, and gives the oldest commit that wants a row its turn.
 	function step(mutates self, mutates timer T) uses T returns Step throws sys.Failure where T implements CommitTimer
+		// The fetch comes first: a checkout has no main to read until it fetched, and judging a left rebase reads it.
+		try push.fetch() otherwise (error) 'unfetched'
+			print("{error.text()}\n")
+			return Step.gitFailed
+		end 'unfetched'
 		let left = try self.ownRebaseLeft()
 		var recovered = true
 		match left 'left'
@@ -107,14 +112,10 @@ type Follower
 			none then break
 		end 'left'
 		if not recovered then return Step.gitFailed
-		try push.fetch() otherwise (error) 'unfetched'
-			print("{error.text()}\n")
-			return Step.gitFailed
-		end 'unfetched'
-		try selftime.checkTableText(try repo.textOnMain(selftime.tablePath), table: "{main}:{selftime.tablePath}")
+		try selftime.checkTableText(try repo.textOnMain(selftime.tablePath), table: "{mainName}:{selftime.tablePath}")
 		try self.requireClean()
 		if (try self.pendingRows()) > 0 then self.pushPending(timer)
-		if not try repo.isAncestor(main, of: head) 'behind'
+		if not try repo.isAncestor(fetchedMain, of: head) 'behind'
 			let resolved = try push.rebase("", pause: timer) otherwise (error) 'unrebased'
 				print("{error.text()}\n")
 				return Step.gitFailed
@@ -122,16 +123,16 @@ type Follower
 			sayResolved(resolved)
 		end 'behind'
 		// The checkout is at main now, so the gate that a new start builds from it is main's.
-		if (try repo.gateSource(main)) != built 'gate'
+		if (try repo.gateSource(fetchedMain)) != built 'gate'
 			if (try self.pendingRows()) > 0 then return Step.gitFailed
-			print("the gate's sources moved at {try repo.abbreviated(main)}: start it again\n")
+			print("the gate's sources moved at {try repo.abbreviated(fetchedMain)}: start it again\n")
 			return Step.gateMoved
 		end 'gate'
 		let waiting = try self.waiting(try timer.host())
 		if waiting.count() == 0 then return Step.caughtUp
 		let commit = waiting.get(0)
 		let name = try repo.abbreviated(commit)
-		print("{waiting.count()} commits behind {main}: timing {name}\n")
+		print("{waiting.count()} commits behind {mainName}: timing {name}\n")
 		try self.checkOut(commit) otherwise (error) 'unchecked'
 			print("{name} is not checked out: {error.text()}\n")
 			return Step.gitFailed
@@ -194,7 +195,7 @@ type Follower
 	// such row on main, from the tip that the follow began at. A commit that changes the table alone wants none.
 	function waiting(mutates self, host String) returns StringArray throws sys.Failure
 		let rowed = try selftime.rowedCommits(try sys.readText(sys.inRoot(repo.dir, path: selftime.tablePath)), host: host)
-		let history = try repo.commits(main)
+		let history = try repo.commits(fetchedMain)
 		var newer = StringArray.create(0)
 		var found = false
 		for commit in history 'history'
@@ -205,7 +206,7 @@ type Follower
 			newer.push(commit.clone())
 		end 'history'
 		if not found then newer = self.sinceStart(newer)
-		let changing = try repo.commitsBeyond(main, path: selftime.tablePath)
+		let changing = try repo.commitsBeyond(fetchedMain, path: selftime.tablePath)
 		var waiting = StringArray.create(0)
 		for commit in newer 'newer'
 			if changing.contains(commit) and not untimed.contains(commit) then waiting.insert(0, value: commit.clone())
@@ -231,9 +232,9 @@ type Follower
 
 	// pendingRows is how many commits of the checkout main lacks, all of which must be rows.
 	function pendingRows() returns Count throws sys.Failure
-		let ahead = "{main}..{head}"
+		let ahead = "{fetchedMain}..{head}"
 		let others = try repo.commitsBeyond(ahead, path: selftime.tablePath)
-		if others.count() > 0 then throw sys.fail("the checkout is ahead of {main} by commits that change more than {selftime.tablePath} ({others.joined(separator: ", ")}): the follow pushes rows alone; land them or take them off the branch")
+		if others.count() > 0 then throw sys.fail("the checkout is ahead of {mainName} by commits that change more than {selftime.tablePath} ({others.joined(separator: ", ")}): the follow pushes rows alone; land them or take them off the branch")
 		return (try repo.commits(ahead)).count()
 	end 'pendingRows'
 
@@ -248,7 +249,7 @@ type Follower
 	function pushRows(mutates self, mutates pause P) uses P throws sys.Failure where P implements HeldFilePause
 		for _ in 1 to defaultRounds 'rounds'
 			try push.fetch()
-			if not try repo.isAncestor(main, of: head) then sayResolved(try push.rebase("", pause: pause))
+			if not try repo.isAncestor(fetchedMain, of: head) then sayResolved(try push.rebase("", pause: pause))
 			if (try push.push()) == PushOutcome.pushed then return
 		end 'rounds'
 		throw sys.fail(push.movedInEvery(defaultRounds, fix: ""))
@@ -279,9 +280,9 @@ type Follower
 	// with no commit of another's on top, and every tracked file that differs is one that such a rebase leaves so, so that
 	// aborting it loses nothing.
 	function requireOwn(stopped StoppedRebase) throws sys.Failure
-		let rows = "{main}..{stopped.tip}"
-		if (try repo.commits(rows)).count() == 0 or (try repo.commitsBeyond(rows, path: selftime.tablePath)).count() > 0 then throw notOwn("it replays other than rows of {selftime.tablePath} that {main} lacks")
-		if not try repo.isAncestor(stopped.onto, of: main) then throw notOwn("it is onto a commit that {main} lacks")
+		let rows = "{fetchedMain}..{stopped.tip}"
+		if (try repo.commits(rows)).count() == 0 or (try repo.commitsBeyond(rows, path: selftime.tablePath)).count() > 0 then throw notOwn("it replays other than rows of {selftime.tablePath} that {mainName} lacks")
+		if not try repo.isAncestor(stopped.onto, of: fetchedMain) then throw notOwn("it is onto a commit that {mainName} lacks")
 		if (try repo.commitsBeyond("{stopped.onto}..{head}", path: selftime.tablePath)).count() > 0 then throw notOwn("it has commits of its own on top")
 		let written = try repo.changedPaths(stopped.onto, to: stopped.tip)
 		let unmerged = try repo.paths(unmergedListing)

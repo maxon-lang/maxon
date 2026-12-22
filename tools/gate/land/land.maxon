@@ -123,7 +123,7 @@ type Landing
 		try self.requireClean("the checkout")
 		branch = try repo.currentBranch()
 		if branch == "" then branch = "detached"
-		try repo.fetchMain()
+		try push.fetch()
 		if opts.squash then try self.squash()
 		let tip = try repo.tip()
 		let tipName = (try tip.get(0) otherwise panic("land: git log says no tip")).clone()
@@ -155,7 +155,7 @@ type Landing
 			none gives false
 		end 'gated'
 		if known then return
-		if not try check.passedRecorded(repo.dir, key: key) then throw sys.fail("landing stopped: no passing focused gate is recorded for {key.text()}, the tip's merge base with {main}: run `gate check --focused` on this tip, or land without {gatedFlag}")
+		if not try check.passedRecorded(repo.dir, key: key) then throw sys.fail("landing stopped: no passing focused gate is recorded for {key.text()}, the tip's merge base with {mainName}: run `gate check --focused` on this tip, or land without {gatedFlag}")
 		print("The focused gate is not run again: a passing one is recorded for the tip's {key.text()}\n")
 		gated = Option.some(key)
 	end 'requireGated'
@@ -282,7 +282,7 @@ type Landing
 
 	// requireAhead fails when the branch has nothing that main lacks.
 	function requireAhead() throws sys.Failure
-		if (try repo.commitsAheadOfMain()) == 0 then throw sys.fail("landing stopped: the branch has no commit that {main} lacks")
+		if (try repo.commitsAheadOfMain()) == 0 then throw sys.fail("landing stopped: the branch has no commit that {mainName} lacks")
 	end 'requireAhead'
 
 	// squash makes the commits of the branch since its merge base with main one commit with the message of the file.
@@ -300,20 +300,20 @@ type Landing
 	// ones since the branch's merge base with it, which the last rebase made main's tip as it was.
 	function rebaseAndCheck(mutates self) returns Rechecked throws sys.Failure
 		try push.fetch()
-		let upToDate = try repo.isAncestor(main, of: head)
+		let upToDate = try repo.isAncestor(fetchedMain, of: head)
 		if upToDate 'upToDate'
 			print("Main has not moved since the tip was gated: no rebase, tier {Tier.none.name()}\n")
 			return Rechecked.none
 		end 'upToDate'
 		let base = try repo.mergeBase()
-		let over = try repo.changedPaths(base, to: main)
+		let over = try repo.changedPaths(base, to: fetchedMain)
 		let c = classify(over)
 		// A tier that calls for no check takes the rebased tip as gated because the tip under it is.
 		if c.tier == Tier.none then try self.requireGated()
 		let own = try repo.changedPaths(base, to: "HEAD")
 		var pause = TimedPause.make()
 		let resolved = try push.rebase(": rebase the branch yourself, resolve them, gate it and land again", pause: pause)
-		print("Rebased onto {main}, over {over.count()} changed files of main; tier {c.tier.name()}: {c.why}\n")
+		print("Rebased onto {mainName}, over {over.count()} changed files of main; tier {c.tier.name()}: {c.why}\n")
 		sayResolved(resolved)
 		var done = Rechecked.none
 		match c.tier 'tier'
@@ -361,9 +361,10 @@ type Landing
 	end 'focused'
 
 	function focusedGate(mutates self, over GateOver, table hosts.Targets) throws sys.Failure
+		// The landing's own merge base, which its record is keyed by: the gate's default reads origin/main, which other worktrees move.
+		var since = try repo.mergeBase()
 		let held = try self.underMachine()
 		check.mainCINote(repo.dir)
-		var since = ""
 		var run = try over.run(repo.dir, since: since, table: table) otherwise (error) 'unchanged'
 			held.release()
 			throw error
@@ -440,7 +441,7 @@ union GateOver
 		end 'over'
 	end 'named'
 
-	// run is the focused gate over the paths, since the merge base with origin/main, which since is set to.
+	// run is the focused gate over the paths, since the revision: the landing's merge base with main.
 	function run(root String, mutates since String, table hosts.Targets) returns check.Focused throws sys.Failure
 		return match self 'over'
 			branch gives try check.changedRun(root, since: since, table: table)

@@ -108,7 +108,29 @@ type Repos
 		let said = try sys.readText(FilePath.joinedSpelling(origin, name: refusalsFile)) otherwise ""
 		return said.lines().count()
 	end 'refusals'
+
+	// fetchInTreeMidFetch has the next fetch of the work checkout that brings commits meet a fetch of its worktree at tree
+	// (worktreeOf), after it has read origin/main, which both share, and before it updates it.
+	function fetchInTreeMidFetch()
+		try sys.writeText(FilePath.joinedSpelling(dir, name: racingHookFile), text: racingPackHook) otherwise panic("cannot write the hook")
+		git(work, args: ["config", "remote.origin.uploadpack", "git -c \"uploadpack.packObjectsHook=sh ../{racingHookFile}\" upload-pack"])
+	end 'fetchInTreeMidFetch'
+
+	// expectRaced fails unless the worktree of fetchInTreeMidFetch fetched.
+	function expectRaced()
+		let marker = FilePath.joinedSpelling(dir, name: racedMarker)
+		if not File.exists(try sys.pathOf(marker) otherwise panic("no path")) then panic("no fetch met the worktree's")
+	end 'expectRaced'
 end 'Repos'
+
+let racingHookFile = "race.sh"
+
+// racedMarker is the file of the test's directory that racingPackHook leaves once it has had the worktree fetch.
+let racedMarker = "raced"
+
+// racingPackHook is what origin's upload-pack runs to pack what a fetch asks for, which the fetch asks once it has read its own
+// refs: at the first run alone it has the worktree fetch main first. Git runs it in origin's directory.
+let racingPackHook = "#!/bin/sh\nif [ ! -e ../raced ]; then\n\ttouch ../raced\n\t(unset $(git rev-parse --local-env-vars); cd ../tree && git fetch --quiet --upload-pack=git-upload-pack origin main) || exit 1\nfi\nexec \"$@\"\n"
 
 // movingText is the file of the test's directory that holds the text the hook of moveMainAtPush adds; movedMarker is the file it
 // leaves once it moved main at the first push alone.
@@ -206,8 +228,9 @@ function recordSkipping(r Repos, since String)
 	if not verdict.isPassed() then panic("the verdict of the skipping gate is not kept")
 end 'recordSkipping'
 
+// mergeBaseOf is the revision that `gate check --focused` takes the tip's changes since.
 function mergeBaseOf(r Repos) returns String
-	return try r.work.mergeBase() otherwise panic("no merge base")
+	return try r.work.git("merge-base origin/main HEAD") otherwise panic("no merge base")
 end 'mergeBaseOf'
 
 // recordPassed records a focused gate that passed on the tip of the work checkout, its paths changed since the merge base with main,
@@ -847,3 +870,37 @@ test 'a worktree with nothing under way lands'
 	if not r.mainOfOrigin().startsWith(tipOf(tree)) then panic("main of origin is not the tip of the worktree")
 	r.remove()
 end 'a worktree with nothing under way lands'
+
+// The worktrees of a clone share origin/main, and git refuses to update it for a fetch that another's got ahead of.
+test 'a fetch of another worktree in the middle of the landing\'s own does not stop the landing'
+	let r = branch()
+	_ = worktreeOf(r)
+	r.pushOther("maxon-bin/y.maxon", text: "y\n")
+	r.fetchInTreeMidFetch()
+	var l = landing(r, gated: false, failing: "")
+	expectLands(r, l: l, ran: "focused, rebased (disjoint)")
+	r.expectRaced()
+	r.remove()
+end 'a fetch of another worktree in the middle of the landing\'s own does not stop the landing'
+
+// A landing classifies what main gained and then rebases: another worktree's fetch in between must not move the rebase further.
+test 'a rebase is onto the main that its checkout fetched, whatever another worktree fetched since'
+	let r = movedMain()
+	let fetched = r.mainOfOrigin()
+	let tree = worktreeOf(r)
+	r.pushOther("docs/later.md", text: "later\n")
+	git(tree, args: ["fetch", "--quiet", "origin", "main"])
+	var pause = ScriptedPause.none()
+	rebasedClean(r.work, pause: pause)
+	let onto = try r.work.git("rev-parse HEAD~1") otherwise panic("no commit under the tip")
+	if not fetched.startsWith(onto) then panic("the rebase is onto {onto}, and the checkout fetched {fetched}")
+	r.remove()
+end 'a rebase is onto the main that its checkout fetched, whatever another worktree fetched since'
+
+// `check --focused` and a rebase by hand read origin/main, which no step of a landing does.
+test 'the fetch of a landing brings origin/main up with it'
+	let r = movedMain()
+	let tracked = try r.work.git("rev-parse origin/main") otherwise panic("no main")
+	if not r.mainOfOrigin().startsWith(tracked) then panic("origin/main is {tracked}, and main of origin is {r.mainOfOrigin()}")
+	r.remove()
+end 'the fetch of a landing brings origin/main up with it'
